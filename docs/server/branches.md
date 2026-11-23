@@ -409,6 +409,23 @@ account itself.
   back, which matches and is applied. Otherwise the branch's own sign-in
   is newer, and it pushes it again marked `keeps_own`, which the library
   applies.
+- **Refreshing ahead.** The library's own scans, downloads and quality
+  checks of a kept account never refresh it at the store: the host tells
+  the storefront so (`refreshKeptElsewhere`), and the storefront uses the
+  access token as it is. So the keeper refreshes it ahead of time. Each
+  pass, before it looks for newer sign-ins, the branch asks the storefront
+  to refresh any kept sign-in whose access token expires within 30 minutes
+  (`refreshCredentials`) and pushes the result, so the library gets it
+  before the old one lapses. A storefront that says when its token
+  expires is asked again 30 minutes before that, and otherwise every 15
+  minutes.
+- **When the keeper was away.** If the branch was offline and the token
+  expired anyway, the library's call fails with a sign-in error and the
+  library marks the account (`account_credential_revisions.refresh_wanted_at`).
+  The branch reads the marks each pass (`accounts.refresh_requests`),
+  refreshes those accounts at once and pushes them, and the push that
+  applies clears the mark. Nothing waits for the other side: no lock and
+  no check-in, since either side may be offline.
 - **Elsewhere.** A kept account travels back only to its keeper, never to
   a second branch, and a second branch's offer of it is not kept.
 - **A new keeper.** When the account is disconnected everywhere on the

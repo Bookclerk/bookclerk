@@ -272,7 +272,7 @@ pub async fn guest_scan_page(params: &ScanParams) -> std::result::Result<ScanPag
     let creds = scan_credential(params).map_err(|e| internal(AudibleError::Auth(e.to_string())))?;
     let (auth, refreshed) = capturing_authenticator(&creds).map_err(internal)?;
     let marketplace = auth.locale().country_code.to_string();
-    let client = Client::new(auth).map_err(|e| internal(AudibleError::from(e)))?;
+    let client = client_for(auth, params.credential.refresh_kept_elsewhere).map_err(internal)?;
     let (client, marketplace) = (&client, marketplace.as_str());
     let mut page = scan_library_pages(params, |request| async move {
         fetch_library_page(client, &params.account_id, marketplace, &request).await
@@ -316,9 +316,35 @@ where
     .await
 }
 
-/// A plugin error for an Audible failure, as the host reports it.
+/// A plugin error for an Audible failure, as the host reports it: an
+/// expired sign-in this call may not refresh is
+/// [`PluginError::refresh_kept_elsewhere`], so the host asks its keeper.
 fn internal(err: AudibleError) -> PluginError {
-    PluginError::internal(err.to_string())
+    if err.is_refresh_kept_elsewhere() {
+        PluginError::refresh_kept_elsewhere(err.to_string())
+    } else {
+        PluginError::internal(err.to_string())
+    }
+}
+
+/// The Audible client for one guest call. With `refresh_kept_elsewhere`
+/// (another install keeps the account's sign-in) it never renews the access
+/// token, and an already expired one fails at once rather than mid-call.
+///
+/// # Errors
+///
+/// Returns [`AudibleError::RefreshKeptElsewhere`] for an expired token the
+/// call may not refresh, or the client build error.
+fn client_for(auth: Authenticator, refresh_kept_elsewhere: bool) -> Result<Client> {
+    if refresh_kept_elsewhere && auth.access_token_expired() {
+        return Err(AudibleError::RefreshKeptElsewhere(
+            "the access token has expired".into(),
+        ));
+    }
+    Client::builder(auth)
+        .forbid_token_refresh(refresh_kept_elsewhere)
+        .build()
+        .map_err(AudibleError::from)
 }
 
 /// Turns one library page into a store page: a middle page carries the
@@ -546,13 +572,49 @@ pub async fn guest_quality_offers(
 ) -> Result<bookclerk_plugin_sdk::QualityOffersResult> {
     let (auth, refreshed) = capturing_authenticator(credentials)?;
     let marketplace = auth.locale().country_code.to_string();
-    let client = Client::new(auth).map_err(AudibleError::from)?;
+    let client = client_for(auth, params.refresh_kept_elsewhere)?;
     let source_config = params.source_config.json_value().unwrap_or(Value::Null);
     let options = DownloadOptions::from_host(&params.fetch, &source_config);
     let mut result =
         crate::quality::quality_offers_with_client(&client, &marketplace, params, &options).await?;
     result.refreshed_credentials = refreshed.hand_back(credentials);
     Ok(result)
+}
+
+/// Renews the account's access token when it expires within
+/// `refresh_within_ms` (`ContentSource.refreshCredentials`), as the install
+/// that keeps the sign-in does ahead of expiry, and hands back the renewed
+/// credentials with the token's expiry.
+///
+/// # Errors
+///
+/// Returns an error when the credentials do not decode or Audible refuses
+/// the refresh.
+pub async fn guest_refresh_credentials(
+    credentials: &Value,
+    refresh_within_ms: u64,
+) -> Result<bookclerk_plugin_sdk::RefreshCredentialsResult> {
+    let (auth, refreshed) = capturing_authenticator(credentials)?;
+    let client = Client::new(auth).map_err(AudibleError::from)?;
+    let within = std::time::Duration::from_millis(refresh_within_ms).as_secs_f64();
+    let (_, expires) =
+        client
+            .refresh_access_token_within(within)
+            .await
+            .map_err(|err| match err {
+                // Audible refused the refresh token: the sign-in is gone.
+                audible_rs::api::client::ApiError::TokenRefresh(_)
+                | audible_rs::api::client::ApiError::NoRefreshToken => {
+                    AudibleError::Auth(err.to_string())
+                }
+                other => AudibleError::from(other),
+            })?;
+    Ok(bookclerk_plugin_sdk::RefreshCredentialsResult {
+        refreshed_credentials: refreshed.hand_back(credentials),
+        valid_until_unix_ms: expires
+            .and_then(|secs| std::time::Duration::try_from_secs_f64(secs).ok())
+            .and_then(|until| u64::try_from(until.as_millis()).ok()),
+    })
 }
 
 /// Download + decrypt one title; return plain paths (never encrypted on the wire).
@@ -570,6 +632,7 @@ pub async fn guest_fetch_title(
     cache_dir: &Path,
     source_config: &Value,
     fetch: &FetchOptions,
+    refresh_kept_elsewhere: bool,
 ) -> Result<PlainFetch> {
     let (auth, refreshed) = capturing_authenticator(credentials)?;
     let marketplace = auth.locale().country_code.to_string();
@@ -577,7 +640,7 @@ pub async fn guest_fetch_title(
         .customer_id()
         .map(str::to_string)
         .unwrap_or_else(|| "audible".into());
-    let client = Client::new(auth).map_err(AudibleError::from)?;
+    let client = client_for(auth, refresh_kept_elsewhere)?;
     let account_client = AccountClient {
         client: std::sync::Arc::new(client),
         account_id,
@@ -1145,6 +1208,111 @@ mod tests {
             account_id: "amzn1.account.TEST".into(),
             marketplace: "us".into(),
         }
+    }
+
+    /// Credentials whose access token expires at `expires` (Unix seconds).
+    fn creds_expiring(expires: f64) -> Value {
+        let auth = Authenticator::from_value(json!({
+            "country_code": "us",
+            "identity": {"customer_id": "amzn1.account.TEST"},
+            "bearer": {
+                "access_token": "Atna|current",
+                "refresh_token": "Atnr|synthetic",
+                "expires": expires
+            }
+        }))
+        .unwrap();
+        credentials_json_from_auth(&auth, None).unwrap()
+    }
+
+    #[test]
+    fn a_kept_elsewhere_call_refuses_an_expired_token_before_it_starts() {
+        let (auth, _) = capturing_authenticator(&creds_expiring(1.0)).unwrap();
+        let err = client_for(auth, true).err().unwrap();
+        assert!(err.is_refresh_kept_elsewhere(), "{err}");
+        assert!(internal(err).is_refresh_kept_elsewhere());
+        // Its own sign-in: the client may refresh it.
+        let (auth, _) = capturing_authenticator(&creds_expiring(1.0)).unwrap();
+        assert!(client_for(auth, false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_kept_elsewhere_client_never_asks_audible_for_a_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "Atna|renewed",
+                "expires_in": 3600
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let (auth, refreshed) = capturing_authenticator(&creds_expiring(9_999_999_999.0)).unwrap();
+        let client = Client::builder(auth)
+            .auth_base_override(url::Url::parse(&server.uri()).unwrap())
+            .forbid_token_refresh(true)
+            .build()
+            .unwrap();
+        let err = client.force_refresh_access_token().await.unwrap_err();
+        assert!(AudibleError::from(err).is_refresh_kept_elsewhere());
+        assert!(refreshed
+            .hand_back(&creds_expiring(9_999_999_999.0))
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_keeper_refreshes_only_inside_the_window_and_reports_the_expiry() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "Atna|renewed",
+                "expires_in": 3600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        // Twenty minutes left, asked with a thirty-minute window: renewed.
+        let creds = creds_expiring(now + 20.0 * 60.0);
+        let (auth, refreshed) = capturing_authenticator(&creds).unwrap();
+        let client = Client::builder(auth)
+            .auth_base_override(url::Url::parse(&server.uri()).unwrap())
+            .build()
+            .unwrap();
+        let (renewed, expires) = client
+            .refresh_access_token_within(30.0 * 60.0)
+            .await
+            .unwrap();
+        assert!(renewed);
+        assert!(expires.unwrap() > now + 50.0 * 60.0);
+        let handed: Value = serde_json::from_slice(&refreshed.hand_back(&creds).unwrap()).unwrap();
+        let after = authenticator_from_credentials(&handed)
+            .unwrap()
+            .export_value();
+        assert_eq!(after["bearer"]["access_token"], "Atna|renewed");
+        // An hour left now: nothing is asked of Audible.
+        let (renewed, _) = client
+            .refresh_access_token_within(30.0 * 60.0)
+            .await
+            .unwrap();
+        assert!(!renewed);
+        assert!(refreshed.hand_back(&creds).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_fresh_sign_in_is_reported_without_a_refresh() {
+        let far = 9_999_999_999.0;
+        let creds = creds_expiring(far);
+        let result = guest_refresh_credentials(&creds, 30 * 60 * 1000)
+            .await
+            .unwrap();
+        assert!(result.refreshed_credentials.is_none());
+        assert_eq!(result.valid_until_unix_ms, Some(9_999_999_999_000));
     }
 
     #[tokio::test]

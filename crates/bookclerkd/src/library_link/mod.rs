@@ -944,6 +944,7 @@ async fn start_clients(
                 library: library.clone(),
                 library_id: library_id.clone(),
                 handle: handle.clone(),
+                schedule: keeper::RefreshSchedule::default(),
             }
             .run(link_shutdown),
         )));

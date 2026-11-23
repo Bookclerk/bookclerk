@@ -798,7 +798,12 @@ only that. The others check:
   (at most 512 bytes, no `.` or `..` segment, backslash, control
   character or drive prefix), each at most 1 TiB, exactly one of them the
   primary audio. The `copy_*` seeds' names say whether the receiver takes
-  the frame, and the replay test checks each against its name. Seeds cover `accounts.update` (with and without `keeps_own`), `accounts.updated` (with a `reconcile` answer),
+  the frame, and the replay test checks each against its name. An
+  `accounts.refresh_wanted` that passes its validator names at most 256
+  accounts, each once, with a plugin key and account id of 1 to 256 bytes
+  free of control characters. Seeds cover `accounts.update` (with and without `keeps_own`), `accounts.updated` (with a `reconcile` answer),
+  `accounts.refresh_requests`, `accounts.refresh_wanted` (one with a
+  duplicate and one with a control character),
   `scan.removed`, `scan.pass_end`, a `work` frame with scan tokens,
   `deployments.list` and `acquire.plan` with and without a cursor, paged
   and out-of-order `deployments`, `release` with the old `resumed` flag

@@ -14,6 +14,18 @@
 //! library does not take from this branch yet (`not_shared`, such as one
 //! that overtook its offer) is sent again on the next pass.
 //!
+//! Before it looks for newer sign-ins, a pass refreshes each kept account
+//! ahead of expiry ([`SignInPusher::refresh_ahead`]): it asks the
+//! storefront to refresh the sign-in when its access token expires within
+//! [`REFRESH_AHEAD`] (`ContentSource.refreshCredentials`), so the library
+//! gets the new sign-in before the old one lapses. The library never
+//! refreshes a kept account itself: when one of its own calls finds the
+//! sign-in expired anyway (this branch was offline), it marks the account,
+//! and the pass reads the marks (`accounts.refresh_requests`) and refreshes
+//! those at once. No lock or check-in is needed: whichever comes first, the
+//! next push carries the refreshed sign-in, and the library applies only
+//! sign-ins newer than the last.
+//!
 //! A sign-in is told apart by a fingerprint of the account's secrets here
 //! ([`bookclerk_library::control_plane::SignIn`]): a sign-in in Accounts, a
 //! refresh a storefront handed back, or a sign-in that arrived from the
@@ -31,8 +43,9 @@
 //! otherwise its own sign-in is newer, and it pushes it again with
 //! `keeps_own`.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bookclerk_library::control_plane::{
     accounts_to_carry_where, adopt_library_sign_in, kept_shares, load_library_link,
@@ -51,6 +64,51 @@ pub const PUSH_POLL: Duration = Duration::from_secs(60);
 /// Longest one push may wait for the library's answer.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long before its access token expires a kept sign-in is refreshed.
+pub const REFRESH_AHEAD: Duration = Duration::from_secs(30 * 60);
+
+/// How often a kept account whose storefront does not say when its token
+/// expires (or that could not be refreshed) is asked again.
+const REFRESH_RECHECK: Duration = Duration::from_secs(15 * 60);
+
+/// Longest one refresh may take.
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// When each kept account (plugin key, account id) is next due a
+/// refresh check; an account not listed is due now.
+#[derive(Debug, Default)]
+pub struct RefreshSchedule(Mutex<HashMap<(String, String), Instant>>);
+
+impl RefreshSchedule {
+    /// True when the account is due a check at `now`.
+    fn due(&self, key: &(String, String), now: Instant) -> bool {
+        self.0
+            .lock()
+            .map_or(true, |due| due.get(key).is_none_or(|at| *at <= now))
+    }
+
+    /// Records when the account is next due.
+    fn set(&self, key: (String, String), at: Instant) {
+        if let Ok(mut due) = self.0.lock() {
+            due.insert(key, at);
+        }
+    }
+}
+
+/// When a kept account refreshed (or found fresh) at `now` is next due a
+/// check: [`REFRESH_AHEAD`] before its token expires at `valid_until`
+/// (UTC Unix ms), or [`REFRESH_RECHECK`] from now when the store did not
+/// say, but never later than that recheck interval, and never sooner than
+/// a minute, so a store that answers an expiry in the past is not asked
+/// every pass.
+fn next_check(now: Instant, now_unix_ms: u64, valid_until: Option<u64>) -> Instant {
+    let ahead = u64::try_from(REFRESH_AHEAD.as_millis()).unwrap_or(u64::MAX);
+    let wait = valid_until.map_or(REFRESH_RECHECK, |until| {
+        Duration::from_millis(until.saturating_sub(ahead).saturating_sub(now_unix_ms))
+    });
+    now + wait.clamp(PUSH_POLL, REFRESH_RECHECK)
+}
+
 /// Pushes the person's newer single-keeper sign-ins up one link.
 pub struct SignInPusher {
     /// Daemon state, for the plugins' credential declarations.
@@ -61,6 +119,8 @@ pub struct SignInPusher {
     pub library_id: String,
     /// The link's client.
     pub handle: HostClientHandle,
+    /// When each kept account is next due a refresh check.
+    pub schedule: RefreshSchedule,
 }
 
 /// What one pass did.
@@ -150,10 +210,13 @@ impl SignInPusher {
         };
         let shareable =
             crate::node_api::branch::shareable_plugin_keys(&self.state, &self.library).await;
+        let wanted = self.refreshes_wanted().await;
         for share in shares {
             if shareable.contains(&share.plugin_key) {
                 continue;
             }
+            let key = (share.plugin_key.clone(), share.account_id.clone());
+            self.refresh_ahead(&key, wanted.contains(&key)).await;
             self.push_share(&share, person, &mut pass).await?;
         }
         Ok(pass)
@@ -308,5 +371,131 @@ impl SignInPusher {
             Err(OwnerCallError::Lost | OwnerCallError::Unavailable) => pass.retry += 1,
         }
         Ok(())
+    }
+
+    /// The accounts the library asks this branch to refresh now
+    /// (`accounts.refresh_requests`); empty when it cannot be asked, as
+    /// the accounts are refreshed ahead of expiry anyway.
+    pub(crate) async fn refreshes_wanted(&self) -> BTreeSet<(String, String)> {
+        match tokio::time::timeout(PUSH_TIMEOUT, self.handle.refreshes_wanted()).await {
+            Ok(Ok(accounts)) => accounts
+                .into_iter()
+                .map(|account| (account.plugin_key, account.account_id))
+                .collect(),
+            Ok(Err(OwnerCallError::Refused(reason))) => {
+                tracing::debug!(library_id = %self.library_id, %reason, "the library did not list sign-ins to refresh");
+                BTreeSet::new()
+            }
+            Ok(Err(OwnerCallError::Lost | OwnerCallError::Unavailable)) | Err(_) => BTreeSet::new(),
+        }
+    }
+
+    /// Refreshes one kept account's sign-in here when it is due: always
+    /// when the library asked (`wanted`), otherwise when its access token
+    /// expires within [`REFRESH_AHEAD`]. The storefront stores what the
+    /// store hands back, and the pass then pushes it. A storefront that
+    /// cannot refresh on request is skipped; a failure is logged and the
+    /// account is tried again after [`REFRESH_RECHECK`].
+    pub async fn refresh_ahead(&self, key: &(String, String), wanted: bool) {
+        let now = Instant::now();
+        if !wanted && !self.schedule.due(key, now) {
+            return;
+        }
+        let (plugin_key, account_id) = (key.0.as_str(), key.1.as_str());
+        let source = self
+            .state
+            .sources
+            .read()
+            .await
+            .routed()
+            .into_iter()
+            .find(|source| source.plugin_key() == plugin_key);
+        let Some(source) = source else {
+            self.schedule.set(key.clone(), now + REFRESH_RECHECK);
+            return;
+        };
+        let scope = bookclerk_source::source_scope(&self.library, source.as_ref());
+        // The library found the sign-in expired: refresh whatever it says.
+        let within = if wanted { Duration::MAX } else { REFRESH_AHEAD };
+        let refreshed = tokio::time::timeout(
+            REFRESH_TIMEOUT,
+            source.refresh_credentials(&scope, account_id, within),
+        )
+        .await;
+        let now_unix_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+        let next = match refreshed {
+            Ok(Ok(Some(done))) => {
+                if done.refreshed {
+                    tracing::info!(
+                        library_id = %self.library_id,
+                        %plugin_key,
+                        account_id,
+                        asked = wanted,
+                        "refreshed a kept store sign-in ahead of the library"
+                    );
+                }
+                next_check(now, now_unix_ms, done.valid_until_unix_ms)
+            }
+            Ok(Ok(None)) => now + REFRESH_RECHECK,
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    library_id = %self.library_id,
+                    %plugin_key,
+                    account_id,
+                    error = %err,
+                    "could not refresh a kept store sign-in; trying again later"
+                );
+                now + REFRESH_RECHECK
+            }
+            Err(_) => {
+                tracing::warn!(
+                    library_id = %self.library_id,
+                    %plugin_key,
+                    account_id,
+                    "refreshing a kept store sign-in timed out; trying again later"
+                );
+                now + REFRESH_RECHECK
+            }
+        };
+        self.schedule.set(key.clone(), next);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_sign_in_is_checked_ahead_of_expiry_within_bounds() {
+        let now = Instant::now();
+        let unix = 1_000_000_000_000_u64;
+        let hour = 60 * 60 * 1000;
+        // An hour left: checked 30 minutes before it lapses, capped at the
+        // recheck interval.
+        assert_eq!(
+            next_check(now, unix, Some(unix + hour)),
+            now + REFRESH_RECHECK
+        );
+        // 40 minutes left: checked in ten minutes.
+        assert_eq!(
+            next_check(now, unix, Some(unix + 40 * 60 * 1000)),
+            now + Duration::from_secs(10 * 60)
+        );
+        // Already inside the window, or expired: not before the next pass.
+        assert_eq!(next_check(now, unix, Some(unix + 60_000)), now + PUSH_POLL);
+        assert_eq!(next_check(now, unix, Some(unix - hour)), now + PUSH_POLL);
+        // No expiry said: the recheck interval.
+        assert_eq!(next_check(now, unix, None), now + REFRESH_RECHECK);
+    }
+
+    #[test]
+    fn an_account_is_due_until_scheduled_and_again_once_its_time_passes() {
+        let schedule = RefreshSchedule::default();
+        let key = ("p".to_string(), "a".to_string());
+        let now = Instant::now();
+        assert!(schedule.due(&key, now));
+        schedule.set(key.clone(), now + Duration::from_secs(60));
+        assert!(!schedule.due(&key, now));
+        assert!(schedule.due(&key, now + Duration::from_secs(60)));
     }
 }

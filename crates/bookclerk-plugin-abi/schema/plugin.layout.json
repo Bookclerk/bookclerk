@@ -9,7 +9,7 @@
     "AccountCredential": {
       "name": "AccountCredential",
       "file": "plugin.capnp",
-      "dataWords": 0,
+      "dataWords": 1,
       "pointerCount": 2,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -31,6 +31,15 @@
             "kind": "data"
           },
           "offset": 1
+        },
+        {
+          "name": "refreshKeptElsewhere",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
         }
       ]
     },
@@ -3336,6 +3345,46 @@
           "type": {
             "kind": "struct",
             "name": "QualityOffersReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.refreshCredentials$Params": {
+      "name": "ContentSource.refreshCredentials$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "RefreshCredentialsParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.refreshCredentials$Results": {
+      "name": "ContentSource.refreshCredentials$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "RefreshCredentialsReply"
           },
           "offset": 0
         }
@@ -6999,7 +7048,7 @@
     "FetchTitleParams": {
       "name": "FetchTitleParams",
       "file": "plugin.capnp",
-      "dataWords": 0,
+      "dataWords": 1,
       "pointerCount": 7,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -7068,6 +7117,15 @@
             "name": "FetchOptions"
           },
           "offset": 6
+        },
+        {
+          "name": "refreshKeptElsewhere",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
         }
       ]
     },
@@ -14832,7 +14890,7 @@
     "QualityOffersParams": {
       "name": "QualityOffersParams",
       "file": "plugin.capnp",
-      "dataWords": 0,
+      "dataWords": 1,
       "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -14886,6 +14944,15 @@
             "name": "FetchOptions"
           },
           "offset": 4
+        },
+        {
+          "name": "refreshKeptElsewhere",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
         }
       ]
     },
@@ -15393,6 +15460,111 @@
           "type": {
             "kind": "struct",
             "name": "ByteRange"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "RefreshCredentialsParams": {
+      "name": "RefreshCredentialsParams",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "accountId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "credentials",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 1
+        },
+        {
+          "name": "sourceConfig",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ExtensibleConfig"
+          },
+          "offset": 2
+        },
+        {
+          "name": "refreshWithinMs",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "RefreshCredentialsReply": {
+      "name": "RefreshCredentialsReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "RefreshCredentialsResult"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "RefreshCredentialsResult": {
+      "name": "RefreshCredentialsResult",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "refreshedCredentials",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 0
+        },
+        {
+          "name": "validUntilUnixMs",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
           },
           "offset": 0
         }
@@ -19192,6 +19364,12 @@
           "ordinal": 15,
           "params": "ContentSource.qualityOffers$Params",
           "results": "ContentSource.qualityOffers$Results"
+        },
+        {
+          "name": "refreshCredentials",
+          "ordinal": 16,
+          "params": "ContentSource.refreshCredentials$Params",
+          "results": "ContentSource.refreshCredentials$Results"
         }
       ]
     },

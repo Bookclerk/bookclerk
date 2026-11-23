@@ -1259,6 +1259,24 @@ export interface ContentSourceQualityOffersResults {
 }
 
 /**
+ * Params envelope of `ContentSource.refreshCredentials`.
+ *
+ * @internal
+ */
+export interface ContentSourceRefreshCredentialsParams {
+  params: T.RefreshCredentialsParams;
+}
+
+/**
+ * Results envelope of `ContentSource.refreshCredentials`.
+ *
+ * @internal
+ */
+export interface ContentSourceRefreshCredentialsResults {
+  result: T.RefreshCredentialsReply;
+}
+
+/**
  * Params envelope of `RemoteLibrary.health`.
  *
  * @internal
@@ -5824,23 +5842,25 @@ export const LoginStartReplyCodec: StructCodec<T.LoginStartReply> = {
 };
 
 /**
- * Wire codec for `AccountCredential` (0 data words, 2 pointers).
+ * Wire codec for `AccountCredential` (1 data words, 2 pointers).
  *
  * @internal
  */
 export const AccountCredentialCodec: StructCodec<T.AccountCredential> = {
-  dataWords: 0,
+  dataWords: 1,
   pointerCount: 2,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.accountId ?? "");
     s.setData(1, v.credentials ?? EMPTY_BYTES);
+    s.setBool(0, v.refreshKeptElsewhere ?? false);
   },
   read(s, caps) {
     void caps;
     return {
       accountId: s.getText(0),
       credentials: s.getData(1),
+      refreshKeptElsewhere: s.getBool(0),
     };
   },
 };
@@ -5860,7 +5880,7 @@ export const ScanParamsCodec: StructCodec<T.ScanParams> = {
     s.setBool(32, v.importEpisodes ?? false);
     s.setBool(33, v.importPlusTitles ?? false);
     if (v.credential != null) {
-      AccountCredentialCodec.write(s.initStruct(2, 0, 2), v.credential, caps);
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
     }
     s.setText(3, v.cursor ?? "");
     s.setText(4, v.syncToken ?? "");
@@ -5872,7 +5892,7 @@ export const ScanParamsCodec: StructCodec<T.ScanParams> = {
       pageSize: s.getUint32(0),
       importEpisodes: s.getBool(32),
       importPlusTitles: s.getBool(33),
-      credential: AccountCredentialCodec.read(s.getStruct(2, 0, 2), caps),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps),
       cursor: s.getText(3),
       syncToken: s.getText(4),
     };
@@ -6249,12 +6269,12 @@ export const FetchOptionsCodec: StructCodec<T.FetchOptions> = {
 };
 
 /**
- * Wire codec for `FetchTitleParams` (0 data words, 7 pointers).
+ * Wire codec for `FetchTitleParams` (1 data words, 7 pointers).
  *
  * @internal
  */
 export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
-  dataWords: 0,
+  dataWords: 1,
   pointerCount: 7,
   write(s, v, caps) {
     s.setText(0, v.pluginDataDir ?? "");
@@ -6270,6 +6290,7 @@ export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
     if (v.fetch != null) {
       FetchOptionsCodec.write(s.initStruct(6, 1, 4), v.fetch, caps);
     }
+    s.setBool(0, v.refreshKeptElsewhere ?? false);
   },
   read(s, caps) {
     const out: T.FetchTitleParams = {
@@ -6279,6 +6300,7 @@ export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
       cacheDir: s.getText(3),
       sourceConfig: ExtensibleConfigCodec.read(s.getStruct(5, 1, 2), caps),
       fetch: FetchOptionsCodec.read(s.getStruct(6, 1, 4), caps),
+      refreshKeptElsewhere: s.getBool(0),
     };
     const credentialsValue = s.getData(4);
     if (!(credentialsValue.length === 0)) {
@@ -7367,12 +7389,12 @@ export const QualityOfferCodec: StructCodec<T.QualityOffer> = {
 };
 
 /**
- * Wire codec for `QualityOffersParams` (0 data words, 5 pointers).
+ * Wire codec for `QualityOffersParams` (1 data words, 5 pointers).
  *
  * @internal
  */
 export const QualityOffersParamsCodec: StructCodec<T.QualityOffersParams> = {
-  dataWords: 0,
+  dataWords: 1,
   pointerCount: 5,
   write(s, v, caps) {
     s.setText(0, v.accountId ?? "");
@@ -7386,6 +7408,7 @@ export const QualityOffersParamsCodec: StructCodec<T.QualityOffersParams> = {
     if (v.fetch != null) {
       FetchOptionsCodec.write(s.initStruct(4, 1, 4), v.fetch, caps);
     }
+    s.setBool(0, v.refreshKeptElsewhere ?? false);
   },
   read(s, caps) {
     const out: T.QualityOffersParams = {
@@ -7393,6 +7416,7 @@ export const QualityOffersParamsCodec: StructCodec<T.QualityOffersParams> = {
       sourceConfig: ExtensibleConfigCodec.read(s.getStruct(2, 1, 2), caps),
       titleIds: s.getTextList(3),
       fetch: FetchOptionsCodec.read(s.getStruct(4, 1, 4), caps),
+      refreshKeptElsewhere: s.getBool(0),
     };
     const credentialsValue = s.getData(1);
     if (!(credentialsValue.length === 0)) {
@@ -11449,6 +11473,104 @@ export const ProvisionReplyCodec: StructCodec<T.ProvisionReply> = {
 };
 
 /**
+ * Wire codec for `RefreshCredentialsParams` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const RefreshCredentialsParamsCodec: StructCodec<T.RefreshCredentialsParams> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.accountId ?? "");
+    s.setData(1, v.credentials ?? EMPTY_BYTES);
+    if (v.sourceConfig != null) {
+      ExtensibleConfigCodec.write(s.initStruct(2, 1, 2), v.sourceConfig, caps);
+    }
+    s.setUint64(0, BigInt(v.refreshWithinMs ?? 0));
+  },
+  read(s, caps) {
+    return {
+      accountId: s.getText(0),
+      credentials: s.getData(1),
+      sourceConfig: ExtensibleConfigCodec.read(s.getStruct(2, 1, 2), caps),
+      refreshWithinMs: Number(s.getUint64(0)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `RefreshCredentialsResult` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const RefreshCredentialsResultCodec: StructCodec<T.RefreshCredentialsResult> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.refreshedCredentials !== undefined) {
+      s.setData(0, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+    if (v.validUntilUnixMs !== undefined) {
+      s.setUint64(0, BigInt(v.validUntilUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.RefreshCredentialsResult = {
+    };
+    const refreshedCredentialsValue = s.getData(0);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    const validUntilUnixMsValue = Number(s.getUint64(0));
+    if (!(validUntilUnixMsValue === 0)) {
+      out.validUntilUnixMs = validUntilUnixMsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `RefreshCredentialsReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const RefreshCredentialsReplyCodec: StructCodec<T.RefreshCredentialsReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          RefreshCredentialsResultCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("RefreshCredentialsReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: RefreshCredentialsResultCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("RefreshCredentialsReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `DeprovisionRequest` (0 data words, 1 pointers).
  *
  * @internal
@@ -14979,12 +15101,12 @@ export const ContentSourceFetchTitleParamsCodec: StructCodec<ContentSourceFetchT
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      FetchTitleParamsCodec.write(s.initStruct(0, 0, 7), v.params, caps);
+      FetchTitleParamsCodec.write(s.initStruct(0, 1, 7), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: FetchTitleParamsCodec.read(s.getStruct(0, 0, 7), caps),
+      params: FetchTitleParamsCodec.read(s.getStruct(0, 1, 7), caps),
     };
   },
 };
@@ -15499,12 +15621,12 @@ export const ContentSourceQualityOffersParamsCodec: StructCodec<ContentSourceQua
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      QualityOffersParamsCodec.write(s.initStruct(0, 0, 5), v.params, caps);
+      QualityOffersParamsCodec.write(s.initStruct(0, 1, 5), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: QualityOffersParamsCodec.read(s.getStruct(0, 0, 5), caps),
+      params: QualityOffersParamsCodec.read(s.getStruct(0, 1, 5), caps),
     };
   },
 };
@@ -15525,6 +15647,46 @@ export const ContentSourceQualityOffersResultsCodec: StructCodec<ContentSourceQu
   read(s, caps) {
     return {
       result: QualityOffersReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.refreshCredentials` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceRefreshCredentialsParamsCodec: StructCodec<ContentSourceRefreshCredentialsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      RefreshCredentialsParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: RefreshCredentialsParamsCodec.read(s.getStruct(0, 1, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.refreshCredentials` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceRefreshCredentialsResultsCodec: StructCodec<ContentSourceRefreshCredentialsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      RefreshCredentialsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: RefreshCredentialsReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

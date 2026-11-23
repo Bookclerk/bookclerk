@@ -97,12 +97,17 @@
 //!   non-empty authority of printable ASCII with no `/`, `?`, `#` or `@`,
 //!   at most 255 bytes in all. Checked byte by byte here, since the library
 //!   stores it and shows it as the branch's address.
+//! - an `accounts.refresh_wanted` frame a branch would accept
+//!   (`refresh_wanted_problem` finds nothing) names at most 256 accounts,
+//!   each once, with a plugin key and an account id of 1 to 256 bytes free
+//!   of control characters. Checked character by character here, since
+//!   the branch looks each up among the accounts it keeps.
 
 use std::collections::BTreeSet;
 
 use bookclerk_node_proto::{
     claimed_problem, copy_grant_problem, copy_granted_problem, deployments_page_problem,
-    finish_problem, found_problem, questions_problem, scan_pass_end_problem, scan_removed_problem,
+    finish_problem, found_problem, questions_problem, refresh_wanted_problem, scan_pass_end_problem, scan_removed_problem,
     target_destinations_problem, window_page_problem, Availability, Body, BranchOrigin,
     CopyGrantedFrame, CopyRole, Frame, LookupScheme, LookupWork, WindowCursor, FRAME_VERSION,
     MAX_BRANCH_ORIGIN_BYTES, MAX_CALL_NUMBER_BYTES, MAX_FRAME_BYTES,
@@ -210,6 +215,7 @@ pub fn check(data: &[u8]) {
     check_scan_reports(&frame.body);
     check_copies(&frame.body);
     check_heartbeat(&frame.body);
+    check_refresh_wanted(&frame.body);
     let text_again = frame.to_text();
     // Serializing can lengthen an opaque JSON field (`1e9` is written out
     // in full), past the limit the parser enforces: such a frame is never
@@ -772,6 +778,35 @@ fn check_catalog_refs(body: &Body) {
         assert!(
             !reference.store.is_empty(),
             "an empty store accepted in {reference:?}"
+        );
+    }
+}
+
+/// The `accounts.refresh_wanted` invariants on an accepted account list.
+fn check_refresh_wanted(body: &Body) {
+    let Body::AccountsRefreshWanted { accounts } = body else {
+        return;
+    };
+    if refresh_wanted_problem(accounts).is_some() {
+        return;
+    }
+    assert!(accounts.len() <= 256, "too many accounts accepted");
+    let mut seen = BTreeSet::new();
+    for account in accounts {
+        for field in [&account.plugin_key, &account.account_id] {
+            assert!(
+                !field.is_empty() && field.len() <= 256,
+                "field length {} accepted",
+                field.len()
+            );
+            assert!(
+                !field.chars().any(|c| c.is_control()),
+                "control character accepted in {field:?}"
+            );
+        }
+        assert!(
+            seen.insert((&account.plugin_key, &account.account_id)),
+            "an account named twice was accepted"
         );
     }
 }

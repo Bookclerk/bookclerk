@@ -316,6 +316,7 @@ pub fn host_job_bindings(
                 ctx.secrets.get(secret).map(|value| AccountCredential {
                     account_id: secret.account_id.clone(),
                     credentials: value.expose().to_vec(),
+                    refresh_kept_elsewhere: false,
                 })
             })
             .collect()

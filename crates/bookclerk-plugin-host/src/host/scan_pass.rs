@@ -110,6 +110,11 @@ pub(crate) async fn run_pass(
         }
         let page = match io.page(&cursor, &token).await {
             Ok(page) => page,
+            // An expired sign-in the guest may not refresh: restarting the
+            // pass would only be refused again (the keeper was asked).
+            Err(err) if err.is_refresh_kept_elsewhere() => {
+                return Err(bookclerk_source::SourceError::Auth(err.message));
+            }
             Err(err) if !restarted && err.code == PluginErrorCode::InvalidCursor => {
                 tracing::warn!(account_id, error = %err, "scan cursor refused; restarting as a full pass");
                 restarted = true;

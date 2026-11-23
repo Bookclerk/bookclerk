@@ -125,6 +125,10 @@ pub enum ApiError {
     /// The account has no refresh token to renew the access token with.
     #[error("no refresh token available to refresh the access token")]
     NoRefreshToken,
+    /// The access token has expired and this client may not renew it
+    /// ([`ClientBuilder::forbid_token_refresh`]).
+    #[error("the access token has expired and another install keeps it fresh")]
+    TokenRefreshForbidden,
     /// The token refresh endpoint answered with an error status.
     #[error("token refresh failed with HTTP status {0}")]
     TokenRefresh(StatusCode),
@@ -204,6 +208,8 @@ pub struct Client {
     device_serial: Option<String>,
     api_base_override: Option<Url>,
     auth_base_override: Option<Url>,
+    /// Never renew the access token at Audible (another install keeps it).
+    token_refresh_forbidden: bool,
 }
 
 /// Builder for [`Client`].
@@ -212,6 +218,7 @@ pub struct ClientBuilder {
     country_code: Option<String>,
     api_base_override: Option<Url>,
     auth_base_override: Option<Url>,
+    token_refresh_forbidden: bool,
 }
 
 impl ClientBuilder {
@@ -233,6 +240,15 @@ impl ClientBuilder {
     /// against a mock server only.
     pub fn auth_base_override(mut self, url: Url) -> Self {
         self.auth_base_override = Some(url);
+        self
+    }
+
+    /// Never renews the access token at Audible: once it expires, calls
+    /// that need it fail with [`ApiError::TokenRefreshForbidden`]. For an
+    /// account whose sign-in another install keeps fresh, so the two never
+    /// both refresh it.
+    pub fn forbid_token_refresh(mut self, forbid: bool) -> Self {
+        self.token_refresh_forbidden = forbid;
         self
     }
 
@@ -267,6 +283,7 @@ impl ClientBuilder {
             device_serial,
             api_base_override: self.api_base_override,
             auth_base_override: self.auth_base_override,
+            token_refresh_forbidden: self.token_refresh_forbidden,
         })
     }
 }
@@ -279,6 +296,7 @@ impl Client {
             country_code: None,
             api_base_override: None,
             auth_base_override: None,
+            token_refresh_forbidden: false,
         }
     }
 
@@ -470,12 +488,42 @@ impl Client {
         self.perform_token_refresh(&mut auth).await
     }
 
+    /// Renews the access token when it is missing or expires within
+    /// `within_secs` seconds, writing the auth file back, and reports
+    /// whether it renewed and when the token now held expires (Unix epoch
+    /// seconds, when known). Used by the install that keeps an account's
+    /// sign-in to refresh it ahead of expiry.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refresh error, or [`ApiError::TokenRefreshForbidden`]
+    /// for a client that may not refresh.
+    pub async fn refresh_access_token_within(
+        &self,
+        within_secs: f64,
+    ) -> Result<(bool, Option<f64>), ApiError> {
+        let mut auth = self.auth.lock().await;
+        let now = crate::timefmt::now_unix();
+        let fresh = auth.access_token().is_some()
+            && auth
+                .expires()
+                .is_some_and(|expires| expires - now > within_secs);
+        if fresh {
+            return Ok((false, auth.expires()));
+        }
+        self.perform_token_refresh(&mut auth).await?;
+        Ok((true, auth.expires()))
+    }
+
     /// The actual refresh: exchanges the refresh token for a fresh access
     /// token, stores it and writes back. The caller holds the auth lock.
     async fn perform_token_refresh(
         &self,
         auth: &mut Authenticator,
     ) -> Result<SecretString, ApiError> {
+        if self.token_refresh_forbidden {
+            return Err(ApiError::TokenRefreshForbidden);
+        }
         let refresh_token = auth
             .refresh_token()
             .cloned()

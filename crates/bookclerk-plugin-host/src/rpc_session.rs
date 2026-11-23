@@ -2332,6 +2332,9 @@ fn map_abi(err: bookclerk_plugin_sdk::PluginError) -> PluginError {
             message: err.message,
         };
     }
+    if err.is_refresh_kept_elsewhere() {
+        return PluginError::RefreshKeptElsewhere(err.message);
+    }
     PluginError::from_abi_error(err)
 }
 
@@ -2380,6 +2383,9 @@ pub(crate) fn host_err_to_abi(err: PluginError) -> bookclerk_plugin_abi::PluginE
             message,
             retry_after,
         } => bookclerk_plugin_abi::PluginError::rate_limited(message, retry_after),
+        PluginError::RefreshKeptElsewhere(message) => {
+            bookclerk_plugin_abi::PluginError::refresh_kept_elsewhere(message)
+        }
         other => bookclerk_plugin_abi::PluginError::internal(other.to_string()),
     }
 }
@@ -5334,6 +5340,23 @@ fn meta_to_probe(meta: ObjectMetadata) -> bookclerk_storage::Result<ObjectProbe>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_refresh_keeps_its_reason_across_the_session() {
+        let abi = bookclerk_plugin_abi::PluginError::refresh_kept_elsewhere("expired");
+        let host = map_abi(abi);
+        assert!(
+            matches!(&host, PluginError::RefreshKeptElsewhere(message) if message == "expired"),
+            "{host:?}"
+        );
+        assert!(host_err_to_abi(host).is_refresh_kept_elsewhere());
+        // A plain unauthorized stays a plain ABI error.
+        let plain = map_abi(bookclerk_plugin_abi::PluginError::new(
+            bookclerk_plugin_abi::PluginErrorCode::Unauthorized,
+            "no",
+        ));
+        assert!(matches!(plain, PluginError::Abi { .. }), "{plain:?}");
+    }
 
     #[test]
     fn guest_error_details_survive_the_host_error_type() {

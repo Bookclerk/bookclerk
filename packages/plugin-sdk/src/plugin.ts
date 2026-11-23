@@ -168,6 +168,8 @@ import type {
   PurchaseHintsParams,
   QualityOffersParams,
   QualityOffersResult,
+  RefreshCredentialsParams,
+  RefreshCredentialsResult,
   QueueMessage as WireQueueMessage,
   QueueSendOk,
   RevokeAccountParams,
@@ -2484,6 +2486,7 @@ const STOREFRONT_METHODS = Object.freeze([
   "catalogDetail",
   "revokeAccount",
   "qualityOffers",
+  "refreshCredentials",
   "diagnose",
   "health",
 ]);
@@ -2683,6 +2686,20 @@ export class StorefrontEntrypoint<
    */
   qualityOffers(_params: QualityOffersParams): Promise<QualityOffersResult> {
     return Promise.reject(unsupported("qualityOffers"));
+  }
+  /**
+   * Refresh one account's sign-in now when its access token expires within
+   * `refreshWithinMs`, and say until when it is good. The install that keeps
+   * a single-keeper account calls this ahead of expiry so the libraries it
+   * shares the account with get the new sign-in before the old one lapses.
+   * It must not license or download anything. The default rejects as
+   * unsupported.
+   *
+   * @param _params - Account, its credentials, settings and the refresh window.
+   * @returns The refreshed credentials (empty when nothing changed) and their expiry.
+   */
+  refreshCredentials(_params: RefreshCredentialsParams): Promise<RefreshCredentialsResult> {
+    return Promise.reject(unsupported("refreshCredentials"));
   }
   /**
    * Operator-facing diagnostic lines.

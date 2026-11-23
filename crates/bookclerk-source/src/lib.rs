@@ -28,6 +28,17 @@ pub use bookclerk_storefront::{
     SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords,
 };
 pub use fetch::FetchOptions;
+
+/// What [`ContentSource::refresh_credentials`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CredentialRefresh {
+    /// True when the store issued new credentials; they replace the
+    /// stored ones unless a newer sign-in landed meanwhile.
+    pub refreshed: bool,
+    /// When the access token now held expires, UTC Unix milliseconds;
+    /// `None` when the store does not say.
+    pub valid_until_unix_ms: Option<u64>,
+}
 pub use options::DownloadOptions;
 pub use registry::SourceRegistry;
 pub use traits::{revoke_credentials_default, source_scope, ContentSource, PortalAuthMode};

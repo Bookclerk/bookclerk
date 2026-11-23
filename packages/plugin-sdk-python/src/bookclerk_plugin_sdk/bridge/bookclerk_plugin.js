@@ -2856,18 +2856,20 @@ var LoginStartReplyCodec = {
   }
 };
 var AccountCredentialCodec = {
-  dataWords: 0,
+  dataWords: 1,
   pointerCount: 2,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.accountId ?? "");
     s.setData(1, v.credentials ?? EMPTY_BYTES);
+    s.setBool(0, v.refreshKeptElsewhere ?? false);
   },
   read(s, caps) {
     void caps;
     return {
       accountId: s.getText(0),
-      credentials: s.getData(1)
+      credentials: s.getData(1),
+      refreshKeptElsewhere: s.getBool(0)
     };
   }
 };
@@ -2881,7 +2883,7 @@ var ScanParamsCodec = {
     s.setBool(32, v.importEpisodes ?? false);
     s.setBool(33, v.importPlusTitles ?? false);
     if (v.credential != null) {
-      AccountCredentialCodec.write(s.initStruct(2, 0, 2), v.credential, caps);
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
     }
     s.setText(3, v.cursor ?? "");
     s.setText(4, v.syncToken ?? "");
@@ -2893,7 +2895,7 @@ var ScanParamsCodec = {
       pageSize: s.getUint32(0),
       importEpisodes: s.getBool(32),
       importPlusTitles: s.getBool(33),
-      credential: AccountCredentialCodec.read(s.getStruct(2, 0, 2), caps),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps),
       cursor: s.getText(3),
       syncToken: s.getText(4)
     };
@@ -3203,7 +3205,7 @@ var FetchOptionsCodec = {
   }
 };
 var FetchTitleParamsCodec = {
-  dataWords: 0,
+  dataWords: 1,
   pointerCount: 7,
   write(s, v, caps) {
     s.setText(0, v.pluginDataDir ?? "");
@@ -3219,6 +3221,7 @@ var FetchTitleParamsCodec = {
     if (v.fetch != null) {
       FetchOptionsCodec.write(s.initStruct(6, 1, 4), v.fetch, caps);
     }
+    s.setBool(0, v.refreshKeptElsewhere ?? false);
   },
   read(s, caps) {
     const out = {
@@ -3227,7 +3230,8 @@ var FetchTitleParamsCodec = {
       titleId: s.getText(2),
       cacheDir: s.getText(3),
       sourceConfig: ExtensibleConfigCodec.read(s.getStruct(5, 1, 2), caps),
-      fetch: FetchOptionsCodec.read(s.getStruct(6, 1, 4), caps)
+      fetch: FetchOptionsCodec.read(s.getStruct(6, 1, 4), caps),
+      refreshKeptElsewhere: s.getBool(0)
     };
     const credentialsValue = s.getData(4);
     if (!(credentialsValue.length === 0)) {
@@ -4164,7 +4168,7 @@ var QualityOfferCodec = {
   }
 };
 var QualityOffersParamsCodec = {
-  dataWords: 0,
+  dataWords: 1,
   pointerCount: 5,
   write(s, v, caps) {
     s.setText(0, v.accountId ?? "");
@@ -4178,13 +4182,15 @@ var QualityOffersParamsCodec = {
     if (v.fetch != null) {
       FetchOptionsCodec.write(s.initStruct(4, 1, 4), v.fetch, caps);
     }
+    s.setBool(0, v.refreshKeptElsewhere ?? false);
   },
   read(s, caps) {
     const out = {
       accountId: s.getText(0),
       sourceConfig: ExtensibleConfigCodec.read(s.getStruct(2, 1, 2), caps),
       titleIds: s.getTextList(3),
-      fetch: FetchOptionsCodec.read(s.getStruct(4, 1, 4), caps)
+      fetch: FetchOptionsCodec.read(s.getStruct(4, 1, 4), caps),
+      refreshKeptElsewhere: s.getBool(0)
     };
     const credentialsValue = s.getData(1);
     if (!(credentialsValue.length === 0)) {
@@ -6489,6 +6495,85 @@ var ProvisionReplyCodec = {
     }
   }
 };
+var RefreshCredentialsParamsCodec = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.accountId ?? "");
+    s.setData(1, v.credentials ?? EMPTY_BYTES);
+    if (v.sourceConfig != null) {
+      ExtensibleConfigCodec.write(s.initStruct(2, 1, 2), v.sourceConfig, caps);
+    }
+    s.setUint64(0, BigInt(v.refreshWithinMs ?? 0));
+  },
+  read(s, caps) {
+    return {
+      accountId: s.getText(0),
+      credentials: s.getData(1),
+      sourceConfig: ExtensibleConfigCodec.read(s.getStruct(2, 1, 2), caps),
+      refreshWithinMs: Number(s.getUint64(0))
+    };
+  }
+};
+var RefreshCredentialsResultCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.refreshedCredentials !== void 0) {
+      s.setData(0, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+    if (v.validUntilUnixMs !== void 0) {
+      s.setUint64(0, BigInt(v.validUntilUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {};
+    const refreshedCredentialsValue = s.getData(0);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    const validUntilUnixMsValue = Number(s.getUint64(0));
+    if (!(validUntilUnixMsValue === 0)) {
+      out.validUntilUnixMs = validUntilUnixMsValue;
+    }
+    return out;
+  }
+};
+var RefreshCredentialsReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          RefreshCredentialsResultCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("RefreshCredentialsReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: RefreshCredentialsResultCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("RefreshCredentialsReply", disc);
+    }
+  }
+};
 var DeprovisionRequestCodec = {
   dataWords: 0,
   pointerCount: 1,
@@ -8387,12 +8472,12 @@ var ContentSourceFetchTitleParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      FetchTitleParamsCodec.write(s.initStruct(0, 0, 7), v.params, caps);
+      FetchTitleParamsCodec.write(s.initStruct(0, 1, 7), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: FetchTitleParamsCodec.read(s.getStruct(0, 0, 7), caps)
+      params: FetchTitleParamsCodec.read(s.getStruct(0, 1, 7), caps)
     };
   }
 };
@@ -8751,12 +8836,12 @@ var ContentSourceQualityOffersParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      QualityOffersParamsCodec.write(s.initStruct(0, 0, 5), v.params, caps);
+      QualityOffersParamsCodec.write(s.initStruct(0, 1, 5), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: QualityOffersParamsCodec.read(s.getStruct(0, 0, 5), caps)
+      params: QualityOffersParamsCodec.read(s.getStruct(0, 1, 5), caps)
     };
   }
 };
@@ -8771,6 +8856,34 @@ var ContentSourceQualityOffersResultsCodec = {
   read(s, caps) {
     return {
       result: QualityOffersReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceRefreshCredentialsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      RefreshCredentialsParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: RefreshCredentialsParamsCodec.read(s.getStruct(0, 1, 3), caps)
+    };
+  }
+};
+var ContentSourceRefreshCredentialsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      RefreshCredentialsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: RefreshCredentialsReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -11847,7 +11960,8 @@ var METHODS = {
     diagnose: withoutParams("storefront", "diagnose", ContentSourceDiagnoseParamsCodec, ContentSourceDiagnoseResultsCodec, okLines),
     catalogDetail: withParams("storefront", "catalogDetail", ContentSourceCatalogDetailParamsCodec, ContentSourceCatalogDetailResultsCodec, (value) => okValue({ found: value != null, hit: value ?? void 0 })),
     revokeAccount: withParams("storefront", "revokeAccount", ContentSourceRevokeAccountParamsCodec, ContentSourceRevokeAccountResultsCodec, okEmpty),
-    qualityOffers: withParams("storefront", "qualityOffers", ContentSourceQualityOffersParamsCodec, ContentSourceQualityOffersResultsCodec, okPass)
+    qualityOffers: withParams("storefront", "qualityOffers", ContentSourceQualityOffersParamsCodec, ContentSourceQualityOffersResultsCodec, okPass),
+    refreshCredentials: withParams("storefront", "refreshCredentials", ContentSourceRefreshCredentialsParamsCodec, ContentSourceRefreshCredentialsResultsCodec, okPass)
   },
   Destination: {
     head: spec({
@@ -14022,6 +14136,7 @@ var STOREFRONT_METHODS = Object.freeze([
   "catalogDetail",
   "revokeAccount",
   "qualityOffers",
+  "refreshCredentials",
   "diagnose",
   "health"
 ]);
@@ -14202,6 +14317,20 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   qualityOffers(_params) {
     return Promise.reject(unsupported("qualityOffers"));
+  }
+  /**
+   * Refresh one account's sign-in now when its access token expires within
+   * `refreshWithinMs`, and say until when it is good. The install that keeps
+   * a single-keeper account calls this ahead of expiry so the libraries it
+   * shares the account with get the new sign-in before the old one lapses.
+   * It must not license or download anything. The default rejects as
+   * unsupported.
+   *
+   * @param _params - Account, its credentials, settings and the refresh window.
+   * @returns The refreshed credentials (empty when nothing changed) and their expiry.
+   */
+  refreshCredentials(_params) {
+    return Promise.reject(unsupported("refreshCredentials"));
   }
   /**
    * Operator-facing diagnostic lines.

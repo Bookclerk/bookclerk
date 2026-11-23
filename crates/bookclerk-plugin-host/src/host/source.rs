@@ -430,6 +430,40 @@ async fn keep_refreshed_credentials(
     Ok(())
 }
 
+/// Asks the branch that keeps `account_id` for this library to refresh its
+/// sign-in now, after a guest of `plugin` refused the expired sign-in it was
+/// told not to refresh (`refresh_kept_elsewhere`), and returns the sign-in
+/// error the call fails with. A failed request is logged: the keeper still
+/// refreshes ahead of expiry on its own.
+async fn ask_keeper_to_refresh(
+    plugin: &str,
+    scope: &SourceScope,
+    account_id: &str,
+) -> bookclerk_source::SourceError {
+    match scope.request_keeper_refresh(account_id).await {
+        Ok(true) => tracing::info!(
+            plugin,
+            account_id,
+            "the sign-in a branch keeps has expired; asked that branch to refresh it"
+        ),
+        Ok(false) => tracing::warn!(
+            plugin,
+            account_id,
+            "the guest refused a sign-in as kept elsewhere, but no branch keeps it"
+        ),
+        Err(err) => tracing::warn!(
+            plugin,
+            account_id,
+            error = %err,
+            "could not ask the branch that keeps this sign-in to refresh it"
+        ),
+    }
+    bookclerk_source::SourceError::Auth(format!(
+        "the sign-in for account `{account_id}` has expired and is kept by a branch; \
+         that branch was asked to refresh it"
+    ))
+}
+
 /// Credentials handed with a host job, zeroized on drop and never shown by
 /// `Debug`.
 struct HandedCredentials(std::collections::BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>);
@@ -691,6 +725,7 @@ impl ExternalSource {
         opts: &ScanOptions,
         account_id: &str,
         credential: &[u8],
+        refresh_kept_elsewhere: bool,
         cursor: &str,
         sync_token: &str,
     ) -> std::result::Result<bookclerk_plugin_sdk::ScanPage, bookclerk_plugin_sdk::PluginError>
@@ -704,6 +739,7 @@ impl ExternalSource {
             credential: bookclerk_plugin_sdk::AccountCredential {
                 account_id: account_id.to_string(),
                 credentials: credential.to_vec(),
+                refresh_kept_elsewhere,
             },
             cursor: cursor.to_string(),
             sync_token: sync_token.to_string(),
@@ -785,6 +821,42 @@ impl ExternalSource {
             .storefront(call)
             .await
             .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))
+    }
+
+    /// True when the guest must not refresh `account_id`'s sign-in
+    /// (`refreshKeptElsewhere`): a single-keeper storefront's account that a
+    /// branch has taken over for this library
+    /// ([`SourceScope::keeping_branch`]). Handed credentials are the
+    /// owner's to judge, so they are never flagged here.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    async fn refresh_kept_elsewhere(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+    ) -> bookclerk_source::Result<bool> {
+        if self.handed.is_some() || !self.single_keeper {
+            return Ok(false);
+        }
+        Ok(scope
+            .keeping_branch(account_id)
+            .await
+            .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?
+            .is_some())
+    }
+
+    /// Answers a guest that refused an expired sign-in it may not refresh
+    /// (`refresh_kept_elsewhere`): asks the branch that keeps the account to
+    /// refresh it ([`SourceScope::request_keeper_refresh`]) and returns the
+    /// sign-in error the call fails with.
+    async fn ask_keeper_to_refresh(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+    ) -> bookclerk_source::SourceError {
+        ask_keeper_to_refresh(self.id(), scope, account_id).await
     }
 
     /// Credential blob for one account as the guest receives it: the handed
@@ -1022,6 +1094,7 @@ impl ContentSource for ExternalSource {
             source_config: ExtensibleConfig::json(&self.source_config),
             title_ids: title_ids.to_vec(),
             fetch: download.into(),
+            refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
         };
         let mut result = match self
             .session
@@ -1031,6 +1104,9 @@ impl ContentSource for ExternalSource {
             Ok(result) => result,
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
                 return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
+                return Err(self.ask_keeper_to_refresh(scope, account_id).await);
             }
             Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
         };
@@ -1046,6 +1122,58 @@ impl ContentSource for ExternalSource {
             *slot = bookclerk_source::abi::offered_stream(answer);
         }
         Ok(out)
+    }
+
+    async fn refresh_credentials(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        within: std::time::Duration,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::CredentialRefresh>> {
+        // Only the install that keeps a sign-in refreshes it on request.
+        if self.refresh_kept_elsewhere(scope, account_id).await? {
+            return Err(bookclerk_source::SourceError::Auth(format!(
+                "account `{account_id}` is kept by a branch; only that branch refreshes it"
+            )));
+        }
+        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+            return Ok(None);
+        };
+        let sent = credentials.clone();
+        let params = bookclerk_plugin_sdk::RefreshCredentialsParams {
+            account_id: account_id.to_string(),
+            credentials,
+            source_config: ExtensibleConfig::json(&self.source_config),
+            refresh_within_ms: u64::try_from(within.as_millis()).unwrap_or(u64::MAX),
+        };
+        let mut result = match self
+            .session
+            .storefront(move |src| async move { src.refresh_credentials(params).await })
+            .await
+        {
+            Ok(result) => result,
+            Err(crate::PluginError::Abi { code, .. }) if code == "unsupported" => return Ok(None),
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::Abi { code, message }) if code == "unauthorized" => {
+                return Err(bookclerk_source::SourceError::Auth(message));
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        let refreshed = result
+            .refreshed_credentials
+            .take()
+            .filter(|bytes| !bytes.is_empty());
+        let did_refresh = refreshed.is_some();
+        if let Some(refreshed) = refreshed {
+            self.keep_refreshed(Some(scope), account_id, &sent, refreshed)
+                .await?;
+        }
+        Ok(Some(bookclerk_source::CredentialRefresh {
+            refreshed: did_refresh,
+            valid_until_unix_ms: result.valid_until_unix_ms,
+        }))
     }
 
     async fn login(
@@ -1116,10 +1244,12 @@ impl ContentSource for ExternalSource {
                 delta = !start.sync_token.is_empty(),
                 "scan pass starting"
             );
+            let refresh_kept_elsewhere = self.refresh_kept_elsewhere(scope, &account_id).await?;
             let mut io = LibraryPass {
                 source: self,
                 opts: &opts,
                 credential,
+                refresh_kept_elsewhere,
                 ledger: PassLedger {
                     scope,
                     plugin: self.id(),
@@ -1167,6 +1297,7 @@ impl ContentSource for ExternalSource {
             credentials,
             source_config: ExtensibleConfig::json(&self.source_config),
             fetch: (&opts.download).into(),
+            refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
         };
         // The store's "slow down" reaches the acquire as `RateLimited`, so
         // the host pauses automatic downloads on the account instead of
@@ -1186,6 +1317,9 @@ impl ContentSource for ExternalSource {
             Ok(plain) => plain,
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
                 return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
+                return Err(self.ask_keeper_to_refresh(scope, account_id).await);
             }
             Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
         };
@@ -1552,6 +1686,8 @@ struct LibraryPass<'a> {
     opts: &'a ScanOptions,
     /// Its credential blob.
     credential: Vec<u8>,
+    /// A branch keeps the account's sign-in: the guest must not refresh it.
+    refresh_kept_elsewhere: bool,
     /// Where the pass's pages, removals and progress are written.
     ledger: PassLedger<'a>,
 }
@@ -1730,15 +1866,30 @@ impl PassIo for LibraryPass<'_> {
         sync_token: &str,
     ) -> std::result::Result<bookclerk_plugin_sdk::ScanPage, bookclerk_plugin_sdk::PluginError>
     {
-        self.source
+        let page = self
+            .source
             .scan_page(
                 self.opts,
                 &self.ledger.account_id,
                 &self.credential,
+                self.refresh_kept_elsewhere,
                 cursor,
                 sync_token,
             )
-            .await
+            .await;
+        if let Err(err) = &page {
+            if err.is_refresh_kept_elsewhere() {
+                // The pass ends with this error (`run_pass`); the keeper is
+                // asked once here.
+                let _ = ask_keeper_to_refresh(
+                    self.ledger.plugin,
+                    self.ledger.scope,
+                    &self.ledger.account_id,
+                )
+                .await;
+            }
+        }
+        page
     }
 
     async fn write(
@@ -1891,6 +2042,7 @@ impl PassIo for CollectPass<'_> {
                 self.opts,
                 &self.account_id,
                 &self.credential,
+                false,
                 cursor,
                 sync_token,
             )
@@ -2488,6 +2640,7 @@ mod tests {
                 peer: Set(bookclerk_library::control_plane::node_peer("branch")),
                 revision: Set(1),
                 observed: Set(0),
+                refresh_wanted_at: Set(None),
                 updated_at: Set("2026-11-13T00:00:00Z".into()),
             }
             .insert(store.db())
@@ -2531,6 +2684,19 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(stored(&scope).await, serde_json::json!({"token": "v8"}));
+
+        // A guest that refused the expired sign-in as kept elsewhere fails
+        // the call as a sign-in error, and the keeping branch is asked.
+        let err = ask_keeper_to_refresh("echo", &scope, "a1").await;
+        assert!(
+            matches!(err, bookclerk_source::SourceError::Auth(_)),
+            "{err}"
+        );
+        let wanted = bookclerk_library::control_plane::refreshes_wanted_from(&store, "branch")
+            .await
+            .unwrap();
+        assert_eq!(wanted.len(), 1);
+        assert_eq!(wanted[0].account_id, "a1");
     }
 
     #[tokio::test]

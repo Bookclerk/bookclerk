@@ -45,6 +45,7 @@ pub const METHOD_NAMES: &[&str] = &[
     purchase_hint::NAME,
     purchase_hints::NAME,
     quality_offers::NAME,
+    refresh_credentials::NAME,
     list_deals::NAME,
     list_accounts::NAME,
     catalog_detail::NAME,
@@ -424,6 +425,15 @@ pub mod quality_offers {
     pub const NAME: &str = "qualityOffers";
 }
 
+/// Refresh one account's sign-in ahead of its expiry.
+///
+/// Params: [`crate::RefreshCredentialsParams`]. Result:
+/// [`crate::RefreshCredentialsResult`].
+pub mod refresh_credentials {
+    /// Wire method name `"refreshCredentials"`.
+    pub const NAME: &str = "refreshCredentials";
+}
+
 /// List current storefront deals / promotions.
 ///
 /// Params: [`crate::ListDealsParams`].
@@ -563,6 +573,8 @@ pub mod names {
     pub use super::put::NAME as PUT;
     /// Alias of [`super::quality_offers::NAME`] (`"qualityOffers"`).
     pub use super::quality_offers::NAME as QUALITY_OFFERS;
+    /// Alias of [`super::refresh_credentials::NAME`] (`"refreshCredentials"`).
+    pub use super::refresh_credentials::NAME as REFRESH_CREDENTIALS;
     /// Alias of [`super::revoke_account::NAME`] (`"revokeAccount"`).
     pub use super::revoke_account::NAME as REVOKE_ACCOUNT;
     /// Alias of [`super::scan::NAME`] (`"scan"`).

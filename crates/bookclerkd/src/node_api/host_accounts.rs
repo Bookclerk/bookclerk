@@ -38,12 +38,12 @@
 
 use bookclerk_library::control_plane::{
     apply_keeper_update, import_offered_accounts, keeper_reconcile, keeping_branch,
-    load_library_row, load_node, withdraw_person_account, KeeperUpdate,
+    load_library_row, load_node, refreshes_wanted_from, withdraw_person_account, KeeperUpdate,
 };
 use bookclerk_library::{LibraryStore, UserStatus};
 use bookclerk_node_proto::{
     open_account_offer, seal_account_reconcile, AccountBundle, Body, CarriedAccount, Frame,
-    KeeperOutcome, ACCOUNT_BUNDLE_VERSION, MAX_CARRIED_ACCOUNT_ID_BYTES,
+    KeeperOutcome, KeptAccountRef, MAX_REFRESH_WANTED, ACCOUNT_BUNDLE_VERSION, MAX_CARRIED_ACCOUNT_ID_BYTES,
     MAX_CARRIED_PLUGIN_KEY_BYTES,
 };
 use bookclerk_plugin_host::CredentialSharing;
@@ -212,6 +212,39 @@ pub(super) async fn remove(
         tracing::warn!(node_id = %host.node_id, error = %err, "could not audit a branch's removed store connection");
     }
     Ok(Frame::new(id, Body::Accepted {}))
+}
+
+/// `accounts.refresh_requests`: the accounts this branch keeps here whose
+/// sign-in one of this library's own guest calls found expired and asked
+/// the keeper to refresh ([`bookclerk_library::control_plane::request_keeper_refresh`]),
+/// oldest first. Refused for a node with no active owner, since only a
+/// branch that keeps its owner's accounts is asked.
+///
+/// # Errors
+///
+/// Returns a read error.
+pub(super) async fn refresh_requests(
+    library: &LibraryStore,
+    host: &HostContext,
+    id: String,
+) -> bookclerk_library::Result<Frame> {
+    if branch_owner(library, host).await?.is_none() {
+        return Ok(error(id, "refused", "no_owner"));
+    }
+    let accounts = refreshes_wanted_from(library, &host.node_id)
+        .await?
+        .into_iter()
+        .filter(|wanted| {
+            wanted.plugin_key.len() <= MAX_CARRIED_PLUGIN_KEY_BYTES
+                && wanted.account_id.len() <= MAX_CARRIED_ACCOUNT_ID_BYTES
+        })
+        .take(MAX_REFRESH_WANTED)
+        .map(|wanted| KeptAccountRef {
+            plugin_key: wanted.plugin_key,
+            account_id: wanted.account_id,
+        })
+        .collect();
+    Ok(Frame::new(id, Body::AccountsRefreshWanted { accounts }))
 }
 
 /// `accounts.update`: the branch's newest sign-in of one single-keeper

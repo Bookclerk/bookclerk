@@ -368,7 +368,8 @@ fn revision_statements(
     [
         batch::exec(
             &format!(
-                "UPDATE account_credential_revisions SET revision = ?, observed = ?, updated_at = ? \
+                "UPDATE account_credential_revisions SET revision = ?, observed = ?, \
+                 refresh_wanted_at = NULL, updated_at = ? \
                  WHERE plugin_key = ? AND account_id = ? AND peer = ? AND revision < ?{guard_sql}"
             ),
             update,
@@ -383,6 +384,96 @@ fn revision_statements(
             insert,
         ),
     ]
+}
+
+/// Asks the branch that keeps this account for this library to refresh
+/// its sign-in now: one of the library's own guest calls found the access
+/// token expired and, the account being kept elsewhere, could not refresh
+/// it here (`refresh_kept_elsewhere`). Marks the keeper's `node:` row
+/// (`refresh_wanted_at`); the keeper reads the marks over its link
+/// ([`refreshes_wanted_from`]) and the next push that applies clears it.
+///
+/// No lock or check that the keeper is online: it reads the mark whenever
+/// it next connects, and refreshes ahead of expiry on its own anyway.
+///
+/// # Returns
+///
+/// True when a keeper's row was marked (false when no branch has pushed a
+/// sign-in for the account here, so the library still keeps it itself).
+///
+/// # Errors
+///
+/// Returns the write error.
+pub async fn request_keeper_refresh(
+    store: &LibraryStore,
+    plugin_key: &str,
+    account_id: &str,
+) -> Result<bool> {
+    let now = Utc::now().to_rfc3339();
+    let reply = store
+        .execute_host_batch(batch::request(
+            &format!("keeper-refresh-wanted-{}", uuid::Uuid::new_v4()),
+            vec![batch::exec(
+                "UPDATE account_credential_revisions SET refresh_wanted_at = ? \
+                 WHERE plugin_key = ? AND account_id = ? AND peer LIKE 'node:%' \
+                 AND refresh_wanted_at IS NULL",
+                vec![text(&now), text(plugin_key), text(account_id)],
+            )],
+        ))
+        .await?;
+    if batch::rows_affected(&reply, 0) > 0 {
+        return Ok(true);
+    }
+    // Already asked: still a keeper's row.
+    let asked = account_credential_revisions::Entity::find()
+        .filter(account_credential_revisions::Column::PluginKey.eq(plugin_key))
+        .filter(account_credential_revisions::Column::AccountId.eq(account_id))
+        .filter(account_credential_revisions::Column::Peer.starts_with(NODE_PEER))
+        .one(store.db())
+        .await
+        .map_err(LibraryError::Orm)?
+        .is_some();
+    Ok(asked)
+}
+
+/// One account a library asks its keeper branch to refresh
+/// ([`request_keeper_refresh`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshWanted {
+    /// Provenance-qualified plugin key of the storefront.
+    pub plugin_key: String,
+    /// Store account id.
+    pub account_id: String,
+}
+
+/// The accounts this library asks the branch `node_id` to refresh now,
+/// oldest request first, at most one read page ([`read_page`]); the rest
+/// are answered once pushes clear these.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub async fn refreshes_wanted_from(
+    store: &LibraryStore,
+    node_id: &str,
+) -> Result<Vec<RefreshWanted>> {
+    let rows = account_credential_revisions::Entity::find()
+        .filter(account_credential_revisions::Column::Peer.eq(node_peer(node_id)))
+        .filter(account_credential_revisions::Column::RefreshWantedAt.is_not_null())
+        .order_by_asc(account_credential_revisions::Column::RefreshWantedAt)
+        .order_by_asc(account_credential_revisions::Column::PluginKey)
+        .order_by_asc(account_credential_revisions::Column::AccountId)
+        .limit(read_page(store))
+        .all(store.db())
+        .await
+        .map_err(LibraryError::Orm)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| RefreshWanted {
+            plugin_key: row.plugin_key,
+            account_id: row.account_id,
+        })
+        .collect())
 }
 
 /// What [`apply_keeper_update`] did.

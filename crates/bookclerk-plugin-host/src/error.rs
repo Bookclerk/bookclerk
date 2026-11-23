@@ -51,6 +51,11 @@ pub enum PluginError {
         /// How long the backend asked to be left alone, when it said.
         retry_after: Option<std::time::Duration>,
     },
+    /// A single-keeper storefront refused an expired sign-in it was told
+    /// another install keeps (ABI `unauthorized`, `details.reason =
+    /// "refresh_kept_elsewhere"`): it did not refresh it at the store.
+    #[error("unauthorized: {0}")]
+    RefreshKeptElsewhere(String),
     /// Guest ABI error with a preserved wire `code` (including `unknown`).
     #[error("{code}: {message}")]
     Abi {

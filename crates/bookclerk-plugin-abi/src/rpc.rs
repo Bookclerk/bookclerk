@@ -49,7 +49,7 @@ use crate::generated::{
     CatalogDetail, CatalogHits, DiagnoseResult, DownloadResult, DownloadResults, EventPollResult,
     Invocation, MediaDownloadParams, MetadataChapters, MetadataChaptersParams,
     MetadataLookupParams, MetadataRecord, MetadataRecords, MetadataSearchParams, PluginEvent,
-    PublishOk, PurchaseHintResult, PurchaseHintsResult, SourceAccounts, SyncListeningResult,
+    PublishOk, PurchaseHintResult, PurchaseHintsResult, SourceAccounts, SyncListeningResult, read_refresh_credentials_params, read_refresh_credentials_reply, write_refresh_credentials_params, write_refresh_credentials_reply,
 };
 #[cfg(feature = "host")]
 use crate::host_roles::HostAdapterDatabaseSession;
@@ -99,9 +99,9 @@ use crate::{
     EventReadRequest, ExpandCandidatesParams, ExternalUser, FetchTitleParams, ListDealsParams,
     ListeningProgress, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch,
     PluginError, PluginMigration, PluginMigrationOp, PurchaseHint, PurchaseHintParams,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, Result, RevokeAccountParams,
-    ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SourceAccount,
-    MAX_PLUGIN_MIGRATION_ID_BYTES,
+    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
+    RefreshCredentialsResult, Result, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, SourceAccount, MAX_PLUGIN_MIGRATION_ID_BYTES,
 };
 
 use crate::generated::RoundTripFailure;
@@ -3033,6 +3033,16 @@ impl content_source_capnp::Server for ContentSourceServer {
         write_quality_offers_reply(results.get().init_result(), &outcome)
     }
 
+    async fn refresh_credentials(
+        self: Rc<Self>,
+        params: content_source_capnp::RefreshCredentialsParams,
+        mut results: content_source_capnp::RefreshCredentialsResults,
+    ) -> capnp::Result<()> {
+        let params = read_refresh_credentials_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.refresh_credentials(params).await;
+        write_refresh_credentials_reply(results.get().init_result(), &outcome)
+    }
+
     async fn revoke_account(
         self: Rc<Self>,
         params: content_source_capnp::RevokeAccountParams,
@@ -4866,6 +4876,15 @@ impl ContentSource for ContentSourceClient {
         write_quality_offers_params(req.get().init_params(), &params).map_err(from_capnp)?;
         let reply = req.send().promise.await.map_err(from_capnp)?;
         read_quality_offers_reply(reply_result!(reply)).map_err(from_capnp)?
+    }
+    async fn refresh_credentials(
+        &self,
+        params: RefreshCredentialsParams,
+    ) -> Result<RefreshCredentialsResult> {
+        let mut req = self.client.refresh_credentials_request();
+        write_refresh_credentials_params(req.get().init_params(), &params).map_err(from_capnp)?;
+        let reply = req.send().promise.await.map_err(from_capnp)?;
+        read_refresh_credentials_reply(reply_result!(reply)).map_err(from_capnp)?
     }
     async fn revoke_account(&self, params: RevokeAccountParams) -> Result<()> {
         let mut req = self.client.revoke_account_request();
@@ -7374,6 +7393,64 @@ mod tests {
                 refreshed_credentials: Some(br#"{"t":1}"#.to_vec()),
             })
         }
+
+        async fn refresh_credentials(
+            &self,
+            params: crate::RefreshCredentialsParams,
+        ) -> Result<crate::RefreshCredentialsResult> {
+            Ok(crate::RefreshCredentialsResult {
+                refreshed_credentials: (params.refresh_within_ms > 0)
+                    .then(|| br#"{"t":2}"#.to_vec()),
+                valid_until_unix_ms: Some(1_700_000_000_000),
+            })
+        }
+    }
+
+    /// A refresh crosses the wire with its window, its new sign-in and its
+    /// expiry; a store without the method answers `unsupported`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn refresh_credentials_round_trip_over_capnp() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(OfferStore),
+                    }),
+                };
+                let params = crate::RefreshCredentialsParams {
+                    account_id: "a".into(),
+                    credentials: b"{}".to_vec(),
+                    refresh_within_ms: 60_000,
+                    ..crate::RefreshCredentialsParams::default()
+                };
+                let result = client
+                    .refresh_credentials(params.clone())
+                    .await
+                    .expect("refreshed");
+                assert_eq!(
+                    result.refreshed_credentials.as_deref(),
+                    Some(&br#"{"t":2}"#[..])
+                );
+                assert_eq!(result.valid_until_unix_ms, Some(1_700_000_000_000));
+                let still = client
+                    .refresh_credentials(crate::RefreshCredentialsParams::default())
+                    .await
+                    .expect("nothing to refresh");
+                assert!(still.refreshed_credentials.is_none());
+
+                let plain = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(PricingStore { limited: false }),
+                    }),
+                };
+                let err = plain
+                    .refresh_credentials(params)
+                    .await
+                    .expect_err("unsupported");
+                assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+            })
+            .await;
     }
 
     /// Offers cross the wire in order with every stream field, a store
