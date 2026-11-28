@@ -188,6 +188,11 @@ export interface WorkSummary {
   length_minutes?: number | null;
   /** When the newest purchase a store reported happened (ISO-8601). */
   purchased_at?: string | null;
+  /**
+   * Held editions an acquire would still queue (neither acquired, queued
+   * nor downloading); the row offers Acquire while it is above zero.
+   */
+  acquirable_editions?: number;
 }
 
 /** A page of works and the cursor of the next one. */
@@ -1252,21 +1257,23 @@ export async function passkeyRegisterBegin(currentPassword?: string): Promise<{
 /**
  * Finish WebAuthn registration.
  *
- * @param body
- * @returns
+ * @param body - The challenge id, the browser's credential and an optional label.
+ * @returns The ten recovery codes a first second factor brings, shown once;
+ *   `undefined` when the user already had codes.
  */
 export async function passkeyRegisterFinish(body: {
   challenge_id: string;
   credential: Record<string, unknown>;
   name?: string;
-}): Promise<void> {
+}): Promise<string[] | undefined> {
   const res = await fetch("/api/auth/passkeys/register/finish", {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  await parseJson(res);
+  const answer = await parseJson<{ recovery_codes?: string[] }>(res);
+  return answer.recovery_codes;
 }
 
 /**
@@ -2136,16 +2143,46 @@ export async function totpEnrollBegin(currentPassword?: string): Promise<{
  * Confirms the pending TOTP secret with an authenticator code.
  *
  * @param code - Six-digit code from the authenticator app.
- * @returns Resolves when enrollment is confirmed.
+ * @returns The ten recovery codes a first second factor brings, shown once;
+ *   `undefined` when the user already had codes.
  */
-export async function totpEnrollFinish(code: string): Promise<void> {
+export async function totpEnrollFinish(code: string): Promise<string[] | undefined> {
   const res = await fetch("/api/auth/totp/enroll/finish", {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code }),
   });
-  await parseJson(res);
+  const answer = await parseJson<{ recovery_codes?: string[] }>(res);
+  return answer.recovery_codes;
+}
+
+/**
+ * How many unused recovery codes the current user has.
+ *
+ * @returns The count; 0 without a second factor.
+ */
+export async function fetchRecoveryCodeCount(): Promise<number> {
+  const res = await fetch("/api/auth/recovery-codes", { credentials: "include" });
+  const body = await parseJson<{ remaining: number }>(res);
+  return body.remaining;
+}
+
+/**
+ * Makes a new set of ten recovery codes, replacing the current set.
+ *
+ * @param currentPassword - Required when the portal session is older than the reauth window.
+ * @returns The new codes, shown this once.
+ */
+export async function regenerateRecoveryCodes(currentPassword?: string): Promise<string[]> {
+  const res = await fetch("/api/auth/recovery-codes", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(currentPassword ? { current_password: currentPassword } : {}),
+  });
+  const body = await parseJson<{ codes: string[] }>(res);
+  return body.codes;
 }
 
 /**
@@ -5924,6 +5961,110 @@ export async function requestEmailVerification(): Promise<{ mail_id: string }> {
     credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: "{}",
+  });
+  return parseJson(res);
+}
+
+/** The second factor a password-reset link asks for before it sets a password. */
+export type ResetFactor = "none" | "totp" | "passkey";
+
+/**
+ * Whether the sign-in page may offer "Forgot password": account mail is set
+ * up and a test message through it was delivered. Needs no sign-in.
+ *
+ * @returns True when self-service password reset is on.
+ */
+export async function passwordResetAvailable(): Promise<boolean> {
+  const res = await fetch("/api/auth/password-reset", { credentials: "include" });
+  const body = await parseJson<{ available: boolean }>(res);
+  return body.available;
+}
+
+/**
+ * Asks for a password-reset link. The answer is the same whether or not an
+ * account has the address, so it never says whether a mail was sent.
+ *
+ * @param email - The address to send the link to.
+ * @returns Resolves once the library accepted the request.
+ */
+export async function requestPasswordReset(email: string): Promise<void> {
+  const res = await fetch("/api/auth/password-reset", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  await parseJson(res);
+}
+
+/** What a working password-reset link needs to finish. */
+export interface ResetLinkState {
+  /** The second factor finishing the reset asks for. */
+  second_factor: ResetFactor;
+  /** Whether a recovery code may stand in for that factor. */
+  recovery_code: boolean;
+}
+
+/**
+ * Checks a password-reset link without using it up.
+ *
+ * @param token - The token from the link.
+ * @returns The second factor finishing the reset asks for, and whether a
+ *   recovery code may stand in for it.
+ */
+export async function checkPasswordReset(token: string): Promise<ResetLinkState> {
+  const res = await fetch("/api/auth/password-reset/check", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  const body = await parseJson<Partial<ResetLinkState>>(res);
+  return {
+    second_factor: body.second_factor ?? "none",
+    recovery_code: body.recovery_code === true,
+  };
+}
+
+/**
+ * Begins the passkey step of a password reset.
+ *
+ * @param token - The token from the link.
+ * @returns WebAuthn request options for the account's passkeys.
+ */
+export async function passwordResetPasskeyBegin(token: string): Promise<{
+  challenge_id: string;
+  publicKey: Record<string, unknown>;
+}> {
+  const res = await fetch("/api/auth/password-reset/passkey", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  return parseJson(res);
+}
+
+/**
+ * Finishes a password reset: sets the password and signs every device out.
+ *
+ * @param body - The link's token, the new password, and the second factor
+ *   the link asked for (a code or a passkey assertion) or a recovery code
+ *   in its place, if any.
+ * @returns How many sessions were signed out.
+ */
+export async function finishPasswordReset(body: {
+  token: string;
+  password: string;
+  totp_code?: string;
+  passkey?: { challenge_id: string; credential: Record<string, unknown> };
+  recovery_code?: string;
+}): Promise<{ revoked_sessions: number | null }> {
+  const res = await fetch("/api/auth/password-reset/finish", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
   return parseJson(res);
 }

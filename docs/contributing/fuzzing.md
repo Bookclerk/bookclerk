@@ -34,7 +34,7 @@ boundary extends it.
 | `abi_decode` | Every generated Cap'n Proto `read_*` codec, the database envelope decoders, and the reply helpers every payload-free guest reply and guest error goes through (`read_empty`, `read_error`) | `bookclerk-plugin-abi` |
 | `provision_reply` | A plugin's answer to its guided setup (`Provisioning.provision`): the Cap'n Proto reply, then the settings JSON, credentials and summary checked against the manifest's `[provisioning] outputs` before anything is stored or sealed | `bookclerk-plugin-abi::provision` |
 | `db_stream` | `executeStreamed` frames an adapter sends, reassembled by the host and the SDKs under the streamed result budget. The TypeScript and Python SDK tests replay the same corpus as shared vectors against their own decoders | `bookclerk-plugin-abi::ExecuteStreamDecoder` |
-| `cover_sink_key` | The key a cover fetcher writes each image under, mapped to a URL slot | `bookclerk-plugin-abi::cover_sink_slot` |
+| `download_sink_key` | The key a media downloader writes each body under, mapped to a URL slot | `bookclerk-plugin-abi::download_sink_slot` |
 | `cover_process` | Cover images from any public website: sniff, decode under limits, resize, re-encode | `bookclerk-cover::process` |
 | `cover_token` | Cover tokens in `/api/covers` and `/api/images` paths, store-sample tokens in `/api/samples` paths, and Gravatar hashes in `/api/avatars` paths: which remote URL a route may fetch | `bookclerk-cover::token` |
 | `cover_wire` | Cover worker frames: requests the worker reads, replies the host reads | `bookclerk-cover::wire` |
@@ -51,7 +51,7 @@ boundary extends it.
 | `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi` |
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
 | `quality_offers` | A storefront's `qualityOffers` reply: how many titles it answers, the stream bounds of each offer and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_quality_offers` |
-| `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched and the files it lists by role | `bookclerk-plugin-abi::validate_plain_fetch` |
+| `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it lists by role, and whether each lies inside the fetch's cache directory | `bookclerk-plugin-abi::validate_plain_fetch`, `validate_fetched_paths` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
@@ -64,8 +64,6 @@ boundary extends it.
 | `s3_event` | Messages on an S3 bucket's notification queue, which the `s3` guest turns into change-feed entries: S3 event notifications, SNS envelopes and EventBridge events, the percent-encoded keys of S3 and SNS records, buckets and prefixes | `bookclerk-storage::s3_events` |
 | `r2_event` | What the `r2` guest reads from Cloudflare to serve its change feed: Queues HTTP pull replies (the envelope, lease ids and base64 or text bodies) and the R2 event notifications in them, with their accounts, buckets and prefixes | `bookclerk-storage::r2_events` |
 | `cloudflare_api` | What the `r2` and `d1` guests' guided setups read from the Cloudflare API: the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send | `bookclerk-storage::cloudflare_api` |
-| `b2_reply` | What the `b2` guest reads from Backblaze B2: native API replies (authorization, buckets, upload URLs, file versions, file-name and file-version listings, uploaded parts, errors) and download headers, and the percent-encoding of file names | `bookclerk-storage::b2_api` |
-| `b2_event` | What the `b2` guest reads to serve its change feed: B2 event notification webhook bodies (event types, buckets, object names, times) and `b2_get_bucket_notification_rules` / `b2_set_bucket_notification_rules` replies | `bookclerk-storage::b2_events` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
 | `origin_request` | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports | `bookclerk-plugin-abi::origin` |
 | `socket_broker` | What the socket broker does with a remote WebSocket server's frames and closes and a plugin's socket requests: heartbeat answers, deliveries, attachments, the per-instance limit and close reporting | `bookclerk-workerd::socket_table` |
@@ -123,6 +121,7 @@ boundary extends it.
 | `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::control_plane::parse_collections_request` |
 | `connections_request` | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect` | `bookclerk-library::control_plane::parse_add_connections_request`, `parse_disconnect_request` |
 | `account_mail_request` | Account mail's notifier, the body of `PUT /api/notifications/account-mail`, and the token of a verification link, the body of `POST /api/auth/verify-email` | `bookclerk-library::notifications::parse_account_mail_settings`, `parse_verify_email_request` (the routes read the same request types with the JSON extractor) |
+| `password_reset_request` | Self-service password reset: the address from `POST /api/auth/password-reset`, a link's token from `/check` and `/passkey`, and the finish body from `/finish` | `bookclerk-library::notifications::parse_password_reset_ask`, `parse_password_reset_link`, `parse_password_reset_finish` (the routes read the same request types with the JSON extractor) |
 | `pace_request` | A person's pace for one of their store accounts, the body of `POST /api/portal/sources/{source}/connections/{account_id}/pace` | `bookclerk-library::pacing::parse_pace_request` |
 | `title_meta_fill` | A signed-in user's title-meta query (the body of `POST /api/discover/title-meta`, each entry of its batch route, and the body of `POST /api/discover/title-sample`) and the storefront catalog-detail lookups its store editions and ISBN plan | `bookclerk-discover::check_title_meta_query`, `plan_title_meta_fill` |
 | `window_policy` | Requests a page sends on the desktop window's custom scheme, which reach the router with the window's own credential (the operator token or its patron's session cookies) unless refused, the URLs the window is asked to open, and which pages may start the window's live updates | `bookclerk-window-policy` |
@@ -242,10 +241,10 @@ only that. The others check:
   run, a fixed set of mutants derived from them with a seeded generator
   (a flipped byte, a truncation, an inserted byte, a duplicated slice),
   holding the first two invariants and typing every refusal.
-- **`cover_sink_key`**: a key names a slot exactly when it is the
+- **`download_sink_key`**: a key names a slot exactly when it is the
   canonical decimal spelling of an index below the URL count, read digit
   by digit without `str::parse`, so no two keys name one slot. The shared
-  oracle is `fuzz/oracles/cover_sink_key.rs`, replayed from
+  oracle is `fuzz/oracles/download_sink_key.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`cover_process`**: an input without a JPEG, PNG or WebP signature is
   refused. An accepted cover yields three JPEGs whose markers and frame
@@ -482,9 +481,12 @@ only that. The others check:
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
   that fetches audio: the carrier is audio, every file has a role and a
-  non-blank path, there is at most one `whole` file and one `cover`, and
-  the reply lists `part`s or a `whole` file but not both. An accepted
-  reply round-trips through the codec and is accepted again. The shared
+  non-blank path, there is at most one `whole` file, `cover`,
+  `catalogRecord` and `annotations` file, and the reply lists `part`s or a
+  `whole` file but not both. The path check accepts the reply exactly when
+  every path, with repeated slashes folded, lies below the fixed cache
+  directory `/c` and has no `.` or `..` segment. An accepted reply
+  round-trips through the codec and is accepted again. The shared
   oracle is `fuzz/oracles/plain_fetch.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`metadata_file_record`**: the input is a `MetadataFileRecord` message.
@@ -618,39 +620,6 @@ only that. The others check:
   decoder, JSON; each body is then checked as an event. The reply, each
   message, an event and its object must be JSON objects. The shared oracle
   is `fuzz/oracles/r2_event.rs`, replayed from `bookclerk-storage`.
-- **`b2_reply`**: byte 0 modulo 9 picks the reader: an authorization (0),
-  a bucket list (1), an upload URL (2), one file version (3), a file-name
-  page (4), a file-version page (5), an uploaded part (6), an error reply
-  with bytes 1 and 2 as its status (7), or download headers, one
-  `name: value` per line (8). Reading never panics and answers the same
-  twice. An error reply always reads, with a non-empty code, and code and
-  message cut to 1,024 bytes without control characters. An accepted
-  reply agrees with an independent walk of the same JSON (token, file
-  names and ids, list lengths, part number); its URLs are plain `https`;
-  every file name passes the oracle's own copy of B2's naming rules; a
-  file-name page's continuation is past every listed name; a
-  file-version page continues with a name and a file id together, so it
-  may continue at the last listed name, and lists each name's versions
-  newest first; every SHA-1 is 40 lowercase hex digits; an error code
-  other than `unknown` is exactly the one the error object sent; and accepted download headers name a file id
-  and a body no longer than the file. Percent-encoding any text matches
-  the oracle's own encoder and decodes back to the text. The shared
-  oracle is `fuzz/oracles/b2_reply.rs`, replayed from `bookclerk-storage`.
-- **`b2_event`**: byte 0 picks the boundary (even: one webhook body, with
-  bit 1 picking the destination's key prefix, clear: none, set:
-  `library/`; odd: a notification-rules reply). Parsing never panics and
-  answers the same twice; a body over 1 MiB is refused as too large. An
-  accepted body agrees with an independent walk of the same JSON: the same
-  keys in order, each a non-empty `changed` entry without listing fields,
-  version or sequencer, and the same times; and a body that walk finds
-  well formed is accepted. Events of other types (test events, live
-  reads) or for another bucket, and names outside the prefix, are skipped
-  before the name is checked. An accepted rules reply lists at most 100
-  rules whose names match the walk, in order, are distinct and 1 to 63
-  bytes, every signing secret it reports is 32 letters or digits, and
-  sending back the rules that are not the destination's own keeps each one
-  as listed without B2's computed fields. The shared oracle is
-  `fuzz/oracles/b2_event.rs`, replayed from `bookclerk-storage`.
 - **`cloudflare_api`**: byte 0 modulo 10 picks the reader: the bare
   envelope (0), an account list (1), a bucket create reply (2), a
   permission group list searched for the bucket item group (3), a token
@@ -1213,6 +1182,19 @@ only that. The others check:
   `VerifyEmailRequest` types with axum's JSON extractor and call the same
   `validate`, so the target covers their reading and validation. The
   shared oracle is `fuzz/oracles/account_mail_request.rs`, replayed from
+  `bookclerk-library`.
+- **`password_reset_request`**: the first byte picks the body (modulo 3:
+  ask, link, finish) and the rest is read as an untyped JSON value. Each
+  body must be one object with no repeated keys and no keys but its own.
+  An accepted ask address equals the `email` string trimmed and
+  lowercased, is at most 254 bytes and has a dotted domain, and a plain
+  address is never refused. A link is `token`, exactly 64 lowercase hex
+  characters. A finish body carries `token` and `password` (1 to 1024
+  bytes once trimmed), and at most one of `totp_code` (six digits) and
+  `passkey` (exactly `challenge_id`, 1 to 64 printable ASCII bytes, and an
+  object `credential`), `null` counting as absent; the parsed values equal
+  the ones written. Anything else is refused as `Invalid`. The shared
+  oracle is `fuzz/oracles/password_reset_request.rs`, replayed from
   `bookclerk-library`.
 - **`download_resume`**: the input is a flags byte (the length is already
   known; the answer sent `Content-Length`; it sent `Content-Range`), the
@@ -2082,6 +2064,52 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts` and
   key and printable, deduplicated, bounded hostnames, and keys only when
   both are printable.
 
+### Storage guests
+
+The `b2` guest reads Backblaze B2's replies and webhook bodies inside the
+jailed isolate. What reaches the host is the storage reply that
+`storage_reply` already covers, so these readers guard what the guest
+stores, lists and reports. `test/fuzz.test.ts` in
+`crates/bookclerk-plugins/optional/destination-b2` replays its corpora
+under `fuzz/` and runs seeded mutation fuzzing, on the bytes and on the
+parsed JSON tree, against independent oracles, in `npm test` (the
+`workerd_guests` check). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
+run.
+
+- **`b2_reply`**: byte 0 modulo 9 picks the reader: an authorization (0),
+  a bucket list (1), an upload URL (2), one file version (3), a file-name
+  page (4), a file-version page (5), an uploaded part (6), an error reply
+  with bytes 1 and 2 as its status (7), or download headers, one
+  `name: value` per line (8). Reading throws only its own reply error and answers the same
+  twice. An error reply always reads, with a non-empty code, and code and
+  message cut to 1,024 bytes without control characters. An accepted
+  reply agrees with an independent walk of the same JSON (token, file
+  names and ids, list lengths, part number); its URLs are plain `https`;
+  every file name passes the oracle's own copy of B2's naming rules; a
+  file-name page's continuation is past every listed name; a
+  file-version page continues with a name and a file id together, so it
+  may continue at the last listed name, and lists each name's versions
+  newest first; every SHA-1 is 40 lowercase hex digits; an error code
+  other than `unknown` is exactly the one the error object sent; and accepted download headers name a file id
+  and a body no longer than the file. Percent-encoding any text matches
+  the oracle's own encoder and decodes back to the text.
+  Readers in `src/b2-api.ts`; corpus `fuzz/b2_reply/`.
+- **`b2_event`**: byte 0 picks the boundary (even: one webhook body, with
+  bit 1 picking the destination's key prefix, clear: none, set:
+  `library/`; odd: a notification-rules reply). Parsing throws only its own parse error
+  and answers the same twice; a body over 1 MiB is refused as too large. An
+  accepted body agrees with an independent walk of the same JSON: the same
+  keys in order, each a non-empty `changed` entry without listing fields,
+  version or sequencer, and the same times; and a body that walk finds
+  well formed is accepted. Events of other types (test events, live
+  reads) or for another bucket, and names outside the prefix, are skipped
+  before the name is checked. An accepted rules reply lists at most 100
+  rules whose names match the walk, in order, are distinct and 1 to 63
+  bytes, every signing secret it reports is 32 letters or digits, and
+  sending back the rules that are not the destination's own keeps each one
+  as listed without B2's computed fields.
+  Readers in `src/b2-events.ts`; corpus `fuzz/b2_event/`.
+
 ### Metadata provider guests
 
 The `openlibrary` and `audnexus` guests parse upstream JSON inside the
@@ -2116,9 +2144,9 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   `MAX_CHAPTERS`. `found` exactly when that walk finds any. Durations are
   positive safe integers.
 
-### Cover fetcher guest
+### Media download guest
 
-The `covers` guest decides which URLs it requests: the host's URLs and every
+The `media_download` guest decides which URLs it requests: the host's URLs and every
 redirect `Location` an upstream server sends. It also passes header values
 both ways: the host's validators out as request headers, and an upstream
 server's caching headers back in its answer, and it decides from an answer's
@@ -2129,7 +2157,7 @@ server's caching headers back in its answer, and it decides from an answer's
 pick another run.
 
 - **Cover URL policy** (`checkUrl` in
-  `crates/bookclerk-plugins/optional/covers/src/fetcher.ts`). Oracle,
+  `crates/bookclerk-plugins/optional/media_download/src/fetcher.ts`). Oracle,
   written from the policy and the WHATWG URL rules: accept exactly an
   `https` URL with the default port, no credentials, no control characters
   or spaces, at most 4096 code units, and a hostname whose labels are
@@ -2141,7 +2169,7 @@ pick another run.
   against the URL that sent it, no more than `MAX_REDIRECTS` are followed,
   and a body is stored only after a chain the policy allowed in full.
 - **Header values** (`headerValueOk`, `checkParams` conditions and
-  `passHeaders`). Oracle, written from the ABI's `maxCoverHeaderBytes` and
+  `passHeaders`). Oracle, written from the ABI's `maxDownloadHeaderBytes` and
   the visible-ASCII part of RFC 9110's `field-value`: a value passes
   exactly when it is at most 1024 bytes of tab, space and `VCHAR`. A
   condition outside that is refused, and a response header outside it is

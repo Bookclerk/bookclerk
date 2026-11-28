@@ -30,7 +30,7 @@ export class DatabaseAdapter extends DatabaseAdapterEntrypoint<Env> { /* openSes
 export class Cli extends CliEntrypoint<Env> { /* describe, invoke */ }
 export class Oidc extends OidcEntrypoint<Env> { /* clients, authenticateUser */ }
 export class Metadata extends MetadataEntrypoint<Env> { /* health, lookup, search, chapters */ }
-export class Covers extends CoverEntrypoint<Env> { /* health, fetchCovers */ }
+export class MediaDownload extends MediaDownloadEntrypoint<Env> { /* health, downloadMedia */ }
 
 export default class MyPlugin extends BookclerkEntrypoint<Env> { /* … */ }
 ```
@@ -1050,7 +1050,12 @@ piling up work.
 (the account holding as `titleId`, the edition, storage key, product ids;
 never media bytes). The holding is also the event's correlation and
 ordering key. It sets the envelope `source` to the book's storefront
-plugin id.
+plugin id. A write that only repeats an acquire already announced (no
+`edition_acquire_changed` for the edition since, through any of its
+holdings) is dropped as a duplicate, while a title acquired again after
+it was reset or failed publishes a new `book_acquired`. Two writes that
+both read the outbox before either commits can each publish one, so a
+consumer can receive more than one `book_acquired` for the same acquire.
 
 **`edition_acquire_changed`.** Any other acquire state change of a title
 (queued, downloading, failed, or reset to not acquired) writes
@@ -1079,7 +1084,12 @@ batch as its rows:
   too, with `edition_updated` for the edition the listing left; each pin
   publishes again, even back to an edition the listing sold before);
 - `edition_updated` (`editionId`) when the listing filled a missing
-  subtitle, publication date or duration on its edition;
+  subtitle, publication date or duration on its edition, and once a
+  listing's credits and series (written in batches after the link) are
+  stored for a work, expression or edition that had none, while some
+  listing of any edition of that edition's work is held (a catalog answer
+  that fills credits on a held work announces them too, even through an
+  edition nobody holds);
 - `edition_updated` (`editionId`, `fields: ["chapters"]`) when the
   chapters an edition plays change: a new chapter claim from an acquire,
   or an Administrator's edit or pin (see
@@ -1174,7 +1184,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `scan` | Returns one page of one account's library (see [Paged scans](#paged-scans)). Params carry `pluginDataDir`, `accountId`, filters, that account's host-injected `credential` (`{ accountId, credentials }`, the credentials as opaque JSON bytes; **no** library database path), `cursor` and `syncToken`. The reply is a `ScanPage` of `books[]` records (see [Book records](#book-records)); the host stores them with `source` forced to the plugin id |
 | `searchCatalog` | `{ query, region, limit, page, sort, field }` → `CatalogHit[]` (see [Book records](#book-records)). A `limit` of `0` means the storefront's default page of 20 hits; an empty query returns `[]` |
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
-| `fetchTitle` | The host injects `credentials` from `encrypted_secrets`. The plugin writes media under the work folder and returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, each `{ path, role, contentType?, title?, durationMs? }` with `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B) or `cover`; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and an optional `pdfUrl`. A reply lists `part`s or one `whole` file, never both, and at most one `cover`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
+| `fetchTitle` | The host injects `credentials` from `encrypted_secrets`. The plugin writes media under the work folder and returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, each `{ path, role, contentType?, title?, durationMs? }` with `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) or `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`); every path must resolve, symlinks followed, to a regular file inside `cacheDir`, or the host refuses the reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and an optional `pdfUrl`. A reply lists `part`s or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
 | `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
@@ -1483,7 +1493,7 @@ records. Both describe a title in structured fields, following the
 | `parentProductId` | The show's product id, on a podcast episode. Only podcasts keep it |
 | `language`, `abridgement` | Content language, and `unknown` (the default), `unabridged` or `abridged` |
 | `explicitness` | Whether the store marks the edition as explicit (adult) content: `unknown` (the default), `clean` or `explicit`. The host keeps it on the store listing, so a patron scope can hide explicit books |
-| `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a cover fetcher (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
+| `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
 
 Every record names all three kinds. Each kind enum starts with
 `unspecified`, which is what a record that forgets the field sends, and
@@ -1572,22 +1582,24 @@ from every provider; `chapters` stops at the first layout with `found`
 set. A provider that fails is logged and skipped
 ([integrations](../server/integrations.md#open-library-and-audnexus)).
 
-### Cover fetchers
+### Media downloaders
 
-Export `covers` to download cover images for the host. The host never
-fetches a cover URL itself: it hands the URLs to a cover fetcher, then
-checks each body's real type, decodes it with limits and re-encodes it
-before it stores or serves anything.
+Export `mediaDownload` to download public media for the host: cover
+images, and storefronts' audio samples. The host never fetches such a URL
+itself: it hands the URLs to a media downloader, then checks each body's
+real type, decodes it with limits and re-encodes it before it stores or
+serves anything.
 
-The typed methods on `CoverFetcher` and `CoverEntrypoint` are:
+The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
 
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness |
-| `fetchCovers` | `({ urls, maxBytes, conditions, media }, sink)` → `CoverImage[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `CoverImage` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age? }` |
+| `downloadMedia` | `({ urls, maxBytes, conditions, media }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age? }` |
 
-- `urls` holds 1 to `MAX_COVER_URLS` (32) absolute `https` URLs, and
-  `maxBytes` is at most `MAX_COVER_BYTES` (10 MiB).
+- `urls` holds 1 to `MAX_DOWNLOAD_URLS` (32) absolute `https` URLs, and
+  `maxBytes` is at most `MAX_IMAGE_BYTES` (10 MiB) for images and
+  `MAX_AUDIO_BYTES` (32 MiB) for audio.
 - `media` is `image` (covers, the default) or `audio` (a storefront's
   public sample, for [book samples](../adr/book-samples.md)). Send
   `Accept: image/*` or `audio/*` to match, and answer a body whose
@@ -1597,13 +1609,13 @@ The typed methods on `CoverFetcher` and `CoverEntrypoint` are:
   may be shorter than `urls`. Send `conditions[i].ifNoneMatch` as
   `If-None-Match` and `conditions[i].ifModifiedSince` as
   `If-Modified-Since` when they are set. Each value is at most
-  `MAX_COVER_HEADER_BYTES` (1024) bytes.
+  `MAX_DOWNLOAD_HEADER_BYTES` (1024) bytes.
 - When the server answers `304 Not Modified`, put nothing into the sink
   and answer `stored: false, notModified: true`: the host's copy is still
   current.
 - Copy the server's `ETag`, `Last-Modified`, `Cache-Control`, `Expires`,
   `Date` and `Age` into the answer verbatim, for a `200` or a `304`. Leave
-  out a value longer than `MAX_COVER_HEADER_BYTES`; the host refuses an
+  out a value longer than `MAX_DOWNLOAD_HEADER_BYTES`; the host refuses an
   answer that carries one, or one that is both `stored` and
   `notModified`. The values are advisory: the host parses them again with
   its own limits.
@@ -1622,9 +1634,9 @@ capped well below one image (see the
 [workerd bridge](../internals/workerd-bridge.md#post-invoke)).
 
 ```ts
-export class Covers extends CoverEntrypoint<Env> {
-  async fetchCovers(params: CoverFetchParams, sink: Destination): Promise<CoverImage[]> {
-    const out: CoverImage[] = [];
+export class MediaDownload extends MediaDownloadEntrypoint<Env> {
+  async downloadMedia(params: MediaDownloadParams, sink: Destination): Promise<DownloadResult[]> {
+    const out: DownloadResult[] = [];
     for (const [i, url] of params.urls.entries()) {
       const res = await fetch(url);
       if (!res.ok || res.body === null) {
@@ -1639,10 +1651,11 @@ export class Covers extends CoverEntrypoint<Env> {
 }
 ```
 
-The first-party `covers` plugin (`crates/bookclerk-plugins/optional/covers`)
-is the complete fetcher. It holds the `*`
+The first-party `media_download` plugin
+(`crates/bookclerk-plugins/optional/media-download`) is the complete
+downloader. It holds the `*`
 [any public website](capabilities.md#network-rules) grant, because cover
-art lives on every catalog's own CDN.
+art and samples live on every store's and catalog's own CDN.
 
 ### Metadata file dialects
 
@@ -2322,7 +2335,9 @@ It is an ordinary storage guest: its settings and secrets reach it in
 `CONFIG` and `SECRETS`, and its network access is its declared
 `[capabilities.network]` grant.
 
-The optional `b2` destination talks to Backblaze B2's native API. It
+The optional `b2` destination is a TypeScript workerd guest on Backblaze
+B2's native API, built on the SDK's storage helpers (`ObjectStoreDestination`
+over its own `ObjectStore`, and `QueueFeed` over its webhook row). It
 declares `storage.translateKeys` (with the `s3` key rules),
 `storage.checkedWrite` and `storage.changes` besides copies: B2 has no
 conditional writes, so the guest writes, reads the name's versions and
@@ -2332,9 +2347,11 @@ event notifications from its `[[webhooks]]` row `changes` once the
 operator sets `webhook_signing_secret`, keeping the bucket's rules for
 its prefix itself (see
 [Following changes in a B2 bucket](../server/output.md#following-changes-in-a-b2-bucket));
-without it, every page is incomplete and the host lists. Its replies are
-read by `bookclerk-storage::b2_api`, and the webhook bodies and rule
-replies by `bookclerk-storage::b2_events`, both fuzzed boundaries.
+without it, every page is incomplete and the host lists. The feed keeps
+its state in a `[[kv_namespaces]]` binding. Its replies are read by
+`src/b2-api.ts`, and the webhook bodies and rule replies by
+`src/b2-events.ts`, both fuzzed boundaries
+([Storage guests](../contributing/fuzzing.md#storage-guests)).
 
 First-party S3 ships as `bookclerk-plugin-destination-s3`
 (`api_version = 3`). Its bucket, region, endpoint, prefix, naming

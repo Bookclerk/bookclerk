@@ -126,9 +126,9 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
-[targets.cover_sink_key]
+[targets.download_sink_key]
 crate = "bookclerk-plugin-abi"
-boundary = "CoverFetcher.fetchCovers sink keys (guest-chosen put key to URL index)"
+boundary = "MediaDownloader.downloadMedia sink keys (guest-chosen put key to URL index)"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
@@ -234,20 +234,6 @@ artifacts = ["bookclerk"]
 [targets.cloudflare_api]
 crate = "bookclerk-storage"
 boundary = "Cloudflare API replies (accounts, bucket create, permission groups, token create and delete) read by the r2 guest's guided setup"
-input_from = "storage"
-side = "guest"
-artifacts = ["bookclerk"]
-
-[targets.b2_event]
-crate = "bookclerk-storage"
-boundary = "Backblaze B2 event notification webhook bodies and notification-rule replies, read by the b2 guest into change-feed entries and its own rules"
-input_from = "storage"
-side = "guest"
-artifacts = ["bookclerk"]
-
-[targets.b2_reply]
-crate = "bookclerk-storage"
-boundary = "Backblaze B2 native API replies (authorization, upload URLs, file versions, listings, parts, errors) and download headers, read by the b2 guest"
 input_from = "storage"
 side = "guest"
 artifacts = ["bookclerk"]
@@ -662,6 +648,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-library"
 boundary = "Account mail's notifier from PUT /api/notifications/account-mail, and the token of a verification link from POST /api/auth/verify-email"
 input_from = "Administrator, Owner or operator (settings); anyone who can reach the library (verify)"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.password_reset_request]
+crate = "bookclerk-library"
+boundary = "Self-service password reset: the address from POST /api/auth/password-reset, a link's token from /check and /passkey, and the finish body (token, new password, authenticator code or passkey assertion) from /finish"
+input_from = "anyone who can reach the library"
 side = "host"
 artifacts = ["bookclerk"]
 

@@ -44,6 +44,7 @@ pub mod pacing;
 pub mod password;
 pub mod proxy_txn;
 pub mod quality;
+pub mod recovery_code;
 mod schema_state;
 mod schema_walk;
 pub mod scope;
@@ -194,6 +195,7 @@ pub use store::work_tags::{
     normalize_work_tags, parse_work_tags_request, WorkTag, WorkTagSource, WorkTagsBody,
     WorkTagsRequest, MAX_WORK_TAGS, MAX_WORK_TAG_BYTES,
 };
+pub use store::RecoveryCodeIssue;
 pub use store::{
     apply_user_states,
     catalog_listings::{
@@ -266,7 +268,7 @@ pub use store::{
     NewListeningProgress, NewTitleRequest, NewTitleRequestSource, NodeHoldingSelection,
     ProbedAudioFile, QueueRank, RecordedFile, SavedFilterRecord, ScannedTitle, SeedScope,
     SeenObject, StoreCallHit, StoredCandidate, StoredDiscoverTaste, StoredFeed, StoredQueueRank,
-    TitleHolding, UnlabelledAudio, UserBookFields, WishWork, ACQUIRED_KEYS_MAX_PAGE,
+    TitleHolding, UnlabelledAudio, UnprobedFile, UserBookFields, WishWork, ACQUIRED_KEYS_MAX_PAGE,
     ACQUIRE_WRITER, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY, HOLDING_REMOVED,
     MAX_COPY_ATTEMPTS, MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
 };
