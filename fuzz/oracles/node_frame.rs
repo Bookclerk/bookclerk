@@ -107,10 +107,10 @@ use std::collections::BTreeSet;
 
 use bookclerk_node_proto::{
     claimed_problem, copy_grant_problem, copy_granted_problem, deployments_page_problem,
-    finish_problem, found_problem, questions_problem, refresh_wanted_problem, scan_pass_end_problem, scan_removed_problem,
-    target_destinations_problem, window_page_problem, Availability, Body, BranchOrigin,
-    CopyGrantedFrame, CopyRole, Frame, LookupScheme, LookupWork, WindowCursor, FRAME_VERSION,
-    MAX_BRANCH_ORIGIN_BYTES, MAX_CALL_NUMBER_BYTES, MAX_FRAME_BYTES,
+    finish_problem, found_problem, questions_problem, refresh_wanted_problem,
+    scan_pass_end_problem, scan_removed_problem, target_destinations_problem, window_page_problem,
+    Availability, Body, BranchOrigin, CopyGrantedFrame, CopyRole, Frame, LookupScheme, LookupWork,
+    WindowCursor, FRAME_VERSION, MAX_BRANCH_ORIGIN_BYTES, MAX_CALL_NUMBER_BYTES, MAX_FRAME_BYTES,
 };
 use serde_json::Value;
 

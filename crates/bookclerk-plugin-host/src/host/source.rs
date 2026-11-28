@@ -1156,7 +1156,7 @@ impl ContentSource for ExternalSource {
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
                 return Err(bookclerk_source::SourceError::RateLimited(retry_after));
             }
-            Err(crate::PluginError::Abi { code, message }) if code == "unauthorized" => {
+            Err(crate::PluginError::Abi { code, message, .. }) if code == "unauthorized" => {
                 return Err(bookclerk_source::SourceError::Auth(message));
             }
             Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),

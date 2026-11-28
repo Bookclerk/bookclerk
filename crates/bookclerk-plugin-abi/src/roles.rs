@@ -16,10 +16,11 @@ use crate::generated::{
     MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
     NotifyValidateParams, NotifyValidated, OriginHeader, PlainFetch, PluginEvent, ProvisionRequest,
     Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RevokeAccountParams,
-    ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SocketClosed,
-    SocketConnectRequest, SocketFrame, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount,
-    WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest, RefreshCredentialsParams, RefreshCredentialsResult,
+    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
+    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo,
+    SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest, WebhookDelivered,
+    WebhookPullPage, WebhookPullRequest,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,

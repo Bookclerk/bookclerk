@@ -43,8 +43,8 @@ use bookclerk_library::control_plane::{
 use bookclerk_library::{LibraryStore, UserStatus};
 use bookclerk_node_proto::{
     open_account_offer, seal_account_reconcile, AccountBundle, Body, CarriedAccount, Frame,
-    KeeperOutcome, KeptAccountRef, MAX_REFRESH_WANTED, ACCOUNT_BUNDLE_VERSION, MAX_CARRIED_ACCOUNT_ID_BYTES,
-    MAX_CARRIED_PLUGIN_KEY_BYTES,
+    KeeperOutcome, KeptAccountRef, ACCOUNT_BUNDLE_VERSION, MAX_CARRIED_ACCOUNT_ID_BYTES,
+    MAX_CARRIED_PLUGIN_KEY_BYTES, MAX_REFRESH_WANTED,
 };
 use bookclerk_plugin_host::CredentialSharing;
 use serde_json::json;
