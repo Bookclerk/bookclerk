@@ -956,6 +956,8 @@ mod tests {
         let flight = || RadarRequest {
             title: Some("Dragon Flight".into()),
             authors: Some("A. Writer".into()),
+            // As the library's dragon books carry it.
+            genres: Some("Fantasy".into()),
             description: Some("A long way up.".into()),
             ..RadarRequest::default()
         };
@@ -967,9 +969,10 @@ mod tests {
             examples(fantasy),
             ["A Dragon Tale", "Dragon Song", "The Dragon Returns"]
         );
-        assert_eq!(model.texts_embedded(), embedded + 1);
+        // Its text and its genre line.
+        assert_eq!(model.texts_embedded(), embedded + 2);
         radar(&state, flight()).await.unwrap();
-        assert_eq!(model.texts_embedded(), embedded + 1, "kept in memory");
+        assert_eq!(model.texts_embedded(), embedded + 2, "kept in memory");
 
         let long = RadarRequest {
             title: Some("Dragon Flight".into()),
