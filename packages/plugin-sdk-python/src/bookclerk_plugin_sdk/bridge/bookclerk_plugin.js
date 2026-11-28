@@ -20,18 +20,23 @@ var KIND_TLS = 1;
 var KIND_TLS_FAILED = 2;
 var HEADER_BYTES = 3;
 var RelayFrameDecoder = class {
-  /** Bytes received and not yet consumed as a frame. */
+  /** Bytes received; those before {@link RelayFrameDecoder.#at} are consumed. */
   #buf = new Uint8Array(0);
+  /** Offset of the first unconsumed byte in {@link RelayFrameDecoder.#buf}. */
+  #at = 0;
   /**
-   * Appends bytes read from the relay.
+   * Appends bytes read from the relay. Consumed bytes are dropped here, so
+   * each byte is copied a bounded number of times.
    *
    * @param bytes - The next bytes, in order.
    */
   push(bytes) {
-    const next = new Uint8Array(this.#buf.length + bytes.length);
-    next.set(this.#buf, 0);
-    next.set(bytes, this.#buf.length);
+    const rest = this.#buf.subarray(this.#at);
+    const next = new Uint8Array(rest.length + bytes.length);
+    next.set(rest, 0);
+    next.set(bytes, rest.length);
     this.#buf = next;
+    this.#at = 0;
   }
   /**
    * Bytes buffered that do not yet make a whole frame.
@@ -39,7 +44,7 @@ var RelayFrameDecoder = class {
    * @returns The byte count.
    */
   get buffered() {
-    return this.#buf.length;
+    return this.#buf.length - this.#at;
   }
   /**
    * Takes the next complete frame, if one is buffered.
@@ -48,10 +53,12 @@ var RelayFrameDecoder = class {
    * @throws TypeError when the header shows a malformed frame.
    */
   next() {
-    if (this.#buf.length < HEADER_BYTES)
+    const buf = this.#buf;
+    const at = this.#at;
+    if (buf.length - at < HEADER_BYTES)
       return null;
-    const kind = this.#buf[0];
-    const len = this.#buf[1] << 8 | this.#buf[2];
+    const kind = buf[at];
+    const len = buf[at + 1] << 8 | buf[at + 2];
     if (kind === KIND_DATA) {
       if (len === 0 || len > MAX_TCP_FRAME_PAYLOAD) {
         throw new TypeError(`relay sent a data frame of ${len} bytes`);
@@ -66,10 +73,10 @@ var RelayFrameDecoder = class {
     } else {
       throw new TypeError(`relay sent unknown frame kind ${kind}`);
     }
-    if (this.#buf.length < HEADER_BYTES + len)
+    if (buf.length - at < HEADER_BYTES + len)
       return null;
-    const payload = this.#buf.slice(HEADER_BYTES, HEADER_BYTES + len);
-    this.#buf = this.#buf.slice(HEADER_BYTES + len);
+    const payload = buf.slice(at + HEADER_BYTES, at + HEADER_BYTES + len);
+    this.#at = at + HEADER_BYTES + len;
     if (kind === KIND_DATA)
       return { kind: "data", bytes: payload };
     if (kind === KIND_TLS)
@@ -136,6 +143,8 @@ function deferred() {
 var FramedTunnel = class {
   /** The raw socket to the relay. */
   #raw;
+  /** Reader on the raw socket; only {@link FramedTunnel.#nextFrame} reads it. */
+  #reader;
   /** Writer on the raw socket, shared by every view in order. */
   #writer;
   /** Frames from the relay. */
@@ -144,14 +153,20 @@ var FramedTunnel = class {
   #info;
   /** Writes queued so far, so frames go out in order. */
   #writes = Promise.resolve();
-  /** Controller of the view that receives server data now. */
+  /** Frame reads queued so far, so one read of the raw socket runs at a time. */
+  #reads = Promise.resolve();
+  /** Where the tunnel is. */
+  #state = "plain";
+  /** Which view is current: 0 for the plain view, 1 for the secure one. */
+  #generation = 0;
+  /** Controller of the current view's readable, to end it with the tunnel. */
   #sink = null;
-  /** The upgrade awaiting the relay's answer. */
-  #upgrade = null;
-  /** Whether the tunnel has upgraded or is upgrading. */
-  #upgraded = false;
+  /** The upgrade, settled by the relay's answer. */
+  #upgrade = deferred();
   /** Set once the tunnel failed; later reads and writes report it. */
   #failure = null;
+  /** Whether the raw writer has been closed (a half-close). */
+  #writerClosed = false;
   /** Resolves when the raw socket closes. */
   closed;
   /**
@@ -159,6 +174,7 @@ var FramedTunnel = class {
    */
   constructor(raw) {
     this.#raw = raw;
+    this.#reader = raw.readable.getReader();
     this.#writer = raw.writable.getWriter();
     this.#info = raw.opened.then((info) => ({
       remoteAddress: withoutSuffix(info?.remoteAddress),
@@ -167,63 +183,110 @@ var FramedTunnel = class {
     this.#info.catch(() => void 0);
     this.closed = raw.closed;
     this.closed.catch(() => void 0);
-    void this.#pump();
   }
-  /** Reads relay frames and routes them until the raw socket ends. */
-  async #pump() {
-    const reader = this.#raw.readable.getReader();
-    try {
-      for (; ; ) {
-        const { value, done } = await reader.read();
-        if (done)
-          break;
-        this.#decoder.push(value);
-        for (let frame2 = this.#decoder.next(); frame2; frame2 = this.#decoder.next()) {
-          this.#route(frame2);
-        }
+  /**
+   * Runs `task` after every earlier frame read, so only one reads the raw
+   * socket at a time.
+   *
+   * @param task - The read to run.
+   * @returns What `task` returns.
+   */
+  #serialRead(task) {
+    const next = this.#reads.then(task);
+    this.#reads = next.then(() => void 0, () => void 0);
+    return next;
+  }
+  /**
+   * The next frame from the relay, reading the raw socket when the decoder
+   * holds no whole frame. Call only inside {@link FramedTunnel.#serialRead}.
+   *
+   * @returns The frame, or `null` once the relay ended on a frame boundary.
+   * @throws TypeError for a malformed frame or an end inside a frame.
+   */
+  async #nextFrame() {
+    for (; ; ) {
+      const frame2 = this.#decoder.next();
+      if (frame2)
+        return frame2;
+      const { value, done } = await this.#reader.read();
+      if (done) {
+        if (this.#decoder.buffered > 0)
+          throw new TypeError("relay ended inside a frame");
+        return null;
       }
-      if (this.#decoder.buffered > 0)
-        throw new TypeError("relay ended inside a frame");
-      this.#upgrade?.reject(new Error("the connection closed before TLS was ready"));
-      this.#upgrade = null;
-      try {
-        this.#sink?.close();
-      } catch {
-      }
-    } catch (err) {
-      this.#fail(err);
-    } finally {
-      reader.releaseLock();
+      this.#decoder.push(value);
     }
   }
   /**
-   * Handles one relay frame.
+   * Applies one control frame, or refuses a data frame that arrived while
+   * the upgrade waits.
    *
-   * @param frame - The frame the relay sent.
+   * @param frame - A frame read while the tunnel was upgrading, or a control
+   *   frame read at any time.
+   * @throws TypeError or Error for a frame the state does not allow.
    */
-  #route(frame2) {
+  #control(frame2) {
     switch (frame2.kind) {
       case "data":
-        try {
-          this.#sink?.enqueue(frame2.bytes);
-        } catch {
-        }
-        return;
+        throw new TypeError("the server sent data while TLS was starting");
       case "tlsReady":
-        if (!this.#upgrade)
+        if (this.#state !== "upgrading")
           throw new TypeError("relay sent TLS ready unasked");
+        this.#state = "secure";
         this.#upgrade.resolve();
-        this.#upgrade = null;
         return;
-      case "tlsFailed": {
-        if (!this.#upgrade)
+      case "tlsFailed":
+        if (this.#state !== "upgrading")
           throw new TypeError("relay sent TLS failed unasked");
-        const err = new Error(`TLS handshake failed: ${frame2.reason}`);
-        this.#upgrade.reject(err);
-        this.#upgrade = null;
-        this.#fail(err);
-        return;
+        throw new Error(`TLS handshake failed: ${frame2.reason}`);
+    }
+  }
+  /**
+   * Reads the next plaintext for the view of `generation`.
+   *
+   * @param generation - The view asking.
+   * @returns The bytes, or `null` when the view's stream has ended.
+   */
+  #readData(generation) {
+    const read = this.#serialRead(async () => {
+      for (; ; ) {
+        if (this.#failure !== null)
+          throw this.#failure;
+        if (generation !== this.#generation || this.#state === "closed")
+          return null;
+        const frame2 = await this.#nextFrame();
+        if (frame2 === null) {
+          this.#ended();
+          return null;
+        }
+        if (frame2.kind === "data" && this.#state !== "upgrading") {
+          if (generation === this.#generation)
+            return frame2.bytes;
+          throw new TypeError("the server sent data while TLS was starting");
+        }
+        this.#control(frame2);
       }
+    });
+    read.catch((err) => this.#fail(err));
+    return read;
+  }
+  /** Reads relay frames until the upgrade is answered. */
+  #driveUpgrade() {
+    this.#serialRead(async () => {
+      while (this.#state === "upgrading") {
+        const frame2 = await this.#nextFrame();
+        if (frame2 === null) {
+          this.#ended();
+          return;
+        }
+        this.#control(frame2);
+      }
+    }).catch((err) => this.#fail(err));
+  }
+  /** Handles the relay ending on a frame boundary. */
+  #ended() {
+    if (this.#state === "upgrading") {
+      this.#fail(new Error("the connection closed before TLS was ready"));
     }
   }
   /**
@@ -232,15 +295,30 @@ var FramedTunnel = class {
    * @param err - Why the tunnel ended.
    */
   #fail(err) {
-    if (this.#failure === null)
-      this.#failure = err;
-    this.#upgrade?.reject(err);
-    this.#upgrade = null;
+    if (this.#failure !== null || this.#state === "closed")
+      return;
+    this.#failure = err;
+    this.#state = "failed";
+    this.#upgrade.reject(err);
     try {
       this.#sink?.error(err);
     } catch {
     }
     void this.#raw.close().catch(() => void 0);
+  }
+  /** Closes the tunnel on purpose: both directions and any upgrade. */
+  async #close() {
+    if (this.#state === "closed" || this.#state === "failed")
+      return;
+    if (this.#state === "upgrading") {
+      this.#upgrade.reject(new Error("the socket closed before TLS was ready"));
+    }
+    this.#state = "closed";
+    try {
+      this.#sink?.close();
+    } catch {
+    }
+    await this.#raw.close();
   }
   /**
    * Queues `bytes` (already framed) behind earlier writes.
@@ -252,35 +330,77 @@ var FramedTunnel = class {
     const next = this.#writes.then(() => {
       if (this.#failure !== null)
         throw this.#failure;
+      if (this.#state === "closed")
+        throw new TypeError("the socket is closed");
+      if (this.#writerClosed)
+        throw new TypeError("the socket's writable is closed");
       return this.#writer.write(bytes);
     });
     this.#writes = next.catch(() => void 0);
     return next;
   }
   /**
-   * A socket view that receives server data from now on.
+   * Half-closes the tunnel after queued writes: the relay keeps the reply
+   * coming until the server ends.
+   */
+  async #closeWriter() {
+    await this.#writes;
+    if (this.#writerClosed || this.#failure !== null || this.#state === "closed")
+      return;
+    this.#writerClosed = true;
+    await this.#writer.close();
+  }
+  /**
+   * A socket view that is current from now on.
+   *
+   * A view stops being current when it upgrades. A stale view's readable
+   * has ended, its writes reject, and closing or aborting it does nothing:
+   * the secure view owns the connection.
    *
    * @param opened - What the view's `opened` resolves to.
    * @param canUpgrade - Whether the view offers `startTls()`.
    * @returns The view.
    */
   view(opened, canUpgrade) {
-    let usable = true;
+    const generation = this.#generation;
+    const current = () => generation === this.#generation;
     const readable = new ReadableStream({
       start: (controller) => {
         this.#sink = controller;
+      },
+      pull: async (controller) => {
+        await opened;
+        const bytes = await this.#readData(generation);
+        try {
+          if (bytes === null)
+            controller.close();
+          else
+            controller.enqueue(bytes);
+        } catch {
+        }
+      },
+      cancel: async (reason) => {
+        if (current())
+          await this.#reader.cancel(reason);
       }
-    });
+    }, { highWaterMark: 0 });
     const writable = new WritableStream({
       write: async (chunk) => {
-        if (!usable)
+        if (!current())
           throw new TypeError("the socket upgraded; write to the secure socket");
         await opened;
+        if (!current())
+          throw new TypeError("the socket upgraded; write to the secure socket");
         if (chunk.length > 0)
           await this.#write(encodeDataFrames(chunk));
       },
       close: async () => {
-        await this.#writes;
+        if (current())
+          await this.#closeWriter();
+      },
+      abort: async () => {
+        if (current())
+          await this.#close();
       }
     });
     const socket = {
@@ -289,14 +409,13 @@ var FramedTunnel = class {
       opened,
       closed: this.closed,
       close: async () => {
-        usable = false;
-        await this.#raw.close();
+        if (current())
+          await this.#close();
       },
       startTls: () => {
-        if (!canUpgrade || !usable || this.#upgraded) {
+        if (!canUpgrade || !current() || this.#state !== "plain") {
           throw new TypeError('startTls() needs a socket opened with secureTransport: "starttls"');
         }
-        usable = false;
         return this.startTls();
       }
     };
@@ -305,19 +424,26 @@ var FramedTunnel = class {
   /**
    * Sends the start-TLS frame and returns the secure view.
    *
+   * Plaintext the plain view never read fails the upgrade: the plugin
+   * decided to upgrade without seeing it, so it may be injected.
+   *
    * @returns The view whose `opened` settles with the relay's answer.
    */
   startTls() {
-    this.#upgraded = true;
     const previous = this.#sink;
-    const upgrade = deferred();
-    this.#upgrade = upgrade;
-    const secure = this.view(Promise.all([this.#info, upgrade.promise]).then(([info]) => info), false);
+    this.#state = "upgrading";
+    this.#generation += 1;
+    const secure = this.view(Promise.all([this.#info, this.#upgrade.promise]).then(([info]) => info), false);
     try {
       previous?.close();
     } catch {
     }
+    if (this.#decoder.buffered > 0) {
+      this.#fail(new TypeError("the server sent data the plugin did not read before TLS"));
+      return secure;
+    }
     this.#write(encodeStartTlsFrame()).catch((err) => this.#fail(err));
+    this.#driveUpgrade();
     return secure;
   }
   /**

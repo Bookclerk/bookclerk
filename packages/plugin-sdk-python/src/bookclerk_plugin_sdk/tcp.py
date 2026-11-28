@@ -29,6 +29,7 @@ Tests pass ``dial=`` (see :class:`bookclerk_plugin_sdk.testkit.TestConnect`).
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -75,6 +76,10 @@ class RawSocket(Protocol):
 
     async def write(self, data: bytes) -> None:
         """Sends ``data``."""
+        ...
+
+    async def close_write(self) -> None:
+        """Closes the sending side (a half-close); reads go on."""
         ...
 
     async def close(self) -> None:
@@ -204,8 +209,46 @@ def parse_tcp_address(address: str | tuple[str, int]) -> tuple[str, int]:
     return host, port
 
 
+class _Link:
+    """State every socket view of one connection shares."""
+
+    def __init__(self, raw: RawSocket) -> None:
+        """Fresh state for ``raw``.
+
+        Args:
+            raw: The byte stream to the relay.
+        """
+        self.raw = raw
+        self.decoder = RelayFrameDecoder()
+        self.eof = False
+        self.closed = False
+        self.write_closed = False
+        self.reads = asyncio.Lock()
+        """Held by whoever reads ``raw``, so frames are taken in order."""
+        self.generation = 0
+        """Which view is current; an upgrade adds one."""
+
+    async def close(self) -> None:
+        """Closes both directions, once."""
+        if self.closed:
+            return
+        self.closed = True
+        await self.raw.close()
+
+
 class TcpSocket:
-    """A TCP socket; plaintext reads and writes, TLS done by the relay."""
+    """A TCP socket; plaintext reads and writes, TLS done by the relay.
+
+    Reads pull from the relay only when called, so a plugin that stops
+    reading holds the server back rather than filling memory.
+
+    The TLS boundary is strict: :meth:`start_tls` refuses plaintext the
+    plugin did not read, and any data the server sends before the relay
+    reports TLS ready, since either could only be bytes injected before the
+    handshake. After an upgrade this socket is stale: reads and writes raise,
+    and :meth:`close` does nothing, because the secure socket owns the
+    connection.
+    """
 
     def __init__(
         self,
@@ -216,7 +259,7 @@ class TcpSocket:
         framed: bool,
         can_upgrade: bool,
         tls: bool = False,
-        decoder: RelayFrameDecoder | None = None,
+        link: _Link | None = None,
     ) -> None:
         """Wraps ``raw``; use :func:`connect` rather than this constructor.
 
@@ -227,9 +270,8 @@ class TcpSocket:
             framed: Whether ``raw`` carries frames.
             can_upgrade: Whether :meth:`start_tls` is allowed.
             tls: Whether the socket is already inside TLS.
-            decoder: Frames already read, carried over an upgrade.
+            link: State shared with the socket this one upgraded from.
         """
-        self._raw = raw
         self.hostname = hostname
         """Host the plugin dialed."""
         self.port = port
@@ -238,34 +280,42 @@ class TcpSocket:
         """Whether reads and writes are inside TLS."""
         self._framed = framed
         self._can_upgrade = can_upgrade
-        self._usable = True
-        self._decoder = decoder or RelayFrameDecoder()
-        self._eof = False
+        self._link = link or _Link(raw)
+        self._generation = self._link.generation
+
+    @property
+    def _current(self) -> bool:
+        """Whether this socket is the connection's live view."""
+        return self._generation == self._link.generation
 
     def _check_usable(self) -> None:
         """Raises when this socket has upgraded or closed."""
-        if not self._usable:
+        if not self._current:
             raise RuntimeError("the socket upgraded; use the socket start_tls() returned")
+        if self._link.closed:
+            raise RuntimeError("the socket is closed")
 
     async def _next_frame(self) -> RelayFrame | None:
-        """The next relay frame, or ``None`` at end of stream."""
+        """The next relay frame, or ``None`` at end of stream; hold ``reads``."""
+        link = self._link
         while True:
             try:
-                frame = self._decoder.next()
+                frame = link.decoder.next()
             except ValueError:
-                await self._raw.close()
+                await link.close()
                 raise
             if frame is not None:
                 return frame
-            if self._eof:
-                if self._decoder.buffered:
+            if link.eof:
+                if link.decoder.buffered:
+                    await link.close()
                     raise ValueError("relay ended inside a frame")
                 return None
-            chunk = await self._raw.read()
+            chunk = await link.raw.read()
             if chunk is None:
-                self._eof = True
+                link.eof = True
             else:
-                self._decoder.push(chunk)
+                link.decoder.push(chunk)
 
     async def read(self) -> bytes | None:
         """The next bytes from the server.
@@ -274,17 +324,19 @@ class TcpSocket:
             Plaintext bytes, or ``None`` once the server closed.
 
         Raises:
-            RuntimeError: The socket upgraded; read the new one.
+            RuntimeError: The socket upgraded or closed.
             ValueError: The relay sent a malformed or unexpected frame.
         """
         self._check_usable()
         if not self._framed:
-            return await self._raw.read()
-        frame = await self._next_frame()
+            return await self._link.raw.read()
+        async with self._link.reads:
+            self._check_usable()
+            frame = await self._next_frame()
         if frame is None:
             return None
         if frame.kind != "data":
-            await self._raw.close()
+            await self._link.close()
             raise ValueError(f"relay sent {frame.kind} unasked")
         return frame.payload
 
@@ -295,12 +347,27 @@ class TcpSocket:
             data: Plaintext bytes; empty sends nothing.
 
         Raises:
-            RuntimeError: The socket upgraded; write the new one.
+            RuntimeError: The socket upgraded or closed, or its sending side
+                is closed.
         """
         self._check_usable()
+        if self._link.write_closed:
+            raise RuntimeError("the socket's sending side is closed")
         if not data:
             return
-        await self._raw.write(encode_data_frames(bytes(data)) if self._framed else bytes(data))
+        await self._link.raw.write(encode_data_frames(bytes(data)) if self._framed else bytes(data))
+
+    async def close_write(self) -> None:
+        """Closes the sending side; reads go on until the server ends.
+
+        The TypeScript SDK's ``writable.close()``. Does nothing on a stale or
+        closed socket.
+        """
+        link = self._link
+        if not self._current or link.closed or link.write_closed:
+            return
+        link.write_closed = True
+        await link.raw.close_write()
 
     async def start_tls(self) -> TcpSocket:
         """Upgrades to TLS; call after reading the server's go-ahead.
@@ -314,39 +381,47 @@ class TcpSocket:
             ConnectionError: The handshake failed (for example the
                 certificate does not verify for the host), or the connection
                 closed first.
+            ValueError: The server sent plaintext the plugin had not read, or
+                sent data while TLS was starting; the connection is closed.
         """
         self._check_usable()
         if not self._can_upgrade:
             raise RuntimeError('start_tls() needs a socket opened with secure_transport="starttls"')
-        self._usable = False
-        await self._raw.write(encode_start_tls_frame())
-        while True:
-            frame = await self._next_frame()
-            if frame is None:
-                raise ConnectionError("the connection closed before TLS was ready")
-            if frame.kind == "tls_ready":
-                return TcpSocket(
-                    self._raw,
-                    self.hostname,
-                    self.port,
-                    framed=True,
-                    can_upgrade=False,
-                    tls=True,
-                    decoder=self._decoder,
-                )
-            if frame.kind == "tls_failed":
-                await self._raw.close()
-                reason = frame.payload.decode("utf-8", "replace")
-                raise ConnectionError(f"TLS handshake failed: {reason}")
-            # Server bytes between the go-ahead and the upgrade belong to no
-            # one; a well-behaved server sends none.
-            await self._raw.close()
-            raise ValueError("server sent data while TLS was starting")
+        link = self._link
+        link.generation += 1
+        try:
+            async with link.reads:
+                if link.decoder.buffered:
+                    raise ValueError("the server sent data the plugin did not read before TLS")
+                await link.raw.write(encode_start_tls_frame())
+                while True:
+                    frame = await self._next_frame()
+                    if frame is None:
+                        raise ConnectionError("the connection closed before TLS was ready")
+                    if frame.kind == "tls_ready":
+                        break
+                    if frame.kind == "tls_failed":
+                        reason = frame.payload.decode("utf-8", "replace")
+                        raise ConnectionError(f"TLS handshake failed: {reason}")
+                    raise ValueError("the server sent data while TLS was starting")
+        except BaseException:
+            # A failed or cancelled upgrade leaves nothing to use.
+            await link.close()
+            raise
+        return TcpSocket(
+            link.raw,
+            self.hostname,
+            self.port,
+            framed=True,
+            can_upgrade=False,
+            tls=True,
+            link=link,
+        )
 
     async def close(self) -> None:
-        """Closes the socket."""
-        self._usable = False
-        await self._raw.close()
+        """Closes both directions; does nothing on a stale (upgraded) socket."""
+        if self._current:
+            await self._link.close()
 
 
 class _JsSocket:
@@ -378,6 +453,10 @@ class _JsSocket:
         from pyodide.ffi import to_js  # type: ignore[import-not-found]
 
         await self._writer.write(to_js(data))
+
+    async def close_write(self) -> None:
+        """Closes the writable side; the relay treats it as a half-close."""
+        await self._writer.close()
 
     async def close(self) -> None:
         """Closes both directions."""

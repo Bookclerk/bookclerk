@@ -757,6 +757,19 @@ function splitStarttlsHost(hostname) {
   return { hostname, framed: false };
 }
 
+/**
+ * Closes `socket`, ignoring a socket that already closed.
+ *
+ * @param {{ close(): Promise<void> }} socket - The inbound socket.
+ */
+async function closeQuietly(socket) {
+  try {
+    await socket.close();
+  } catch {
+    /* already closed */
+  }
+}
+
 /** Workerd `json` bindings arrive as objects; keep string parse for tests. */
 /**
  * The pending network setting whose destination is `host:port`, if any.
@@ -921,20 +934,24 @@ export default {
     const split = splitStarttlsHost(parsed.hostname);
     // Judge and dial the canonical host, so the check and the socket agree
     // on which host it is.
-    let hostname = canonicalSocketHost(split.hostname);
-    if (split.framed && hostname != null && hostname.startsWith("[")) hostname = null;
+    const hostname = canonicalSocketHost(split.hostname);
+    // TLS needs a name to verify, so a framed tunnel never goes to an IPv6
+    // literal (an AAAA host name is fine: the relay resolves it).
+    if (split.framed && hostname != null && hostname.startsWith("[")) {
+      await closeQuietly(socket);
+      throw new Error(
+        `network_not_granted: tcp connect \`${split.hostname}:${port}\` asks for TLS to an IPv6 literal; use a host name`,
+      );
+    }
     if (hostname == null || !allowsTcp(hostname, port, policy)) {
-      try {
-        await socket.close();
-      } catch {
-        /* already closed */
-      }
-      const named = hostname ?? String(parsed.hostname);
+      await closeQuietly(socket);
+      // Refusals name the real host the plugin dialed, never the suffix.
+      const named = hostname ?? String(split.hostname);
       const pending = pendingSetting(named, port, policy);
       throw new Error(
         pending
           ? `network_not_granted: ${destinationOf(named, port)} is named by setting \`${pending.setting}\` and awaits the operator's approval`
-          : `network_not_granted: tcp connect \`${parsed.hostname}:${port}\` is not in capabilities.network.tcp`,
+          : `network_not_granted: tcp connect \`${split.hostname}:${port}\` is not in capabilities.network.tcp`,
       );
     }
     // `connect()` takes IPv6 without the URL form's brackets.

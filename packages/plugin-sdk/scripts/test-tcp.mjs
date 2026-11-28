@@ -211,6 +211,289 @@ await test("bad addresses and IPv6 TLS targets are refused before dialing", asyn
   assert.deepEqual(parseTcpAddress("[::1]:25"), { hostname: "::1", port: 25 });
 });
 
+/**
+ * A raw relay socket the test drives byte by byte, behind the SDK's
+ * `createConnect`.
+ *
+ * @param {(() => Promise<Uint8Array | null>) | undefined} source - Bytes to
+ *   hand out per pull; without one, the test pushes with `send`.
+ * @returns {{ connect: Function, state: object }} The `connect()` and what the raw socket saw.
+ */
+function scriptedRelay(source) {
+  const state = { writes: [], writerClosed: false, rawClosed: false, cancelled: false, pulls: 0 };
+  let ctrl;
+  let resolveClosed;
+  const closed = new Promise((resolve) => {
+    resolveClosed = resolve;
+  });
+  const readable = new ReadableStream(
+    {
+      start(c) {
+        ctrl = c;
+      },
+      async pull(c) {
+        state.pulls += 1;
+        if (!source) return;
+        const next = await source();
+        if (next === null) c.close();
+        else c.enqueue(next);
+      },
+      cancel() {
+        state.cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const writable = new WritableStream({
+    write(chunk) {
+      state.writes.push(Uint8Array.from(chunk));
+    },
+    close() {
+      state.writerClosed = true;
+    },
+  });
+  const raw = {
+    readable,
+    writable,
+    opened: Promise.resolve({}),
+    closed,
+    close: async () => {
+      state.rawClosed = true;
+      resolveClosed();
+      try {
+        ctrl.close();
+      } catch {
+        /* already closed */
+      }
+    },
+    startTls() {
+      throw new TypeError("raw");
+    },
+  };
+  state.send = (bytes) => ctrl.enqueue(Uint8Array.from(bytes));
+  state.end = () => ctrl.close();
+  state.sent = () => state.writes.flatMap((w) => [...w]);
+  return { connect: createConnect(() => raw), state };
+}
+
+const READY = [1, 0, 0];
+const frame = (s) => [...encodeDataFrames(text(s))];
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+/**
+ * Opens a STARTTLS socket on a scripted relay and reads the go-ahead.
+ *
+ * @param {Array<number>} greeting - Raw bytes the relay sends first.
+ * @returns {Promise<{ plain: object, state: object, reader: object }>} The plain socket.
+ */
+async function toGoAhead(greeting = frame("220 go\r\n")) {
+  const { connect, state } = scriptedRelay();
+  const plain = connect(
+    { hostname: "mail.example.com", port: 587 },
+    { secureTransport: "starttls" },
+  );
+  state.send(greeting);
+  const reader = plain.readable.getReader();
+  assert.equal(decode((await reader.read()).value), "220 go\r\n");
+  reader.releaseLock();
+  return { plain, state };
+}
+
+await test("plaintext the plugin did not read fails the upgrade", async () => {
+  // The go-ahead and an injected line arrive in one read: the plugin read
+  // one frame, so the second is still buffered when it upgrades.
+  const { plain, state } = await toGoAhead([...frame("220 go\r\n"), ...frame("250 evil\r\n")]);
+  const secure = plain.startTls();
+  await assert.rejects(secure.opened, /did not read before TLS/);
+  await assert.rejects(secure.readable.getReader().read(), /did not read before TLS/);
+  assert.ok(state.rawClosed);
+  assert.deepEqual(state.sent(), [], "no start frame went out");
+});
+
+for (const [name, chunks] of [
+  ["coalesced with TLS ready", [[...frame("250 evil\r\n"), ...READY]]],
+  ["fragmented", [frame("250 evil\r\n").slice(0, 4), frame("250 evil\r\n").slice(4), READY]],
+  ["a partial frame", [frame("250 evil\r\n").slice(0, 2), frame("250 evil\r\n").slice(2), READY]],
+]) {
+  await test(`data before TLS ready fails the upgrade (${name})`, async () => {
+    const { plain, state } = await toGoAhead();
+    const secure = plain.startTls();
+    const sr = secure.readable.getReader();
+    const pending = sr.read();
+    await tick();
+    for (const chunk of chunks) state.send(chunk);
+    await assert.rejects(secure.opened, /sent data while TLS was starting/);
+    await assert.rejects(pending, /sent data while TLS was starting/);
+    assert.ok(state.rawClosed);
+  });
+}
+
+await test("TLS ready and the first secure data in one read both arrive", async () => {
+  const { plain, state } = await toGoAhead();
+  const secure = plain.startTls();
+  await tick();
+  state.send([...READY, ...frame("250 secure\r\n")]);
+  await secure.opened;
+  assert.equal(decode((await secure.readable.getReader().read()).value), "250 secure\r\n");
+});
+
+await test("secure writes wait for TLS ready and never precede the start frame", async () => {
+  const { plain, state } = await toGoAhead();
+  const plainWriter = plain.writable.getWriter();
+  // A write still queued when the upgrade starts either went out before the
+  // start frame or is refused; it never follows the start frame.
+  const early = plainWriter.write(text("STARTTLS\r\n")).catch(() => undefined);
+  const secure = plain.startTls();
+  const late = plainWriter.write(text("leak\r\n"));
+  late.catch(() => undefined);
+  const sw = secure.writable.getWriter();
+  const queued = sw.write(text("EHLO\r\n"));
+  await tick();
+  await early;
+  await assert.rejects(late, TypeError);
+  const before = state.sent();
+  const start = before.lastIndexOf(1);
+  assert.deepEqual(before.slice(start), [1, 0, 0], "nothing after the start frame yet");
+  assert.ok(!decode(Uint8Array.from(before)).includes("leak"));
+  state.send(READY);
+  await queued;
+  assert.deepEqual(state.sent().slice(start + 3), frame("EHLO\r\n"));
+});
+
+await test("the end of the connection before TLS ready fails the upgrade", async () => {
+  const { plain, state } = await toGoAhead();
+  const secure = plain.startTls();
+  await tick();
+  state.end();
+  await assert.rejects(secure.opened, /closed before TLS was ready/);
+});
+
+await test("closing during the handshake rejects opened and closes the connection", async () => {
+  const { plain, state } = await toGoAhead();
+  const secure = plain.startTls();
+  await secure.close();
+  await assert.rejects(secure.opened, /closed before TLS was ready/);
+  assert.ok(state.rawClosed);
+});
+
+await test("a reader that does not read holds the relay back", async () => {
+  let made = 0;
+  const { connect, state } = scriptedRelay(async () => {
+    made += 1;
+    return encodeDataFrames(new Uint8Array(1024).fill(made % 256));
+  });
+  const socket = connect(
+    { hostname: "bulk.example.com", port: 9 },
+    { secureTransport: "starttls" },
+  );
+  await socket.opened;
+  await tick();
+  assert.equal(state.pulls, 0, "nothing read without a reader");
+  const reader = socket.readable.getReader();
+  for (let i = 0; i < 3; i++) await reader.read();
+  await tick();
+  assert.ok(state.pulls <= 4, `pulled ${state.pulls} times for 3 reads`);
+  await reader.cancel("done");
+  assert.ok(state.cancelled);
+});
+
+await test("closing the writable half-closes, and a stale socket's close does nothing", async () => {
+  const { plain, state } = await toGoAhead();
+  const secure = plain.startTls();
+  await tick();
+  state.send(READY);
+  await secure.opened;
+  // The spent plain socket: closing it, its writable, or aborting does nothing.
+  await plain.close();
+  await plain.writable.close();
+  assert.ok(!state.rawClosed && !state.writerClosed);
+  const sw = secure.writable.getWriter();
+  await sw.write(text("QUIT\r\n"));
+  await sw.close();
+  assert.ok(state.writerClosed, "the relay sees the plugin's EOF");
+  assert.ok(!state.rawClosed);
+  state.send(frame("221 bye\r\n"));
+  const sr = secure.readable.getReader();
+  assert.equal(decode((await sr.read()).value), "221 bye\r\n");
+  state.end();
+  assert.equal((await sr.read()).done, true);
+  await secure.close();
+  assert.ok(state.rawClosed);
+});
+
+await test("aborting the writable closes the connection", async () => {
+  const { connect, state } = scriptedRelay();
+  const socket = connect({ hostname: "a.example.com", port: 1 }, { secureTransport: "starttls" });
+  await socket.writable.abort(new Error("stop"));
+  assert.ok(state.rawClosed);
+});
+
+await test("random relay answers to an upgrade match the state machine's rules", async () => {
+  let seed = 11;
+  const rand = (n) => {
+    seed = (seed * 1103515245 + 12345) % 2 ** 31;
+    return seed % n;
+  };
+  for (let round = 0; round < 300; round++) {
+    const events = Array.from({ length: rand(5) }, () => ["data", "ready", "failed"][rand(3)]);
+    const bytes = events.flatMap((kind, i) =>
+      kind === "data" ? frame(`d${i}`) : kind === "ready" ? READY : [2, 0, 1, 120],
+    );
+    // Oracle: the first answer decides the upgrade; after ready, data
+    // frames are the secure stream until another answer (unasked) or the end.
+    const first = events[0];
+    const want = [];
+    let tail = "end";
+    if (first === "ready") {
+      for (let i = 1; i < events.length; i++) {
+        if (events[i] !== "data") {
+          tail = "error";
+          break;
+        }
+        want.push(`d${i}`);
+      }
+    }
+    const { plain, state } = await toGoAhead();
+    const secure = plain.startTls();
+    const opened = secure.opened.then(
+      () => "ok",
+      (err) => String(err),
+    );
+    for (let i = 0; i < bytes.length;) {
+      const n = 1 + rand(4);
+      state.send(bytes.slice(i, i + n));
+      i += n;
+    }
+    state.end();
+    const outcome = await opened;
+    const label = JSON.stringify(events);
+    if (first === "ready") {
+      assert.equal(outcome, "ok", label);
+      const reader = secure.readable.getReader();
+      const got = [];
+      let err = null;
+      for (;;) {
+        try {
+          const { value, done } = await reader.read();
+          if (done) break;
+          got.push(decode(value));
+        } catch (e) {
+          err = e;
+          break;
+        }
+      }
+      assert.equal(got.join(""), want.join(""), label);
+      assert.equal(err !== null, tail === "error", label);
+    } else if (first === "data") {
+      assert.match(outcome, /sent data while TLS was starting/, label);
+    } else if (first === "failed") {
+      assert.match(outcome, /TLS handshake failed/, label);
+    } else {
+      assert.match(outcome, /closed before TLS was ready/, label);
+    }
+  }
+});
+
 await test("the frame codec matches the relay's layout", async () => {
   assert.deepEqual([...encodeStartTlsFrame()], [1, 0, 0]);
   assert.deepEqual([...encodeDataFrames(text("hi"))], [0, 0, 2, 104, 105]);

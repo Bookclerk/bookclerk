@@ -228,8 +228,21 @@ Workerd egress is matched by the shared `EgressPolicy` and
   `startTls()`. The relay checks the certificate for the dialed name
   against the same Mozilla roots as HTTPS, and a certificate that doesn't
   verify rejects `startTls()` with the reason. TLS targets must be a host
-  name or IPv4 address (see
+  name or IPv4 address, because the certificate is checked for a name: an
+  IPv6 literal such as `[2001:db8::1]` is refused before dialing, while a
+  host name that resolves only to IPv6 (AAAA) works as usual (see
   [The egress relay](../internals/workerd-bridge.md#the-egress-relay)).
+  Call `startTls()` only after reading everything the server sent before
+  its go-ahead: unread plaintext, or data the server sends before TLS is
+  ready, fails the upgrade, since it could only be injected bytes. A spent
+  plain socket's `close()` does nothing; close the secure one.
+- **SDK `connect()` or `[sockets]`.** The SDK's `connect()` is a raw TCP
+  stream inside the isolate, shaped like Workers `connect()`: the plugin
+  speaks the protocol (SMTP, Postgres) and the relay only adds TLS. The
+  `[sockets]` binding (see [Pushed sockets](#pushed-sockets)) is a
+  host-brokered WebSocket or TLS stream that stays open while the plugin
+  sleeps and pushes messages to it. Use `connect()` for request-and-reply
+  protocols during one call, and `[sockets]` for long-lived feeds.
 - **Redirect headers.** Cross-origin redirects drop `Authorization`
   (Fetch CORS non-wildcard request-header), plus `Cookie`, `Cookie2` and
   `Proxy-Authorization` as defense in depth.

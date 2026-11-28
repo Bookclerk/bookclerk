@@ -6,6 +6,7 @@ layout is the one ``bookclerk-workerd::egress_starttls`` speaks.
 
 from __future__ import annotations
 
+import asyncio
 import random
 import unittest
 
@@ -169,6 +170,199 @@ class ConnectTest(unittest.IsolatedAsyncioTestCase):
                 await connect(address, secure_transport=mode, dial=dial)  # type: ignore[arg-type]
         self.assertEqual(dials, [])
         self.assertEqual(parse_tcp_address("[::1]:25"), ("::1", 25))
+
+
+class ScriptedRaw:
+    """A raw relay socket the test feeds byte by byte."""
+
+    def __init__(self) -> None:
+        """An open socket with nothing queued."""
+        self.incoming: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self.sent = bytearray()
+        self.reads = 0
+        self.write_closed = False
+        self.closed = False
+
+    async def read(self) -> bytes | None:
+        """The next queued chunk, or ``None`` once ended."""
+        self.reads += 1
+        item = await self.incoming.get()
+        if item is None:
+            self.incoming.put_nowait(None)
+        return item
+
+    async def write(self, data: bytes) -> None:
+        """Records ``data``."""
+        if self.closed or self.write_closed:
+            raise ConnectionError("closed")
+        self.sent += data
+
+    async def close_write(self) -> None:
+        """Records the half-close."""
+        self.write_closed = True
+
+    async def close(self) -> None:
+        """Records the close and ends reads."""
+        self.closed = True
+        self.incoming.put_nowait(None)
+
+    def send(self, data: bytes) -> None:
+        """Queues relay bytes for the plugin."""
+        self.incoming.put_nowait(bytes(data))
+
+    def end(self) -> None:
+        """Ends the relay's side."""
+        self.incoming.put_nowait(None)
+
+
+READY = bytes([1, 0, 0])
+
+
+async def scripted_go_ahead(greeting: bytes | None = None) -> tuple[ScriptedRaw, object]:
+    """A STARTTLS socket on a scripted relay, past the go-ahead."""
+    raw = ScriptedRaw()
+
+    async def dial(_host: str, _port: int) -> ScriptedRaw:
+        return raw
+
+    sock = await connect(("mail.example.com", 587), secure_transport="starttls", dial=dial)
+    raw.send(greeting if greeting is not None else encode_data_frames(b"220 go\r\n"))
+    assert await sock.read() == b"220 go\r\n"
+    return raw, sock
+
+
+class TlsBoundaryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_plaintext_the_plugin_did_not_read_fails_the_upgrade(self) -> None:
+        raw, sock = await scripted_go_ahead(
+            encode_data_frames(b"220 go\r\n") + encode_data_frames(b"250 evil\r\n")
+        )
+        with self.assertRaisesRegex(ValueError, "did not read before TLS"):
+            await sock.start_tls()
+        self.assertTrue(raw.closed)
+        self.assertEqual(bytes(raw.sent), b"", "no start frame went out")
+
+    async def test_data_before_tls_ready_fails_the_upgrade(self) -> None:
+        evil = encode_data_frames(b"250 evil\r\n")
+        for chunks in ([evil + READY], [evil[:4], evil[4:], READY], [evil[:2], evil[2:], READY]):
+            raw, sock = await scripted_go_ahead()
+            for chunk in chunks:
+                raw.send(chunk)
+            with self.assertRaisesRegex(ValueError, "sent data while TLS was starting"):
+                await sock.start_tls()
+            self.assertTrue(raw.closed)
+
+    async def test_tls_ready_and_the_first_secure_data_in_one_read(self) -> None:
+        raw, sock = await scripted_go_ahead()
+        raw.send(READY + encode_data_frames(b"250 secure\r\n"))
+        secure = await sock.start_tls()
+        self.assertEqual(await secure.read(), b"250 secure\r\n")
+        self.assertEqual(bytes(raw.sent), encode_start_tls_frame())
+
+    async def test_the_end_before_tls_ready_fails_the_upgrade(self) -> None:
+        raw, sock = await scripted_go_ahead()
+        raw.end()
+        with self.assertRaisesRegex(ConnectionError, "closed before TLS was ready"):
+            await sock.start_tls()
+
+    async def test_cancelling_the_handshake_closes_the_connection(self) -> None:
+        raw, sock = await scripted_go_ahead()
+        task = asyncio.ensure_future(sock.start_tls())
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(raw.closed)
+
+    async def test_writes_from_the_stale_socket_are_refused(self) -> None:
+        raw, sock = await scripted_go_ahead()
+        raw.send(READY)
+        upgrade = asyncio.ensure_future(sock.start_tls())
+        await asyncio.sleep(0)
+        with self.assertRaises(RuntimeError):
+            await sock.write(b"leak\r\n")
+        secure = await upgrade
+        await secure.write(b"EHLO\r\n")
+        self.assertEqual(
+            bytes(raw.sent), encode_start_tls_frame() + encode_data_frames(b"EHLO\r\n")
+        )
+
+    async def test_half_close_and_stale_close(self) -> None:
+        raw, sock = await scripted_go_ahead()
+        raw.send(READY)
+        secure = await sock.start_tls()
+        await sock.close()
+        await sock.close_write()
+        self.assertFalse(raw.closed or raw.write_closed)
+        await secure.write(b"QUIT\r\n")
+        await secure.close_write()
+        self.assertTrue(raw.write_closed)
+        with self.assertRaises(RuntimeError):
+            await secure.write(b"more")
+        raw.send(encode_data_frames(b"221 bye\r\n"))
+        self.assertEqual(await secure.read(), b"221 bye\r\n")
+        raw.end()
+        self.assertIsNone(await secure.read())
+        await secure.close()
+        self.assertTrue(raw.closed)
+
+    async def test_reads_pull_only_on_demand(self) -> None:
+        raw, sock = await scripted_go_ahead()
+        before = raw.reads
+        for i in range(50):
+            raw.send(encode_data_frames(bytes([i]) * 1024))
+        await asyncio.sleep(0.01)
+        self.assertEqual(raw.reads, before, "nothing read without a reader")
+        await sock.read()
+        self.assertEqual(raw.reads, before + 1)
+
+    async def test_random_relay_answers_follow_the_state_machine(self) -> None:
+        rng = random.Random(11)
+        for _ in range(300):
+            events = [rng.choice(["data", "ready", "failed"]) for _ in range(rng.randrange(5))]
+            stream = b"".join(
+                encode_data_frames(f"d{i}".encode())
+                if kind == "data"
+                else READY
+                if kind == "ready"
+                else bytes([2, 0, 1, 120])
+                for i, kind in enumerate(events)
+            )
+            raw, sock = await scripted_go_ahead()
+            at = 0
+            while at < len(stream):
+                n = 1 + rng.randrange(4)
+                raw.send(stream[at : at + n])
+                at += n
+            raw.end()
+            first = events[0] if events else None
+            if first != "ready":
+                expected = {
+                    "data": (ValueError, "sent data while TLS"),
+                    "failed": (ConnectionError, "TLS handshake failed"),
+                    None: (ConnectionError, "closed before TLS"),
+                }[first]
+                with self.assertRaisesRegex(*expected, msg=repr(events)):
+                    await sock.start_tls()
+                continue
+            secure = await sock.start_tls()
+            want, tail_error = [], False
+            for i, kind in enumerate(events[1:], start=1):
+                if kind != "data":
+                    tail_error = True
+                    break
+                want.append(f"d{i}".encode())
+            got, errored = [], False
+            while True:
+                try:
+                    chunk = await secure.read()
+                except ValueError:
+                    errored = True
+                    break
+                if chunk is None:
+                    break
+                got.append(chunk)
+            self.assertEqual(b"".join(got), b"".join(want), repr(events))
+            self.assertEqual(errored, tail_error, repr(events))
 
 
 class FrameCodecTest(unittest.TestCase):

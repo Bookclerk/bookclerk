@@ -43,6 +43,7 @@ const CLI = { commands: [
   { name: "fetch", about: "GET a URL", args: [{ name: "url", long: "url", kind: "string", required: true, positional: false }] },
   { name: "tcp", about: "echo over a socket", args: [{ name: "port", long: "port", kind: "string", required: true, positional: false }] },
   { name: "starttls", about: "upgrade a socket", args: [{ name: "port", long: "port", kind: "string", required: true, positional: false }] },
+  { name: "halfclose", about: "half-close a framed socket", args: [{ name: "port", long: "port", kind: "string", required: true, positional: false }] },
 ] };
 
 async function line(reader) {
@@ -69,9 +70,25 @@ async function starttls(port) {
   return `${greeting}${go}secure`;
 }
 
+async function halfclose(port) {
+  const socket = sdkConnect({ hostname: "127.0.0.1", port }, { secureTransport: "starttls", allowHalfOpen: true });
+  const writer = socket.writable.getWriter();
+  await writer.write(new TextEncoder().encode("ping"));
+  await writer.close();
+  const reader = socket.readable.getReader();
+  let out = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    out += new TextDecoder().decode(value);
+  }
+  return `${out} then eof`;
+}
+
 async function run(params) {
   const args = cliArgs(params);
   if (params.command === "starttls") return starttls(Number(args.port));
+  if (params.command === "halfclose") return halfclose(Number(args.port));
   if (params.command === "fetch") {
     const res = await fetch(args.url);
     const refusal = res.headers.get("x-bookclerk-error");
@@ -282,6 +299,12 @@ async fn a_jailed_isolate_reaches_granted_hosts_only_through_the_host() {
 
     let (code, text) = invoke(&session, "tcp", "port", &echo_port.to_string()).await;
     assert_eq!((code, text.as_str()), (0, "ping"), "granted socket");
+
+    // A framed socket half-closes through workerd and the relay: the echo
+    // still arrives after the plugin closed its writer, then the server's
+    // end reaches the plugin.
+    let (code, text) = invoke(&session, "halfclose", "port", &echo_port.to_string()).await;
+    assert_eq!((code, text.as_str()), (0, "ping then eof"), "half-close");
 
     // STARTTLS through the SDK: the plain exchange works, then the relay
     // starts TLS with the server and refuses its certificate.

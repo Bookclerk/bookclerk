@@ -167,7 +167,11 @@ only that. The others check:
   error as a whole-buffer reference reading of the layout; every decoded
   frame re-encodes to the bytes it came from. The oracle is
   `fuzz/oracles/egress_starttls_frames.rs`, replayed from
-  `bookclerk-workerd`.
+  `bookclerk-workerd`. The SDKs' side of the same frames is checked in
+  their own languages: `packages/plugin-sdk/scripts/test-tcp.mjs` and
+  `packages/plugin-sdk-python/tests/test_tcp.py` feed random streams to
+  the decoders against a whole-buffer reading, and random relay answers to
+  an upgrade against an oracle of the TLS-boundary rules.
 - **`workerd_control`**: a port the parser accepts agrees with an
   independent `serde_json::Value` reading, every listen object that reading
   accepts is accepted once re-encoded canonically, and no structured log

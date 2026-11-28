@@ -273,6 +273,10 @@ class _FakeRaw:
             raise ConnectionError("the test connection is closed")
         self._pair.from_plugin(data)
 
+    async def close_write(self) -> None:
+        """Half-closes: the server reads ``None`` and may still reply."""
+        self._pair.inbox.put(None)
+
     async def close(self) -> None:
         """Ends the connection."""
         self._pair.end()
