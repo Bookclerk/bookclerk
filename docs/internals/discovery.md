@@ -643,6 +643,15 @@ Measured on the default model with the demo library, this grouping kept
 the same groups in 34 of 40 trials when every vector was moved by about
 0.01 in cosine; fixed-count k-means, used before, kept them in 8.
 
+What the groups are depends on what the vectors tell apart. With a
+book's text alone, a member with 22 books and four wishes got a fantasy
+group, a science fiction group that held a history of humankind, and
+one group of everything else, novels, mysteries and memoirs alike,
+named after the two wishes in it. With the genre line in each vector
+([Vector spaces](#vector-spaces)) the same taste is five groups:
+literary and historical fiction, mysteries, nonfiction, space novels,
+and fantasy.
+
 A taste can so have one or two axes. They rank the same way; the
 [radar](#the-taste-radar) shows them as rows, since it takes three to
 make a shape.

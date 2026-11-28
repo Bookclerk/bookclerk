@@ -1527,6 +1527,72 @@ mod tests {
     }
 
     #[test]
+    fn a_real_fuller_taste_splits_by_the_kinds_of_its_books() {
+        // The demo member's 22 books and four wishes, each vector its
+        // text's and its genre line's together (see the file's note; the
+        // four branch books are left out).
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("testdata/taste_axes_real_kind_vectors.json"))
+                .unwrap();
+        let branch = ["Circe", "Educated", "Fourth Wing", "The Hobbit"];
+        let wishes = ["Wind and Truth", "Iron Flame", "James", "The Women"];
+        let seeds: Vec<AxisSeed> = file["works"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|work| {
+                let title = work["title"].as_str().unwrap();
+                (!branch.contains(&title)).then(|| AxisSeed {
+                    work_id: title.to_string(),
+                    weight: if wishes.contains(&title) {
+                        WISH_SEED_WEIGHT
+                    } else {
+                        0.5
+                    },
+                    vector: serde_json::from_value(work["vector"].clone()).unwrap(),
+                })
+            })
+            .collect();
+        let groups = ids(&seeds, &cluster(&seeds));
+        assert_eq!(groups.len(), 5, "{groups:?}");
+        let group_of = |title: &str| {
+            groups
+                .iter()
+                .position(|group| group.iter().any(|member| member == title))
+                .unwrap_or_else(|| panic!("{title} is in a group: {groups:?}"))
+        };
+        // A space novel sits with the space novels, not with the novels
+        // two wishes are for.
+        let space = group_of("Project Hail Mary");
+        assert_eq!(group_of("The Martian"), space);
+        assert_eq!(group_of("Children of Time"), space);
+        assert_eq!(groups[space].len(), 3, "{groups:?}");
+        let novels = group_of("James");
+        assert_eq!(group_of("The Women"), novels);
+        assert_eq!(group_of("All the Light We Cannot See"), novels);
+        let mysteries = group_of("Gone Girl");
+        for title in [
+            "And Then There Were None",
+            "The Girl with the Dragon Tattoo",
+            "The Silent Patient",
+        ] {
+            assert_eq!(group_of(title), mysteries, "{title}");
+        }
+        assert_eq!(groups[mysteries].len(), 4, "{groups:?}");
+        let facts = group_of("Sapiens");
+        assert_eq!(group_of("Atomic Habits"), facts);
+        assert_eq!(group_of("Born a Crime"), facts);
+        assert_eq!(groups[facts].len(), 3, "{groups:?}");
+        let fantasy = group_of("Wind and Truth");
+        assert_eq!(group_of("Iron Flame"), fantasy);
+        assert_eq!(group_of("The Way of Kings"), fantasy);
+        let mut distinct = vec![space, novels, mysteries, facts, fantasy];
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 5, "{groups:?}");
+    }
+
+    #[test]
     fn a_real_small_taste_splits_into_its_one_leaning_and_the_rest() {
         // Ten library books and four wishes, as the model sees them. The
         // fantasy books and both fantasy wishes are one group; nothing
