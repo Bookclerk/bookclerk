@@ -2441,8 +2441,21 @@ mod tests {
                 .iter()
                 .map(|text| {
                     let text = text.to_lowercase();
-                    let about = |word: &str| if text.contains(word) { 0.5 } else { 0.1 };
-                    vec![0.8, about("dragon"), about("ledger"), about("garden")]
+                    // A genre line, embedded on its own, is about what
+                    // its books are about.
+                    let about = |word: &str, genre: &str| {
+                        if text.contains(word) || text.contains(genre) {
+                            0.5
+                        } else {
+                            0.1
+                        }
+                    };
+                    vec![
+                        0.8,
+                        about("dragon", "fantasy"),
+                        about("ledger", "business"),
+                        about("garden", "nature"),
+                    ]
                 })
                 .collect())
         }

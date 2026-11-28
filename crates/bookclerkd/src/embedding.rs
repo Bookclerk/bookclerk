@@ -178,7 +178,8 @@ impl ModelEmbedder {
     }
 
     /// The vectors of `texts`, each embedded as a document, a batch at a
-    /// time.
+    /// time. A book's text ([`bookclerk_discover::embed_text`]) gets the
+    /// vector of its text and its kind together, as a stored one does.
     ///
     /// # Errors
     ///
@@ -188,11 +189,18 @@ impl ModelEmbedder {
         texts: &[String],
         deadline: Duration,
     ) -> Result<Vec<Vec<f32>>, DiscoverError> {
-        let mut vectors = Vec::with_capacity(texts.len());
-        for batch in texts.chunks(MODEL_BATCH_TEXTS) {
+        // A book's genre line is embedded beside its text.
+        let plan = bookclerk_discover::KindPlan::of(texts);
+        let mut vectors = Vec::with_capacity(plan.texts().len());
+        for batch in plan.texts().chunks(MODEL_BATCH_TEXTS) {
             vectors.extend(self.run(batch, AiTextRole::Document, deadline).await?);
         }
-        Ok(vectors)
+        plan.vectors(vectors).ok_or_else(|| {
+            DiscoverError::Embed(format!(
+                "`{}` returned another number of vectors",
+                self.name
+            ))
+        })
     }
 
     /// The space of this model's vectors.

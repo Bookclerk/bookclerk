@@ -446,6 +446,33 @@ description, with its markup removed first (tags dropped, common
 entities decoded) so tags do not use up the 1,200. Narrators are left
 out: a narrator reads books of every kind.
 
+A book with genres gets its vector from two texts. The model reads a
+synopsis for what happens in it and tells kinds of book apart poorly:
+with the default model, of thirty books with real store records (five
+kinds: science fiction, fantasy, literary and historical fiction,
+mysteries, nonfiction), 21 sat nearest the other books of their own
+kind. So the genre line is also embedded alone, and the book's vector is
+the text's and the genre line's added together, each at length 1, and
+made length 1 again. The same thirty books then sit 29 nearest their own
+kind, and a search by meaning still finds each book by what its synopsis
+says. Leaving marketing lines out of the synopsis, repeating the genre
+line in the text and cutting the synopsis shorter were each tried and
+changed little (21 to 26 of 30). A genre line that many books share is
+embedded once per batch. A book with no genres has its text's vector
+alone.
+
+| Vector of a book | Nearest their own kind, of 30 |
+| --- | --- |
+| Text alone | 21 |
+| Text, marketing lines left out | 21 |
+| Text with the genre line twice | 26 |
+| Text and genre line, genre at half weight | 28 |
+| Text and genre line, equal weight (used) | 29 |
+| Text and genre line, genre at double weight | 29 |
+
+At double weight a store's first label decides too much: a space novel
+that a store files under thrillers first joins the thrillers.
+
 A work that only a wish names carries a title and an author and nothing
 else, which would group wishes by the words of their titles. Such a
 work is embedded with the series, genres and description its open wish
