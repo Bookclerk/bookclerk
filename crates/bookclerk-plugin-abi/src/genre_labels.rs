@@ -203,6 +203,7 @@ pub fn genre_labels_from_text(text: &str) -> Vec<GenreLabel> {
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
 
