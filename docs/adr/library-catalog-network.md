@@ -130,9 +130,11 @@ explicitly for a copy.
   `single_keeper`. A single-keeper account has one instance holding its
   refresh lease, the person's branch when there is one, which pushes new
   tokens to the others over the person's links.
-- Amended 2026-11-23: the other instances never refresh a single-keeper
-  account at the store; the host tells the storefront so
-  (`refreshKeptElsewhere`). The keeper refreshes ahead of expiry
+- Amended 2026-11-23: the other instances' own scans, downloads and
+  quality checks never refresh a single-keeper account at the store; the
+  host tells the storefront so (`refreshKeptElsewhere`). Jobs handed to
+  another host with the sign-in (`remote_bindings`) are not flagged yet
+  (issue 1454). The keeper refreshes ahead of expiry
   (`refreshCredentials`), and when an instance finds the sign-in expired
   anyway it marks the account and the keeper, reading the marks over its
   link, refreshes at once. There is no lock or check-in, since instances

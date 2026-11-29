@@ -4884,7 +4884,17 @@ impl ContentSource for ContentSourceClient {
     ) -> Result<RefreshCredentialsResult> {
         let mut req = self.client.refresh_credentials_request();
         write_refresh_credentials_params(req.get().init_params(), &params).map_err(from_capnp)?;
-        let reply = req.send().promise.await.map_err(from_capnp)?;
+        // A guest built before the method answers `Unimplemented`: it cannot
+        // refresh on request, which the keeper treats as unsupported.
+        let reply = req.send().promise.await.map_err(|err| {
+            if err.kind == capnp::ErrorKind::Unimplemented {
+                PluginError::unsupported(
+                    "ContentSource.refreshCredentials is not implemented by this guest",
+                )
+            } else {
+                from_capnp(err)
+            }
+        })?;
         read_refresh_credentials_reply(reply_result!(reply)).map_err(from_capnp)?
     }
     async fn revoke_account(&self, params: RevokeAccountParams) -> Result<()> {

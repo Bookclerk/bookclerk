@@ -412,7 +412,9 @@ account itself.
 - **Refreshing ahead.** The library's own scans, downloads and quality
   checks of a kept account never refresh it at the store: the host tells
   the storefront so (`refreshKeptElsewhere`), and the storefront uses the
-  access token as it is. So the keeper refreshes it ahead of time. Each
+  access token as it is. This does not yet cover jobs the library hands
+  to another host with the sign-in (`remote_bindings`): that host may
+  still refresh it until it is told too (issue 1454). So the keeper refreshes it ahead of time. Each
   pass, before it looks for newer sign-ins, the branch asks the storefront
   to refresh any kept sign-in whose access token expires within 30 minutes
   (`refreshCredentials`) and pushes the result, so the library gets it

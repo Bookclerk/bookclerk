@@ -85,6 +85,10 @@ pub struct RefreshSchedule {
     /// task finishes and stores the result, and no second refresh of that
     /// account starts until it has.
     running: Mutex<HashMap<(String, String), tokio::task::JoinHandle<()>>>,
+    /// Until when an account whose last refresh failed is left alone, even
+    /// when the library asks: its request stays pending until a push
+    /// applies, and must not turn into a retry every pass.
+    failed_until: Mutex<HashMap<(String, String), Instant>>,
 }
 
 impl RefreshSchedule {
@@ -99,6 +103,29 @@ impl RefreshSchedule {
     fn set(&self, key: (String, String), at: Instant) {
         if let Ok(mut due) = self.due.lock() {
             due.insert(key, at);
+        }
+    }
+
+    /// True while the account's last refresh failed less than
+    /// [`REFRESH_RECHECK`] ago.
+    fn backing_off(&self, key: &(String, String), now: Instant) -> bool {
+        self.failed_until
+            .lock()
+            .is_ok_and(|failed| failed.get(key).is_some_and(|until| *until > now))
+    }
+
+    /// Records the outcome of a refresh: a failure backs off until `until`,
+    /// a success clears any backoff.
+    fn record_outcome(&self, key: &(String, String), failed_until: Option<Instant>) {
+        if let Ok(mut failed) = self.failed_until.lock() {
+            match failed_until {
+                Some(until) => {
+                    failed.insert(key.clone(), until);
+                }
+                None => {
+                    failed.remove(key);
+                }
+            }
         }
     }
 
@@ -123,6 +150,26 @@ impl RefreshSchedule {
         if let Ok(mut running) = self.running.lock() {
             running.insert(key, task);
         }
+    }
+}
+
+/// One lock per kept account (plugin key, account id), shared by every
+/// link's pusher: a branch that keeps an account for two libraries must not
+/// refresh it twice at once, or both calls read the same old sign-in and
+/// the second result, no longer matching the stored one, is thrown away.
+static ACCOUNT_REFRESH_LOCKS: std::sync::LazyLock<RefreshLocks> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// Each kept account's refresh lock.
+type RefreshLocks = Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>;
+
+/// The refresh lock of one kept account.
+fn account_refresh_lock(key: &(String, String)) -> Arc<tokio::sync::Mutex<()>> {
+    match ACCOUNT_REFRESH_LOCKS.lock() {
+        Ok(mut locks) => Arc::clone(locks.entry(key.clone()).or_default()),
+        // A poisoned map only loses the cross-link guard; the refresh
+        // itself still runs.
+        Err(_) => Arc::new(tokio::sync::Mutex::new(())),
     }
 }
 
@@ -429,7 +476,10 @@ impl SignInPusher {
     /// account is tried again after [`REFRESH_RECHECK`].
     pub async fn refresh_ahead(&self, key: &(String, String), wanted: bool) {
         let now = Instant::now();
-        if self.schedule.still_running(key) || (!wanted && !self.schedule.due(key, now)) {
+        if self.schedule.still_running(key)
+            || self.schedule.backing_off(key, now)
+            || (!wanted && !self.schedule.due(key, now))
+        {
             return;
         }
         let (plugin_key, account_id) = (key.0.as_str(), key.1.as_str());
@@ -454,7 +504,11 @@ impl SignInPusher {
         // it inside `refresh_credentials`) even when this wait gives up.
         let (sender, answer) = tokio::sync::oneshot::channel();
         let account = account_id.to_owned();
+        let lock = account_refresh_lock(key);
         let task = tokio::spawn(async move {
+            // Held through reading, refreshing and storing the sign-in: a
+            // second link waits, then reads the refreshed one.
+            let _held = lock.lock().await;
             let refreshed = source.refresh_credentials(&scope, &account, within).await;
             // Nobody waits any more after a timeout: the result is stored.
             let _ = sender.send(refreshed);
@@ -471,6 +525,7 @@ impl SignInPusher {
             }
         };
         let now_unix_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+        let failed = matches!(refreshed, Ok(Err(_)));
         let next = match refreshed {
             Ok(Ok(Some(done))) => {
                 if done.refreshed {
@@ -506,6 +561,8 @@ impl SignInPusher {
             }
         };
         self.schedule.set(key.clone(), next);
+        self.schedule
+            .record_outcome(key, failed.then_some(now + REFRESH_RECHECK));
     }
 }
 
@@ -534,6 +591,33 @@ mod tests {
         assert_eq!(next_check(now, unix, Some(unix - hour)), now + PUSH_POLL);
         // No expiry said: the recheck interval.
         assert_eq!(next_check(now, unix, None), now + REFRESH_RECHECK);
+    }
+
+    #[test]
+    fn every_link_shares_one_refresh_lock_per_account() {
+        let key = ("p-lock".to_string(), "a".to_string());
+        let other = ("p-lock".to_string(), "b".to_string());
+        assert!(Arc::ptr_eq(
+            &account_refresh_lock(&key),
+            &account_refresh_lock(&key)
+        ));
+        assert!(!Arc::ptr_eq(
+            &account_refresh_lock(&key),
+            &account_refresh_lock(&other)
+        ));
+    }
+
+    #[test]
+    fn a_failed_refresh_backs_off_even_when_asked_until_one_succeeds() {
+        let schedule = RefreshSchedule::default();
+        let key = ("p".to_string(), "a".to_string());
+        let now = Instant::now();
+        assert!(!schedule.backing_off(&key, now));
+        schedule.record_outcome(&key, Some(now + REFRESH_RECHECK));
+        assert!(schedule.backing_off(&key, now));
+        assert!(!schedule.backing_off(&key, now + REFRESH_RECHECK));
+        schedule.record_outcome(&key, None);
+        assert!(!schedule.backing_off(&key, now));
     }
 
     #[tokio::test]

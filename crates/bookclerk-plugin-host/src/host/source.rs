@@ -1687,6 +1687,7 @@ struct LibraryPass<'a> {
     /// Its credential blob.
     credential: Vec<u8>,
     /// A branch keeps the account's sign-in: the guest must not refresh it.
+    /// Checked again before each page until it is true.
     refresh_kept_elsewhere: bool,
     /// Where the pass's pages, removals and progress are written.
     ledger: PassLedger<'a>,
@@ -1866,6 +1867,15 @@ impl PassIo for LibraryPass<'_> {
         sync_token: &str,
     ) -> std::result::Result<bookclerk_plugin_sdk::ScanPage, bookclerk_plugin_sdk::PluginError>
     {
+        // A branch can start keeping the account while the pass runs: check
+        // again before each page, and never turn the flag back off.
+        if !self.refresh_kept_elsewhere {
+            self.refresh_kept_elsewhere = self
+                .source
+                .refresh_kept_elsewhere(self.ledger.scope, &self.ledger.account_id)
+                .await
+                .map_err(|err| bookclerk_plugin_sdk::PluginError::internal(err.to_string()))?;
+        }
         let page = self
             .source
             .scan_page(

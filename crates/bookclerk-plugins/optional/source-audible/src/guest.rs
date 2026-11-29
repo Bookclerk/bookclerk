@@ -602,9 +602,16 @@ pub async fn guest_refresh_credentials(
             .refresh_access_token_within(within)
             .await
             .map_err(|err| match err {
-                // Audible refused the refresh token: the sign-in is gone.
-                audible_rs::api::client::ApiError::TokenRefresh(_)
-                | audible_rs::api::client::ApiError::NoRefreshToken => {
+                // Audible refused the refresh token: the sign-in is gone. Any
+                // other status (a 5xx, a rate limit) is a passing failure the
+                // keeper retries, not a lost sign-in.
+                audible_rs::api::client::ApiError::TokenRefresh(status)
+                    if status.is_client_error()
+                        && status != bookclerk_plugin_sdk::http::StatusCode::TOO_MANY_REQUESTS =>
+                {
+                    AudibleError::Auth(err.to_string())
+                }
+                audible_rs::api::client::ApiError::NoRefreshToken => {
                     AudibleError::Auth(err.to_string())
                 }
                 other => AudibleError::from(other),

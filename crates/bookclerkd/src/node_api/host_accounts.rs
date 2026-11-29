@@ -42,9 +42,9 @@ use bookclerk_library::control_plane::{
 };
 use bookclerk_library::{LibraryStore, UserStatus};
 use bookclerk_node_proto::{
-    open_account_offer, seal_account_reconcile, AccountBundle, Body, CarriedAccount, Frame,
-    KeeperOutcome, KeptAccountRef, ACCOUNT_BUNDLE_VERSION, MAX_CARRIED_ACCOUNT_ID_BYTES,
-    MAX_CARRIED_PLUGIN_KEY_BYTES, MAX_REFRESH_WANTED,
+    open_account_offer, refresh_wanted_problem, seal_account_reconcile, AccountBundle, Body,
+    CarriedAccount, Frame, KeeperOutcome, KeptAccountRef, ACCOUNT_BUNDLE_VERSION,
+    MAX_CARRIED_ACCOUNT_ID_BYTES, MAX_CARRIED_PLUGIN_KEY_BYTES, MAX_REFRESH_WANTED,
 };
 use bookclerk_plugin_host::CredentialSharing;
 use serde_json::json;
@@ -234,15 +234,14 @@ pub(super) async fn refresh_requests(
     let accounts = refreshes_wanted_from(library, &host.node_id)
         .await?
         .into_iter()
-        .filter(|wanted| {
-            wanted.plugin_key.len() <= MAX_CARRIED_PLUGIN_KEY_BYTES
-                && wanted.account_id.len() <= MAX_CARRIED_ACCOUNT_ID_BYTES
-        })
-        .take(MAX_REFRESH_WANTED)
         .map(|wanted| KeptAccountRef {
             plugin_key: wanted.plugin_key,
             account_id: wanted.account_id,
         })
+        // Only accounts the branch's validator accepts, so one malformed row
+        // cannot make it refuse the whole list.
+        .filter(|wanted| refresh_wanted_problem(std::slice::from_ref(wanted)).is_none())
+        .take(MAX_REFRESH_WANTED)
         .collect();
     Ok(Frame::new(id, Body::AccountsRefreshWanted { accounts }))
 }
