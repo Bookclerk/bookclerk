@@ -125,6 +125,7 @@ pub(crate) struct PasswordResetRecoveryStarted {
     ok: bool,
     /// When the recovery completes on its own unless it is cancelled;
     /// `null` when it waits for an administrator's approval.
+    #[schema(example = "2026-11-29T09:30:00Z")]
     completes_at: Option<DateTime<Utc>>,
 }
 
@@ -729,7 +730,7 @@ pub(crate) async fn post_password_reset_finish(
         (status = 202, description = "The recovery started.", body = PasswordResetRecoveryStarted),
         (status = 400, description = "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or the account has no second factor to recover (finish the reset instead); `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.", body = crate::http_error::ErrorJson, example = json!({"error": "invalid_link", "message": "This reset link is invalid or has expired. Ask for a new one.", "status": 400})),
         (status = 415, description = "The body is not sent as `application/json`.", body = crate::http_error::ErrorJson),
-        (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying."))),
+        (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The password could not be hashed, or the library could not be read or written.", body = crate::http_error::ErrorJson),
     ),
 )]

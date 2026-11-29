@@ -120,9 +120,11 @@ pub(crate) struct PendingRecovery {
     #[schema(example = "dana@example.com")]
     email: String,
     /// When it started.
+    #[schema(example = "2026-11-26T09:30:00Z")]
     started_at: DateTime<Utc>,
     /// When it completes on its own; `null` while only an approval
     /// completes it.
+    #[schema(example = "2026-11-29T09:30:00Z")]
     completes_at: Option<DateTime<Utc>>,
     /// Whether the caller may approve or refuse it (an Administrator only
     /// a Member's, and nobody their own).
@@ -385,7 +387,7 @@ pub(crate) async fn sweep_once(
         (status = 200, description = "Done; any recovery the link names is cancelled.", body = RecoveryCancelDone),
         (status = 400, description = "The body is not one object whose only key is a 64-character lowercase hex `token` (`bad_request`).", body = crate::http_error::ErrorJson),
         (status = 415, description = "The body is not sent as `application/json`.", body = crate::http_error::ErrorJson),
-        (status = 429, description = "Too many links from this client cancelled nothing; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying."))),
+        (status = 429, description = "Too many links from this client cancelled nothing; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The library could not be read or written.", body = crate::http_error::ErrorJson),
     ),
 )]

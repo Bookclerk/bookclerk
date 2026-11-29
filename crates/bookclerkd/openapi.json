@@ -45601,6 +45601,12 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LoginThrottled"
+                },
+                "example": {
+                  "error": "too_many_requests",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
+                  "status": 429
                 }
               }
             }
@@ -46033,6 +46039,12 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LoginThrottled"
+                },
+                "example": {
+                  "error": "too_many_requests",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
+                  "status": 429
                 }
               }
             }
@@ -68969,7 +68981,8 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When the recovery completes on its own unless it is cancelled;\n`null` when it waits for an administrator's approval."
+            "description": "When the recovery completes on its own unless it is cancelled;\n`null` when it waits for an administrator's approval.",
+            "example": "2026-11-29T09:30:00Z"
           }
         }
       },
@@ -69401,7 +69414,8 @@
           "started_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When it started."
+            "description": "When it started.",
+            "example": "2026-11-26T09:30:00Z"
           },
           "completes_at": {
             "type": [
@@ -69409,7 +69423,8 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When it completes on its own; `null` while only an approval\ncompletes it."
+            "description": "When it completes on its own; `null` while only an approval\ncompletes it.",
+            "example": "2026-11-29T09:30:00Z"
           },
           "actionable": {
             "type": "boolean",
