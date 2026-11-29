@@ -1274,6 +1274,16 @@ fn variant_fixtures() -> Vec<(String, Fixture)> {
         return vec![("committed fixture (format 2)".to_string(), fixture())];
     };
     let text = std::fs::read_to_string(path).expect("the variants named by the environment");
+    parse_variants(&text)
+}
+
+/// Reads a variants export (see [`variant_fixtures`]) into one fixture
+/// per text format, every format's books in the first format's order.
+///
+/// # Panics
+///
+/// When a row has no variant, or a format lacks a book another has.
+fn parse_variants(text: &str) -> Vec<(String, Fixture)> {
     let mut rows: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for line in text.lines() {
         let (variant, row) = line.split_once('\t').expect("a variant leads each row");
@@ -1382,6 +1392,46 @@ fn content_and_entity_affinity_is_measured() {
         }
     }
     println!("{report}");
+}
+
+#[test]
+fn every_text_format_lists_its_books_in_one_order() {
+    let books: Vec<&str> = FIXTURE
+        .lines()
+        .filter(|line| line.starts_with("work\t") || line.starts_with("candidate\t"))
+        .take(3)
+        .collect();
+    let mut text = String::new();
+    for book in &books {
+        writeln!(text, "A0\t{book}").unwrap();
+    }
+    for book in books.iter().rev() {
+        writeln!(text, "A1\t{book}").unwrap();
+    }
+    let fixtures = parse_variants(&text);
+    let order = |at: usize| -> Vec<&str> {
+        fixtures[at]
+            .1
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect()
+    };
+    assert_eq!(fixtures.len(), 2);
+    assert_eq!(order(0), order(1));
+    assert_eq!(fixtures[1].1.reference.id, "A1");
+}
+
+#[test]
+#[should_panic(expected = "lacks book")]
+fn a_text_format_missing_a_book_is_refused() {
+    let books: Vec<&str> = FIXTURE
+        .lines()
+        .filter(|line| line.starts_with("work\t"))
+        .take(2)
+        .collect();
+    let text = format!("A0\t{}\nA0\t{}\nA1\t{}\n", books[0], books[1], books[0]);
+    let _ = parse_variants(&text);
 }
 
 #[test]
