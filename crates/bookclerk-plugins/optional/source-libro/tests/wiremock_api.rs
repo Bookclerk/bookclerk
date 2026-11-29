@@ -412,6 +412,7 @@ async fn guest_scan_and_fetch_title_use_host_credentials() {
         credential: bookclerk_plugin_sdk::AccountCredential {
             account_id: "scan@example.com".into(),
             credentials: serde_json::to_vec(&credentials).unwrap(),
+            refresh_kept_elsewhere: false,
         },
         ..bookclerk_plugin_sdk::ScanParams::default()
     };
@@ -465,6 +466,7 @@ async fn scan_pages_walk_the_library_and_complete_on_the_last_page() {
         credential: bookclerk_plugin_sdk::AccountCredential {
             account_id: "paged@example.com".into(),
             credentials: serde_json::to_vec(&auth).unwrap(),
+            refresh_kept_elsewhere: false,
         },
         ..bookclerk_plugin_sdk::ScanParams::default()
     };
@@ -554,6 +556,7 @@ async fn a_second_scan_sends_only_what_changed() {
         credential: bookclerk_plugin_sdk::AccountCredential {
             account_id: "delta@example.com".into(),
             credentials: serde_json::to_vec(&auth).unwrap(),
+            refresh_kept_elsewhere: false,
         },
         ..bookclerk_plugin_sdk::ScanParams::default()
     };

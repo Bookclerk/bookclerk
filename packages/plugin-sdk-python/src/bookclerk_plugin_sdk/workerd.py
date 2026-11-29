@@ -2682,6 +2682,7 @@ STOREFRONT_METHODS: tuple[str, ...] = (
     "catalogDetail",
     "revokeAccount",
     "qualityOffers",
+    "refreshCredentials",
     "diagnose",
     "health",
 )
@@ -2815,6 +2816,19 @@ class StorefrontEntrypoint(NamedEntrypoint):
         raises unsupported (``QualityOffersParams`` → ``QualityOffersResult``).
         """
         raise _unsupported("qualityOffers")
+
+    async def refreshCredentials(
+        self, _params: abi.RefreshCredentialsParams
+    ) -> abi.RefreshCredentialsResult:
+        """Refresh one account's sign-in ahead of expiry and say until when it holds.
+
+        Refresh when the access token expires within ``refreshWithinMs``. The
+        install that keeps a single-keeper account calls this so the libraries
+        sharing the account get the new sign-in before the old one lapses; it
+        must not license or download anything. The default raises unsupported
+        (``RefreshCredentialsParams`` → ``RefreshCredentialsResult``).
+        """
+        raise _unsupported("refreshCredentials")
 
     async def health(self):
         """Liveness / readiness probe (``HealthOk``)."""

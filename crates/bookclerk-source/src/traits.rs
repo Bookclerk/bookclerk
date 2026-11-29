@@ -354,6 +354,33 @@ pub trait ContentSource: Send + Sync {
         Ok(vec![None; title_ids.len()])
     }
 
+    /// Refreshes `account_id`'s stored sign-in now when its access token
+    /// expires within `within`, storing what the store handed back, as the
+    /// install that keeps a single-keeper account does ahead of expiry
+    /// (`ContentSource.refreshCredentials`).
+    ///
+    /// Default: `Ok(None)` (the storefront cannot refresh on request).
+    ///
+    /// # Returns
+    ///
+    /// `None` when the storefront does not refresh on request or no
+    /// credentials are stored; otherwise what the refresh did.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError::Auth`] when the store refused the sign-in, or
+    /// another error when the credentials cannot be read or stored or the
+    /// call fails.
+    async fn refresh_credentials(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        within: std::time::Duration,
+    ) -> Result<Option<crate::CredentialRefresh>> {
+        let _ = (scope, account_id, within);
+        Ok(None)
+    }
+
     /// Current deals / promos for discovery shelves.
     ///
     /// Default: empty.

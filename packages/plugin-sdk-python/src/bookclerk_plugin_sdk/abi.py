@@ -3214,6 +3214,21 @@ class ContentSource(Protocol):
         """
         ...
 
+    async def refresh_credentials(self, params: RefreshCredentialsParams) -> RefreshCredentialsReply:
+        """Refresh one account's sign-in now when its access token expires within
+        `refreshWithinMs`, and say until when it is good. The install that keeps
+        a single-keeper account calls this ahead of expiry, so the libraries it
+        shares the account with get the new sign-in before the old one lapses.
+        It must not download or license. The SDK default answers `unsupported`.
+
+        Args:
+            params: Account, credentials, and window.
+
+        Returns:
+            ``RefreshCredentialsReply``
+        """
+        ...
+
 
 class RemoteLibrary(Protocol):
     """`remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -4164,10 +4179,16 @@ class AccountCredential(TypedDict):
         accountId: Account id the blob belongs to.
         credentials: Opaque credential bytes exactly as the guest returned them at
             login.
+        refreshKeptElsewhere: True when another install keeps this account's sign-in (a
+            branch keeps a `credentials = "single_keeper"` account for this library):
+            use the access token as it is and never refresh it at the store. When it has
+            expired, fail with `unauthorized` and `details.reason =
+            "refresh_kept_elsewhere"`; the host then asks the keeper to refresh.
     """
 
     accountId: str
     credentials: bytes
+    refreshKeptElsewhere: bool
 
 
 class ScanParams(TypedDict):
@@ -4453,6 +4474,8 @@ class FetchTitleParams(TypedDict):
             unavailable. Omitted when absent (wire zero value).
         sourceConfig: Granted `[sources.<id>]` table as `application/json`.
         fetch: Fetch-relevant acquire options.
+        refreshKeptElsewhere: As `AccountCredential.refreshKeptElsewhere`, for
+            `credentials`.
     """
 
     pluginDataDir: str
@@ -4462,6 +4485,7 @@ class FetchTitleParams(TypedDict):
     credentials: NotRequired[bytes]
     sourceConfig: ExtensibleConfig
     fetch: FetchOptions
+    refreshKeptElsewhere: bool
 
 
 class FetchedFile(TypedDict):
@@ -5091,6 +5115,8 @@ class QualityOffersParams(TypedDict):
             `maxListPage`.
         fetch: The fetch options a download would carry (DRM path, xHE-AAC), so the
             answer names what that download would get.
+        refreshKeptElsewhere: As `AccountCredential.refreshKeptElsewhere`, for
+            `credentials`.
     """
 
     accountId: str
@@ -5098,6 +5124,7 @@ class QualityOffersParams(TypedDict):
     sourceConfig: ExtensibleConfig
     titleIds: list[str]
     fetch: FetchOptions
+    refreshKeptElsewhere: bool
 
 
 class TitleQualityOffer(TypedDict):
@@ -7795,6 +7822,75 @@ ProvisionReply = Union[
 """Result union of `Provisioning.provision`."""
 
 
+class RefreshCredentialsParams(TypedDict):
+    """Params of `ContentSource.refreshCredentials`.
+
+    Attributes:
+        accountId: Account whose sign-in to refresh.
+        credentials: Decrypted credential blob for this account; never log it.
+        sourceConfig: The instance's settings as `application/json`.
+        refreshWithinMs: Refresh when the access token expires within this many
+            milliseconds (`0` refreshes only an expired token; the largest value always
+            refreshes).
+    """
+
+    accountId: str
+    credentials: bytes
+    sourceConfig: ExtensibleConfig
+    refreshWithinMs: int
+
+
+class RefreshCredentialsResult(TypedDict):
+    """Success payload of `ContentSource.refreshCredentials`.
+
+    Attributes:
+        refreshedCredentials: The account's credentials after the refresh, as in
+            `ScanPage.refreshedCredentials`; empty when nothing changed. At most
+            `maxRefreshedCredentialBytes`. Omitted when absent (wire zero value).
+        validUntilUnixMs: When the access token the guest now holds expires, UTC Unix
+            milliseconds; absent when the store does not say. Omitted when absent (wire
+            zero value).
+    """
+
+    refreshedCredentials: NotRequired[bytes]
+    validUntilUnixMs: NotRequired[int]
+
+
+class RefreshCredentialsReplyOk(TypedDict):
+    """``RefreshCredentialsReply`` member ``ok``.
+
+    Success: the refreshed credentials, if any, and their expiry.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: the refreshed credentials, if any, and their expiry.
+    """
+
+    kind: Literal["ok"]
+    value: RefreshCredentialsResult
+
+
+class RefreshCredentialsReplyErr(TypedDict):
+    """``RefreshCredentialsReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+RefreshCredentialsReply = Union[
+    RefreshCredentialsReplyOk,
+    RefreshCredentialsReplyErr,
+]
+"""Result union of `ContentSource.refreshCredentials`."""
+
+
 class DeprovisionRequest(TypedDict):
     """Arguments of `Provisioning.deprovision`.
 
@@ -9656,6 +9752,11 @@ __all__ = [
     "ProvisionReplyOk",
     "ProvisionReplyErr",
     "ProvisionReply",
+    "RefreshCredentialsParams",
+    "RefreshCredentialsResult",
+    "RefreshCredentialsReplyOk",
+    "RefreshCredentialsReplyErr",
+    "RefreshCredentialsReply",
     "DeprovisionRequest",
     "EventPollParams",
     "EventAckParams",

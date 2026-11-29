@@ -106,6 +106,7 @@ async fn scan_skips_samples_returns_owned() {
         credential: bookclerk_plugin_sdk::AccountCredential {
             account_id: "a@ex.com".into(),
             credentials: serde_json::to_vec(&stored_auth("a@ex.com")).unwrap(),
+            refresh_kept_elsewhere: false,
         },
         ..bookclerk_plugin_sdk::ScanParams::default()
     };

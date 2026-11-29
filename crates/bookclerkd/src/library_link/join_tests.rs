@@ -1275,12 +1275,29 @@ async fn a_keeping_branch_pushes_its_newer_sign_ins_up_the_link() {
         library: host_store.clone(),
         library_id: library_id.clone(),
         handle: super::super::link_handle(&library_id, &link.remote_node_id).unwrap(),
+        schedule: super::super::keeper::RefreshSchedule::default(),
     };
     // Whatever the link's own pusher already sent, the library now holds
     // the branch's sign-in and nothing is left to retry.
     let first = pusher.push_once().await.unwrap();
     assert_eq!(first.retry, 0, "{first:?}");
     assert_eq!(secret_in(owner_store.clone()).await, br#"{"t":"1"}"#);
+
+    // The library found the kept sign-in expired: the branch hears it over
+    // the link, and nothing else is asked of it.
+    assert!(pusher.refreshes_wanted().await.is_empty());
+    assert!(bookclerk_library::control_plane::request_keeper_refresh(
+        &owner_store,
+        &plugin_key,
+        account
+    )
+    .await
+    .unwrap());
+    let wanted = pusher.refreshes_wanted().await;
+    assert_eq!(
+        wanted.into_iter().collect::<Vec<_>>(),
+        vec![(plugin_key.clone(), account.to_string())]
+    );
 
     // A job on this branch refreshes the account: the branch saves it here
     // (a write-back would be refused by the library) ...

@@ -266,6 +266,17 @@ class BookclerkEntrypointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome, {"kind": "cancelled", "message": "stop"})
 
 
+class RefreshCredentialsDefaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_listed_and_unsupported_by_default(self) -> None:
+        self.assertIn("refreshCredentials", workerd_module.STOREFRONT_METHODS)
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        with self.assertRaises(PluginError) as ctx:
+            await store.refreshCredentials(
+                {"accountId": "a", "credentials": b"", "refreshWithinMs": 0}
+            )
+        self.assertEqual(ctx.exception.code, "unsupported")
+
+
 class PurchaseHintsDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_named_products_go_first_and_answers_keep_their_order(self) -> None:
         asked: list[str] = []

@@ -230,6 +230,13 @@ class Storefront extends StorefrontEntrypoint {
     ]);
     if (params.accountId === "bad") throw new Error("store refused sign-out");
   }
+  async refreshCredentials(params) {
+    calls.storefront.push(["refreshCredentials", params.accountId, params.refreshWithinMs]);
+    return {
+      refreshedCredentials: new TextEncoder().encode("fresh"),
+      validUntilUnixMs: 1_700_000_000_000,
+    };
+  }
   async qualityOffers(params) {
     calls.storefront.push(["qualityOffers", params.accountId, params.titleIds]);
     return {
@@ -1042,6 +1049,24 @@ function decodeReply(reply, resultsCodec, caps) {
   assert.equal(offers.value.offers[0].offer.aacProfile, "xhe");
   assert.equal(offers.value.offers[0].offer.bitrateKbps, 137);
   assert.equal(offers.value.offers[1].found, false);
+}
+
+{
+  const refreshed = decodeReply(
+    await invoke(
+      "ContentSource",
+      "refreshCredentials",
+      W.ContentSourceRefreshCredentialsParamsCodec,
+      {
+        params: { accountId: "a1", refreshWithinMs: 1_800_000 },
+      },
+    ),
+    W.ContentSourceRefreshCredentialsResultsCodec,
+  );
+  assert.equal(refreshed.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), ["refreshCredentials", "a1", 1_800_000]);
+  assert.equal(new TextDecoder().decode(refreshed.value.refreshedCredentials), "fresh");
+  assert.equal(refreshed.value.validUntilUnixMs, 1_700_000_000_000);
 }
 
 {

@@ -41,7 +41,8 @@ MAX_SCAN_CURSOR_BYTES: int = 4096
 MAX_REFRESHED_CREDENTIAL_BYTES: int = 65536
 """Maximum bytes of refreshed credentials a storefront hands back
 (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
-`QualityOffersResult.refreshedCredentials`).
+`QualityOffersResult.refreshedCredentials`,
+`RefreshCredentialsResult.refreshedCredentials`).
 """
 
 MAX_EVENT_CURSOR_BYTES: int = 512

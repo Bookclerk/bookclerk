@@ -57,7 +57,8 @@ const maxScanPageBooks :UInt32 = 500;
 const maxScanCursorBytes :UInt32 = 4096;
 # Maximum bytes of refreshed credentials a storefront hands back
 # (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
-# `QualityOffersResult.refreshedCredentials`).
+# `QualityOffersResult.refreshedCredentials`,
+# `RefreshCredentialsResult.refreshedCredentials`).
 const maxRefreshedCredentialBytes :UInt32 = 65536;
 # Maximum bytes of an `EventReadRequest.after` / `EventReadPage.cursor`.
 const maxEventCursorBytes :UInt32 = 512;
@@ -1762,6 +1763,14 @@ interface ContentSource {
   qualityOffers @15 (
       params :QualityOffersParams  # Account, credentials, and title ids.
   ) -> (result :QualityOffersReply);
+  # Refresh one account's sign-in now when its access token expires within
+  # `refreshWithinMs`, and say until when it is good. The install that keeps
+  # a single-keeper account calls this ahead of expiry, so the libraries it
+  # shares the account with get the new sign-in before the old one lapses.
+  # It must not download or license. The SDK default answers `unsupported`.
+  refreshCredentials @16 (
+      params :RefreshCredentialsParams  # Account, credentials, and window.
+  ) -> (result :RefreshCredentialsReply);
 }
 
 # `remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -2400,6 +2409,12 @@ struct AccountCredential {
   accountId @0 :Text;
   # Opaque credential bytes exactly as the guest returned them at login.
   credentials @1 :Data;
+  # True when another install keeps this account's sign-in (a branch keeps a
+  # `credentials = "single_keeper"` account for this library): use the
+  # access token as it is and never refresh it at the store. When it has
+  # expired, fail with `unauthorized` and `details.reason =
+  # "refresh_kept_elsewhere"`; the host then asks the keeper to refresh.
+  refreshKeptElsewhere @2 :Bool;
 }
 
 # Params of `ContentSource.scan`: one page of one account's scan pass. The
@@ -2717,6 +2732,8 @@ struct FetchTitleParams {
   sourceConfig @5 :ExtensibleConfig;
   # Fetch-relevant acquire options.
   fetch @6 :FetchOptions;
+  # As `AccountCredential.refreshKeptElsewhere`, for `credentials`.
+  refreshKeptElsewhere @7 :Bool;
 }
 
 # What one fetched file is to the edition it belongs to.
@@ -3233,6 +3250,8 @@ struct QualityOffersParams {
   # The fetch options a download would carry (DRM path, xHE-AAC), so the
   # answer names what that download would get.
   fetch @4 :FetchOptions;
+  # As `AccountCredential.refreshKeptElsewhere`, for `credentials`.
+  refreshKeptElsewhere @5 :Bool;
 }
 
 # One title's answer in `QualityOffersResult`.
@@ -4788,6 +4807,41 @@ struct ProvisionReply {
     ok @0 :Provisioned;
     # Typed failure: `invalid_params` for a refused choice, `unauthorized`
     # or `forbidden` when the grant cannot do what is needed.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `ContentSource.refreshCredentials`.
+struct RefreshCredentialsParams {
+  # Account whose sign-in to refresh.
+  accountId @0 :Text;
+  # Decrypted credential blob for this account; never log it.
+  credentials @1 :Data;
+  # The instance's settings as `application/json`.
+  sourceConfig @2 :ExtensibleConfig;
+  # Refresh when the access token expires within this many milliseconds
+  # (`0` refreshes only an expired token; the largest value always
+  # refreshes).
+  refreshWithinMs @3 :UInt64;
+}
+
+# Success payload of `ContentSource.refreshCredentials`.
+struct RefreshCredentialsResult {
+  # The account's credentials after the refresh, as in
+  # `ScanPage.refreshedCredentials`; empty when nothing changed. At most
+  # `maxRefreshedCredentialBytes`.
+  refreshedCredentials @0 :Data $optional;
+  # When the access token the guest now holds expires, UTC Unix
+  # milliseconds; absent when the store does not say.
+  validUntilUnixMs @1 :UInt64 $optional;
+}
+
+# Result union of `ContentSource.refreshCredentials`.
+struct RefreshCredentialsReply {
+  union {
+    # Success: the refreshed credentials, if any, and their expiry.
+    ok @0 :RefreshCredentialsResult;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }
 }

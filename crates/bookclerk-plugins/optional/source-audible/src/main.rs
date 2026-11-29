@@ -10,8 +10,9 @@ use bookclerk_plugin_sdk::{
     HealthOk, Invocation, ListDealsParams, LoginCompleteParams, LoginParams, LoginResult,
     LoginStartResult, PlainFetch, PluginDescribe, PluginError, PluginWorker, PortalAuthMode,
     PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
-    QualityOffersResult, RevokeAccountParams, ScalarLimits, ScanPage, ScanParams,
-    SearchCatalogParams, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
+    QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams,
+    ScalarLimits, ScanPage, ScanParams, SearchCatalogParams, FEATURE_SCALAR_LIMITS,
+    PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_source_audible::catalog;
 use bookclerk_storefront::abi::{credentials_from_bytes, expand_seed_from_params};
@@ -84,6 +85,8 @@ fn internal(err: impl std::fmt::Display) -> PluginError {
 fn fetch_error(err: bookclerk_plugin_source_audible::AudibleError) -> PluginError {
     if err.is_throttled() {
         PluginError::rate_limited(err.to_string(), None)
+    } else if err.is_refresh_kept_elsewhere() {
+        PluginError::refresh_kept_elsewhere(err.to_string())
     } else {
         internal(err)
     }
@@ -141,6 +144,7 @@ impl ContentSourceRole for AudibleContentSource {
             &work_dir,
             &source_config,
             &params.fetch,
+            params.refresh_kept_elsewhere,
         )
         .await
         .map_err(fetch_error)
@@ -158,6 +162,23 @@ impl ContentSourceRole for AudibleContentSource {
         bookclerk_plugin_source_audible::guest_quality_offers(&creds, &params)
             .await
             .map_err(fetch_error)
+    }
+
+    async fn refresh_credentials(
+        &self,
+        params: RefreshCredentialsParams,
+    ) -> Result<RefreshCredentialsResult, PluginError> {
+        let creds = credentials_from_bytes(&params.credentials)
+            .map_err(|e| PluginError::invalid_params(e.to_string()))?;
+        bookclerk_plugin_source_audible::guest_refresh_credentials(&creds, params.refresh_within_ms)
+            .await
+            .map_err(|err| match err {
+                bookclerk_plugin_source_audible::AudibleError::Auth(_) => PluginError::new(
+                    bookclerk_plugin_sdk::PluginErrorCode::Unauthorized,
+                    err.to_string(),
+                ),
+                other => internal(other),
+            })
     }
 
     async fn revoke_account(&self, params: RevokeAccountParams) -> Result<(), PluginError> {

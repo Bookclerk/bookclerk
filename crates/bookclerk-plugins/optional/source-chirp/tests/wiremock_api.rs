@@ -36,6 +36,7 @@ fn host_credentials(account_id: &str, auth: &ChirpAuthFile) -> bookclerk_plugin_
         credential: bookclerk_plugin_sdk::AccountCredential {
             account_id: account_id.into(),
             credentials: serde_json::to_vec(auth).unwrap(),
+            refresh_kept_elsewhere: false,
         },
         ..bookclerk_plugin_sdk::ScanParams::default()
     }

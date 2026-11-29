@@ -503,6 +503,23 @@ impl SourceScope {
             .await
     }
 
+    /// Asks the branch that keeps this account's sign-in for this library to
+    /// refresh it now ([`crate::control_plane::request_keeper_refresh`]):
+    /// a guest call found the access token expired and was told not to
+    /// refresh it here.
+    ///
+    /// # Returns
+    ///
+    /// True when a keeper was asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the write error.
+    pub async fn request_keeper_refresh(&self, account_id: &str) -> Result<bool> {
+        crate::control_plane::request_keeper_refresh(&self.store, &self.plugin_key, account_id)
+            .await
+    }
+
     /// Stores the credentials a guest handed back after refreshing them
     /// (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`)
     /// in place of `sent`, the credentials the host gave it.
@@ -779,6 +796,7 @@ mod tests {
                     peer: Set(crate::control_plane::node_peer("branch")),
                     revision: Set(1),
                     observed: Set(0),
+                    refresh_wanted_at: Set(None),
                     updated_at: Set("2026-11-13T00:00:00Z".into()),
                 }
                 .insert(kit.store().db())

@@ -91,10 +91,10 @@ pub use protocol::{
     LoginStartResult, MediaKind, MediaSupport, OfferedAacProfile, OfferedCodec,
     OutputLocalContextDto, OutputS3ContextDto, PlainFetch, PortalAuthMode, PurchaseHint,
     PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult, QualityOffer,
-    QualityOffersParams, QualityOffersResult, RevokeAccountParams, S3CredentialsDto, ScanBook,
-    ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SourceAccount,
-    SourceAccounts, SyncListeningResult, TitleQualityOffer, WorkKind, MAX_RPC_LINE_BYTES,
-    PROTOCOL_NAME,
+    QualityOffersParams, QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult,
+    RevokeAccountParams, S3CredentialsDto, ScanBook, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, SeriesEntry, SourceAccount, SourceAccounts, SyncListeningResult,
+    TitleQualityOffer, WorkKind, MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
 };
 pub use scan_page::{scan_page, StorePage};
 pub use sockets::{

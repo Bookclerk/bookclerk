@@ -979,6 +979,7 @@ mod tests {
             credential: abi::AccountCredential {
                 account_id: "a".into(),
                 credentials: br#"{"token":"t"}"#.to_vec(),
+                refresh_kept_elsewhere: false,
             },
             ..abi::ScanParams::default()
         };

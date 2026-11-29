@@ -16,10 +16,11 @@ use crate::generated::{
     MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
     NotifyValidateParams, NotifyValidated, OriginHeader, PlainFetch, PluginEvent, ProvisionRequest,
     Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RevokeAccountParams,
-    ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SocketClosed,
-    SocketConnectRequest, SocketFrame, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount,
-    WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
+    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
+    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo,
+    SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest, WebhookDelivered,
+    WebhookPullPage, WebhookPullRequest,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -817,6 +818,22 @@ pub trait ContentSource {
     /// whole batch.
     async fn quality_offers(&self, _params: QualityOffersParams) -> Result<QualityOffersResult> {
         Err(PluginError::unsupported("qualityOffers"))
+    }
+
+    /// Refreshes `params.account_id`'s sign-in when its access token
+    /// expires within `params.refresh_within_ms`, and says until when the
+    /// token it now holds is good. The install that keeps a single-keeper
+    /// account calls this ahead of expiry; it must not download or license.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; the host then refreshes the
+    /// account only as a side effect of its other calls.
+    async fn refresh_credentials(
+        &self,
+        _params: RefreshCredentialsParams,
+    ) -> Result<RefreshCredentialsResult> {
+        Err(PluginError::unsupported("refreshCredentials"))
     }
 
     /// Undo store-side state for one account before the host deletes its

@@ -573,6 +573,148 @@ fn structured_book_record_seeds_are_current() {
     }
 }
 
+/// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
+/// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 183;
+/// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 184;
+/// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 185;
+
+/// The committed `refreshCredentials` seeds (the host's params, a guest's
+/// result with refreshed credentials and an expiry, an empty result, and the
+/// `refresh_kept_elsewhere` error reply) decode to the values below and
+/// survive the round trip; `UPDATE_FUZZ_SEEDS=1` rewrites them.
+// Test code: failed I/O or encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn refresh_credentials_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        plugin_capnp, read_refresh_credentials_params, read_refresh_credentials_reply,
+        read_refresh_credentials_result, write_refresh_credentials_params,
+        write_refresh_credentials_reply, write_refresh_credentials_result, ExtensibleConfig,
+        PluginError, RefreshCredentialsParams, RefreshCredentialsResult,
+    };
+
+    let params = RefreshCredentialsParams {
+        account_id: "amzn1.account.SEED".into(),
+        credentials: br#"{"bearer":{"refresh_token":"Atnr|seed"}}"#.to_vec(),
+        source_config: ExtensibleConfig::json(&serde_json::json!({"bitrate": "high"})),
+        refresh_within_ms: 15 * 60 * 1000,
+    };
+    let refreshed = RefreshCredentialsResult {
+        refreshed_credentials: Some(br#"{"bearer":{"access_token":"Atna|seed"}}"#.to_vec()),
+        valid_until_unix_ms: Some(1_795_000_000_000),
+    };
+    let unchanged = RefreshCredentialsResult::default();
+    let kept_elsewhere: Result<RefreshCredentialsResult, PluginError> = Err(
+        PluginError::refresh_kept_elsewhere("another install keeps this sign-in"),
+    );
+
+    let params_bytes = message_bytes(|m| {
+        write_refresh_credentials_params(
+            m.init_root::<plugin_capnp::refresh_credentials_params::Builder<'_>>(),
+            &params,
+        )
+        .expect("write params");
+    });
+    let result_bytes = message_bytes(|m| {
+        write_refresh_credentials_result(
+            m.init_root::<plugin_capnp::refresh_credentials_result::Builder<'_>>(),
+            &refreshed,
+        )
+        .expect("write result");
+    });
+    let ok_bytes = message_bytes(|m| {
+        write_refresh_credentials_reply(
+            m.init_root::<plugin_capnp::refresh_credentials_reply::Builder<'_>>(),
+            &Ok(unchanged.clone()),
+        )
+        .expect("write ok reply");
+    });
+    let err_bytes = message_bytes(|m| {
+        write_refresh_credentials_reply(
+            m.init_root::<plugin_capnp::refresh_credentials_reply::Builder<'_>>(),
+            &kept_elsewhere,
+        )
+        .expect("write err reply");
+    });
+    let reader = |bytes: &[u8]| {
+        capnp::serialize::read_message(
+            &mut std::io::Cursor::new(bytes.to_vec()),
+            capnp::message::ReaderOptions::new(),
+        )
+        .expect("read message")
+    };
+    let message = reader(&params_bytes);
+    assert_eq!(
+        read_refresh_credentials_params(message.get_root().expect("params root"))
+            .expect("decode params"),
+        params
+    );
+    let message = reader(&result_bytes);
+    assert_eq!(
+        read_refresh_credentials_result(message.get_root().expect("result root"))
+            .expect("decode result"),
+        refreshed
+    );
+    let message = reader(&ok_bytes);
+    assert_eq!(
+        read_refresh_credentials_reply(message.get_root().expect("ok root"))
+            .expect("decode ok reply"),
+        Ok(unchanged)
+    );
+    let message = reader(&err_bytes);
+    let err = read_refresh_credentials_reply(message.get_root().expect("err root"))
+        .expect("decode err reply")
+        .expect_err("err member");
+    assert!(err.is_refresh_kept_elsewhere(), "{err:?}");
+
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
+    for (name, selector, bytes) in [
+        (
+            "refresh_credentials_params.bin",
+            REFRESH_CREDENTIALS_PARAMS_SELECTOR,
+            &params_bytes,
+        ),
+        (
+            "refresh_credentials_result.bin",
+            REFRESH_CREDENTIALS_RESULT_SELECTOR,
+            &result_bytes,
+        ),
+        (
+            "refresh_credentials_reply_ok.bin",
+            REFRESH_CREDENTIALS_REPLY_SELECTOR,
+            &ok_bytes,
+        ),
+        (
+            "refresh_credentials_reply_kept_elsewhere.bin",
+            REFRESH_CREDENTIALS_REPLY_SELECTOR,
+            &err_bytes,
+        ),
+    ] {
+        bookclerk_plugin_abi::roundtrip_any_message(selector, bytes)
+            .unwrap_or_else(|_| panic!("{name} does not round-trip at selector {selector}"));
+        for (target, prefix) in [
+            ("abi_decode", selector + ABI_DECODE_HAND_WRITTEN),
+            ("abi_roundtrip", selector),
+        ] {
+            let path = corpus.join(target).join(name);
+            let mut seed = vec![prefix];
+            seed.extend_from_slice(bytes);
+            if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+                std::fs::write(&path, &seed).expect("write seed");
+            }
+            assert_eq!(
+                std::fs::read(&path).expect("read seed"),
+                seed,
+                "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+                path.display()
+            );
+        }
+    }
+}
+
 #[path = "../../../fuzz/oracles/download_sink_key.rs"]
 mod download_sink_key_oracle;
 

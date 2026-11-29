@@ -1904,6 +1904,17 @@ export interface ContentSource {
    * @returns {@link QualityOffersReply}
    */
   qualityOffers(params: QualityOffersParams): Promise<QualityOffersReply>;
+  /**
+   * Refresh one account's sign-in now when its access token expires within
+   * `refreshWithinMs`, and say until when it is good. The install that keeps
+   * a single-keeper account calls this ahead of expiry, so the libraries it
+   * shares the account with get the new sign-in before the old one lapses.
+   * It must not download or license. The SDK default answers `unsupported`.
+   *
+   * @param params - Account, credentials, and window.
+   * @returns {@link RefreshCredentialsReply}
+   */
+  refreshCredentials(params: RefreshCredentialsParams): Promise<RefreshCredentialsReply>;
 }
 
 /**
@@ -2617,6 +2628,14 @@ export interface AccountCredential {
   accountId: string;
   /** Opaque credential bytes exactly as the guest returned them at login. */
   credentials: Uint8Array;
+  /**
+   * True when another install keeps this account's sign-in (a branch keeps a
+   * `credentials = "single_keeper"` account for this library): use the
+   * access token as it is and never refresh it at the store. When it has
+   * expired, fail with `unauthorized` and `details.reason =
+   * "refresh_kept_elsewhere"`; the host then asks the keeper to refresh.
+   */
+  refreshKeptElsewhere: boolean;
 }
 
 /**
@@ -2910,6 +2929,8 @@ export interface FetchTitleParams {
   sourceConfig: ExtensibleConfig;
   /** Fetch-relevant acquire options. */
   fetch: FetchOptions;
+  /** As `AccountCredential.refreshKeptElsewhere`, for `credentials`. */
+  refreshKeptElsewhere: boolean;
 }
 
 /** One file `fetchTitle` wrote under the cache directory. */
@@ -3438,6 +3459,8 @@ export interface QualityOffersParams {
    * answer names what that download would get.
    */
   fetch: FetchOptions;
+  /** As `AccountCredential.refreshKeptElsewhere`, for `credentials`. */
+  refreshKeptElsewhere: boolean;
 }
 
 /** One title's answer in `QualityOffersResult`. */
@@ -5069,6 +5092,44 @@ export interface Provisioned {
 export type ProvisionReply =
   | { kind: "ok"; value: Provisioned } // Success: what to store.
   | { kind: "err"; value: PluginError }; // Typed failure: `invalid_params` for a refused choice, `unauthorized` or `forbidden` when the grant cannot do what is needed.
+
+/** Params of `ContentSource.refreshCredentials`. */
+export interface RefreshCredentialsParams {
+  /** Account whose sign-in to refresh. */
+  accountId: string;
+  /** Decrypted credential blob for this account; never log it. */
+  credentials: Uint8Array;
+  /** The instance's settings as `application/json`. */
+  sourceConfig: ExtensibleConfig;
+  /**
+   * Refresh when the access token expires within this many milliseconds
+   * (`0` refreshes only an expired token; the largest value always
+   * refreshes).
+   */
+  refreshWithinMs: number;
+}
+
+/** Success payload of `ContentSource.refreshCredentials`. */
+export interface RefreshCredentialsResult {
+  /**
+   * The account's credentials after the refresh, as in
+   * `ScanPage.refreshedCredentials`; empty when nothing changed. At most
+   * `maxRefreshedCredentialBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  refreshedCredentials?: Uint8Array;
+  /**
+   * When the access token the guest now holds expires, UTC Unix
+   * milliseconds; absent when the store does not say.
+   * Omitted when absent (wire zero value).
+   */
+  validUntilUnixMs?: number;
+}
+
+/** Result union of `ContentSource.refreshCredentials`. */
+export type RefreshCredentialsReply =
+  | { kind: "ok"; value: RefreshCredentialsResult } // Success: the refreshed credentials, if any, and their expiry.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Arguments of `Provisioning.deprovision`. */
 export interface DeprovisionRequest {

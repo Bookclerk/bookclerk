@@ -487,3 +487,79 @@ async fn a_branch_takes_the_library_sign_in_only_over_its_untouched_copy() {
         assert!(adopt_library_sign_in(store, "lib", &empty).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn a_library_asks_its_keeper_to_refresh_until_a_push_applies() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    crate::configure_master_key(dir.path()).expect("master key");
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store();
+        let name = profile.name();
+        let ana = store
+            .create_user(UserRole::Member, Some("Ana"), None)
+            .await
+            .unwrap();
+        connect(store, ana.id, "ana", b"v1").await;
+        connect(store, ana.id, "own", b"o1").await;
+
+        // No branch keeps the account yet: nobody to ask.
+        assert!(
+            !request_keeper_refresh(store, KEEPER, "ana").await.unwrap(),
+            "{name}"
+        );
+        record_accounts_sent_to(store, &node_peer("b1"), &[pushed("ana", b"")])
+            .await
+            .unwrap();
+        assert_eq!(
+            apply_keeper_update(store, ana.id, "b1", &pushed("ana", b"v2"), 10)
+                .await
+                .unwrap(),
+            KeeperUpdate::Applied,
+            "{name}"
+        );
+        assert!(
+            refreshes_wanted_from(store, "b1").await.unwrap().is_empty(),
+            "{name}"
+        );
+
+        // Asked twice: listed once, for that branch only.
+        assert!(request_keeper_refresh(store, KEEPER, "ana").await.unwrap());
+        assert!(request_keeper_refresh(store, KEEPER, "ana").await.unwrap());
+        assert!(!request_keeper_refresh(store, KEEPER, "own").await.unwrap());
+        assert_eq!(
+            refreshes_wanted_from(store, "b1").await.unwrap(),
+            vec![RefreshWanted {
+                plugin_key: KEEPER.into(),
+                account_id: "ana".into(),
+            }],
+            "{name}"
+        );
+        assert!(
+            refreshes_wanted_from(store, "b2").await.unwrap().is_empty(),
+            "{name}"
+        );
+
+        // A stale push leaves the request; a newer one answers it.
+        assert_eq!(
+            apply_keeper_update(store, ana.id, "b1", &pushed("ana", b"old"), 9)
+                .await
+                .unwrap(),
+            KeeperUpdate::Stale,
+            "{name}"
+        );
+        assert_eq!(refreshes_wanted_from(store, "b1").await.unwrap().len(), 1);
+        assert_eq!(
+            apply_keeper_update(store, ana.id, "b1", &pushed("ana", b"v3"), 11)
+                .await
+                .unwrap(),
+            KeeperUpdate::Applied,
+            "{name}"
+        );
+        assert!(
+            refreshes_wanted_from(store, "b1").await.unwrap().is_empty(),
+            "{name}"
+        );
+    }
+}

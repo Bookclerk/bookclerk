@@ -1044,6 +1044,39 @@ impl HostClientHandle {
         }
     }
 
+    /// Asks the library which of the single-keeper accounts this branch
+    /// keeps for it it wants refreshed now (`accounts.refresh_requests`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OwnerCallError::Refused`] when the library refuses the
+    /// call, or [`OwnerCallError::Unavailable`] when no connection answers
+    /// or the answer fails [`bookclerk_node_proto::refresh_wanted_problem`].
+    pub async fn refreshes_wanted(
+        &self,
+    ) -> Result<Vec<bookclerk_node_proto::KeptAccountRef>, OwnerCallError> {
+        let conn = self
+            .shared
+            .wait_conn(Instant::now() + self.shared.timing.request_timeout)
+            .await
+            .ok_or(OwnerCallError::Unavailable)?;
+        let answer = conn
+            .request(Body::AccountsRefreshRequests {})
+            .await
+            .map_err(|Unavailable| OwnerCallError::Unavailable)?;
+        match answer.body {
+            Body::AccountsRefreshWanted { accounts }
+                if bookclerk_node_proto::refresh_wanted_problem(&accounts).is_none() =>
+            {
+                Ok(accounts)
+            }
+            Body::Error { code, message } if code == "refused" => {
+                Err(OwnerCallError::Refused(message))
+            }
+            _ => Err(OwnerCallError::Unavailable),
+        }
+    }
+
     /// Pushes the newest sign-in of one single-keeper store account this
     /// branch keeps up to the library (`accounts.update`), sealed like
     /// [`Self::offer_accounts`], at the keeper's `revision`. `keeps_own`

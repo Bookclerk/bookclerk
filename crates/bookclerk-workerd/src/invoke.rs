@@ -129,6 +129,7 @@ const INTERFACES: &[InterfaceEntry] = &[
             "revokeAccount",
             "purchaseHints",
             "qualityOffers",
+            "refreshCredentials",
         ],
     },
     InterfaceEntry {
@@ -855,7 +856,11 @@ mod tests {
             method_headers(content_source, 15),
             Some(("ContentSource", "qualityOffers"))
         );
-        assert_eq!(method_headers(content_source, 16), None);
+        assert_eq!(
+            method_headers(content_source, 16),
+            Some(("ContentSource", "refreshCredentials"))
+        );
+        assert_eq!(method_headers(content_source, 17), None);
         let source = <plugin_capnp::source::Client as HasTypeId>::TYPE_ID;
         assert_eq!(
             method_headers(source, 0),

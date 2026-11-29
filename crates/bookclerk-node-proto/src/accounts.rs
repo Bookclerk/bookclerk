@@ -67,6 +67,47 @@ pub const MAX_CARRIED_ACCOUNT_ID_BYTES: usize = 256;
 /// bytes.
 pub const MAX_CARRIED_FIELD_BYTES: usize = 128;
 
+/// Most accounts one [`crate::Body::AccountsRefreshWanted`] names.
+pub const MAX_REFRESH_WANTED: usize = 256;
+
+/// Names one store account without its secrets, as a library asks its
+/// keeper branch to refresh it ([`crate::Body::AccountsRefreshWanted`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptAccountRef {
+    /// Provenance-qualified plugin key of the storefront, at most
+    /// [`MAX_CARRIED_PLUGIN_KEY_BYTES`].
+    pub plugin_key: String,
+    /// Store account id, at most [`MAX_CARRIED_ACCOUNT_ID_BYTES`].
+    pub account_id: String,
+}
+
+/// Why a list of accounts to refresh is refused, or `None` when it holds:
+/// at most [`MAX_REFRESH_WANTED`] entries, each with a non-empty plugin key
+/// and account id within their carried bounds and free of control
+/// characters, and no account named twice.
+#[must_use]
+pub fn refresh_wanted_problem(accounts: &[KeptAccountRef]) -> Option<&'static str> {
+    if accounts.len() > MAX_REFRESH_WANTED {
+        return Some("too_many_accounts");
+    }
+    let field_ok = |value: &str, max: usize| {
+        !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for account in accounts {
+        if !field_ok(&account.plugin_key, MAX_CARRIED_PLUGIN_KEY_BYTES)
+            || !field_ok(&account.account_id, MAX_CARRIED_ACCOUNT_ID_BYTES)
+        {
+            return Some("bad_account");
+        }
+        if !seen.insert(account) {
+            return Some("duplicate_account");
+        }
+    }
+    None
+}
+
 /// The store accounts a library hands a joining branch, for one person.
 /// `Debug` prints no secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -571,6 +612,44 @@ mod tests {
             parse_account_bundle(&serde_json::to_vec(&text).unwrap(), "library-1", "node-1"),
             Err(SealError::Bundle)
         );
+    }
+
+    #[test]
+    fn a_refresh_list_holds_plain_distinct_accounts_within_bounds() {
+        let account = |plugin_key: &str, account_id: &str| KeptAccountRef {
+            plugin_key: plugin_key.into(),
+            account_id: account_id.into(),
+        };
+        assert_eq!(refresh_wanted_problem(&[]), None);
+        assert_eq!(
+            refresh_wanted_problem(&[account("p", "a"), account("p", "b")]),
+            None
+        );
+        assert_eq!(
+            refresh_wanted_problem(&[account("p", "a"), account("p", "a")]),
+            Some("duplicate_account")
+        );
+        for (case, bad) in [
+            account("", "a"),
+            account("p", ""),
+            account("p", "a\u{7}"),
+            account(&"p".repeat(MAX_CARRIED_PLUGIN_KEY_BYTES + 1), "a"),
+            account("p", &"a".repeat(MAX_CARRIED_ACCOUNT_ID_BYTES + 1)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                refresh_wanted_problem(std::slice::from_ref(&bad)),
+                Some("bad_account"),
+                "case {case}"
+            );
+        }
+        let many: Vec<_> = (0..=MAX_REFRESH_WANTED)
+            .map(|n| account("p", &n.to_string()))
+            .collect();
+        assert_eq!(refresh_wanted_problem(&many), Some("too_many_accounts"));
+        assert_eq!(refresh_wanted_problem(&many[1..]), None);
     }
 
     #[test]

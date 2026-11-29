@@ -1054,6 +1054,9 @@ fn abi_error(err: crate::PluginError) -> bookclerk_plugin_sdk::PluginError {
             message,
         } => AbiError::rate_limited(message, retry_after),
         crate::PluginError::NotFound(message) => AbiError::not_found(message),
+        crate::PluginError::RefreshKeptElsewhere(message) => {
+            AbiError::refresh_kept_elsewhere(message)
+        }
         err @ (crate::PluginError::Message(_)
         | crate::PluginError::InstanceSelection(_)
         | crate::PluginError::Conflict(_)

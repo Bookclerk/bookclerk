@@ -125,6 +125,11 @@ impl<'de> Deserialize<'de> for PluginErrorCode {
     }
 }
 
+/// `details.reason` of the `unauthorized` error a storefront answers when it
+/// may not refresh an expired sign-in another install keeps
+/// ([`PluginError::refresh_kept_elsewhere`]).
+pub const REFRESH_KEPT_ELSEWHERE: &str = "refresh_kept_elsewhere";
+
 /// RPC / plugin failure payload returned to the host.
 ///
 /// Wire shape: `{ "code": "…", "message": "…", "details"?: {…} }`. Display
@@ -281,6 +286,41 @@ impl PluginError {
             .and_then(|d| d.get("retryAfterMs"))
             .and_then(serde_json::Value::as_u64)
             .map(std::time::Duration::from_millis)
+    }
+
+    /// The [`PluginErrorCode::Unauthorized`] error a single-keeper storefront
+    /// answers when it was told another install keeps the account's sign-in
+    /// (`refreshKeptElsewhere`) and the access token has expired: it may not
+    /// refresh it, so the host asks the keeper to. `details.reason` is
+    /// [`REFRESH_KEPT_ELSEWHERE`].
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Human-readable explanation; never the token.
+    #[must_use]
+    pub fn refresh_kept_elsewhere(message: impl Into<String>) -> Self {
+        let mut err = Self::new(PluginErrorCode::Unauthorized, message);
+        err.details = Some(
+            std::iter::once((
+                String::from("reason"),
+                serde_json::Value::from(REFRESH_KEPT_ELSEWHERE),
+            ))
+            .collect(),
+        );
+        err
+    }
+
+    /// True for a [`Self::refresh_kept_elsewhere`] error: `unauthorized`
+    /// with `details.reason` [`REFRESH_KEPT_ELSEWHERE`].
+    #[must_use]
+    pub fn is_refresh_kept_elsewhere(&self) -> bool {
+        self.code == PluginErrorCode::Unauthorized
+            && self
+                .details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                == Some(REFRESH_KEPT_ELSEWHERE)
     }
 
     /// Convenience for [`PluginErrorCode::PayloadTooLarge`].
@@ -487,6 +527,23 @@ impl<'de> Deserialize<'de> for PluginError {
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_kept_elsewhere_is_unauthorized_with_its_reason() {
+        let err = PluginError::refresh_kept_elsewhere("expired");
+        assert_eq!(err.code, PluginErrorCode::Unauthorized);
+        assert!(err.is_refresh_kept_elsewhere());
+        // Survives the wire as a JSON details object.
+        let wire = serde_json::to_value(&err).unwrap();
+        assert_eq!(wire["details"]["reason"], REFRESH_KEPT_ELSEWHERE);
+        let back: PluginError = serde_json::from_value(wire).unwrap();
+        assert!(back.is_refresh_kept_elsewhere());
+        // A plain unauthorized, or the reason on another code, is not it.
+        assert!(!PluginError::new(PluginErrorCode::Unauthorized, "x").is_refresh_kept_elsewhere());
+        let mut other = PluginError::internal("x");
+        other.details = err.details.clone();
+        assert!(!other.is_refresh_kept_elsewhere());
+    }
 
     #[test]
     fn network_not_granted_names_the_setting() {

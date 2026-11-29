@@ -2707,17 +2707,19 @@ _login_start_reply_codec = _Codec(1, 1, _write_login_start_reply, _read_login_st
 def _write_account_credential(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["accountId"])
     s.set_data(1, v["credentials"])
+    s.set_bool(0, v["refreshKeptElsewhere"])
 
 
 def _read_account_credential(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "accountId": s.get_text(0),
         "credentials": s.get_data(1),
+        "refreshKeptElsewhere": s.get_bool(0),
     }
 
 
-_account_credential_codec = _Codec(0, 2, _write_account_credential, _read_account_credential)
-"""Wire codec for ``AccountCredential`` (0 data words, 2 pointers)."""
+_account_credential_codec = _Codec(1, 2, _write_account_credential, _read_account_credential)
+"""Wire codec for ``AccountCredential`` (1 data words, 2 pointers)."""
 
 
 def _write_scan_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -2727,7 +2729,7 @@ def _write_scan_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(32, v["importEpisodes"])
     s.set_bool(33, v["importPlusTitles"])
     if v.get("credential") is not None:
-        _account_credential_codec.write(s.init_struct(2, 0, 2), v["credential"], caps)
+        _account_credential_codec.write(s.init_struct(2, 1, 2), v["credential"], caps)
     s.set_text(3, v["cursor"])
     s.set_text(4, v["syncToken"])
 
@@ -2739,7 +2741,7 @@ def _read_scan_params(s: _StructReader, caps: _CapTable) -> Any:
         "pageSize": s.get_u32(0),
         "importEpisodes": s.get_bool(32),
         "importPlusTitles": s.get_bool(33),
-        "credential": _account_credential_codec.read(s.get_struct(2, 0, 2), caps),
+        "credential": _account_credential_codec.read(s.get_struct(2, 1, 2), caps),
         "cursor": s.get_text(3),
         "syncToken": s.get_text(4),
     }
@@ -3031,6 +3033,7 @@ def _write_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         _extensible_config_codec.write(s.init_struct(5, 1, 2), v["sourceConfig"], caps)
     if v.get("fetch") is not None:
         _fetch_options_codec.write(s.init_struct(6, 1, 4), v["fetch"], caps)
+    s.set_bool(0, v["refreshKeptElsewhere"])
 
 
 def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -3041,6 +3044,7 @@ def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
         "cacheDir": s.get_text(3),
         "sourceConfig": _extensible_config_codec.read(s.get_struct(5, 1, 2), caps),
         "fetch": _fetch_options_codec.read(s.get_struct(6, 1, 4), caps),
+        "refreshKeptElsewhere": s.get_bool(0),
     }
     credentials = s.get_data(4)
     if not (len(credentials) == 0):
@@ -3048,8 +3052,8 @@ def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_fetch_title_params_codec = _Codec(0, 7, _write_fetch_title_params, _read_fetch_title_params)
-"""Wire codec for ``FetchTitleParams`` (0 data words, 7 pointers)."""
+_fetch_title_params_codec = _Codec(1, 7, _write_fetch_title_params, _read_fetch_title_params)
+"""Wire codec for ``FetchTitleParams`` (1 data words, 7 pointers)."""
 
 
 def _write_fetched_file(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -3817,6 +3821,7 @@ def _write_quality_offers_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> No
     s.set_text_list(3, v["titleIds"])
     if v.get("fetch") is not None:
         _fetch_options_codec.write(s.init_struct(4, 1, 4), v["fetch"], caps)
+    s.set_bool(0, v["refreshKeptElsewhere"])
 
 
 def _read_quality_offers_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -3825,6 +3830,7 @@ def _read_quality_offers_params(s: _StructReader, caps: _CapTable) -> Any:
         "sourceConfig": _extensible_config_codec.read(s.get_struct(2, 1, 2), caps),
         "titleIds": s.get_text_list(3),
         "fetch": _fetch_options_codec.read(s.get_struct(4, 1, 4), caps),
+        "refreshKeptElsewhere": s.get_bool(0),
     }
     credentials = s.get_data(1)
     if not (len(credentials) == 0):
@@ -3832,8 +3838,8 @@ def _read_quality_offers_params(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_quality_offers_params_codec = _Codec(0, 5, _write_quality_offers_params, _read_quality_offers_params)
-"""Wire codec for ``QualityOffersParams`` (0 data words, 5 pointers)."""
+_quality_offers_params_codec = _Codec(1, 5, _write_quality_offers_params, _read_quality_offers_params)
+"""Wire codec for ``QualityOffersParams`` (1 data words, 5 pointers)."""
 
 
 def _write_title_quality_offer(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -6660,6 +6666,75 @@ _provision_reply_codec = _Codec(1, 1, _write_provision_reply, _read_provision_re
 """Wire codec for ``ProvisionReply`` (1 data words, 1 pointers)."""
 
 
+def _write_refresh_credentials_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["accountId"])
+    s.set_data(1, v["credentials"])
+    if v.get("sourceConfig") is not None:
+        _extensible_config_codec.write(s.init_struct(2, 1, 2), v["sourceConfig"], caps)
+    s.set_u64(0, v["refreshWithinMs"])
+
+
+def _read_refresh_credentials_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "accountId": s.get_text(0),
+        "credentials": s.get_data(1),
+        "sourceConfig": _extensible_config_codec.read(s.get_struct(2, 1, 2), caps),
+        "refreshWithinMs": s.get_u64(0),
+    }
+
+
+_refresh_credentials_params_codec = _Codec(1, 3, _write_refresh_credentials_params, _read_refresh_credentials_params)
+"""Wire codec for ``RefreshCredentialsParams`` (1 data words, 3 pointers)."""
+
+
+def _write_refresh_credentials_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("refreshedCredentials") is not None:
+        s.set_data(0, v["refreshedCredentials"])
+    if v.get("validUntilUnixMs") is not None:
+        s.set_u64(0, v["validUntilUnixMs"])
+
+
+def _read_refresh_credentials_result(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    refreshed_credentials = s.get_data(0)
+    if not (len(refreshed_credentials) == 0):
+        out["refreshedCredentials"] = refreshed_credentials
+    valid_until_unix_ms = s.get_u64(0)
+    if not (valid_until_unix_ms == 0):
+        out["validUntilUnixMs"] = valid_until_unix_ms
+    return out
+
+
+_refresh_credentials_result_codec = _Codec(1, 1, _write_refresh_credentials_result, _read_refresh_credentials_result)
+"""Wire codec for ``RefreshCredentialsResult`` (1 data words, 1 pointers)."""
+
+
+def _write_refresh_credentials_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _refresh_credentials_result_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown RefreshCredentialsReply union member: {kind}")
+
+
+def _read_refresh_credentials_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _refresh_credentials_result_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown RefreshCredentialsReply union member: {disc}")
+
+
+_refresh_credentials_reply_codec = _Codec(1, 1, _write_refresh_credentials_reply, _read_refresh_credentials_reply)
+"""Wire codec for ``RefreshCredentialsReply`` (1 data words, 1 pointers)."""
+
+
 def _write_deprovision_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("grant") is not None:
         _provision_grant_codec.write(s.init_struct(0, 2, 1), v["grant"], caps)
@@ -9215,12 +9290,12 @@ _content_source_scan_results_codec = _Codec(0, 1, _write_content_source_scan_res
 
 def _write_content_source_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _fetch_title_params_codec.write(s.init_struct(0, 0, 7), v["params"], caps)
+        _fetch_title_params_codec.write(s.init_struct(0, 1, 7), v["params"], caps)
 
 
 def _read_content_source_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _fetch_title_params_codec.read(s.get_struct(0, 0, 7), caps),
+        "params": _fetch_title_params_codec.read(s.get_struct(0, 1, 7), caps),
     }
 
 
@@ -9596,12 +9671,12 @@ _content_source_purchase_hints_results_codec = _Codec(0, 1, _write_content_sourc
 
 def _write_content_source_quality_offers_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _quality_offers_params_codec.write(s.init_struct(0, 0, 5), v["params"], caps)
+        _quality_offers_params_codec.write(s.init_struct(0, 1, 5), v["params"], caps)
 
 
 def _read_content_source_quality_offers_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _quality_offers_params_codec.read(s.get_struct(0, 0, 5), caps),
+        "params": _quality_offers_params_codec.read(s.get_struct(0, 1, 5), caps),
     }
 
 
@@ -9622,6 +9697,36 @@ def _read_content_source_quality_offers_results(s: _StructReader, caps: _CapTabl
 
 _content_source_quality_offers_results_codec = _Codec(0, 1, _write_content_source_quality_offers_results, _read_content_source_quality_offers_results)
 """Wire codec for ``ContentSourceQualityOffersResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_refresh_credentials_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _refresh_credentials_params_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
+
+
+def _read_content_source_refresh_credentials_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _refresh_credentials_params_codec.read(s.get_struct(0, 1, 3), caps),
+    }
+
+
+_content_source_refresh_credentials_params_codec = _Codec(0, 1, _write_content_source_refresh_credentials_params, _read_content_source_refresh_credentials_params)
+"""Wire codec for ``ContentSourceRefreshCredentialsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_refresh_credentials_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _refresh_credentials_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_refresh_credentials_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _refresh_credentials_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_refresh_credentials_results_codec = _Codec(0, 1, _write_content_source_refresh_credentials_results, _read_content_source_refresh_credentials_results)
+"""Wire codec for ``ContentSourceRefreshCredentialsResults`` (0 data words, 1 pointers)."""
 
 
 def _write_remote_library_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

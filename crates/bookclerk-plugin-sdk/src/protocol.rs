@@ -26,9 +26,10 @@ pub use bookclerk_plugin_abi::{
     LoginStartResult, MediaKind, MediaSupport, OfferedAacProfile, OfferedCodec,
     OutputLocalContextDto, OutputS3ContextDto, PlainFetch, PortalAuthMode, PurchaseHint,
     PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult, QualityOffer,
-    QualityOffersParams, QualityOffersResult, RevokeAccountParams, S3CredentialsDto, ScanBook,
-    ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SourceAccount,
-    SourceAccounts, SyncListeningResult, TitleQualityOffer, WorkKind,
+    QualityOffersParams, QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult,
+    RevokeAccountParams, S3CredentialsDto, ScanBook, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, SeriesEntry, SourceAccount, SourceAccounts, SyncListeningResult,
+    TitleQualityOffer, WorkKind,
 };
 
 /// Logical ABI identifier for diagnostics (not a `plugin.toml` field).
