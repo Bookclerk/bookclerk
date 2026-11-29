@@ -98,7 +98,9 @@ pub fn audiobook_to_scan_book(book: &Audiobook, account_id: &str, marketplace: &
             .iter()
             .filter_map(|g| g.name.as_deref())
             .collect::<Vec<_>>()
-            .join(", ")
+            // `; `: the host splits store genres on it, so a genre name
+            // holding a comma stays one label.
+            .join("; ")
     });
     let series_index = book.series_num.as_ref().and_then(|v| match v {
         serde_json::Value::Number(n) => Some(n.to_string()),
