@@ -1287,8 +1287,9 @@ a page number makes a fine cursor. A plugin that needs more state than one
 token can keep it in its own [KV namespace](#kv-namespaces) or, for one
 row per title, its own database (`[[databases]]`, sized with the helpers in
 [Database limits](database-limits.md)). The first-party Libro.fm, Chirp and
-GraphicAudio plugins do the latter through the `bookclerk-scan-delta`
-crate: they keep a fingerprint of each title the last pass listed in a
+GraphicAudio plugins do the latter through `ScanDelta` (the
+`bookclerk-scan-delta` crate in Rust; `ScanDelta` in the TypeScript and
+Python SDKs, with the same tokens): they keep a fingerprint of each title the last pass listed in a
 `SCAN_STATE` database, and a delta pass sends only new or changed titles
 plus the product ids that disappeared. Without the database they return
 full passes.

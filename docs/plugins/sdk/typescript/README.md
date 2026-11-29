@@ -134,7 +134,17 @@ resumably; see
 [Working within database limits](../../database-limits.md).
 A storefront's `scan` can hand its paging to `scanPage(params, fetch)`,
 which slices the store's own pages into replies the host accepts; see
-[Paged scans](../../abi.md#paged-scans).
+[Paged scans](../../abi.md#paged-scans). A store with no "changed since"
+query can still send only what changed: declare a `SCAN_STATE` database,
+return `scanDeltaMigrations()` from `databaseMigrations`, open
+`ScanDelta.open(env.SCAN_STATE, params)` and pass each store page through
+`delta.page(...)` inside `scanPage`. Its tokens match the Rust
+`bookclerk-scan-delta` crate and the Python SDK, so a plugin keeps them when
+it changes language. The record helpers (`creditsFromDisplay`,
+`splitDisplayNames`, `decodeHtmlEntities`, `identifier`,
+`normalizeIdentifier`, `seriesEntries`, `sampleUrl`, `normalizeLanguage`,
+`languageRank`, `abridgementFromFlag`) build listings the way the
+first-party storefronts do.
 A storage plugin can build its entrypoint from `ObjectStoreDestination`
 over a small backend, follow bucket notifications with `QueueFeed` and
 `webhookQueue(env.WEBHOOKS, name)`, and answer the `stream_copy` job with

@@ -1,0 +1,43 @@
+{
+  "_comment": "Shared scan-delta vectors. Regenerate with UPDATE_SCAN_DELTA_VECTORS=1 cargo test -p bookclerk-scan-delta shared_vectors; the TS and Python SDK tests read the same file.",
+  "generations": [
+    {
+      "account": "a1",
+      "syncToken": "",
+      "generation": "37e35bb68dc07925bb4c4c9577a3b517"
+    },
+    {
+      "account": "account@example.com",
+      "syncToken": "",
+      "generation": "25310361ad067eb00acc53c254a4c4ed"
+    },
+    {
+      "account": "acct",
+      "syncToken": "hd1.b7a574ec6d4de527fca3130333b60530",
+      "generation": "bd49b8006bcf160be2184005517eb26a"
+    },
+    {
+      "account": "ünïcode",
+      "syncToken": "hd1.00000000000000000000000000000000",
+      "generation": "c35da988cb5ac41cdb54307eced5be8e"
+    }
+  ],
+  "keys": [
+    {
+      "raw": "",
+      "key": "458ee9cc3a3b5999"
+    },
+    {
+      "raw": "account@example.com",
+      "key": "cb680f1db2cdd0da"
+    },
+    {
+      "raw": "sp1.2",
+      "key": "0533acfb65071c6e"
+    },
+    {
+      "raw": "页",
+      "key": "6b1c6c2ae566330f"
+    }
+  ]
+}

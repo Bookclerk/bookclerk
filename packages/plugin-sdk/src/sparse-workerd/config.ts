@@ -107,6 +107,7 @@ const SDK_PY_SIBLING_MODULES: ReadonlyArray<readonly [string, string, string]> =
   ["bookclerk_plugin_sdk/object_store.py", "object_store.py", "sdk-object-store.py"],
   ["bookclerk_plugin_sdk/tcp.py", "tcp.py", "sdk-tcp.py"],
   ["bookclerk_plugin_sdk/fetch_stream.py", "fetch_stream.py", "sdk-fetch-stream.py"],
+  ["bookclerk_plugin_sdk/storefront.py", "storefront.py", "sdk-storefront.py"],
 ];
 const PYODIDE_EGRESS_HOSTS = ["cdn.jsdelivr.net", "pypi.org", "files.pythonhosted.org"] as const;
 

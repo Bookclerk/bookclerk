@@ -65,7 +65,19 @@ from .db_value import (
     write_chunks_operation_id,
 )
 from .limits import LimitExceeded, limit_exceeded_message, parse_limit_exceeded
-from .scan_page import FetchStorePage, StorePage, scan_page
+from . import storefront
+from .scan_page import (
+    SCAN_DELTA_RETENTION_SECONDS,
+    SCAN_STATE_BINDING,
+    DeltaPage,
+    FetchStorePage,
+    ScanDelta,
+    StorePage,
+    read_keyed,
+    scan_delta_migrations,
+    scan_delta_migrations_for,
+    scan_page,
+)
 from .workerd import WriteChunksError
 
 __all__ = [
@@ -98,6 +110,14 @@ __all__ = [
     "ScanParams",
     "StorePage",
     "scan_page",
+    "storefront",
+    "SCAN_DELTA_RETENTION_SECONDS",
+    "SCAN_STATE_BINDING",
+    "DeltaPage",
+    "ScanDelta",
+    "read_keyed",
+    "scan_delta_migrations",
+    "scan_delta_migrations_for",
     "canonical_execute_request_hash",
     "chunk_indexes",
     "create_database_binding",

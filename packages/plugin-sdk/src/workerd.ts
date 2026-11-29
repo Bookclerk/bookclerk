@@ -358,6 +358,31 @@ export {
   writeChunksOperationId,
 } from "./db-execute.js";
 export { scanPage } from "./scan-page.js";
+export {
+  SCAN_DELTA_RETENTION_SECONDS,
+  SCAN_STATE_BINDING,
+  ScanDelta,
+  readKeyed,
+  scanDeltaMigrations,
+  scanDeltaMigrationsFor,
+} from "./scan-delta.js";
+export type { DeltaPage } from "./scan-delta.js";
+export {
+  DEFAULT_PREFERRED_LANGUAGE,
+  NAME_SEPARATOR,
+  abridgementFromFlag,
+  credit,
+  creditsFromDisplay,
+  creditsFromNames,
+  decodeHtmlEntities,
+  identifier,
+  languageRank,
+  normalizeIdentifier,
+  normalizeLanguage,
+  sampleUrl,
+  seriesEntries,
+  splitDisplayNames,
+} from "./storefront.js";
 export { STREAM_COPY_COMMAND, streamCopy, streamCopyCommitToken } from "./stream-copy.js";
 export type { StreamCopySpec } from "./stream-copy.js";
 export {

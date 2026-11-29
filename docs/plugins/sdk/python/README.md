@@ -119,7 +119,17 @@ batches resumably; see
 storefront's `scan` can hand its paging to `scan_page(params, fetch)`
 (`from bookclerk_plugin_sdk.scan_page import scan_page`, which also works
 inside a workerd isolate), which slices the store's own pages into replies
-the host accepts; see [Paged scans](../../abi.md#paged-scans). A storage
+the host accepts; see [Paged scans](../../abi.md#paged-scans). The same
+module's `ScanDelta` sends only what changed for a store with no "changed
+since" query: declare a `SCAN_STATE` database, return
+`scan_delta_migrations()` from `databaseMigrations`, open
+`await ScanDelta.open(env.SCAN_STATE, params)` and pass each store page
+through `delta.page(...)` inside `scan_page`; its tokens match the Rust crate
+and the TypeScript SDK. `bookclerk_plugin_sdk.storefront` (injected into
+isolates too) holds the record helpers (`credits_from_display`,
+`split_display_names`, `decode_html_entities`, `identifier`,
+`normalize_identifier`, `series_entries`, `sample_url`,
+`normalize_language`, `language_rank`, `abridgement_from_flag`). A storage
 plugin can build its entrypoint from `ObjectStoreDestination` over a small
 backend, follow bucket notifications with `QueueFeed` and
 `webhook_queue(env.WEBHOOKS, name)` (all from

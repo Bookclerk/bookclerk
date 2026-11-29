@@ -1160,6 +1160,7 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             "test:db-value",
             "test:db-stream",
             "test:scan-page",
+            "test:storefront",
             "test:stream-copy",
             "test:fetch-stream",
             "test:object-store",
@@ -1177,6 +1178,9 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         # `createTestDatabase` spawns the kit executable.
         cmds.append(kit_build)
         cmds.append(Command("npm run test:testkit", ["npm", "run", "test:testkit"], cwd=sdk, env=kit_env))
+        cmds.append(
+            Command("npm run test:scan-delta", ["npm", "run", "test:scan-delta"], cwd=sdk, env=kit_env)
+        )
         return cmds
     if check == "python_sdk":
         kit_build, kit_env = _db_testkit(ctx)

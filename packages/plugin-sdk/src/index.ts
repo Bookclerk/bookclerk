@@ -85,6 +85,35 @@ export {
 } from "./plugin.js";
 export { scanPage } from "./scan-page.js";
 export {
+  SCAN_DELTA_RETENTION_SECONDS,
+  SCAN_STATE_BINDING,
+  ScanDelta,
+  parseScanDeltaToken,
+  readKeyed,
+  scanBookFingerprint,
+  scanDeltaGeneration,
+  scanDeltaKey,
+  scanDeltaMigrations,
+  scanDeltaMigrationsFor,
+} from "./scan-delta.js";
+export type { DeltaPage } from "./scan-delta.js";
+export {
+  DEFAULT_PREFERRED_LANGUAGE,
+  NAME_SEPARATOR,
+  abridgementFromFlag,
+  credit,
+  creditsFromDisplay,
+  creditsFromNames,
+  decodeHtmlEntities,
+  identifier,
+  languageRank,
+  normalizeIdentifier,
+  normalizeLanguage,
+  sampleUrl,
+  seriesEntries,
+  splitDisplayNames,
+} from "./storefront.js";
+export {
   MAX_TCP_FRAME_PAYLOAD,
   MAX_TLS_FAILURE_REASON_BYTES,
   RelayFrameDecoder,
