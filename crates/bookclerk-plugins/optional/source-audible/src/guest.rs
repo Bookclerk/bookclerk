@@ -597,31 +597,41 @@ pub async fn guest_refresh_credentials(
     let (auth, refreshed) = capturing_authenticator(credentials)?;
     let client = Client::new(auth).map_err(AudibleError::from)?;
     let within = std::time::Duration::from_millis(refresh_within_ms).as_secs_f64();
-    let (_, expires) =
-        client
-            .refresh_access_token_within(within)
-            .await
-            .map_err(|err| match err {
-                // Audible refused the refresh token: the sign-in is gone. Any
-                // other status (a 5xx, a rate limit) is a passing failure the
-                // keeper retries, not a lost sign-in.
-                audible_rs::api::client::ApiError::TokenRefresh(status)
-                    if status.is_client_error()
-                        && status != bookclerk_plugin_sdk::http::StatusCode::TOO_MANY_REQUESTS =>
-                {
-                    AudibleError::Auth(err.to_string())
-                }
-                audible_rs::api::client::ApiError::NoRefreshToken => {
-                    AudibleError::Auth(err.to_string())
-                }
-                other => AudibleError::from(other),
-            })?;
+    let (_, expires) = client
+        .refresh_access_token_within(within)
+        .await
+        .map_err(refresh_error)?;
     Ok(bookclerk_plugin_sdk::RefreshCredentialsResult {
         refreshed_credentials: refreshed.hand_back(credentials),
         valid_until_unix_ms: expires
             .and_then(|secs| std::time::Duration::try_from_secs_f64(secs).ok())
             .and_then(|until| u64::try_from(until.as_millis()).ok()),
     })
+}
+
+/// Classifies a failed token refresh as a lost sign-in or a passing failure.
+///
+/// Only a refusal of the refresh token itself means the sign-in is gone:
+/// Amazon's token endpoint answers `400` (`invalid_grant`), `401` or `403`,
+/// and a missing refresh token can never refresh. Every other status (a
+/// timeout, a rate limit, a 5xx) is a passing failure the keeper retries.
+///
+/// # Arguments
+///
+/// * `err` - the error the refresh returned.
+///
+/// # Returns
+///
+/// [`AudibleError::Auth`] for a refusal, otherwise the ordinary conversion.
+fn refresh_error(err: audible_rs::api::client::ApiError) -> AudibleError {
+    use bookclerk_plugin_sdk::http::StatusCode;
+    match err {
+        audible_rs::api::client::ApiError::TokenRefresh(
+            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
+        )
+        | audible_rs::api::client::ApiError::NoRefreshToken => AudibleError::Auth(err.to_string()),
+        other => AudibleError::from(other),
+    }
 }
 
 /// Download + decrypt one title; return plain paths (never encrypted on the wire).
@@ -1192,6 +1202,43 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn only_a_refused_refresh_token_counts_as_a_lost_sign_in() {
+        use audible_rs::api::client::ApiError;
+        use bookclerk_plugin_sdk::http::StatusCode;
+        for status in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+        ] {
+            assert!(
+                matches!(
+                    refresh_error(ApiError::TokenRefresh(status)),
+                    AudibleError::Auth(_)
+                ),
+                "{status} refuses the refresh token"
+            );
+        }
+        assert!(matches!(
+            refresh_error(ApiError::NoRefreshToken),
+            AudibleError::Auth(_)
+        ));
+        for status in [
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(
+                !matches!(
+                    refresh_error(ApiError::TokenRefresh(status)),
+                    AudibleError::Auth(_)
+                ),
+                "{status} is a passing failure"
+            );
+        }
+    }
 
     fn account_for(server: &MockServer) -> AccountClient {
         let auth = Authenticator::from_value(json!({
