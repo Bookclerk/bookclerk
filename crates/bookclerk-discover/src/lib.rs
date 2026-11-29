@@ -105,8 +105,8 @@ pub use taste_axes::{
     MAX_AXIS_SEEDS, MAX_TASTE_AXES, MIN_TASTE_AXES, RADAR_MIN_AXES, WISH_SEED_WEIGHT,
 };
 pub use taste_profile::{
-    stored_profile, AxisCalibration, AxisDraft, AxisFit, BookFit, Evidence, FitUnavailable,
-    ProfileAxis, ProfileMember, ProfileSeed, ProfileSpace, Reference, SeedCoverage,
+    stored_profile, vector_stamp, AxisCalibration, AxisDraft, AxisFit, BookFit, Evidence,
+    FitUnavailable, ProfileAxis, ProfileMember, ProfileSeed, ProfileSpace, Reference, SeedCoverage,
     SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION, IMPORTANCE_LEAST, IMPORTANCE_MOST,
     SEMANTIC_PROFILE_FORMAT,
 };
