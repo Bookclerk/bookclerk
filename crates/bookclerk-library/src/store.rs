@@ -1432,6 +1432,30 @@ impl LibraryStore {
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
+        // What they said about their taste is theirs, and goes with them.
+        crate::entities::discover_taste_axis_choices::Entity::delete_many()
+            .filter(
+                crate::entities::discover_taste_axis_choices::Column::SubjectKey
+                    .eq(user_prefs_key(id)),
+            )
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
+        crate::entities::discover_taste_exclusions::Entity::delete_many()
+            .filter(
+                crate::entities::discover_taste_exclusions::Column::SubjectKey
+                    .eq(user_prefs_key(id)),
+            )
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
+        crate::entities::discover_taste_settings::Entity::delete_many()
+            .filter(
+                crate::entities::discover_taste_settings::Column::SubjectKey.eq(user_prefs_key(id)),
+            )
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
 
         users::Entity::delete_by_id(id)
             .exec(txn)
@@ -7272,6 +7296,7 @@ pub(crate) mod request_queue;
 pub(crate) mod retention;
 pub(crate) mod scan_state;
 pub(crate) mod storage_scan;
+pub(crate) mod taste_choices;
 pub(crate) mod taste_titles;
 pub(crate) mod user_title_state;
 pub(crate) mod vectors;
@@ -7307,6 +7332,10 @@ pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
 pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use recovery_codes::RecoveryCodeIssue;
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
+pub use taste_choices::{
+    LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
+    TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
+};
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
 pub use vectors::{
     NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_REFERENCE, VECTOR_KIND_TEXT,

@@ -1,11 +1,15 @@
-/** Stories for {@link TasteRadarChart}: six, four and three axes. */
+/**
+ * Stories for {@link TasteRadarChart}: six, four and three axes, each with
+ * the book's fit filled and the taste's weights dashed.
+ */
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { TasteAxisProvenance, TasteRadarAxis } from "@/lib/api";
 import { TasteAxisRows, TasteRadarChart } from "./TasteRadar";
 
 /**
  * An axis named `name` with `score`, made by `books` books and wishes: the
- * viewer's own unless `provenance` says the library's.
+ * viewer's own unless `provenance` says the library's. Its strength grows
+ * with its books unless `strength` is given.
  */
 function axis(
   name: string,
@@ -13,11 +17,13 @@ function axis(
   books: number,
   examples: string[],
   provenance: TasteAxisProvenance = "own",
+  strength: number = Math.min(1, Math.sqrt(books / 14)),
 ): TasteRadarAxis {
   return {
     id: `ax_${name}`,
     name,
     score,
+    strength,
     books,
     provenance,
     examples: examples.map((title, i) => ({

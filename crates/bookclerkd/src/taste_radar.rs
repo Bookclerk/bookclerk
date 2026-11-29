@@ -71,7 +71,7 @@ const EXAMPLE_CANDIDATES: usize = 12;
 
 /// What an axis is called for a caller who may not see the work it is
 /// named after.
-const UNNAMED_AXIS: &str = "From the library's shelves";
+pub(crate) const UNNAMED_AXIS: &str = "From the library's shelves";
 
 /// Why a radar has axes or has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -155,16 +155,25 @@ pub(crate) struct RadarAxis {
     id: String,
     /// What the axis's works have in common and the caller's other works
     /// lack: a genre, a series, a phrase their descriptions share, or
-    /// "Like" and the title of the work at its middle. A caller who may
-    /// not see that work gets a name that does not carry its title.
+    /// "Like" and the title of the work at its middle, or the name the
+    /// caller gave the axis on their My Taste page. A caller who may not
+    /// see the work it is named after gets a name that does not carry its
+    /// title.
     #[schema(example = "Science Fiction")]
-    name: String,
+    pub(crate) name: String,
     /// How well the book fits the axis, 0 to 1: 0 is no closer than
     /// books that have nothing to do with it, 1 as close as the axis's
     /// own works sit to each other. A low score says little similarity
     /// was found, not that the caller would dislike the book.
     #[schema(example = 0.72)]
     score: f32,
+    /// How much the axis weighs in the caller's taste when shelves are
+    /// ranked, 0 to 1: 1 for the axis whose works weigh most. A property
+    /// of the caller's taste, not of the book: a book that fits an axis
+    /// in full need not reach its strength, and the two together are no
+    /// measure of a match.
+    #[schema(example = 0.82)]
+    pub(crate) strength: f32,
     /// How many books and wishes make the axis.
     #[schema(example = 9)]
     books: usize,
@@ -193,7 +202,7 @@ pub(crate) struct TasteRadar {
     calibrated: bool,
     /// One to six axes, the one that weighs most in the caller's taste
     /// first. Empty unless `state` is `ready`.
-    axes: Vec<RadarAxis>,
+    pub(crate) axes: Vec<RadarAxis>,
 }
 
 impl TasteRadar {
@@ -502,12 +511,12 @@ fn is_own(member: &ProfileMember) -> bool {
 
 /// Whether the caller wished for the work themselves. A wish is theirs
 /// to see whatever their scope hides: they wrote it.
-fn is_own_wish(member: &ProfileMember) -> bool {
+pub(crate) fn is_own_wish(member: &ProfileMember) -> bool {
     member.evidence.contains(&Evidence::Wished)
 }
 
 /// Whose works make `axis`.
-fn provenance(axis: &ProfileAxis) -> AxisProvenance {
+pub(crate) fn provenance(axis: &ProfileAxis) -> AxisProvenance {
     let own = axis.members.iter().filter(|member| is_own(member)).count();
     if own == axis.members.len() {
         AxisProvenance::Own
@@ -562,7 +571,7 @@ fn example_candidates<'a>(
 /// # Errors
 ///
 /// A 500 when the works cannot be read.
-async fn hidden_works(
+pub(crate) async fn hidden_works(
     library: &LibraryStore,
     scope: &WorkScope,
     ids: Vec<String>,
@@ -589,11 +598,13 @@ async fn hidden_works(
 /// * `fit` - The book's fit to it.
 /// * `candidates` - The works each axis may name ([`example_candidates`]).
 /// * `hidden` - The works the caller may not see.
+/// * `names` - The caller's own names for axes, by axis id.
 fn placed(
     kept: &KeptProfile,
     fit: &BookFit,
     candidates: &[Vec<&ProfileMember>],
     hidden: &HashSet<String>,
+    names: &HashMap<&str, &str>,
 ) -> Vec<RadarAxis> {
     let may_see = |member: &ProfileMember| is_own_wish(member) || !hidden.contains(&member.work_id);
     kept.profile
@@ -612,12 +623,13 @@ fn placed(
             });
             RadarAxis {
                 id: axis.id.clone(),
-                name: if named_after_hidden {
-                    UNNAMED_AXIS.to_string()
-                } else {
-                    axis.name.clone()
+                name: match names.get(axis.id.as_str()) {
+                    Some(own) => (*own).to_string(),
+                    None if named_after_hidden => UNNAMED_AXIS.to_string(),
+                    None => axis.name.clone(),
                 },
                 score: fit.fit,
+                strength: axis.strength,
                 books: axis.members.len(),
                 provenance: provenance(axis),
                 examples: candidates
@@ -765,16 +777,25 @@ pub(crate) async fn taste_radar(
             hidden_works(&library, scope, ids).await?
         }
     };
+    let choices = library.taste_choices(&subject).await.map_err(|err| {
+        tracing::error!(error = %err, route = ROUTE, "could not read the taste choices");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage::new("the library could not be read")),
+        )
+            .into_response()
+    })?;
+    let names = crate::my_taste::names(&choices);
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
         calibrated: kept.profile.is_calibrated(),
-        axes: placed(&kept, &fit, &candidates, &hidden),
+        axes: placed(&kept, &fit, &candidates, &hidden, &names),
     }))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use bookclerk_integrations::Integration;
     use bookclerk_library::{NewBook, UserBookFields, UserRole};
 
@@ -795,7 +816,7 @@ mod tests {
     ];
 
     /// A daemon over [`BOOKS`], with `model` deployed when given.
-    async fn library(
+    pub(crate) async fn library(
         files: &tempfile::TempDir,
         model: Option<&Arc<FakeModel>>,
     ) -> (Arc<AppState>, LibraryStore) {
@@ -846,7 +867,7 @@ mod tests {
 
     /// Stores the operator's taste, as a candidate fetch does, with the
     /// vectors a ranking on this node reads.
-    async fn store_taste(state: &AppState, library: &LibraryStore) {
+    pub(crate) async fn store_taste(state: &AppState, library: &LibraryStore) {
         let node = crate::embedding::node_embedder(state).await;
         let vectors = crate::embedding::vector_source(library, node)
             .await
@@ -865,7 +886,7 @@ mod tests {
 
     /// Embeds the library with the node's model, then stores the taste
     /// again, as the ranking that follows an embedding does.
-    async fn embed(state: &Arc<AppState>, library: &LibraryStore) {
+    pub(crate) async fn embed(state: &Arc<AppState>, library: &LibraryStore) {
         crate::embedding::run_discover_embed(state, &payload(state).await, None)
             .await
             .unwrap();
@@ -873,7 +894,10 @@ mod tests {
     }
 
     /// The radar of `request`, or the status it was refused with.
-    async fn radar(state: &Arc<AppState>, request: RadarRequest) -> Result<TasteRadar, StatusCode> {
+    pub(crate) async fn radar(
+        state: &Arc<AppState>,
+        request: RadarRequest,
+    ) -> Result<TasteRadar, StatusCode> {
         taste_radar(State(state.clone()), HeaderMap::new(), Json(request))
             .await
             .map(|Json(radar)| radar)
@@ -881,7 +905,7 @@ mod tests {
     }
 
     /// A request for the library work titled `title`.
-    async fn work(library: &LibraryStore, title: &str) -> RadarRequest {
+    pub(crate) async fn work(library: &LibraryStore, title: &str) -> RadarRequest {
         let id = library
             .list_works_page(None, 100)
             .await
@@ -1147,14 +1171,19 @@ mod tests {
             .map_err(|response| response.status())
             .unwrap();
         assert_eq!(hidden, HashSet::from([tale.clone(), returns.clone()]));
-        let axes = placed(&kept, &fit, &candidates, &hidden);
+        let axes = placed(&kept, &fit, &candidates, &hidden, &HashMap::new());
         assert_eq!(axes[0].name, UNNAMED_AXIS, "the title is not shown");
         assert!(axes[0].examples.is_empty());
         assert_eq!(axes[0].provenance, AxisProvenance::Library);
         assert_eq!(axes[0].books, 2, "the axis still counts its works");
         assert!((axes[0].score - fit.axes[0].fit).abs() < f32::EPSILON);
+        assert!((axes[0].strength - kept.profile.axes[0].strength).abs() < f32::EPSILON);
+        // A name the caller gave the axis is theirs to see.
+        let own = HashMap::from([(kept.profile.axes[0].id.as_str(), "Dragons, mostly")]);
+        let axes = placed(&kept, &fit, &candidates, &hidden, &own);
+        assert_eq!(axes[0].name, "Dragons, mostly");
         // Nothing hidden: both are named, and marked as the library's.
-        let axes = placed(&kept, &fit, &candidates, &HashSet::new());
+        let axes = placed(&kept, &fit, &candidates, &HashSet::new(), &HashMap::new());
         assert_eq!(axes[0].name, "Like A Dragon Tale");
         assert_eq!(examples(&axes[0]), ["A Dragon Tale", "The Dragon Returns"]);
         assert!(axes[0]
@@ -1176,7 +1205,7 @@ mod tests {
             profile: wished,
         };
         let candidates = example_candidates(&kept, &book, Some(&song));
-        let axes = placed(&kept, &fit, &candidates, &hidden);
+        let axes = placed(&kept, &fit, &candidates, &hidden, &HashMap::new());
         assert_eq!(axes[0].provenance, AxisProvenance::Mixed);
         assert_eq!(axes[0].examples.len(), 1);
         assert_eq!(axes[0].examples[0].work_id, first);

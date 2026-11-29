@@ -228,6 +228,15 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/discover/search", "allow"],
   ["GET", "/api/discover/status", "allow"],
   ["POST", "/api/discover/sync-listening", "allow"],
+  // My Taste: the visitor's own taste and their corrections to it, in
+  // their own container. A correction queues their own Discover fetch,
+  // as Refresh does.
+  ["GET", "/api/discover/taste", "allow"],
+  ["PATCH", "/api/discover/taste", "allow"],
+  ["PATCH", "/api/discover/taste/axes/{axis_id}", "allow"],
+  ["DELETE", "/api/discover/taste/choices", "allow"],
+  ["PUT", "/api/discover/taste/exclusions/{work_id}", "allow"],
+  ["DELETE", "/api/discover/taste/exclusions/{work_id}", "allow"],
   // A read: places one book on the visitor's taste radar.
   ["POST", "/api/discover/taste/radar", "allow"],
   ["POST", "/api/discover/title-meta", "allow"],

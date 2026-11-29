@@ -761,6 +761,41 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (subject_key, version, seq)
     )",
     ),
+    // A patron's own corrections to their taste profile, kept apart from
+    // the derived taste so a rebuild never loses them (`store::taste_choices`).
+    // One row per axis they renamed or weighted, by the axis's stable id; a
+    // choice for an axis that is gone waits in case it comes back.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_axis_choices (
+        subject_key TEXT NOT NULL,
+        axis_id TEXT NOT NULL,
+        name TEXT,
+        importance TEXT NOT NULL DEFAULT 'usual',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (subject_key, axis_id)
+    )",
+    ),
+    // Works a patron asked to leave out when their taste is worked out.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_exclusions (
+        subject_key TEXT NOT NULL,
+        work_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (subject_key, work_id)
+    )",
+    ),
+    // A patron's taste settings: whether the library's shelves may stand in
+    // while they have few books of their own (`library_prior`, `on` or
+    // `off`), and when a choice that changes how the taste is built (an
+    // exclusion or this setting) last changed, so a reader can tell a
+    // profile built before it.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_settings (
+        subject_key TEXT PRIMARY KEY NOT NULL,
+        library_prior TEXT NOT NULL DEFAULT 'on',
+        changed_at TEXT NOT NULL
+    )",
+    ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_fetches (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

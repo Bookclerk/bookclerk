@@ -509,7 +509,7 @@ impl LibraryStore {
     }
 
     /// Deletes every stored Discover row of one subject (candidates, feed,
-    /// taste and fetch marker).
+    /// taste, fetch marker and the subject's own taste choices).
     ///
     /// # Errors
     ///
@@ -538,11 +538,11 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)?;
         self.drop_unnamed_taste_parts(&key).await?;
         discover_fetches::Entity::delete_many()
-            .filter(discover_fetches::Column::SubjectKey.eq(key))
+            .filter(discover_fetches::Column::SubjectKey.eq(key.clone()))
             .exec(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
-        Ok(())
+        self.forget_taste_choices(&key).await
     }
 
     /// Stores one subject's taste and its profile, replacing the previous

@@ -919,6 +919,20 @@ radar and one or two as a row each.
 It is read from the profile, so it is the fit a ranking gives the same
 book for the same `profile_revision`, which the answer carries.
 
+**Strength.** Each axis also carries its strength in the viewer's
+taste. It is a property of the taste, not of the book, and the web app
+draws it as a dashed outline beside the book's filled shape. A book
+need not reach it to be a good match, and the gap between the two is
+not a measure of anything: the chart does not draw it as a score.
+
+**Drawing.** A fit of 0 is drawn at the centre; nothing is drawn out
+to make the shape visible. Each axis answers a pointer, focus or tap
+over its whole wedge, out to the chart's edge, so an axis at the centre
+is as easy to reach as one at the rim.
+
+**Names.** An axis the viewer renamed on their [My Taste](#my-taste)
+page carries their name.
+
 **The book.** A library work is sent as `work_id` and read from the
 node's index of work vectors; a work outside the caller's
 [patron scope](../guide/sharing.md#limit-what-a-patron-sees) answers
@@ -961,6 +975,69 @@ again or the index is rebuilt. The radar writes nothing to the database.
 | `rebuilding` | A taste is stored, but its profile cannot place this book: it is of another model or is being built. The next ranking replaces it |
 
 `calibrated` is `false` while the profile is provisional.
+
+### My Taste
+
+A patron's **My taste** page (`/taste`) shows the axes of their stored
+[taste profile](#the-taste-profile) and lets them correct it
+(`crates/bookclerkd/src/my_taste.rs`). What they say is kept apart from
+the derived profile, so a rebuild never loses it
+(`crates/bookclerk-library/src/store/taste_choices.rs`):
+
+| Table | Holds | Applied |
+| --- | --- | --- |
+| `discover_taste_axis_choices` | A name and an importance for an axis, by its stable id | When the profile is read |
+| `discover_taste_exclusions` | Works left out of the taste | When the profile is built |
+| `discover_taste_settings` | Whether the library's shelves may stand in (`library_prior`), and when a build choice last changed (`changed_at`) | When the profile is built |
+
+**Routes.** Each answers the page as it stands after the change.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/discover/taste` | The axes with up to 24 of their works each, heaviest first; each axis's strength, importance and name; the works left out; the library setting |
+| `PATCH /api/discover/taste/axes/{axis_id}` | Renames an axis (`name`, at most 60 characters; `null` gives back the profile's) or sets its `importance` (`less`, `usual`, `more`). The axis must be on the caller's current profile |
+| `PUT /api/discover/taste/exclusions/{work_id}` | Leaves out a work on the caller's current profile that they may see |
+| `DELETE /api/discover/taste/exclusions/{work_id}` | Takes a work back |
+| `PATCH /api/discover/taste` | Sets `library_prior` (`on`, `off`) |
+| `DELETE /api/discover/taste/choices` | Forgets every choice |
+
+**Names** are applied by axis id wherever the profile is shown (this
+page and the [radar](#the-taste-radar)), never written to the profile.
+
+**Importance** multiplies how much an axis counts when shelves are
+ranked: 0.5 for `less`, 1 for `usual`, 1.5 for `more`
+(`TasteImportance::factor`). It is applied when the profile is read, so
+it needs no rebuild. These are first settings, not measured.
+
+**Building again.** Leaving a work out, taking it back, changing the
+library setting, or a reset that undoes either, records `changed_at`
+and queues the caller's `discover_candidates` fetch 5 seconds later, so
+several changes fold into one. That fetch stores the taste again. The
+page reports `up_to_date: false` while `changed_at` is newer than the
+stored taste. `TasteChoices::build_key` is a short hash of the works
+left out and the library setting; a profile built under another key is
+out of date.
+
+> [!NOTE]
+> The profile builder does not read the choices yet: works left out and
+> the library setting are stored and shown, and the rebuild runs, but
+> the profile it builds is the same. Importance is likewise stored but
+> not yet applied when shelves are ranked.
+
+**Kept choices.** A choice belongs to an axis id, which stays while the
+work nearest the axis's middle stays. A choice for an axis that is gone
+is kept in case it comes back and applies again if it does. A patron
+keeps at most 64 axis choices; past that, those for axes not on their
+current profile are dropped to make room. A patron leaves out at most
+500 works. Choices are patron state: a backend copy carries them, and
+deleting the patron deletes them.
+
+**What a caller may see.** As on the radar, a work the caller's scope
+hides is not listed or named (their own wishes are always theirs), and
+an axis named after a hidden work shows as "From the library's
+shelves". A hidden work cannot be left out, so the route cannot be used
+to learn whether one is on the profile. A left-out work that is now
+hidden is listed as "A book you can no longer see".
 
 ### OSV / `paste`
 
@@ -1380,8 +1457,8 @@ still resolve by ASIN (e.g. English *A Game of Thrones* `B002UZZ93G`).
 | Surface | Commands / routes |
 | --- | --- |
 | CLI | `bookclerk discover recommend` (prints shelves), `embed`, `sync-listening`, `wishlist …` |
-| Daemon | `GET /api/discover/recommendations` (stored feed), `GET /api/discover/status`, `POST /api/discover/refresh`, `GET /api/discover/search?q=` (paged multi-store catalog browse + typeahead), `POST /api/discover/taste/radar` (one book on the viewer's taste radar), `POST /api/discover/purchase-hints` (+ `/batch`), `GET`/`POST` `/api/wishlist`, `DELETE /api/wishlist/{uuid}`, `GET /api/request-queue`, `GET`/`PATCH /api/preferences` |
-| GUI | **Discover** — personalized shelves + catalog search (filter rail, sort + direction, language, Hide Virtual Voice); **Wishlist** — personal list with global queue sidebar |
+| Daemon | `GET /api/discover/recommendations` (stored feed), `GET /api/discover/status`, `POST /api/discover/refresh`, `GET /api/discover/search?q=` (paged multi-store catalog browse + typeahead), `POST /api/discover/taste/radar` (one book on the viewer's taste radar), `GET`/`PATCH /api/discover/taste` and the [My Taste](#my-taste) routes, `POST /api/discover/purchase-hints` (+ `/batch`), `GET`/`POST` `/api/wishlist`, `DELETE /api/wishlist/{uuid}`, `GET /api/request-queue`, `GET`/`PATCH /api/preferences` |
+| GUI | **Discover** — personalized shelves + catalog search (filter rail, sort + direction, language, Hide Virtual Voice); **My taste** (`/taste`) — the viewer's taste and their choices for it; **Wishlist** — personal list with global queue sidebar |
 
 A patron's scope ([ADR](../adr/patron-scopes.md)) filters the feed and
 catalog search on each answer, after the stored feed is read or the

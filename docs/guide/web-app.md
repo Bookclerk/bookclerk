@@ -7,7 +7,10 @@ gives you.
 ## Screens
 
 - **Discover**: suggestions and catalog search across every store. See
-  [Discover and wishlist](discover.md).
+  [Discover and wishlist](discover.md). **My taste**, at the top of
+  Discover, shows the groups your suggestions are ranked by and lets you
+  rename them, weight them and leave books out (see
+  [My taste](discover.md#my-taste)).
 - **Library**: every book in the library, whoever bought it, once
   however many accounts or formats it has. Search by title, or by
   `author:`, `narrator:`, `series:`, `asin:` or `isbn:`. When the library

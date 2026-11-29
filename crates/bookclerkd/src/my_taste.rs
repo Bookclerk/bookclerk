@@ -1,0 +1,706 @@
+//! My Taste: a patron's own view of their taste profile, and what they
+//! say about it.
+//!
+//! `GET /api/discover/taste` shows the axes of the caller's stored taste
+//! profile ([`bookclerk_discover::SemanticProfile`]) with the works that
+//! make each one, how much each weighs, and the patron's choices. The
+//! other routes change those choices, which are kept apart from the
+//! derived profile ([`bookclerk_library::TasteChoices`]):
+//!
+//! - `PATCH /api/discover/taste/axes/{axis_id}` renames an axis or sets
+//!   how much it should count;
+//! - `PUT` / `DELETE /api/discover/taste/exclusions/{work_id}` leaves a
+//!   work out of the taste or takes it back;
+//! - `PATCH /api/discover/taste` sets whether the library's shelves may
+//!   stand in while the patron has few books of their own;
+//! - `DELETE /api/discover/taste/choices` forgets every choice.
+//!
+//! A name is applied when the profile is read, here and on the radar. A
+//! change to what the taste is built from queues the caller's candidate
+//! fetch, which builds the profile again. Like the radar, the page names
+//! only works the caller may see. See `docs/internals/discovery.md`,
+//! *My Taste*.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use bookclerk_discover::{Evidence, ProfileMember, SemanticProfile};
+use bookclerk_library::{
+    DiscoverSubject, JobTrigger, LibraryError, LibraryPrior, LibraryStore, TasteAxisChange,
+    TasteAxisId, TasteChoices, TasteImportance, TasteWorkId, WorkScope,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::api::AppState;
+use crate::http_error::ErrorMessage;
+use crate::library_meaning::{MeaningState, Standing};
+use crate::library_works::{caller_scope, read_failed};
+use crate::taste_radar::{
+    hidden_works, is_own_wish, provenance, AxisProvenance, RadarState, UNNAMED_AXIS,
+};
+
+/// The route these errors are logged under.
+const ROUTE: &str = "/api/discover/taste";
+
+/// Most works an axis lists on the page, heaviest first. The count of
+/// all of them is given beside.
+const AXIS_WORKS: usize = 24;
+
+/// How long a change to what the taste is built from waits before the
+/// fetch that builds it again, so several changes in a row fold into
+/// one.
+const REBUILD_DELAY: Duration = Duration::from_secs(5);
+
+/// What the page calls a work the caller may no longer see.
+const UNSEEN_WORK: &str = "A book you can no longer see";
+
+/// One work on the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub(crate) struct TasteWork {
+    /// The work.
+    #[schema(example = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f")]
+    work_id: String,
+    /// Its display title.
+    #[schema(example = "The Dispossessed")]
+    title: String,
+    /// Why the work is part of the caller's taste. `household` alone
+    /// marks a work that is the library's and not the caller's own.
+    evidence: Vec<Evidence>,
+}
+
+/// One axis of the caller's taste, with their choices for it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct MyTasteAxis {
+    /// What identifies the axis, across revisions of the profile while the
+    /// work at its middle stays. Choices are kept by this id.
+    #[schema(example = "ax_3f9c1d2e4a")]
+    id: String,
+    /// What the axis is called: the caller's name for it when they gave
+    /// one, otherwise [`Self::profile_name`].
+    #[schema(example = "Cosy mysteries")]
+    name: String,
+    /// What the profile calls the axis. A caller who may not see the work
+    /// it is named after gets a name that does not carry its title.
+    #[schema(example = "Mystery")]
+    profile_name: String,
+    /// Whether [`Self::name`] is the caller's own.
+    renamed: bool,
+    /// How much the caller wants the axis to count.
+    importance: TasteImportance,
+    /// How much the axis weighs in the caller's taste when shelves are
+    /// ranked, 0 to 1: 1 for the axis whose works weigh most. It says how
+    /// strong the interest is, not how well any book fits it.
+    #[schema(example = 0.82)]
+    strength: f32,
+    /// How many books and wishes make the axis.
+    #[schema(example = 9)]
+    books: usize,
+    /// Whose works make the axis.
+    provenance: AxisProvenance,
+    /// Up to 24 of its works the caller may see, heaviest first.
+    works: Vec<TasteWork>,
+}
+
+/// Answer of the My Taste routes.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct MyTaste {
+    /// `ready` when `axes` holds the caller's taste; otherwise why it is
+    /// empty. Never `embedding` for a work: the page asks about no book.
+    state: RadarState,
+    /// The revision of the profile shown; absent unless `state` is `ready`.
+    #[schema(example = "9f2c4e6a8b0d1f35")]
+    profile_revision: Option<String>,
+    /// When the taste shown was built (RFC 3339); absent with no taste.
+    #[schema(example = "2026-11-29T02:40:00Z")]
+    built_at: Option<String>,
+    /// `false` while a change to what the taste is built from (a work
+    /// left out or taken back, the library setting, a reset) is newer
+    /// than the taste shown: the next fetch builds it again.
+    up_to_date: bool,
+    /// Whether the profile's scales were measured against the reference
+    /// books every library shares.
+    calibrated: bool,
+    /// Whether the library's shelves may stand in while the caller has
+    /// few books of their own.
+    library_prior: LibraryPrior,
+    /// Whether any of the taste shown comes from the library's shelves
+    /// rather than the caller's own books and wishes.
+    uses_library: bool,
+    /// The axes, the one that weighs most first.
+    axes: Vec<MyTasteAxis>,
+    /// How many of the caller's works are on no axis yet: they show no
+    /// leaning so far.
+    unplaced: usize,
+    /// The works the caller left out, by title.
+    excluded: Vec<TasteWork>,
+}
+
+/// Body of `PATCH /api/discover/taste/axes/{axis_id}`: each field left
+/// out stays as it is.
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AxisChoiceBody {
+    /// The caller's name for the axis, at most 60 characters; `null`
+    /// gives back the profile's name.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, example = "Cosy mysteries")]
+    name: Option<Option<String>>,
+    /// How much the axis should count.
+    importance: Option<TasteImportance>,
+}
+
+/// Body of `PATCH /api/discover/taste`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TasteSettingsBody {
+    /// Whether the library's shelves may stand in while the caller has few
+    /// books of their own.
+    library_prior: LibraryPrior,
+}
+
+/// Reads a field that is present, `null` included, as `Some`.
+fn present<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+/// The caller's subject and the scope their library reads are made in.
+struct Caller {
+    /// Whose taste it is.
+    subject: DiscoverSubject,
+    /// What they may see; `None` sees everything.
+    scope: Option<WorkScope>,
+}
+
+/// Identifies the caller.
+///
+/// # Errors
+///
+/// A 401 when they are signed out; a 500 when they cannot be identified.
+async fn caller(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+) -> Result<Caller, Response> {
+    let scope = caller_scope(state, library, headers, ROUTE)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let (subject_key, _) = crate::auth::prefs_subject_for_caller(state, headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    Ok(Caller {
+        subject: DiscoverSubject::parse(&subject_key).unwrap_or(DiscoverSubject::Operator),
+        scope,
+    })
+}
+
+/// A 500 for a failed read or write of the taste.
+fn failed(err: &LibraryError) -> Response {
+    read_failed(ROUTE, err).into_response()
+}
+
+/// A 400 for a choice the library refused, or a 500 for any other error.
+fn refused(err: &LibraryError) -> Response {
+    match err {
+        LibraryError::Invalid(message) => {
+            (StatusCode::BAD_REQUEST, Json(ErrorMessage::new(message))).into_response()
+        }
+        other => failed(other),
+    }
+}
+
+/// The caller's stored profile with when it was built, and why there is
+/// none when there is none to show.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+async fn shown_profile(
+    state: &AppState,
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+) -> Result<(Option<DateTime<Utc>>, Result<SemanticProfile, RadarState>), Response> {
+    let Some(stored) = bookclerk_discover::stored_profile(library, subject)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, route = ROUTE, "could not read the stored taste");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the library could not be read")),
+            )
+                .into_response()
+        })?
+    else {
+        return Ok((None, Err(RadarState::NoTaste)));
+    };
+    let built = Some(stored.computed_at);
+    let standing = Standing::read(state, library, ROUTE)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let shown = match standing.similar() {
+        MeaningState::NoModel => Err(RadarState::NoModel),
+        MeaningState::Embedding => Err(RadarState::Embedding),
+        MeaningState::Ready => match stored
+            .profile
+            .filter(|profile| profile.serves(&standing.reading))
+        {
+            None => Err(RadarState::Rebuilding),
+            Some(profile) if profile.axes.is_empty() => Err(RadarState::NoTaste),
+            Some(profile) => Ok(profile),
+        },
+    };
+    Ok((built, shown))
+}
+
+/// The caller's taste as the page shows it.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+async fn my_taste(
+    state: &AppState,
+    library: &LibraryStore,
+    caller: &Caller,
+) -> Result<MyTaste, Response> {
+    let choices = library
+        .taste_choices(&caller.subject)
+        .await
+        .map_err(|err| failed(&err))?;
+    let (built, shown) = shown_profile(state, library, &caller.subject).await?;
+    let up_to_date = match (built, choices.changed_at) {
+        (Some(built), Some(changed)) => changed <= built,
+        // With no taste stored there is nothing to be behind.
+        _ => true,
+    };
+    let mut taste = MyTaste {
+        state: RadarState::Ready,
+        profile_revision: None,
+        built_at: built.map(|at| at.to_rfc3339()),
+        up_to_date,
+        calibrated: false,
+        library_prior: choices.library_prior,
+        uses_library: false,
+        axes: Vec::new(),
+        unplaced: 0,
+        excluded: Vec::new(),
+    };
+    let profile = match shown {
+        Ok(profile) => Some(profile),
+        Err(state) => {
+            taste.state = state;
+            None
+        }
+    };
+    // The works the page may name: each axis's heaviest, the works named
+    // after, and the ones left out.
+    let listed: Vec<Vec<&ProfileMember>> = profile.as_ref().map_or_else(Vec::new, |profile| {
+        profile
+            .axes
+            .iter()
+            .map(|axis| {
+                let mut members: Vec<&ProfileMember> = axis.members.iter().collect();
+                members.sort_by(|a, b| {
+                    b.weight
+                        .total_cmp(&a.weight)
+                        .then_with(|| a.work_id.cmp(&b.work_id))
+                });
+                members.truncate(AXIS_WORKS);
+                members
+            })
+            .collect()
+    });
+    let mut ids: Vec<String> = listed
+        .iter()
+        .flatten()
+        .map(|member| member.work_id.clone())
+        .chain(profile.iter().flat_map(|profile| {
+            profile
+                .axes
+                .iter()
+                .filter_map(|axis| axis.named_after.clone())
+        }))
+        .chain(choices.excluded.iter().cloned())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let titles: HashMap<String, String> = library
+        .works_by_ids(&ids)
+        .await
+        .map_err(|err| failed(&err))?
+        .into_iter()
+        .map(|(id, work)| (id, work.title))
+        .collect();
+    let hidden = match &caller.scope {
+        None => HashSet::new(),
+        Some(scope) => hidden_works(library, scope, ids).await?,
+    };
+    let may_see = |member: &ProfileMember| is_own_wish(member) || !hidden.contains(&member.work_id);
+    let shown_work = |member: &ProfileMember| -> Option<TasteWork> {
+        if !may_see(member) {
+            return None;
+        }
+        Some(TasteWork {
+            work_id: member.work_id.clone(),
+            title: titles.get(&member.work_id)?.clone(),
+            evidence: member.evidence.clone(),
+        })
+    };
+    if let Some(profile) = &profile {
+        taste.profile_revision = Some(profile.revision.clone());
+        taste.calibrated = profile.is_calibrated();
+        taste.unplaced = profile.unplaced.len();
+        taste.uses_library = profile
+            .axes
+            .iter()
+            .flat_map(|axis| axis.members.iter())
+            .chain(profile.unplaced.iter())
+            .any(|member| member.evidence.contains(&Evidence::Household));
+        taste.axes = profile
+            .axes
+            .iter()
+            .zip(&listed)
+            .map(|(axis, listed)| {
+                let named_after_hidden = axis.named_after.as_ref().is_some_and(|work| {
+                    axis.members
+                        .iter()
+                        .find(|member| &member.work_id == work)
+                        .map_or(hidden.contains(work), |member| !may_see(member))
+                });
+                let profile_name = if named_after_hidden {
+                    UNNAMED_AXIS.to_string()
+                } else {
+                    axis.name.clone()
+                };
+                let choice = choices.axis(&axis.id);
+                let own_name = choice.and_then(|choice| choice.name.clone());
+                MyTasteAxis {
+                    id: axis.id.clone(),
+                    renamed: own_name.is_some(),
+                    name: own_name.unwrap_or_else(|| profile_name.clone()),
+                    profile_name,
+                    importance: choice.map_or(TasteImportance::Usual, |choice| choice.importance),
+                    strength: axis.strength,
+                    books: axis.members.len(),
+                    provenance: provenance(axis),
+                    works: listed
+                        .iter()
+                        .filter_map(|member| shown_work(member))
+                        .collect(),
+                }
+            })
+            .collect();
+    }
+    taste.excluded = choices
+        .excluded
+        .iter()
+        .map(|work_id| TasteWork {
+            work_id: work_id.clone(),
+            title: titles
+                .get(work_id)
+                .filter(|_| !hidden.contains(work_id))
+                .cloned()
+                .unwrap_or_else(|| UNSEEN_WORK.to_string()),
+            evidence: Vec::new(),
+        })
+        .collect();
+    Ok(taste)
+}
+
+/// Queues the caller's candidate fetch, which builds their taste again
+/// from the choices just changed. A fetch already waiting absorbs it; a
+/// full queue leaves the change to the next daily fetch.
+async fn rebuild(state: &AppState, subject: &DiscoverSubject) {
+    if let Err(err) = crate::discover_jobs::enqueue_discover_candidates(
+        state,
+        subject,
+        JobTrigger::Api,
+        REBUILD_DELAY,
+    )
+    .await
+    {
+        tracing::warn!(subject = %subject.key(), error = %err, "could not queue the taste rebuild");
+    }
+}
+
+/// Shows the caller's taste: the axes of their taste profile with the
+/// works that make each, how much each weighs, and their choices for
+/// it.
+#[utoipa::path(
+    get,
+    path = "/api/discover/taste",
+    responses(
+        (status = 200, description = "The caller's taste, or why there is none to show.", body = MyTaste),
+        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn get_my_taste(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<MyTaste>, Response> {
+    let library = state.library_snapshot().await;
+    let caller = caller(&state, &library, &headers).await?;
+    Ok(Json(my_taste(&state, &library, &caller).await?))
+}
+
+/// Sets whether the library's shelves may stand in for the caller's taste
+/// while they have few books of their own. A change builds the taste
+/// again.
+#[utoipa::path(
+    patch,
+    path = "/api/discover/taste",
+    request_body = TasteSettingsBody,
+    responses(
+        (status = 200, description = "The caller's taste after the change.", body = MyTaste),
+        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 415, description = "The request did not declare a JSON body.", body = String, content_type = "text/plain", example = json!("Expected request with `Content-Type: application/json`")),
+        (status = 422, description = "The JSON does not fit the body.", body = String, content_type = "text/plain", example = json!("Failed to deserialize the JSON body into the target type: library_prior: unknown variant `maybe`, expected `on` or `off` at line 1 column 25")),
+        (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn patch_my_taste(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<TasteSettingsBody>,
+) -> Result<Json<MyTaste>, Response> {
+    let library = state.library_snapshot().await;
+    let caller = caller(&state, &library, &headers).await?;
+    if library
+        .set_taste_library_prior(&caller.subject, body.library_prior)
+        .await
+        .map_err(|err| failed(&err))?
+    {
+        rebuild(&state, &caller.subject).await;
+    }
+    Ok(Json(my_taste(&state, &library, &caller).await?))
+}
+
+/// Renames one axis of the caller's taste or sets how much it should
+/// count. The axis must be on the caller's current profile. A name is
+/// shown at once; how much an axis counts reaches the shelves at their
+/// next ranking.
+#[utoipa::path(
+    patch,
+    path = "/api/discover/taste/axes/{axis_id}",
+    params(("axis_id" = String, Path, description = "The axis's id.", example = "ax_3f9c1d2e4a")),
+    request_body = AxisChoiceBody,
+    responses(
+        (status = 200, description = "The caller's taste after the change.", body = MyTaste),
+        (status = 400, description = "The name is empty, too long or holds control characters.", body = ErrorMessage, example = json!({"error": "an axis name has at most 60 characters"})),
+        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 404, description = "No such axis on the caller's taste.", body = ErrorMessage, example = json!({"error": "no such axis on your taste"})),
+        (status = 415, description = "The request did not declare a JSON body.", body = String, content_type = "text/plain", example = json!("Expected request with `Content-Type: application/json`")),
+        (status = 422, description = "The JSON does not fit the body.", body = String, content_type = "text/plain", example = json!("Failed to deserialize the JSON body into the target type: importance: unknown variant `lots`, expected one of `less`, `usual`, `more` at line 1 column 21")),
+        (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn patch_taste_axis(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(axis_id): Path<String>,
+    Json(body): Json<AxisChoiceBody>,
+) -> Result<Json<MyTaste>, Response> {
+    let not_found = || {
+        (
+            StatusCode::NOT_FOUND,
+            Json(ErrorMessage::new("no such axis on your taste")),
+        )
+            .into_response()
+    };
+    let axis_id = TasteAxisId::parse(&axis_id).ok_or_else(not_found)?;
+    let library = state.library_snapshot().await;
+    let caller = caller(&state, &library, &headers).await?;
+    let current: Vec<TasteAxisId> = bookclerk_discover::stored_profile(&library, &caller.subject)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, route = ROUTE, "could not read the stored taste");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the library could not be read")),
+            )
+                .into_response()
+        })?
+        .and_then(|stored| stored.profile)
+        .map(|profile| {
+            profile
+                .axes
+                .iter()
+                .filter_map(|axis| TasteAxisId::parse(&axis.id))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !current.contains(&axis_id) {
+        return Err(not_found());
+    }
+    library
+        .set_taste_axis_choice(
+            &caller.subject,
+            &axis_id,
+            TasteAxisChange {
+                name: body.name,
+                importance: body.importance,
+            },
+            &current,
+        )
+        .await
+        .map_err(|err| refused(&err))?;
+    Ok(Json(my_taste(&state, &library, &caller).await?))
+}
+
+/// Leaves one work out of the caller's taste. The work must be on their
+/// current profile and one they may see. The taste is built again
+/// without it.
+#[utoipa::path(
+    put,
+    path = "/api/discover/taste/exclusions/{work_id}",
+    params(("work_id" = String, Path, description = "The work to leave out.", example = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f")),
+    responses(
+        (status = 200, description = "The caller's taste after the change.", body = MyTaste),
+        (status = 400, description = "The caller already leaves out as many works as a taste may.", body = ErrorMessage, example = json!({"error": "a taste leaves out at most 500 works"})),
+        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 404, description = "No such work on the caller's taste.", body = ErrorMessage, example = json!({"error": "no such work on your taste"})),
+        (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn put_taste_exclusion(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(work_id): Path<String>,
+) -> Result<Json<MyTaste>, Response> {
+    let not_found = || {
+        (
+            StatusCode::NOT_FOUND,
+            Json(ErrorMessage::new("no such work on your taste")),
+        )
+            .into_response()
+    };
+    let work_id = TasteWorkId::parse(&work_id).ok_or_else(not_found)?;
+    let library = state.library_snapshot().await;
+    let caller = caller(&state, &library, &headers).await?;
+    let member = bookclerk_discover::stored_profile(&library, &caller.subject)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, route = ROUTE, "could not read the stored taste");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the library could not be read")),
+            )
+                .into_response()
+        })?
+        .and_then(|stored| stored.profile)
+        .and_then(|profile| {
+            profile
+                .axes
+                .iter()
+                .flat_map(|axis| axis.members.iter())
+                .chain(profile.unplaced.iter())
+                .find(|member| member.work_id == work_id.as_str())
+                .cloned()
+        })
+        .ok_or_else(not_found)?;
+    // A work the caller's scope hides is not theirs to name, even when it
+    // stands in their taste from the library's shelves.
+    if let Some(scope) = &caller.scope {
+        if !is_own_wish(&member)
+            && hidden_works(&library, scope, vec![member.work_id.clone()])
+                .await?
+                .contains(&member.work_id)
+        {
+            return Err(not_found());
+        }
+    }
+    if library
+        .set_taste_exclusion(&caller.subject, &work_id, true)
+        .await
+        .map_err(|err| refused(&err))?
+    {
+        rebuild(&state, &caller.subject).await;
+    }
+    Ok(Json(my_taste(&state, &library, &caller).await?))
+}
+
+/// Takes a work the caller left out back into their taste. Taking back a
+/// work that was not left out changes nothing.
+#[utoipa::path(
+    delete,
+    path = "/api/discover/taste/exclusions/{work_id}",
+    params(("work_id" = String, Path, description = "The work to take back.", example = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f")),
+    responses(
+        (status = 200, description = "The caller's taste after the change.", body = MyTaste),
+        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 404, description = "The id is not a work id.", body = ErrorMessage, example = json!({"error": "no such work on your taste"})),
+        (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn delete_taste_exclusion(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(work_id): Path<String>,
+) -> Result<Json<MyTaste>, Response> {
+    let work_id = TasteWorkId::parse(&work_id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(ErrorMessage::new("no such work on your taste")),
+        )
+            .into_response()
+    })?;
+    let library = state.library_snapshot().await;
+    let caller = caller(&state, &library, &headers).await?;
+    if library
+        .set_taste_exclusion(&caller.subject, &work_id, false)
+        .await
+        .map_err(|err| failed(&err))?
+    {
+        rebuild(&state, &caller.subject).await;
+    }
+    Ok(Json(my_taste(&state, &library, &caller).await?))
+}
+
+/// Forgets every choice the caller made about their taste: names,
+/// weights, works left out and the library setting. The taste is built
+/// again when that changes what it is built from.
+#[utoipa::path(
+    delete,
+    path = "/api/discover/taste/choices",
+    responses(
+        (status = 200, description = "The caller's taste after the reset.", body = MyTaste),
+        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn reset_taste_choices(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<MyTaste>, Response> {
+    let library = state.library_snapshot().await;
+    let caller = caller(&state, &library, &headers).await?;
+    if library
+        .reset_taste_choices(&caller.subject)
+        .await
+        .map_err(|err| failed(&err))?
+    {
+        rebuild(&state, &caller.subject).await;
+    }
+    Ok(Json(my_taste(&state, &library, &caller).await?))
+}
+
+/// The caller's names for their axes, by axis id, for the radar.
+pub(crate) fn names(choices: &TasteChoices) -> HashMap<&str, &str> {
+    choices
+        .axes
+        .iter()
+        .filter_map(|choice| Some((choice.axis_id.as_str(), choice.name.as_deref()?)))
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "my_taste_tests.rs"]
+mod tests;

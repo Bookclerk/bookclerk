@@ -61,6 +61,9 @@ const SettingsPage = lazy(() =>
 const StatusPage = lazy(() =>
   import("@/components/StatusPage").then((m) => ({ default: m.StatusPage })),
 );
+const TastePage = lazy(() =>
+  import("@/components/TastePage").then((m) => ({ default: m.TastePage })),
+);
 const WishlistPage = lazy(() =>
   import("@/components/WishlistPage").then((m) => ({ default: m.WishlistPage })),
 );
@@ -480,6 +483,8 @@ export default function App() {
     page = <AccountsPage onLogout={onLogout} nav={nav} role={role} />;
   } else if (view === "wishlist") {
     page = <WishlistPage onLogout={onLogout} nav={nav} role={role} />;
+  } else if (view === "taste") {
+    page = <TastePage onLogout={onLogout} nav={nav} role={role} />;
   } else if (view === "settings") {
     page = (
       <SettingsPage

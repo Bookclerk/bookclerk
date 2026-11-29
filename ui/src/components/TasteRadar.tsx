@@ -74,13 +74,26 @@ function nearestHeading(axis: TasteRadarAxis): string {
   return own ? "Nearest of yours" : "Nearest on the shelves";
 }
 
+/**
+ * Says in words how much an axis weighs in the viewer's taste: a property
+ * of the taste, never of the book.
+ *
+ * @param strength - The axis's strength, 0 to 1.
+ * @returns A sentence such as "One of the strongest parts of your taste".
+ */
+function weighs(strength: number): string {
+  if (strength >= 0.75) return "One of the strongest parts of your taste";
+  if (strength >= 0.4) return "A steady part of your taste";
+  return "A smaller part of your taste";
+}
+
 /** One line a screen reader hears for an axis. */
 function spoken(axis: TasteRadarAxis): string {
   const like =
     axis.examples.length > 0
       ? ` ${nearestHeading(axis)}: ${axis.examples.map((e) => e.title).join(", ")}.`
       : "";
-  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}.${like}`;
+  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}. ${weighs(axis.strength)}.${like}`;
 }
 
 /** Props of {@link TasteRadarChart}. */
@@ -91,8 +104,11 @@ export interface TasteRadarChartProps {
 
 /**
  * The radar itself: one wedge for each axis of a person's taste (their
- * books and wishes, grouped by meaning), the shape reaching further out
- * where the book lands closer to that group.
+ * books and wishes, grouped by meaning), the filled shape reaching further
+ * out where the book lands closer to that group. A fit of 0 sits at the
+ * centre. A dashed outline shows how much each axis weighs in the
+ * person's taste; it belongs to the taste, not the book, so the book need
+ * not fill it to be a good match and the gap between the two is no score.
  * Pointing at a wedge, focusing it or tapping it shows that axis's tile:
  * how close the book is and which of the person's own books are nearest.
  * A tap keeps the tile until another wedge is tapped, so it also works
@@ -108,10 +124,9 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
   const shownIndex = hovered ?? pinned ?? strongest;
   const shown = axes[Math.min(shownIndex, axes.length - 1)]!;
   const step = 1 / axes.length;
-  const shape = axes.map((axis, i) =>
-    // A sliver even at 0, so the shape never collapses to a line.
-    point(i * step, RADIUS * Math.max(axis.score, 0.06)),
-  );
+  // A fit of 0 is the centre: nothing is drawn where nothing was found.
+  const shape = axes.map((axis, i) => point(i * step, RADIUS * clamp(axis.score)));
+  const weights = axes.map((axis, i) => point(i * step, RADIUS * clamp(axis.strength)));
   return (
     <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
       <svg
@@ -143,10 +158,19 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
           );
         })}
         <polygon
+          points={polygon(weights)}
+          className="fill-none stroke-ink/50"
+          strokeWidth={1.5}
+          strokeDasharray="4 3"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        />
+        <polygon
           points={polygon(shape)}
           className="fill-teal/25 stroke-teal"
           strokeWidth={2}
           strokeLinejoin="round"
+          aria-hidden="true"
         />
         {axes.map((axis, i) => {
           const active = i === shownIndex;
@@ -203,13 +227,15 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
                 className={cn("lit", active ? "fill-teal/10" : "fill-transparent")}
                 strokeWidth={1.5}
               />
-              <circle
-                cx={dotX}
-                cy={dotY}
-                r={active ? 4.5 : 3}
-                className="fill-teal stroke-paper"
-                strokeWidth={1.5}
-              />
+              {axis.score > 0 ? (
+                <circle
+                  cx={dotX}
+                  cy={dotY}
+                  r={active ? 4.5 : 3}
+                  className="fill-teal stroke-paper"
+                  strokeWidth={1.5}
+                />
+              ) : null}
               <text
                 x={labelX}
                 y={labelY}
@@ -228,14 +254,50 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
           );
         })}
       </svg>
-      <div
-        id={tileId}
-        aria-live="polite"
-        className="w-full min-w-0 rounded-md bg-card-mid px-3 py-2 ring-1 ring-ink/5 sm:mt-6 sm:flex-1"
-      >
-        <AxisSummary axis={shown} />
+      <div className="w-full min-w-0 space-y-2 sm:mt-6 sm:flex-1">
+        <div
+          id={tileId}
+          aria-live="polite"
+          className="rounded-md bg-card-mid px-3 py-2 ring-1 ring-ink/5"
+        >
+          <AxisSummary axis={shown} />
+        </div>
+        <Legend />
       </div>
     </div>
+  );
+}
+
+/** `value` held between 0 and 1. */
+function clamp(value: number): number {
+  return Math.min(Math.max(value, 0), 1);
+}
+
+/** What the two shapes of the radar stand for. */
+function Legend() {
+  return (
+    <ul className="space-y-0.5 text-xs text-ink/70">
+      <li className="flex items-center gap-2">
+        <svg width="18" height="8" aria-hidden="true">
+          <rect x="1" y="1" width="16" height="6" className="fill-teal/25 stroke-teal" />
+        </svg>
+        How well this book fits each part
+      </li>
+      <li className="flex items-center gap-2">
+        <svg width="18" height="8" aria-hidden="true">
+          <line
+            x1="1"
+            y1="4"
+            x2="17"
+            y2="4"
+            className="stroke-ink/50"
+            strokeWidth={1.5}
+            strokeDasharray="4 3"
+          />
+        </svg>
+        How much each part weighs in your taste
+      </li>
+    </ul>
   );
 }
 
@@ -248,6 +310,7 @@ function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
         {closeness(axis.score)}
         <span className="text-ink/70"> {yourBooks(axis)}</span>
       </p>
+      <p className="text-xs text-ink/70">{weighs(axis.strength)}</p>
       {axis.examples.length > 0 ? (
         <>
           <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-ink/70">
@@ -274,7 +337,9 @@ export interface TasteAxisRowsProps {
 
 /**
  * A taste of one or two axes, which make no shape on a radar: a tile for
- * each axis with a bar that fills as the book lands closer to that group.
+ * each axis with a bar that fills as the book lands closer to that group,
+ * empty at a fit of 0, and a mark where the axis's weight in the taste
+ * sits.
  */
 export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
   return (
@@ -286,10 +351,14 @@ export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
           className="min-w-0 rounded-md bg-card-mid px-3 py-2 ring-1 ring-ink/5"
         >
           <AxisSummary axis={axis} />
-          <div className="mt-2 h-1.5 rounded-full bg-ink/10" aria-hidden="true">
+          <div className="relative mt-2 h-1.5 rounded-full bg-ink/10" aria-hidden="true">
             <div
               className="h-full rounded-full bg-teal"
-              style={{ width: `${Math.round(Math.min(Math.max(axis.score, 0.04), 1) * 100)}%` }}
+              style={{ width: `${Math.round(clamp(axis.score) * 100)}%` }}
+            />
+            <div
+              className="absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-ink/50"
+              style={{ left: `${Math.round(clamp(axis.strength) * 100)}%` }}
             />
           </div>
         </li>

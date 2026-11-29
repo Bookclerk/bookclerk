@@ -1688,6 +1688,16 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::library_meaning::get_meaning_status))
         .routes(routes!(crate::library_meaning::list_similar_works))
         .routes(routes!(crate::taste_radar::taste_radar))
+        .routes(routes!(
+            crate::my_taste::get_my_taste,
+            crate::my_taste::patch_my_taste
+        ))
+        .routes(routes!(crate::my_taste::patch_taste_axis))
+        .routes(routes!(
+            crate::my_taste::put_taste_exclusion,
+            crate::my_taste::delete_taste_exclusion
+        ))
+        .routes(routes!(crate::my_taste::reset_taste_choices))
         .routes(routes!(crate::library_works::get_work))
         .routes(routes!(crate::library_works::put_work_state))
         .routes(routes!(crate::library_works::list_facet_values))
@@ -1991,6 +2001,8 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/discover",
                 "/library",
                 "/wishlist",
+                // A patron's own view of their taste.
+                "/taste",
                 "/accounts",
                 // The Status page. `/status` stays the legacy JSON route.
                 "/library-status",
