@@ -136,6 +136,34 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
   await assert.rejects(fs.openFetchStream(wire.files[1].body.id), /HTTP 404/);
 }
 
+// A resumed file the host already holds whole: the store's 416 for a range
+// from the end reads as an empty body, not a failure; any other 416 fails.
+{
+  fs.clearFetchStreams();
+  const wire = fs.toWireFetch({
+    ...base,
+    files: [
+      {
+        key: "part-0001",
+        role: "part",
+        startOffset: 10,
+        body: async () =>
+          new Response(null, { status: 416, headers: { "content-range": "bytes */10" } }),
+      },
+      {
+        key: "part-0002",
+        role: "part",
+        startOffset: 4,
+        body: async () =>
+          new Response(null, { status: 416, headers: { "content-range": "bytes */10" } }),
+      },
+    ],
+  });
+  const done = await fs.openFetchStream(wire.files[0].body.id);
+  assert.equal((await new Response(done).arrayBuffer()).byteLength, 0);
+  await assert.rejects(fs.openFetchStream(wire.files[1].body.id), /HTTP 416/);
+}
+
 // Bad and repeated keys, and too many files, are refused before anything registers.
 {
   fs.clearFetchStreams();

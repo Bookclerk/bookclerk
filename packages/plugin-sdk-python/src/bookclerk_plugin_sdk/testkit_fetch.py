@@ -14,7 +14,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .fetch_stream import open_fetch_stream, prepare_fetch_reply, response_start
+from .fetch_stream import (
+    _response_ends_at,
+    open_fetch_stream,
+    prepare_fetch_reply,
+    response_start,
+)
 from .workerd import PluginError
 
 
@@ -63,6 +68,8 @@ def _bytes_of(value: Any, start_offset: int) -> bytes:
     """
     if isinstance(value, (bytes, bytearray)):
         return bytes(value)
+    if _response_ends_at(value, start_offset):
+        return b""
     begins = response_start(value)
     if begins is None:
         raise PluginError("unavailable", f"store answered HTTP {value.status}")

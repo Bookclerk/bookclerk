@@ -154,6 +154,10 @@ function bodyStream(value: FetchBodyValue, startOffset: number): ReadableStream<
     return new Response(value).body ?? emptyStream();
   }
   if (value instanceof Response) {
+    if (endsAt(value, startOffset)) {
+      void value.body?.cancel();
+      return emptyStream();
+    }
     const begins = responseStart(value);
     if (begins === undefined) {
       void value.body?.cancel();
@@ -223,6 +227,22 @@ function responseStart(response: Response): number | undefined {
     return parseContentRange(response.headers.get("content-range"))?.start;
   }
   return undefined;
+}
+
+/**
+ * Whether a `416` says the file ends exactly where the host's copy does:
+ * `Content-Range: bytes *\/<startOffset>` for a resumed request. The host
+ * already holds the whole file then, so the body is empty rather than a
+ * failure (a range from a file's end is unsatisfiable).
+ *
+ * @param response - The store's answer.
+ * @param startOffset - Offset the reply promised.
+ * @returns `true` when nothing is left to read.
+ */
+function endsAt(response: Response, startOffset: number): boolean {
+  if (response.status !== 416 || startOffset <= 0) return false;
+  const m = /^bytes \*\/(\d{1,15})$/.exec((response.headers.get("content-range") ?? "").trim());
+  return m !== null && Number(m[1]) === startOffset;
 }
 
 /**

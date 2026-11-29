@@ -101,6 +101,35 @@ def test_bad_keys_and_failures_are_refused() -> None:
     assert not fs.is_valid_fetch_key("x" * 65)
 
 
+def test_a_file_already_held_whole_reads_empty() -> None:
+    def gone(length: int) -> Any:
+        async def body() -> FakeResponse:
+            return FakeResponse(b"", 416, {"content-range": f"bytes */{length}"})
+
+        return body
+
+    done = run(
+        drain_fetch(
+            {
+                **BASE,
+                "files": [{"key": "whole", "role": "whole", "startOffset": 10, "body": gone(10)}],
+            }
+        )
+    )
+    assert done.files[0].data == b""
+    with pytest.raises(PluginError, match="HTTP 416"):
+        run(
+            drain_fetch(
+                {
+                    **BASE,
+                    "files": [
+                        {"key": "whole", "role": "whole", "startOffset": 4, "body": gone(10)}
+                    ],
+                }
+            )
+        )
+
+
 def test_a_cut_drain_resumes_at_the_cut() -> None:
     full = b"0123456789"
     seen: list[str | None] = []

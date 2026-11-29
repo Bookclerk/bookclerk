@@ -107,16 +107,28 @@ pub fn into_wire_fetch<E>(
         }),
         None => {
             for (index, part) in plain.parts.into_iter().enumerate() {
+                let stream = file(&part_key(index), abi::FetchedFileRole::Part, &part.path)?;
                 files.push(abi::FetchedStream {
                     title: part.title,
                     duration_ms: part.duration_ms,
-                    ..file(&part_key(index), abi::FetchedFileRole::Part, &part.path)?
+                    content_type: stream
+                        .content_type
+                        .clone()
+                        .or_else(|| content_type_of(&part.path)),
+                    ..stream
                 });
             }
         }
     }
     if let Some(cover) = plain.cover_path {
-        files.push(file(COVER_KEY, abi::FetchedFileRole::Cover, &cover)?);
+        let stream = file(COVER_KEY, abi::FetchedFileRole::Cover, &cover)?;
+        files.push(abi::FetchedStream {
+            content_type: stream
+                .content_type
+                .clone()
+                .or_else(|| content_type_of(&cover)),
+            ..stream
+        });
     }
     if let Some(record) = plain.store_records.catalog_record {
         files.push(abi::FetchedStream {
@@ -152,6 +164,35 @@ pub fn into_wire_fetch<E>(
         // the ABI value it answers with.
         refreshed_credentials: None,
     })
+}
+
+/// The media type a store file's extension names, so the host can name
+/// the drained copy (its keys carry no extension).
+///
+/// # Arguments
+///
+/// * `path` - The file in the guest's scratch folder.
+///
+/// # Returns
+///
+/// The media type, or `None` for an extension this table does not know.
+fn content_type_of(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "mp3" => "audio/mpeg",
+        "m4a" | "m4b" | "mp4" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "wav" => "audio/wav",
+        "wma" => "audio/x-ms-wma",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    Some(mime.to_string())
 }
 
 /// Why a fetch the guest answered cannot become a host [`PlainFetch`].
@@ -932,6 +973,8 @@ mod tests {
         let (wire, paths) = to_wire(plain.clone());
         assert_eq!(wire.files[0].key, "part-0001");
         assert_eq!(wire.files[1].key, "cover");
+        assert_eq!(wire.files[0].content_type.as_deref(), Some("audio/mp4"));
+        assert_eq!(wire.files[1].content_type.as_deref(), Some("image/jpeg"));
         assert_eq!(wire.chapters[1].start_ms, 5000);
         assert_eq!(wire.media_kind, abi::MediaKind::Audio);
         let media = abi::MediaSupport {
@@ -948,6 +991,27 @@ mod tests {
         assert_eq!(back.parts[0].path, plain.parts[0].path);
         assert_eq!(back.parts[0].title, plain.parts[0].title);
         assert_eq!(back.pdf_url, plain.pdf_url);
+    }
+
+    #[test]
+    fn every_known_extension_names_a_media_type() {
+        for (name, mime) in [
+            ("a.MP3", Some("audio/mpeg")),
+            ("a.m4b", Some("audio/mp4")),
+            ("a.aac", Some("audio/aac")),
+            ("a.flac", Some("audio/flac")),
+            ("a.oga", Some("audio/ogg")),
+            ("a.opus", Some("audio/opus")),
+            ("a.wav", Some("audio/wav")),
+            ("a.wma", Some("audio/x-ms-wma")),
+            ("c.jpeg", Some("image/jpeg")),
+            ("c.png", Some("image/png")),
+            ("c.webp", Some("image/webp")),
+            ("a.bin", None),
+            ("noext", None),
+        ] {
+            assert_eq!(content_type_of(Path::new(name)).as_deref(), mime, "{name}");
+        }
     }
 
     #[test]

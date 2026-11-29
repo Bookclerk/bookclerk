@@ -1564,7 +1564,9 @@ Each SDK builds the body for you:
   inside the request that reads the file; an already-made `Response` is
   refused, because workerd does not let one request read I/O another
   opened. `resumableBody(params, key, url)` makes a lazy ranged `fetch`
-  that continues where the host left off.
+  that continues where the host left off. A `416` whose `Content-Range`
+  is `bytes */<startOffset>` means the host already holds the whole file
+  and reads as an empty body.
 - Python: the same shapes from `bookclerk_plugin_sdk.fetch_stream`
   (`resumable_body`), with JavaScript `Response` or `ReadableStream`
   values from `js.fetch` returned by the function.

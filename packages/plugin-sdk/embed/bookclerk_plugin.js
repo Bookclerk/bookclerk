@@ -751,6 +751,10 @@ function bodyStream(value, startOffset) {
     return new Response(value).body ?? emptyStream();
   }
   if (value instanceof Response) {
+    if (endsAt(value, startOffset)) {
+      void value.body?.cancel();
+      return emptyStream();
+    }
     const begins = responseStart(value);
     if (begins === void 0) {
       void value.body?.cancel();
@@ -793,6 +797,12 @@ function responseStart(response) {
     return parseContentRange(response.headers.get("content-range"))?.start;
   }
   return void 0;
+}
+function endsAt(response, startOffset) {
+  if (response.status !== 416 || startOffset <= 0)
+    return false;
+  const m = /^bytes \*\/(\d{1,15})$/.exec((response.headers.get("content-range") ?? "").trim());
+  return m !== null && Number(m[1]) === startOffset;
 }
 function responseValidator(response) {
   const etag = response.headers.get("etag");

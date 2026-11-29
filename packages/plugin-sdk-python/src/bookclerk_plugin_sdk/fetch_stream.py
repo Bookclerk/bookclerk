@@ -35,6 +35,7 @@ MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES
 
 _KEY = re.compile(r"^[a-z0-9-]+$")
 _CONTENT_RANGE = re.compile(r"^bytes (\d{1,15})-(\d{1,15})/(\d{1,15}|\*)$")
+_UNSATISFIED_RANGE = re.compile(r"^bytes \*/(\d{1,15})$")
 
 Opener = Callable[[], Any]
 """Makes one body (may return an awaitable)."""
@@ -170,6 +171,27 @@ def response_start(response: Any) -> int | None:
         parsed = _parse_content_range(_header(response, "content-range"))
         return parsed[0] if parsed else None
     return None
+
+
+def _response_ends_at(response: Any, start_offset: int) -> bool:
+    """Whether a 416 says the file ends exactly where the host's copy does.
+
+    A resumed request from a file's end is unsatisfiable, so the store
+    answers ``416`` with ``Content-Range: bytes */<length>``. When that
+    length is the promised offset the host already holds the whole file,
+    and the body is empty rather than a failure.
+
+    Args:
+        response: The store's answer.
+        start_offset: Offset the reply promised.
+
+    Returns:
+        ``True`` when nothing is left to read.
+    """
+    if int(response.status) != 416 or start_offset <= 0:
+        return False
+    m = _UNSATISFIED_RANGE.match((_header(response, "content-range") or "").strip())
+    return bool(m) and int(m.group(1)) == start_offset
 
 
 def response_validator(response: Any) -> str | None:
