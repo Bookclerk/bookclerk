@@ -606,11 +606,32 @@ with a weight:
 
 The weights add up: a finished book in the library counts 3.5.
 
+**A book rated low is no seed.** A book the person rated under three
+stars is taken out of the taste before anything is counted
+(`drop_disliked` in `precompute.rs`), with its listening: holding it,
+finishing it and the hours spent on it stop counting as liking it. It
+seeds no axis and no store query and adds nothing to a liked author,
+narrator or series. It is not held against anything either: one disliked
+book says nothing of its genre, so nothing is subtracted. It still counts
+as held, and as something known of the person. An open wish for the same
+work stays a seed: it is the newer and more direct thing they said.
+
 A household book blended into a member's taste counts at half or less,
 as it does everywhere. So a wish outweighs a book that is only in the house
 library and weighs less than a book the person finished or rated well.
-A member's taste takes their own wishes; the household's taste takes
-everyone's.
+A patron's taste takes their own wishes alone, also while the library's
+books stand in for theirs; only the operator's taste, which is the
+library's, takes everyone's.
+
+**What a patron may not see is no seed.** A work the patron's scope
+hides (`work_scope_for_subject`, `works_hidden_by`) is taken out of the
+books a taste is loaded from, with its listening, before anything is
+counted, on every path: their own books, the library's books that blend
+in and the library's taste as a whole. A hidden work so shapes no
+centroid, name, count or score. The scope is read against the library's
+page index; until that is built a scoped patron's taste has no library
+books (nothing is assumed visible), and a scope that cannot be read
+builds no taste. The operator has no scope.
 
 **Grouping.** The 400 heaviest seed works with a vector are grouped, with
 nothing left to chance, so the same taste gives the same axes:
@@ -720,12 +741,11 @@ profile, wherever it is shown and whatever else is shown beside it.
 | `unplaced` | Seed works with a vector that are on no axis |
 | `seeds` | How many seed works were wanted and how many had a vector |
 
-An axis's id is `ax_` and ten hex digits taken from the work nearest its
-centre. When a profile is built again, an axis that shares at least half
-of its works, by weight, with an axis of the stored profile keeps that
+An axis's id is `ax_` and ten hex digits, taken from the work nearest
+the centre of the axis when it first appears. When a profile is built
+again, an axis that continues an axis of the stored profile keeps that
 axis's id, so what a person set for an axis stays with it as their
-library grows. The pairs that share the most are matched first, and an
-id is carried once.
+library grows ([kept choices](#my-taste) has the rule).
 
 **Where an axis points** is stored: the weighted mean of its works' unit
 vectors when the profile was built. A reader of the profile does not
@@ -1061,27 +1081,55 @@ stored taste, and a ranking that finds the stored taste older than
 - With `library_prior` `off` the library's books are not blended in.
   A patron with nothing of their own then has an empty taste of their
   own, and their shelves come from the starter genres until they have
-  books or wishes.
+  books or wishes. This holds for every patron, with or without a linked
+  identity. The operator's taste is the library's, so the setting does
+  not apply to them.
 - Importance is put on the profile's axes when a ranking reads it
-  (`SemanticProfile::weighing`), divided by the largest factor among the
-  profile's axes, so a score stays between 0 and 1: `more` on one axis
-  ranks as `usual` there and two thirds elsewhere. The stored profile and
-  its revision do not change. Search and the radar read the profile
-  without it.
+  (`SemanticProfile::weighing_choices`). Each axis takes its own factor
+  (0.5, 1 or 1.5, kept within 0.25 and 2 whatever is stored), which
+  multiplies the pull the evidence gave it: a choice for one axis changes
+  that axis alone, and a patron with one axis can still make it count for
+  more or less beside authors, series and the rest of a ranking. A score
+  for similarity can then pass 1. The stored profile and its revision do
+  not change.
+- The axis a book **ranks by** is the one its score comes from (fit times
+  pull, `BookFit::best_axis`). The similar shelf shares its row by that
+  axis. It is not always the axis of the largest raw fit
+  (`BookFit::closest_axis`), which is what the radar draws: the radar
+  shows the profile's own fits, without a patron's importance.
 
-**The library's share declines.** While a patron has fewer than five
-books and listens of their own, the library's other books blend in. They
-count 0.5 of an own book beside one book of the patron's own and less
-with each further one (0.375, 0.25, 0.125), then not at all. These are
-first settings, not measured.
+**The library's share declines and is bounded.** While fewer than five
+things are known of a patron (their books and listens, the works they
+wish for, and the books they rated, low ratings included), the library's
+other books blend in. They count 0.5 of an own book beside one such
+thing and less with each further one (0.375, 0.25, 0.125), then not at
+all (`household_blend_weight`). All of them together never count more
+than eight books that are only held would (`HOUSEHOLD_PRIOR_MASS`, 4
+points, shrinking in the same steps), so in a library of hundreds each
+counts for very little (`household_book_weight`). These are first
+settings, not measured.
 
-**Kept choices.** A choice belongs to an axis id, which stays while the
-work nearest the axis's middle stays. A choice for an axis that is gone
-is kept in case it comes back and applies again if it does. A patron
-keeps at most 64 axis choices; past that, those for axes not on their
-current profile are dropped to make room. A patron leaves out at most
-500 works. Choices are patron state: a backend copy carries them, and
-deleting the patron deletes them.
+> [!NOTE]
+> The bound is on weight. The library's books still take part in the
+> grouping of a patron's works into axes while they blend in, so a large
+> library can still decide which axes a patron with two books has.
+
+**Kept choices.** A choice belongs to an axis id. An id is born from the
+work at the middle of a new axis and is carried from then on
+(`SemanticProfile::continuing`): a rebuilt axis keeps the id of the
+earlier axis it continues, which is one made of mostly the same works
+(at least half of the works of either are in both, each counted once
+whatever it weighs), or one it grew out of or shrank from (most of the
+smaller is inside the larger, two works at least, and the two point the
+same way, cosine 0.9). So an id stays when every weight changes, when
+the axis gains works, and when its middle work leaves or is left out.
+Of all pairings of new axes with earlier ones the most alike in all is
+taken, and an id is given once. Two axes that merge keep the id of the
+one more like the result; an axis that splits leaves its id with the
+part more like it and the other part is new. A choice for an axis that
+is gone is kept and applies again if an axis with that id returns (the
+same middle work). A profile of another model is compared by works
+alone.
 
 **What a caller may see.** As on the radar, a work the caller's scope
 hides is not listed or named (their own wishes are always theirs), and

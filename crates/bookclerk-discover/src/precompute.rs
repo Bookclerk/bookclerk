@@ -82,8 +82,64 @@ pub const OWN_TASTE_THRESHOLD: usize = 5;
 /// in, relative to one of their own ([`household_blend_weight`]).
 pub const HOUSEHOLD_BLEND_WEIGHT: f64 = 0.5;
 
+/// The most all of the household's books together count in a member's
+/// taste while they blend in: as much as eight books only held, however
+/// large the library. A big library then counts each book for less
+/// instead of outweighing the few books that are the member's own.
+pub const HOUSEHOLD_PRIOR_MASS: f64 = 4.0;
+
+/// A member's rating below which a book is one they did not like: it is
+/// no evidence of what they do like, whatever else is known of it.
+pub const DISLIKED_BELOW: f32 = 3.0;
+
+/// Whether `book` carries a rating that says it was not liked.
+fn is_disliked(book: &TasteTitle) -> bool {
+    book.rating_overall
+        .is_some_and(|rating| rating > 0.0 && rating < DISLIKED_BELOW)
+}
+
+/// Takes the books rated below [`DISLIKED_BELOW`] out of `books`, and
+/// their rows out of `listening`.
+///
+/// A low rating is the clearest thing a person says about a book, so
+/// holding it, finishing it and the hours spent on it stop counting as
+/// liking it: it seeds no axis, no store query, no liked author, narrator
+/// or series. It is not counted against anything either: one disliked
+/// book says nothing of its genre.
+fn drop_disliked(books: &mut Vec<TasteTitle>, listening: &mut Vec<ListeningSignal>) {
+    let disliked: HashSet<String> = books
+        .iter()
+        .filter(|book| is_disliked(book))
+        .map(|book| book.work_id.clone())
+        .collect();
+    if disliked.is_empty() {
+        return;
+    }
+    books.retain(|book| !disliked.contains(&book.work_id));
+    listening.retain(|row| {
+        row.work_id
+            .as_ref()
+            .is_none_or(|work| !disliked.contains(work))
+    });
+}
+
+/// How much one of `others` household books counts in the taste of a
+/// member with `own` pieces of evidence of their own, relative to one of
+/// the member's books.
+///
+/// [`household_blend_weight`], or less when the household has so many
+/// books that together they would pass that share of
+/// [`HOUSEHOLD_PRIOR_MASS`].
+#[must_use]
+pub fn household_book_weight(own: usize, others: usize) -> f64 {
+    let each = household_blend_weight(own);
+    let share = each / HOUSEHOLD_BLEND_WEIGHT;
+    let count = f64::from(u32::try_from(others.max(1)).unwrap_or(u32::MAX));
+    each.min(HOUSEHOLD_PRIOR_MASS * share / count)
+}
+
 /// How much a household book counts in the taste of a member with `own`
-/// books and listens of their own, relative to one of those.
+/// books, listens and wishes of their own, relative to one of those.
 ///
 /// [`HOUSEHOLD_BLEND_WEIGHT`] with none or one of their own, then evenly
 /// less with each further one, and nothing from [`OWN_TASTE_THRESHOLD`]:
@@ -305,6 +361,22 @@ impl OwnedIdentities {
 }
 
 impl SubjectTaste {
+    /// The taste of a subject with nothing of their own who said the
+    /// library's books are not to stand in: empty, and their own.
+    fn nothing_of_their_own(owned: OwnedIdentities) -> Self {
+        Self {
+            scope: SeedScope::Own,
+            books: Vec::new(),
+            weights: TasteWeights::new(),
+            listening: Vec::new(),
+            wishlist: Vec::new(),
+            wish_titles: Vec::new(),
+            wish_work_ids: Vec::new(),
+            linked_sources: HashSet::new(),
+            owned,
+        }
+    }
+
     /// The whole household's taste, for a subject with no signal of their own.
     fn household(
         books: Vec<TasteTitle>,
@@ -445,6 +517,28 @@ pub async fn load_subject_taste(
     // seed, though it is still held.
     let choices = library.taste_choices(subject).await?;
     household.retain(|book| !choices.excluded.contains(&book.work_id));
+    // What the subject may not see is no part of their taste: a hidden
+    // work would otherwise shape where an axis points, what it is called
+    // and how a book scores, whatever a page then leaves out. A read
+    // that fails builds nothing.
+    let scope = bookclerk_library::control_plane::work_scope_for_subject(library, subject).await?;
+    let hidden = match &scope {
+        Some(scope) => {
+            let ids = household.iter().map(|book| book.work_id.clone()).collect();
+            library.works_hidden_by(scope, ids).await?
+        }
+        None => HashSet::new(),
+    };
+    household.retain(|book| !hidden.contains(&book.work_id));
+    // The works still in the taste; a scoped subject's listening counts
+    // only for these.
+    let seen: Option<HashSet<String>> = scope
+        .as_ref()
+        .map(|_| household.iter().map(|book| book.work_id.clone()).collect());
+    // The household's wishes are everyone's only for the operator, whose
+    // taste the household's is. Anyone else's taste takes their own
+    // wishes alone: another patron's wish is theirs.
+    let operator = matches!(subject, DiscoverSubject::Operator);
     let work_ids: Vec<String> = household.iter().map(|t| t.work_id.clone()).collect();
     let states = library.user_title_states_for_works(&work_ids).await?;
     let open_wishes = library
@@ -474,9 +568,11 @@ pub async fn load_subject_taste(
         }
         let mut signals = ListeningSignal::load(library, rows).await?;
         signals.retain(|r| {
-            r.work_id
-                .as_ref()
-                .is_none_or(|work| !choices.excluded.contains(work))
+            // A row tied to no work cannot be shown to be visible.
+            r.work_id.as_ref().map_or(seen.is_none(), |work| {
+                !choices.excluded.contains(work)
+                    && seen.as_ref().is_none_or(|seen| seen.contains(work))
+            })
         });
         signals
     } else {
@@ -509,9 +605,22 @@ pub async fn load_subject_taste(
         .filter(|s| users.contains(&s.user_id))
         .map(|s| s.work_id.as_str())
         .collect();
+    let library_stands_in = match choices.library_prior {
+        bookclerk_library::LibraryPrior::On => true,
+        bookclerk_library::LibraryPrior::Off => false,
+    };
     if identities.is_empty() && stated.is_empty() {
+        // Nothing of their own and no way to have any. Anyone but the
+        // operator, whose taste the household's is, may have said the
+        // library is not to stand in for them: an empty taste of their
+        // own, and general discovery.
+        if !library_stands_in && !matches!(subject, DiscoverSubject::Operator) {
+            return Ok(SubjectTaste::nothing_of_their_own(owned));
+        }
         // The household's taste: everyone's finishes, ratings and tags.
         bookclerk_library::apply_user_states(&mut household, &states, &[]);
+        let mut all_listening = all_listening;
+        drop_disliked(&mut household, &mut all_listening);
         // The operator compares prices as a member of every store the
         // household has an account with.
         let linked = library
@@ -520,10 +629,15 @@ pub async fn load_subject_taste(
             .into_iter()
             .map(|a| a.source.to_ascii_lowercase())
             .collect();
+        let wishes = if operator {
+            wished_works(&mut open_wishes.iter())
+        } else {
+            Vec::new()
+        };
         return Ok(SubjectTaste::household(
             household,
             all_listening,
-            wished_works(&mut open_wishes.iter()),
+            wishes,
             linked,
             owned,
         ));
@@ -584,7 +698,6 @@ pub async fn load_subject_taste(
     // Every wish of theirs shapes the taste; only the newest few are also
     // asked of the stores.
     let wish_work_ids = wished_works(&mut open_wishes.iter().filter(|r| own_wish(r)));
-    let everyones_wishes = wished_works(&mut open_wishes.iter());
     let wishes: Vec<_> = open_wishes
         .into_iter()
         .filter(own_wish)
@@ -596,11 +709,21 @@ pub async fn load_subject_taste(
         .map(|r| SeedTitle::from_wish(&r.title, r.authors, r.asin, r.isbn))
         .collect();
 
-    let library_stands_in = match choices.library_prior {
-        bookclerk_library::LibraryPrior::On => true,
-        bookclerk_library::LibraryPrior::Off => false,
-    };
-    if own.is_empty() && listening.is_empty() && wishlist.is_empty() && library_stands_in {
+    // What is known of them: their books and listens (`own` already
+    // holds every book they listened to) and the works they wish for that
+    // are not among those. A book they rated low is known of them too,
+    // though it is no part of what they like.
+    let own_works: HashSet<&str> = own.iter().map(|book| book.work_id.as_str()).collect();
+    let own_signal = own.len()
+        + wish_work_ids
+            .iter()
+            .filter(|work| !own_works.contains(work.as_str()))
+            .count();
+    let mut listening = listening;
+    let mut all_listening = all_listening;
+    drop_disliked(&mut own, &mut listening);
+    drop_disliked(&mut rest, &mut all_listening);
+    if own_signal == 0 && listening.is_empty() && wishlist.is_empty() && library_stands_in {
         // Nothing of their own yet: the whole household's taste, listening
         // included, as for a subject with no identity.
         let mut household = own;
@@ -608,17 +731,16 @@ pub async fn load_subject_taste(
         return Ok(SubjectTaste::household(
             household,
             all_listening,
-            everyones_wishes,
+            // They have no wish of their own, and another patron's is
+            // not theirs.
+            Vec::new(),
             linked_sources,
             owned,
         ));
     }
-    // `own` already holds every book they listened to, so it is their signal.
-    let own_signal = own.len();
     let mut books = own;
     let mut weights = TasteWeights::new();
-    let mut listening = listening;
-    let blend = household_blend_weight(own_signal);
+    let blend = household_book_weight(own_signal, rest.len());
     if library_stands_in && blend > 0.0 {
         for book in rest {
             weights.insert(book.work_id.clone(), blend);
@@ -1682,15 +1804,11 @@ async fn store_taste(
 }
 
 /// `taste` with each axis of its profile counting as the person asked
-/// ([`crate::taste_profile::SemanticProfile::weighing`]).
+/// ([`crate::taste_profile::SemanticProfile::weighing_choices`]).
 fn weighed(mut taste: StoredTaste, choices: &bookclerk_library::TasteChoices) -> StoredTaste {
-    taste.profile = taste.profile.map(|profile| {
-        profile.weighing(|axis| {
-            choices
-                .axis(axis)
-                .map_or(1.0, |choice| choice.importance.factor())
-        })
-    });
+    taste.profile = taste
+        .profile
+        .map(|profile| profile.weighing_choices(choices));
     taste
 }
 
@@ -2246,6 +2364,157 @@ mod tests {
         assert_eq!(household_blend_weight(40), 0.0);
     }
 
+    /// However many books the library has, together they count no more
+    /// than a fixed prior beside a member's own.
+    #[test]
+    fn a_large_library_counts_each_book_for_less() {
+        // Up to eight books: the blend weight itself.
+        assert_eq!(household_book_weight(1, 2), 0.5);
+        assert_eq!(household_book_weight(1, 8), 0.5);
+        // Four hundred: the same four points in all.
+        let each = household_book_weight(1, 400);
+        assert!((each * 400.0 - HOUSEHOLD_PRIOR_MASS).abs() < 1e-9);
+        // The prior shrinks with what is known of the member.
+        let later = household_book_weight(3, 400);
+        assert!((later * 400.0 - HOUSEHOLD_PRIOR_MASS / 2.0).abs() < 1e-9);
+        assert_eq!(household_book_weight(5, 400), 0.0);
+    }
+
+    /// A work a patron's scope hides is no part of their taste, on the
+    /// library's fallback and when it blends in, and another patron's wish
+    /// is never theirs.
+    #[tokio::test]
+    async fn hidden_works_and_other_patrons_wishes_shape_no_taste() {
+        use bookclerk_library::control_plane::{
+            set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+        };
+        let (library, alice) = two_member_library().await;
+        let opts = RecommendOptions::default();
+        // A third book, of a kind one patron may not see.
+        library
+            .upsert_account("libro", "cy@example.com", "us", None, true, "libro")
+            .await
+            .unwrap();
+        let mut book =
+            bookclerk_library::NewBook::minimal("c1", "cy@example.com", "us", "Grim Book");
+        book.source = "libro".into();
+        book.plugin_key = "libro".into();
+        book.asin = None;
+        book.isbn = Some("9780000000003".into());
+        book.categories = Some("Horror".into());
+        library.upsert_book(&book).await.unwrap();
+        // Carol wishes for a work.
+        let carol = library
+            .upsert_portal_identity("oidc", "carol", Some("Carol"))
+            .await
+            .unwrap();
+        library
+            .create_title_request(&bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: Some(carol.id),
+                title: "Hail Mary".into(),
+                authors: Some("Andy Weir".into()),
+                asin: None,
+                isbn: None,
+                notes: None,
+                status: RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        let no_horror = || {
+            Some(PatronScope {
+                rules: vec![ScopeRule {
+                    field: ScopeField::Genre,
+                    value: "Horror".into(),
+                    effect: RuleEffect::Exclude,
+                }],
+                explicit: Default::default(),
+            })
+        };
+
+        // The operator's taste is the library's: every book, every wish.
+        let operator = load_subject_taste(&library, &DiscoverSubject::Operator, &opts)
+            .await
+            .unwrap();
+        assert_eq!(operator.books.len(), 3);
+        assert_eq!(operator.wish_work_ids.len(), 1);
+        // A scope is read against the library's page index.
+        let works: Vec<String> = operator.books.iter().map(|b| b.work_id.clone()).collect();
+        library.refresh_library_works(&works).await.unwrap();
+
+        // A local patron with nothing of their own stands on the library's
+        // books: not the hidden one, and not Carol's wish.
+        let kid = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Kit"), None)
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(kid.id);
+        let open = load_subject_taste(&library, &subject, &opts).await.unwrap();
+        assert_eq!(open.books.len(), 3, "nothing is hidden yet");
+        assert!(open.wish_work_ids.is_empty(), "Carol's wish is hers");
+        set_patron_scope(&library, kid.id, no_horror())
+            .await
+            .unwrap();
+        let scoped = load_subject_taste(&library, &subject, &opts).await.unwrap();
+        let titles: Vec<&str> = scoped.books.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Alice Book", "Bob Book"]);
+        assert_eq!(scoped.owned, operator.owned, "a hidden work is still held");
+
+        // The same for a member with a book of her own, whose taste the
+        // rest of the library blends into.
+        let ana = alice.user_id.unwrap();
+        set_patron_scope(&library, ana, no_horror()).await.unwrap();
+        let hers = load_subject_taste(&library, &DiscoverSubject::User(ana), &opts)
+            .await
+            .unwrap();
+        assert_eq!(hers.scope, SeedScope::Own);
+        let titles: Vec<&str> = hers.books.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Alice Book", "Bob Book"]);
+        assert!(hers.wish_work_ids.is_empty());
+    }
+
+    /// A patron who signs in locally, with no linked identity and nothing
+    /// rated, can still keep the library's books out of their taste.
+    #[tokio::test]
+    async fn a_patron_with_no_identity_can_turn_the_library_off() {
+        let (library, _alice) = two_member_library().await;
+        let opts = RecommendOptions::default();
+        let local = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Lo"), None)
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(local.id);
+        let before = load_subject_taste(&library, &subject, &opts).await.unwrap();
+        assert_eq!(before.scope, SeedScope::Household);
+        assert_eq!(before.books.len(), 2);
+
+        library
+            .set_taste_library_prior(&subject, bookclerk_library::LibraryPrior::Off)
+            .await
+            .unwrap();
+        let off = load_subject_taste(&library, &subject, &opts).await.unwrap();
+        assert_eq!(off.scope, SeedScope::Own);
+        assert!(off.books.is_empty() && off.listening.is_empty());
+        assert!(off.wish_work_ids.is_empty());
+        assert_eq!(off.owned, before.owned);
+
+        // The operator's taste is the household's; the setting is not
+        // theirs to turn off.
+        library
+            .set_taste_library_prior(
+                &DiscoverSubject::Operator,
+                bookclerk_library::LibraryPrior::Off,
+            )
+            .await
+            .unwrap();
+        let operator = load_subject_taste(&library, &DiscoverSubject::Operator, &opts)
+            .await
+            .unwrap();
+        assert_eq!(operator.books.len(), 2);
+    }
+
     /// A work a member left out is no seed, and with the library's books
     /// turned off only their own make their taste.
     #[tokio::test]
@@ -2416,7 +2685,7 @@ mod tests {
                         &work,
                         &bookclerk_library::UserBookFields {
                             is_finished: Some(finished),
-                            rating_overall: Some(if finished { 5.0 } else { 1.0 }),
+                            rating_overall: Some(if finished { 5.0 } else { 3.0 }),
                             ..Default::default()
                         },
                     )
@@ -2460,7 +2729,40 @@ mod tests {
             .iter()
             .find(|b| b.work_id == alice_work)
             .unwrap();
-        assert_eq!(own.rating_overall, Some(1.0));
+        assert_eq!(own.rating_overall, Some(3.0));
+
+        // A book she rated low is no part of what she likes, though she
+        // holds it: it leaves her taste, and with it her only book, so the
+        // library's stand in at their full blend weight beside none of
+        // her own. It still counts as something known of her.
+        library
+            .set_user_title_state(
+                ana,
+                &alice_work,
+                &bookclerk_library::UserBookFields {
+                    is_finished: Some(true),
+                    rating_overall: Some(1.0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let taste = load_subject_taste(
+            &library,
+            &DiscoverSubject::User(ana),
+            &RecommendOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(taste.scope, SeedScope::Own);
+        assert!(taste.books.iter().all(|b| b.work_id != alice_work));
+        assert!(taste.owned == OwnedIdentities::of(&library.taste_titles().await.unwrap()));
+        let seeds = crate::recommend::seed_weights(&taste.books, &taste.weights, &taste.listening);
+        assert!(!seeds.contains_key(&alice_work));
+        let scores =
+            crate::recommend::build_taste_scores(&taste.books, &taste.weights, &taste.listening);
+        assert!(!scores.seed_work_ids.contains(&alice_work));
+        rate(ana, alice_work.clone(), false).await;
 
         // A local user with no portal identity still has their own state:
         // the works Ben rated are his books, with his ratings alone.
@@ -2908,8 +3210,8 @@ mod tests {
         assert_eq!(first.axes.len(), 2);
         assert!(first.axes.iter().all(|axis| axis.importance == 1.0));
 
-        // "More" on one axis: the other counts two thirds beside it. The
-        // stored profile is the same one.
+        // "More" on one axis changes that axis alone. The stored profile
+        // is the same one.
         let ids: Vec<bookclerk_library::TasteAxisId> = first
             .axes
             .iter()
@@ -2930,9 +3232,10 @@ mod tests {
         let (_, weighed) = ranking_taste(&library, &subject, &opts).await.unwrap();
         let weighed = weighed.profile.unwrap();
         assert_eq!(weighed.revision, first.revision);
-        assert_eq!(weighed.axes[1].importance, 1.0);
-        assert!((weighed.axes[0].importance - 2.0 / 3.0).abs() < 1e-6);
-        assert!(weighed.axes[0].pull() < first.axes[0].pull());
+        assert_eq!(weighed.axes[1].importance, 1.5);
+        assert_eq!(weighed.axes[0].importance, 1.0);
+        assert_eq!(weighed.axes[0].pull(), first.axes[0].pull());
+        assert!(weighed.axes[1].pull() > first.axes[1].pull());
         let stored = crate::taste_profile::stored_profile(&library, &subject)
             .await
             .unwrap()
@@ -2968,7 +3271,7 @@ mod tests {
         assert!(rebuilt
             .axes
             .iter()
-            .any(|axis| axis.id == ids[1].as_str() && axis.importance == 1.0));
+            .any(|axis| axis.id == ids[1].as_str() && axis.importance == 1.5));
     }
 
     #[tokio::test]
