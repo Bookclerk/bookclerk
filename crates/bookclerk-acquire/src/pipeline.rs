@@ -1343,6 +1343,11 @@ fn stopped_fetch(cancelled: bool, remaining: u64) -> AcquireError {
 ///
 /// A 50 ms watchdog cancels the stage when growth is incremental. A post-check
 /// catches a single write that overshoots the budget before the next poll.
+///
+/// A budget of 0 still runs the stage: a fetch that filled the quota exactly
+/// holds its files in the resume folder, and a stage that stores them
+/// without writing scratch (an Original copy) fits. Any byte it writes into
+/// `work_dir` then fails the stage.
 async fn run_stage_enforcing_quota<T, F>(
     library: &LibraryStore,
     req: &AcquireRequest,
@@ -1353,11 +1358,6 @@ where
     F: std::future::Future<Output = Result<T>>,
 {
     let remaining = remaining_temp_budget(library, req, work_dir).await?;
-    if remaining == 0 {
-        return Err(AcquireError::Other(anyhow::anyhow!(
-            "acquire scratch quota exceeded (0 bytes remaining)"
-        )));
-    }
     if remaining == u64::MAX {
         return fut.await;
     }
@@ -5878,6 +5878,40 @@ mod tests {
         })
         .await
         .expect_err("quota must fail after an oversized packaging write");
+        assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn a_fetch_that_fills_the_quota_exactly_still_packages() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let work_dir = cache.join("acquire").join("B00TEST");
+        let req = dummy_req(cache, None, Some(100));
+        prepare_work_dir(&store, &req, &work_dir).await.unwrap();
+        let own = resume_dir_for(&req);
+        tokio::fs::create_dir_all(&own).await.unwrap();
+        tokio::fs::write(own.join("whole"), vec![0u8; 100])
+            .await
+            .unwrap();
+        assert_eq!(
+            remaining_temp_budget(&store, &req, &work_dir)
+                .await
+                .unwrap(),
+            0
+        );
+
+        // A stage that writes no scratch fits at 0 bytes remaining; one
+        // that writes a single byte does not.
+        run_stage_enforcing_quota(&store, &req, &work_dir, async { Ok(()) })
+            .await
+            .expect("a stage writing no scratch runs at the exact quota");
+        let err = run_stage_enforcing_quota(&store, &req, &work_dir, async {
+            tokio::fs::write(work_dir.join("packaged.m4b"), [0u8]).await?;
+            Ok(())
+        })
+        .await
+        .expect_err("a scratch byte past the exact quota must fail");
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
     }
 
