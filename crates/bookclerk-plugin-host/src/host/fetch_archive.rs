@@ -77,6 +77,10 @@ pub(crate) struct ArchiveJob {
 /// Expands each archive with `extract` and puts its audio entries into
 /// `fetch.parts` where the archive stood.
 ///
+/// A fetch whose only audio is one archive holding a single M4B is the
+/// whole book in one file (a store's ZIP around a chaptered M4B), so that
+/// entry becomes `fetch.m4b_path` and keeps its own chapters.
+///
 /// # Arguments
 ///
 /// * `fetch` - The host fetch mapped from the reply (archives left out).
@@ -102,6 +106,7 @@ where
     Fut: std::future::Future<Output = Result<ExtractReport, String>>,
 {
     let mut left = budget;
+    let only_archives = fetch.parts.is_empty() && fetch.m4b_path.is_none();
     let mut expanded = Vec::with_capacity(jobs.len());
     for job in jobs {
         empty_dir(&job.output_dir).map_err(|err| format!("archive `{}`: {err}", job.key))?;
@@ -138,6 +143,21 @@ where
             return Err(format!("archive `{}` holds no audio", job.key));
         }
         expanded.push((job.parts_before, parts));
+    }
+    if only_archives {
+        if let [(_, parts)] = expanded.as_slice() {
+            if let [part] = parts.as_slice() {
+                if part
+                    .path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("m4b"))
+                {
+                    fetch.m4b_path = Some(part.path.clone());
+                    return Ok(());
+                }
+            }
+        }
     }
     // From the last archive back, so each insertion point still counts only
     // the reply's own parts before it.
@@ -410,6 +430,37 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(fetch.parts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lone_m4b_in_the_only_archive_is_the_whole_book() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(
+            dir.path(),
+            "zip",
+            &[("Book.M4B", b"m4b"), ("cover.jpg", b"jpg")],
+        );
+        let job = |key: &str| ArchiveJob {
+            key: key.into(),
+            parts_before: 0,
+            input: zip.clone(),
+            output_dir: dir.path().join(format!("{key}.unpacked")),
+        };
+        let mut fetch = fetch_with(&[]);
+        expand_archives(&mut fetch, vec![job("zip")], None, in_process)
+            .await
+            .unwrap();
+        assert!(fetch.parts.is_empty());
+        let whole = fetch.m4b_path.expect("whole book");
+        assert_eq!(std::fs::read(whole).unwrap(), b"m4b");
+
+        // Beside other parts it stays a part.
+        let mut fetch = fetch_with(&["a.mp3"]);
+        expand_archives(&mut fetch, vec![job("zip-2")], None, in_process)
+            .await
+            .unwrap();
+        assert_eq!(fetch.parts.len(), 2);
+        assert!(fetch.m4b_path.is_none());
     }
 
     #[tokio::test]
