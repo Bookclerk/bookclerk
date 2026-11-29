@@ -75,27 +75,50 @@ def test_an_already_made_response_is_refused() -> None:
         )
 
 
-def test_reading_one_file_keeps_the_rest_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_reading_one_file_keeps_the_rest_until_released(monkeypatch: pytest.MonkeyPatch) -> None:
     now = [1000.0]
     monkeypatch.setattr(fs.time, "monotonic", lambda: now[0])
-    marked = fs.prepare_fetch_reply(
-        {
-            **BASE,
-            "files": [
-                {"key": "a", "role": "part", "body": b"a"},
-                {"key": "b", "role": "part", "body": b"b"},
-                {"key": "c", "role": "part", "body": b"c"},
-            ],
-        }
-    )
+    files = [
+        {"key": "a", "role": "part", "body": b"a"},
+        {"key": "b", "role": "part", "body": b"b"},
+        {"key": "c", "role": "part", "body": b"c"},
+    ]
+    marked = fs.prepare_fetch_reply({**BASE, "files": files})
+    unread = fs.prepare_fetch_reply({**BASE, "files": files})
     now[0] += fs.FETCH_STREAM_TTL_SECONDS - 1
     run(fs.open_fetch_stream(marked["files"][0]["body"]["fetchStream"]))
-    # A slow first file: hours later the rest is still there.
-    now[0] += fs.FETCH_STREAM_READING_TTL_SECONDS - 1
+    # A slow first file: three days later the rest is still there.
+    now[0] += 3 * 24 * 60 * 60
     assert run(fs.open_fetch_stream(marked["files"][1]["body"]["fetchStream"])) == b"b"
-    now[0] += fs.FETCH_STREAM_READING_TTL_SECONDS + 1
+    with pytest.raises(PluginError, match="no such fetched file stream"):
+        run(fs.open_fetch_stream(unread["files"][0]["body"]["fetchStream"]))
+    # The host lets go of the last file unopened (forwarded by the adapter).
+    fs.release_fetch_streams([marked["files"][2]["body"]["fetchStream"]])
     with pytest.raises(PluginError, match="no such fetched file stream"):
         run(fs.open_fetch_stream(marked["files"][2]["body"]["fetchStream"]))
+
+
+def test_a_body_that_fails_to_open_drops_the_rest_of_its_reply() -> None:
+    def failing() -> bytes:
+        raise PluginError("unavailable", "store refused")
+
+    rounds = 3 * (fs.MAX_PENDING_FETCH_STREAMS // fs.MAX_FETCHED_FILES)
+    for _ in range(rounds):
+        first = fs.register_fetch_reply([failing] * fs.MAX_FETCHED_FILES)[0]
+        with pytest.raises(PluginError, match="store refused"):
+            run(fs.open_fetch_stream(first))
+    later = fs.register_fetch_reply(_full_reply())
+    assert run(fs.open_fetch_stream(later[0])) == b""
+
+
+def test_a_reply_refused_for_room_drops_nothing() -> None:
+    replies = fs.MAX_PENDING_FETCH_STREAMS // fs.MAX_FETCHED_FILES
+    for group in [fs.register_fetch_reply(_full_reply()) for _ in range(replies)]:
+        run(fs.open_fetch_stream(group[0]))
+    unread = fs.register_fetch_reply([lambda: b"kept", lambda: b"kept"])
+    with pytest.raises(PluginError, match="waiting for the host"):
+        fs.register_fetch_reply(_full_reply())
+    assert [run(fs.open_fetch_stream(i)) for i in unread] == [b"kept", b"kept"]
 
 
 def test_bad_keys_and_failures_are_refused() -> None:
@@ -291,6 +314,10 @@ def test_short_ranges_skipped_prefixes_and_declared_sizes() -> None:
         drain(other)
     with pytest.raises(PluginError, match="declared size 5"):
         drain({"size": 5, "body": b"abc"})
+    # Like the host, a body past its declared size is the guest's error.
+    with pytest.raises(PluginError, match="longer than its declared size 2") as longer:
+        drain({"size": 2, "body": b"abc"})
+    assert longer.value.code == "invalid_params"
 
 
 def test_a_cut_drain_leaves_nothing_registered() -> None:

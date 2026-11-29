@@ -532,7 +532,12 @@ fn known_extension(ext: &str) -> Option<&'static str> {
 /// * `role` - The file's role: MP4 audio is an `.m4b` as the whole edition
 ///   and an `.m4a` as a part.
 fn extension_for(content_type: Option<&str>, role: FetchedFileRole) -> Option<&'static str> {
-    let essence = content_type?.split(';').next()?.trim().to_ascii_lowercase();
+    let raw = content_type?;
+    let essence = raw
+        .split_once(';')
+        .map_or(raw, |(head, _)| head)
+        .trim()
+        .to_ascii_lowercase();
     let mp4 = if role == FetchedFileRole::Whole {
         "m4b"
     } else {

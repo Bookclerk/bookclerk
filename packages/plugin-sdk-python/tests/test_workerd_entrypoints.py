@@ -296,6 +296,18 @@ class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
         self.assertEqual(called, [])
 
+    async def test_release_fetch_streams_drops_bodies_the_host_let_go_of(self) -> None:
+        from bookclerk_plugin_sdk import fetch_stream
+
+        fetch_stream.clear_fetch_streams()
+        kept, dropped = fetch_stream.register_fetch_reply([lambda: b"k", lambda: b"d"])
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        self.assertIsNone(await store.bookclerkInvoke(None, "releaseFetchStreams", [dropped]))
+        with self.assertRaises(PluginError) as ctx:
+            await fetch_stream.open_fetch_stream(dropped)
+        self.assertEqual(ctx.exception.code, "not_found")
+        self.assertEqual(await fetch_stream.open_fetch_stream(kept), b"k")
+
 
 class PurchaseHintsDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_named_products_go_first_and_answers_keep_their_order(self) -> None:

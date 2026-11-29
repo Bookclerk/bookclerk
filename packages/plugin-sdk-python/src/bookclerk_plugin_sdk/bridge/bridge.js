@@ -350,6 +350,18 @@ async function handleRoute(request, env, url) {
     }
   }
 
+  if (request.method === "DELETE" && url.pathname === "/fetch/stream") {
+    // The host let go of a fetched file without opening it.
+    try {
+      const id = url.searchParams.get("id") || "";
+      await adapterMethod(plugin, "releaseFetchStream")(id);
+      return new Response(null, { status: 204 });
+    } catch (err) {
+      const { code, message } = catchErr(err);
+      return errJson(null, code, message, 502);
+    }
+  }
+
   if (request.method === "GET" && url.pathname === "/source/open") {
     try {
       const ctx = contextFrom(request, null);

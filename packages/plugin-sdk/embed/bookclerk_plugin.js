@@ -715,7 +715,6 @@ var FetchStreamRef = class {
   }
 };
 var FETCH_STREAM_TTL_MS = 60 * 60 * 1e3;
-var FETCH_STREAM_READING_TTL_MS = 24 * 60 * 60 * 1e3;
 var MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES;
 var pending = /* @__PURE__ */ new Map();
 var replies = /* @__PURE__ */ new Set();
@@ -725,33 +724,57 @@ function forget(id, entry) {
   if (entry.reply.ids.size === 0)
     replies.delete(entry.reply);
 }
+function forgetReply(reply) {
+  const remote = [];
+  for (const id of [...reply.ids]) {
+    const entry = pending.get(id);
+    if (!entry)
+      continue;
+    forget(id, entry);
+    if (entry.remoteId)
+      remote.push(entry.remoteId);
+  }
+  replies.delete(reply);
+  return remote;
+}
+async function releaseRemote(release, ids) {
+  if (!release || ids.length === 0)
+    return;
+  try {
+    await release(ids);
+  } catch {
+  }
+}
 function sweep(now) {
   for (const [id, entry] of pending) {
     if (entry.expires <= now)
       forget(id, entry);
   }
 }
-function registerFetchReply(entries) {
+function registerFetchReply(entries, release) {
   const now = Date.now();
   sweep(now);
-  for (const old of replies) {
-    if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS)
-      break;
-    if (old.reading)
-      continue;
-    for (const id of [...old.ids]) {
-      const entry = pending.get(id);
-      if (entry)
-        forget(id, entry);
+  if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
+    let droppable = 0;
+    for (const old of replies)
+      if (!old.reading)
+        droppable += old.ids.size;
+    if (pending.size - droppable + entries.length > MAX_PENDING_FETCH_STREAMS) {
+      throw PluginError.fromWire("unavailable", `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`);
+    }
+    for (const old of [...replies]) {
+      if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS)
+        break;
+      if (!old.reading)
+        forgetReply(old);
     }
   }
-  if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
-    throw PluginError.fromWire("unavailable", `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`);
-  }
   const reply = { reading: false, ids: /* @__PURE__ */ new Set() };
-  const refs = entries.map(({ open, startOffset, validator }) => {
+  if (release)
+    reply.releaseRemote = release;
+  const refs = entries.map((body) => {
     const id = crypto.randomUUID();
-    pending.set(id, { open, startOffset, validator, reply, expires: now + FETCH_STREAM_TTL_MS });
+    pending.set(id, { ...body, reply, expires: now + FETCH_STREAM_TTL_MS });
     reply.ids.add(id);
     return new FetchStreamRef(id);
   });
@@ -766,15 +789,30 @@ async function openFetchStream(id) {
     throw PluginError.fromWire("not_found", "no such fetched file stream");
   }
   forget(id, entry);
-  entry.reply.reading = true;
-  const expires = Date.now() + FETCH_STREAM_READING_TTL_MS;
-  for (const other of entry.reply.ids) {
-    const sibling = pending.get(other);
-    if (sibling)
-      sibling.expires = expires;
+  const { reply } = entry;
+  if (!reply.reading) {
+    reply.reading = true;
+    for (const other of reply.ids) {
+      const sibling = pending.get(other);
+      if (sibling)
+        sibling.expires = Number.POSITIVE_INFINITY;
+    }
   }
-  const value = await entry.open();
-  return bodyStream(value, entry.startOffset, entry.validator);
+  try {
+    const value = await entry.open();
+    return bodyStream(value, entry.startOffset, entry.validator);
+  } catch (err) {
+    await releaseRemote(reply.releaseRemote, forgetReply(reply));
+    throw err;
+  }
+}
+async function releaseFetchStream(id) {
+  const entry = pending.get(id);
+  if (!entry)
+    return;
+  forget(id, entry);
+  if (entry.remoteId)
+    await releaseRemote(entry.reply.releaseRemote, [entry.remoteId]);
 }
 function bodyStream(value, startOffset, validator) {
   if (value instanceof Uint8Array) {
@@ -938,7 +976,7 @@ function prepareFetchReply(fetched) {
   }));
   return { ...fetched, files: marked };
 }
-function adoptFetchReply(marked, open) {
+function adoptFetchReply(marked, open, release) {
   const listed = Array.isArray(marked?.files) ? marked.files : [];
   const ids = listed.map((file) => {
     const id = file.body?.fetchStream;
@@ -950,13 +988,21 @@ function adoptFetchReply(marked, open) {
   const refs = registerFetchReply(listed.map((file, i) => ({
     open: () => open(ids[i] ?? ""),
     startOffset: file.startOffset,
-    validator: file.validator ?? void 0
-  })));
+    validator: file.validator ?? void 0,
+    remoteId: ids[i] ?? ""
+  })), release);
   const files = listed.map((file, i) => ({
     ...file,
     body: refs[i]
   }));
   return { ...marked, files };
+}
+function releaseFetchStreams(ids) {
+  for (const id of ids) {
+    const entry = pending.get(id);
+    if (entry)
+      forget(id, entry);
+  }
 }
 
 // dist/plugin.js
@@ -12779,7 +12825,9 @@ var METHODS = {
           p.params
         ]);
         const opener = {};
-        return adoptFetchReply(marked, async (id) => await named(s, opener, "openFetchStream", [id]));
+        return adoptFetchReply(marked, async (id) => await named(s, opener, "openFetchStream", [id]), async (ids) => {
+          await named(s, opener, "releaseFetchStreams", [ids]);
+        });
       },
       ok: okPass
     }),
@@ -14986,10 +15034,12 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
   /**
    * Adapter dispatch with the streamed fetch hand-off: a `fetchTitle` reply's
    * bodies stay in this isolate behind markers, and `openFetchStream` opens
-   * one when the host reads that file.
+   * one when the host reads that file; `releaseFetchStreams` drops the ones
+   * the host let go of unopened.
    *
    * @param context - Granted bindings for this invocation.
-   * @param method - Method name from the static allowlist, or `openFetchStream`.
+   * @param method - Method name from the static allowlist, `openFetchStream`
+   *   or `releaseFetchStreams`.
    * @param args - Method arguments.
    * @returns Method result.
    * @internal
@@ -14997,6 +15047,11 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
   async bookclerkInvoke(context, method, ...args) {
     if (method === "openFetchStream") {
       return openFetchStream(String(args[0] ?? ""));
+    }
+    if (method === "releaseFetchStreams") {
+      const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
+      releaseFetchStreams(ids);
+      return null;
     }
     const result = await super.bookclerkInvoke(context, method, ...args);
     return method === "fetchTitle" ? prepareFetchReply(result) : result;
@@ -17144,6 +17199,15 @@ function createInvocationAdapter() {
       return { body: await openFetchStream(String(id ?? "")) };
     }
     /**
+     * `DELETE /fetch/stream` route: the host let go of one file body
+     * without opening it, so it is dropped here and in the storefront.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     */
+    async releaseFetchStream(id) {
+      await releaseFetchStream(String(id ?? ""));
+    }
+    /**
      * `/source/open` route → `storage.get`.
      *
      * @param ctx - Granted context.
@@ -18630,7 +18694,6 @@ export {
   FEATURE_STORAGE_MOVE,
   FEATURE_STORAGE_MOVE_MANY,
   FEATURE_STREAMS,
-  FETCH_STREAM_READING_TTL_MS,
   FETCH_STREAM_TTL_MS,
   GUEST_READ_ONLY_REPLAY_PAYLOAD,
   GUEST_RECEIPT_CLAIM_LOST,

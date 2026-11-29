@@ -1004,14 +1004,37 @@ async fn record_pdf_status(
 const INITIAL_TEMP_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Enforces the job temp quota, creates `work_dir`, and reserves it on the job.
+///
+/// Resume folders no attempt has touched for [`RESUME_MAX_AGE`] are removed
+/// first, so abandoned downloads cannot hold the quota and refuse every later
+/// acquire, and this title's own resume folder does not count here: its fetch
+/// takes those bytes back ([`fetch_title_enforcing_quota`]), so a retry that
+/// holds the whole quota can still continue.
 async fn prepare_work_dir(
     library: &LibraryStore,
     req: &AcquireRequest,
     work_dir: &Path,
 ) -> Result<()> {
+    let resume_dir = resume_dir_for(req);
+    prune_stale_resume_dirs(
+        &req.cache_dir.join(RESUME_ROOT),
+        &resume_dir,
+        RESUME_MAX_AGE,
+    )
+    .await;
     let quota = req.temp_quota_bytes.unwrap_or(u64::MAX);
+    let own = if quota == u64::MAX {
+        0
+    } else {
+        dir_size(&resume_dir).await
+    };
     let remaining = remaining_temp_budget(library, req, work_dir).await?;
-    if remaining == 0 {
+    let headroom = if remaining == u64::MAX {
+        remaining
+    } else {
+        remaining.saturating_add(own).min(quota)
+    };
+    if headroom == 0 {
         return Err(AcquireError::Other(anyhow::anyhow!(
             "acquire scratch quota exceeded (0 bytes remaining)"
         )));
@@ -1025,7 +1048,7 @@ async fn prepare_work_dir(
         return Ok(());
     }
     if quota != u64::MAX {
-        let used = scratch_usage(&req.cache_dir).await;
+        let used = scratch_usage(&req.cache_dir).await.saturating_sub(own);
         if used >= quota {
             return Err(AcquireError::Other(anyhow::anyhow!(
                 "acquire scratch quota exceeded ({used} >= {quota} bytes)"
@@ -5741,6 +5764,42 @@ mod tests {
         assert!(!old.exists(), "an untouched folder goes");
         assert!(resume.exists(), "this title's folder stays");
         prune_stale_resume_dirs(&cache.join("missing"), &resume, Duration::ZERO).await;
+    }
+
+    #[tokio::test]
+    async fn stale_resume_folders_never_block_a_new_acquire() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let req = dummy_req(cache, None, Some(40));
+        let work_dir = cache.join("acquire").join("B00TEST");
+
+        // An abandoned title's download holds the whole quota.
+        let old = cache.join(RESUME_ROOT).join("B00OLD");
+        tokio::fs::create_dir_all(&old).await.unwrap();
+        tokio::fs::write(old.join("part-0001.mp3"), vec![0u8; 40])
+            .await
+            .unwrap();
+        let fresh = prepare_work_dir(&store, &req, &work_dir).await;
+        assert!(fresh.is_err(), "a folder tried within the day still counts");
+        let day_ago = std::time::SystemTime::now() - RESUME_MAX_AGE - Duration::from_secs(60);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(day_ago)
+            .unwrap();
+        prepare_work_dir(&store, &req, &work_dir).await.unwrap();
+        assert!(!old.exists(), "the stale folder was removed first");
+
+        // This title's own resume folder filling the quota leaves its retry
+        // room: the fetch takes those bytes back.
+        let own = resume_dir_for(&req);
+        tokio::fs::create_dir_all(&own).await.unwrap();
+        tokio::fs::write(own.join("part-0001.mp3"), vec![0u8; 40])
+            .await
+            .unwrap();
+        remove_resume_dir(&work_dir).await;
+        prepare_work_dir(&store, &req, &work_dir).await.unwrap();
+        assert!(own.exists(), "this title's folder stays");
     }
 
     #[tokio::test]

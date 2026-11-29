@@ -141,6 +141,12 @@ async def _drain_marked(marked: dict[str, Any], cut: tuple[str, int] | None) -> 
             data = data[: cut[1]]
             out.cut_at = file["key"]
         size = file.get("size")
+        if size is not None and start + len(data) > int(size):
+            # Like the host: a body past its declared size is the guest's error.
+            raise PluginError(
+                "invalid_params",
+                f"fetched file {file['key']} is longer than its declared size {size}",
+            )
         if out.cut_at is None and size is not None and start + len(data) != int(size):
             raise PluginError(
                 "unavailable",

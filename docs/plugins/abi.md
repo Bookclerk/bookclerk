@@ -1574,6 +1574,14 @@ Each SDK builds the body for you:
   for a finished file in the guest's scratch folder (see the
   [Rust SDK](sdk/rust/README.md#returning-fetched-files)).
 
+The guest keeps a reply's bodies until the host reads them. A reply the
+host has not started reading is dropped after an hour, or sooner when the
+isolate needs room for newer replies. Once the host opens one file, the
+rest of that reply wait however long that file takes, until the host opens
+each one or lets it go: a host that drops a file unopened (its drain
+failed, was cancelled or ended early) releases it at once, and a body that
+fails to open drops the rest of its reply, since the drain ends there.
+
 The test kits drain a reply like the host and can cut one file mid-way to
 exercise a resume: `drainTestFetch` (TypeScript), `drain_fetch` (Python)
 and `bookclerk_plugin_sdk::fetch::drain_fetch` (Rust).

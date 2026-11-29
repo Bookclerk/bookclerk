@@ -554,7 +554,13 @@ impl InvokeClient {
     fn fetch_stream(&self, id: String) -> bookclerk_plugin_abi::plugin_capnp::byte_source::Client {
         let http = self.inner.http.clone();
         let context = self.inner.context.clone();
+        let mut unopened = ReleaseUnopened {
+            http: http.clone(),
+            id: Some(id),
+        };
         bookclerk_plugin_abi::FetchBody::lazy(move || async move {
+            // Opening hands the body to the guest's request; nothing to release.
+            let id = unopened.id.take().unwrap_or_default();
             let path = format!(
                 "/fetch/stream?id={}",
                 crate::bridge_stdio::percent_encode(&id)
@@ -588,6 +594,42 @@ impl InvokeClient {
                 .hook
             }
         }
+    }
+}
+
+/// Releases a fetched file the host let go of without opening it.
+///
+/// The isolate keeps each body of a `fetchTitle` reply until the host opens
+/// it; a host that drops the `ByteSource` instead (the drain failed, was
+/// cancelled or finished early) sends `DELETE /fetch/stream?id=` so the
+/// isolate, and the storefront isolate behind it, forget that body at once
+/// rather than holding it until its time runs out.
+struct ReleaseUnopened {
+    /// The bridge to send the release to.
+    http: BridgeHttp,
+    /// The isolate-side stream id; `None` once the body was opened.
+    id: Option<String>,
+}
+
+impl Drop for ReleaseUnopened {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else {
+            return;
+        };
+        // Outside a runtime the host is shutting down, and the isolate with it.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let http = self.http.clone();
+        runtime.spawn(async move {
+            let path = format!(
+                "/fetch/stream?id={}",
+                crate::bridge_stdio::percent_encode(&id)
+            );
+            if let Err(err) = http.delete(&path).await {
+                tracing::debug!(error = %err, "releasing an unopened fetched file failed");
+            }
+        });
     }
 }
 
@@ -1033,5 +1075,50 @@ mod tests {
                 .len(),
             40_000
         );
+    }
+
+    /// A fetched file the host drops unopened is released on the bridge, so
+    /// the isolate does not keep its body.
+    #[tokio::test]
+    async fn an_unopened_fetch_stream_is_released_when_dropped() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..n]);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                .await;
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        let client = InvokeClient::new(
+            BridgeHttp {
+                addr: crate::bridge_addr::BridgeAddr::Tcp(port),
+                token: "t".into(),
+            },
+            None,
+        );
+        drop(client.fetch_stream("a b".into()));
+        let head = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("release sent")
+            .expect("server");
+        assert!(
+            head.starts_with("DELETE /fetch/stream?id=a%20b HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("Authorization: Bearer t\r\n"), "{head}");
     }
 }

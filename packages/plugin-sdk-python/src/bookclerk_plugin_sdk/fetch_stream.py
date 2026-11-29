@@ -18,6 +18,7 @@ This matches the TypeScript SDK's ``fetch-stream`` module and the Rust SDK's
 from __future__ import annotations
 
 import inspect
+import math
 import re
 import time
 import uuid
@@ -29,13 +30,11 @@ from ._abi import MAX_FETCH_KEY_BYTES, MAX_FETCH_VALIDATOR_BYTES, MAX_FETCHED_FI
 from .workerd import PluginError
 
 FETCH_STREAM_TTL_SECONDS = 60 * 60
-"""How long a registered body waits for the host before it is dropped."""
+"""How long a registered body waits for the host's first read of its reply.
 
-FETCH_STREAM_READING_TTL_SECONDS = 24 * 60 * 60
-"""How long the rest of a reply waits once the host has started reading it.
-
-A day, like the Rust SDK's scratch sweep, so a slow transfer of one large
-file does not outlive its siblings.
+Once the host has opened one of a reply's bodies, the rest wait until the
+host opens them or lets them go (``releaseFetchStreams``), however long one
+file takes.
 """
 
 MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES
@@ -89,6 +88,19 @@ def _forget(stream_id: str, entry: _Pending) -> None:
         _replies.pop(id(entry.reply), None)
 
 
+def _forget_reply(reply: _Reply) -> None:
+    """Forget every pending body of a reply.
+
+    Args:
+        reply: The reply.
+    """
+    for stream_id in list(reply.ids):
+        entry = _pending.get(stream_id)
+        if entry is not None:
+            _forget(stream_id, entry)
+    _replies.pop(id(reply), None)
+
+
 def _sweep(now: float) -> None:
     """Drop expired registry entries.
 
@@ -104,7 +116,8 @@ def register_fetch_reply(openers: list[Opener]) -> list[str]:
 
     Either every body registers or none does. When the registry is full, the
     oldest replies the host never started reading are dropped to make room
-    (a host that gave up on a reply never opens the rest of it).
+    (a host that gave up on a reply never opens the rest of it), but only
+    when that makes enough room: a refused reply drops nothing.
 
     Args:
         openers: The reply's bodies.
@@ -113,25 +126,23 @@ def register_fetch_reply(openers: list[Opener]) -> list[str]:
         One id per opener.
 
     Raises:
-        PluginError: ``unavailable`` when replies the host is reading fill
-            the registry.
+        PluginError: ``unavailable`` when replies the host is reading leave
+            too little room.
     """
     now = time.monotonic()
     _sweep(now)
-    for old in list(_replies.values()):
-        if len(_pending) + len(openers) <= MAX_PENDING_FETCH_STREAMS:
-            break
-        if old.reading:
-            continue
-        for stream_id in list(old.ids):
-            entry = _pending.get(stream_id)
-            if entry is not None:
-                _forget(stream_id, entry)
     if len(_pending) + len(openers) > MAX_PENDING_FETCH_STREAMS:
-        raise PluginError(
-            "unavailable",
-            f"more than {MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host",
-        )
+        droppable = sum(len(old.ids) for old in _replies.values() if not old.reading)
+        if len(_pending) - droppable + len(openers) > MAX_PENDING_FETCH_STREAMS:
+            raise PluginError(
+                "unavailable",
+                f"more than {MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host",
+            )
+        for old in list(_replies.values()):
+            if len(_pending) + len(openers) <= MAX_PENDING_FETCH_STREAMS:
+                break
+            if not old.reading:
+                _forget_reply(old)
     reply = _Reply()
     ids = []
     for opener in openers:
@@ -162,6 +173,11 @@ def register_fetch_stream(open_body: Opener) -> str:
 async def open_fetch_stream(stream_id: str) -> Any:
     """Open a registered body; each id opens once.
 
+    The host reads a reply's files one after another, so once it opens one,
+    the rest of that reply are kept until it opens or releases them. A body
+    that fails to open ends the host's drain, so the rest of its reply are
+    dropped with it.
+
     Args:
         stream_id: The marker id.
 
@@ -176,16 +192,19 @@ async def open_fetch_stream(stream_id: str) -> Any:
     if entry is None:
         raise PluginError("not_found", "no such fetched file stream")
     _forget(str(stream_id), entry)
-    # The host reads a reply's files one after another; once it has started,
-    # the rest of that reply waits a day, however long one file takes.
-    entry.reply.reading = True
-    expires = time.monotonic() + FETCH_STREAM_READING_TTL_SECONDS
-    for sibling in entry.reply.ids:
-        if sibling in _pending:
-            _pending[sibling].expires = expires
-    value = entry.opener()
-    if inspect.isawaitable(value):
-        value = await value
+    reply = entry.reply
+    if not reply.reading:
+        reply.reading = True
+        for sibling in reply.ids:
+            if sibling in _pending:
+                _pending[sibling].expires = math.inf
+    try:
+        value = entry.opener()
+        if inspect.isawaitable(value):
+            value = await value
+    except BaseException:
+        _forget_reply(reply)
+        raise
     return value
 
 

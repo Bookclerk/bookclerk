@@ -598,8 +598,9 @@ libraries scan` ([Libraries and branch nodes](../server/branches.md)).
   offers what is held back to the guest so the files resume instead of
   starting over; a file the guest starts over frees what was held of it.
   The folder goes once the title is stored or a PDF-only acquire is done,
-  and any folder no attempt has touched for a day goes at the next fetch
-  (see
+  and any folder no attempt has touched for a day goes when the next
+  acquire starts, before its scratch quota is checked, so abandoned
+  downloads never hold the quota for good (see
   [the guest jail](guest-jail.md#why-fetched-files-stream-back-instead-of-being-shared-on-disk)).
   While the guest's `fetchTitle` runs, before it streams anything, the host
   also measures the guest's own scratch (its `TMPDIR`), where a storefront

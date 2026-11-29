@@ -114,8 +114,11 @@ async function drainWire(wire: PlainFetch, options: DrainTestFetchOptions): Prom
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      // Copied: a storefront may reuse the buffer it enqueued.
-      const take = value.slice(0, Math.max(0, Math.min(value.length, limit - read)));
+      // Copied: a storefront may reuse the buffer it enqueued, and a Node
+      // `Buffer`'s `slice` is a view, not a copy.
+      const take = Uint8Array.from(
+        value.subarray(0, Math.max(0, Math.min(value.length, limit - read))),
+      );
       chunks.push(take);
       read += take.length;
       if (read >= limit) {
@@ -125,6 +128,13 @@ async function drainWire(wire: PlainFetch, options: DrainTestFetchOptions): Prom
       }
     }
     const held = file.startOffset + read;
+    if (file.size !== undefined && held > file.size) {
+      // Like the host: a body past its declared size is the guest's error.
+      throw PluginError.fromWire(
+        "invalid_params",
+        `fetched file ${file.key} is longer than its declared size ${file.size}`,
+      );
+    }
     if (cutAt === undefined && file.size !== undefined && held !== file.size) {
       throw PluginError.fromWire(
         "unavailable",

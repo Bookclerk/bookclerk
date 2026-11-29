@@ -720,12 +720,16 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
           p.params,
         ])) as MarkedFetch;
         // Each body opens later, when the host reads that file, through the
-        // storefront's own `openFetchStream`; it needs no granted bindings.
+        // storefront's own `openFetchStream` (and is dropped there through
+        // `releaseFetchStreams`); neither needs granted bindings.
         const opener = {} as GrantedContext;
         return adoptFetchReply(
           marked,
           async (id) =>
             (await named(s, opener, "openFetchStream", [id])) as ReadableStream<Uint8Array>,
+          async (ids) => {
+            await named(s, opener, "releaseFetchStreams", [ids]);
+          },
         );
       },
       ok: okPass,

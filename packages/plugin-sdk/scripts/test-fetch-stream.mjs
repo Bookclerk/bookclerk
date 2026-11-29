@@ -7,16 +7,22 @@
  */
 import assert from "node:assert/strict";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
-const fs = await import(join(dist, "fetch-stream.js"));
-const { drainTestFetch } = await import(join(dist, "testkit-fetch.js"));
-const abi = await import(join(dist, "abi.js"));
+// File URLs, so the imports also work with Windows paths.
+const load = (name) => import(pathToFileURL(join(dist, name)).href);
+const fs = await load("fetch-stream.js");
+const { drainTestFetch } = await load("testkit-fetch.js");
+const abi = await load("abi.js");
 
 const text = (s) => new TextEncoder().encode(s);
 const decode = (b) => new TextDecoder().decode(b);
 const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
+// Each file in a reply of its own (a body that fails drops the rest of its
+// reply), returning one wire handle per file.
+const separately = (files) =>
+  files.map((file) => fs.toWireFetch({ ...base, files: [file] }).files[0]);
 
 // Every kind of body drains in order; a lazy body is not called before its read.
 {
@@ -96,60 +102,117 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
   }
 }
 
-// Reading one file keeps the rest of the reply alive for a day, past the original TTL.
+// Reading one file keeps the rest of the reply until the host opens or
+// releases them, however long that file takes; an unread reply still expires.
 {
   fs.clearFetchStreams();
   const realNow = Date.now;
   let now = realNow();
   Date.now = () => now;
   try {
-    const wire = fs.toWireFetch({
-      ...base,
-      files: [
-        { key: "part-0001", role: "part", body: text("a") },
-        { key: "part-0002", role: "part", body: text("b") },
-        { key: "part-0003", role: "part", body: text("c") },
-      ],
-    });
+    const files = [
+      { key: "part-0001", role: "part", body: text("a") },
+      { key: "part-0002", role: "part", body: text("b") },
+      { key: "part-0003", role: "part", body: text("c") },
+    ];
+    const wire = fs.toWireFetch({ ...base, files });
+    const unread = fs.toWireFetch({ ...base, files });
     now += fs.FETCH_STREAM_TTL_MS - 1000;
     await new Response(await fs.openFetchStream(wire.files[0].body.id)).text();
-    // A slow first file: hours later the rest is still there.
-    now += fs.FETCH_STREAM_READING_TTL_MS - 1000;
+    // A slow first file: three days later the rest is still there.
+    now += 3 * 24 * 60 * 60 * 1000;
     assert.equal(await new Response(await fs.openFetchStream(wire.files[1].body.id)).text(), "b");
-    now += fs.FETCH_STREAM_READING_TTL_MS + 1000;
+    await assert.rejects(
+      fs.openFetchStream(unread.files[0].body.id),
+      /no such fetched file stream/,
+    );
+    // The host lets go of the last file unopened: it is gone.
+    await fs.releaseFetchStream(wire.files[2].body.id);
     await assert.rejects(fs.openFetchStream(wire.files[2].body.id), /no such fetched file stream/);
   } finally {
     Date.now = realNow;
   }
 }
 
-// A lazy Response from another file version, or a failing one, is refused.
+// The adapter forwards releases to the storefront isolate: one file the host
+// lets go of, and the rest of a reply whose body fails to open.
 {
   fs.clearFetchStreams();
-  const wire = fs.toWireFetch({
+  const released = [];
+  const marked = {
     ...base,
-    files: [
-      {
-        key: "part-0001",
-        role: "part",
-        startOffset: 5,
-        validator: '"v1"',
-        body: async () => new Response("whole file", { headers: { etag: '"v2"' } }),
-      },
-      { key: "part-0002", role: "part", body: async () => new Response("gone", { status: 404 }) },
-      {
-        key: "part-0003",
-        role: "part",
-        startOffset: 6,
-        body: async () => new Response("whole file"),
-      },
-    ],
+    files: ["s1", "s2", "s3", "s4"].map((id, i) => ({
+      key: `part-000${i + 1}`,
+      role: "part",
+      startOffset: 0,
+      body: { fetchStream: id },
+    })),
+  };
+  const wire = fs.adoptFetchReply(
+    marked,
+    async (id) => {
+      if (id === "s2") throw new Error("store went away");
+      return new Response(id).body;
+    },
+    async (ids) => {
+      released.push(ids);
+    },
+  );
+  await new Response(await fs.openFetchStream(wire.files[0].body.id)).text();
+  await fs.releaseFetchStream(wire.files[3].body.id);
+  await fs.releaseFetchStream("unknown");
+  assert.deepEqual(released, [["s4"]]);
+  await assert.rejects(fs.openFetchStream(wire.files[1].body.id), /store went away/);
+  assert.deepEqual(released, [["s4"], ["s3"]]);
+  await assert.rejects(fs.openFetchStream(wire.files[2].body.id), /no such fetched file stream/);
+}
+
+// A body that fails to open drops the rest of its reply, so replies whose
+// first body keeps failing never fill the registry.
+{
+  fs.clearFetchStreams();
+  const full = (open) =>
+    Array.from({ length: abi.MAX_FETCHED_FILES }, () => ({ open, startOffset: 0 }));
+  const failing = () => {
+    throw new Error("store refused");
+  };
+  for (let i = 0; i < 3 * (fs.MAX_PENDING_FETCH_STREAMS / abi.MAX_FETCHED_FILES); i++) {
+    const [first] = fs.registerFetchReply(full(failing));
+    await assert.rejects(fs.openFetchStream(first.id), /store refused/);
+  }
+  const later = fs.registerFetchReply(full(() => text("ok")));
+  assert.equal(await new Response(await fs.openFetchStream(later[0].id)).text(), "ok");
+  fs.clearFetchStreams();
+}
+
+// A lazy Response from another file version, or a failing one, is refused
+// (each in a reply of its own: a failure drops the rest of its reply).
+{
+  fs.clearFetchStreams();
+  const one = (file) => fs.toWireFetch({ ...base, files: [file] }).files[0].body.id;
+  const otherVersion = one({
+    key: "part-0001",
+    role: "part",
+    startOffset: 5,
+    validator: '"v1"',
+    body: async () => new Response("whole file", { headers: { etag: '"v2"' } }),
   });
-  await assert.rejects(fs.openFetchStream(wire.files[0].body.id), /not the promised 5/);
-  await assert.rejects(fs.openFetchStream(wire.files[1].body.id), /HTTP 404/);
+  const gone = one({
+    key: "part-0002",
+    role: "part",
+    body: async () => new Response("gone", { status: 404 }),
+  });
+  const again = one({
+    key: "part-0003",
+    role: "part",
+    startOffset: 6,
+    body: async () => new Response("whole file"),
+  });
+  await assert.rejects(fs.openFetchStream(otherVersion), /not the promised 5/);
+  await assert.rejects(fs.openFetchStream(gone), /HTTP 404/);
   // The same file again from byte 0 (no validator either side): the held
   // prefix is skipped.
-  assert.equal(await new Response(await fs.openFetchStream(wire.files[2].body.id)).text(), "file");
+  assert.equal(await new Response(await fs.openFetchStream(again)).text(), "file");
 }
 
 // A resumed file the host already holds whole: the store's 416 for a range
@@ -300,6 +363,22 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
   fs.clearFetchStreams();
 }
 
+// A reply refused for room drops nothing: an unread reply that could not make
+// enough room stays usable.
+{
+  fs.clearFetchStreams();
+  const replies = Math.floor(fs.MAX_PENDING_FETCH_STREAMS / abi.MAX_FETCHED_FILES);
+  const body = () => ({ open: () => text("kept"), startOffset: 0 });
+  const full = () => Array.from({ length: abi.MAX_FETCHED_FILES }, body);
+  const reading = Array.from({ length: replies }, () => fs.registerFetchReply(full()));
+  for (const g of reading) await fs.openFetchStream(g[0].id);
+  const unread = fs.registerFetchReply([body(), body()]);
+  assert.throws(() => fs.registerFetchReply(full()), /waiting for the host/);
+  assert.equal(await new Response(await fs.openFetchStream(unread[0].id)).text(), "kept");
+  assert.equal(await new Response(await fs.openFetchStream(unread[1].id)).text(), "kept");
+  fs.clearFetchStreams();
+}
+
 // A reply refused part-way registers nothing.
 {
   fs.clearFetchStreams();
@@ -362,9 +441,8 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
 // A 206 that stops before the stated end is refused; one to the end streams.
 {
   fs.clearFetchStreams();
-  const wire = fs.toWireFetch({
-    ...base,
-    files: [
+  const wire = {
+    files: separately([
       {
         key: "part-0001",
         role: "part",
@@ -379,8 +457,8 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
         body: async () =>
           new Response("456789", { status: 206, headers: { "content-range": "bytes 4-9/10" } }),
       },
-    ],
-  });
+    ]),
+  };
   await assert.rejects(fs.openFetchStream(wire.files[0].body.id), /not the rest of the file/);
   assert.equal(
     await new Response(await fs.openFetchStream(wire.files[1].body.id)).text(),
@@ -455,6 +533,40 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
     }),
     /declared size 5/,
   );
+  // Like the host, a body past its declared size is the guest's error.
+  await assert.rejects(
+    drainTestFetch({
+      ...base,
+      files: [{ key: "whole", role: "whole", size: 2, body: text("abc") }],
+    }),
+    (err) => err.code === "invalid_params" && /longer than its declared size 2/.test(err.message),
+  );
+  // A storefront that enqueues the same Node Buffer again and again.
+  const buffer = Buffer.alloc(2);
+  let step = 0;
+  const reusedBuffer = await drainTestFetch({
+    ...base,
+    files: [
+      {
+        key: "whole",
+        role: "whole",
+        body: () =>
+          // Pulled only when read, so each refill follows the testkit's read.
+          new ReadableStream(
+            {
+              pull(c) {
+                if (step === 3) return c.close();
+                buffer.set([step * 2, step * 2 + 1]);
+                step += 1;
+                c.enqueue(buffer);
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+      },
+    ],
+  });
+  assert.deepEqual([...reusedBuffer.files[0].bytes], [0, 1, 2, 3, 4, 5]);
   const shared = new Uint8Array(2);
   const reused = await drainTestFetch({
     ...base,

@@ -2705,17 +2705,22 @@ class StorefrontEntrypoint(NamedEntrypoint):
 
         A ``fetchTitle`` reply's bodies stay in this isolate behind markers
         (see :mod:`bookclerk_plugin_sdk.fetch_stream`), and
-        ``openFetchStream`` opens one when the host reads that file.
+        ``openFetchStream`` opens one when the host reads that file;
+        ``releaseFetchStreams`` drops the ones the host let go of unopened.
 
         Raises:
             PluginError: ``unsupported`` for methods outside ``bookclerk_methods``.
         """
-        from .fetch_stream import open_fetch_stream, prepare_fetch_reply
+        from .fetch_stream import open_fetch_stream, prepare_fetch_reply, release_fetch_streams
 
         method = str(method)
         if method == "openFetchStream":
             value = await open_fetch_stream(str(py(args[0]) if args else ""))
             return js(value) if isinstance(value, (bytes, bytearray)) else value
+        if method == "releaseFetchStreams":
+            ids = py(args[0]) if args else []
+            release_fetch_streams([str(i) for i in ids] if isinstance(ids, list) else [])
+            return None
         if method == "fetchTitle":
             target = getattr(self, method, None)
             if method not in type(self).bookclerk_methods or not callable(target):

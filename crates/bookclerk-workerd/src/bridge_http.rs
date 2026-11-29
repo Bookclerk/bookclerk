@@ -170,6 +170,28 @@ impl BridgeHttp {
         Ok((meta, body))
     }
 
+    /// `DELETE` a path, reading and discarding the reply.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Request path with its query.
+    ///
+    /// # Errors
+    ///
+    /// Returns transport failures, `bridge unauthorized` on 401, and any other
+    /// non-2xx status as `bridge HTTP <status>`.
+    pub async fn delete(&self, path: &str) -> Result<()> {
+        let (status, headers, rest, mut stream) = self.exchange("DELETE", path, &[], None).await?;
+        let body = read_body(&mut stream, &headers, rest).await?;
+        if status == 401 {
+            bail!("bridge unauthorized");
+        }
+        if !(200..300).contains(&status) {
+            bail!("bridge HTTP {status}: {}", String::from_utf8_lossy(&body));
+        }
+        Ok(())
+    }
+
     /// PUT a streamed body.
     ///
     /// # Errors

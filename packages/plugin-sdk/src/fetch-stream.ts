@@ -62,15 +62,13 @@ export class FetchStreamRef {
   constructor(readonly id: string) {}
 }
 
-/** How long a registered body waits for the host before it is dropped, in milliseconds. */
-export const FETCH_STREAM_TTL_MS = 60 * 60 * 1000;
-
 /**
- * How long the rest of a reply waits once the host has started reading it,
- * in milliseconds: a day, like the Rust SDK's scratch sweep, so a slow
- * transfer of one large file does not outlive its siblings.
+ * How long a registered body waits for the host's first read of its reply
+ * before it is dropped, in milliseconds. Once the host has opened one of a
+ * reply's bodies, the rest wait until the host opens them or lets them go
+ * (`DELETE /fetch/stream`), however long one file takes.
  */
-export const FETCH_STREAM_READING_TTL_MS = 24 * 60 * 60 * 1000;
+export const FETCH_STREAM_TTL_MS = 60 * 60 * 1000;
 
 /** Most bodies one isolate holds waiting for the host. */
 export const MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES;
@@ -83,22 +81,32 @@ interface BodyEntry {
   startOffset: number;
   /** The file's validator in the reply, if any. */
   validator?: string;
+  /** The body's id in the storefront isolate, when it lives there. */
+  remoteId?: string;
 }
 
 /** One registered body. */
 interface PendingStream extends BodyEntry {
   /** The reply it belongs to. */
   reply: PendingReply;
-  /** When the entry expires (epoch milliseconds). */
+  /**
+   * When the entry expires (epoch milliseconds); `Infinity` once the host
+   * reads its reply.
+   */
   expires: number;
 }
 
-/** One registered reply: its bodies are renewed and evicted together. */
+/** Releases bodies in the storefront isolate by their ids there. */
+type ReleaseRemote = (ids: string[]) => Promise<void>;
+
+/** One registered reply: its bodies are kept and dropped together. */
 interface PendingReply {
   /** Whether the host has opened one of its bodies. */
   reading: boolean;
   /** Ids of its bodies not opened yet. */
   ids: Set<string>;
+  /** Releases its bodies' storefront-isolate halves, when there are any. */
+  releaseRemote?: ReleaseRemote;
 }
 
 /** Bodies waiting for their first read, by id. */
@@ -120,6 +128,41 @@ function forget(id: string, entry: PendingStream): void {
 }
 
 /**
+ * Forgets every pending body of a reply.
+ *
+ * @param reply - The reply.
+ * @returns The storefront-isolate ids of the forgotten bodies.
+ */
+function forgetReply(reply: PendingReply): string[] {
+  const remote: string[] = [];
+  for (const id of [...reply.ids]) {
+    const entry = pending.get(id);
+    if (!entry) continue;
+    forget(id, entry);
+    if (entry.remoteId) remote.push(entry.remoteId);
+  }
+  replies.delete(reply);
+  return remote;
+}
+
+/**
+ * Asks the storefront isolate to forget bodies (best effort).
+ *
+ * @param release - The reply's remote release, if any.
+ * @param ids - Storefront-isolate ids.
+ */
+async function releaseRemote(release: ReleaseRemote | undefined, ids: string[]): Promise<void> {
+  if (!release || ids.length === 0) return;
+  try {
+    await release(ids);
+  } catch {
+    // Best effort: an unread body still expires there after
+    // FETCH_STREAM_TTL_MS; one of a reply being read stays until that
+    // isolate restarts.
+  }
+}
+
+/**
  * Drops expired entries.
  *
  * @param now - Current time (epoch milliseconds).
@@ -134,34 +177,42 @@ function sweep(now: number): void {
  * Registers one reply's bodies together and returns their handles, in
  * order. Either every body registers or none does. When the registry is
  * full, the oldest replies the host never started reading are dropped to
- * make room (a host that gave up on a reply never opens the rest of it).
+ * make room (a host that gave up on a reply never opens the rest of it),
+ * but only when that makes enough room: a refused reply drops nothing.
  *
  * @param entries - The reply's bodies.
+ * @param release - Releases the bodies' storefront-isolate halves (the
+ *   adapter side), if any.
  * @returns One handle per entry.
- * @throws {PluginError} `unavailable` when replies the host is reading fill the registry.
+ * @throws {PluginError} `unavailable` when replies the host is reading leave
+ *   too little room.
  * @internal
  */
-export function registerFetchReply(entries: readonly BodyEntry[]): FetchStreamRef[] {
+export function registerFetchReply(
+  entries: readonly BodyEntry[],
+  release?: ReleaseRemote,
+): FetchStreamRef[] {
   const now = Date.now();
   sweep(now);
-  for (const old of replies) {
-    if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS) break;
-    if (old.reading) continue;
-    for (const id of [...old.ids]) {
-      const entry = pending.get(id);
-      if (entry) forget(id, entry);
+  if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
+    let droppable = 0;
+    for (const old of replies) if (!old.reading) droppable += old.ids.size;
+    if (pending.size - droppable + entries.length > MAX_PENDING_FETCH_STREAMS) {
+      throw PluginError.fromWire(
+        "unavailable",
+        `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`,
+      );
+    }
+    for (const old of [...replies]) {
+      if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS) break;
+      if (!old.reading) forgetReply(old);
     }
   }
-  if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
-    throw PluginError.fromWire(
-      "unavailable",
-      `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`,
-    );
-  }
   const reply: PendingReply = { reading: false, ids: new Set() };
-  const refs = entries.map(({ open, startOffset, validator }) => {
+  if (release) reply.releaseRemote = release;
+  const refs = entries.map((body) => {
     const id = crypto.randomUUID();
-    pending.set(id, { open, startOffset, validator, reply, expires: now + FETCH_STREAM_TTL_MS });
+    pending.set(id, { ...body, reply, expires: now + FETCH_STREAM_TTL_MS });
     reply.ids.add(id);
     return new FetchStreamRef(id);
   });
@@ -189,7 +240,10 @@ export function registerFetchStream(
 
 /**
  * Opens a registered body for the host (the bridge's `GET /fetch/stream`).
- * Each id opens once.
+ * Each id opens once. The host reads a reply's files one after another, so
+ * once it opens one, the rest of that reply are kept until it opens or
+ * releases them. A body that fails to open ends the host's drain, so the
+ * rest of its reply are dropped with it, in both isolates.
  *
  * @param id - The handle's id.
  * @returns The body stream.
@@ -205,16 +259,36 @@ export async function openFetchStream(id: string): Promise<ReadableStream<Uint8A
     throw PluginError.fromWire("not_found", "no such fetched file stream");
   }
   forget(id, entry);
-  // The host reads a reply's files one after another; once it has started,
-  // the rest of that reply waits a day, however long one file takes.
-  entry.reply.reading = true;
-  const expires = Date.now() + FETCH_STREAM_READING_TTL_MS;
-  for (const other of entry.reply.ids) {
-    const sibling = pending.get(other);
-    if (sibling) sibling.expires = expires;
+  const { reply } = entry;
+  if (!reply.reading) {
+    reply.reading = true;
+    for (const other of reply.ids) {
+      const sibling = pending.get(other);
+      if (sibling) sibling.expires = Number.POSITIVE_INFINITY;
+    }
   }
-  const value = await entry.open();
-  return bodyStream(value, entry.startOffset, entry.validator);
+  try {
+    const value = await entry.open();
+    return bodyStream(value, entry.startOffset, entry.validator);
+  } catch (err) {
+    await releaseRemote(reply.releaseRemote, forgetReply(reply));
+    throw err;
+  }
+}
+
+/**
+ * Releases one body the host let go of without opening it (the bridge's
+ * `DELETE /fetch/stream`), here and in the storefront isolate. An unknown
+ * id is ignored.
+ *
+ * @param id - The handle's id.
+ * @internal
+ */
+export async function releaseFetchStream(id: string): Promise<void> {
+  const entry = pending.get(id);
+  if (!entry) return;
+  forget(id, entry);
+  if (entry.remoteId) await releaseRemote(entry.reply.releaseRemote, [entry.remoteId]);
 }
 
 /**
@@ -585,6 +659,8 @@ export function prepareFetchReply(fetched: StreamedFetch): MarkedFetch {
  *
  * @param marked - The storefront's marked reply.
  * @param open - Opens one storefront-side body by its marker id.
+ * @param release - Releases storefront-side bodies by their marker ids, when
+ *   the host lets go of a file unopened or a body fails to open.
  * @returns The reply, each `body` a {@link FetchStreamRef}.
  * @throws {PluginError} `internal` when a file carries no marker.
  * @internal
@@ -592,6 +668,7 @@ export function prepareFetchReply(fetched: StreamedFetch): MarkedFetch {
 export function adoptFetchReply(
   marked: MarkedFetch,
   open: (id: string) => Promise<ReadableStream<Uint8Array>>,
+  release?: (ids: string[]) => Promise<void>,
 ): PlainFetch {
   const listed = Array.isArray(marked?.files) ? marked.files : [];
   const ids = listed.map((file) => {
@@ -606,7 +683,9 @@ export function adoptFetchReply(
       open: () => open(ids[i] ?? ""),
       startOffset: file.startOffset,
       validator: file.validator ?? undefined,
+      remoteId: ids[i] ?? "",
     })),
+    release,
   );
   const files = listed.map((file, i) => ({
     ...file,

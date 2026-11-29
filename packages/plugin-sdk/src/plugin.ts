@@ -20,7 +20,13 @@
  * types for `tsc` and for the trusted adapter isolate.
  */
 
-import { openFetchStream, prepareFetchReply, type StreamedFetch } from "./fetch-stream.js";
+import {
+  openFetchStream,
+  prepareFetchReply,
+  releaseFetchStream,
+  releaseFetchStreams,
+  type StreamedFetch,
+} from "./fetch-stream.js";
 import "./cloudflare-workers.d.ts";
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 import {
@@ -2504,10 +2510,12 @@ export class StorefrontEntrypoint<
   /**
    * Adapter dispatch with the streamed fetch hand-off: a `fetchTitle` reply's
    * bodies stay in this isolate behind markers, and `openFetchStream` opens
-   * one when the host reads that file.
+   * one when the host reads that file; `releaseFetchStreams` drops the ones
+   * the host let go of unopened.
    *
    * @param context - Granted bindings for this invocation.
-   * @param method - Method name from the static allowlist, or `openFetchStream`.
+   * @param method - Method name from the static allowlist, `openFetchStream`
+   *   or `releaseFetchStreams`.
    * @param args - Method arguments.
    * @returns Method result.
    * @internal
@@ -2519,6 +2527,11 @@ export class StorefrontEntrypoint<
   ): Promise<unknown> {
     if (method === "openFetchStream") {
       return openFetchStream(String(args[0] ?? ""));
+    }
+    if (method === "releaseFetchStreams") {
+      const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
+      releaseFetchStreams(ids);
+      return null;
     }
     const result = await super.bookclerkInvoke(context, method, ...args);
     return method === "fetchTitle" ? prepareFetchReply(result as StreamedFetch) : result;
@@ -5400,6 +5413,16 @@ function createInvocationAdapter() {
      */
     async openFetchStream(id: string): Promise<{ body: ReadableStream<Uint8Array> }> {
       return { body: await openFetchStream(String(id ?? "")) };
+    }
+
+    /**
+     * `DELETE /fetch/stream` route: the host let go of one file body
+     * without opening it, so it is dropped here and in the storefront.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     */
+    async releaseFetchStream(id: string): Promise<void> {
+      await releaseFetchStream(String(id ?? ""));
     }
 
     /**
