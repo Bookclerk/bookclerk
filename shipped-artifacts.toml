@@ -126,6 +126,14 @@ artifact = "bookclerk"
 lockfile = "ui/package-lock.json"
 evidence = "npm-bundle"
 
+# The email notifier guest bundles React, React DOM, React Email and
+# @bookclerk/email into its shipped modules/ (its production dependencies);
+# esbuild, TypeScript and the type packages are dev dependencies.
+[[shipped]]
+artifact = "bookclerk"
+lockfile = "crates/bookclerk-plugins/optional/notifier-email/package-lock.json"
+evidence = "npm"
+
 [[shipped]]
 artifact = "plugin-sdk-npm"
 lockfile = "packages/plugin-sdk/package-lock.json"

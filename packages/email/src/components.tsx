@@ -26,7 +26,7 @@ import {
   Row,
   Section,
   Text,
-} from "@react-email/components";
+} from "react-email";
 import type { CSSProperties, ReactNode } from "react";
 
 import { MARK_CONTENT_ID } from "./ids.ts";
@@ -151,7 +151,7 @@ export function BrandedMessage(props: BrandedMessageProps): ReactNode {
       <Head>
         <title>{props.title}</title>
       </Head>
-      <Preview>{props.preview}</Preview>
+      <Preview useTitleTag={false}>{props.preview}</Preview>
       <Body
         style={{ backgroundColor: palette.paper, margin: 0, padding: 0, fontFamily: FONT_STACK }}
       >
