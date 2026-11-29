@@ -345,6 +345,15 @@ impl ScalarLimits {
     }
 }
 
+/// Most files in one `fetchTitle` reply (`PlainFetch.files`).
+pub const MAX_FETCHED_FILES: u32 = crate::plugin_capnp::MAX_FETCHED_FILES;
+
+/// Longest fetched-file key (`FetchedStream.key`, `FetchResume.key`), in bytes.
+pub const MAX_FETCH_KEY_BYTES: u32 = crate::plugin_capnp::MAX_FETCH_KEY_BYTES;
+
+/// Longest fetched-file validator (`FetchedStream.validator`), in bytes.
+pub const MAX_FETCH_VALIDATOR_BYTES: u32 = crate::plugin_capnp::MAX_FETCH_VALIDATOR_BYTES;
+
 #[cfg(test)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
@@ -417,12 +426,3 @@ mod tests {
         .is_err());
     }
 }
-
-/// Most files in one `fetchTitle` reply (`PlainFetch.files`).
-pub const MAX_FETCHED_FILES: u32 = crate::plugin_capnp::MAX_FETCHED_FILES;
-
-/// Longest fetched-file key (`FetchedStream.key`, `FetchResume.key`), in bytes.
-pub const MAX_FETCH_KEY_BYTES: u32 = crate::plugin_capnp::MAX_FETCH_KEY_BYTES;
-
-/// Longest fetched-file validator (`FetchedStream.validator`), in bytes.
-pub const MAX_FETCH_VALIDATOR_BYTES: u32 = crate::plugin_capnp::MAX_FETCH_VALIDATOR_BYTES;

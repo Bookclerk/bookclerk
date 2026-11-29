@@ -217,6 +217,98 @@ impl AsyncRead for RemoveAtEnd {
     }
 }
 
+/// One file a test drain read (see [`drain_fetch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrainedFile {
+    /// The file's key.
+    pub key: String,
+    /// Its role.
+    pub role: FetchedFileRole,
+    /// Where its body began.
+    pub start_offset: u64,
+    /// Its declared total length, when given.
+    pub size: Option<u64>,
+    /// Its validator, when given.
+    pub validator: Option<String>,
+    /// The bytes read, from `start_offset`.
+    pub data: Vec<u8>,
+}
+
+/// What [`drain_fetch`] read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DrainedFetch {
+    /// Files read, in order; a cut file holds only the bytes before the cut.
+    pub files: Vec<DrainedFile>,
+    /// The key the drain was cut at, if any.
+    pub cut_at: Option<String>,
+    /// The resume list a host would send on the next attempt.
+    pub resume: Vec<bookclerk_plugin_abi::FetchResume>,
+}
+
+/// Test kit: drains a `fetch_title` reply like the host, one file at a time
+/// in list order, optionally stopping `key` after `after_bytes` bytes.
+///
+/// Matches the TypeScript SDK's `drainTestFetch` and the Python SDK's
+/// `drain_fetch`, so storefront tests in every language exercise the same
+/// resume path.
+///
+/// # Arguments
+///
+/// * `fetch` - The reply the storefront built.
+/// * `cut` - `(key, after_bytes)` to cut that file and stop the drain.
+///
+/// # Returns
+///
+/// Every file read and the resume list for a retry.
+///
+/// # Errors
+///
+/// Returns [`SdkError`] when a body fails to open or read.
+pub async fn drain_fetch(
+    fetch: bookclerk_plugin_abi::PlainFetch,
+    cut: Option<(&str, u64)>,
+) -> Result<DrainedFetch> {
+    use tokio::io::AsyncReadExt as _;
+    let mut out = DrainedFetch::default();
+    for file in fetch.files {
+        let reader = file
+            .body
+            .open()
+            .await
+            .map_err(|err| SdkError::message(err.to_string()))?;
+        let mut data = Vec::new();
+        let limit = cut.filter(|(key, _)| *key == file.key).map(|(_, n)| n);
+        match limit {
+            Some(n) => {
+                reader.take(n).read_to_end(&mut data).await?;
+                out.cut_at = Some(file.key.clone());
+            }
+            None => {
+                let mut reader = reader;
+                reader.read_to_end(&mut data).await?;
+            }
+        }
+        let held = u64::try_from(data.len()).unwrap_or(u64::MAX);
+        out.resume.push(bookclerk_plugin_abi::FetchResume {
+            key: file.key.clone(),
+            offset: file.start_offset.saturating_add(held),
+            validator: file.validator.clone(),
+        });
+        out.files.push(DrainedFile {
+            key: file.key,
+            role: file.role,
+            start_offset: file.start_offset,
+            size: file.size,
+            validator: file.validator,
+            data,
+        });
+        if out.cut_at.is_some() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// Removes title folders under `root` (other than `keep`) untouched for [`SCRATCH_MAX_AGE`].
 fn sweep_abandoned(root: &Path, keep: &str) {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -313,6 +405,38 @@ mod tests {
             .expect("file");
         assert_eq!(c.start_offset, 0);
         assert_eq!(drain(c).await, b"jpeg");
+    }
+
+    #[tokio::test]
+    async fn the_test_drain_cuts_and_the_retry_resumes_from_the_scratch_file() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let scratch = FetchScratch::open_in(tmp.path(), &params("t5", vec![])).expect("open");
+        let path = scratch.dir().join("whole.m4b");
+        std::fs::write(&path, b"0123456789").expect("write");
+        let reply = bookclerk_plugin_abi::PlainFetch {
+            files: vec![scratch
+                .file("whole", FetchedFileRole::Whole, &path)
+                .expect("file")],
+            ..Default::default()
+        };
+        let first = drain_fetch(reply, Some(("whole", 4))).await.expect("drain");
+        assert_eq!(first.cut_at.as_deref(), Some("whole"));
+        assert_eq!(first.resume[0].offset, 4);
+        assert!(path.exists(), "a cut file stays for the retry");
+        let scratch =
+            FetchScratch::open_in(tmp.path(), &params("t5", first.resume.clone())).expect("open");
+        let reply = bookclerk_plugin_abi::PlainFetch {
+            files: vec![scratch
+                .file("whole", FetchedFileRole::Whole, &path)
+                .expect("file")],
+            ..Default::default()
+        };
+        let second = drain_fetch(reply, None).await.expect("drain");
+        assert_eq!(second.files[0].start_offset, 4);
+        let mut all = first.files[0].data.clone();
+        all.extend_from_slice(&second.files[0].data);
+        assert_eq!(all, b"0123456789");
+        assert!(!path.exists());
     }
 
     #[tokio::test]
