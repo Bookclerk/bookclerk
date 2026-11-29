@@ -81,6 +81,7 @@ const PAGES: AppPage[] = [
     },
   },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
+  { name: "my-taste", viewer: "owner", path: "/taste" },
   { name: "accounts", viewer: "owner", path: "/accounts" },
   { name: "status", viewer: "owner", path: "/library-status" },
   { name: "settings-account", viewer: "owner", path: "/settings" },

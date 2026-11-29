@@ -57,8 +57,12 @@ Open a book on Discover, the wishlist or the library and its details show
 taste. Bookclerk groups the books you finish, rate and own with the books
 you wish for by what they are about, and names each group by what its
 books share: a genre, a series, or a phrase from their descriptions. The
-shape reaches further along a spoke the closer the book lands to that
-group.
+filled shape reaches further along a spoke the closer the book lands to
+that group, and sits at the centre where nothing in common was found.
+
+The dashed outline shows how much each group weighs in your taste. It
+belongs to you, not to the book: a book does not have to fill it to be a
+good match, and the gap between the two shapes is not a score.
 
 Point at a spoke, or tap it, to see how close the book is and which of
 your books and wishes it is nearest to. With a keyboard, move between
@@ -74,6 +78,32 @@ finished or rated well.
 
 Your rows use the same groups: a book close to one of them ranks higher,
 and a book close to several ranks higher still.
+
+## My taste
+
+Open **My taste** at the top of Discover to see the groups your rows are
+ranked by, the books behind each one, how much each weighs, and whether
+it is a settled interest or still taking shape. There you can:
+
+1. **Rename** a group. The name is yours alone and shows at once, on this
+   page and on every book's chart.
+2. Say how much a group should count: **Less**, **Usual** or **More**.
+   Your rows follow at their next ranking.
+3. **Leave out** a book you don't want to shape your taste. Bookclerk
+   works your taste out again without it within a minute or so, and lists
+   it under **Left out**, where **Take back** puts it back.
+4. Turn off **Let the library's books fill in while I have few of my
+   own**. While you have only a few books, the library's books stand in
+   for yours and count for less; with this off, only your own books and
+   wishes make your taste.
+5. **Reset my choices** to forget every name, weight and left-out book.
+
+A group keeps your name and weight while it is made of mostly the same
+books. A group that goes away keeps them in case it comes back.
+
+> [!NOTE]
+> Leaving a book out and turning the library's books off are saved and
+> listed here, but your groups and rows do not change with them yet.
 
 ## Search every store
 

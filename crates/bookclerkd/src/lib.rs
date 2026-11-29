@@ -56,6 +56,7 @@ mod live;
 mod maintenance;
 mod master_key_recovery;
 mod media_capabilities;
+mod my_taste;
 mod node_api;
 mod node_queue;
 mod notifications_api;

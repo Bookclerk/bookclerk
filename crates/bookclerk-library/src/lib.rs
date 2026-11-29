@@ -273,6 +273,10 @@ pub use store::{
     MAX_COPY_ATTEMPTS, MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
 };
 pub use store::{
+    LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
+    TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
+};
+pub use store::{
     NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_REFERENCE, VECTOR_KIND_TEXT,
     VECTOR_KIND_WORK,
 };
