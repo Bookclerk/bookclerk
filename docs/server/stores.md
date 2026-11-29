@@ -300,7 +300,17 @@ bookclerk library scan --source graphicaudio
   addresses, for testing. Catalog search, details, related titles and
   prices use `store_url` too.
 
-The Magento paths use the password stored when the account was connected.
+The Magento paths (`web` and `zip`) sign in again for each job with the
+password stored, sealed, when the account was connected. An account
+connected before GraphicAudio moved to a workerd guest has no stored
+password: its scans read the Access App library, and `web` or `zip`
+downloads fail until you reconnect it from **Accounts**.
+
+The plugin runs as a workerd guest that reaches only `www.graphicaudio.net`,
+`media.graphicaudio.net` and CloudFront. Downloads stream to the host,
+which resumes an interrupted file where it stopped. With `zip` access the
+title arrives as the store's ZIP; the host expands it in the confined
+media worker and keeps its audio files in order.
 
 Catalog search and Discover read GraphicAudio's public store, which needs no
 account. Search and series pages only list a title, a link and a cover. The

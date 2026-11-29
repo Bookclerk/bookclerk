@@ -1280,8 +1280,8 @@ fn resolver_source_does_not_consult_family_settings() {
     assert!(!resolve.contains("primary_family"));
 }
 
-fn graphicaudio_binary() -> PathBuf {
-    workspace_binary("bookclerk-plugin-source-graphicaudio")
+fn audible_binary() -> PathBuf {
+    workspace_binary("bookclerk-plugin-source-audible")
 }
 
 /// A workspace binary from the current profile's target directory.
@@ -1320,14 +1320,14 @@ fn place_guest_binary(binary: &Path, dest: &Path) {
     }
 }
 
-fn stage_graphicaudio_tree(files: &Path) -> PathBuf {
-    let install = files.join("plugins").join("graphicaudio");
+fn stage_audible_tree(files: &Path) -> PathBuf {
+    let install = files.join("plugins").join("audible");
     std::fs::create_dir_all(&install).unwrap();
     let toml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml");
+        .join("../../crates/bookclerk-plugins/optional/source-audible/plugin.toml");
     std::fs::copy(toml, install.join("plugin.toml")).unwrap();
     let binary_name = format!(
-        "bookclerk-plugin-source-graphicaudio{}",
+        "bookclerk-plugin-source-audible{}",
         std::env::consts::EXE_SUFFIX
     );
     if !std::env::consts::EXE_SUFFIX.is_empty() {
@@ -1335,13 +1335,13 @@ fn stage_graphicaudio_tree(files: &Path) -> PathBuf {
         std::fs::write(
             install.join("plugin.toml"),
             text.replace(
-                "./bookclerk-plugin-source-graphicaudio",
+                "./bookclerk-plugin-source-audible",
                 &format!("./{binary_name}"),
             ),
         )
         .unwrap();
     }
-    place_guest_binary(&graphicaudio_binary(), &install.join(binary_name));
+    place_guest_binary(&audible_binary(), &install.join(binary_name));
     install
 }
 
@@ -1361,10 +1361,12 @@ fn live_runtime(store: &LibraryStore, config: &Config) -> LiveDeploymentRuntime 
     )
 }
 
-fn ga_settings(base_url: &str) -> PluginInstanceConfigV1 {
+/// An Audible settings document that sets `bitrate`, or nothing at all.
+fn audible_settings(bitrate: Option<&str>) -> PluginInstanceConfigV1 {
     let mut settings = BTreeMap::new();
-    settings.insert("access".into(), SettingValue::String("device".into()));
-    settings.insert("base_url".into(), SettingValue::String(base_url.into()));
+    if let Some(bitrate) = bitrate {
+        settings.insert("bitrate".into(), SettingValue::String(bitrate.into()));
+    }
     PluginInstanceConfigV1 {
         settings,
         secret_refs: Vec::new(),
@@ -1382,7 +1384,7 @@ async fn live_two_instances_same_key_route_to_the_default() {
     let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let files = dir.path();
-    stage_graphicaudio_tree(files);
+    stage_audible_tree(files);
     std::fs::write(files.join("config.toml"), "").unwrap();
     let mut config =
         Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
@@ -1401,8 +1403,8 @@ async fn live_two_instances_same_key_route_to_the_default() {
     let plugin = discover_plugins(&config)
         .unwrap()
         .into_iter()
-        .find(|plugin| plugin.manifest.id == "graphicaudio")
-        .expect("staged graphicaudio");
+        .find(|plugin| plugin.manifest.id == "audible")
+        .expect("staged audible");
     save_manifest_grant(files, &plugin).await;
     let actor = ConfigActor::Bootstrap;
     let key = plugin.plugin_key().canonical();
@@ -1418,7 +1420,7 @@ async fn live_two_instances_same_key_route_to_the_default() {
         &actor,
         &first.id,
         &plugin.manifest.settings_schema(),
-        &ga_settings("http://alpha.example"),
+        &audible_settings(Some("normal")),
         "import-alpha",
     )
     .await
@@ -1428,7 +1430,7 @@ async fn live_two_instances_same_key_route_to_the_default() {
         &actor,
         &second.id,
         &plugin.manifest.settings_schema(),
-        &ga_settings("http://beta.example"),
+        &audible_settings(None),
         "import-beta",
     )
     .await
@@ -1474,12 +1476,10 @@ async fn live_two_instances_same_key_route_to_the_default() {
     let config_b = runtime
         .opened_config_json(second.id.as_str())
         .expect("second open");
-    assert_eq!(config_a["base_url"], "http://alpha.example");
-    assert_eq!(config_b["base_url"], "http://beta.example");
-    assert_eq!(config_a["access"], "device");
+    assert_eq!(config_a["bitrate"], "normal");
     assert_eq!(
-        config_a["bitrate"], "hi",
-        "schema defaults reach CONFIG beside the document's values"
+        config_b["bitrate"], "high",
+        "schema defaults reach CONFIG when the document sets nothing"
     );
     let sources = runtime.sources.read().await;
     let registered_a = sources
@@ -1508,7 +1508,7 @@ async fn live_two_instances_same_key_route_to_the_default() {
     );
     assert_eq!(
         sources
-            .get("graphicaudio")
+            .get("audible")
             .expect("alias routes")
             .plugin_instance_id(),
         Some(first.id.as_str())
@@ -1528,7 +1528,7 @@ async fn a_killed_storefront_guest_is_replaced_on_its_next_call() {
     let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let files = dir.path();
-    stage_graphicaudio_tree(files);
+    stage_audible_tree(files);
     std::fs::write(files.join("config.toml"), "").unwrap();
     let mut config =
         Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
@@ -1547,8 +1547,8 @@ async fn a_killed_storefront_guest_is_replaced_on_its_next_call() {
     let plugin = discover_plugins(&config)
         .unwrap()
         .into_iter()
-        .find(|plugin| plugin.manifest.id == "graphicaudio")
-        .expect("staged graphicaudio");
+        .find(|plugin| plugin.manifest.id == "audible")
+        .expect("staged audible");
     save_manifest_grant(files, &plugin).await;
     let actor = ConfigActor::Bootstrap;
     let instance = create_plugin_instance(&store, &actor, plugin.plugin_key().canonical(), "")
@@ -1559,7 +1559,7 @@ async fn a_killed_storefront_guest_is_replaced_on_its_next_call() {
         &actor,
         &instance.id,
         &plugin.manifest.settings_schema(),
-        &ga_settings("http://live.example"),
+        &audible_settings(Some("normal")),
         "import-live",
     )
     .await

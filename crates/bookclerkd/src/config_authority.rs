@@ -4900,21 +4900,21 @@ type = "string"
         );
     }
 
-    /// `[[settings]]` schema of the GraphicAudio manifest at `toml`.
-    fn ga_schema(toml: &std::path::Path) -> bookclerk_plugin_abi::SettingsSchema {
+    /// `[[settings]]` schema of the storefront manifest at `toml`.
+    fn manifest_schema(toml: &std::path::Path) -> bookclerk_plugin_abi::SettingsSchema {
         bookclerk_plugin_host::PluginManifest::parse(&std::fs::read_to_string(toml).unwrap())
             .unwrap()
             .settings_schema()
     }
 
-    fn stage_graphicaudio_package(files_path: &std::path::Path, toml: &std::path::Path) -> String {
+    fn stage_audible_package(files_path: &std::path::Path, toml: &std::path::Path) -> String {
         stage_plugin_package(
             files_path,
-            "graphicaudio",
+            "audible",
             toml,
-            "bookclerk-plugin-source-graphicaudio",
+            "bookclerk-plugin-source-audible",
             "source",
-            "graphicaudio",
+            "audible",
             "outbound",
         )
     }
@@ -5073,7 +5073,7 @@ type = "string"
             &store,
             &actor,
             &instance.id,
-            &ga_schema(&toml),
+            &manifest_schema(&toml),
             &PluginInstanceConfigV1 {
                 settings,
                 secret_refs: Vec::new(),
@@ -5145,8 +5145,8 @@ type = "string"
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();
         let toml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../bookclerk-plugins/optional/source-graphicaudio/plugin.toml");
-        let plugin_key = stage_graphicaudio_package(files_path, &toml);
+            .join("../bookclerk-plugins/optional/source-audible/plugin.toml");
+        let plugin_key = stage_audible_package(files_path, &toml);
         let plugin_key_for_lookup = plugin_key.clone();
 
         let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
@@ -5171,17 +5171,17 @@ type = "string"
             .await
             .expect("instance");
         let mut settings = BTreeMap::new();
-        settings.insert("access".into(), SettingValue::String("device".into()));
+        settings.insert("bitrate".into(), SettingValue::String("normal".into()));
         import_instance_config_if_absent(
             &store,
             &actor,
             &instance.id,
-            &ga_schema(&toml),
+            &manifest_schema(&toml),
             &PluginInstanceConfigV1 {
                 settings,
                 secret_refs: Vec::new(),
             },
-            "import-daemon-ga",
+            "import-daemon-audible",
         )
         .await
         .expect("import");
@@ -5330,8 +5330,8 @@ type = "string"
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();
         let toml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../bookclerk-plugins/optional/source-graphicaudio/plugin.toml");
-        let plugin_key = stage_graphicaudio_package(files_path, &toml);
+            .join("../bookclerk-plugins/optional/source-audible/plugin.toml");
+        let plugin_key = stage_audible_package(files_path, &toml);
 
         let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
             .await
@@ -5359,18 +5359,17 @@ type = "string"
             .expect("second instance");
         assert_ne!(first.id, second.id);
         let mut deployment_ids = Vec::new();
-        for (instance, base_url, operation) in [
-            (&first, "http://alpha.example", "import-alpha"),
-            (&second, "http://beta.example", "import-beta"),
+        for (instance, bitrate, operation) in [
+            (&first, "high", "import-alpha"),
+            (&second, "normal", "import-beta"),
         ] {
             let mut settings = BTreeMap::new();
-            settings.insert("access".into(), SettingValue::String("device".into()));
-            settings.insert("base_url".into(), SettingValue::String(base_url.into()));
+            settings.insert("bitrate".into(), SettingValue::String(bitrate.into()));
             import_instance_config_if_absent(
                 &store,
                 &actor,
                 &instance.id,
-                &ga_schema(&toml),
+                &manifest_schema(&toml),
                 &PluginInstanceConfigV1 {
                     settings,
                     secret_refs: Vec::new(),
@@ -5418,17 +5417,13 @@ type = "string"
 
         let runtime = state.deployment_runtime();
         let registry = crate::registry::registry_for_job(&state).await;
-        for (instance, base_url) in [
-            (&first, "http://alpha.example"),
-            (&second, "http://beta.example"),
-        ] {
+        for (instance, bitrate) in [(&first, "high"), (&second, "normal")] {
             let id = instance.id.as_str();
             let source = registry.get(id).expect("job lookup");
             assert_eq!(source.plugin_instance_id(), Some(id));
             assert_eq!(source.guest_pid(), runtime.tracked_guest_pid(id));
             let opened = runtime.opened_config_json(id).expect("opened config");
-            assert_eq!(opened["base_url"], base_url);
-            assert_eq!(opened["access"], "device");
+            assert_eq!(opened["bitrate"], bitrate);
         }
         let routed = registry
             .get(&plugin_key)
@@ -5436,7 +5431,7 @@ type = "string"
         assert_eq!(routed.plugin_instance_id(), Some(first.id.as_str()));
         assert_eq!(
             registry
-                .get("graphicaudio")
+                .get("audible")
                 .expect("alias routes")
                 .plugin_instance_id(),
             Some(first.id.as_str())
@@ -5479,8 +5474,8 @@ type = "string"
         )
         .unwrap();
         let toml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../bookclerk-plugins/optional/source-graphicaudio/plugin.toml");
-        let plugin_key = stage_graphicaudio_package(files_path, &toml);
+            .join("../bookclerk-plugins/optional/source-audible/plugin.toml");
+        let plugin_key = stage_audible_package(files_path, &toml);
 
         let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
             .await
@@ -5504,17 +5499,17 @@ type = "string"
             .await
             .expect("instance");
         let mut settings = std::collections::BTreeMap::new();
-        settings.insert("access".into(), SettingValue::String("device".into()));
+        settings.insert("bitrate".into(), SettingValue::String("normal".into()));
         import_instance_config_if_absent(
             &store,
             &actor,
             &instance.id,
-            &ga_schema(&toml),
+            &manifest_schema(&toml),
             &PluginInstanceConfigV1 {
                 settings,
                 secret_refs: Vec::new(),
             },
-            "import-reload-ga",
+            "import-reload-audible",
         )
         .await
         .expect("import");
@@ -5588,8 +5583,8 @@ type = "string"
             .collect();
         assert_eq!(ours.len(), 1, "{instances:?}");
         assert!(ours[0].is_default);
-        assert_eq!(ours[0].alias, "graphicaudio");
-        assert!(ours[0].schema.iter().any(|spec| spec.key == "access"));
+        assert_eq!(ours[0].alias, "audible");
+        assert!(ours[0].schema.iter().any(|spec| spec.key == "bitrate"));
         let local = ours[0]
             .deployments
             .iter()

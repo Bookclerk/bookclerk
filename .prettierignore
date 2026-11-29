@@ -40,6 +40,7 @@ crates/bookclerk-plugins/optional/metadata-openlibrary/modules/
 crates/bookclerk-plugins/optional/notifier-email/modules/
 crates/bookclerk-plugins/optional/notifier-webhook/modules/
 crates/bookclerk-plugins/optional/source-chirp/modules/
+crates/bookclerk-plugins/optional/source-graphicaudio/modules/
 crates/bookclerk-plugins/optional/source-libro/modules/
 packages/plugin-sdk/src/generated.ts
 packages/plugin-sdk/src/generated-wire.ts

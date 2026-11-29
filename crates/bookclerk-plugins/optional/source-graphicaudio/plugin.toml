@@ -1,39 +1,59 @@
 api_version = 3
 id = "graphicaudio"
 name = "GraphicAudio"
-version = "0.1.0"
+version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=graphicaudio.com&sz=128"
-runtime = "native"
-command = "./bookclerk-plugin-source-graphicaudio"
+runtime = "workerd"
 entrypoints = ["storefront"]
-# GraphicAudio signs in again with the stored password for each job and
-# keeps no rotating token, so every instance the person connects may hold a
-# copy.
 credentials = "shareable"
 
-[media]
-works = ["book"]
-lists = ["audio"]
-fetches = ["audio"]
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
 
-# Pace for downloads Bookclerk starts itself (auto-acquire, requests).
-[acquire]
-downloads_per_day = 50
-min_gap_seconds = 30
-cooldown_seconds = 3600
+[workerd.limits]
+cpu_ms = 30000
+subrequests = 200
 
-[capabilities.network]
-mode = "outbound"
-tcp = [
-    { host = "www.graphicaudio.net", ports = [443] },
-    { host = "media.graphicaudio.net", ports = [443] },
-    { host = "*.cloudfront.net", ports = [443] },
-]
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
 
-# The public catalog sends no agent of its own, so it carries Bookclerk's.
-[capabilities.network.own_user_agent]
-hosts = ["www.graphicaudio.net", "media.graphicaudio.net", "*.cloudfront.net"]
-reason = "GraphicAudio's app API expects its Android app, and its web player sign-in and streams are only tested with a browser agent."
+[[modules]]
+name = "catalog.js"
+path = "catalog.js"
+type = "js"
+
+[[modules]]
+name = "detail.js"
+path = "detail.js"
+type = "js"
+
+[[modules]]
+name = "library.js"
+path = "library.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "magento.js"
+path = "magento.js"
+type = "js"
+
+[[modules]]
+name = "util.js"
+path = "util.js"
+type = "js"
+
+[[databases]]
+binding = "SCAN_STATE"
 
 [vars]
 
@@ -41,22 +61,55 @@ reason = "GraphicAudio's app API expects its Android app, and its web player sig
 key = "access"
 label = "Access mode"
 type = "enum"
-values = [{ id = "web", label = "Web player" }, { id = "zip", label = "ZIP download" }, { id = "device", label = "Device stream" }]
 default = "web"
+
+[[settings.values]]
+id = "web"
+label = "Web player"
+
+[[settings.values]]
+id = "zip"
+label = "ZIP download"
+
+[[settings.values]]
+id = "device"
+label = "Device stream"
 
 [[settings]]
 key = "bitrate"
 label = "Bitrate (device)"
 type = "enum"
-values = [{ id = "hi", label = "High" }, { id = "lo", label = "Low" }]
 default = "hi"
+
+[[settings.values]]
+id = "hi"
+label = "High"
+
+[[settings.values]]
+id = "lo"
+label = "Low"
 
 [[settings]]
 key = "container"
 label = "Container (zip)"
 type = "enum"
-values = [{ id = "auto", label = "Auto" }, { id = "m4b", label = "M4B" }, { id = "mp3", label = "MP3" }, { id = "flac", label = "FLAC" }]
 default = "auto"
+
+[[settings.values]]
+id = "auto"
+label = "Auto"
+
+[[settings.values]]
+id = "m4b"
+label = "M4B"
+
+[[settings.values]]
+id = "mp3"
+label = "MP3"
+
+[[settings.values]]
+id = "flac"
+label = "FLAC"
 
 [[settings]]
 key = "base_url"
@@ -72,9 +125,28 @@ description = "Override the GraphicAudio store origin (testing only)."
 
 [secrets]
 
-[work_fs]
+[media]
+works = ["book"]
+lists = ["audio"]
+fetches = ["audio"]
 
-# Fingerprints of the titles the last scan listed, so a scan sends the host
-# only what changed (see the `bookclerk-scan-delta` crate).
-[[databases]]
-binding = "SCAN_STATE"
+[acquire]
+downloads_per_day = 50
+min_gap_seconds = 30
+cooldown_seconds = 3600
+
+[capabilities.network]
+mode = "outbound"
+domains = [
+    "www.graphicaudio.net",
+    "media.graphicaudio.net",
+    "*.cloudfront.net",
+]
+
+[capabilities.network.own_user_agent]
+hosts = [
+    "www.graphicaudio.net",
+    "media.graphicaudio.net",
+    "*.cloudfront.net",
+]
+reason = "GraphicAudio's app API expects its Android app, and its web player sign-in and streams are only tested with a browser agent."

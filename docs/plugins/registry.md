@@ -100,7 +100,7 @@ For example:
 `command`.
 
 First-party external plugins (`bookclerk-plugin-source-audible`,
-`bookclerk-plugin-source-graphicaudio`, …) keep `publish = false`
+`bookclerk-plugin-destination-s3`, …) keep `publish = false`
 until they are deliberately released; they are built and staged in CI
 only. The Echo example stays unpublished too, as a template. Workspace
 hosts may still `register()` the same adapters in-process for Rust
@@ -447,10 +447,9 @@ Cargo builds only the SDK's small dependency graph (`serde`, `tokio` I/O,
 `chrono`, …), not the rest of the Bookclerk workspace.
 
 The in-tree first-party native plugins are
-`crates/bookclerk-plugins/optional/source-{audible,graphicaudio}`
-(each package is a library plus a guest binary) and
-`examples/plugins-echo-native-rust`; the Chirp and Libro.fm storefronts are
-workerd TypeScript guests. CI builds the binaries and stages every guest
+`crates/bookclerk-plugins/optional/source-audible` (a library plus a guest
+binary) and `examples/plugins-echo-native-rust`; the Chirp, Libro.fm and
+GraphicAudio storefronts are workerd TypeScript guests. CI builds the binaries and stages every guest
 with `cargo stage-plugins` for host integration tests
 (`BOOKCLERK_PLUGIN_ARTIFACTS`). There is no public artifact release yet.
 

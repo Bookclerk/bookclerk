@@ -59,7 +59,7 @@ env:
   # its own; test_ci_contract.py fails until they match the planner
   # (docs/contributing/ci.md#caches).
   CI_BUILD_PLAN_LINT: "f0db76a66f23e946"
-  CI_BUILD_PLAN_DEBUG: "ccbf610d819d6ea5"
+  CI_BUILD_PLAN_DEBUG: "83f4f28cde6db81a"
   CI_BUILD_PLAN_RELEASE: "065d3a2b38c07a3a"
   # A failing test's panic prints its backtrace. Library backtraces stay off:
   # with RUST_BACKTRACE alone, every error built by an error library such as
@@ -447,6 +447,7 @@ jobs:
             crates/bookclerk-plugins/optional/notifier-email/package-lock.json
             crates/bookclerk-plugins/optional/notifier-webhook/package-lock.json
             crates/bookclerk-plugins/optional/source-chirp/package-lock.json
+            crates/bookclerk-plugins/optional/source-graphicaudio/package-lock.json
             crates/bookclerk-plugins/optional/source-libro/package-lock.json
 
       # The Python SDK check and its API docs install from

@@ -36,7 +36,6 @@ on:
       - "crates/bookclerk-intake/**"
       - "crates/bookclerk-storefront/**"
       - "crates/bookclerk-audible-catalog/**"
-      - "crates/bookclerk-plugins/optional/source-graphicaudio/**"
       - "crates/bookclerk-library/**"
       - "crates/bookclerk-plugins/platform/database-sqlite/**"
       - "crates/bookclerk-window-policy/**"

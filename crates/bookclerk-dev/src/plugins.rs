@@ -1394,6 +1394,7 @@ mode = "deny"
         for (id, package) in [
             ("chirp", "bookclerk-plugin-source-chirp"),
             ("libro", "bookclerk-plugin-source-libro"),
+            ("graphicaudio", "bookclerk-plugin-source-graphicaudio"),
         ] {
             let guest = guests.iter().find(|g| g.id == id).unwrap();
             assert_eq!(guest.package.as_deref(), Some(package));

@@ -2,8 +2,9 @@
 """Write APK-probe suggestions back into a source's client.
 
 Reads the `suggested` map from `extract_apk_api.py`'s report and rewrites the
-matching string constants in the source's client: `const NAME: &str = "...";`
-in a Rust `client.rs`, `export const NAME = "...";` in a TypeScript `client.ts`. The
+matching string constants in the source's client: `export const NAME = "...";`
+in a TypeScript `client.ts` and its emitted module (`const NAME: &str = "...";`
+in a Rust `client.rs` too). The
 probe contract in `check_client_constants.py` names the same values as
 literal needles, so each replaced value is also replaced there wherever it
 appears as a whole quoted string, and in backticks in the client's doc

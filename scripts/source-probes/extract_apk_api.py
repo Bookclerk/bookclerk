@@ -12,7 +12,7 @@ Steps (download and decompile helpers are shared with the Libro.fm probe):
   1. Fetch the latest APK via apkeep (APKPure, no credentials)
   2. Decompile with jadx
   3. Extract the values behind each tracked client constant
-  4. Diff against the source's `client.rs` and write `report.{json,md}` with a
+  4. Diff against the source's `client.ts` and write `report.{json,md}` with a
      `suggested` map that `apply_apk_updates.py` can write back
 
 Only values the APK pins down unambiguously become suggestions. When a tracked
@@ -345,7 +345,7 @@ def extract_chirp(sources: Path, client: dict[str, str]) -> Extraction:
 SPECS: dict[str, SourceSpec] = {
     "graphicaudio": SourceSpec(
         package="com.efsharp.graphicaudio",
-        client_file=ROOT / "crates/bookclerk-plugins/optional/source-graphicaudio/src/client.rs",
+        client_file=ROOT / "crates/bookclerk-plugins/optional/source-graphicaudio/src/client.ts",
         tracked=(
             "DEFAULT_BASE_URL",
             "LOGIN_PATH",

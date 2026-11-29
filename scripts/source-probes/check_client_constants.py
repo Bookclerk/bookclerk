@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 CONTRACTS = {
     "graphicaudio": {
-        "client": ROOT / "crates/bookclerk-plugins/optional/source-graphicaudio/src/client.rs",
+        "client": ROOT / "crates/bookclerk-plugins/optional/source-graphicaudio/src/client.ts",
         "must_contain": [
             "https://www.graphicaudio.net/access",
             "/activation/login",
@@ -24,7 +24,7 @@ CONTRACTS = {
             "/api/products",
             "/api/links",
         ],
-        "magento": ROOT / "crates/bookclerk-plugins/optional/source-graphicaudio/src/magento.rs",
+        "magento": ROOT / "crates/bookclerk-plugins/optional/source-graphicaudio/src/magento.ts",
         "magento_must_contain": [
             "https://www.graphicaudio.net",
             "/downloadable/customer/products/",
@@ -58,7 +58,7 @@ def check_source(name: str) -> list[str]:
         mtext = cfg["magento"].read_text(encoding="utf-8")
         for needle in cfg["magento_must_contain"]:
             if needle not in mtext:
-                errors.append(f"{name}: missing in magento.rs: {needle!r}")
+                errors.append(f"{name}: missing in {cfg['magento'].name}: {needle!r}")
     # Const sanity: LOGIN_PATH style assignments (Rust `pub const` or
     # TypeScript `export const`) should be non-empty string literals.
     for match in re.finditer(

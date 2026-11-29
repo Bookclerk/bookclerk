@@ -165,7 +165,7 @@ def probe_librivox(report: Report) -> None:
 
 
 def probe_graphicaudio(report: Report) -> None:
-    consts = client_consts("crates/bookclerk-plugins/optional/source-graphicaudio/src/client.rs")
+    consts = client_consts("crates/bookclerk-plugins/optional/source-graphicaudio/src/client.ts")
     base = consts["DEFAULT_BASE_URL"].rstrip("/")
     login_url = base + consts["LOGIN_PATH"]
     products_url = base + consts["PRODUCTS_PATH"]

@@ -90,6 +90,7 @@ exclude = [
     "crates/bookclerk-plugins/optional/notifier-email",
     "crates/bookclerk-plugins/optional/notifier-webhook",
     "crates/bookclerk-plugins/optional/source-chirp",
+    "crates/bookclerk-plugins/optional/source-graphicaudio",
     "crates/bookclerk-plugins/optional/source-libro",
 ]
 
@@ -130,7 +131,6 @@ bookclerk-storage = { path = "crates/bookclerk-storage" }
 bookclerk-library = { path = "crates/bookclerk-library" }
 bookclerk-source = { path = "crates/bookclerk-source" }
 bookclerk-storefront = { path = "crates/bookclerk-storefront" }
-bookclerk-scan-delta = { path = "crates/bookclerk-scan-delta" }
 bookclerk-resolve = { path = "crates/bookclerk-resolve" }
 bookclerk-acquire = { path = "crates/bookclerk-acquire" }
 bookclerk-naming = { path = "crates/bookclerk-naming" }
@@ -280,7 +280,6 @@ wiremock = "0.6"
 proptest = "1"
 
 # HTML / media helpers
-scraper = "0.29"
 html-escape = "0.3"
 infer = "0.22"
 mime_guess = "2"

@@ -680,11 +680,11 @@ mod tests {
     use tower::ServiceExt;
 
     /// Writes `plugin-packages/<dir>/{archive.tar.gz,package.json}` with the
-    /// GraphicAudio `plugin.toml` at `version` and a placeholder executable
+    /// Audible `plugin.toml` at `version` and a placeholder executable
     /// (installing verifies the tree; it never runs the guest).
     fn stage_package(files: &Path, dir: &str, version: &str) {
         let toml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../bookclerk-plugins/optional/source-graphicaudio/plugin.toml");
+            .join("../bookclerk-plugins/optional/source-audible/plugin.toml");
         let text = std::fs::read_to_string(toml).unwrap().replacen(
             "version = \"0.1.0\"",
             &format!("version = \"{version}\""),
@@ -693,7 +693,7 @@ mod tests {
         let staging = files.join(format!("{dir}-stage"));
         std::fs::create_dir_all(&staging).unwrap();
         std::fs::write(staging.join("plugin.toml"), text).unwrap();
-        let exe = "bookclerk-plugin-source-graphicaudio";
+        let exe = "bookclerk-plugin-source-audible";
         std::fs::write(staging.join(exe), b"#!/bin/sh\n").unwrap();
         let package = files
             .join(bookclerk_plugin_host::AUTHORIZED_PACKAGE_DIR)
@@ -713,7 +713,7 @@ mod tests {
             "schema_version": 1,
             "api_version": 1,
             "kind": "source",
-            "id": "graphicaudio",
+            "id": "audible",
             "sandbox": { "network": "outbound" },
             "artifacts": [{
                 "target": bookclerk_plugin_host::host_bookclerk_target(),
@@ -868,7 +868,7 @@ mod tests {
         let plugin_uri = format!("/api/config/plugins/{}", segment(&key));
         let (status, one) = send(&app, "GET", &plugin_uri, None).await;
         assert_eq!(status, StatusCode::OK, "{one}");
-        assert_eq!(one["id"], "graphicaudio");
+        assert_eq!(one["id"], "audible");
         assert!(one["schema"]["settings"].is_array(), "{one}");
         let (status, _) = send(&app, "GET", "/api/config/plugins/path%3Anope", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);

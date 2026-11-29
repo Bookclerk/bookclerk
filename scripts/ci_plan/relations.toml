@@ -433,11 +433,6 @@ package = "bookclerk-storefront"
 paths = ["fuzz/corpus/throttle_reason/**", "fuzz/oracles/throttle_reason.rs"]
 
 [[test_input]]
-package = "bookclerk-plugin-source-graphicaudio"
-# The product page oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/graphicaudio_catalog/**", "fuzz/oracles/graphicaudio_catalog.rs"]
-
-[[test_input]]
 package = "bookclerk-node-proto"
 # The frame oracle is shared with the replay test through `#[path]`.
 paths = ["fuzz/corpus/node_frame/**", "fuzz/oracles/node_frame.rs"]
@@ -539,7 +534,7 @@ package = "bookclerkd"
 # Daemon reconcile and reload tests read these manifests to build grants
 # and package those guests as local archives.
 paths = [
-    "crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml",
+    "crates/bookclerk-plugins/optional/source-audible/plugin.toml",
     "crates/bookclerk-plugins/platform/destination-local/plugin.toml",
 ]
 
@@ -626,7 +621,7 @@ build = [
     "bookclerk-plugin-database-postgres",
     "bookclerk-plugin-destination-local",
     "bookclerk-plugin-destination-s3",
-    "bookclerk-plugin-source-graphicaudio",
+    "bookclerk-plugin-source-audible",
     "bookclerk-jail",
     "bookclerk-workerd",
 ]
@@ -634,7 +629,7 @@ ensure_workerd = true
 
 [test_guests.bookclerkd]
 build = [
-    "bookclerk-plugin-source-graphicaudio",
+    "bookclerk-plugin-source-audible",
     "bookclerk-plugin-destination-local",
     "bookclerk-jail",
     "bookclerk-workerd",

@@ -94,7 +94,6 @@ boundary extends it.
 | `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `throttle_reason` | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal | `bookclerk-storefront::is_throttle_reason` |
-| `graphicaudio_catalog` | GraphicAudio product pages, which the `graphicaudio` guest turns into catalog records (credits, synopsis, ISBN, running time, price, audio sample) for title dialogs, the listing pool and the demo seed | `bookclerk-plugin-source-graphicaudio::parse_product_detail` |
 | `plan_authz` | Scan and acquire requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them | `bookclerk-library::control_plane::plan_scan` / `plan_acquire` |
 | `clerk_authorization` | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person | `bookclerk-node-proto::parse_clerk_authorization` |
 | `clerk_authorize` | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem` |
@@ -2142,12 +2141,12 @@ run.
 
 ### Storefront guests
 
-The `chirp` and `libro` guests read their store's catalog answers inside
-the jailed isolate; the records they build reach Discover, purchase links,
-prices and title dialogs, and name the audio samples the host downloads.
-Each guest's `test/fuzz.test.ts` replays the corpus under its `fuzz/` and
-runs seeded mutation fuzzing, on the bytes and on the parsed JSON tree,
-against an independent oracle, in `npm test` (the `workerd_guests` check).
+The `chirp`, `libro` and `graphicaudio` guests read their store's catalog
+answers inside the jailed isolate; the records they build reach Discover,
+purchase links, prices and title dialogs, and name the audio samples the
+host downloads. Each guest's `test/fuzz.test.ts` replays the corpus under
+its `fuzz/` and runs seeded mutation fuzzing (on the bytes, and on the
+parsed JSON tree or spliced page fragments) against an independent oracle, in `npm test` (the `workerd_guests` check).
 `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
 
 - **`chirp_catalog_detail`**: the input is the whole answer, as JSON text.
@@ -2179,6 +2178,23 @@ against an independent oracle, in `npm test` (the `workerd_guests` check).
   `data.sample_url` trimmed when it is a usable `https` link, and nothing
   otherwise. Readers `parseSearchPage` and `parseDetails` in
   `source-libro/src/catalog.ts`; corpus `fuzz/libro_catalog/`.
+- **`graphicaudio_catalog`**: one product page as GraphicAudio's public
+  Magento store sends it, read as text the way `Response.text()` reads it.
+  The oracle reads the raw text, not the parsed tree. Reading never throws
+  and gives the same record twice. A page with neither Magento's
+  `catalog_product_view_id_` tag nor a `data-product-id` attribute (in any
+  case) has no record. When the tag is followed by digits, the record's id
+  is the first tag's digits; any id is 1 to 20 ASCII digits found in the
+  page, unless a character reference could decode to them. The title,
+  credit names and genre names are non-blank, trimmed and on one line; an
+  ISBN is 13 digits and the only identifier; the running time is 1 to
+  10,080 minutes, the date is `YYYY-MM-DD`, the score is 0 to 5 and a
+  review count comes only with a score; a price is 0 to 10,000,000 cents
+  in a three-letter currency, labelled in dollars only for USD; the
+  product link, cover and sample are absolute `https` links; the synopsis
+  has trimmed lines and no runs of blank lines. Reader
+  `parseProductDetail` in `source-graphicaudio/src/detail.ts`; corpus
+  `fuzz/graphicaudio_catalog/`.
 
 ### Metadata provider guests
 
