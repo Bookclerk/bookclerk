@@ -1900,6 +1900,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-genres"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
 name = "bookclerk-intake"
 version = "0.1.0"
 dependencies = [
