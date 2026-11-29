@@ -28,12 +28,13 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
       {
         key: "part-0002",
         role: "part",
-        body: new ReadableStream({
-          start(c) {
-            c.enqueue(text("two"));
-            c.close();
-          },
-        }),
+        body: () =>
+          new ReadableStream({
+            start(c) {
+              c.enqueue(text("two"));
+              c.close();
+            },
+          }),
       },
       {
         key: "cover",
@@ -57,27 +58,63 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
   assert.equal(out.cutAt, undefined);
 }
 
-// A 206 Response sets startOffset, size and the validator.
+// A lazy 206 at the promised offset streams; each id opens once.
 {
   fs.clearFetchStreams();
-  const response = new Response("world", {
-    status: 206,
-    headers: { "content-range": "bytes 6-10/11", etag: '"v1"', "content-type": "audio/mpeg" },
-  });
   const wire = fs.toWireFetch({
     ...base,
-    files: [{ key: "whole", role: "whole", body: response }],
+    files: [
+      {
+        key: "whole",
+        role: "whole",
+        startOffset: 6,
+        size: 11,
+        body: () =>
+          new Response("world", { status: 206, headers: { "content-range": "bytes 6-10/11" } }),
+      },
+    ],
   });
   const file = wire.files[0];
   assert.equal(file.startOffset, 6);
-  assert.equal(file.size, 11);
-  assert.equal(file.validator, '"v1"');
-  assert.equal(file.contentType, "audio/mpeg");
   assert.ok(file.body instanceof fs.FetchStreamRef);
   const stream = await fs.openFetchStream(file.body.id);
   assert.equal(await new Response(stream).text(), "world");
-  // Each id opens once.
   await assert.rejects(fs.openFetchStream(file.body.id), /no such fetched file stream/);
+}
+
+// An already-made Response or stream is refused: workerd cannot read it in
+// the later request that drains the file.
+{
+  fs.clearFetchStreams();
+  for (const body of [new Response("x"), new ReadableStream()]) {
+    assert.throws(
+      () => fs.prepareFetchReply({ ...base, files: [{ key: "whole", role: "whole", body }] }),
+      /return a function/,
+    );
+  }
+}
+
+// Reading one file keeps the rest of the reply alive past the original TTL.
+{
+  fs.clearFetchStreams();
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    const wire = fs.toWireFetch({
+      ...base,
+      files: [
+        { key: "part-0001", role: "part", body: text("a") },
+        { key: "part-0002", role: "part", body: text("b") },
+      ],
+    });
+    now += fs.FETCH_STREAM_TTL_MS - 1000;
+    await new Response(await fs.openFetchStream(wire.files[0].body.id)).text();
+    now += fs.FETCH_STREAM_TTL_MS - 1000;
+    assert.equal(await new Response(await fs.openFetchStream(wire.files[1].body.id)).text(), "b");
+  } finally {
+    Date.now = realNow;
+  }
 }
 
 // A lazy Response that starts elsewhere than promised, or fails, is refused.

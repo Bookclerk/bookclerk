@@ -36,7 +36,7 @@ def test_bodies_drain_in_order_and_lazy_ones_wait() -> None:
 
     async def cover() -> FakeResponse:
         calls.append(1)
-        return FakeResponse(b"jpeg")
+        return FakeResponse(b"jpeg", headers={"content-type": "image/jpeg"})
 
     out = run(
         drain_fetch(
@@ -64,22 +64,29 @@ def test_markers_are_plain_and_open_once() -> None:
         run(fs.open_fetch_stream(body["fetchStream"]))
 
 
-def test_a_206_response_sets_offset_size_and_validator() -> None:
-    response = FakeResponse(
-        b"world",
-        206,
-        {"Content-Range": "bytes 6-10/11", "ETag": '"v1"', "Content-Type": "audio/mpeg"},
-    )
+def test_an_already_made_response_is_refused() -> None:
+    with pytest.raises(PluginError, match="return a function"):
+        fs.prepare_fetch_reply(
+            {**BASE, "files": [{"key": "whole", "role": "whole", "body": FakeResponse(b"x")}]}
+        )
+
+
+def test_reading_one_file_keeps_the_rest_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(fs.time, "monotonic", lambda: now[0])
     marked = fs.prepare_fetch_reply(
-        {**BASE, "files": [{"key": "whole", "role": "whole", "body": response}]}
+        {
+            **BASE,
+            "files": [
+                {"key": "a", "role": "part", "body": b"a"},
+                {"key": "b", "role": "part", "body": b"b"},
+            ],
+        }
     )
-    file = marked["files"][0]
-    assert (file["startOffset"], file["size"], file["validator"], file["contentType"]) == (
-        6,
-        11,
-        '"v1"',
-        "audio/mpeg",
-    )
+    now[0] += fs.FETCH_STREAM_TTL_SECONDS - 1
+    run(fs.open_fetch_stream(marked["files"][0]["body"]["fetchStream"]))
+    now[0] += fs.FETCH_STREAM_TTL_SECONDS - 1
+    assert run(fs.open_fetch_stream(marked["files"][1]["body"]["fetchStream"])) == b"b"
 
 
 def test_bad_keys_and_failures_are_refused() -> None:
@@ -87,7 +94,6 @@ def test_bad_keys_and_failures_are_refused() -> None:
         [{"key": "Part 1", "role": "part", "body": b""}],
         [{"key": "a", "role": "part", "body": b""}, {"key": "a", "role": "part", "body": b""}],
         [{"key": f"p-{i}", "role": "part", "body": b""} for i in range(1025)],
-        [{"key": "a", "role": "part", "body": FakeResponse(b"", 404)}],
     ):
         with pytest.raises(PluginError):
             fs.prepare_fetch_reply({**BASE, "files": files})

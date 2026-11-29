@@ -3,12 +3,13 @@
  * the way a Worker returns a `Response`, and the host drains the bodies into
  * its own cache one file at a time, in list order.
  *
- * A file's `body` may be a `Response` (a `206` with `Content-Range` sets
- * `startOffset` and `size`; `ETag` or `Last-Modified` sets `validator`), a
- * `ReadableStream`, bytes, or a function returning one of those. A function
- * is called on the host's first read, so a guest can return
+ * A file's `body` is bytes, or a function returning a `Response`, a
+ * `ReadableStream` or bytes. The function is called on the host's first read
+ * of that file, inside the request that reads it, so a guest returns
  * `() => fetch(url, { headers: { Range } })` and nothing is transferred until
- * the host wants that file. This matches the Rust SDK's `FetchBody::lazy`
+ * the host wants that file. An already-made `Response` or stream is refused:
+ * workerd does not let one request read I/O another request opened, and the
+ * host reads each file in a later request than `fetchTitle`. This matches the Rust SDK's `FetchBody::lazy`
  * and the Python SDK's streamed fetch: the same keys, offsets and checks.
  *
  * @module
@@ -21,15 +22,18 @@ import type { FetchResume, FetchTitleParams, FetchedStream, PlainFetch } from ".
 /** A file body a storefront hands back, opened when the host first reads it. */
 export type FetchBodyValue = Response | ReadableStream<Uint8Array> | Uint8Array;
 
-/** A file body, or a function that makes one on the host's first read. */
-export type FetchBodySource = FetchBodyValue | (() => FetchBodyValue | Promise<FetchBodyValue>);
+/**
+ * A file body: bytes, or a function that makes the body on the host's first
+ * read (a `Response` there must be a `200`, or a `206` starting at the
+ * file's `startOffset`).
+ */
+export type FetchBodySource = Uint8Array | (() => FetchBodyValue | Promise<FetchBodyValue>);
 
 /** One file of a streamed fetch, as a storefront returns it. */
 export interface FetchedFile extends Omit<FetchedStream, "body" | "startOffset"> {
   /**
    * Byte offset of the file where `body` begins: `0` (the default) or the
-   * offset the host asked for in `FetchTitleParams.resume`. Read from the
-   * `Content-Range` of a `206` `Response` body when left out.
+   * offset the host asked for in `FetchTitleParams.resume`.
    */
   startOffset?: number;
   /** The file's bytes from `startOffset` to the end. */
@@ -129,6 +133,10 @@ export async function openFetchStream(id: string): Promise<ReadableStream<Uint8A
     throw PluginError.fromWire("not_found", "no such fetched file stream");
   }
   pending.delete(id);
+  // The host reads files one after another; while it is reading, the rest
+  // of the reply stays alive however long the earlier files took.
+  const expires = Date.now() + FETCH_STREAM_TTL_MS;
+  for (const other of pending.values()) other.expires = expires;
   const value = await entry.open();
   return bodyStream(value, entry.startOffset);
 }
@@ -311,13 +319,12 @@ export interface MarkedFetch extends Omit<PlainFetch, "files"> {
 
 /**
  * Storefront side: checks a streamed fetch, registers each body in this
- * isolate and replaces it with a marker. A `Response` body fills in
- * `startOffset`, `size`, `validator` and `contentType` the file left out.
+ * isolate and replaces it with a marker.
  *
  * @param fetched - What `fetchTitle` returned.
  * @returns The reply with markers.
- * @throws {PluginError} `invalid_params` for a bad or repeated key or too
- *   many files; `unavailable` for a `Response` that is not a body.
+ * @throws {PluginError} `invalid_params` for a bad or repeated key, too
+ *   many files, or an already-made `Response` or stream body.
  * @internal
  */
 export function prepareFetchReply(fetched: StreamedFetch): MarkedFetch {
@@ -335,38 +342,16 @@ export function prepareFetchReply(fetched: StreamedFetch): MarkedFetch {
     }
     seen.add(file.key);
     const { body, ...meta } = file;
-    let startOffset = file.startOffset ?? 0;
-    let size = file.size;
-    let validator = file.validator;
-    let contentType = file.contentType;
-    if (body instanceof Response) {
-      const begins = responseStart(body);
-      if (begins === undefined) {
-        void body.body?.cancel();
-        throw PluginError.fromWire("unavailable", `store answered HTTP ${body.status}`);
-      }
-      startOffset = file.startOffset ?? begins;
-      if (size === undefined) {
-        if (body.status === 206) {
-          size = parseContentRange(body.headers.get("content-range"))?.total;
-        } else {
-          const length = Number(body.headers.get("content-length") ?? NaN);
-          if (Number.isSafeInteger(length) && length >= 0) size = length;
-        }
-      }
-      validator ??= responseValidator(body);
-      contentType ??= body.headers.get("content-type") ?? undefined;
+    if (body instanceof Response || body instanceof ReadableStream) {
+      throw PluginError.fromWire(
+        "invalid_params",
+        `fetched file ${file.key}: return a function that makes the body, so it is opened when the host reads the file`,
+      );
     }
+    const startOffset = file.startOffset ?? 0;
     const open = typeof body === "function" ? body : (): FetchBodyValue => body;
     const ref = registerFetchStream(open, startOffset);
-    return {
-      ...meta,
-      startOffset,
-      size,
-      validator,
-      contentType,
-      body: { fetchStream: ref.id },
-    };
+    return { ...meta, startOffset, body: { fetchStream: ref.id } };
   });
   return { ...fetched, files: marked };
 }

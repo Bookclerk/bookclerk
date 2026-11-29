@@ -42,7 +42,7 @@ pub struct FetchScratch {
     /// Absolute folder this title's downloads go into.
     dir: PathBuf,
     /// Bytes the host already holds, by file key.
-    resume: HashMap<String, u64>,
+    resume: HashMap<String, (u64, Option<String>)>,
 }
 
 impl FetchScratch {
@@ -94,7 +94,7 @@ impl FetchScratch {
         let resume = params
             .resume
             .iter()
-            .map(|r| (r.key.clone(), r.offset))
+            .map(|r| (r.key.clone(), (r.offset, r.validator.clone())))
             .collect();
         Ok(Self { dir, resume })
     }
@@ -108,15 +108,17 @@ impl FetchScratch {
     /// Bytes of the file `key` the host already holds from an earlier attempt, if any.
     #[must_use]
     pub fn held(&self, key: &str) -> Option<u64> {
-        self.resume.get(key).copied()
+        self.resume.get(key).map(|(offset, _)| *offset)
     }
 
     /// Hands back one finished file in the scratch folder as a streamed reply file.
     ///
-    /// `size` is the file's length. When the host holds `offset` bytes of
-    /// `key` and `offset` is at most that length, the body starts there
-    /// (`start_offset = offset`); otherwise it starts at 0 and the host starts
-    /// the file over. The file is opened on the first pull and removed once
+    /// `size` is the file's length, and the validator is a token of that
+    /// length (`scratch-<size>`). When the host holds `offset` bytes of `key`
+    /// from an attempt with the same token and `offset` is at most the
+    /// length, the body starts there (`start_offset = offset`); otherwise it
+    /// starts at 0 and the host starts the file over, so a re-download that
+    /// changed is never spliced onto the old bytes. The file is opened on the first pull and removed once
     /// read to the end; a body dropped before the end leaves the file for the
     /// next attempt.
     ///
@@ -146,12 +148,17 @@ impl FetchScratch {
             )));
         }
         let size = std::fs::metadata(path)?.len();
-        let start_offset = self.held(key).filter(|&held| held <= size).unwrap_or(0);
+        let validator = format!("scratch-{size}");
+        let start_offset = match self.resume.get(key) {
+            Some((held, Some(echoed))) if *held <= size && *echoed == validator => *held,
+            _ => 0,
+        };
         Ok(FetchedStream {
             key: key.to_string(),
             role,
             size: Some(size),
             start_offset,
+            validator: Some(validator),
             body: scratch_body(path.to_path_buf(), start_offset),
             ..FetchedStream::default()
         })
@@ -376,18 +383,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_held_prefix_resumes_and_a_longer_one_restarts() {
+    async fn a_held_prefix_resumes_and_a_longer_or_changed_one_restarts() {
         let tmp = tempfile::tempdir().expect("tmp");
         let resume = vec![
             FetchResume {
                 key: "part-0001".into(),
                 offset: 6,
-                validator: None,
+                validator: Some("scratch-11".into()),
             },
             FetchResume {
                 key: "cover".into(),
                 offset: 99,
-                validator: None,
+                validator: Some("scratch-4".into()),
+            },
+            // Same offset, but the earlier file had another length.
+            FetchResume {
+                key: "part-0002".into(),
+                offset: 3,
+                validator: Some("scratch-12".into()),
             },
         ];
         let scratch = FetchScratch::open_in(tmp.path(), &params("t2", resume)).expect("open");
@@ -405,6 +418,13 @@ mod tests {
             .expect("file");
         assert_eq!(c.start_offset, 0);
         assert_eq!(drain(c).await, b"jpeg");
+        let changed = scratch.dir().join("c");
+        std::fs::write(&changed, b"hello world").expect("write");
+        let p2 = scratch
+            .file("part-0002", FetchedFileRole::Part, &changed)
+            .expect("file");
+        assert_eq!(p2.start_offset, 0, "a changed file starts over");
+        assert_eq!(p2.validator.as_deref(), Some("scratch-11"));
     }
 
     #[tokio::test]

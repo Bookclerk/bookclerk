@@ -1558,14 +1558,16 @@ validator differs starts over, and without one the host resumes only when
 
 Each SDK builds the body for you:
 
-- TypeScript: return `body` as a `Response` (a `206` with `Content-Range`
-  sets `startOffset` and `size`; `ETag` or `Last-Modified` sets
-  `validator`), a `ReadableStream`, bytes, or a function returning one,
-  called on the host's first read. `resumableBody(params, key, url)` makes
-  a lazy ranged `fetch` that continues where the host left off.
+- TypeScript: `body` is bytes, or a function returning a `Response` (a
+  `200`, or a `206` starting at the file's `startOffset`), a
+  `ReadableStream` or bytes. The function runs on the host's first read,
+  inside the request that reads the file; an already-made `Response` is
+  refused, because workerd does not let one request read I/O another
+  opened. `resumableBody(params, key, url)` makes a lazy ranged `fetch`
+  that continues where the host left off.
 - Python: the same shapes from `bookclerk_plugin_sdk.fetch_stream`
   (`resumable_body`), with JavaScript `Response` or `ReadableStream`
-  values from `js.fetch`.
+  values from `js.fetch` returned by the function.
 - Rust: `FetchBody::lazy` around an `AsyncRead`, or `FetchScratch::file`
   for a finished file in the guest's scratch folder (see the
   [Rust SDK](sdk/rust/README.md#returning-fetched-files)).

@@ -2,9 +2,11 @@
 
 A storefront returns each file with a ``body``, the way a Worker returns a
 ``Response``; the host drains the bodies into its own cache one file at a
-time, in list order. A ``body`` may be ``bytes``, a JavaScript ``Response``
-or ``ReadableStream`` (from ``js.fetch``), or a function (sync or async)
-returning one of those, which is called only when the host reads that file.
+time, in list order. A ``body`` is ``bytes``, or a function (sync or async)
+returning ``bytes`` or a JavaScript ``Response`` or ``ReadableStream`` (from
+``js.fetch``). The function is called only when the host reads that file,
+inside the request that reads it; an already-made ``Response`` is refused,
+because workerd does not let one request read I/O another request opened.
 
 The bodies stay in the storefront's isolate: :func:`prepare_fetch_reply`
 registers them and hands the adapter plain markers, and the adapter opens
@@ -90,6 +92,10 @@ async def open_fetch_stream(stream_id: str) -> Any:
     entry = _pending.pop(str(stream_id), None)
     if entry is None:
         raise PluginError("not_found", "no such fetched file stream")
+    # While the host reads one file, the rest of the reply stays alive.
+    expires = time.monotonic() + FETCH_STREAM_TTL_SECONDS
+    for key, (opener, _) in list(_pending.items()):
+        _pending[key] = (opener, expires)
     value = entry[0]()
     if inspect.isawaitable(value):
         value = await value
@@ -132,22 +138,6 @@ def _parse_content_range(value: str | None) -> tuple[int, int | None] | None:
     if end < start or (total is not None and end >= total):
         return None
     return start, total
-
-
-def _is_response(value: Any) -> bool:
-    """Whether ``value`` looks like a ``Response`` (has ``status`` and ``headers``).
-
-    Args:
-        value: Candidate body.
-
-    Returns:
-        ``True`` for a response-like object.
-    """
-    return (
-        not isinstance(value, (bytes, bytearray))
-        and hasattr(value, "status")
-        and hasattr(value, "headers")
-    )
 
 
 def _header(response: Any, name: str) -> str | None:
@@ -265,9 +255,6 @@ def resumable_body(
 def prepare_fetch_reply(fetched: dict[str, Any]) -> dict[str, Any]:
     """Check a streamed fetch, register each body and replace it with a marker.
 
-    A response body fills in ``startOffset``, ``size``, ``validator`` and
-    ``contentType`` the file left out.
-
     Args:
         fetched: What ``fetchTitle`` returned.
 
@@ -275,8 +262,8 @@ def prepare_fetch_reply(fetched: dict[str, Any]) -> dict[str, Any]:
         The reply with ``{"fetchStream": id}`` bodies.
 
     Raises:
-        PluginError: ``invalid_params`` for a bad or repeated key or too many
-            files; ``unavailable`` for a response that is not a body.
+        PluginError: ``invalid_params`` for a bad or repeated key, too many
+            files, or a body that is neither bytes nor a function.
     """
     files = list(fetched.get("files") or [])
     if len(files) > MAX_FETCHED_FILES:
@@ -293,27 +280,12 @@ def prepare_fetch_reply(fetched: dict[str, Any]) -> dict[str, Any]:
         out = {k: v for k, v in file.items() if k != "body" and v is not None}
         body = file.get("body")
         start = file.get("startOffset")
-        if _is_response(body):
-            begins = response_start(body)
-            if begins is None:
-                raise PluginError("unavailable", f"store answered HTTP {body.status}")
-            if start is None:
-                start = begins
-            if "size" not in out:
-                if int(body.status) == 206:
-                    parsed = _parse_content_range(_header(body, "content-range"))
-                    if parsed and parsed[1] is not None:
-                        out["size"] = parsed[1]
-                else:
-                    length = _header(body, "content-length")
-                    if length and length.isdigit():
-                        out["size"] = int(length)
-            validator = response_validator(body)
-            if "validator" not in out and validator:
-                out["validator"] = validator
-            content_type = _header(body, "content-type")
-            if "contentType" not in out and content_type:
-                out["contentType"] = content_type
+        if not callable(body) and not isinstance(body, (bytes, bytearray)):
+            raise PluginError(
+                "invalid_params",
+                f"fetched file {key}: return a function that makes the body, "
+                "so it is opened when the host reads the file",
+            )
         out["startOffset"] = int(start or 0)
         opener: Opener = body if callable(body) else (lambda value=body: value)
         out["body"] = {"fetchStream": register_fetch_stream(opener)}

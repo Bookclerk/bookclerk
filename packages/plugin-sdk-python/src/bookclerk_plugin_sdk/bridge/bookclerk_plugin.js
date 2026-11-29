@@ -740,6 +740,9 @@ async function openFetchStream(id) {
     throw PluginError.fromWire("not_found", "no such fetched file stream");
   }
   pending.delete(id);
+  const expires = Date.now() + FETCH_STREAM_TTL_MS;
+  for (const other of pending.values())
+    other.expires = expires;
   const value = await entry.open();
   return bodyStream(value, entry.startOffset);
 }
@@ -831,39 +834,13 @@ function prepareFetchReply(fetched) {
     }
     seen.add(file.key);
     const { body, ...meta } = file;
-    let startOffset = file.startOffset ?? 0;
-    let size = file.size;
-    let validator = file.validator;
-    let contentType = file.contentType;
-    if (body instanceof Response) {
-      const begins = responseStart(body);
-      if (begins === void 0) {
-        void body.body?.cancel();
-        throw PluginError.fromWire("unavailable", `store answered HTTP ${body.status}`);
-      }
-      startOffset = file.startOffset ?? begins;
-      if (size === void 0) {
-        if (body.status === 206) {
-          size = parseContentRange(body.headers.get("content-range"))?.total;
-        } else {
-          const length = Number(body.headers.get("content-length") ?? NaN);
-          if (Number.isSafeInteger(length) && length >= 0)
-            size = length;
-        }
-      }
-      validator ??= responseValidator(body);
-      contentType ??= body.headers.get("content-type") ?? void 0;
+    if (body instanceof Response || body instanceof ReadableStream) {
+      throw PluginError.fromWire("invalid_params", `fetched file ${file.key}: return a function that makes the body, so it is opened when the host reads the file`);
     }
+    const startOffset = file.startOffset ?? 0;
     const open = typeof body === "function" ? body : () => body;
     const ref = registerFetchStream(open, startOffset);
-    return {
-      ...meta,
-      startOffset,
-      size,
-      validator,
-      contentType,
-      body: { fetchStream: ref.id }
-    };
+    return { ...meta, startOffset, body: { fetchStream: ref.id } };
   });
   return { ...fetched, files: marked };
 }

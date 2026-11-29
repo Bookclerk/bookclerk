@@ -344,8 +344,9 @@ async function handleRoute(request, env, url) {
       const result = await adapterMethod(plugin, "openFetchStream")(id);
       return new Response(result.body);
     } catch (err) {
+      // Never 200: the launcher would store an error envelope as file bytes.
       const { code, message } = catchErr(err);
-      return errJson(null, code, message);
+      return errJson(null, code, message, code === "not_found" ? 404 : 502);
     }
   }
 
