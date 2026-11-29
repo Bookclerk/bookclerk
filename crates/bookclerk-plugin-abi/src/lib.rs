@@ -77,6 +77,7 @@ pub mod db_stream;
 pub mod db_value;
 pub mod error;
 pub mod event_read;
+pub mod fetch_stream;
 mod features;
 pub mod generated;
 pub mod guest_sql;
@@ -182,6 +183,7 @@ pub use event_read::{
     EventReadPage, EventReadQuery, EventReadRequest, EventReadStart, MAX_CURSOR_CREATED_AT_BYTES,
     MAX_CURSOR_EVENT_ID_BYTES,
 };
+pub use fetch_stream::{FetchBody, FetchOpenFuture, FetchReader, FetchedStream, PlainFetch};
 pub use generated::*;
 pub use guest_sql::{
     authorize_guest_sql_policy, guest_statement_kind, is_reserved_binding_name,
@@ -285,13 +287,14 @@ pub use limits::{
     MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_AUTO_RESPONSES, MAX_SOCKET_AUTO_RESPONSE_BYTES,
     MAX_SOCKET_FRAME_BYTES, MAX_SOCKET_HEADERS, MAX_SOCKET_SERVER_NAME_BYTES,
     MAX_SOCKET_TRUST_ANCHORS, MAX_SOCKET_TRUST_ANCHOR_BYTES, MAX_SOCKET_URL_BYTES,
+    MAX_FETCHED_FILES, MAX_FETCH_KEY_BYTES, MAX_FETCH_VALIDATOR_BYTES,
     MAX_STREAM_WINDOW_BYTES, MAX_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_HEADERS,
     MAX_WEBHOOK_HEADER_VALUE_BYTES, MAX_WEBHOOK_LEASE_ID_BYTES, MAX_WEBHOOK_NAME_BYTES,
     MAX_WEBHOOK_PULL_BATCH, MAX_WEBHOOK_VISIBILITY_MS, PRODUCT_API_VERSION,
 };
 pub use media::{
     check_record_kinds, decode_plain_fetch_bytes, encode_plain_fetch_bytes, media_support_is_empty,
-    same_media_support, validate_fetched_paths, validate_media_support, validate_plain_fetch,
+    same_media_support, valid_fetch_key, validate_media_support, validate_plain_fetch,
     FetchError, MediaError,
 };
 pub use metadata_files::{

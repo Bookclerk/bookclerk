@@ -14,7 +14,7 @@ use crate::generated::{
     MetadataChapters, MetadataChaptersParams, MetadataFileParseParams, MetadataFileParsed,
     MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams, MetadataRecord,
     MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
-    NotifyValidateParams, NotifyValidated, OriginHeader, PlainFetch, PluginEvent, ProvisionRequest,
+    NotifyValidateParams, NotifyValidated, OriginHeader, PluginEvent, ProvisionRequest,
     Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
     PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
     RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
@@ -22,6 +22,7 @@ use crate::generated::{
     SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest, WebhookDelivered,
     WebhookPullPage, WebhookPullRequest,
 };
+use crate::PlainFetch;
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
     ListPage, ObjectMetadata, PluginDescribe, PutResult, WriteOptions,

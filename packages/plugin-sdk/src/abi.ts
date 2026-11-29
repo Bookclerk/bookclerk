@@ -67,6 +67,15 @@ export const MAX_EVENT_PAYLOAD_BYTES = 65536 as const;
  */
 export const MAX_KV_VALUE_BYTES = 1048576 as const;
 
+/** Most files in one `PlainFetch.files` list; the host refuses more. */
+export const MAX_FETCHED_FILES = 1024 as const;
+
+/** Longest `FetchedStream.key` / `FetchResume.key`, in bytes. */
+export const MAX_FETCH_KEY_BYTES = 64 as const;
+
+/** Longest `FetchedStream.validator` / `FetchResume.validator`, in bytes. */
+export const MAX_FETCH_VALIDATOR_BYTES = 256 as const;
+
 /** Most URLs in one `MediaDownloader.downloadMedia` call. */
 export const MAX_DOWNLOAD_URLS = 32 as const;
 

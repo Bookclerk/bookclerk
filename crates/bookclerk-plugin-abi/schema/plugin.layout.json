@@ -7054,6 +7054,43 @@
         }
       ]
     },
+    "FetchResume": {
+      "name": "FetchResume",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "key",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "offset",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "validator",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
     "FetchTitleParams": {
       "name": "FetchTitleParams",
       "file": "plugin.capnp",
@@ -7090,51 +7127,55 @@
           "offset": 2
         },
         {
-          "name": "cacheDir",
-          "codeOrder": 3,
-          "discriminantValue": null,
-          "type": {
-            "kind": "text"
-          },
-          "offset": 3
-        },
-        {
           "name": "credentials",
-          "codeOrder": 4,
+          "codeOrder": 3,
           "discriminantValue": null,
           "type": {
             "kind": "data"
           },
-          "offset": 4
+          "offset": 3
         },
         {
           "name": "sourceConfig",
-          "codeOrder": 5,
+          "codeOrder": 4,
           "discriminantValue": null,
           "type": {
             "kind": "struct",
             "name": "ExtensibleConfig"
           },
-          "offset": 5
+          "offset": 4
         },
         {
           "name": "fetch",
-          "codeOrder": 6,
+          "codeOrder": 5,
           "discriminantValue": null,
           "type": {
             "kind": "struct",
             "name": "FetchOptions"
           },
-          "offset": 6
+          "offset": 5
         },
         {
           "name": "refreshKeptElsewhere",
-          "codeOrder": 7,
+          "codeOrder": 6,
           "discriminantValue": null,
           "type": {
             "kind": "bool"
           },
           "offset": 0
+        },
+        {
+          "name": "resume",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "FetchResume"
+            }
+          },
+          "offset": 6
         }
       ]
     },
@@ -7168,16 +7209,16 @@
         }
       ]
     },
-    "FetchedFile": {
-      "name": "FetchedFile",
+    "FetchedStream": {
+      "name": "FetchedStream",
       "file": "plugin.capnp",
-      "dataWords": 2,
-      "pointerCount": 3,
+      "dataWords": 4,
+      "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
         {
-          "name": "path",
+          "name": "key",
           "codeOrder": 0,
           "discriminantValue": null,
           "type": {
@@ -7221,6 +7262,43 @@
             "kind": "uint64"
           },
           "offset": 1
+        },
+        {
+          "name": "size",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 2
+        },
+        {
+          "name": "startOffset",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 3
+        },
+        {
+          "name": "body",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "interface",
+            "name": "ByteSource"
+          },
+          "offset": 3
+        },
+        {
+          "name": "validator",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
         }
       ]
     },
@@ -13175,7 +13253,7 @@
             "kind": "list",
             "element": {
               "kind": "struct",
-              "name": "FetchedFile"
+              "name": "FetchedStream"
             }
           },
           "offset": 0
@@ -20221,6 +20299,21 @@
       "name": "maxEventPayloadBytes",
       "file": "plugin.capnp",
       "value": 65536
+    },
+    "maxFetchKeyBytes": {
+      "name": "maxFetchKeyBytes",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxFetchValidatorBytes": {
+      "name": "maxFetchValidatorBytes",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxFetchedFiles": {
+      "name": "maxFetchedFiles",
+      "file": "plugin.capnp",
+      "value": 1024
     },
     "maxIdentifierBytes": {
       "name": "maxIdentifierBytes",

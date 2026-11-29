@@ -1802,7 +1802,7 @@ export interface ContentSource {
    */
   scan(params: ScanParams): Promise<ScanReply>;
   /**
-   * Download and decrypt one title into `cacheDir`.
+   * Download and decrypt one title, streaming each file to the host.
    *
    * @param params - Title, credentials, and fetch options.
    * @returns {@link FetchTitleReply}
@@ -2907,9 +2907,10 @@ export interface FetchOptions {
 }
 
 /**
- * Params of `ContentSource.fetchTitle`. The plugin writes media under
- * `cacheDir` and returns plain (DRM-free) paths. The host injects
- * credentials; guests must not open `library.db` or `master.key`.
+ * Params of `ContentSource.fetchTitle`. The plugin answers with plain
+ * (DRM-free) streams, which the host drains into its own work folder. The
+ * host injects credentials; guests must not open `library.db` or
+ * `master.key`.
  */
 export interface FetchTitleParams {
   /** Scoped plugin data directory. */
@@ -2918,8 +2919,6 @@ export interface FetchTitleParams {
   accountId: string;
   /** Library / storefront title id to download. */
   titleId: string;
-  /** Absolute path the guest should write media into (jail-granted TMPDIR). */
-  cacheDir: string;
   /**
    * Host-loaded credential blob for this account; empty when unavailable.
    * Omitted when absent (wire zero value).
@@ -2931,30 +2930,26 @@ export interface FetchTitleParams {
   fetch: FetchOptions;
   /** As `AccountCredential.refreshKeptElsewhere`, for `credentials`. */
   refreshKeptElsewhere: boolean;
+  /**
+   * Bytes the host already holds from an earlier attempt at this title, per
+   * file key. Empty on a fresh start. The guest may begin those files'
+   * bodies at the given offsets (`FetchedStream.startOffset`).
+   */
+  resume: FetchResume[];
 }
 
-/** One file `fetchTitle` wrote under the cache directory. */
-export interface FetchedFile {
-  /** Absolute path to the file under `cacheDir`. */
-  path: string;
-  /** What the file is to the edition. */
-  role: FetchedFileRole;
+/** How far an earlier attempt got with one file (`FetchTitleParams.resume`). */
+export interface FetchResume {
+  /** The file's `FetchedStream.key` from the earlier attempt. */
+  key: string;
+  /** Bytes of the file the host holds, from the start of the file. */
+  offset: number;
   /**
-   * MIME type when the guest knows it (`audio/mp4`, `application/epub+zip`,
-   * `image/jpeg`); the host sniffs the file either way.
+   * The earlier attempt's `FetchedStream.validator`, echoed; empty when it
+   * had none. A guest whose current validator differs restarts the file.
    * Omitted when absent (wire zero value).
    */
-  contentType?: string;
-  /**
-   * Part title (disc or chapter label), for a `part`.
-   * Omitted when absent (wire zero value).
-   */
-  title?: string;
-  /**
-   * Playing time of the file in milliseconds, for audio, when known.
-   * Omitted when absent (wire zero value).
-   */
-  durationMs?: number;
+  validator?: string;
 }
 
 /** One chapter marker of a fetched title. */
@@ -2964,48 +2959,6 @@ export interface ChapterMarker {
   /** Chapter start offset in milliseconds from the beginning of the title. */
   startMs: number;
 }
-
-/**
- * Plain (DRM-free) fetch result. Sources always return decrypted media; DRM
- * guests decrypt before responding.
- */
-export interface PlainFetch {
-  /**
-   * Carrier of what was fetched. Must be one of the storefront's declared
-   * `MediaSupport.fetches`; `unspecified` is refused.
-   */
-  mediaKind: MediaKind;
-  /**
-   * The files the guest wrote under the cache directory: the edition's
-   * ordered `part`s or one `whole` file, plus an optional `cover`.
-   */
-  files: FetchedFile[];
-  /** Chapter markers; empty when unknown. */
-  chapters: ChapterMarker[];
-  /**
-   * Companion PDF download URL when the store exposes one; the host
-   * downloads it itself.
-   * Omitted when absent (wire zero value).
-   */
-  pdfUrl?: string;
-  /**
-   * The account's credentials as the guest holds them after refreshing them
-   * during the fetch, as in `ScanPage.refreshedCredentials`. Empty when
-   * nothing changed.
-   * Omitted when absent (wire zero value).
-   */
-  refreshedCredentials?: Uint8Array;
-  /**
-   * What `chapters` marks. The host ranks literary chapters above track
-   * boundaries when it decides an edition's chapters.
-   */
-  chapterKind: ChapterKind;
-}
-
-/** Result union of `ContentSource.fetchTitle`. */
-export type FetchTitleReply =
-  | { kind: "ok"; value: PlainFetch } // Success: plain media paths.
-  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Success payload of `ContentSource.listAccounts`. */
 export interface SourceAccounts {
@@ -5162,6 +5115,108 @@ export interface EventAckParams {
   /** `ExternalUser.externalUserId` of each user the host passed on. */
   externalUserIds: string[];
 }
+
+/**
+ * One file of a fetched title, streamed to the host. The host drains the
+ * files one at a time in list order, each to `done`, so a guest holds at
+ * most one open transfer.
+ */
+export interface FetchedStream {
+  /**
+   * Stable name of the file across attempts at the same title (`part-003`,
+   * `cover`): 1 to `maxFetchKeyBytes` of `[a-z0-9-]`, unique in the list,
+   * never a path. The host names its own files and refuses the whole reply
+   * on a bad or repeated key.
+   */
+  key: string;
+  /** What the file is to the edition. */
+  role: FetchedFileRole;
+  /**
+   * MIME type when the guest knows it (`audio/mp4`, `application/epub+zip`,
+   * `image/jpeg`); the host sniffs the file either way.
+   * Omitted when absent (wire zero value).
+   */
+  contentType?: string;
+  /**
+   * Part title (disc or chapter label), for a `part`.
+   * Omitted when absent (wire zero value).
+   */
+  title?: string;
+  /**
+   * Playing time of the file in milliseconds, for audio, when known.
+   * Omitted when absent (wire zero value).
+   */
+  durationMs?: number;
+  /**
+   * Total length of the file in bytes, when known. The host refuses a file
+   * larger than its remaining scratch budget before reading it, and treats
+   * a body that ends short of it as a retryable failure.
+   * Omitted when absent (wire zero value).
+   */
+  size?: number;
+  /**
+   * Byte offset of the file where `body` begins: `0`, or the offset the
+   * host asked for in `FetchTitleParams.resume`. The host refuses any other
+   * value; `0` for a file it asked to resume restarts that file.
+   */
+  startOffset: number;
+  /**
+   * The file's bytes from `startOffset` to the end. Lazy: the guest starts
+   * the transfer on the first `pull`.
+   * Null when the guest does not export this capability.
+   */
+  body?: ByteSource | null;
+  /**
+   * Version of the file at the store (an ETag, a Last-Modified value, or a
+   * guest-chosen token), at most `maxFetchValidatorBytes`; empty when
+   * unknown. Echoed in the next attempt's `FetchResume.validator`. Without
+   * one, the host resumes only when `size` matches the earlier attempt's.
+   * Omitted when absent (wire zero value).
+   */
+  validator?: string;
+}
+
+/**
+ * Plain (DRM-free) fetch result. Sources always return decrypted media; DRM
+ * guests decrypt before responding.
+ */
+export interface PlainFetch {
+  /**
+   * Carrier of what was fetched. Must be one of the storefront's declared
+   * `MediaSupport.fetches`; `unspecified` is refused.
+   */
+  mediaKind: MediaKind;
+  /**
+   * The title's files, streamed: the edition's ordered `part`s or one
+   * `whole` file, plus an optional `cover`, at most `maxFetchedFiles`.
+   */
+  files: FetchedStream[];
+  /** Chapter markers; empty when unknown. */
+  chapters: ChapterMarker[];
+  /**
+   * Companion PDF download URL when the store exposes one; the host
+   * downloads it itself.
+   * Omitted when absent (wire zero value).
+   */
+  pdfUrl?: string;
+  /**
+   * The account's credentials as the guest holds them after refreshing them
+   * during the fetch, as in `ScanPage.refreshedCredentials`. Empty when
+   * nothing changed.
+   * Omitted when absent (wire zero value).
+   */
+  refreshedCredentials?: Uint8Array;
+  /**
+   * What `chapters` marks. The host ranks literary chapters above track
+   * boundaries when it decides an edition's chapters.
+   */
+  chapterKind: ChapterKind;
+}
+
+/** Result union of `ContentSource.fetchTitle`. */
+export type FetchTitleReply =
+  | { kind: "ok"; value: PlainFetch } // Success: plain media streams.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** One typed SQL cell or bind parameter. */
 export type DbValue =
