@@ -571,6 +571,13 @@ paths = ["crates/bookclerk-plugins/**/plugin.toml", "examples/**/plugin.toml"]
 checks = ["plugin_sdk_abi", "python_sdk"]
 
 [[check_input]]
+# The store-answer seeds (`fetch_answer`) are replayed by the TS SDK's
+# `test:fetch-stream` and the Python SDK's `test_fetch_stream.py`; no crate
+# reads them.
+paths = ["fuzz/corpus/fetch_answer/**"]
+checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
 # The shared email library (`@bookclerk/email`) is bundled into the email
 # guest and tested by its suite.
 paths = ["packages/email/**"]

@@ -42,8 +42,8 @@ MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES
 """Most bodies one isolate holds waiting for the host."""
 
 _KEY = re.compile(r"[a-z0-9-]+")
-_CONTENT_RANGE = re.compile(r"^bytes (\d{1,15})-(\d{1,15})/(\d{1,15}|\*)$")
-_UNSATISFIED_RANGE = re.compile(r"^bytes \*/(\d{1,15})$")
+_CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,15})-([0-9]{1,15})/([0-9]{1,15}|\*)")
+_UNSATISFIED_RANGE = re.compile(r"bytes \*/([0-9]{1,15})")
 
 Opener = Callable[[], Any]
 """Makes one body (may return an awaitable)."""
@@ -222,7 +222,10 @@ def is_valid_fetch_key(key: str) -> bool:
 
 
 def _parse_content_range(value: str | None) -> tuple[int, int, int | None] | None:
-    """Parse ``bytes start-end/total``.
+    """Parse ``bytes start-end/total`` (or ``/*``).
+
+    Only spaces and tabs around the value are dropped, and numbers are 1 to
+    15 ASCII digits, as the TypeScript SDK reads them.
 
     Args:
         value: Header value.
@@ -232,7 +235,7 @@ def _parse_content_range(value: str | None) -> tuple[int, int, int | None] | Non
     """
     if not value:
         return None
-    m = _CONTENT_RANGE.match(value.strip())
+    m = _CONTENT_RANGE.fullmatch(value.strip(" \t"))
     if not m:
         return None
     start, end = int(m.group(1)), int(m.group(2))
@@ -240,6 +243,19 @@ def _parse_content_range(value: str | None) -> tuple[int, int, int | None] | Non
     if end < start or (total is not None and end >= total):
         return None
     return start, end, total
+
+
+def _parse_unsatisfied_range(value: str | None) -> int | None:
+    """Parse the ``bytes */<length>`` ``Content-Range`` of a ``416``.
+
+    Args:
+        value: Header value.
+
+    Returns:
+        The length, or ``None`` when malformed.
+    """
+    m = _UNSATISFIED_RANGE.fullmatch((value or "").strip(" \t"))
+    return int(m.group(1)) if m else None
 
 
 def _header(response: Any, name: str) -> str | None:
@@ -256,62 +272,66 @@ def _header(response: Any, name: str) -> str | None:
     return None if value is None else str(value)
 
 
-def response_start(response: Any) -> int | None:
-    """Where a response body begins: 0 for 200, the range start for 206.
+def answer_step(
+    status: int,
+    content_range: str | None,
+    answer_validator: str | None,
+    start_offset: int,
+    validator: str | None = None,
+) -> dict[str, Any]:
+    """Decide what to do with a store's answer to a body request (sans-IO).
+
+    The same rules as the TypeScript SDK's ``answerStep``, in order:
+
+    1. A ``416`` with ``Content-Range: bytes */<start_offset>`` for a resumed
+       request is ``empty``: the host already holds the whole file.
+    2. Only a ``200`` (from byte 0) or a ``206`` with a valid
+       ``bytes start-end/total`` range carries a body; anything else fails.
+    3. A ``206`` must run to the file's end (``end + 1 == total``, or a
+       total of ``*``).
+    4. A body from byte 0 for a resumed request whose validator equals the
+       reply's (or neither has one) is the same file again: ``skip`` the
+       bytes the host holds.
+    5. Otherwise the body must start exactly at ``start_offset``.
 
     Args:
-        response: The store's answer.
-
-    Returns:
-        The offset, or ``None`` when the answer is not a body.
-    """
-    status = int(response.status)
-    if status == 200:
-        return 0
-    if status == 206:
-        parsed = _parse_content_range(_header(response, "content-range"))
-        return parsed[0] if parsed else None
-    return None
-
-
-def response_reaches_end(response: Any) -> bool:
-    """Whether a ``206`` runs to the end of the file.
-
-    Its range must end at the last byte of the stated total: a body is the
-    file's whole suffix, not a shorter range a server chose to send. A
-    ``200``, or a total of ``*``, counts.
-
-    Args:
-        response: The store's answer.
-
-    Returns:
-        ``False`` when the range stops before the stated end.
-    """
-    if int(response.status) != 206:
-        return True
-    parsed = _parse_content_range(_header(response, "content-range"))
-    return parsed is not None and (parsed[2] is None or parsed[1] + 1 == parsed[2])
-
-
-def _response_ends_at(response: Any, start_offset: int) -> bool:
-    """Whether a 416 says the file ends exactly where the host's copy does.
-
-    A resumed request from a file's end is unsatisfiable, so the store
-    answers ``416`` with ``Content-Range: bytes */<length>``. When that
-    length is the promised offset the host already holds the whole file,
-    and the body is empty rather than a failure.
-
-    Args:
-        response: The store's answer.
+        status: HTTP status.
+        content_range: The ``Content-Range`` value as sent, or ``None``.
+        answer_validator: The answer's validator (``response_validator``).
         start_offset: Offset the reply promised.
+        validator: The file's validator in the reply, if any.
 
     Returns:
-        ``True`` when nothing is left to read.
+        ``{"kind": "body"}``, ``{"kind": "skip", "count": n}``,
+        ``{"kind": "empty"}`` or ``{"kind": "fail", "message": why}``.
     """
-    if int(response.status) != 416 or start_offset <= 0:
-        return False
-    m = _UNSATISFIED_RANGE.match((_header(response, "content-range") or "").strip())
-    return bool(m) and int(m.group(1)) == start_offset
+    if (
+        status == 416
+        and start_offset > 0
+        and _parse_unsatisfied_range(content_range) == start_offset
+    ):
+        return {"kind": "empty"}
+    begins = 0
+    if status == 206:
+        parsed = _parse_content_range(content_range)
+        if parsed is None:
+            return {"kind": "fail", "message": "store answered HTTP 206 with a bad Content-Range"}
+        if parsed[2] is not None and parsed[1] + 1 != parsed[2]:
+            return {
+                "kind": "fail",
+                "message": f"store answered {content_range}, not the rest of the file",
+            }
+        begins = parsed[0]
+    elif status != 200:
+        return {"kind": "fail", "message": f"store answered HTTP {status}"}
+    if begins == 0 and start_offset > 0 and answer_validator == validator:
+        return {"kind": "skip", "count": start_offset}
+    if begins != start_offset:
+        return {
+            "kind": "fail",
+            "message": f"store answered from byte {begins}, not the promised {start_offset}",
+        }
+    return {"kind": "body"}
 
 
 def response_validator(response: Any) -> str | None:

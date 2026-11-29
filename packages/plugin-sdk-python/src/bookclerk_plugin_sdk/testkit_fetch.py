@@ -16,12 +16,10 @@ from typing import Any
 
 from .fetch_stream import (
     _header,
-    _response_ends_at,
+    answer_step,
     open_fetch_stream,
     prepare_fetch_reply,
     release_fetch_streams,
-    response_reaches_end,
-    response_start,
     response_validator,
 )
 from .workerd import PluginError
@@ -78,28 +76,25 @@ def _bytes_of(value: Any, start_offset: int, validator: str | None = None) -> by
     """
     if isinstance(value, (bytes, bytearray)):
         return bytes(value)
-    if _response_ends_at(value, start_offset):
+    step = answer_step(
+        int(value.status),
+        _header(value, "content-range"),
+        response_validator(value),
+        start_offset,
+        validator,
+    )
+    if step["kind"] == "empty":
         return b""
-    begins = response_start(value)
-    if begins is None:
-        raise PluginError("unavailable", f"store answered HTTP {value.status}")
-    if not response_reaches_end(value):
-        raise PluginError(
-            "unavailable",
-            f"store answered {_header(value, 'content-range')}, not the rest of the file",
-        )
-    if begins == 0 and start_offset > 0 and response_validator(value) == validator:
-        body = bytes(value.body)
-        if len(body) < start_offset:
+    if step["kind"] == "fail":
+        raise PluginError("unavailable", step["message"])
+    body = bytes(value.body)
+    if step["kind"] == "skip":
+        if len(body) < step["count"]:
             raise PluginError(
-                "unavailable", f"store sent {len(body)} of the {start_offset} bytes the host holds"
+                "unavailable", f"store sent {len(body)} of the {step['count']} bytes the host holds"
             )
-        return body[start_offset:]
-    if begins != start_offset:
-        raise PluginError(
-            "unavailable", f"store answered from byte {begins}, not the promised {start_offset}"
-        )
-    return bytes(value.body)
+        return body[step["count"] :]
+    return body
 
 
 async def drain_fetch(fetched: dict[str, Any], cut: tuple[str, int] | None = None) -> DrainedFetch:

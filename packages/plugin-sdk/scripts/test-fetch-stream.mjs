@@ -492,4 +492,169 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
   fs.clearFetchStreams();
 }
 
+// The store-answer boundary (`fetch_answer` in docs/contributing/fuzzing.md):
+// every seed in fuzz/corpus/fetch_answer/ gives its named step, and random
+// answers mutated from the seeds give the step an independent reading of
+// the rules works out without regular expressions. `FUZZ_ITERATIONS` sets
+// the number of random answers (default 20000) and `FUZZ_SEED` the
+// generator seed (default: a fixed seed, so pull request runs repeat).
+{
+  const corpusDir = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "../../../fuzz/corpus/fetch_answer",
+  );
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const seeds = readdirSync(corpusDir)
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .map((name) => ({ name, ...JSON.parse(readFileSync(join(corpusDir, name), "utf8")) }));
+  assert.ok(seeds.length >= 25, "fetch_answer corpus is incomplete");
+
+  const isDigits = (t) =>
+    t.length >= 1 && t.length <= 15 && [...t].every((c) => c >= "0" && c <= "9");
+  const trim = (v) => {
+    let a = 0;
+    let b = v.length;
+    while (a < b && (v[a] === " " || v[a] === "\t")) a += 1;
+    while (b > a && (v[b - 1] === " " || v[b - 1] === "\t")) b -= 1;
+    return v.slice(a, b);
+  };
+  const oracleRange = (value) => {
+    if (!value) return undefined;
+    const v = trim(value);
+    if (!v.startsWith("bytes ")) return undefined;
+    const parts = v.slice(6).split("/");
+    if (parts.length !== 2) return undefined;
+    const span = parts[0].split("-");
+    if (span.length !== 2 || !isDigits(span[0]) || !isDigits(span[1])) return undefined;
+    if (parts[1] !== "*" && !isDigits(parts[1])) return undefined;
+    const start = BigInt(span[0]);
+    const end = BigInt(span[1]);
+    const total = parts[1] === "*" ? undefined : BigInt(parts[1]);
+    if (end < start || (total !== undefined && end >= total)) return undefined;
+    return { start, end, total };
+  };
+  const oracleHeld = (value) => {
+    const v = trim(value ?? "");
+    if (!v.startsWith("bytes */")) return undefined;
+    const n = v.slice(8);
+    return isDigits(n) ? BigInt(n) : undefined;
+  };
+  const oracle = ({ status, contentRange, answerValidator, startOffset, validator }) => {
+    const offset = BigInt(startOffset);
+    if (status === 416 && offset > 0n && oracleHeld(contentRange) === offset)
+      return { kind: "empty" };
+    let begins = 0n;
+    if (status === 206) {
+      const range = oracleRange(contentRange);
+      if (!range) return { kind: "fail" };
+      if (range.total !== undefined && range.end + 1n !== range.total) return { kind: "fail" };
+      begins = range.start;
+    } else if (status !== 200) {
+      return { kind: "fail" };
+    }
+    if (
+      begins === 0n &&
+      offset > 0n &&
+      (answerValidator ?? undefined) === (validator ?? undefined)
+    ) {
+      return { kind: "skip", count: startOffset };
+    }
+    return begins === offset ? { kind: "body" } : { kind: "fail" };
+  };
+  const run = (c) =>
+    fs.answerStep(
+      { status: c.status, contentRange: c.contentRange, validator: c.answerValidator ?? undefined },
+      c.startOffset,
+      c.validator ?? undefined,
+    );
+  const same = (got, want) =>
+    got.kind === want.kind && (want.kind !== "skip" || got.count === want.count);
+
+  for (const seed of seeds) {
+    const got = run(seed);
+    assert.equal(got.kind, seed.step, seed.name);
+    if (seed.step === "skip") assert.equal(got.count, seed.count, seed.name);
+    assert.ok(same(got, oracle(seed)), `${seed.name}: oracle disagrees`);
+  }
+
+  // mulberry32: a seeded generator whose low bits are as random as its high ones.
+  let state = Number(process.env.FUZZ_SEED ?? 20261129) | 0;
+  const rand = (n) => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const alphabet = [
+    "0",
+    "1",
+    "9",
+    "-",
+    "/",
+    "*",
+    " ",
+    "\t",
+    "\n",
+    "b",
+    "s",
+    "١",
+    "+",
+    "e",
+    ".",
+    "\u00a0",
+    "\x1c",
+  ];
+  const mutate = (text) => {
+    const chars = [...text];
+    for (let i = rand(4); i >= 0; i -= 1) {
+      const at = rand(chars.length + 1);
+      const op = rand(3);
+      if (op === 0) chars.splice(at, 0, alphabet[rand(alphabet.length)]);
+      else if (op === 1) chars.splice(at, 1);
+      else chars[at] = alphabet[rand(alphabet.length)];
+    }
+    return chars.join("");
+  };
+  const statuses = [200, 206, 206, 206, 416, 416, 403, 500, 0];
+  const validators = [null, '"a"', '"b"'];
+  const kinds = new Set();
+  const iterations = Number(process.env.FUZZ_ITERATIONS ?? 20000);
+  for (let i = 0; i < iterations; i += 1) {
+    const seed = seeds[rand(seeds.length)];
+    const offsets = [0, 1, 5, 9, 10, 100, 999999999999998, seed.startOffset];
+    const off = offsets[rand(offsets.length)];
+    const ranges = [
+      seed.contentRange,
+      `bytes ${rand(12)}-${rand(12)}/${rand(14)}`,
+      `bytes */${rand(12)}`,
+      `bytes */${off}`,
+      `bytes ${off}-${off + rand(3)}/${off + rand(4)}`,
+      `bytes 0-${off + rand(3)}/${rand(2) ? "*" : off + rand(4)}`,
+    ];
+    let contentRange = ranges[rand(ranges.length)];
+    if (contentRange !== null && rand(2) === 0) contentRange = mutate(contentRange);
+    const c = {
+      status: rand(3) === 0 ? statuses[rand(statuses.length)] : seed.status,
+      contentRange,
+      answerValidator: validators[rand(3)],
+      startOffset: rand(4) === 0 ? offsets[rand(offsets.length)] : off,
+      validator: validators[rand(3)],
+    };
+    const got = run(c);
+    const want = oracle(c);
+    assert.ok(
+      same(got, want),
+      `${JSON.stringify(c)}: got ${JSON.stringify(got)}, oracle ${JSON.stringify(want)}`,
+    );
+    if (got.kind === "fail") assert.equal(typeof got.message, "string");
+    kinds.add(got.kind);
+  }
+  assert.deepEqual(
+    [...kinds].sort(),
+    ["body", "empty", "fail", "skip"],
+    "random answers reach every step",
+  );
+}
+
 console.log("fetch-stream: ok");

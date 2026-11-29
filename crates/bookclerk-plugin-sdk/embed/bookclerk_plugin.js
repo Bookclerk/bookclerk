@@ -781,27 +781,23 @@ function bodyStream(value, startOffset, validator) {
     return new Response(value).body ?? emptyStream();
   }
   if (value instanceof Response) {
-    if (endsAt(value, startOffset)) {
-      void value.body?.cancel();
-      return emptyStream();
+    const step = answerStep({
+      status: value.status,
+      contentRange: value.headers.get("content-range"),
+      validator: responseValidator(value)
+    }, startOffset, validator);
+    switch (step.kind) {
+      case "body":
+        return value.body ?? emptyStream();
+      case "skip":
+        return skipBytes(value.body ?? emptyStream(), step.count);
+      case "empty":
+        void value.body?.cancel();
+        return emptyStream();
+      case "fail":
+        void value.body?.cancel();
+        throw PluginError.fromWire("unavailable", step.message);
     }
-    const begins = responseStart(value);
-    if (begins === void 0) {
-      void value.body?.cancel();
-      throw PluginError.fromWire("unavailable", `store answered HTTP ${value.status}`);
-    }
-    if (!reachesEnd(value)) {
-      void value.body?.cancel();
-      throw PluginError.fromWire("unavailable", `store answered ${value.headers.get("content-range") ?? ""}, not the rest of the file`);
-    }
-    if (begins === 0 && startOffset > 0 && (responseValidator(value) ?? void 0) === validator) {
-      return skipBytes(value.body ?? emptyStream(), startOffset);
-    }
-    if (begins !== startOffset) {
-      void value.body?.cancel();
-      throw PluginError.fromWire("unavailable", `store answered from byte ${begins}, not the promised ${startOffset}`);
-    }
-    return value.body ?? emptyStream();
   }
   return value;
 }
@@ -812,10 +808,46 @@ function emptyStream() {
     }
   });
 }
+function answerStep(answer, startOffset, validator) {
+  if (answer.status === 416 && startOffset > 0) {
+    const held = parseUnsatisfiedRange(answer.contentRange);
+    if (held === startOffset)
+      return { kind: "empty" };
+  }
+  let range;
+  if (answer.status === 206) {
+    range = parseContentRange(answer.contentRange);
+    if (range === void 0) {
+      return { kind: "fail", message: "store answered HTTP 206 with a bad Content-Range" };
+    }
+    if (range.total !== void 0 && range.end + 1 !== range.total) {
+      return {
+        kind: "fail",
+        message: `store answered ${answer.contentRange ?? ""}, not the rest of the file`
+      };
+    }
+  } else if (answer.status !== 200) {
+    return { kind: "fail", message: `store answered HTTP ${answer.status}` };
+  }
+  const begins = range?.start ?? 0;
+  if (begins === 0 && startOffset > 0 && answer.validator === validator) {
+    return { kind: "skip", count: startOffset };
+  }
+  if (begins !== startOffset) {
+    return {
+      kind: "fail",
+      message: `store answered from byte ${begins}, not the promised ${startOffset}`
+    };
+  }
+  return { kind: "body" };
+}
+function trimOws(value) {
+  return value.replace(/^[ \t]+|[ \t]+$/g, "");
+}
 function parseContentRange(value) {
   if (!value)
     return void 0;
-  const m = /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15}|\*)$/.exec(value.trim());
+  const m = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15}|\*)$/.exec(trimOws(value));
   if (!m)
     return void 0;
   const start = Number(m[1]);
@@ -827,25 +859,9 @@ function parseContentRange(value) {
     return void 0;
   return { start, end, total };
 }
-function responseStart(response) {
-  if (response.status === 200)
-    return 0;
-  if (response.status === 206) {
-    return parseContentRange(response.headers.get("content-range"))?.start;
-  }
-  return void 0;
-}
-function reachesEnd(response) {
-  if (response.status !== 206)
-    return true;
-  const range = parseContentRange(response.headers.get("content-range"));
-  return range !== void 0 && (range.total === void 0 || range.end + 1 === range.total);
-}
-function endsAt(response, startOffset) {
-  if (response.status !== 416 || startOffset <= 0)
-    return false;
-  const m = /^bytes \*\/(\d{1,15})$/.exec((response.headers.get("content-range") ?? "").trim());
-  return m !== null && Number(m[1]) === startOffset;
+function parseUnsatisfiedRange(value) {
+  const m = /^bytes \*\/([0-9]{1,15})$/.exec(trimOws(value ?? ""));
+  return m ? Number(m[1]) : void 0;
 }
 function responseValidator(response) {
   const etag = response.headers.get("etag");

@@ -218,12 +218,8 @@ export async function openFetchStream(id: string): Promise<ReadableStream<Uint8A
 }
 
 /**
- * The stream of one opened body, checking a `Response` against the promised offset.
- *
- * A `200` for a body promised from a later offset is the whole file again
- * (a store that ignores `Range`); when it is the same file, its validator
- * equal to the reply's (or neither has one), the bytes the host holds are
- * skipped instead of failing every retry.
+ * The stream of one opened body, checking a `Response` against the promised
+ * offset with {@link answerStep}.
  *
  * @param value - The opened body.
  * @param startOffset - Offset the reply promised.
@@ -240,33 +236,27 @@ function bodyStream(
     return new Response(value).body ?? emptyStream();
   }
   if (value instanceof Response) {
-    if (endsAt(value, startOffset)) {
-      void value.body?.cancel();
-      return emptyStream();
+    const step = answerStep(
+      {
+        status: value.status,
+        contentRange: value.headers.get("content-range"),
+        validator: responseValidator(value),
+      },
+      startOffset,
+      validator,
+    );
+    switch (step.kind) {
+      case "body":
+        return value.body ?? emptyStream();
+      case "skip":
+        return skipBytes(value.body ?? emptyStream(), step.count);
+      case "empty":
+        void value.body?.cancel();
+        return emptyStream();
+      case "fail":
+        void value.body?.cancel();
+        throw PluginError.fromWire("unavailable", step.message);
     }
-    const begins = responseStart(value);
-    if (begins === undefined) {
-      void value.body?.cancel();
-      throw PluginError.fromWire("unavailable", `store answered HTTP ${value.status}`);
-    }
-    if (!reachesEnd(value)) {
-      void value.body?.cancel();
-      throw PluginError.fromWire(
-        "unavailable",
-        `store answered ${value.headers.get("content-range") ?? ""}, not the rest of the file`,
-      );
-    }
-    if (begins === 0 && startOffset > 0 && (responseValidator(value) ?? undefined) === validator) {
-      return skipBytes(value.body ?? emptyStream(), startOffset);
-    }
-    if (begins !== startOffset) {
-      void value.body?.cancel();
-      throw PluginError.fromWire(
-        "unavailable",
-        `store answered from byte ${begins}, not the promised ${startOffset}`,
-      );
-    }
-    return value.body ?? emptyStream();
   }
   return value;
 }
@@ -284,6 +274,89 @@ function emptyStream(): ReadableStream<Uint8Array> {
   });
 }
 
+/** The parts of a store's answer that decide what happens to its body. */
+export interface StoreAnswer {
+  /** HTTP status. */
+  status: number;
+  /** The `Content-Range` value as sent, or `null` when absent. */
+  contentRange: string | null;
+  /** The answer's validator ({@link responseValidator}), if any. */
+  validator: string | undefined;
+}
+
+/**
+ * What to do with a store's answer to a body request.
+ *
+ * - `body`: the answer's body is the rest of the file, as promised.
+ * - `skip`: the answer is the whole file again; drop the first `count` bytes.
+ * - `empty`: the host already holds the whole file; nothing is left to read.
+ * - `fail`: the answer is not the promised bytes; `message` says why.
+ */
+export type AnswerStep =
+  | { kind: "body" }
+  | { kind: "skip"; count: number }
+  | { kind: "empty" }
+  | { kind: "fail"; message: string };
+
+/**
+ * Decides what to do with a store's answer to a body request (sans-IO).
+ *
+ * The rules, in order:
+ *
+ * 1. A `416` with `Content-Range: bytes *\/<startOffset>` for a resumed
+ *    request is `empty`: the host already holds the whole file.
+ * 2. Only a `200` (from byte 0) or a `206` with a valid
+ *    `bytes start-end/total` range carries a body; anything else fails.
+ * 3. A `206` must run to the file's end (`end + 1 == total`, or a total of
+ *    `*`), never a shorter range a server chose to send.
+ * 4. A body from byte 0 (a `200`, or a `206` from 0) for a resumed request
+ *    whose validator equals the reply's (or neither has one) is the same
+ *    file again (a store that ignores `Range`): `skip` the bytes the host
+ *    holds.
+ * 5. Otherwise the body must start exactly at `startOffset`.
+ *
+ * @param answer - The store's status, `Content-Range` and validator.
+ * @param startOffset - Offset the reply promised.
+ * @param validator - The file's validator in the reply, if any.
+ * @returns The step.
+ */
+export function answerStep(
+  answer: StoreAnswer,
+  startOffset: number,
+  validator?: string,
+): AnswerStep {
+  if (answer.status === 416 && startOffset > 0) {
+    const held = parseUnsatisfiedRange(answer.contentRange);
+    if (held === startOffset) return { kind: "empty" };
+  }
+  let range: ContentRange | undefined;
+  if (answer.status === 206) {
+    range = parseContentRange(answer.contentRange);
+    if (range === undefined) {
+      return { kind: "fail", message: "store answered HTTP 206 with a bad Content-Range" };
+    }
+    if (range.total !== undefined && range.end + 1 !== range.total) {
+      return {
+        kind: "fail",
+        message: `store answered ${answer.contentRange ?? ""}, not the rest of the file`,
+      };
+    }
+  } else if (answer.status !== 200) {
+    return { kind: "fail", message: `store answered HTTP ${answer.status}` };
+  }
+  const begins = range?.start ?? 0;
+  if (begins === 0 && startOffset > 0 && answer.validator === validator) {
+    return { kind: "skip", count: startOffset };
+  }
+  if (begins !== startOffset) {
+    return {
+      kind: "fail",
+      message: `store answered from byte ${begins}, not the promised ${startOffset}`,
+    };
+  }
+  return { kind: "body" };
+}
+
 /** Parsed `Content-Range: bytes start-end/total`. */
 interface ContentRange {
   /** First byte. */
@@ -295,14 +368,25 @@ interface ContentRange {
 }
 
 /**
- * Parses a `bytes start-end/total` (or `/*`) `Content-Range` value.
+ * Trims HTTP optional whitespace (spaces and tabs) from both ends.
+ *
+ * @param value - Header value.
+ * @returns The value without leading or trailing spaces and tabs.
+ */
+function trimOws(value: string): string {
+  return value.replace(/^[ \t]+|[ \t]+$/g, "");
+}
+
+/**
+ * Parses a `bytes start-end/total` (or `/*`) `Content-Range` value. Numbers
+ * are 1 to 15 ASCII digits, so they stay exact as JavaScript numbers.
  *
  * @param value - Header value.
  * @returns The range, or `undefined` when malformed.
  */
 function parseContentRange(value: string | null): ContentRange | undefined {
   if (!value) return undefined;
-  const m = /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15}|\*)$/.exec(value.trim());
+  const m = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15}|\*)$/.exec(trimOws(value));
   if (!m) return undefined;
   const start = Number(m[1]);
   const end = Number(m[2]);
@@ -313,48 +397,14 @@ function parseContentRange(value: string | null): ContentRange | undefined {
 }
 
 /**
- * Where a `Response` body begins in the file: `0` for a `200`, the
- * `Content-Range` start for a `206`, `undefined` for anything else.
+ * Parses the `bytes *\/<length>` `Content-Range` of a `416`.
  *
- * @param response - The store's answer.
- * @returns The offset, or `undefined` when the answer is not a body.
+ * @param value - Header value.
+ * @returns The length, or `undefined` when malformed.
  */
-function responseStart(response: Response): number | undefined {
-  if (response.status === 200) return 0;
-  if (response.status === 206) {
-    return parseContentRange(response.headers.get("content-range"))?.start;
-  }
-  return undefined;
-}
-
-/**
- * Whether a `206` runs to the end of the file: its range ends at the last
- * byte of the stated total (a body must be the file's whole suffix, not a
- * shorter range a server chose to send). A `200`, or a total of `*`, counts.
- *
- * @param response - The store's answer.
- * @returns `false` when the range stops before the stated end.
- */
-function reachesEnd(response: Response): boolean {
-  if (response.status !== 206) return true;
-  const range = parseContentRange(response.headers.get("content-range"));
-  return range !== undefined && (range.total === undefined || range.end + 1 === range.total);
-}
-
-/**
- * Whether a `416` says the file ends exactly where the host's copy does:
- * `Content-Range: bytes *\/<startOffset>` for a resumed request. The host
- * already holds the whole file then, so the body is empty rather than a
- * failure (a range from a file's end is unsatisfiable).
- *
- * @param response - The store's answer.
- * @param startOffset - Offset the reply promised.
- * @returns `true` when nothing is left to read.
- */
-function endsAt(response: Response, startOffset: number): boolean {
-  if (response.status !== 416 || startOffset <= 0) return false;
-  const m = /^bytes \*\/(\d{1,15})$/.exec((response.headers.get("content-range") ?? "").trim());
-  return m !== null && Number(m[1]) === startOffset;
+function parseUnsatisfiedRange(value: string | null): number | undefined {
+  const m = /^bytes \*\/([0-9]{1,15})$/.exec(trimOws(value ?? ""));
+  return m ? Number(m[1]) : undefined;
 }
 
 /**

@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import random
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -294,3 +298,157 @@ def test_a_cut_drain_leaves_nothing_registered() -> None:
     done = run(drain_fetch({**BASE, "files": files}, cut=("p-0", 0)))
     assert done.cut_at == "p-0"
     assert fs._pending == {}
+
+
+# The store-answer boundary (`fetch_answer` in docs/contributing/fuzzing.md).
+# The repository root is found by a marker, never a fixed depth.
+REPO_ROOT = next(
+    p for p in Path(__file__).resolve().parents if (p / "crates" / "bookclerk-plugin-abi").is_dir()
+)
+ANSWER_CORPUS = REPO_ROOT / "fuzz" / "corpus" / "fetch_answer"
+
+
+def _trim(value: str) -> str:
+    """Drop spaces and tabs from both ends, one character at a time."""
+    a, b = 0, len(value)
+    while a < b and value[a] in (" ", "\t"):
+        a += 1
+    while b > a and value[b - 1] in (" ", "\t"):
+        b -= 1
+    return value[a:b]
+
+
+def _is_digits(text: str) -> bool:
+    """Whether ``text`` is 1 to 15 ASCII digits."""
+    return 1 <= len(text) <= 15 and all("0" <= c <= "9" for c in text)
+
+
+def _oracle_range(value: str | None) -> tuple[int, int, int | None] | None:
+    """An independent reading of ``bytes start-end/total`` by splitting."""
+    if not value:
+        return None
+    v = _trim(value)
+    if not v.startswith("bytes "):
+        return None
+    parts = v[6:].split("/")
+    if len(parts) != 2:
+        return None
+    span = parts[0].split("-")
+    if len(span) != 2 or not _is_digits(span[0]) or not _is_digits(span[1]):
+        return None
+    if parts[1] != "*" and not _is_digits(parts[1]):
+        return None
+    start, end = int(span[0]), int(span[1])
+    total = None if parts[1] == "*" else int(parts[1])
+    if end < start or (total is not None and end >= total):
+        return None
+    return start, end, total
+
+
+def _oracle(case: dict[str, Any]) -> dict[str, Any]:
+    """The step the rules give, worked out without regular expressions."""
+    status, offset = case["status"], case["startOffset"]
+    if status == 416 and offset > 0:
+        v = _trim(case["contentRange"] or "")
+        if v.startswith("bytes */") and _is_digits(v[8:]) and int(v[8:]) == offset:
+            return {"kind": "empty"}
+    begins = 0
+    if status == 206:
+        parsed = _oracle_range(case["contentRange"])
+        if parsed is None or (parsed[2] is not None and parsed[1] + 1 != parsed[2]):
+            return {"kind": "fail"}
+        begins = parsed[0]
+    elif status != 200:
+        return {"kind": "fail"}
+    if begins == 0 and offset > 0 and case["answerValidator"] == case["validator"]:
+        return {"kind": "skip", "count": offset}
+    return {"kind": "body"} if begins == offset else {"kind": "fail"}
+
+
+def _step(case: dict[str, Any]) -> dict[str, Any]:
+    """Run ``answer_step`` on a corpus-shaped case."""
+    return fs.answer_step(
+        case["status"],
+        case["contentRange"],
+        case["answerValidator"],
+        case["startOffset"],
+        case["validator"],
+    )
+
+
+def _same(got: dict[str, Any], want: dict[str, Any]) -> bool:
+    """Whether two steps agree (kind, and count for a skip)."""
+    return got["kind"] == want["kind"] and (want["kind"] != "skip" or got["count"] == want["count"])
+
+
+def _seeds() -> list[dict[str, Any]]:
+    """Every seed of the shared corpus, with its file name."""
+    return [
+        {"name": path.name, **json.loads(path.read_text(encoding="utf-8"))}
+        for path in sorted(ANSWER_CORPUS.glob("*.json"))
+    ]
+
+
+def test_answer_corpus_seeds_give_their_named_step() -> None:
+    seeds = _seeds()
+    assert len(seeds) >= 25, "fetch_answer corpus is incomplete"
+    for seed in seeds:
+        got = _step(seed)
+        assert got["kind"] == seed["step"], seed["name"]
+        if seed["step"] == "skip":
+            assert got["count"] == seed["count"], seed["name"]
+        assert _same(got, _oracle(seed)), seed["name"]
+
+
+def test_random_answers_match_an_independent_reading() -> None:
+    # FUZZ_SEED picks another run and FUZZ_ITERATIONS its length; the
+    # defaults repeat on every pull request.
+    rng = random.Random(int(os.environ.get("FUZZ_SEED", "20261129")))
+    seeds = _seeds()
+    alphabet = list("019-/* \tbs+e.") + ["\n", "\u0661", "\u0663", "\x1c", "\u00a0"]
+
+    def mutate(text: str) -> str:
+        chars = list(text)
+        for _ in range(rng.randrange(1, 5)):
+            at = rng.randrange(len(chars) + 1)
+            op = rng.randrange(3)
+            if op == 0:
+                chars.insert(at, rng.choice(alphabet))
+            elif op == 1 and at < len(chars):
+                del chars[at]
+            elif at < len(chars):
+                chars[at] = rng.choice(alphabet)
+        return "".join(chars)
+
+    validators = [None, '"a"', '"b"']
+    kinds: set[str] = set()
+    for _ in range(int(os.environ.get("FUZZ_ITERATIONS", "20000"))):
+        seed = rng.choice(seeds)
+        offsets = [0, 1, 5, 9, 10, 100, 999999999999998, seed["startOffset"]]
+        off = rng.choice(offsets)
+        ranges = [
+            seed["contentRange"],
+            f"bytes {rng.randrange(12)}-{rng.randrange(12)}/{rng.randrange(14)}",
+            f"bytes */{rng.randrange(12)}",
+            f"bytes */{off}",
+            f"bytes {off}-{off + rng.randrange(3)}/{off + rng.randrange(4)}",
+            f"bytes 0-{off + rng.randrange(3)}/{rng.choice(['*', str(off + rng.randrange(4))])}",
+        ]
+        content_range = rng.choice(ranges)
+        if content_range is not None and rng.randrange(2) == 0:
+            content_range = mutate(content_range)
+        case = {
+            "status": rng.choice([200, 206, 206, 416, 403, 500, 0])
+            if rng.randrange(3) == 0
+            else seed["status"],
+            "contentRange": content_range,
+            "answerValidator": rng.choice(validators),
+            "startOffset": rng.choice(offsets) if rng.randrange(4) == 0 else off,
+            "validator": rng.choice(validators),
+        }
+        got, want = _step(case), _oracle(case)
+        assert _same(got, want), (case, got, want)
+        if got["kind"] == "fail":
+            assert isinstance(got["message"], str)
+        kinds.add(got["kind"])
+    assert kinds == {"body", "empty", "fail", "skip"}

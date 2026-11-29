@@ -2482,6 +2482,32 @@ check); `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
   sent only when it set one and the host matches; otherwise the policy's
   agent, or the bridge's fallback when the policy names none.
 
+### Plugin SDK store answers
+
+A storefront's streamed `fetchTitle` file body can be a store's `Response`.
+Before the host reads it, the TypeScript SDK (`answerStep` in
+`packages/plugin-sdk/src/fetch-stream.ts`, which also runs Python guests'
+bodies in workerd) decides from the store's status, `Content-Range` and
+validator whether the body is the promised rest of the file. The Python
+SDK's test kit (`answer_step` in `fetch_stream.py`) decides the same way.
+`packages/plugin-sdk/scripts/test-fetch-stream.mjs`
+(`npm run test:fetch-stream`, in the `plugin_sdk_abi` check) and
+`packages/plugin-sdk-python/tests/test_fetch_stream.py` both replay
+`fuzz/corpus/fetch_answer/` and run seeded mutations of statuses, ranges,
+offsets and validators; `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+- Oracle, written from the [streamed fetch](../plugins/abi.md#streamed-fetches) rules and
+  read by splitting the text rather than with a regular expression: only
+  spaces and tabs around a `Content-Range` are dropped, and its numbers are
+  1 to 15 ASCII digits. A `416` with `bytes */<offset>` for a resumed
+  request is empty. Only a `200`, or a `206` whose `bytes start-end/total`
+  range is well formed and runs to the end of the file (or has a total of
+  `*`), carries a body. A body from byte 0 for a resumed request whose
+  validator matches the reply's (or neither has one) skips the bytes the
+  host holds; otherwise it must start at the promised offset. Each seed's
+  file name names the step it must take (`body-*`, `skip-*`, `empty-*`,
+  `fail-*`), and the random runs must reach all four.
+
 ## Still to add
 
 These are tracked in the fuzzing ADR's follow-ups:
