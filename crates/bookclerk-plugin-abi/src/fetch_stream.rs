@@ -534,6 +534,61 @@ mod tests {
             .await;
     }
 
+    /// A reader that never yields a byte and records when it is dropped.
+    struct Stalled(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl tokio::io::AsyncRead for Stalled {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl Drop for Stalled {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_the_reader_cancels_a_stalled_pull() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let flag = dropped.clone();
+                let body =
+                    FetchBody::lazy(
+                        move || async move { Ok(Box::pin(Stalled(flag)) as FetchReader) },
+                    );
+                let remote = FetchBody(BodyInner::Remote(body.into_byte_source()));
+                let mut reader = remote.open().await.unwrap();
+                let mut byte = [0u8; 1];
+                // The guest opens the body and then stalls.
+                let read = tokio::time::timeout(
+                    std::time::Duration::from_millis(50),
+                    reader.read(&mut byte),
+                )
+                .await;
+                assert!(read.is_err(), "the stalled body yields nothing");
+                drop(reader);
+                for _ in 0..50 {
+                    if dropped.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                assert!(
+                    dropped.load(std::sync::atomic::Ordering::SeqCst),
+                    "the pull and its body went with the reader"
+                );
+            })
+            .await;
+    }
+
     #[tokio::test]
     async fn an_opener_error_reaches_the_reader_as_an_error() {
         let local = tokio::task::LocalSet::new();

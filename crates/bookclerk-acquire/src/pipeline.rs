@@ -902,12 +902,32 @@ async fn remove_resume_dir(dir: &Path) {
     }
 }
 
+/// When anything in a resume folder last changed: the newest modification
+/// time of the folder and the files in it.
+///
+/// Writes into a file a drain is still filling update only that file's
+/// time, so the files count too: a single file that takes longer than
+/// [`RESUME_MAX_AGE`] to drain keeps its folder fresh.
+async fn resume_dir_touched(dir: &Path) -> Option<std::time::SystemTime> {
+    let mut newest = tokio::fs::metadata(dir).await.ok()?.modified().ok()?;
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return Some(newest);
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if let Ok(at) = entry.metadata().await.and_then(|meta| meta.modified()) {
+            newest = newest.max(at);
+        }
+    }
+    Some(newest)
+}
+
 /// Removes the resume folders under `root` that no attempt has touched for
 /// `max_age`, except `keep`, so an acquire that never comes back does not
 /// hold scratch for good.
 ///
-/// Every attempt rewrites a folder's manifest, which updates the folder's
-/// own modification time, so that time is when the title was last tried.
+/// A folder is as old as its newest change ([`resume_dir_touched`]): every
+/// attempt rewrites its manifest, and a drain in progress keeps writing
+/// its current file.
 async fn prune_stale_resume_dirs(root: &Path, keep: &Path, max_age: Duration) {
     let Ok(mut entries) = tokio::fs::read_dir(root).await else {
         return;
@@ -918,11 +938,8 @@ async fn prune_stale_resume_dirs(root: &Path, keep: &Path, max_age: Duration) {
         if path == keep {
             continue;
         }
-        let stale = entry
-            .metadata()
+        let stale = resume_dir_touched(&path)
             .await
-            .and_then(|meta| meta.modified())
-            .ok()
             .and_then(|at| now.duration_since(at).ok())
             .is_some_and(|age| age > max_age);
         if stale {
@@ -5784,6 +5801,19 @@ mod tests {
         assert!(fresh.is_err(), "a folder tried within the day still counts");
         let day_ago = std::time::SystemTime::now() - RESUME_MAX_AGE - Duration::from_secs(60);
         std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(day_ago)
+            .unwrap();
+        // A drain still filling its file after a day keeps the folder.
+        let still = prepare_work_dir(&store, &req, &work_dir).await;
+        assert!(
+            still.is_err(),
+            "a file written within the day keeps its folder"
+        );
+        assert!(old.exists());
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(old.join("part-0001.mp3"))
             .unwrap()
             .set_modified(day_ago)
             .unwrap();

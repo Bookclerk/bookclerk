@@ -969,7 +969,13 @@ pub(crate) fn async_read_from_byte_source(
         loop {
             let mut req = client.pull_request();
             req.get().set_max_bytes(window);
-            let chunk = match req.send().promise.await {
+            // A dropped reader cancels the pull in flight (and with it the
+            // body), even when the guest never answers it.
+            let answer = tokio::select! {
+                answer = req.send().promise => answer,
+                () = tx.closed() => return,
+            };
+            let chunk = match answer {
                 Ok(reply) => match reply.get() {
                     Ok(r) => match r.get_result() {
                         Ok(result) => match result.which() {
