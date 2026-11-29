@@ -4234,6 +4234,11 @@ export interface TasteRadarAxis {
    * the two is no measure of a match.
    */
   strength: number;
+  /**
+   * How far the axis can be trusted as a lasting interest, 0 to below 1:
+   * two equally weighted works give 0.5 and eight give 0.8.
+   */
+  confidence: number;
   /** How many books and wishes make the axis. */
   books: number;
   /** Whose works make the axis. */
@@ -4331,6 +4336,11 @@ export interface MyTasteAxis {
   importance: TasteImportance;
   /** How much the axis weighs when shelves are ranked, 0 to 1. */
   strength: number;
+  /**
+   * How far the axis can be trusted as a lasting interest, 0 to below 1:
+   * two equally weighted works give 0.5 and eight give 0.8.
+   */
+  confidence: number;
   /** How many books and wishes make the axis. */
   books: number;
   /** Whose works make the axis. */

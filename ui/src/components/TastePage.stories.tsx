@@ -11,6 +11,7 @@ const fantasy: MyTasteAxis = {
   renamed: false,
   importance: "usual",
   strength: 1,
+  confidence: 0.88,
   books: 14,
   provenance: "own",
   works: [
@@ -58,6 +59,7 @@ export const RenamedCountingMore: Story = {
       renamed: true,
       importance: "more",
       strength: 0.46,
+      confidence: 0.94,
       books: 30,
     },
   },
@@ -72,6 +74,7 @@ export const FromTheLibrarysShelves: Story = {
       name: "World War II",
       profile_name: "World War II",
       strength: 0.32,
+      confidence: 0.5,
       books: 2,
       provenance: "library",
       works: [{ work_id: "w9", title: "Band of Brothers", evidence: ["household"] }],

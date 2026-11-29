@@ -944,6 +944,12 @@ draws it as a dashed outline beside the book's filled shape. A book
 need not reach it to be a good match, and the gap between the two is
 not a measure of anything: the chart does not draw it as a score.
 
+**Confidence.** Each axis also carries its confidence,
+`ProfileAxis::confidence()`: `n / (n + 2)` for its works counted by
+weight, so two equal works give 0.5 and eight give 0.8. It tells the
+reader how settled an interest is and changes no score. `books` is
+`ProfileAxis::support()`, the number of works behind the axis.
+
 **Drawing.** A fit of 0 is drawn at the centre; nothing is drawn out
 to make the shape visible. Each axis answers a pointer, focus or tap
 over its whole wedge, out to the chart's edge, so an axis at the centre

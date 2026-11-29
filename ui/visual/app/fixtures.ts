@@ -1122,6 +1122,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           name: axis.name,
           score: axis.score,
           strength: axis.strength,
+          confidence: axis.books / (axis.books + 2),
           books: axis.books,
           provenance: "own",
           examples: BOOKS.slice(i, i + 2).map((book) => ({
@@ -1148,6 +1149,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           renamed: i === 1,
           importance: i === 1 ? "more" : "usual",
           strength: axis.strength,
+          confidence: axis.books / (axis.books + 2),
           books: axis.books,
           provenance: "own",
           works: BOOKS.slice(i, i + 2).map((book) => ({

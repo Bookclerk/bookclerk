@@ -61,6 +61,16 @@ function emptyMessage(state: MyTaste["state"]): string {
   }
 }
 
+/**
+ * Says in words how far an axis can be trusted as a lasting interest,
+ * from its confidence (0.5 for two equal books, 0.8 for eight).
+ */
+function settled(confidence: number): string {
+  if (confidence >= 0.75) return "A settled interest.";
+  if (confidence >= 0.5) return "Taking shape.";
+  return "Too few books to be sure yet.";
+}
+
 /** Who an axis's books belong to, as the start of a sentence. */
 function madeOf(axis: MyTasteAxis): string {
   const count = axis.books === 1 ? "1 book" : `${axis.books} books`;
@@ -453,7 +463,9 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
           >
             <div className="h-full rounded-full bg-teal" style={{ width: `${strength}%` }} />
           </div>
-          <p className="text-xs text-ink/70">{madeOf(axis)}</p>
+          <p className="text-xs text-ink/70">
+            {madeOf(axis)}. {settled(axis.confidence)}
+          </p>
         </div>
         <fieldset className="space-y-1">
           <legend

@@ -98,6 +98,10 @@ pub(crate) struct MyTasteAxis {
     /// strong the interest is, not how well any book fits it.
     #[schema(example = 0.82)]
     strength: f32,
+    /// How far the axis can be trusted as a lasting interest, 0 to below
+    /// 1: two equally weighted works give 0.5 and eight give 0.8.
+    #[schema(example = 0.8)]
+    confidence: f32,
     /// How many books and wishes make the axis.
     #[schema(example = 9)]
     books: usize,
@@ -388,7 +392,8 @@ async fn my_taste(
                     profile_name,
                     importance: choice.map_or(TasteImportance::Usual, |choice| choice.importance),
                     strength: axis.strength,
-                    books: axis.members.len(),
+                    confidence: axis.confidence(),
+                    books: axis.support(),
                     provenance: provenance(axis),
                     works: listed
                         .iter()

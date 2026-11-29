@@ -174,6 +174,11 @@ pub(crate) struct RadarAxis {
     /// measure of a match.
     #[schema(example = 0.82)]
     pub(crate) strength: f32,
+    /// How far the axis can be trusted as a lasting interest, 0 to below
+    /// 1: two equally weighted works give 0.5 and eight give 0.8. Told to
+    /// the reader; it does not change the score.
+    #[schema(example = 0.8)]
+    confidence: f32,
     /// How many books and wishes make the axis.
     #[schema(example = 9)]
     books: usize,
@@ -630,7 +635,8 @@ fn placed(
                 },
                 score: fit.fit,
                 strength: axis.strength,
-                books: axis.members.len(),
+                confidence: axis.confidence(),
+                books: axis.support(),
                 provenance: provenance(axis),
                 examples: candidates
                     .iter()

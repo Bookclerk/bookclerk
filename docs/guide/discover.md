@@ -82,8 +82,8 @@ and a book close to several ranks higher still.
 ## My taste
 
 Open **My taste** at the top of Discover to see the groups your rows are
-ranked by, the books behind each one, and how much each weighs. There you
-can:
+ranked by, the books behind each one, how much each weighs, and whether
+it is a settled interest or still taking shape. There you can:
 
 1. **Rename** a group. The name is yours alone and shows at once, on this
    page and on every book's chart.

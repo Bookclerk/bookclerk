@@ -24,6 +24,7 @@ function axis(
     name,
     score,
     strength,
+    confidence: books / (books + 2),
     books,
     provenance,
     examples: examples.map((title, i) => ({

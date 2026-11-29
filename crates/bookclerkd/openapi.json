@@ -66178,6 +66178,7 @@
           "renamed",
           "importance",
           "strength",
+          "confidence",
           "books",
           "provenance",
           "works"
@@ -66211,6 +66212,12 @@
             "format": "float",
             "description": "How much the axis weighs in the caller's taste when shelves are\nranked, 0 to 1: 1 for the axis whose works weigh most. It says how\nstrong the interest is, not how well any book fits it.",
             "example": 0.82
+          },
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "How far the axis can be trusted as a lasting interest, 0 to below\n1: two equally weighted works give 0.5 and eight give 0.8.",
+            "example": 0.8
           },
           "books": {
             "type": "integer",
@@ -73991,6 +73998,7 @@
           "name",
           "score",
           "strength",
+          "confidence",
           "books",
           "provenance",
           "examples"
@@ -74017,6 +74025,12 @@
             "format": "float",
             "description": "How much the axis weighs in the caller's taste when shelves are\nranked, 0 to 1: 1 for the axis whose works weigh most. A property\nof the caller's taste, not of the book: a book that fits an axis\nin full need not reach its strength, and the two together are no\nmeasure of a match.",
             "example": 0.82
+          },
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "How far the axis can be trusted as a lasting interest, 0 to below\n1: two equally weighted works give 0.5 and eight give 0.8. Told to\nthe reader; it does not change the score.",
+            "example": 0.8
           },
           "books": {
             "type": "integer",

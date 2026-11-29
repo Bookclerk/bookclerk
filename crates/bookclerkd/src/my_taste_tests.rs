@@ -99,7 +99,10 @@ async fn a_patron_renames_weights_and_leaves_out() {
     assert!(fantasy.strength > 0.0 && fantasy.strength <= 1.0);
     let mut titles: Vec<&str> = fantasy.works.iter().map(|w| w.title.as_str()).collect();
     titles.sort_unstable();
-    assert_eq!(titles, ["A Dragon Tale", "Dragon Song", "The Dragon Returns"]);
+    assert_eq!(
+        titles,
+        ["A Dragon Tale", "Dragon Song", "The Dragon Returns"]
+    );
     let fantasy_id = fantasy.id.clone();
     let tale = fantasy
         .works
