@@ -161,7 +161,7 @@ fn stored_piece(name: &str) -> String {
 /// Renders a record's genre labels as the text the library stores.
 ///
 /// The labels are bounded first (see [`bounded_genre_labels`]). Each piece
-/// name is spelled as [`stored_piece`] describes (entities decoded,
+/// name is spelled as stored (HTML entities decoded,
 /// separators neutralized, trimmed; a piece left empty is dropped), each
 /// path's pieces are joined with `" > "` and paths with `"; "`, and a path
 /// spelled like an earlier one is dropped. Paths are kept in order while
