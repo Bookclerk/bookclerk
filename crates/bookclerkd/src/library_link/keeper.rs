@@ -87,8 +87,27 @@ pub struct RefreshSchedule {
     running: Mutex<HashMap<(String, String), tokio::task::JoinHandle<()>>>,
     /// Until when an account whose last refresh failed is left alone, even
     /// when the library asks: its request stays pending until a push
-    /// applies, and must not turn into a retry every pass.
-    failed_until: Mutex<HashMap<(String, String), Instant>>,
+    /// applies, and must not turn into a retry every pass. Shared with a
+    /// refresh left running, which records its own outcome when it ends.
+    failed_until: Arc<FailedUntil>,
+}
+
+/// Until when each account whose last refresh failed is left alone.
+type FailedUntil = Mutex<HashMap<(String, String), Instant>>;
+
+/// Records a refresh's outcome in `failed`: a failure backs the account off
+/// until `failed_until`, a success clears any backoff.
+fn record_failure(failed: &FailedUntil, key: &(String, String), failed_until: Option<Instant>) {
+    if let Ok(mut failed) = failed.lock() {
+        match failed_until {
+            Some(until) => {
+                failed.insert(key.clone(), until);
+            }
+            None => {
+                failed.remove(key);
+            }
+        }
+    }
 }
 
 impl RefreshSchedule {
@@ -117,16 +136,7 @@ impl RefreshSchedule {
     /// Records the outcome of a refresh: a failure backs off until `until`,
     /// a success clears any backoff.
     fn record_outcome(&self, key: &(String, String), failed_until: Option<Instant>) {
-        if let Ok(mut failed) = self.failed_until.lock() {
-            match failed_until {
-                Some(until) => {
-                    failed.insert(key.clone(), until);
-                }
-                None => {
-                    failed.remove(key);
-                }
-            }
-        }
+        record_failure(&self.failed_until, key, failed_until);
     }
 
     /// True while an earlier refresh of the account still runs; forgets
@@ -505,13 +515,19 @@ impl SignInPusher {
         let (sender, answer) = tokio::sync::oneshot::channel();
         let account = account_id.to_owned();
         let lock = account_refresh_lock(key);
+        let failed_until = Arc::clone(&self.schedule.failed_until);
+        let late_key = key.clone();
         let task = tokio::spawn(async move {
             // Held through reading, refreshing and storing the sign-in: a
             // second link waits, then reads the refreshed one.
             let _held = lock.lock().await;
             let refreshed = source.refresh_credentials(&scope, &account, within).await;
-            // Nobody waits any more after a timeout: the result is stored.
-            let _ = sender.send(refreshed);
+            // Nobody waits any more after a timeout: the result is already
+            // stored, and a late failure still backs the account off.
+            if let Err(late) = sender.send(refreshed) {
+                let until = late.is_err().then(|| Instant::now() + REFRESH_RECHECK);
+                record_failure(&failed_until, &late_key, until);
+            }
         });
         let refreshed = match tokio::time::timeout(REFRESH_TIMEOUT, answer).await {
             Ok(Ok(refreshed)) => Ok(refreshed),
@@ -525,7 +541,12 @@ impl SignInPusher {
             }
         };
         let now_unix_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
-        let failed = matches!(refreshed, Ok(Err(_)));
+        // A refresh left running records its own outcome when it ends.
+        let outcome = match &refreshed {
+            Ok(Err(_)) => Some(Some(now + REFRESH_RECHECK)),
+            Ok(Ok(_)) => Some(None),
+            Err(_) => None,
+        };
         let next = match refreshed {
             Ok(Ok(Some(done))) => {
                 if done.refreshed {
@@ -561,8 +582,9 @@ impl SignInPusher {
             }
         };
         self.schedule.set(key.clone(), next);
-        self.schedule
-            .record_outcome(key, failed.then_some(now + REFRESH_RECHECK));
+        if let Some(failed_until) = outcome {
+            self.schedule.record_outcome(key, failed_until);
+        }
     }
 }
 
@@ -642,6 +664,20 @@ mod tests {
         }
         assert!(!schedule.still_running(&key));
         assert!(schedule.running.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_late_refresh_records_its_own_outcome_in_the_shared_backoff() {
+        let schedule = RefreshSchedule::default();
+        let key = ("p".to_string(), "a".to_string());
+        let now = Instant::now();
+        // What a refresh task left running holds and writes when it ends.
+        let shared = Arc::clone(&schedule.failed_until);
+        record_failure(&shared, &key, Some(now + REFRESH_RECHECK));
+        assert!(schedule.backing_off(&key, now));
+        assert!(!schedule.backing_off(&key, now + REFRESH_RECHECK));
+        record_failure(&shared, &key, None);
+        assert!(!schedule.backing_off(&key, now));
     }
 
     #[test]

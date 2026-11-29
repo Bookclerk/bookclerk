@@ -32,11 +32,14 @@ pub use fetch::FetchOptions;
 /// What [`ContentSource::refresh_credentials`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CredentialRefresh {
-    /// True when the store issued new credentials; they replace the
-    /// stored ones unless a newer sign-in landed meanwhile.
+    /// True when the store issued new credentials and they replaced the
+    /// stored ones; false when nothing was renewed, or a newer sign-in
+    /// landed meanwhile and was kept instead.
     pub refreshed: bool,
-    /// When the access token now held expires, UTC Unix milliseconds;
-    /// `None` when the store does not say.
+    /// When the access token of the stored sign-in expires, UTC Unix
+    /// milliseconds; `None` when the store does not say. `Some(0)` (already
+    /// lapsed) when a newer sign-in was kept over the refresh, whose expiry
+    /// is unknown here, so the keeper checks it on its next pass.
     pub valid_until_unix_ms: Option<u64>,
 }
 pub use options::DownloadOptions;

@@ -367,9 +367,9 @@ async fn keep_refreshed_credentials(
     account_id: &str,
     sent: &[u8],
     refreshed: Vec<u8>,
-) -> bookclerk_source::Result<()> {
+) -> bookclerk_source::Result<bool> {
     if refreshed.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     bookclerk_plugin_abi::validate_refreshed_credentials(&refreshed)
         .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
@@ -379,7 +379,7 @@ async fn keep_refreshed_credentials(
     let (scope, keeping) = match target {
         RefreshTarget::Handed(Some(sink)) => {
             sink.refreshed(account_id, refreshed).await;
-            return Ok(());
+            return Ok(true);
         }
         RefreshTarget::Handed(None) => {
             tracing::warn!(
@@ -387,7 +387,7 @@ async fn keep_refreshed_credentials(
                 account_id,
                 "the guest refreshed handed credentials, but nothing takes them back"
             );
-            return Ok(());
+            return Ok(false);
         }
         RefreshTarget::Local(None) => {
             tracing::warn!(
@@ -395,7 +395,7 @@ async fn keep_refreshed_credentials(
                 account_id,
                 "the guest refreshed credentials with no library to keep them in"
             );
-            return Ok(());
+            return Ok(false);
         }
         RefreshTarget::Local(Some(scope)) => (scope, RefreshKeeping::Shared),
         RefreshTarget::SingleKeeper(scope) => {
@@ -410,7 +410,7 @@ async fn keep_refreshed_credentials(
                     %node_id,
                     "a branch keeps this account's sign-in; the guest's refresh is not saved here"
                 );
-                return Ok(());
+                return Ok(false);
             }
             (scope, RefreshKeeping::SingleKeeper)
         }
@@ -427,7 +427,7 @@ async fn keep_refreshed_credentials(
             "kept the account's newer credentials over the guest's refreshed ones"
         );
     }
-    Ok(())
+    Ok(stored)
 }
 
 /// Asks the branch that keeps `account_id` for this library to refresh its
@@ -602,7 +602,7 @@ impl ExternalSource {
         account_id: &str,
         sent: &[u8],
         refreshed: Vec<u8>,
-    ) -> bookclerk_source::Result<()> {
+    ) -> bookclerk_source::Result<bool> {
         let target = if self.handed.is_some() {
             RefreshTarget::Handed(self.refresh_sink.as_deref())
         } else {
@@ -1165,14 +1165,25 @@ impl ContentSource for ExternalSource {
             .refreshed_credentials
             .take()
             .filter(|bytes| !bytes.is_empty());
-        let did_refresh = refreshed.is_some();
-        if let Some(refreshed) = refreshed {
-            self.keep_refreshed(Some(scope), account_id, &sent, refreshed)
-                .await?;
-        }
-        Ok(Some(bookclerk_source::CredentialRefresh {
-            refreshed: did_refresh,
-            valid_until_unix_ms: result.valid_until_unix_ms,
+        let kept = match refreshed {
+            Some(refreshed) => Some(
+                self.keep_refreshed(Some(scope), account_id, &sent, refreshed)
+                    .await?,
+            ),
+            None => None,
+        };
+        Ok(Some(match kept {
+            // The refresh was not kept (a newer sign-in replaced the one it
+            // renewed): its expiry says nothing about the stored sign-in, so
+            // the keeper checks again on its next pass.
+            Some(false) => bookclerk_source::CredentialRefresh {
+                refreshed: false,
+                valid_until_unix_ms: Some(0),
+            },
+            Some(true) | None => bookclerk_source::CredentialRefresh {
+                refreshed: kept.is_some(),
+                valid_until_unix_ms: result.valid_until_unix_ms,
+            },
         }))
     }
 
@@ -2588,14 +2599,19 @@ mod tests {
         assert_eq!(stored(&scope).await, v1);
 
         // Local: replaces what was sent.
-        keep(RefreshTarget::Local(Some(&scope)), br#"{"token":"v2"}"#)
-            .await
-            .unwrap();
+        assert!(
+            keep(RefreshTarget::Local(Some(&scope)), br#"{"token":"v2"}"#)
+                .await
+                .unwrap()
+        );
         assert_eq!(stored(&scope).await, serde_json::json!({"token": "v2"}));
-        // Sent v1 again, but the account now holds v2: v2 stays.
-        keep(RefreshTarget::Local(Some(&scope)), br#"{"token":"v3"}"#)
-            .await
-            .unwrap();
+        // Sent v1 again, but the account now holds v2: v2 stays, and the
+        // refresh reports that it was not kept.
+        assert!(
+            !keep(RefreshTarget::Local(Some(&scope)), br#"{"token":"v3"}"#)
+                .await
+                .unwrap()
+        );
         assert_eq!(stored(&scope).await, serde_json::json!({"token": "v2"}));
 
         // A single-keeper account saves its refreshes until a branch keeps
@@ -2666,7 +2682,8 @@ mod tests {
             br#"{"token":"v6"}"#.to_vec(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .then(|| panic!("a branch's account keeps no refresh here"));
         assert_eq!(stored(&scope).await, serde_json::json!({"token": "v5"}));
         // The write itself refuses too, for a refresh whose keeper check
         // ran before that first push landed.
