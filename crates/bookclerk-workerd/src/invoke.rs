@@ -580,7 +580,7 @@ impl InvokeClient {
             CapDescriptor::FetchStream { id } => self.fetch_stream(id).client.hook,
             other => {
                 capnp_rpc::new_broken_cap(Error::failed(format!(
-                    "isolate replies may only carry adapterSession capabilities, not {other:?}"
+                    "isolate replies may only carry adapterSession or fetchStream capabilities, not {other:?}"
                 )))
                 .hook
             }

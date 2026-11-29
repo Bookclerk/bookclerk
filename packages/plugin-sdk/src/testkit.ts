@@ -64,6 +64,12 @@ import type { DbCapabilities, PluginMigration } from "./generated.js";
 import { requirePluginMigrationRegistration } from "./plugin-migrations.js";
 
 export {
+  drainTestFetch,
+  type DrainTestFetchOptions,
+  type DrainedFetch,
+  type DrainedFile,
+} from "./testkit-fetch.js";
+export {
   createTestKv,
   createTestWebhooks,
   type TestKv,

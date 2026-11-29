@@ -12,6 +12,7 @@
  * @module
  */
 
+import { FetchStreamRef, type StreamedFetch, toWireFetch } from "./fetch-stream.js";
 import type { CapTable } from "./db-capnp.js";
 import { MAX_BATCH_KEYS, MAX_SCALAR_BYTES } from "./abi.js";
 import { PluginError } from "./errors.js";
@@ -79,13 +80,13 @@ import type {
  * @internal
  */
 export interface CapDescriptor {
-  /** `source` / `destination` / `progress` / `cancellation` / … / `adapterSession`. */
+  /** `source` / `destination` / `progress` / `cancellation` / … / `adapterSession` / `fetchStream`. */
   kind: string;
   /** Grant token for host-served kinds. */
   token?: string;
   /** Binding name for `guestDatabase`. */
   binding?: string;
-  /** Isolate object id for `adapterSession`. */
+  /** Isolate object id for `adapterSession` and `fetchStream`. */
   id?: string;
 }
 
@@ -715,7 +716,7 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       "fetchTitle",
       W.ContentSourceFetchTitleParamsCodec,
       W.ContentSourceFetchTitleResultsCodec,
-      okPass,
+      (value) => okValue(toWireFetch(value as StreamedFetch)),
     ),
     listAccounts: withoutParams(
       "storefront",
@@ -1444,6 +1445,10 @@ function requestCapTable(caps: CapDescriptor[], host: InvokeHost, stop: AbortSig
 function replyCapTable(caps: CapDescriptor[]): CapTable {
   return {
     exportCap(value: unknown): number {
+      if (value instanceof FetchStreamRef) {
+        caps.push({ kind: "fetchStream", id: value.id });
+        return caps.length - 1;
+      }
       if (typeof value !== "string" || !value) {
         throw PluginError.fromWire("internal", "reply capability is not an isolate object id");
       }

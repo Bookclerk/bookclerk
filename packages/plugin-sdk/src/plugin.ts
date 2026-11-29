@@ -20,6 +20,7 @@
  * types for `tsc` and for the trusted adapter isolate.
  */
 
+import { openFetchStream, type StreamedFetch } from "./fetch-stream.js";
 import "./cloudflare-workers.d.ts";
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 import {
@@ -157,7 +158,6 @@ import type {
   DeprovisionRequest,
   ProvisionRequest,
   Provisioned,
-  PlainFetch,
   PluginCapabilities as WirePluginCapabilities,
   PluginDescribe as WirePluginDescribe,
   PluginMigration,
@@ -2529,12 +2529,17 @@ export class StorefrontEntrypoint<
     return Promise.reject(unsupported("scan"));
   }
   /**
-   * Fetches one title into `params.cacheDir` and returns plain media paths.
+   * Fetches one title and returns its plain (DRM-free) files with streamed
+   * bodies, the way a Worker returns a `Response`. The host drains each body
+   * into its own cache, one file at a time, in list order; a body given as a
+   * function is called only when the host reads that file. On a retry,
+   * `params.resume` says how much of each file the host already holds (see
+   * {@link resumableBody}).
    *
-   * @param _params - Title identifiers, credentials, fetch options.
-   * @returns Plain media parts plus metadata.
+   * @param _params - Title identifiers, credentials, fetch options, resume offsets.
+   * @returns The files plus chapters and other metadata.
    */
-  fetchTitle(_params: FetchTitleParams): Promise<PlainFetch> {
+  fetchTitle(_params: FetchTitleParams): Promise<StreamedFetch> {
     return Promise.reject(unsupported("fetchTitle"));
   }
   /**
@@ -5361,6 +5366,17 @@ function createInvocationAdapter() {
         default:
           throw PluginError.fromWire("unsupported", `destination.${op} is not a stream route`);
       }
+    }
+
+    /**
+     * `GET /fetch/stream` route: opens one file body a `fetchTitle` reply
+     * handed back. Each id opens once.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     * @returns The body stream.
+     */
+    async openFetchStream(id: string): Promise<{ body: ReadableStream<Uint8Array> }> {
+      return { body: await openFetchStream(String(id ?? "")) };
     }
 
     /**
