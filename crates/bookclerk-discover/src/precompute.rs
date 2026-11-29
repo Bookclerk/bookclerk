@@ -1537,15 +1537,23 @@ async fn store_taste(
     if opts.embeddings_enabled && !crate::embed::is_stand_in(&opts.vectors.space) {
         let seeds = profile_seeds(subject, taste);
         let reference = crate::taste_profile::reference_vectors(library, &opts.vectors).await?;
-        stored.profile = Some(
-            crate::taste_profile::build_profile(
-                library,
-                &opts.vectors.space,
-                &seeds,
-                reference.as_ref(),
-            )
-            .await?,
-        );
+        let built = crate::taste_profile::build_profile(
+            library,
+            &opts.vectors.space,
+            &seeds,
+            reference.as_ref(),
+        )
+        .await?;
+        // An axis that continues one of the stored profile keeps its id.
+        let earlier = library
+            .get_discover_taste(subject)
+            .await?
+            .and_then(|row| StoredTaste::read(&row))
+            .and_then(|taste| taste.profile);
+        stored.profile = Some(match earlier {
+            Some(earlier) => built.continuing(&earlier),
+            None => built,
+        });
     }
     // The cell is one bind of one statement: sized to what the database's
     // statements carry, so a database with small statements keeps the
@@ -2945,6 +2953,46 @@ mod tests {
         assert_eq!(other.space.revision, "r2");
         assert!(other.axes.is_empty());
         assert_ne!(other.revision, profile.revision);
+
+        // Vectors an earlier release made from another text format sit in
+        // the same space until the library is embedded again. They are
+        // not this release's: the works count as not embedded yet, and
+        // the profile is not built from them.
+        let ids: Vec<String> = profile
+            .axes
+            .iter()
+            .flat_map(|axis| axis.members.iter().map(|m| m.work_id.clone()))
+            .collect();
+        let old = library
+            .vectors(bookclerk_library::VECTOR_KIND_WORK, &space, &ids)
+            .await
+            .unwrap();
+        let rows: Vec<bookclerk_library::NewVector<'_>> = old
+            .iter()
+            .map(|(id, vector)| bookclerk_library::NewVector {
+                target_id: id,
+                vector,
+                text_hash: "an earlier release's hash",
+            })
+            .collect();
+        library
+            .put_vectors(bookclerk_library::VECTOR_KIND_WORK, &space, 3, &rows)
+            .await
+            .unwrap();
+        refresh_subject_taste(&library, &subject, &opts)
+            .await
+            .unwrap();
+        let mixed = stored(&library).await.unwrap();
+        assert!(mixed.axes.is_empty(), "{:?}", mixed.axes);
+        assert_eq!(mixed.seeds.with_vector, 0);
+        assert!(!mixed.is_settled());
+        // The embed pass makes them again, and the axes come back with
+        // the ids they had.
+        crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
+            .await
+            .unwrap();
+        let (_, back) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        assert_eq!(back.profile.as_ref(), Some(&profile));
     }
 
     #[tokio::test]

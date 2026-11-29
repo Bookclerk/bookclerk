@@ -528,7 +528,7 @@ impl Scorer {
                         .axes
                         .iter()
                         .zip(&profile.axes)
-                        .map(|(placed, axis)| placed.fit * axis.strength)
+                        .map(|(placed, axis)| placed.fit * axis.pull())
                         .collect();
                     parts.sort_by(|a, b| b.total_cmp(a));
                     let part = |at: usize| parts.get(at).copied().unwrap_or(0.0);

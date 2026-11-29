@@ -460,6 +460,27 @@ pub fn text_hash(text: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// What is stored beside a work's vector to say what it was made from:
+/// [`EMBED_TEXT_FORMAT`], `:` and the [`text_hash`] of the work's text.
+///
+/// A work's vector is written over in place, so while a release that
+/// raised the format embeds a library again, vectors of both formats sit
+/// in one space. The stamp tells them apart ([`is_current_stamp`]); a
+/// vector stored before stamps has none and is embedded again.
+#[must_use]
+pub(crate) fn work_text_stamp(text: &str) -> String {
+    format!("{EMBED_TEXT_FORMAT}:{}", text_hash(text))
+}
+
+/// Whether a work vector stored with `stamp` was made the way this
+/// release makes vectors, whatever its text was.
+#[must_use]
+pub(crate) fn is_current_stamp(stamp: &str) -> bool {
+    stamp
+        .split_once(':')
+        .is_some_and(|(format, _)| format == EMBED_TEXT_FORMAT.to_string())
+}
+
 /// Encode f32 slice as little-endian bytes.
 ///
 /// # Arguments
@@ -656,7 +677,7 @@ pub async fn embed_dirty_works(
         let mut dirty_ids = Vec::new();
         for work in &works {
             let text = text_for_wished_work(work, wished.get(&work.id));
-            let hash = text_hash(&text);
+            let hash = work_text_stamp(&text);
             if stored.get(&work.id) == Some(&hash) {
                 continue;
             }
@@ -1166,7 +1187,14 @@ mod tests {
             text.ends_with("History\nThe Normandy landings.\u{1e}History"),
             "{text}"
         );
-        assert_eq!(rich, text_hash(&text));
+        assert_eq!(rich, work_text_stamp(&text));
+        assert!(is_current_stamp(&rich));
+        assert!(!is_current_stamp(&text_hash(&text)));
+        assert!(!is_current_stamp(&format!(
+            "{}:{}",
+            EMBED_TEXT_FORMAT - 1,
+            text_hash(&text)
+        )));
     }
 
     #[test]
