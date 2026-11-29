@@ -65,7 +65,7 @@ MAX_KV_VALUE_BYTES: int = 1048576
 its own cap but never raise it past this.
 """
 
-MAX_FETCHED_FILES: int = 1024
+MAX_FETCHED_FILES: int = 512
 """Most files in one `PlainFetch.files` list; the host refuses more."""
 
 MAX_FETCH_KEY_BYTES: int = 64

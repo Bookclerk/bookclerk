@@ -98,7 +98,7 @@ def test_bad_keys_and_failures_are_refused() -> None:
     for files in (
         [{"key": "Part 1", "role": "part", "body": b""}],
         [{"key": "a", "role": "part", "body": b""}, {"key": "a", "role": "part", "body": b""}],
-        [{"key": f"p-{i}", "role": "part", "body": b""} for i in range(1025)],
+        [{"key": f"p-{i}", "role": "part", "body": b""} for i in range(fs.MAX_FETCHED_FILES + 1)],
     ):
         with pytest.raises(PluginError):
             fs.prepare_fetch_reply({**BASE, "files": files})
@@ -192,8 +192,105 @@ def test_a_cut_drain_resumes_at_the_cut() -> None:
     assert changed["startOffset"] == 0
 
 
-def test_the_registry_is_bounded() -> None:
-    for _ in range(fs.MAX_PENDING_FETCH_STREAMS):
-        fs.register_fetch_stream(lambda: b"")
+def _full_reply() -> list[Any]:
+    return [lambda: b"" for _ in range(fs.MAX_FETCHED_FILES)]
+
+
+def test_the_registry_drops_unread_replies_and_refuses_only_when_reading() -> None:
+    replies = fs.MAX_PENDING_FETCH_STREAMS // fs.MAX_FETCHED_FILES
+    groups = [fs.register_fetch_reply(_full_reply()) for _ in range(replies)]
+    extra = fs.register_fetch_reply(_full_reply())
+    with pytest.raises(PluginError, match="no such fetched file stream"):
+        run(fs.open_fetch_stream(groups[0][0]))
+    for group in [*groups[1:], extra]:
+        run(fs.open_fetch_stream(group[0]))
     with pytest.raises(PluginError, match="waiting for the host"):
-        fs.register_fetch_stream(lambda: b"")
+        fs.register_fetch_reply(_full_reply())
+
+
+def test_a_refused_reply_registers_nothing() -> None:
+    with pytest.raises(PluginError, match="repeated"):
+        fs.prepare_fetch_reply(
+            {
+                **BASE,
+                "files": [
+                    {"key": "a", "role": "part", "body": b"a"},
+                    {"key": "a", "role": "part", "body": b"b"},
+                ],
+            }
+        )
+    assert fs._pending == {}
+
+
+def test_opening_one_reply_renews_only_its_siblings(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(fs.time, "monotonic", lambda: now[0])
+    files = [
+        {"key": "a", "role": "part", "body": b"1"},
+        {"key": "b", "role": "part", "body": b"2"},
+    ]
+    a = fs.prepare_fetch_reply({**BASE, "files": files})
+    b = fs.prepare_fetch_reply({**BASE, "files": files})
+    now[0] += fs.FETCH_STREAM_TTL_SECONDS - 1
+    run(fs.open_fetch_stream(a["files"][0]["body"]["fetchStream"]))
+    now[0] += 2
+    assert run(fs.open_fetch_stream(a["files"][1]["body"]["fetchStream"])) == b"2"
+    with pytest.raises(PluginError, match="no such fetched file stream"):
+        run(fs.open_fetch_stream(b["files"][1]["body"]["fetchStream"]))
+
+
+def test_a_key_with_a_trailing_newline_is_refused() -> None:
+    assert fs.is_valid_fetch_key("audio")
+    assert not fs.is_valid_fetch_key("audio\n")
+
+
+def test_resumable_body_replaces_caller_range_headers_in_any_case() -> None:
+    sent: list[dict[str, str]] = []
+
+    async def fake_fetch(_url: str, headers: dict[str, str]) -> FakeResponse:
+        sent.append(headers)
+        return FakeResponse(b"", 206, {"content-range": "bytes 4-9/10"})
+
+    params = {"resume": [{"key": "whole", "offset": 4, "validator": '"v1"'}]}
+    caller = {"Range": "bytes=0-", "If-Range": '"old"', "Authorization": "Bearer t"}
+    out = fs.resumable_body(params, "whole", "https://x/a", caller, '"v1"', fetch=fake_fetch)
+    assert out["validator"] == '"v1"'
+    run(out["body"]())
+    assert sent == [{"Authorization": "Bearer t", "range": "bytes=4-", "if-range": '"v1"'}]
+    restart = fs.resumable_body(params, "whole", "https://x/a", caller, '"v2"', fetch=fake_fetch)
+    run(restart["body"]())
+    assert sent[1] == {"Authorization": "Bearer t"}
+
+
+def test_short_ranges_skipped_prefixes_and_declared_sizes() -> None:
+    def answer(body: bytes, status: int = 200, headers: dict[str, str] | None = None) -> Any:
+        async def make() -> FakeResponse:
+            return FakeResponse(body, status, headers)
+
+        return make
+
+    def drain(file: dict[str, Any]) -> Any:
+        return run(drain_fetch({**BASE, "files": [{"key": "whole", "role": "whole", **file}]}))
+
+    short = {"startOffset": 4, "body": answer(b"456", 206, {"content-range": "bytes 4-6/10"})}
+    with pytest.raises(PluginError, match="not the rest of the file"):
+        drain(short)
+    # A store that ignores Range for the same file: the held prefix is skipped.
+    same = {"startOffset": 4, "body": answer(b"0123456789")}
+    assert drain(same).files[0].data == b"456789"
+    other = {
+        "startOffset": 4,
+        "validator": '"v1"',
+        "body": answer(b"0123456789", 200, {"etag": '"v2"'}),
+    }
+    with pytest.raises(PluginError, match="not the promised 4"):
+        drain(other)
+    with pytest.raises(PluginError, match="declared size 5"):
+        drain({"size": 5, "body": b"abc"})
+
+
+def test_a_cut_drain_leaves_nothing_registered() -> None:
+    files = [{"key": f"p-{i}", "role": "part", "body": b"x"} for i in range(3)]
+    done = run(drain_fetch({**BASE, "files": files}, cut=("p-0", 0)))
+    assert done.cut_at == "p-0"
+    assert fs._pending == {}

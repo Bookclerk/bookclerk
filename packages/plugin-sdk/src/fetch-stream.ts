@@ -9,7 +9,10 @@
  * `() => fetch(url, { headers: { Range } })` and nothing is transferred until
  * the host wants that file. An already-made `Response` or stream is refused:
  * workerd does not let one request read I/O another request opened, and the
- * host reads each file in a later request than `fetchTitle`. This matches the Rust SDK's `FetchBody::lazy`
+ * host reads each file in a later request than `fetchTitle`. A stream the
+ * function makes should be byte-oriented (`new ReadableStream({ type:
+ * "bytes", ... })`, or a `Response` body), the kind workerd's RPC carries
+ * between isolates. This matches the Rust SDK's `FetchBody::lazy`
  * and the Python SDK's streamed fetch: the same keys, offsets and checks.
  *
  * @module
@@ -72,18 +75,49 @@ export const FETCH_STREAM_READING_TTL_MS = 24 * 60 * 60 * 1000;
 /** Most bodies one isolate holds waiting for the host. */
 export const MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES;
 
-/** One registered body. */
-interface PendingStream {
+/** One body to register: how to make it and the offset its reply promises. */
+interface BodyEntry {
   /** Makes the body. */
   open: () => FetchBodyValue | Promise<FetchBodyValue>;
   /** Offset the reply promised for this body. */
   startOffset: number;
+  /** The file's validator in the reply, if any. */
+  validator?: string;
+}
+
+/** One registered body. */
+interface PendingStream extends BodyEntry {
+  /** The reply it belongs to. */
+  reply: PendingReply;
   /** When the entry expires (epoch milliseconds). */
   expires: number;
 }
 
+/** One registered reply: its bodies are renewed and evicted together. */
+interface PendingReply {
+  /** Whether the host has opened one of its bodies. */
+  reading: boolean;
+  /** Ids of its bodies not opened yet. */
+  ids: Set<string>;
+}
+
 /** Bodies waiting for their first read, by id. */
 const pending = new Map<string, PendingStream>();
+
+/** Replies with bodies still pending, oldest first. */
+const replies = new Set<PendingReply>();
+
+/**
+ * Forgets one pending body.
+ *
+ * @param id - Its id.
+ * @param entry - Its entry.
+ */
+function forget(id: string, entry: PendingStream): void {
+  pending.delete(id);
+  entry.reply.ids.delete(id);
+  if (entry.reply.ids.size === 0) replies.delete(entry.reply);
+}
 
 /**
  * Drops expired entries.
@@ -92,34 +126,65 @@ const pending = new Map<string, PendingStream>();
  */
 function sweep(now: number): void {
   for (const [id, entry] of pending) {
-    if (entry.expires <= now) pending.delete(id);
+    if (entry.expires <= now) forget(id, entry);
   }
 }
 
 /**
- * Registers one body and returns its handle.
+ * Registers one reply's bodies together and returns their handles, in
+ * order. Either every body registers or none does. When the registry is
+ * full, the oldest replies the host never started reading are dropped to
+ * make room (a host that gave up on a reply never opens the rest of it).
+ *
+ * @param entries - The reply's bodies.
+ * @returns One handle per entry.
+ * @throws {PluginError} `unavailable` when replies the host is reading fill the registry.
+ * @internal
+ */
+export function registerFetchReply(entries: readonly BodyEntry[]): FetchStreamRef[] {
+  const now = Date.now();
+  sweep(now);
+  for (const old of replies) {
+    if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS) break;
+    if (old.reading) continue;
+    for (const id of [...old.ids]) {
+      const entry = pending.get(id);
+      if (entry) forget(id, entry);
+    }
+  }
+  if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
+    throw PluginError.fromWire(
+      "unavailable",
+      `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`,
+    );
+  }
+  const reply: PendingReply = { reading: false, ids: new Set() };
+  const refs = entries.map(({ open, startOffset, validator }) => {
+    const id = crypto.randomUUID();
+    pending.set(id, { open, startOffset, validator, reply, expires: now + FETCH_STREAM_TTL_MS });
+    reply.ids.add(id);
+    return new FetchStreamRef(id);
+  });
+  if (reply.ids.size > 0) replies.add(reply);
+  return refs;
+}
+
+/**
+ * Registers one body as a reply of its own and returns its handle.
  *
  * @param open - Makes the body on the first read.
  * @param startOffset - Offset the reply promises.
  * @returns The handle for the reply capability table.
- * @throws {PluginError} `unavailable` when too many bodies are pending.
+ * @throws {PluginError} `unavailable` when the registry is full.
  * @internal
  */
 export function registerFetchStream(
   open: () => FetchBodyValue | Promise<FetchBodyValue>,
   startOffset: number,
 ): FetchStreamRef {
-  const now = Date.now();
-  sweep(now);
-  if (pending.size >= MAX_PENDING_FETCH_STREAMS) {
-    throw PluginError.fromWire(
-      "unavailable",
-      `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`,
-    );
-  }
-  const id = crypto.randomUUID();
-  pending.set(id, { open, startOffset, expires: now + FETCH_STREAM_TTL_MS });
-  return new FetchStreamRef(id);
+  const [ref] = registerFetchReply([{ open, startOffset }]);
+  if (!ref) throw PluginError.fromWire("internal", "no fetched file stream registered");
+  return ref;
 }
 
 /**
@@ -139,24 +204,38 @@ export async function openFetchStream(id: string): Promise<ReadableStream<Uint8A
   if (!entry) {
     throw PluginError.fromWire("not_found", "no such fetched file stream");
   }
-  pending.delete(id);
-  // The host reads files one after another; once it has started, the rest
-  // of the reply waits a day, however long one file takes to transfer.
+  forget(id, entry);
+  // The host reads a reply's files one after another; once it has started,
+  // the rest of that reply waits a day, however long one file takes.
+  entry.reply.reading = true;
   const expires = Date.now() + FETCH_STREAM_READING_TTL_MS;
-  for (const other of pending.values()) other.expires = expires;
+  for (const other of entry.reply.ids) {
+    const sibling = pending.get(other);
+    if (sibling) sibling.expires = expires;
+  }
   const value = await entry.open();
-  return bodyStream(value, entry.startOffset);
+  return bodyStream(value, entry.startOffset, entry.validator);
 }
 
 /**
  * The stream of one opened body, checking a `Response` against the promised offset.
  *
+ * A `200` for a body promised from a later offset is the whole file again
+ * (a store that ignores `Range`); when it is the same file, its validator
+ * equal to the reply's (or neither has one), the bytes the host holds are
+ * skipped instead of failing every retry.
+ *
  * @param value - The opened body.
  * @param startOffset - Offset the reply promised.
+ * @param validator - The file's validator in the reply, if any.
  * @returns The bytes.
  * @throws {PluginError} `unavailable` on an HTTP failure or offset mismatch.
  */
-function bodyStream(value: FetchBodyValue, startOffset: number): ReadableStream<Uint8Array> {
+function bodyStream(
+  value: FetchBodyValue,
+  startOffset: number,
+  validator?: string,
+): ReadableStream<Uint8Array> {
   if (value instanceof Uint8Array) {
     return new Response(value).body ?? emptyStream();
   }
@@ -169,6 +248,16 @@ function bodyStream(value: FetchBodyValue, startOffset: number): ReadableStream<
     if (begins === undefined) {
       void value.body?.cancel();
       throw PluginError.fromWire("unavailable", `store answered HTTP ${value.status}`);
+    }
+    if (!reachesEnd(value)) {
+      void value.body?.cancel();
+      throw PluginError.fromWire(
+        "unavailable",
+        `store answered ${value.headers.get("content-range") ?? ""}, not the rest of the file`,
+      );
+    }
+    if (begins === 0 && startOffset > 0 && (responseValidator(value) ?? undefined) === validator) {
+      return skipBytes(value.body ?? emptyStream(), startOffset);
     }
     if (begins !== startOffset) {
       void value.body?.cancel();
@@ -199,6 +288,8 @@ function emptyStream(): ReadableStream<Uint8Array> {
 interface ContentRange {
   /** First byte. */
   start: number;
+  /** Last byte (inclusive). */
+  end: number;
   /** Total length, when stated. */
   total?: number;
 }
@@ -218,7 +309,7 @@ function parseContentRange(value: string | null): ContentRange | undefined {
   if (end < start) return undefined;
   const total = m[3] === "*" ? undefined : Number(m[3]);
   if (total !== undefined && end >= total) return undefined;
-  return { start, total };
+  return { start, end, total };
 }
 
 /**
@@ -234,6 +325,20 @@ function responseStart(response: Response): number | undefined {
     return parseContentRange(response.headers.get("content-range"))?.start;
   }
   return undefined;
+}
+
+/**
+ * Whether a `206` runs to the end of the file: its range ends at the last
+ * byte of the stated total (a body must be the file's whole suffix, not a
+ * shorter range a server chose to send). A `200`, or a total of `*`, counts.
+ *
+ * @param response - The store's answer.
+ * @returns `false` when the range stops before the stated end.
+ */
+function reachesEnd(response: Response): boolean {
+  if (response.status !== 206) return true;
+  const range = parseContentRange(response.headers.get("content-range"));
+  return range !== undefined && (range.total === undefined || range.end + 1 === range.total);
 }
 
 /**
@@ -304,7 +409,7 @@ export function fetchResume(params: FetchTitleParams, key: string): FetchResume 
  * @param url - Where the file is.
  * @param init - Extra request options (headers are merged).
  * @param validator - The store's current validator, when the guest knows it.
- * @returns `startOffset` and `body` for a {@link FetchedFile}.
+ * @returns `startOffset`, `body` and `validator` (when given) for a {@link FetchedFile}.
  */
 export function resumableBody(
   params: FetchTitleParams,
@@ -312,19 +417,53 @@ export function resumableBody(
   url: string,
   init: RequestInit = {},
   validator?: string,
-): Pick<FetchedFile, "startOffset" | "body"> {
+): Pick<FetchedFile, "startOffset" | "body" | "validator"> {
   const held = fetchResume(params, key);
   const same = (held?.validator ?? undefined) === validator;
   const startOffset = held && held.offset > 0 && same ? held.offset : 0;
   const body = async (): Promise<FetchBodyValue> => {
     const headers = new Headers(init.headers);
+    headers.delete("range");
+    headers.delete("if-range");
     if (startOffset > 0) {
       headers.set("range", `bytes=${startOffset}-`);
       if (validator) headers.set("if-range", validator);
     }
     return fetch(url, { ...init, headers });
   };
-  return { startOffset, body };
+  return validator === undefined ? { startOffset, body } : { startOffset, body, validator };
+}
+
+/**
+ * The stream after its first `count` bytes.
+ *
+ * @param stream - The whole file.
+ * @param count - Bytes to drop from the front.
+ * @returns The rest of the stream.
+ * @throws {PluginError} `unavailable` (on read) when the stream is shorter than `count`.
+ */
+function skipBytes(stream: ReadableStream<Uint8Array>, count: number): ReadableStream<Uint8Array> {
+  let left = count;
+  return stream.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (left >= chunk.length) {
+          left -= chunk.length;
+          return;
+        }
+        controller.enqueue(chunk.slice(left));
+        left = 0;
+      },
+      flush() {
+        if (left > 0) {
+          throw PluginError.fromWire(
+            "unavailable",
+            `store sent ${count - left} of the ${count} bytes the host holds`,
+          );
+        }
+      },
+    }),
+  );
 }
 
 /**
@@ -363,7 +502,7 @@ export function prepareFetchReply(fetched: StreamedFetch): MarkedFetch {
     );
   }
   const seen = new Set<string>();
-  const marked = files.map((file) => {
+  const checked = files.map((file) => {
     if (!isValidFetchKey(file.key) || seen.has(file.key)) {
       throw PluginError.fromWire("invalid_params", `bad or repeated fetched file key ${file.key}`);
     }
@@ -377,9 +516,15 @@ export function prepareFetchReply(fetched: StreamedFetch): MarkedFetch {
     }
     const startOffset = file.startOffset ?? 0;
     const open = typeof body === "function" ? body : (): FetchBodyValue => body;
-    const ref = registerFetchStream(open, startOffset);
-    return { ...meta, startOffset, body: { fetchStream: ref.id } };
+    return { meta, startOffset, open, validator: file.validator ?? undefined };
   });
+  // Every file checked; register the whole reply at once.
+  const refs = registerFetchReply(checked);
+  const marked = checked.map(({ meta, startOffset }, i) => ({
+    ...meta,
+    startOffset,
+    body: { fetchStream: refs[i]?.id ?? "" },
+  }));
   return { ...fetched, files: marked };
 }
 
@@ -398,19 +543,25 @@ export function adoptFetchReply(
   marked: MarkedFetch,
   open: (id: string) => Promise<ReadableStream<Uint8Array>>,
 ): PlainFetch {
-  const files = (Array.isArray(marked?.files) ? marked.files : []).map((file) => {
+  const listed = Array.isArray(marked?.files) ? marked.files : [];
+  const ids = listed.map((file) => {
     const id = file.body?.fetchStream;
     if (typeof id !== "string" || !id) {
       throw PluginError.fromWire("internal", `fetched file ${file.key} has no body`);
     }
-    return {
-      ...file,
-      body: registerFetchStream(
-        () => open(id),
-        file.startOffset,
-      ) as unknown as FetchedStream["body"],
-    };
+    return id;
   });
+  const refs = registerFetchReply(
+    listed.map((file, i) => ({
+      open: () => open(ids[i] ?? ""),
+      startOffset: file.startOffset,
+      validator: file.validator ?? undefined,
+    })),
+  );
+  const files = listed.map((file, i) => ({
+    ...file,
+    body: refs[i] as unknown as FetchedStream["body"],
+  }));
   return { ...marked, files };
 }
 
@@ -427,10 +578,25 @@ export function toWireFetch(fetched: StreamedFetch): PlainFetch {
 }
 
 /**
+ * Drops the named bodies that are still pending (a drain that ended before
+ * opening them); other ids are left alone.
+ *
+ * @param ids - Registry ids.
+ * @internal
+ */
+export function releaseFetchStreams(ids: readonly string[]): void {
+  for (const id of ids) {
+    const entry = pending.get(id);
+    if (entry) forget(id, entry);
+  }
+}
+
+/**
  * Drops every pending body (tests).
  *
  * @internal
  */
 export function clearFetchStreams(): void {
   pending.clear();
+  replies.clear();
 }

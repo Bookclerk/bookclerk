@@ -277,6 +277,26 @@ class RefreshCredentialsDefaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
 
 
+class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fetch_title_outside_bookclerk_methods_is_refused(self) -> None:
+        called: list[str] = []
+
+        class Store(StorefrontEntrypoint):
+            bookclerk_methods = tuple(
+                m for m in workerd_module.STOREFRONT_METHODS if m != "fetchTitle"
+            )
+
+            async def fetchTitle(self, _params):
+                called.append("fetchTitle")
+                return {"files": []}
+
+        store = Store.__new__(Store)
+        with self.assertRaises(PluginError) as ctx:
+            await store.bookclerkInvoke(None, "fetchTitle", {})
+        self.assertEqual(ctx.exception.code, "unsupported")
+        self.assertEqual(called, [])
+
+
 class PurchaseHintsDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_named_products_go_first_and_answers_keep_their_order(self) -> None:
         asked: list[str] = []

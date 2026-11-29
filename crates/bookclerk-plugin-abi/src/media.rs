@@ -557,14 +557,15 @@ mod tests {
             validate_plain_fetch(&fetch, &m),
             Err(FetchError::ValidatorTooLong { index: 0 })
         );
-        fetch.files = (0..1025)
+        let max = usize::try_from(crate::MAX_FETCHED_FILES).expect("fits");
+        fetch.files = (0..=max)
             .map(|i| file(&format!("part-{i}"), FetchedFileRole::Part))
             .collect();
         assert_eq!(
             validate_plain_fetch(&fetch, &m),
-            Err(FetchError::TooManyFiles(1025))
+            Err(FetchError::TooManyFiles(max + 1))
         );
-        fetch.files.truncate(1024);
+        fetch.files.truncate(max);
         assert_eq!(validate_plain_fetch(&fetch, &m), Ok(()));
         fetch.files = vec![file("x", FetchedFileRole::Unspecified)];
         assert_eq!(

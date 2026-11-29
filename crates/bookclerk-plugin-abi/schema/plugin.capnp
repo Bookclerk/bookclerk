@@ -74,7 +74,7 @@ const maxEventPayloadBytes :UInt32 = 65536;
 # its own cap but never raise it past this.
 const maxKvValueBytes :UInt32 = 1048576;
 # Most files in one `PlainFetch.files` list; the host refuses more.
-const maxFetchedFiles :UInt32 = 1024;
+const maxFetchedFiles :UInt32 = 512;
 # Longest `FetchedStream.key` / `FetchResume.key`, in bytes.
 const maxFetchKeyBytes :UInt32 = 64;
 # Longest `FetchedStream.validator` / `FetchResume.validator`, in bytes.

@@ -100,10 +100,11 @@ let path = scratch.dir().join("book.m4b");
 let file = scratch.file("whole", FetchedFileRole::Whole, &path)?;
 ```
 
-`file` sets `size` and a validator naming that size, opens the file only
-when the host reads it, starts at the host's resume offset
-(`params.resume`) when the earlier attempt's file had the same size, and
-removes the file after its last byte. A body dropped early leaves
+`file` sets `size` and a validator holding the SHA-256 of the file's
+contents, opens the file only when the host reads it, starts at the host's
+resume offset (`params.resume`) when the earlier attempt's file had the
+same contents, and removes the file after its last byte. The path must
+resolve inside the scratch folder; a link out of it is refused. A body dropped early leaves
 the file for the next attempt, and folders untouched for a day are swept.
 `bookclerk_storefront::abi::into_wire_fetch` turns a storefront's
 `PlainFetch` of finished files into the reply with the standard keys, and

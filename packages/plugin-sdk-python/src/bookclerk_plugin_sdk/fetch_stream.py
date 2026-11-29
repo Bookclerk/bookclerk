@@ -22,6 +22,7 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from ._abi import MAX_FETCH_KEY_BYTES, MAX_FETCH_VALIDATOR_BYTES, MAX_FETCHED_FILES
@@ -40,14 +41,52 @@ file does not outlive its siblings.
 MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES
 """Most bodies one isolate holds waiting for the host."""
 
-_KEY = re.compile(r"^[a-z0-9-]+$")
+_KEY = re.compile(r"[a-z0-9-]+")
 _CONTENT_RANGE = re.compile(r"^bytes (\d{1,15})-(\d{1,15})/(\d{1,15}|\*)$")
 _UNSATISFIED_RANGE = re.compile(r"^bytes \*/(\d{1,15})$")
 
 Opener = Callable[[], Any]
 """Makes one body (may return an awaitable)."""
 
-_pending: dict[str, tuple[Opener, float]] = {}
+
+@dataclass
+class _Reply:
+    """One registered reply: its bodies are renewed and evicted together."""
+
+    reading: bool = False
+    """Whether the host has opened one of its bodies."""
+    ids: set[str] = field(default_factory=set)
+    """Ids of its bodies not opened yet."""
+
+
+@dataclass
+class _Pending:
+    """One registered body."""
+
+    opener: Opener
+    """Makes the body."""
+    reply: _Reply
+    """The reply it belongs to."""
+    expires: float
+    """When it expires (monotonic seconds)."""
+
+
+_pending: dict[str, _Pending] = {}
+_replies: dict[int, _Reply] = {}
+"""Replies with bodies still pending, oldest first (by ``id()``)."""
+
+
+def _forget(stream_id: str, entry: _Pending) -> None:
+    """Forget one pending body.
+
+    Args:
+        stream_id: Its id.
+        entry: Its entry.
+    """
+    _pending.pop(stream_id, None)
+    entry.reply.ids.discard(stream_id)
+    if not entry.reply.ids:
+        _replies.pop(id(entry.reply), None)
 
 
 def _sweep(now: float) -> None:
@@ -56,12 +95,57 @@ def _sweep(now: float) -> None:
     Args:
         now: Current monotonic time in seconds.
     """
-    for key in [k for k, (_, expires) in _pending.items() if expires <= now]:
-        del _pending[key]
+    for key, entry in [(k, e) for k, e in _pending.items() if e.expires <= now]:
+        _forget(key, entry)
+
+
+def register_fetch_reply(openers: list[Opener]) -> list[str]:
+    """Register one reply's bodies together and return their ids, in order.
+
+    Either every body registers or none does. When the registry is full, the
+    oldest replies the host never started reading are dropped to make room
+    (a host that gave up on a reply never opens the rest of it).
+
+    Args:
+        openers: The reply's bodies.
+
+    Returns:
+        One id per opener.
+
+    Raises:
+        PluginError: ``unavailable`` when replies the host is reading fill
+            the registry.
+    """
+    now = time.monotonic()
+    _sweep(now)
+    for old in list(_replies.values()):
+        if len(_pending) + len(openers) <= MAX_PENDING_FETCH_STREAMS:
+            break
+        if old.reading:
+            continue
+        for stream_id in list(old.ids):
+            entry = _pending.get(stream_id)
+            if entry is not None:
+                _forget(stream_id, entry)
+    if len(_pending) + len(openers) > MAX_PENDING_FETCH_STREAMS:
+        raise PluginError(
+            "unavailable",
+            f"more than {MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host",
+        )
+    reply = _Reply()
+    ids = []
+    for opener in openers:
+        stream_id = str(uuid.uuid4())
+        _pending[stream_id] = _Pending(opener, reply, now + FETCH_STREAM_TTL_SECONDS)
+        reply.ids.add(stream_id)
+        ids.append(stream_id)
+    if reply.ids:
+        _replies[id(reply)] = reply
+    return ids
 
 
 def register_fetch_stream(open_body: Opener) -> str:
-    """Register one body and return its id.
+    """Register one body as a reply of its own and return its id.
 
     Args:
         open_body: Makes the body on the host's first read.
@@ -70,18 +154,9 @@ def register_fetch_stream(open_body: Opener) -> str:
         The registry id.
 
     Raises:
-        PluginError: ``unavailable`` when too many bodies are pending.
+        PluginError: ``unavailable`` when the registry is full.
     """
-    now = time.monotonic()
-    _sweep(now)
-    if len(_pending) >= MAX_PENDING_FETCH_STREAMS:
-        raise PluginError(
-            "unavailable",
-            f"more than {MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host",
-        )
-    stream_id = str(uuid.uuid4())
-    _pending[stream_id] = (open_body, now + FETCH_STREAM_TTL_SECONDS)
-    return stream_id
+    return register_fetch_reply([open_body])[0]
 
 
 async def open_fetch_stream(stream_id: str) -> Any:
@@ -97,23 +172,39 @@ async def open_fetch_stream(stream_id: str) -> Any:
         PluginError: ``not_found`` for an unknown or expired id.
     """
     _sweep(time.monotonic())
-    entry = _pending.pop(str(stream_id), None)
+    entry = _pending.get(str(stream_id))
     if entry is None:
         raise PluginError("not_found", "no such fetched file stream")
-    # Once the host has started reading, the rest of the reply waits a day,
-    # however long one file takes to transfer.
+    _forget(str(stream_id), entry)
+    # The host reads a reply's files one after another; once it has started,
+    # the rest of that reply waits a day, however long one file takes.
+    entry.reply.reading = True
     expires = time.monotonic() + FETCH_STREAM_READING_TTL_SECONDS
-    for key, (opener, _) in list(_pending.items()):
-        _pending[key] = (opener, expires)
-    value = entry[0]()
+    for sibling in entry.reply.ids:
+        if sibling in _pending:
+            _pending[sibling].expires = expires
+    value = entry.opener()
     if inspect.isawaitable(value):
         value = await value
     return value
 
 
+def release_fetch_streams(stream_ids: list[str]) -> None:
+    """Drop the named bodies that are still pending; other ids are left alone.
+
+    Args:
+        stream_ids: Registry ids (a drain that ended before opening them).
+    """
+    for stream_id in stream_ids:
+        entry = _pending.get(stream_id)
+        if entry is not None:
+            _forget(stream_id, entry)
+
+
 def clear_fetch_streams() -> None:
     """Drop every pending body (tests)."""
     _pending.clear()
+    _replies.clear()
 
 
 def is_valid_fetch_key(key: str) -> bool:
@@ -125,17 +216,19 @@ def is_valid_fetch_key(key: str) -> bool:
     Returns:
         ``True`` when the host accepts it.
     """
-    return isinstance(key, str) and 1 <= len(key) <= MAX_FETCH_KEY_BYTES and bool(_KEY.match(key))
+    return (
+        isinstance(key, str) and 1 <= len(key) <= MAX_FETCH_KEY_BYTES and bool(_KEY.fullmatch(key))
+    )
 
 
-def _parse_content_range(value: str | None) -> tuple[int, int | None] | None:
+def _parse_content_range(value: str | None) -> tuple[int, int, int | None] | None:
     """Parse ``bytes start-end/total``.
 
     Args:
         value: Header value.
 
     Returns:
-        ``(start, total)`` or ``None`` when malformed.
+        ``(start, end, total)`` or ``None`` when malformed.
     """
     if not value:
         return None
@@ -146,7 +239,7 @@ def _parse_content_range(value: str | None) -> tuple[int, int | None] | None:
     total = None if m.group(3) == "*" else int(m.group(3))
     if end < start or (total is not None and end >= total):
         return None
-    return start, total
+    return start, end, total
 
 
 def _header(response: Any, name: str) -> str | None:
@@ -179,6 +272,25 @@ def response_start(response: Any) -> int | None:
         parsed = _parse_content_range(_header(response, "content-range"))
         return parsed[0] if parsed else None
     return None
+
+
+def response_reaches_end(response: Any) -> bool:
+    """Whether a ``206`` runs to the end of the file.
+
+    Its range must end at the last byte of the stated total: a body is the
+    file's whole suffix, not a shorter range a server chose to send. A
+    ``200``, or a total of ``*``, counts.
+
+    Args:
+        response: The store's answer.
+
+    Returns:
+        ``False`` when the range stops before the stated end.
+    """
+    if int(response.status) != 206:
+        return True
+    parsed = _parse_content_range(_header(response, "content-range"))
+    return parsed is not None and (parsed[2] is None or parsed[1] + 1 == parsed[2])
 
 
 def _response_ends_at(response: Any, start_offset: int) -> bool:
@@ -259,14 +371,17 @@ def resumable_body(
             ``js.fetch``.
 
     Returns:
-        ``{"startOffset": ..., "body": <async callable>}`` to merge into a file.
+        ``{"startOffset": ..., "body": <async callable>}``, and
+        ``"validator"`` when one was given, to merge into a file.
     """
     held = fetch_resume(params, key)
     same = (held or {}).get("validator") == validator
     start = int(held["offset"]) if held and int(held.get("offset", 0)) > 0 and same else 0
 
     async def body() -> Any:
-        request_headers = dict(headers or {})
+        request_headers = {
+            k: v for k, v in (headers or {}).items() if k.lower() not in ("range", "if-range")
+        }
         if start > 0:
             request_headers["range"] = f"bytes={start}-"
             if validator:
@@ -279,7 +394,10 @@ def resumable_body(
 
         return await js_fetch(url, js({"headers": request_headers}))  # pragma: no cover
 
-    return {"startOffset": start, "body": body}
+    out: dict[str, Any] = {"startOffset": start, "body": body}
+    if validator is not None:
+        out["validator"] = validator
+    return out
 
 
 def prepare_fetch_reply(fetched: dict[str, Any]) -> dict[str, Any]:
@@ -301,7 +419,7 @@ def prepare_fetch_reply(fetched: dict[str, Any]) -> dict[str, Any]:
             "invalid_params", f"fetch returned {len(files)} files, more than {MAX_FETCHED_FILES}"
         )
     seen: set[str] = set()
-    marked = []
+    checked: list[tuple[dict[str, Any], Opener]] = []
     for file in files:
         key = file.get("key")
         if not is_valid_fetch_key(key) or key in seen:
@@ -318,6 +436,8 @@ def prepare_fetch_reply(fetched: dict[str, Any]) -> dict[str, Any]:
             )
         out["startOffset"] = int(start or 0)
         opener: Opener = body if callable(body) else (lambda value=body: value)
-        out["body"] = {"fetchStream": register_fetch_stream(opener)}
-        marked.append(out)
+        checked.append((out, opener))
+    # Every file checked; register the whole reply at once.
+    ids = register_fetch_reply([opener for _, opener in checked])
+    marked = [{**out, "body": {"fetchStream": i}} for (out, _), i in zip(checked, ids, strict=True)]
     return {**fetched, "files": marked}

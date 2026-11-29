@@ -20,8 +20,15 @@
  * @module
  */
 
-import { openFetchStream, toWireFetch, type StreamedFetch } from "./fetch-stream.js";
-import type { FetchResume, FetchedFileRole } from "./generated.js";
+import { PluginError } from "./errors.js";
+import {
+  adoptFetchReply,
+  openFetchStream,
+  prepareFetchReply,
+  releaseFetchStreams,
+  type StreamedFetch,
+} from "./fetch-stream.js";
+import type { FetchResume, FetchedFileRole, PlainFetch } from "./generated.js";
 
 /** One drained file. */
 export interface DrainedFile {
@@ -71,7 +78,29 @@ export async function drainTestFetch(
   fetched: StreamedFetch,
   options: DrainTestFetchOptions = {},
 ): Promise<DrainedFetch> {
-  const wire = toWireFetch(fetched);
+  const marked = prepareFetchReply(fetched);
+  const wire = adoptFetchReply(marked, openFetchStream);
+  // Both sides' ids, so whatever the drain does not open is released after.
+  const registered = [
+    ...marked.files.map((file) => file.body.fetchStream),
+    ...wire.files.map((file) => (file.body as unknown as { id: string }).id),
+  ];
+  try {
+    return await drainWire(wire, options);
+  } finally {
+    releaseFetchStreams(registered);
+  }
+}
+
+/**
+ * Reads a wire reply's bodies in order, as the host does.
+ *
+ * @param wire - The adopted reply.
+ * @param options - Optional cut.
+ * @returns What was read.
+ * @throws {PluginError} as {@link drainTestFetch}.
+ */
+async function drainWire(wire: PlainFetch, options: DrainTestFetchOptions): Promise<DrainedFetch> {
   const files: DrainedFile[] = [];
   const resume: FetchResume[] = [];
   let cutAt: string | undefined;
@@ -85,7 +114,8 @@ export async function drainTestFetch(
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      const take = value.subarray(0, Math.max(0, Math.min(value.length, limit - read)));
+      // Copied: a storefront may reuse the buffer it enqueued.
+      const take = value.slice(0, Math.max(0, Math.min(value.length, limit - read)));
       chunks.push(take);
       read += take.length;
       if (read >= limit) {
@@ -93,6 +123,13 @@ export async function drainTestFetch(
         cutAt = file.key;
         break;
       }
+    }
+    const held = file.startOffset + read;
+    if (cutAt === undefined && file.size !== undefined && held !== file.size) {
+      throw PluginError.fromWire(
+        "unavailable",
+        `fetched file ${file.key} ended at byte ${held}, not its declared size ${file.size}`,
+      );
     }
     const bytes = new Uint8Array(read);
     let at = 0;

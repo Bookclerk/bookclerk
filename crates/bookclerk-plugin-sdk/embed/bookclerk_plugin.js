@@ -530,7 +530,7 @@ var MAX_SCAN_PAGE_BOOKS = 500;
 var MAX_SCAN_CURSOR_BYTES = 4096;
 var MAX_EVENT_PAYLOAD_BYTES = 65536;
 var MAX_KV_VALUE_BYTES = 1048576;
-var MAX_FETCHED_FILES = 1024;
+var MAX_FETCHED_FILES = 512;
 var MAX_FETCH_KEY_BYTES = 64;
 var MAX_FETCH_VALIDATOR_BYTES = 256;
 var MAX_KV_KEY_BYTES = 512;
@@ -718,21 +718,46 @@ var FETCH_STREAM_TTL_MS = 60 * 60 * 1e3;
 var FETCH_STREAM_READING_TTL_MS = 24 * 60 * 60 * 1e3;
 var MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES;
 var pending = /* @__PURE__ */ new Map();
+var replies = /* @__PURE__ */ new Set();
+function forget(id, entry) {
+  pending.delete(id);
+  entry.reply.ids.delete(id);
+  if (entry.reply.ids.size === 0)
+    replies.delete(entry.reply);
+}
 function sweep(now) {
   for (const [id, entry] of pending) {
     if (entry.expires <= now)
-      pending.delete(id);
+      forget(id, entry);
   }
 }
-function registerFetchStream(open, startOffset) {
+function registerFetchReply(entries) {
   const now = Date.now();
   sweep(now);
-  if (pending.size >= MAX_PENDING_FETCH_STREAMS) {
+  for (const old of replies) {
+    if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS)
+      break;
+    if (old.reading)
+      continue;
+    for (const id of [...old.ids]) {
+      const entry = pending.get(id);
+      if (entry)
+        forget(id, entry);
+    }
+  }
+  if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
     throw PluginError.fromWire("unavailable", `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`);
   }
-  const id = crypto.randomUUID();
-  pending.set(id, { open, startOffset, expires: now + FETCH_STREAM_TTL_MS });
-  return new FetchStreamRef(id);
+  const reply = { reading: false, ids: /* @__PURE__ */ new Set() };
+  const refs = entries.map(({ open, startOffset, validator }) => {
+    const id = crypto.randomUUID();
+    pending.set(id, { open, startOffset, validator, reply, expires: now + FETCH_STREAM_TTL_MS });
+    reply.ids.add(id);
+    return new FetchStreamRef(id);
+  });
+  if (reply.ids.size > 0)
+    replies.add(reply);
+  return refs;
 }
 async function openFetchStream(id) {
   sweep(Date.now());
@@ -740,14 +765,18 @@ async function openFetchStream(id) {
   if (!entry) {
     throw PluginError.fromWire("not_found", "no such fetched file stream");
   }
-  pending.delete(id);
+  forget(id, entry);
+  entry.reply.reading = true;
   const expires = Date.now() + FETCH_STREAM_READING_TTL_MS;
-  for (const other of pending.values())
-    other.expires = expires;
+  for (const other of entry.reply.ids) {
+    const sibling = pending.get(other);
+    if (sibling)
+      sibling.expires = expires;
+  }
   const value = await entry.open();
-  return bodyStream(value, entry.startOffset);
+  return bodyStream(value, entry.startOffset, entry.validator);
 }
-function bodyStream(value, startOffset) {
+function bodyStream(value, startOffset, validator) {
   if (value instanceof Uint8Array) {
     return new Response(value).body ?? emptyStream();
   }
@@ -760,6 +789,13 @@ function bodyStream(value, startOffset) {
     if (begins === void 0) {
       void value.body?.cancel();
       throw PluginError.fromWire("unavailable", `store answered HTTP ${value.status}`);
+    }
+    if (!reachesEnd(value)) {
+      void value.body?.cancel();
+      throw PluginError.fromWire("unavailable", `store answered ${value.headers.get("content-range") ?? ""}, not the rest of the file`);
+    }
+    if (begins === 0 && startOffset > 0 && (responseValidator(value) ?? void 0) === validator) {
+      return skipBytes(value.body ?? emptyStream(), startOffset);
     }
     if (begins !== startOffset) {
       void value.body?.cancel();
@@ -789,7 +825,7 @@ function parseContentRange(value) {
   const total = m[3] === "*" ? void 0 : Number(m[3]);
   if (total !== void 0 && end >= total)
     return void 0;
-  return { start, total };
+  return { start, end, total };
 }
 function responseStart(response) {
   if (response.status === 200)
@@ -798,6 +834,12 @@ function responseStart(response) {
     return parseContentRange(response.headers.get("content-range"))?.start;
   }
   return void 0;
+}
+function reachesEnd(response) {
+  if (response.status !== 206)
+    return true;
+  const range = parseContentRange(response.headers.get("content-range"));
+  return range !== void 0 && (range.total === void 0 || range.end + 1 === range.total);
 }
 function endsAt(response, startOffset) {
   if (response.status !== 416 || startOffset <= 0)
@@ -824,6 +866,8 @@ function resumableBody(params, key, url, init = {}, validator) {
   const startOffset = held && held.offset > 0 && same ? held.offset : 0;
   const body = async () => {
     const headers = new Headers(init.headers);
+    headers.delete("range");
+    headers.delete("if-range");
     if (startOffset > 0) {
       headers.set("range", `bytes=${startOffset}-`);
       if (validator)
@@ -831,7 +875,25 @@ function resumableBody(params, key, url, init = {}, validator) {
     }
     return fetch(url, { ...init, headers });
   };
-  return { startOffset, body };
+  return validator === void 0 ? { startOffset, body } : { startOffset, body, validator };
+}
+function skipBytes(stream, count) {
+  let left = count;
+  return stream.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      if (left >= chunk.length) {
+        left -= chunk.length;
+        return;
+      }
+      controller.enqueue(chunk.slice(left));
+      left = 0;
+    },
+    flush() {
+      if (left > 0) {
+        throw PluginError.fromWire("unavailable", `store sent ${count - left} of the ${count} bytes the host holds`);
+      }
+    }
+  }));
 }
 function prepareFetchReply(fetched) {
   const files = Array.isArray(fetched.files) ? fetched.files : [];
@@ -839,7 +901,7 @@ function prepareFetchReply(fetched) {
     throw PluginError.fromWire("invalid_params", `fetch returned ${files.length} files, more than ${MAX_FETCHED_FILES}`);
   }
   const seen = /* @__PURE__ */ new Set();
-  const marked = files.map((file) => {
+  const checked = files.map((file) => {
     if (!isValidFetchKey(file.key) || seen.has(file.key)) {
       throw PluginError.fromWire("invalid_params", `bad or repeated fetched file key ${file.key}`);
     }
@@ -850,22 +912,34 @@ function prepareFetchReply(fetched) {
     }
     const startOffset = file.startOffset ?? 0;
     const open = typeof body === "function" ? body : () => body;
-    const ref = registerFetchStream(open, startOffset);
-    return { ...meta, startOffset, body: { fetchStream: ref.id } };
+    return { meta, startOffset, open, validator: file.validator ?? void 0 };
   });
+  const refs = registerFetchReply(checked);
+  const marked = checked.map(({ meta, startOffset }, i) => ({
+    ...meta,
+    startOffset,
+    body: { fetchStream: refs[i]?.id ?? "" }
+  }));
   return { ...fetched, files: marked };
 }
 function adoptFetchReply(marked, open) {
-  const files = (Array.isArray(marked?.files) ? marked.files : []).map((file) => {
+  const listed = Array.isArray(marked?.files) ? marked.files : [];
+  const ids = listed.map((file) => {
     const id = file.body?.fetchStream;
     if (typeof id !== "string" || !id) {
       throw PluginError.fromWire("internal", `fetched file ${file.key} has no body`);
     }
-    return {
-      ...file,
-      body: registerFetchStream(() => open(id), file.startOffset)
-    };
+    return id;
   });
+  const refs = registerFetchReply(listed.map((file, i) => ({
+    open: () => open(ids[i] ?? ""),
+    startOffset: file.startOffset,
+    validator: file.validator ?? void 0
+  })));
+  const files = listed.map((file, i) => ({
+    ...file,
+    body: refs[i]
+  }));
   return { ...marked, files };
 }
 

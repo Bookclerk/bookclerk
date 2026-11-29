@@ -15,10 +15,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .fetch_stream import (
+    _header,
     _response_ends_at,
     open_fetch_stream,
     prepare_fetch_reply,
+    release_fetch_streams,
+    response_reaches_end,
     response_start,
+    response_validator,
 )
 from .workerd import PluginError
 
@@ -53,12 +57,18 @@ class DrainedFetch:
     """The resume list a host would send on the next attempt."""
 
 
-def _bytes_of(value: Any, start_offset: int) -> bytes:
+def _bytes_of(value: Any, start_offset: int, validator: str | None = None) -> bytes:
     """The bytes of an opened body, checking a response-like one.
+
+    A ``200`` for a body promised from a later offset is the whole file
+    again; when it is the same file (its validator equal to the reply's, or
+    neither has one) the bytes the host holds are skipped, as the runtime
+    does.
 
     Args:
         value: The opened body.
         start_offset: Offset the reply promised.
+        validator: The file's validator in the reply, if any.
 
     Returns:
         The body bytes.
@@ -73,6 +83,18 @@ def _bytes_of(value: Any, start_offset: int) -> bytes:
     begins = response_start(value)
     if begins is None:
         raise PluginError("unavailable", f"store answered HTTP {value.status}")
+    if not response_reaches_end(value):
+        raise PluginError(
+            "unavailable",
+            f"store answered {_header(value, 'content-range')}, not the rest of the file",
+        )
+    if begins == 0 and start_offset > 0 and response_validator(value) == validator:
+        body = bytes(value.body)
+        if len(body) < start_offset:
+            raise PluginError(
+                "unavailable", f"store sent {len(body)} of the {start_offset} bytes the host holds"
+            )
+        return body[start_offset:]
     if begins != start_offset:
         raise PluginError(
             "unavailable", f"store answered from byte {begins}, not the promised {start_offset}"
@@ -94,13 +116,42 @@ async def drain_fetch(fetched: dict[str, Any], cut: tuple[str, int] | None = Non
         PluginError: Whatever the runtime would refuse.
     """
     marked = prepare_fetch_reply(fetched)
+    try:
+        return await _drain_marked(marked, cut)
+    finally:
+        # Whatever the drain did not open is released, so a cut or failed
+        # drain leaves nothing registered.
+        release_fetch_streams([file["body"]["fetchStream"] for file in marked["files"]])
+
+
+async def _drain_marked(marked: dict[str, Any], cut: tuple[str, int] | None) -> DrainedFetch:
+    """Read a marked reply's bodies in order, as the host does.
+
+    Args:
+        marked: The prepared reply.
+        cut: ``(key, after_bytes)`` to stop reading that file and the drain there.
+
+    Returns:
+        What was read.
+
+    Raises:
+        PluginError: As :func:`drain_fetch`.
+    """
     out = DrainedFetch()
     for file in marked["files"]:
         start = int(file["startOffset"])
-        data = _bytes_of(await open_fetch_stream(file["body"]["fetchStream"]), start)
+        opened = await open_fetch_stream(file["body"]["fetchStream"])
+        data = _bytes_of(opened, start, file.get("validator"))
         if cut is not None and cut[0] == file["key"]:
             data = data[: cut[1]]
             out.cut_at = file["key"]
+        size = file.get("size")
+        if out.cut_at is None and size is not None and start + len(data) != int(size):
+            raise PluginError(
+                "unavailable",
+                f"fetched file {file['key']} ended at byte {start + len(data)}, "
+                f"not its declared size {size}",
+            )
         out.files.append(
             DrainedFile(
                 key=file["key"],

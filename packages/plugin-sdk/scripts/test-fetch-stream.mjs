@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
 const fs = await import(join(dist, "fetch-stream.js"));
 const { drainTestFetch } = await import(join(dist, "testkit-fetch.js"));
+const abi = await import(join(dist, "abi.js"));
 
 const text = (s) => new TextEncoder().encode(s);
 const decode = (b) => new TextDecoder().decode(b);
@@ -30,6 +31,7 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
         role: "part",
         body: () =>
           new ReadableStream({
+            type: "bytes",
             start(c) {
               c.enqueue(text("two"));
               c.close();
@@ -121,7 +123,7 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
   }
 }
 
-// A lazy Response that starts elsewhere than promised, or fails, is refused.
+// A lazy Response from another file version, or a failing one, is refused.
 {
   fs.clearFetchStreams();
   const wire = fs.toWireFetch({
@@ -131,13 +133,23 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
         key: "part-0001",
         role: "part",
         startOffset: 5,
-        body: async () => new Response("whole file"),
+        validator: '"v1"',
+        body: async () => new Response("whole file", { headers: { etag: '"v2"' } }),
       },
       { key: "part-0002", role: "part", body: async () => new Response("gone", { status: 404 }) },
+      {
+        key: "part-0003",
+        role: "part",
+        startOffset: 6,
+        body: async () => new Response("whole file"),
+      },
     ],
   });
   await assert.rejects(fs.openFetchStream(wire.files[0].body.id), /not the promised 5/);
   await assert.rejects(fs.openFetchStream(wire.files[1].body.id), /HTTP 404/);
+  // The same file again from byte 0 (no validator either side): the held
+  // prefix is skipped.
+  assert.equal(await new Response(await fs.openFetchStream(wire.files[2].body.id)).text(), "file");
 }
 
 // A resumed file the host already holds whole: the store's 416 for a range
@@ -177,7 +189,11 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
       { key: "a", role: "part", body: text("") },
       { key: "a", role: "part", body: text("") },
     ],
-    Array.from({ length: 1025 }, (_, i) => ({ key: `p-${i}`, role: "part", body: text("") })),
+    Array.from({ length: abi.MAX_FETCHED_FILES + 1 }, (_, i) => ({
+      key: `p-${i}`,
+      role: "part",
+      body: text(""),
+    })),
   ]) {
     assert.throws(() => fs.toWireFetch({ ...base, files }), /key|more than/);
   }
@@ -267,13 +283,212 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
   );
 }
 
-// The registry is bounded.
+// The registry is bounded: a full one drops the oldest replies nobody is
+// reading, and refuses only when replies being read fill it.
 {
   fs.clearFetchStreams();
-  for (let i = 0; i < fs.MAX_PENDING_FETCH_STREAMS; i++) {
-    fs.registerFetchStream(() => text(""), 0);
+  const replies = Math.floor(fs.MAX_PENDING_FETCH_STREAMS / abi.MAX_FETCHED_FILES);
+  const reply = () =>
+    Array.from({ length: abi.MAX_FETCHED_FILES }, () => ({ open: () => text(""), startOffset: 0 }));
+  const groups = Array.from({ length: replies }, () => fs.registerFetchReply(reply()));
+  const extra = fs.registerFetchReply(reply());
+  await assert.rejects(fs.openFetchStream(groups[0][0].id), /no such fetched file stream/);
+  assert.equal(await new Response(await fs.openFetchStream(groups[1][0].id)).text(), "");
+  // Every remaining reply is being read: nothing can be dropped for a new one.
+  for (const g of [...groups.slice(2), extra]) await fs.openFetchStream(g[0].id);
+  assert.throws(() => fs.registerFetchReply(reply()), /waiting for the host/);
+  fs.clearFetchStreams();
+}
+
+// A reply refused part-way registers nothing.
+{
+  fs.clearFetchStreams();
+  const opened = [];
+  assert.throws(
+    () =>
+      fs.prepareFetchReply({
+        ...base,
+        files: [
+          { key: "a", role: "part", body: () => (opened.push("a"), text("a")) },
+          { key: "a", role: "part", body: text("b") },
+        ],
+      }),
+    /repeated/,
+  );
+  // Nothing leaked: the registry still takes its full share of replies.
+  for (let i = 0; i < Math.floor(fs.MAX_PENDING_FETCH_STREAMS / abi.MAX_FETCHED_FILES); i++) {
+    fs.registerFetchReply(
+      Array.from({ length: abi.MAX_FETCHED_FILES }, () => ({
+        open: () => text(""),
+        startOffset: 0,
+      })),
+    );
   }
-  assert.throws(() => fs.registerFetchStream(() => text(""), 0), /waiting for the host/);
+  assert.deepEqual(opened, []);
+  fs.clearFetchStreams();
+}
+
+// Opening one reply renews only its own siblings.
+{
+  fs.clearFetchStreams();
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    const a = fs.toWireFetch({
+      ...base,
+      files: [
+        { key: "part-0001", role: "part", body: text("a1") },
+        { key: "part-0002", role: "part", body: text("a2") },
+      ],
+    });
+    const b = fs.toWireFetch({
+      ...base,
+      files: [
+        { key: "part-0001", role: "part", body: text("b1") },
+        { key: "part-0002", role: "part", body: text("b2") },
+      ],
+    });
+    now += fs.FETCH_STREAM_TTL_MS - 1000;
+    await new Response(await fs.openFetchStream(a.files[0].body.id)).text();
+    now += 2000;
+    assert.equal(await new Response(await fs.openFetchStream(a.files[1].body.id)).text(), "a2");
+    await assert.rejects(fs.openFetchStream(b.files[1].body.id), /no such fetched file stream/);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+// A 206 that stops before the stated end is refused; one to the end streams.
+{
+  fs.clearFetchStreams();
+  const wire = fs.toWireFetch({
+    ...base,
+    files: [
+      {
+        key: "part-0001",
+        role: "part",
+        startOffset: 4,
+        body: async () =>
+          new Response("456", { status: 206, headers: { "content-range": "bytes 4-6/10" } }),
+      },
+      {
+        key: "part-0002",
+        role: "part",
+        startOffset: 4,
+        body: async () =>
+          new Response("456789", { status: 206, headers: { "content-range": "bytes 4-9/10" } }),
+      },
+    ],
+  });
+  await assert.rejects(fs.openFetchStream(wire.files[0].body.id), /not the rest of the file/);
+  assert.equal(
+    await new Response(await fs.openFetchStream(wire.files[1].body.id)).text(),
+    "456789",
+  );
+}
+
+// resumableBody: a store that ignores Range for the same file has the held
+// prefix skipped; caller Range headers never reach the store.
+{
+  fs.clearFetchStreams();
+  const realFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => {
+    const h = new Headers(init?.headers);
+    sent.push([h.get("range"), h.get("if-range"), h.get("authorization")]);
+    return new Response("0123456789", { headers: { etag: '"v1"' } });
+  };
+  try {
+    const params = { titleId: "t", resume: [{ key: "whole", offset: 4, validator: '"v1"' }] };
+    const out = await drainTestFetch({
+      ...base,
+      files: [
+        {
+          key: "whole",
+          role: "whole",
+          ...fs.resumableBody(
+            params,
+            "whole",
+            "https://x/a",
+            { headers: { Range: "bytes=0-", Authorization: "Bearer t" } },
+            '"v1"',
+          ),
+        },
+      ],
+    });
+    assert.equal(decode(out.files[0].bytes), "456789");
+    assert.deepEqual(sent, [["bytes=4-", '"v1"', "Bearer t"]]);
+    // A changed file restarts at 0 and drops the caller's Range.
+    sent.length = 0;
+    const restart = await drainTestFetch({
+      ...base,
+      files: [
+        {
+          key: "whole",
+          role: "whole",
+          ...fs.resumableBody(
+            params,
+            "whole",
+            "https://x/a",
+            { headers: { Range: "bytes=4-" } },
+            '"v2"',
+          ),
+        },
+      ],
+    });
+    assert.equal(decode(restart.files[0].bytes), "0123456789");
+    assert.deepEqual(sent, [[null, null, null]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+// The testkit refuses a body that ends before or after its declared size,
+// copies chunks a storefront reuses, and releases what it did not open.
+{
+  fs.clearFetchStreams();
+  await assert.rejects(
+    drainTestFetch({
+      ...base,
+      files: [{ key: "whole", role: "whole", size: 5, body: text("abc") }],
+    }),
+    /declared size 5/,
+  );
+  const shared = new Uint8Array(2);
+  const reused = await drainTestFetch({
+    ...base,
+    files: [
+      {
+        key: "whole",
+        role: "whole",
+        body: () =>
+          new ReadableStream({
+            type: "bytes",
+            pull(c) {
+              if (shared[0] === 3) return c.close();
+              shared.set(shared[0] === 1 ? [3, 4] : [1, 2]);
+              c.enqueue(shared.slice());
+            },
+          }),
+      },
+    ],
+  });
+  assert.deepEqual([...reused.files[0].bytes], [1, 2, 3, 4]);
+  // A cut drain leaves nothing registered: a full reply still fits afterwards.
+  for (let i = 0; i < 8; i++) {
+    await drainTestFetch(
+      {
+        ...base,
+        files: Array.from({ length: abi.MAX_FETCHED_FILES }, (_, j) => ({
+          key: `p-${j}`,
+          role: "part",
+          body: text("x"),
+        })),
+      },
+      { cut: { key: "p-0", afterBytes: 0 } },
+    );
+  }
   fs.clearFetchStreams();
 }
 

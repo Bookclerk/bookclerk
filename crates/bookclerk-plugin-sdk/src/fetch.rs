@@ -89,6 +89,9 @@ impl FetchScratch {
         sweep_abandoned(&root, &name);
         let dir = root.join(name);
         std::fs::create_dir_all(&dir)?;
+        // Canonical, so a path a download helper resolved (through a linked
+        // temp folder) is still recognised as inside the folder.
+        let dir = dir.canonicalize()?;
         // Touch the folder so a long fetch is not swept by a parallel one.
         let _ = std::fs::File::open(&dir).and_then(|f| f.set_modified(SystemTime::now()));
         let resume = params
@@ -113,12 +116,12 @@ impl FetchScratch {
 
     /// Hands back one finished file in the scratch folder as a streamed reply file.
     ///
-    /// `size` is the file's length, and the validator is a token of that
-    /// length (`scratch-<size>`). When the host holds `offset` bytes of `key`
-    /// from an attempt with the same token and `offset` is at most the
+    /// `size` is the file's length, and the validator is the SHA-256 of its
+    /// contents (`sha256:<hex>`). When the host holds `offset` bytes of `key`
+    /// from an attempt with the same digest and `offset` is at most the
     /// length, the body starts there (`start_offset = offset`); otherwise it
     /// starts at 0 and the host starts the file over, so a re-download that
-    /// changed is never spliced onto the old bytes. The file is opened on the first pull and removed once
+    /// changed, even to the same length, is never spliced onto the old bytes. The file is opened on the first pull and removed once
     /// read to the end; a body dropped before the end leaves the file for the
     /// next attempt.
     ///
@@ -141,14 +144,15 @@ impl FetchScratch {
         if !valid_fetch_key(key) {
             return Err(SdkError::message(format!("invalid fetch file key {key:?}")));
         }
+        let path = path.canonicalize()?;
         if !path.starts_with(&self.dir) {
             return Err(SdkError::message(format!(
                 "fetch file {} is outside the title's scratch folder",
                 path.display()
             )));
         }
-        let size = std::fs::metadata(path)?.len();
-        let validator = format!("scratch-{size}");
+        let size = std::fs::metadata(&path)?.len();
+        let validator = content_validator(&path)?;
         let start_offset = match self.resume.get(key) {
             Some((held, Some(echoed))) if *held <= size && *echoed == validator => *held,
             _ => 0,
@@ -159,10 +163,44 @@ impl FetchScratch {
             size: Some(size),
             start_offset,
             validator: Some(validator),
-            body: scratch_body(path.to_path_buf(), start_offset),
+            body: scratch_body(path, start_offset),
             ..FetchedStream::default()
         })
     }
+}
+
+/// The resume validator of a finished scratch file: `sha256:` and the hex
+/// SHA-256 of its contents (71 bytes, within the validator limit).
+///
+/// # Arguments
+///
+/// * `path` - The file.
+///
+/// # Returns
+///
+/// The validator.
+///
+/// # Errors
+///
+/// Returns [`SdkError::Io`] when the file cannot be read.
+fn content_validator(path: &Path) -> Result<String> {
+    use std::io::Read as _;
+    let mut hasher = Sha256::new();
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(buf.get(..n).unwrap_or_default());
+    }
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(format!("sha256:{hex}"))
 }
 
 /// A lazy body over a scratch file: opens it at `offset` on the first pull,
@@ -360,6 +398,14 @@ mod tests {
         }
     }
 
+    fn digest(bytes: &[u8]) -> String {
+        let hex: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256:{hex}")
+    }
+
     async fn drain(stream: FetchedStream) -> Vec<u8> {
         let mut reader = stream.body.open().await.expect("open");
         let mut out = Vec::new();
@@ -390,18 +436,18 @@ mod tests {
             FetchResume {
                 key: "part-0001".into(),
                 offset: 6,
-                validator: Some("scratch-11".into()),
+                validator: Some(digest(b"hello world")),
             },
             FetchResume {
                 key: "cover".into(),
                 offset: 99,
-                validator: Some("scratch-4".into()),
+                validator: Some(digest(b"jpeg")),
             },
-            // Same offset, but the earlier file had another length.
+            // Same offset and length, but the earlier file had other bytes.
             FetchResume {
                 key: "part-0002".into(),
                 offset: 3,
-                validator: Some("scratch-12".into()),
+                validator: Some(digest(b"HELLO WORLD")),
             },
         ];
         let scratch = FetchScratch::open_in(tmp.path(), &params("t2", resume)).expect("open");
@@ -425,7 +471,31 @@ mod tests {
             .file("part-0002", FetchedFileRole::Part, &changed)
             .expect("file");
         assert_eq!(p2.start_offset, 0, "a changed file starts over");
-        assert_eq!(p2.validator.as_deref(), Some("scratch-11"));
+        assert_eq!(p2.validator, Some(digest(b"hello world")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_temp_folder_accepts_resolved_paths_and_refuses_escapes() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let real = tmp.path().join("real");
+        std::fs::create_dir(&real).expect("real");
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let scratch = FetchScratch::open_in(&link, &params("t6", vec![])).expect("open");
+        let named = scratch.dir().join("a.mp3");
+        std::fs::write(&named, b"x").expect("write");
+        let resolved = named.canonicalize().expect("canonical");
+        scratch
+            .file("part-0001", FetchedFileRole::Part, &resolved)
+            .expect("a resolved path is inside");
+        let outside = tmp.path().join("outside.mp3");
+        std::fs::write(&outside, b"x").expect("write");
+        let escape = scratch.dir().join("escape.mp3");
+        std::os::unix::fs::symlink(&outside, &escape).expect("escape");
+        assert!(scratch
+            .file("part-0002", FetchedFileRole::Part, &escape)
+            .is_err());
     }
 
     #[tokio::test]

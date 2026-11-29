@@ -2717,7 +2717,9 @@ class StorefrontEntrypoint(NamedEntrypoint):
             value = await open_fetch_stream(str(py(args[0]) if args else ""))
             return js(value) if isinstance(value, (bytes, bytearray)) else value
         if method == "fetchTitle":
-            target = self.fetchTitle
+            target = getattr(self, method, None)
+            if method not in type(self).bookclerk_methods or not callable(target):
+                raise _unsupported(method)
             _apply_invocation_env(self, context)
             self.invocation = _invocation_of(context)
             result = await _await_maybe(target(*(py(a) for a in args)))
@@ -2736,9 +2738,11 @@ class StorefrontEntrypoint(NamedEntrypoint):
         """Fetch one title's files as streamed bodies (see :mod:`bookclerk_plugin_sdk.fetch_stream`).
 
         Returns a ``PlainFetch``-shaped dict whose files carry a ``body``
-        (``bytes``, a JS ``Response`` or ``ReadableStream``, or a function
-        returning one, called when the host reads that file) instead of a
-        path. ``params["resume"]`` says how much of each file the host holds.
+        instead of a path: ``bytes``, or a function (sync or async) called
+        when the host reads that file, which returns ``bytes`` or makes the
+        JS ``Response`` or ``ReadableStream`` there (one made earlier is
+        refused: workerd does not let a later request read it).
+        ``params["resume"]`` says how much of each file the host holds.
         """
         raise _unsupported("fetchTitle")
 
