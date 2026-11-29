@@ -847,6 +847,10 @@ fn the_profile_is_evaluated_on_real_vectors() {
     assert!(profile.true_similar > previous.true_similar);
     // Scoring by the best axis is what shows a small interest.
     assert!(profile.minority > shares.minority && profile.minority > previous.minority);
+    // Sharing the row shows more of a taste for little of the ranking.
+    let varied = all(Method::ProfileVaried);
+    assert!(varied.interests > profile.interests, "{}", varied.interests);
+    assert!(varied.ndcg > profile.ndcg - 0.02, "{}", varied.ndcg);
     // The same taste gives the same profile, run after run.
     let case = &cases(&fixture)[0];
     let build = || match Scorer::build(Method::Profile, &fixture, &case.seeds, &[]) {

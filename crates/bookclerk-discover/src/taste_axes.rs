@@ -118,6 +118,25 @@ const RECEPTION_WORDS: [&str; 16] = [
     "earphones",
 ];
 
+/// Parts of a description phrase that say how a book sold or what it won
+/// ("New York Times bestseller", "million copies sold", "National Book
+/// Award"). A phrase that holds one, in lowercase, names no axis: many
+/// unrelated books carry it, and it says nothing of what they are about.
+const SALES_PARTS: [&str; 12] = [
+    "bestsell",
+    "best sell",
+    "new york times",
+    "copies",
+    "sold",
+    "award",
+    "prize",
+    "finalist",
+    "winner",
+    "winning",
+    "book club",
+    "longlist",
+];
+
 /// `vector` scaled to length 1; `None` when it has no direction.
 fn unit(vector: &[f32]) -> Option<Vec<f32>> {
     let norm = vector
@@ -712,7 +731,8 @@ fn phrase_display(phrase: &str) -> String {
 
 /// The phrases of two to four words in a description that hold no
 /// stopword or number and are not only praise or a reviewer's name
-/// ([`RECEPTION_WORDS`]), each once, as (phrase as shown, lowercase key).
+/// ([`RECEPTION_WORDS`]) or of how a book sold ([`SALES_PARTS`]), each
+/// once, as (phrase as shown, lowercase key).
 ///
 /// A run of words with a stopword in it ("One Of The New") is a piece of
 /// a sentence, not a name for anything.
@@ -720,6 +740,18 @@ fn description_phrases(description: &str) -> Vec<(String, String)> {
     let words = description_words(description);
     let lower: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
     let plain = |word: &str| STOPWORDS.contains(&word) || word.chars().all(char::is_numeric);
+    // Words that are part of a sales claim: the words a part spans, so
+    // "New York" inside "New York Times" goes with it and a "New York"
+    // elsewhere does not.
+    let mut sales = vec![false; lower.len()];
+    for part in SALES_PARTS {
+        let span = part.split(' ').count();
+        for start in 0..lower.len().saturating_sub(span - 1) {
+            if lower[start..start + span].join(" ").contains(part) {
+                sales[start..start + span].fill(true);
+            }
+        }
+    }
     let mut phrases: Vec<(String, String)> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for len in 2..=4 {
@@ -735,6 +767,9 @@ fn description_phrases(description: &str) -> Vec<(String, String)> {
                 continue;
             }
             let key = lower[start..end].join(" ");
+            if sales[start..end].iter().any(|sales| *sales) {
+                continue;
+            }
             if seen.insert(key.clone()) {
                 phrases.push((phrase_display(&words[start..end].join(" ")), key));
             }
@@ -1486,11 +1521,13 @@ mod tests {
         assert_eq!(phrase_display("NEW YORK TIMES"), "New York Times");
         assert_eq!(phrase_display("New York Times"), "New York Times");
         assert_eq!(phrase_display("FBI agent"), "FBI agent");
-        let phrases = description_phrases("A NEW YORK TIMES BESTSELLER");
-        assert!(phrases
-            .iter()
-            .any(|(shown, key)| shown == "New York Times Bestseller"
-                && key == "new york times bestseller"));
+        let phrases = description_phrases("A GENERATION SHIP STORY");
+        assert!(
+            phrases
+                .iter()
+                .any(|(shown, key)| shown == "Generation Ship Story"
+                    && key == "generation ship story")
+        );
     }
 
     #[test]
@@ -1553,13 +1590,13 @@ mod tests {
                 "Educated",
                 "Biography",
                 &[],
-                "<p>The #1 <b>New York Times</b> bestseller about a girl.</p>",
+                "<p>The #1 <b>New York Times</b> bestseller about a mountain childhood.</p>",
             ),
             book(
                 "Becoming",
                 "Memoir",
                 &[],
-                "A New York Times bestseller, and the story of a life.",
+                "A New York Times bestseller, and a mountain childhood retold.",
             ),
             book("Loner", "", &[], "Nothing in common."),
             book("Other", "", &[], "With anything else at all."),
@@ -1570,7 +1607,7 @@ mod tests {
             [
                 "Science Fiction",
                 "Discworld",
-                "New York Times bestseller",
+                "mountain childhood",
                 "Like Loner"
             ],
             "a genre; a series before the genre beside it by name; the longest \
@@ -1611,11 +1648,11 @@ mod tests {
     #[test]
     fn phrases_skip_markup_stopword_ends_and_numbers() {
         let phrases: Vec<String> =
-            description_phrases("<i>The</i> winner of the 2019 Hugo Award, at last")
+            description_phrases("<i>The</i> tale of the 2019 Mars Colony, at last")
                 .into_iter()
                 .map(|(phrase, _)| phrase)
                 .collect();
-        assert!(phrases.contains(&"Hugo Award".to_string()));
+        assert!(phrases.contains(&"Mars Colony".to_string()));
         assert!(phrases.iter().all(|p| !p.ends_with("2019")));
         assert!(phrases.iter().all(|p| !p.starts_with("The ")));
         assert!(phrases.iter().all(|p| !p.ends_with(" the")));
@@ -1638,11 +1675,28 @@ mod tests {
             "starred review",
             "Library Journal starred review",
             "One of the best",
+            "New York Times bestseller",
+            "New York Times",
         ] {
             assert!(!phrases.iter().any(|p| p == dull), "{dull}");
         }
+        // Nor is how a book sold or what it won.
+        let sales: Vec<String> = description_phrases(
+            "Over ten million copies sold. Winner of the National Book Award. \
+             A Reese's Book Club pick about a lighthouse keeper.",
+        )
+        .into_iter()
+        .map(|(phrase, _)| phrase)
+        .collect();
+        for dull in [
+            "million copies sold",
+            "National Book Award",
+            "Book Club pick",
+        ] {
+            assert!(!sales.iter().any(|p| p == dull), "{dull}");
+        }
+        assert!(sales.contains(&"lighthouse keeper".to_string()));
         // A phrase with a word of its own stays.
-        assert!(phrases.contains(&"New York Times bestseller".to_string()));
         assert!(phrases.contains(&"generation ship".to_string()));
     }
 }

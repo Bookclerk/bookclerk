@@ -971,7 +971,7 @@ impl SemanticProfile {
     ///
     /// An axis continues the earlier axis it shares the most works with,
     /// by weight, when the shared works are at least
-    /// [`SAME_AXIS_SHARE`] of the two axes' works together. The pairs
+    /// half of the two axes' works together. The pairs
     /// that share the most are matched first and an earlier id is given
     /// once. An axis that continues none keeps the id of its middle work,
     /// changed when a carried id took it. The revision follows.
@@ -1167,7 +1167,7 @@ impl SemanticProfile {
 /// * `row` - How many places are seen first.
 /// * `floor` - The score a book must pass to take a place from a better
 ///   one: a book that does not fit is never moved up for variety. It must
-///   also reach [`VARIETY_SHARE`] of the score of the book it passes.
+///   also reach 85% of the score of the book it passes.
 ///
 /// # Returns
 ///

@@ -80,9 +80,13 @@ measured.
   fits add up (the best in full, the second at half, the third at a
   quarter).
 - **Profile**: the stored profile as shipped. A book scores as its best
-  axis.
+  axis: its fit times the axis's pull.
 - **Profile, fits added** and **profile, best + 0.15 of second**: the
   same profile with two other ways to make one score, for comparison.
+- **Profile, row varied by interest**: the profile's order with the ten
+  shared between interests as the "Similar to your books and wishes"
+  shelf shares its row: one axis takes at most half while books of
+  another axis fit at least 85% as well.
 
 ## Results
 
@@ -92,29 +96,34 @@ All 71 tastes, reduced vectors (what the test prints):
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | One centroid | 0.917 | 0.933 | 0.89 | 0.58 | 0.76 | 0.000 | n/a | n/a |
 | Previous axes | 0.942 | 0.954 | 0.81 | 0.54 | 0.80 | 0.192 | 0.70 | 0.04 |
-| Profile | 0.948 | 0.958 | 0.83 | 0.75 | 0.79 | 0.000 | 0.76 | 0.07 |
-| Profile, fits added | 0.948 | 0.959 | 0.81 | 0.58 | 0.79 | 0.000 | 0.78 | 0.07 |
-| Profile, best + 0.15 of second | 0.948 | 0.958 | 0.83 | 0.67 | 0.79 | 0.000 | 0.76 | 0.07 |
+| Profile | 0.959 | 0.967 | 0.85 | 0.75 | 0.77 | 0.000 | 0.76 | 0.07 |
+| Profile, fits added | 0.949 | 0.960 | 0.84 | 0.50 | 0.76 | 0.000 | 0.78 | 0.07 |
+| Profile, best + 0.15 of second | 0.955 | 0.965 | 0.84 | 0.67 | 0.78 | 0.000 | 0.77 | 0.07 |
+| Profile, row varied by interest | 0.951 | 0.961 | 0.91 | 0.83 | 0.78 | 0.000 | 0.76 | 0.07 |
 
-With the model's full vectors the profile reaches NDCG 0.971 against
+With the model's full vectors the profile reaches NDCG 0.975 against
 0.966 for the previous axes and 0.948 for one centroid, with the small
-interest in the ten for 0.75 of the cases against 0.54 and 0.58.
+interest in the ten for 0.71 of the cases against 0.54 and 0.58. Varied
+by interest it is 0.968, with 0.91 of a taste's interests in the ten
+against 0.85.
 
 What the numbers say:
 
 - **A book's score no longer depends on the other candidates.** The
   previous method moved a book's score by up to 0.19 when half of the
   candidates were taken away. The profile's does not move.
-- **Ranking quality is kept.** The profile ranks as well as the previous
-  axes, and better than one centroid.
+- **Ranking quality is better.** The profile ranks above the previous
+  axes and one centroid.
 - **A small interest is seen.** Scoring by the best axis puts a book of
   the smaller interest in the ten for three quarters of the cases.
-  Adding the fits up does it for 0.58, no better than one centroid.
-- **Light library books beside heavy wishes is the weak case.** There
-  the profile's ten are less often of the taste's kinds (NDCG 0.940)
-  than with the fits added (0.986), because the strong axis of wishes
-  takes the whole row. Strength and fit are to be separated to address
-  it.
+  Adding the fits up does it for half, less often than one centroid.
+- **Light library books beside heavy wishes needed the pull.** Scored
+  by fit times strength, the axis of three wishes took the whole row
+  (NDCG 0.940 for this family). With the pull, half and half of the
+  strength, it is 0.994, and the wishes are still in the ten every time.
+- **Variety costs little.** Sharing the row between interests shows 0.91
+  of a taste's interests against 0.85 for 0.006 of NDCG. It is used on
+  the shelf that is about the taste as a whole, not in the score.
 - **A taste with no leaning has no good answer.** With one work of each
   kind every method is poor, and books of other kinds read as similar as
   often as books of the taste's own.
@@ -133,6 +142,12 @@ Each was measured on the full vectors over the same 71 tastes.
 | One score | Fits added (1, 0.5, 0.25) | 0.970 | Rejected: the small interest in the ten for 0.58 of cases |
 | One score | Best axis | 0.971 | Kept: 0.75 to 0.83 |
 | One score | Best + 0.15 of the second | 0.971 | Rejected: 0.67 to 0.75, nothing gained |
+| What a ranking multiplies a fit by | The axis's strength | 0.971 | Rejected: three wishes took the row from ten library books (0.977 for that family) |
+| What a ranking multiplies a fit by | Nothing | 0.973 | Rejected: the small interest in the ten for 0.62 of cases |
+| What a ranking multiplies a fit by | Half, and half of the strength (the pull) | 0.975 | Kept: 1.000 for that family |
+| What a ranking multiplies a fit by | The strength by summed weight, alone or mixed in | 0.966 to 0.973 | Rejected: less stable (0.68 to 0.73) |
+| A varied row: what a book must reach to pass a better one | Any fit above 0.25 | 0.962 | Rejected: a taste of one interest lost places to weaker books |
+| A varied row: what a book must reach to pass a better one | 85% of the better book's score | 0.968 | Kept |
 | When works are no leaning | Bars from the 75% to the 90% point, or none | 0.971 each | The scale's own 0 is used: one fewer setting, and the group of unrelated nonfiction books is left out |
 
 ## Cost
@@ -156,6 +171,8 @@ The test fails when, over all 71 tastes on the committed fixture:
 - more than 0.10 of books of other kinds read as similar;
 - the small interest is seen no more often than with the fits added or
   with the previous axes;
+- the varied row shows fewer of a taste's interests than the plain
+  order, or costs more than 0.02 of NDCG;
 - the same taste gives two different profile revisions.
 
 > [!NOTE]
