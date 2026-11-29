@@ -94,16 +94,12 @@ it is a settled interest or still taking shape. There you can:
    it under **Left out**, where **Take back** puts it back.
 4. Turn off **Let the library's books fill in while I have few of my
    own**. While you have only a few books, the library's books stand in
-   for yours and count for less; with this off, only your own books and
+   for yours and count for less with each book of your own; with this off, only your own books and
    wishes make your taste.
 5. **Reset my choices** to forget every name, weight and left-out book.
 
 A group keeps your name and weight while it is made of mostly the same
 books. A group that goes away keeps them in case it comes back.
-
-> [!NOTE]
-> Leaving a book out and turning the library's books off are saved and
-> listed here, but your groups and rows do not change with them yet.
 
 ## Search every store
 

@@ -65,7 +65,8 @@ operator, a household user, or a portal identity) has a **subject key**
    and asks **every
    deployed storefront**, not only the stores they have accounts with.
    While a person has fewer than five books and listens of their own, the
-   rest of the household's books **blend in** at half weight, behind their
+   rest of the household's books **blend in** at half weight or less
+   ([less with each book of their own](#my-taste)), behind their
    own, with the household's listening to those books at the same weight:
    a first wish or book adds to the shelves they already had instead
    of replacing them, and the household drops out once their own taste can
@@ -605,8 +606,8 @@ with a weight:
 
 The weights add up: a finished book in the library counts 3.5.
 
-A household book blended into a member's taste counts at half, as it
-does everywhere. So a wish outweighs a book that is only in the house
+A household book blended into a member's taste counts at half or less,
+as it does everywhere. So a wish outweighs a book that is only in the house
 library and weighs less than a book the person finished or rated well.
 A member's taste takes their own wishes; the household's taste takes
 everyone's.
@@ -1047,15 +1048,32 @@ library setting, or a reset that undoes either, records `changed_at`
 and queues the caller's `discover_candidates` fetch 5 seconds later, so
 several changes fold into one. That fetch stores the taste again. The
 page reports `up_to_date: false` while `changed_at` is newer than the
-stored taste. `TasteChoices::build_key` is a short hash of the works
-left out and the library setting; a profile built under another key is
-out of date.
+stored taste, and a ranking that finds the stored taste older than
+`changed_at` builds it again before it ranks.
 
-> [!NOTE]
-> The profile builder does not read the choices yet: works left out and
-> the library setting are stored and shown, and the rebuild runs, but
-> the profile it builds is the same. Importance is likewise stored but
-> not yet applied when shelves are ranked.
+**What the builder does with them** (`load_subject_taste` and
+`ranking_taste` in `crates/bookclerk-discover/src/precompute.rs`):
+
+- A work left out is no seed: it is taken from the books, the listening
+  and the wishes the taste is made from, so it is on no axis and seeds no
+  store query. It still counts as held, so it is not offered as a book to
+  buy.
+- With `library_prior` `off` the library's books are not blended in.
+  A patron with nothing of their own then has an empty taste of their
+  own, and their shelves come from the starter genres until they have
+  books or wishes.
+- Importance is put on the profile's axes when a ranking reads it
+  (`SemanticProfile::weighing`), divided by the largest factor among the
+  profile's axes, so a score stays between 0 and 1: `more` on one axis
+  ranks as `usual` there and two thirds elsewhere. The stored profile and
+  its revision do not change. Search and the radar read the profile
+  without it.
+
+**The library's share declines.** While a patron has fewer than five
+books and listens of their own, the library's other books blend in. They
+count 0.5 of an own book beside one book of the patron's own and less
+with each further one (0.375, 0.25, 0.125), then not at all. These are
+first settings, not measured.
 
 **Kept choices.** A choice belongs to an axis id, which stays while the
 work nearest the axis's middle stays. A choice for an axis that is gone

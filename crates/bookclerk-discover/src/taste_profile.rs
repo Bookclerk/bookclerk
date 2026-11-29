@@ -371,6 +371,17 @@ pub struct ProfileAxis {
     pub strength: f32,
     /// What `near` and `far` were measured from.
     pub calibration: AxisCalibration,
+    /// How much the person asked this axis to count beside the profile's
+    /// other axes, above 0 and at most 1; 1 unless a reader set it
+    /// ([`SemanticProfile::weighing`]). Never stored: it is the person's
+    /// choice, not part of the derived profile or of its revision.
+    #[serde(skip, default = "usual_importance")]
+    pub importance: f32,
+}
+
+/// The [`ProfileAxis::importance`] of an axis nobody weighed.
+fn usual_importance() -> f32 {
+    1.0
 }
 
 impl ProfileAxis {
@@ -391,11 +402,13 @@ impl ProfileAxis {
     /// The strength alone let an axis of a few heavy works (wishes) take
     /// a whole shelf from an axis of many light ones (books only held in
     /// the library); without it a wish counted no more than a held book.
+    /// What the person asked of the axis ([`Self::importance`]) multiplies
+    /// that.
     /// Half of each ranked best of the rules measured
     /// (`docs/internals/taste-evaluation.md`).
     #[must_use]
     pub fn pull(&self) -> f32 {
-        0.5 + 0.5 * self.strength.clamp(0.0, 1.0)
+        (0.5 + 0.5 * self.strength.clamp(0.0, 1.0)) * self.importance.clamp(0.0, 1.0)
     }
 
     /// How many works stand behind the axis.
@@ -919,6 +932,7 @@ impl SemanticProfile {
                     far,
                     strength,
                     calibration,
+                    importance: 1.0,
                 }
             })
             .collect();
@@ -996,6 +1010,7 @@ impl SemanticProfile {
                     own_lowest: *near,
                     reference: None,
                 },
+                importance: 1.0,
             })
             .collect();
         profile.revision = profile.digest();
@@ -1011,6 +1026,34 @@ impl SemanticProfile {
         let mut digest = hex::encode(Sha256::digest(json.as_bytes()));
         digest.truncate(16);
         digest
+    }
+
+    /// The profile with each axis counting as the person asked.
+    ///
+    /// `factor` gives what the person chose for an axis id (1 when they
+    /// chose nothing). Each is divided by the largest among the profile's
+    /// axes, so a book's score stays between 0 and 1 and the same choice
+    /// on every axis changes nothing. The revision stays: the stored
+    /// profile is the same one.
+    ///
+    /// # Arguments
+    ///
+    /// * `factor` - An axis id's factor; a value that is not above 0
+    ///   counts as 1.
+    #[must_use]
+    pub fn weighing(mut self, factor: impl Fn(&str) -> f32) -> Self {
+        let factors: Vec<f32> = self
+            .axes
+            .iter()
+            .map(|axis| Some(factor(&axis.id)).filter(|f| *f > 0.0).unwrap_or(1.0))
+            .collect();
+        let most = factors.iter().copied().fold(0.0_f32, f32::max);
+        if most > 0.0 {
+            for (axis, factor) in self.axes.iter_mut().zip(factors) {
+                axis.importance = factor / most;
+            }
+        }
+        self
     }
 
     /// Gives each axis the id of the axis of `previous` it continues, so
