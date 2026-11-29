@@ -44,6 +44,7 @@ pub mod discover_store_call_hits;
 pub mod discover_store_calls;
 pub mod discover_taste_axis_choices;
 pub mod discover_taste_exclusions;
+pub mod discover_taste_generations;
 pub mod discover_taste_parts;
 pub mod discover_taste_settings;
 pub mod discover_tastes;

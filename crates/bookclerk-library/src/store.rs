@@ -1258,8 +1258,9 @@ impl LibraryStore {
         // deleted the feed row that named them.
         self.drop_unnamed_feed_parts(&DiscoverSubject::User(id).key())
             .await?;
-        // And the pieces of their taste profile, for the same reason.
-        self.drop_unnamed_taste_parts(&DiscoverSubject::User(id).key())
+        // And the generations of their taste and its pieces, for the same
+        // reason.
+        self.drop_orphan_taste_generations(&DiscoverSubject::User(id).key())
             .await?;
         for wish in wishes {
             self.publish_wishlist_changed(&wish.uuid, wish.identity_id, "deleted")
@@ -7313,7 +7314,8 @@ pub use destination_objects::{
 };
 pub use discover::{
     CandidateRef, DiscoverSubject, SeedScope, StoreCallHit, StoredCandidate, StoredDiscoverTaste,
-    StoredFeed,
+    StoredFeed, TasteBase, TasteGeneration, TasteInputDigest, TastePublication, TastePublished,
+    TasteRevision,
 };
 pub use edition_copies::{
     copy_retry_delay, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,

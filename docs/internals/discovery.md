@@ -147,8 +147,9 @@ operator, a household user, or a portal identity) has a **subject key**
    identity or linked store account still gets a taste of their own once
    they have any. A portal visitor with no user has no stored state.
 
-   The fetch then stores what the ranking needs from that taste in
-   `discover_tastes`, one row per person: the languages they listen in,
+   The fetch then stores what the ranking needs from that taste as a new
+   generation in `discover_taste_generations`, which `discover_tastes`
+   names as the person's active one ([Storage](#storage)): the languages they listen in,
    the authors, narrators, categories and series they like with their
    weights, the works whose embeddings make up the similarity centroid
    (open wishes among them),
@@ -160,7 +161,7 @@ operator, a household user, or a portal identity) has a **subject key**
    their ASINs, ISBNs and product ids only. Like a stored feed, the row is
    one cell, written as one bind of one statement: a taste whose JSON would
    pass 128 KiB, or what the database's statements carry less 1 KiB for
-   the rest of the upsert (about 2.6 KiB on D1), keeps only its heaviest
+   the rest of the generation's row (about 2.6 KiB on D1), keeps only its heaviest
    entries, which move a score the most, and its first wish titles. The
    profile is never cut. A ranking with no stored taste, one more
    than a day old, or one whose profile cannot serve it (see
@@ -816,22 +817,58 @@ own.
 
 #### Storage
 
-The profile is not part of the `discover_tastes` cell and is never cut
-to fit one. A database whose statements are small (D1) gets it in
-pieces:
+The profile is not part of the taste cell and is never cut to fit one.
+Each store of a taste writes a whole new, immutable *generation*, and
+`discover_tastes` is only a pointer naming the subject's active one:
 
-1. The pieces are written to `discover_taste_parts` under a fresh
-   version.
-2. The `discover_tastes` row is upserted with the taste cell, that
-   version and the piece count. This one statement makes the new taste
-   and its profile current together.
-3. Pieces of any other version are deleted.
+| Table | Holds |
+| --- | --- |
+| `discover_tastes` | The pointer: the active generation's id and a `revision` that grows by one with each activation |
+| `discover_taste_generations` | One row per write: the taste cell, the profile when it fits one piece, its piece count otherwise, the builder's input digest, the generation it was staged to replace, when it started and when it was retired |
+| `discover_taste_parts` | The pieces of a profile too wide for one statement or cell (D1, small adapters), under their generation |
 
-A reader joins the pieces the row names and takes the profile only when
-they are all there and its revision matches its content. A write that
-stopped after step 1 changed nothing a reader sees, and its pieces are
-deleted by the next store. A profile small enough for one statement is
-stored in the row itself.
+A store goes through
+`LibraryStore::publish_discover_taste` in four steps:
+
+1. **Stage.** The generation's row is written, then every piece. Each
+   piece goes in only while its row is live. Readers do not see any of
+   it yet.
+2. **Check the inputs.** The builder is asked for the digest of its
+   inputs as they are now. When that differs from the digest it built
+   from (a patron left a work out, a vector changed), nothing is
+   published and the answer is `InputsChanged`.
+3. **Activate.** One atomic SQL-v1 batch moves the pointer to the new
+   generation, only while the pointer still names the generation the
+   builder started from and the new one is live with all its pieces. The
+   same batch marks the replaced generation retired. A builder that lost
+   to another writer is answered `Superseded`, and its generation is
+   withdrawn.
+4. **Sweep.** Generations of that subject that were retired at least
+   10 minutes ago, or staged at least an hour ago and never activated,
+   are deleted. The active generation is never deleted, whatever its age.
+
+A reader takes the pointer, then the generation it names, and takes the
+profile only when every piece is there. A retired generation stays
+readable for the 10-minute grace, so a reader part way through it when
+a writer wins still reads it whole; if a reader is slower than that and
+the generation is gone, it starts over once on the pointer as it is then.
+
+A rebuild that stops part way, at any step, changes nothing a reader
+sees: the previous generation stays active and whole, and the partial
+one is swept once it is an hour old. A writer that wakes after its
+staged generation was swept cannot activate it, because activation
+needs the row to be live.
+
+Each activation and sweep locks the pointer row first and then the
+generation rows, each in a statement of its own before the statements
+that decide. On an engine that reads each statement as of its start
+(PostgreSQL at `READ COMMITTED`), the deciding statements therefore see
+a concurrent writer's or sweep's outcome.
+
+> [!NOTE]
+> The grace and the abandon age are measured on each node's clock. They
+> are minutes and an hour so that ordinary clock skew between nodes
+> cannot make a sweep delete a generation still in use.
 
 #### When a profile is built again
 
