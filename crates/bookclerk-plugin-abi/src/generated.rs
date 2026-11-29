@@ -4013,6 +4013,15 @@ pub struct DownloadResult {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age: Option<String>,
+    /// HTTP status of the final response when the server answered but nothing
+    /// was stored because of that answer (for example `404` for an image that
+    /// does not exist). Absent when something else stopped the download (a
+    /// timeout, a refused host, the size cap) or a body was stored. The host
+    /// answers its own clients `404` for a `404` or `410` here instead of a
+    /// gateway failure.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
 }
 
 /// Success payload of `MediaDownloader.downloadMedia`.
@@ -9256,6 +9265,9 @@ pub fn write_download_result(
     if let Some(value) = &v.age {
         b.set_age(value);
     }
+    if let Some(value) = v.status {
+        b.set_status(value);
+    }
     Ok(())
 }
 
@@ -9279,6 +9291,7 @@ pub fn read_download_result(
         expires: opt_text(r.get_expires()?)?,
         date: opt_text(r.get_date()?)?,
         age: opt_text(r.get_age()?)?,
+        status: opt_num(r.get_status()),
     })
 }
 

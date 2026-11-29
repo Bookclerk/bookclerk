@@ -376,6 +376,7 @@ fn structured_cover_images() -> bookclerk_plugin_abi::DownloadResults {
             DownloadResult {
                 url: "https://m.media-amazon.com/images/I/51x.jpg".into(),
                 error: Some("HTTP 404".into()),
+                status: Some(404),
                 ..DownloadResult::default()
             },
             DownloadResult {

@@ -402,7 +402,8 @@ somewhere else, as a 128 px JPEG:
   Settings and plugin consent show plugin logos through a signed path
   (below).
 - **Gravatars** at `GET /api/avatars/gravatar/{hash}`, where `hash` is a
-  user's `gravatar_hash`.
+  user's `gravatar_hash`. An address with no Gravatar answers `404`, and
+  the web app shows a monogram.
 - **Sign-in provider pictures** through the `picture_path` next to each
   `picture_url` (`/api/auth/me`, `/api/users` and wishers), a signed
   `/api/images/<token>` path. Remote plugin logos use the same kind of
@@ -426,7 +427,10 @@ when the host says nothing. Once that time is up:
    isn't checked again for 10 minutes.
 
 So a changed picture shows up within about a week at most, and usually
-much sooner. An image the host sends with `no-store` is served but never
+much sooner. When the image host answers `404 Not Found` or `410 Gone`
+for an image Bookclerk has not cached, the route answers `404`, and the
+miss is remembered for 10 minutes like any other failure. Other download
+failures answer `502`. An image the host sends with `no-store` is served but never
 kept. Without a deployed media downloader they answer
 `503` and the web app shows a monogram. Gravatars are downloaded at most
 four at a time, since anyone signed in can name a new hash; a request

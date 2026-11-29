@@ -5014,6 +5014,8 @@ def _write_download_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(7, v["date"])
     if v.get("age") is not None:
         s.set_text(8, v["age"])
+    if v.get("status") is not None:
+        s.set_u16(1, v["status"])
 
 
 def _read_download_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -5046,6 +5048,9 @@ def _read_download_result(s: _StructReader, caps: _CapTable) -> Any:
     age = s.get_text(8)
     if not (age == ""):
         out["age"] = age
+    status = s.get_u16(1)
+    if not (status == 0):
+        out["status"] = status
     return out
 
 

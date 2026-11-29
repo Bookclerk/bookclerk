@@ -9116,6 +9116,9 @@ export const DownloadResultCodec: StructCodec<T.DownloadResult> = {
     if (v.age !== undefined) {
       s.setText(8, v.age ?? "");
     }
+    if (v.status !== undefined) {
+      s.setUint16(1, v.status ?? 0);
+    }
   },
   read(s, caps) {
     void caps;
@@ -9155,6 +9158,10 @@ export const DownloadResultCodec: StructCodec<T.DownloadResult> = {
     const ageValue = s.getText(8);
     if (!(ageValue === "")) {
       out.age = ageValue;
+    }
+    const statusValue = s.getUint16(1);
+    if (!(statusValue === 0)) {
+      out.status = statusValue;
     }
     return out;
   },

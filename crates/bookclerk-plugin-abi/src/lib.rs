@@ -341,7 +341,7 @@ pub use rpc_types::{
 };
 pub use scan_page::{
     decode_scan_page_bytes, encode_scan_page_bytes, validate_refreshed_credentials,
-    validate_scan_page, ScanPageError,
+    validate_scan_page, ScanPageError, RESERVED_JSON_KEY_PREFIX,
 };
 pub use settings_schema::{
     is_valid_setting_key, EffectiveConfig, SettingKind, SettingNetwork, SettingSpec,

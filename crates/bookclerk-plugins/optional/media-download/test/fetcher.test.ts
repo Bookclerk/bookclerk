@@ -285,7 +285,13 @@ test("downloadMedia stores bodies under their index, in request order", async ()
   );
   assert.deepEqual(images, [
     { url: "https://a.example/0.jpg", stored: true, notModified: false, contentType: "image/jpeg" },
-    { url: "https://a.example/gone.jpg", stored: false, notModified: false, error: "HTTP 404" },
+    {
+      url: "https://a.example/gone.jpg",
+      stored: false,
+      notModified: false,
+      error: "HTTP 404",
+      status: 404,
+    },
     { url: "https://b.example/2.png", stored: true, notModified: false, contentType: "image/jpeg" },
   ]);
   assert.deepEqual(stored.map((s) => [s.key, [...s.bytes]]).sort(), [
@@ -349,6 +355,8 @@ test("fetchOne turns every failure into an answer", async () => {
     "request failed: network down",
   );
   assert.equal((await one(() => new Response("", { status: 503 }))).error, "HTTP 503");
+  assert.equal((await one(() => new Response("", { status: 503 }))).status, 503);
+  assert.equal((await one(() => new Response("", { status: 410 }))).status, 410);
   assert.equal(
     (await one(() => new Response("<html>", { headers: { "content-type": "text/html" } }))).error,
     "not an image (text/html)",

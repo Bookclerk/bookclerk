@@ -5175,6 +5175,9 @@ var DownloadResultCodec = {
     if (v.age !== void 0) {
       s.setText(8, v.age ?? "");
     }
+    if (v.status !== void 0) {
+      s.setUint16(1, v.status ?? 0);
+    }
   },
   read(s, caps) {
     void caps;
@@ -5214,6 +5217,10 @@ var DownloadResultCodec = {
     const ageValue = s.getText(8);
     if (!(ageValue === "")) {
       out.age = ageValue;
+    }
+    const statusValue = s.getUint16(1);
+    if (!(statusValue === 0)) {
+      out.status = statusValue;
     }
     return out;
   }
