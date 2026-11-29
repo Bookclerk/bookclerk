@@ -32,8 +32,8 @@ use crate::column_read::SelectColumnExt;
 use crate::control_plane::{batch, sea_probe, Bump, LiveTopic};
 use crate::entities::{
     discover_candidates, discover_feed_parts, discover_feeds, discover_fetches,
-    discover_store_call_hits, discover_store_calls, discover_taste_parts, discover_tastes,
-    portal_identities, users,
+    discover_store_call_hits, discover_store_calls, discover_taste_generations,
+    discover_taste_parts, discover_tastes, portal_identities, users,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{portal_prefs_key, user_prefs_key, OPERATOR_PREFS_KEY};
@@ -323,7 +323,7 @@ pub struct StoredFeed {
     pub computed_at: DateTime<Utc>,
 }
 
-/// One subject's stored Discover taste.
+/// One subject's stored Discover taste: the generation its pointer names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredDiscoverTaste {
     /// The taste as JSON (`bookclerk_discover::StoredTaste`).
@@ -334,9 +334,182 @@ pub struct StoredDiscoverTaste {
     pub computed_at: DateTime<Utc>,
     /// The taste profile stored with it, as JSON
     /// (`bookclerk_discover::SemanticProfile`). `None` when the taste was
-    /// stored without one, or its pieces are not all there (a concurrent
-    /// write dropped them): a profile is read whole or not at all.
+    /// stored without one: a profile is read whole or not at all.
     pub profile_json: Option<String>,
+    /// The generation read, which a builder passes back as
+    /// [`TasteBase::Replacing`] to fence its publication on it.
+    pub generation: TasteGeneration,
+    /// The subject's activation count when this generation was read.
+    pub revision: TasteRevision,
+    /// Digest of the inputs the generation was built from, when its
+    /// writer supplied one.
+    pub input_digest: Option<TasteInputDigest>,
+}
+
+/// How long a replaced taste generation stays readable, in milliseconds:
+/// longer than a reader takes between reading the pointer and the last
+/// piece, with room for clock skew between nodes.
+pub(crate) const TASTE_READER_GRACE_MS: i64 = 10 * 60 * 1000;
+
+/// How long a staged taste generation may wait for activation before a
+/// sweep abandons it, in milliseconds: far longer than a build takes from
+/// staging to activation, with room for clock skew between nodes.
+pub(crate) const TASTE_ABANDON_AFTER_MS: i64 = 60 * 60 * 1000;
+
+/// Reads of the pointer a taste read makes at most: the first, and one
+/// more when the generation it named was swept under it.
+const TASTE_READ_ATTEMPTS: usize = 2;
+
+/// Unix milliseconds now: the one clock taste generations are stamped
+/// with and swept by.
+fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+/// Opaque digest of everything a taste build consumed (evidence,
+/// exclusions, settings, member-vector generations, policy versions).
+///
+/// The Discover crate computes it; the store only records it on a
+/// generation and compares two for equality.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TasteInputDigest(String);
+
+impl TasteInputDigest {
+    /// Wraps a digest the Discover crate computed.
+    #[must_use]
+    pub fn new(digest: impl Into<String>) -> Self {
+        Self(digest.into())
+    }
+
+    /// The digest's text, as stored.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Random id of one taste generation, never reused, so a fence on it
+/// cannot be fooled by a later write that happens to look the same.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TasteGeneration(String);
+
+impl TasteGeneration {
+    /// Wraps a generation id read elsewhere, such as one recorded with a
+    /// feed; [`LibraryStore::get_discover_taste`] returns the active one.
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// The id's text, as stored.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// How many activations a subject's taste has had, from 1; grows by one
+/// with each, so a later generation has a larger revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TasteRevision(i64);
+
+impl TasteRevision {
+    /// Wraps a revision number read elsewhere, such as one recorded with
+    /// a feed.
+    #[must_use]
+    pub fn new(revision: i64) -> Self {
+        Self(revision)
+    }
+
+    /// The revision's number.
+    #[must_use]
+    pub fn get(self) -> i64 {
+        self.0
+    }
+}
+
+/// The taste a builder read when it started, which its publication must
+/// still replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TasteBase {
+    /// The subject had no stored taste; publishing refuses if one
+    /// appeared since.
+    Absent,
+    /// The subject's active generation; publishing refuses if the pointer
+    /// names another.
+    Replacing {
+        /// The generation read.
+        generation: TasteGeneration,
+        /// Its revision.
+        revision: TasteRevision,
+    },
+}
+
+impl TasteBase {
+    /// The base for a build that started from `stored`
+    /// ([`LibraryStore::get_discover_taste`]).
+    #[must_use]
+    pub fn of(stored: Option<&StoredDiscoverTaste>) -> Self {
+        stored.map_or(Self::Absent, |taste| Self::Replacing {
+            generation: taste.generation.clone(),
+            revision: taste.revision,
+        })
+    }
+
+    /// The replaced generation's id as recorded on a staged row; empty
+    /// when there is none.
+    fn generation(&self) -> &str {
+        match self {
+            Self::Absent => "",
+            Self::Replacing { generation, .. } => generation.as_str(),
+        }
+    }
+
+    /// The replaced generation's revision; 0 when there is none.
+    fn revision(&self) -> i64 {
+        match self {
+            Self::Absent => 0,
+            Self::Replacing { revision, .. } => revision.get(),
+        }
+    }
+}
+
+/// One taste to publish ([`LibraryStore::publish_discover_taste`]).
+#[derive(Debug, Clone)]
+pub struct TastePublication<'a> {
+    /// The compact ranking context, as the Discover crate encodes it.
+    pub taste_json: &'a str,
+    /// The taste profile, when the taste has one; stored whole.
+    pub profile_json: Option<&'a str>,
+    /// Seeds it comes from.
+    pub scope: SeedScope,
+    /// Digest of the inputs the build read.
+    pub built_from: TasteInputDigest,
+}
+
+/// What became of a publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum TastePublished {
+    /// The new generation is active, at this revision.
+    Active(TasteRevision),
+    /// Another writer replaced the base generation first, or the staged
+    /// generation was abandoned before activation; nothing changed.
+    Superseded,
+    /// The builder's inputs changed while it built; nothing changed.
+    InputsChanged,
+}
+
+/// A taste generation written but not yet activated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StagedTaste {
+    /// Whose taste it is.
+    pub(crate) subject_key: String,
+    /// Its random id.
+    pub(crate) generation: String,
+    /// How many profile pieces it has; 0 when the profile is inline or
+    /// absent.
+    pub(crate) parts: i64,
 }
 
 impl LibraryStore {
@@ -536,7 +709,7 @@ impl LibraryStore {
             .exec(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
-        self.drop_unnamed_taste_parts(&key).await?;
+        self.drop_orphan_taste_generations(&key).await?;
         discover_fetches::Entity::delete_many()
             .filter(discover_fetches::Column::SubjectKey.eq(key.clone()))
             .exec(&self.db)
@@ -545,18 +718,15 @@ impl LibraryStore {
         self.forget_taste_choices(&key).await
     }
 
-    /// Stores one subject's taste and its profile, replacing the previous
-    /// ones.
+    /// Stores one subject's taste and its profile, replacing the active one
+    /// whatever it is.
     ///
-    /// The profile is never cut to fit: one wider than a piece the
-    /// database plugin carries (the smallest of its cell, statement and
-    /// result limits) goes into `discover_taste_parts` pieces under a new
-    /// write id first, in as few batches as the limits allow. The row's one
-    /// upsert then names that write, so a reader sees the earlier taste and
-    /// profile or the new ones, never a mix, and never a profile whose
-    /// pieces are not all in. Pieces the row no longer names are dropped
-    /// afterwards; a write that stops before its upsert leaves pieces the
-    /// next write drops.
+    /// A thin caller of [`Self::publish_discover_taste`] for the callers not
+    /// yet moved to it: it fences on the generation it reads just before,
+    /// records no input digest and retries once when another writer won in
+    /// between. To be removed once the Discover crate publishes through
+    /// [`Self::publish_discover_taste`], which a builder fences on what it
+    /// read when it started.
     ///
     /// # Arguments
     ///
@@ -568,7 +738,8 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns the database error.
+    /// Returns the database error, or [`LibraryError::Conflict`] when
+    /// another writer replaced the taste on both attempts.
     pub async fn put_discover_taste(
         &self,
         subject: &DiscoverSubject,
@@ -576,96 +747,481 @@ impl LibraryStore {
         profile_json: Option<&str>,
         scope: SeedScope,
     ) -> Result<()> {
-        let key = subject.key();
-        let width = crate::control_plane::chunk_bytes(self.db_capabilities());
-        let (inline, version, parts) = match profile_json {
-            None => (String::new(), None, None),
-            Some(profile) if profile.len() <= width => (profile.to_string(), None, None),
-            Some(profile) => {
-                let version = uuid::Uuid::new_v4().simple().to_string();
-                let pieces = crate::control_plane::cut_text(profile, width);
-                let mut batches = WriteBatches::new(self.db_capabilities(), "discover taste piece");
-                let mut full = Vec::new();
-                let mut count = 0_i64;
-                for (seq, body) in (0_i64..).zip(pieces) {
-                    count = seq + 1;
-                    let insert = batch::exec(
-                        "INSERT INTO discover_taste_parts (subject_key, version, seq, body) \
-                         VALUES (?, ?, ?, ?)",
-                        vec![
-                            batch::text(&key),
-                            batch::text(&version),
-                            batch::int(seq),
-                            batch::text(body),
-                        ],
-                    );
-                    full.extend(batches.push(insert)?);
-                }
-                full.extend(batches.finish());
-                for statements in full {
-                    let operation_id = format!("discover-taste-parts-{}", uuid::Uuid::new_v4());
-                    self.execute_host_batch(batch::request(&operation_id, statements))
-                        .await?;
-                }
-                (String::new(), Some(version), Some(count))
+        let digest = TasteInputDigest::new("");
+        for _ in 0..2 {
+            let base = TasteBase::of(self.get_discover_taste(subject).await?.as_ref());
+            let publication = TastePublication {
+                taste_json,
+                profile_json,
+                scope,
+                built_from: digest.clone(),
+            };
+            let current = digest.clone();
+            let published = self
+                .publish_discover_taste(subject, base, publication, || async move { Ok(current) })
+                .await?;
+            match published {
+                TastePublished::Active(_) => return Ok(()),
+                TastePublished::Superseded | TastePublished::InputsChanged => {}
             }
-        };
-        let row = discover_tastes::ActiveModel {
-            subject_key: Set(key.clone()),
-            taste_json: Set(taste_json.to_string()),
-            seed_scope: Set(scope.as_str().to_string()),
-            computed_at: Set(now_str()),
-            profile_json: Set(inline),
-            profile_version: Set(version),
-            profile_parts: Set(parts),
-        };
-        discover_tastes::Entity::insert(row)
-            .on_conflict(
-                OnConflict::column(discover_tastes::Column::SubjectKey)
-                    .update_columns([
-                        discover_tastes::Column::TasteJson,
-                        discover_tastes::Column::SeedScope,
-                        discover_tastes::Column::ComputedAt,
-                        discover_tastes::Column::ProfileJson,
-                        discover_tastes::Column::ProfileVersion,
-                        discover_tastes::Column::ProfileParts,
-                    ])
-                    .to_owned(),
-            )
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        self.drop_unnamed_taste_parts(&key).await
+        }
+        Err(LibraryError::Conflict(
+            "another writer replaced the discover taste".into(),
+        ))
     }
 
-    /// Drops `subject_key`'s profile pieces its `discover_tastes` row does
-    /// not name: an earlier write's, an interrupted write's, or every piece
-    /// when the profile is stored whole or gone.
+    /// Publishes one subject's taste and its profile as a new immutable
+    /// generation, if nothing replaced the generation the builder started
+    /// from and its inputs are unchanged.
     ///
-    /// Two writers of one subject's taste at the same moment can each drop
-    /// the pieces the other's row is about to name; reading that taste then
-    /// finds pieces missing and answers no profile until the next store.
+    /// 1. The generation is staged: its row, then every profile piece
+    ///    (the profile is never cut to fit; one wider than a piece the
+    ///    database plugin carries goes into `discover_taste_parts`, in as
+    ///    few batches as the limits allow). Readers do not see it yet.
+    /// 2. `current_inputs` is asked for the digest of the builder's inputs
+    ///    as they are now; when it differs from
+    ///    [`TastePublication::built_from`] the generation is withdrawn and
+    ///    [`TastePublished::InputsChanged`] returned.
+    /// 3. One atomic batch moves the subject's pointer to the generation,
+    ///    only while the pointer still names `base`'s generation and the
+    ///    staged one is live with all its pieces, and marks the replaced
+    ///    generation retired. A reader sees the earlier taste or the new
+    ///    one whole, never a mix.
+    /// 4. Generations of the subject retired longer than the reader grace,
+    ///    or staged and never activated for longer than the abandon age,
+    ///    are deleted.
+    ///
+    /// A write that stops part way changes nothing a reader sees; the
+    /// previous generation stays active and the partial one is abandoned.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject` - Whose taste it is.
+    /// * `base` - The taste the builder read when it started
+    ///   ([`TasteBase::of`]).
+    /// * `publication` - The taste, its profile and its input digest.
+    /// * `current_inputs` - Computes the digest of the builder's inputs as
+    ///   they are now; called once, after staging and just before
+    ///   activation.
+    ///
+    /// # Returns
+    ///
+    /// [`TastePublished::Active`] with the new revision, or why the
+    /// generation was not activated (it is then withdrawn).
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error or the error `current_inputs` returns;
+    /// a generation staged before the error is abandoned.
+    pub async fn publish_discover_taste<F, Fut>(
+        &self,
+        subject: &DiscoverSubject,
+        base: TasteBase,
+        publication: TastePublication<'_>,
+        current_inputs: F,
+    ) -> Result<TastePublished>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<TasteInputDigest>>,
+    {
+        let staged = self
+            .stage_taste_generation(subject, &base, &publication, now_ms())
+            .await?;
+        let current = current_inputs().await?;
+        let published = if current == publication.built_from {
+            self.activate_taste_generation(&staged, &base, now_ms())
+                .await?
+        } else {
+            TastePublished::InputsChanged
+        };
+        if !matches!(published, TastePublished::Active(_)) {
+            self.withdraw_taste_generation(&staged).await?;
+        }
+        self.sweep_taste_generations(&staged.subject_key, now_ms())
+            .await?;
+        Ok(published)
+    }
+
+    /// Writes one generation of `subject`'s taste, its row then its
+    /// profile pieces, without activating it.
+    ///
+    /// Each piece is inserted only while the generation's row is live, so
+    /// a generation abandoned under a slow writer gains no pieces after it
+    /// is deleted.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject` - Whose taste it is.
+    /// * `base` - The taste it is staged to replace, recorded on the row.
+    /// * `publication` - What to store.
+    /// * `now_ms` - Unix milliseconds stamped as the write's start, from
+    ///   the clock [`Self::sweep_taste_generations`] compares against.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub(crate) async fn drop_unnamed_taste_parts(&self, subject_key: &str) -> Result<()> {
-        let operation_id = format!("discover-taste-parts-drop-{}", uuid::Uuid::new_v4());
+    pub(crate) async fn stage_taste_generation(
+        &self,
+        subject: &DiscoverSubject,
+        base: &TasteBase,
+        publication: &TastePublication<'_>,
+        now_ms: i64,
+    ) -> Result<StagedTaste> {
+        let subject_key = subject.key();
+        let generation = uuid::Uuid::new_v4().simple().to_string();
+        let width = crate::control_plane::chunk_bytes(self.db_capabilities());
+        let (inline, pieces) = match publication.profile_json {
+            None => ("", None),
+            // Inline only when it and the taste cell together fit one
+            // piece, so the row's one statement stays within the limits.
+            Some(profile)
+                if profile.len().saturating_add(publication.taste_json.len()) <= width =>
+            {
+                (profile, None)
+            }
+            Some(profile) => ("", Some(crate::control_plane::cut_text(profile, width))),
+        };
+        let parts = pieces
+            .as_ref()
+            .map(|pieces| i64::try_from(pieces.len()))
+            .transpose()
+            .map_err(|_| LibraryError::Other(anyhow::anyhow!("too many taste profile pieces")))?;
+        let row = batch::exec(
+            "INSERT INTO discover_taste_generations \
+             (subject_key, generation, taste_json, seed_scope, computed_at, input_digest, \
+              base_generation, profile_json, profile_parts, started_ms, retired_ms) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+            vec![
+                batch::text(&subject_key),
+                batch::text(&generation),
+                batch::text(publication.taste_json),
+                batch::text(publication.scope.as_str()),
+                batch::text(&now_str()),
+                batch::text(publication.built_from.as_str()),
+                batch::text(base.generation()),
+                batch::text(inline),
+                batch::int_opt(parts),
+                batch::int(now_ms),
+            ],
+        );
         self.execute_host_batch(batch::request(
-            &operation_id,
-            vec![batch::exec(
-                "DELETE FROM discover_taste_parts WHERE subject_key = ? AND version NOT IN \
-                 (SELECT profile_version FROM discover_tastes WHERE subject_key = ? \
-                 AND profile_version IS NOT NULL)",
-                vec![batch::text(subject_key), batch::text(subject_key)],
-            )],
+            &format!("discover-taste-stage-{generation}"),
+            vec![row],
+        ))
+        .await?;
+        if let Some(pieces) = pieces {
+            let mut batches = WriteBatches::new(self.db_capabilities(), "discover taste piece");
+            let mut full = Vec::new();
+            for (seq, body) in (0_i64..).zip(pieces) {
+                let insert = batch::exec(
+                    "INSERT INTO discover_taste_parts (subject_key, generation, seq, body) \
+                     SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM discover_taste_generations \
+                     WHERE subject_key = ? AND generation = ? AND retired_ms IS NULL)",
+                    vec![
+                        batch::text(&subject_key),
+                        batch::text(&generation),
+                        batch::int(seq),
+                        batch::text(body),
+                        batch::text(&subject_key),
+                        batch::text(&generation),
+                    ],
+                );
+                full.extend(batches.push(insert)?);
+            }
+            full.extend(batches.finish());
+            for statements in full {
+                let operation_id = format!("discover-taste-parts-{}", uuid::Uuid::new_v4());
+                self.execute_host_batch(batch::request(&operation_id, statements))
+                    .await?;
+            }
+        }
+        Ok(StagedTaste {
+            subject_key,
+            generation,
+            parts: parts.unwrap_or(0),
+        })
+    }
+
+    /// Makes `staged` the subject's active taste in one atomic batch, if
+    /// the pointer still names `base`'s generation and `staged` is live
+    /// with all its pieces; the generation it replaces is marked retired
+    /// at `now_ms`.
+    ///
+    /// The batch first locks the pointer row and then the staged row, each
+    /// in a statement of its own, the order [`Self::sweep_taste_generations`]
+    /// takes them in, so on an engine that reads each statement as of its
+    /// start (PostgreSQL at `READ COMMITTED`) the deciding statements start
+    /// after a concurrent writer or sweep committed and see its outcome.
+    ///
+    /// # Returns
+    ///
+    /// [`TastePublished::Active`] with the new revision, otherwise
+    /// [`TastePublished::Superseded`] (the pointer moved, or `staged` is no
+    /// longer live and whole); `staged` is left for the caller to withdraw.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn activate_taste_generation(
+        &self,
+        staged: &StagedTaste,
+        base: &TasteBase,
+        now_ms: i64,
+    ) -> Result<TastePublished> {
+        let key = staged.subject_key.as_str();
+        let generation = staged.generation.as_str();
+        // `staged` is live and every piece is in.
+        let ready = "EXISTS (SELECT 1 FROM discover_taste_generations \
+                     WHERE subject_key = ? AND generation = ? AND retired_ms IS NULL) \
+                     AND (SELECT COUNT(*) FROM discover_taste_parts \
+                     WHERE subject_key = ? AND generation = ?) = ?";
+        let ready_binds = || {
+            vec![
+                batch::text(key),
+                batch::text(generation),
+                batch::text(key),
+                batch::text(generation),
+                batch::int(staged.parts),
+            ]
+        };
+        let mut statements = vec![
+            batch::exec(
+                "UPDATE discover_tastes SET revision = revision WHERE subject_key = ?",
+                vec![batch::text(key)],
+            ),
+            batch::exec(
+                "UPDATE discover_taste_generations SET started_ms = started_ms \
+                 WHERE subject_key = ? AND generation = ?",
+                vec![batch::text(key), batch::text(generation)],
+            ),
+        ];
+        let deciding = match base {
+            TasteBase::Absent => {
+                let mut binds = vec![batch::text(key), batch::text(generation)];
+                binds.extend(ready_binds());
+                statements.push(batch::exec(
+                    &format!(
+                        "INSERT OR IGNORE INTO discover_tastes (subject_key, generation, revision) \
+                         SELECT ?, ?, 1 WHERE {ready}"
+                    ),
+                    binds,
+                ));
+                statements.len() - 1
+            }
+            TasteBase::Replacing {
+                generation: old, ..
+            } => {
+                let mut retire = vec![
+                    batch::int(now_ms),
+                    batch::text(key),
+                    batch::text(old.as_str()),
+                    batch::text(key),
+                    batch::text(old.as_str()),
+                ];
+                retire.extend(ready_binds());
+                statements.push(batch::exec(
+                    &format!(
+                        "UPDATE discover_taste_generations SET retired_ms = ? \
+                         WHERE subject_key = ? AND generation = ? AND retired_ms IS NULL \
+                         AND EXISTS (SELECT 1 FROM discover_tastes \
+                         WHERE subject_key = ? AND generation = ?) AND {ready}"
+                    ),
+                    retire,
+                ));
+                let mut point = vec![
+                    batch::text(generation),
+                    batch::text(key),
+                    batch::text(old.as_str()),
+                ];
+                point.extend(ready_binds());
+                statements.push(batch::exec(
+                    &format!(
+                        "UPDATE discover_tastes SET generation = ?, revision = revision + 1 \
+                         WHERE subject_key = ? AND generation = ? AND {ready}"
+                    ),
+                    point,
+                ));
+                statements.len() - 1
+            }
+        };
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("discover-taste-activate-{generation}"),
+                statements,
+            ))
+            .await?;
+        if batch::rows_affected(&reply, deciding) != 1 {
+            return Ok(TastePublished::Superseded);
+        }
+        let revision = discover_tastes::Entity::find()
+            .filter(discover_tastes::Column::SubjectKey.eq(key))
+            .filter(discover_tastes::Column::Generation.eq(generation))
+            .into_column::<i64, _>(discover_tastes::Column::Revision)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        // A newer writer may already have replaced it; it was active.
+        Ok(TastePublished::Active(TasteRevision(
+            revision.unwrap_or_else(|| base.revision().saturating_add(1)),
+        )))
+    }
+
+    /// Deletes `staged` and its pieces unless the subject's pointer names
+    /// it: the caller's own generation that was not activated.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn withdraw_taste_generation(&self, staged: &StagedTaste) -> Result<()> {
+        let key = staged.subject_key.as_str();
+        let generation = staged.generation.as_str();
+        let unnamed = "NOT EXISTS (SELECT 1 FROM discover_tastes \
+                       WHERE subject_key = ? AND generation = ?)";
+        let binds = || {
+            vec![
+                batch::text(key),
+                batch::text(generation),
+                batch::text(key),
+                batch::text(generation),
+            ]
+        };
+        self.execute_host_batch(batch::request(
+            &format!("discover-taste-withdraw-{generation}"),
+            vec![
+                batch::exec(
+                    "UPDATE discover_tastes SET revision = revision WHERE subject_key = ?",
+                    vec![batch::text(key)],
+                ),
+                batch::exec(
+                    &format!(
+                        "DELETE FROM discover_taste_parts \
+                         WHERE subject_key = ? AND generation = ? AND {unnamed}"
+                    ),
+                    binds(),
+                ),
+                batch::exec(
+                    &format!(
+                        "DELETE FROM discover_taste_generations \
+                         WHERE subject_key = ? AND generation = ? AND {unnamed}"
+                    ),
+                    binds(),
+                ),
+            ],
         ))
         .await?;
         Ok(())
     }
 
-    /// Returns one subject's stored taste, when it has one, with its
-    /// profile when that reads whole.
+    /// Deletes the subject's generations no reader or writer can still
+    /// need: retired at least [`TASTE_READER_GRACE_MS`] before `now_ms`, or
+    /// staged at least [`TASTE_ABANDON_AFTER_MS`] before it and never
+    /// activated. The active generation is never deleted, whatever its age.
+    ///
+    /// Bounded by the subject: one batch over that subject's generations,
+    /// which a publish leaves at most a few of. The batch locks the pointer
+    /// row and then the doomed rows before deleting, the order activation
+    /// takes them in, so an activation that commits first is seen and its
+    /// generation kept, and one that comes after finds its staged row gone
+    /// and refuses.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject_key` - Whose generations to sweep.
+    /// * `now_ms` - Unix milliseconds now, from the clock the generations
+    ///   were stamped with.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn sweep_taste_generations(
+        &self,
+        subject_key: &str,
+        now_ms: i64,
+    ) -> Result<()> {
+        let doomed = "subject_key = ? \
+                      AND ((retired_ms IS NOT NULL AND retired_ms <= ?) \
+                      OR (retired_ms IS NULL AND started_ms <= ?)) \
+                      AND generation NOT IN \
+                      (SELECT generation FROM discover_tastes WHERE subject_key = ?)";
+        let binds = || {
+            vec![
+                batch::text(subject_key),
+                batch::int(now_ms.saturating_sub(TASTE_READER_GRACE_MS)),
+                batch::int(now_ms.saturating_sub(TASTE_ABANDON_AFTER_MS)),
+                batch::text(subject_key),
+            ]
+        };
+        let mut parts = vec![batch::text(subject_key)];
+        parts.extend(binds());
+        let operation_id = format!("discover-taste-sweep-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(
+            &operation_id,
+            vec![
+                batch::exec(
+                    "UPDATE discover_tastes SET revision = revision WHERE subject_key = ?",
+                    vec![batch::text(subject_key)],
+                ),
+                batch::exec(
+                    &format!(
+                        "UPDATE discover_taste_generations SET started_ms = started_ms \
+                         WHERE {doomed}"
+                    ),
+                    binds(),
+                ),
+                batch::exec(
+                    &format!(
+                        "DELETE FROM discover_taste_parts WHERE subject_key = ? AND generation IN \
+                         (SELECT generation FROM discover_taste_generations WHERE {doomed})"
+                    ),
+                    parts,
+                ),
+                batch::exec(
+                    &format!("DELETE FROM discover_taste_generations WHERE {doomed}"),
+                    binds(),
+                ),
+            ],
+        ))
+        .await?;
+        Ok(())
+    }
+
+    /// Deletes every taste generation and piece of `subject_key` whose
+    /// pointer row is gone: after the subject itself was forgotten.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn drop_orphan_taste_generations(&self, subject_key: &str) -> Result<()> {
+        let unnamed = "NOT EXISTS (SELECT 1 FROM discover_tastes WHERE subject_key = ?)";
+        let operation_id = format!("discover-taste-orphans-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(
+            &operation_id,
+            vec![
+                batch::exec(
+                    &format!(
+                        "DELETE FROM discover_taste_parts WHERE subject_key = ? AND {unnamed}"
+                    ),
+                    vec![batch::text(subject_key), batch::text(subject_key)],
+                ),
+                batch::exec(
+                    &format!(
+                        "DELETE FROM discover_taste_generations WHERE subject_key = ? AND {unnamed}"
+                    ),
+                    vec![batch::text(subject_key), batch::text(subject_key)],
+                ),
+            ],
+        ))
+        .await?;
+        Ok(())
+    }
+
+    /// Returns one subject's active taste, when it has one, with its
+    /// profile whole.
+    ///
+    /// Reads the pointer, then the generation it names. A generation that
+    /// is retired and swept between the two reads (a reader slower than
+    /// the grace) is not answered as "no profile": the read starts over
+    /// once on the pointer as it is then.
     ///
     /// # Errors
     ///
@@ -675,17 +1231,67 @@ impl LibraryStore {
         subject: &DiscoverSubject,
     ) -> Result<Option<StoredDiscoverTaste>> {
         let key = subject.key();
-        let Some(row) = discover_tastes::Entity::find()
-            .filter(discover_tastes::Column::SubjectKey.eq(key.clone()))
+        let mut last = None;
+        for _ in 0..TASTE_READ_ATTEMPTS {
+            let Some(pointer) = discover_tastes::Entity::find()
+                .filter(discover_tastes::Column::SubjectKey.eq(key.clone()))
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?
+            else {
+                return Ok(None);
+            };
+            if last.as_ref() == Some(&pointer) {
+                break;
+            }
+            let generation = TasteGeneration(pointer.generation.clone());
+            if let Some(taste) = self
+                .read_taste_generation(&key, &generation, TasteRevision(pointer.revision))
+                .await?
+            {
+                return Ok(Some(taste));
+            }
+            last = Some(pointer);
+        }
+        Ok(None)
+    }
+
+    /// One generation of `subject_key`'s taste, read whole: `None` when
+    /// its row is gone or its pieces are not a gapless run from 0.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject_key` - Whose taste.
+    /// * `generation` - Which generation.
+    /// * `revision` - The pointer's revision when it named `generation`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn read_taste_generation(
+        &self,
+        subject_key: &str,
+        generation: &TasteGeneration,
+        revision: TasteRevision,
+    ) -> Result<Option<StoredDiscoverTaste>> {
+        let Some(row) = discover_taste_generations::Entity::find()
+            .filter(discover_taste_generations::Column::SubjectKey.eq(subject_key))
+            .filter(discover_taste_generations::Column::Generation.eq(generation.as_str()))
             .one(&self.db)
             .await
             .map_err(LibraryError::Orm)?
         else {
             return Ok(None);
         };
-        let profile_json = match (&row.profile_version, row.profile_parts) {
-            (Some(version), Some(parts)) => self.read_taste_parts(&key, version, parts).await?,
-            _ => Some(row.profile_json).filter(|json| !json.is_empty()),
+        let profile_json = match row.profile_parts {
+            Some(parts) => match self
+                .read_taste_parts(subject_key, generation, parts)
+                .await?
+            {
+                Some(profile) => Some(profile),
+                None => return Ok(None),
+            },
+            None => Some(row.profile_json).filter(|json| !json.is_empty()),
         };
         Ok(
             SeedScope::parse(&row.seed_scope).map(|seed_scope| StoredDiscoverTaste {
@@ -693,11 +1299,15 @@ impl LibraryStore {
                 computed_at: parse_dt(&row.computed_at),
                 taste_json: row.taste_json,
                 profile_json,
+                generation: generation.clone(),
+                revision,
+                input_digest: Some(TasteInputDigest(row.input_digest))
+                    .filter(|digest| !digest.0.is_empty()),
             }),
         )
     }
 
-    /// The profile text `version`'s `parts` pieces join into, or `None`
+    /// The profile text `generation`'s `parts` pieces join into, or `None`
     /// when they are not a gapless run from 0.
     ///
     /// # Errors
@@ -706,7 +1316,7 @@ impl LibraryStore {
     async fn read_taste_parts(
         &self,
         subject_key: &str,
-        version: &str,
+        generation: &TasteGeneration,
         parts: i64,
     ) -> Result<Option<String>> {
         let caps = self.db_capabilities();
@@ -720,7 +1330,7 @@ impl LibraryStore {
             self,
             discover_taste_parts::Entity::find()
                 .filter(discover_taste_parts::Column::SubjectKey.eq(subject_key))
-                .filter(discover_taste_parts::Column::Version.eq(version)),
+                .filter(discover_taste_parts::Column::Generation.eq(generation.as_str())),
             &[discover_taste_parts::Column::Seq],
             &mut page,
         )
@@ -2154,6 +2764,72 @@ mod tests {
             .unwrap()
     }
 
+    /// The ids of every stored taste generation, active or not.
+    async fn taste_generations(store: &LibraryStore) -> BTreeSet<String> {
+        crate::test_support::uncapped(discover_taste_generations::Entity::find().all(store.db()))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.generation)
+            .collect()
+    }
+
+    /// The generations that own at least one stored piece.
+    async fn pieced_generations(store: &LibraryStore) -> BTreeSet<String> {
+        taste_pieces(store)
+            .await
+            .into_iter()
+            .map(|piece| piece.generation)
+            .collect()
+    }
+
+    /// A profile wider than one piece under every profile's limits, with
+    /// multi-byte text so a boundary can fall inside a character.
+    fn wide_profile(tag: char) -> String {
+        format!("{tag}é\"").repeat(100_000)
+    }
+
+    /// A publication of `taste_json` with `profile_json`, built from
+    /// inputs digested as `digest`.
+    fn publication<'a>(
+        taste_json: &'a str,
+        profile_json: Option<&'a str>,
+        digest: &str,
+    ) -> TastePublication<'a> {
+        TastePublication {
+            taste_json,
+            profile_json,
+            scope: SeedScope::Own,
+            built_from: TasteInputDigest::new(digest),
+        }
+    }
+
+    /// `subject`'s stored taste and the base a builder starting now
+    /// fences on.
+    async fn base_of(store: &LibraryStore, subject: &DiscoverSubject) -> TasteBase {
+        TasteBase::of(store.get_discover_taste(subject).await.unwrap().as_ref())
+    }
+
+    /// Publishes `taste_json` with `profile_json` over `base`, with inputs
+    /// unchanged.
+    async fn publish(
+        store: &LibraryStore,
+        subject: &DiscoverSubject,
+        base: TasteBase,
+        taste_json: &str,
+        profile_json: Option<&str>,
+    ) -> TastePublished {
+        store
+            .publish_discover_taste(
+                subject,
+                base,
+                publication(taste_json, profile_json, "inputs"),
+                || async { Ok(TasteInputDigest::new("inputs")) },
+            )
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn a_wide_taste_profile_is_stored_whole_in_pieces_under_every_profile() {
         use crate::test_support::{sqlite, Profile};
@@ -2161,124 +2837,406 @@ mod tests {
             let name = profile.name();
             let store = sqlite::memory(profile).await.into_store();
             let alice = DiscoverSubject::User(1);
-            // Multi-byte text, so a piece boundary can fall inside a character.
-            let wide = "é\"".repeat(100_000);
-            store
-                .put_discover_taste(&alice, "{}", Some(&wide), SeedScope::Household)
-                .await
-                .unwrap();
+            let wide = wide_profile('a');
+            let first = publish(&store, &alice, TasteBase::Absent, "{}", Some(&wide)).await;
+            assert_eq!(first, TastePublished::Active(TasteRevision(1)), "{name}");
             let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
             assert_eq!(taste.profile_json.as_deref(), Some(wide.as_str()), "{name}");
+            assert_eq!(taste.revision, TasteRevision(1), "{name}");
+            assert_eq!(
+                taste.input_digest,
+                Some(TasteInputDigest::new("inputs")),
+                "{name}"
+            );
             assert!(taste_pieces(&store).await.len() > 1, "{name}: in pieces");
 
-            // A newer wide profile replaces the pieces, leaving only its own.
+            // A newer wide profile becomes active; the older generation is
+            // retired and kept for readers still part way through it.
             let newer = "n".repeat(300_000);
-            store
-                .put_discover_taste(&alice, "{}", Some(&newer), SeedScope::Own)
-                .await
-                .unwrap();
+            let second = publish(
+                &store,
+                &alice,
+                base_of(&store, &alice).await,
+                "{}",
+                Some(&newer),
+            )
+            .await;
+            assert_eq!(second, TastePublished::Active(TasteRevision(2)), "{name}");
             let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
             assert_eq!(
                 taste.profile_json.as_deref(),
                 Some(newer.as_str()),
                 "{name}"
             );
-            let versions: std::collections::BTreeSet<String> = taste_pieces(&store)
-                .await
-                .into_iter()
-                .map(|piece| piece.version)
-                .collect();
-            assert_eq!(versions.len(), 1, "{name}: the older pieces are dropped");
-
-            // A profile that fits one piece, and a taste without one, leave
-            // no pieces.
+            assert_eq!(
+                pieced_generations(&store).await.len(),
+                2,
+                "{name}: in grace"
+            );
+            // Once the grace is over, only the active generation is left.
             store
-                .put_discover_taste(&alice, "{}", Some("{\"small\":1}"), SeedScope::Own)
+                .sweep_taste_generations(&alice.key(), now_ms() + TASTE_READER_GRACE_MS)
                 .await
                 .unwrap();
+            assert_eq!(
+                pieced_generations(&store).await,
+                BTreeSet::from([taste.generation.as_str().to_string()]),
+                "{name}"
+            );
+            assert_eq!(taste_generations(&store).await.len(), 1, "{name}");
+
+            // A profile that fits one piece, and a taste without one, are
+            // stored with no pieces.
+            let small = publish(
+                &store,
+                &alice,
+                base_of(&store, &alice).await,
+                "{}",
+                Some("{\"small\":1}"),
+            )
+            .await;
+            assert!(matches!(small, TastePublished::Active(_)), "{name}");
             let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
             assert_eq!(
                 taste.profile_json.as_deref(),
                 Some("{\"small\":1}"),
                 "{name}"
             );
-            assert!(taste_pieces(&store).await.is_empty(), "{name}");
-            store
-                .put_discover_taste(&alice, "{}", Some(&wide), SeedScope::Own)
-                .await
-                .unwrap();
-            store
-                .put_discover_taste(&alice, "{}", None, SeedScope::Own)
-                .await
-                .unwrap();
+            let none = publish(&store, &alice, base_of(&store, &alice).await, "{}", None).await;
+            assert_eq!(none, TastePublished::Active(TasteRevision(4)), "{name}");
             let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
             assert_eq!(taste.profile_json, None, "{name}");
-            assert!(taste_pieces(&store).await.is_empty(), "{name}");
-
             store
-                .put_discover_taste(&alice, "{}", Some(&wide), SeedScope::Own)
+                .sweep_taste_generations(&alice.key(), now_ms() + TASTE_READER_GRACE_MS)
                 .await
                 .unwrap();
+            assert!(taste_pieces(&store).await.is_empty(), "{name}");
+
+            // Forgetting the subject drops every generation and piece.
+            let again = publish(
+                &store,
+                &alice,
+                base_of(&store, &alice).await,
+                "{}",
+                Some(&wide),
+            )
+            .await;
+            assert!(matches!(again, TastePublished::Active(_)), "{name}");
             store.forget_discover_subject(&alice).await.unwrap();
             assert!(store.get_discover_taste(&alice).await.unwrap().is_none());
-            assert!(
-                taste_pieces(&store).await.is_empty(),
-                "{name}: forgetting the subject drops its pieces"
-            );
+            assert!(taste_pieces(&store).await.is_empty(), "{name}");
+            assert!(taste_generations(&store).await.is_empty(), "{name}");
         }
     }
 
-    /// A profile whose pieces are not all there reads as no profile rather
-    /// than as a cut one, pieces of a write that never named itself are
-    /// dropped by the next write, and another subject's pieces stay.
+    /// Two writers that started from the same taste: whichever activates
+    /// first wins, the other is refused whatever order they staged in, and
+    /// the loser's generation is never named by the pointer.
     #[tokio::test]
-    async fn an_interrupted_taste_profile_write_is_never_read_and_is_cleaned_up() {
+    async fn of_two_racing_taste_writers_only_the_first_activation_wins() {
         use crate::test_support::{sqlite, Profile};
-        let store = sqlite::memory(Profile::Minimum).await.into_store();
-        let alice = DiscoverSubject::User(1);
-        let bob = DiscoverSubject::User(2);
-        let wide = "x".repeat(20_000);
-        store
-            .put_discover_taste(&bob, "{}", Some(&wide), SeedScope::Own)
-            .await
-            .unwrap();
-        store
-            .put_discover_taste(&alice, "{\"v\":1}", Some(&wide), SeedScope::Own)
-            .await
-            .unwrap();
-        // A write that stopped after its pieces and before its row.
-        let orphan = discover_taste_parts::ActiveModel {
-            subject_key: Set(alice.key()),
-            version: Set("interrupted".into()),
-            seq: Set(0),
-            body: Set("half a profile".into()),
-        };
-        discover_taste_parts::Entity::insert(orphan)
-            .exec(store.db())
-            .await
-            .unwrap();
-        // The row still names the complete earlier write.
-        let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
-        assert_eq!(taste.profile_json.as_deref(), Some(wide.as_str()));
-        // The next write drops the interrupted pieces.
-        store
-            .put_discover_taste(&alice, "{\"v\":2}", Some(&wide), SeedScope::Own)
-            .await
-            .unwrap();
-        let pieces = taste_pieces(&store).await;
-        assert!(pieces.iter().all(|piece| piece.version != "interrupted"));
-        assert!(pieces.iter().any(|piece| piece.subject_key == bob.key()));
-        // A piece lost under the row: the taste reads, its profile does not.
-        discover_taste_parts::Entity::delete_many()
-            .filter(discover_taste_parts::Column::SubjectKey.eq(alice.key()))
-            .filter(discover_taste_parts::Column::Seq.eq(1))
-            .exec(store.db())
-            .await
-            .unwrap();
-        let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
-        assert_eq!(taste.taste_json, "{\"v\":2}");
-        assert_eq!(taste.profile_json, None);
-        let bobs = store.get_discover_taste(&bob).await.unwrap().unwrap();
-        assert_eq!(bobs.profile_json.as_deref(), Some(wide.as_str()));
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let alice = DiscoverSubject::User(1);
+            let (a, b) = (wide_profile('a'), wide_profile('b'));
+            // Once over no taste, once over a stored one.
+            for _ in 0..2 {
+                let base = base_of(&store, &alice).await;
+                let first = store
+                    .stage_taste_generation(
+                        &alice,
+                        &base,
+                        &publication("{\"w\":\"a\"}", Some(&a), "i"),
+                        now_ms(),
+                    )
+                    .await
+                    .unwrap();
+                let second = store
+                    .stage_taste_generation(
+                        &alice,
+                        &base,
+                        &publication("{\"w\":\"b\"}", Some(&b), "i"),
+                        now_ms(),
+                    )
+                    .await
+                    .unwrap();
+                // The writer that staged second activates first.
+                let won = store
+                    .activate_taste_generation(&second, &base, now_ms())
+                    .await
+                    .unwrap();
+                assert!(matches!(won, TastePublished::Active(_)), "{name}");
+                let lost = store
+                    .activate_taste_generation(&first, &base, now_ms())
+                    .await
+                    .unwrap();
+                assert_eq!(lost, TastePublished::Superseded, "{name}");
+                store.withdraw_taste_generation(&first).await.unwrap();
+                let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+                assert_eq!(taste.taste_json, "{\"w\":\"b\"}", "{name}");
+                assert_eq!(taste.profile_json.as_deref(), Some(b.as_str()), "{name}");
+                assert_eq!(taste.generation.as_str(), second.generation, "{name}");
+                assert!(
+                    !taste_generations(&store).await.contains(&first.generation),
+                    "{name}: the loser is withdrawn"
+                );
+                assert!(
+                    !pieced_generations(&store).await.contains(&first.generation),
+                    "{name}"
+                );
+            }
+            // The same race through the whole publish: the second is told.
+            let base = base_of(&store, &alice).await;
+            let won = publish(&store, &alice, base.clone(), "{\"w\":1}", Some(&a)).await;
+            assert!(matches!(won, TastePublished::Active(_)), "{name}");
+            let lost = publish(&store, &alice, base, "{\"w\":2}", Some(&b)).await;
+            assert_eq!(lost, TastePublished::Superseded, "{name}");
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.taste_json, "{\"w\":1}", "{name}");
+            // A builder whose base no longer exists (the subject was
+            // forgotten and stored again) cannot activate either.
+            store.forget_discover_subject(&alice).await.unwrap();
+            let fresh = publish(&store, &alice, TasteBase::Absent, "{\"w\":3}", None).await;
+            assert_eq!(fresh, TastePublished::Active(TasteRevision(1)), "{name}");
+            let stale = publish(
+                &store,
+                &alice,
+                TasteBase::of(Some(&taste)),
+                "{\"w\":4}",
+                None,
+            )
+            .await;
+            assert_eq!(stale, TastePublished::Superseded, "{name}");
+            let late = publish(&store, &alice, TasteBase::Absent, "{\"w\":5}", None).await;
+            assert_eq!(late, TastePublished::Superseded, "{name}");
+        }
+    }
+
+    /// A reader that read the pointer before a writer replaced it still
+    /// reads the generation it was named whole through the grace; after
+    /// the grace that generation is gone and a fresh read takes the new one.
+    #[tokio::test]
+    async fn a_taste_reader_keeps_its_generation_through_a_write_and_sweep() {
+        use crate::test_support::{sqlite, Profile};
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let alice = DiscoverSubject::User(1);
+            let (old, new) = (wide_profile('o'), wide_profile('n'));
+            let _ = publish(&store, &alice, TasteBase::Absent, "{\"v\":1}", Some(&old)).await;
+            // The reader has the pointer.
+            let read = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            // A writer replaces it and sweeps.
+            let replaced = publish(
+                &store,
+                &alice,
+                TasteBase::of(Some(&read)),
+                "{\"v\":2}",
+                Some(&new),
+            )
+            .await;
+            assert!(matches!(replaced, TastePublished::Active(_)), "{name}");
+            store
+                .sweep_taste_generations(&alice.key(), now_ms() + TASTE_READER_GRACE_MS - 1_000)
+                .await
+                .unwrap();
+            // The reader goes on to the pieces: all there.
+            let late = store
+                .read_taste_generation(&alice.key(), &read.generation, read.revision)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(late.profile_json.as_deref(), Some(old.as_str()), "{name}");
+            // Past the grace the retired generation is swept; a read of it
+            // finds nothing and a fresh read takes the active one whole.
+            store
+                .sweep_taste_generations(&alice.key(), now_ms() + TASTE_READER_GRACE_MS)
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .read_taste_generation(&alice.key(), &read.generation, read.revision)
+                    .await
+                    .unwrap(),
+                None,
+                "{name}"
+            );
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.taste_json, "{\"v\":2}", "{name}");
+            assert_eq!(taste.profile_json.as_deref(), Some(new.as_str()), "{name}");
+            assert_eq!(taste.revision, TasteRevision(2), "{name}");
+        }
+    }
+
+    /// A rebuild that stops after staging, or part way through its pieces,
+    /// changes nothing a reader sees: the previous profile stays active and
+    /// whole, an incomplete generation cannot be activated, and a sweep
+    /// abandons the staged one only after the abandon age, never sooner,
+    /// and never the active one however old.
+    #[tokio::test]
+    async fn an_interrupted_taste_rebuild_leaves_the_previous_profile_in_use() {
+        use crate::test_support::{sqlite, Profile};
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let (alice, bob) = (DiscoverSubject::User(1), DiscoverSubject::User(2));
+            let (good, next) = (wide_profile('g'), wide_profile('x'));
+            let _ = publish(&store, &bob, TasteBase::Absent, "{}", Some(&good)).await;
+            let _ = publish(&store, &alice, TasteBase::Absent, "{\"v\":1}", Some(&good)).await;
+            let base = base_of(&store, &alice).await;
+            let started = now_ms();
+
+            // A write that stopped after staging (it never activated), and
+            // one that stopped part way through its pieces.
+            let stopped = store
+                .stage_taste_generation(
+                    &alice,
+                    &base,
+                    &publication("{\"v\":2}", Some(&next), "i"),
+                    started,
+                )
+                .await
+                .unwrap();
+            let partial = store
+                .stage_taste_generation(
+                    &alice,
+                    &base,
+                    &publication("{\"v\":3}", Some(&next), "i"),
+                    started,
+                )
+                .await
+                .unwrap();
+            discover_taste_parts::Entity::delete_many()
+                .filter(discover_taste_parts::Column::Generation.eq(partial.generation.clone()))
+                .filter(discover_taste_parts::Column::Seq.eq(1))
+                .exec(store.db())
+                .await
+                .unwrap();
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.taste_json, "{\"v\":1}", "{name}");
+            assert_eq!(taste.profile_json.as_deref(), Some(good.as_str()), "{name}");
+
+            // The incomplete one is refused and changes nothing.
+            let refused = store
+                .activate_taste_generation(&partial, &base, now_ms())
+                .await
+                .unwrap();
+            assert_eq!(refused, TastePublished::Superseded, "{name}");
+            assert_eq!(base_of(&store, &alice).await, base, "{name}");
+
+            // Before the abandon age a sweep (even past the reader grace)
+            // keeps both: they may still be in flight.
+            store
+                .sweep_taste_generations(&alice.key(), started + TASTE_ABANDON_AFTER_MS - 1)
+                .await
+                .unwrap();
+            let generations = taste_generations(&store).await;
+            assert!(generations.contains(&stopped.generation), "{name}");
+            assert!(generations.contains(&partial.generation), "{name}");
+
+            // At the abandon age both go; the active ones stay, whatever
+            // their age, and so does another subject's.
+            store
+                .sweep_taste_generations(&alice.key(), started + 10 * TASTE_ABANDON_AFTER_MS)
+                .await
+                .unwrap();
+            let generations = taste_generations(&store).await;
+            assert!(!generations.contains(&stopped.generation), "{name}");
+            assert!(!generations.contains(&partial.generation), "{name}");
+            let pieced = pieced_generations(&store).await;
+            assert!(!pieced.contains(&stopped.generation), "{name}");
+            assert!(!pieced.contains(&partial.generation), "{name}");
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.profile_json.as_deref(), Some(good.as_str()), "{name}");
+            let bobs = store.get_discover_taste(&bob).await.unwrap().unwrap();
+            assert_eq!(bobs.profile_json.as_deref(), Some(good.as_str()), "{name}");
+
+            // The stopped writer wakes up: its generation was abandoned, so
+            // it cannot be activated and leaves nothing behind.
+            let stale = store
+                .activate_taste_generation(&stopped, &base, now_ms())
+                .await
+                .unwrap();
+            assert_eq!(stale, TastePublished::Superseded, "{name}");
+            assert_eq!(base_of(&store, &alice).await, base, "{name}");
+        }
+    }
+
+    /// A staged generation records the base it was staged against, a
+    /// sweep leaves a staging younger than the abandon age alone while it
+    /// is waiting, and a build whose inputs changed while it ran is not
+    /// published.
+    #[tokio::test]
+    async fn a_taste_build_is_published_only_over_its_base_with_unchanged_inputs() {
+        use crate::test_support::{sqlite, Profile};
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let alice = DiscoverSubject::User(1);
+            let wide = wide_profile('w');
+            let _ = publish(&store, &alice, TasteBase::Absent, "{\"v\":1}", None).await;
+            let base = base_of(&store, &alice).await;
+
+            // Staged, then waiting past the reader grace but short of the
+            // abandon age while another subject's sweep and its own run.
+            let staged = store
+                .stage_taste_generation(
+                    &alice,
+                    &base,
+                    &publication("{\"v\":2}", Some(&wide), "i"),
+                    now_ms(),
+                )
+                .await
+                .unwrap();
+            let row = discover_taste_generations::Entity::find()
+                .filter(
+                    discover_taste_generations::Column::Generation.eq(staged.generation.clone()),
+                )
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.base_generation, base.generation(), "{name}");
+            store
+                .sweep_taste_generations(&alice.key(), now_ms() + 2 * TASTE_READER_GRACE_MS)
+                .await
+                .unwrap();
+            let live = store
+                .activate_taste_generation(&staged, &base, now_ms())
+                .await
+                .unwrap();
+            assert_eq!(live, TastePublished::Active(TasteRevision(2)), "{name}");
+
+            // The inputs moved while the build ran: nothing is published
+            // and the staged generation is withdrawn at once.
+            let before = taste_generations(&store).await;
+            let moved = store
+                .publish_discover_taste(
+                    &alice,
+                    base_of(&store, &alice).await,
+                    publication("{\"v\":3}", Some(&wide), "inputs-at-start"),
+                    || async { Ok(TasteInputDigest::new("inputs-now")) },
+                )
+                .await
+                .unwrap();
+            assert_eq!(moved, TastePublished::InputsChanged, "{name}");
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.taste_json, "{\"v\":2}", "{name}");
+            assert_eq!(taste_generations(&store).await, before, "{name}");
+
+            // An error while digesting leaves the active taste alone too.
+            let failed = store
+                .publish_discover_taste(
+                    &alice,
+                    base_of(&store, &alice).await,
+                    publication("{\"v\":4}", None, "i"),
+                    || async { Err(LibraryError::Unavailable("embedder".into())) },
+                )
+                .await;
+            assert!(failed.is_err(), "{name}");
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.taste_json, "{\"v\":2}", "{name}");
+        }
     }
 }

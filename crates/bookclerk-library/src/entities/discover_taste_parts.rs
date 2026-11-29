@@ -10,9 +10,9 @@ pub struct Model {
     /// Discover subject the profile belongs to (`discover_tastes.subject_key`).
     #[sea_orm(primary_key, auto_increment = false)]
     pub subject_key: String,
-    /// The write this piece belongs to; `discover_tastes.profile_version` names the one to read.
+    /// The generation this piece belongs to (`discover_taste_generations.generation`).
     #[sea_orm(primary_key, auto_increment = false)]
-    pub version: String,
+    pub generation: String,
     /// The piece's place in the profile, from 0.
     #[sea_orm(primary_key, auto_increment = false)]
     pub seq: i64,

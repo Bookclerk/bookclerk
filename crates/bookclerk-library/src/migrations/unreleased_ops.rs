@@ -731,34 +731,56 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // One subject's stored taste: what their books, listening and wishes say
     // they like, written by each candidate fetch and read by each ranking,
     // so a ranking never reads the whole library. Derived data.
-    // `taste_json` is the compact ranking context. The taste profile (the
-    // axes, their works and their calibration) is stored whole beside it:
-    // in `profile_json` when it fits one piece, otherwise in
-    // `discover_taste_parts` pieces under the write id `profile_version`
-    // names, `profile_parts` of them.
+    // `discover_tastes` is only the pointer: it names the subject's active
+    // generation in `discover_taste_generations` and counts activations in
+    // `revision`. Each write stores a whole new generation first and then
+    // moves the pointer in one conditional statement, fenced on the
+    // generation it replaces (`store::discover`, *Taste generations*).
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_tastes (
         subject_key TEXT PRIMARY KEY NOT NULL,
+        generation TEXT NOT NULL,
+        revision INTEGER NOT NULL
+    )",
+    ),
+    // One immutable write of a subject's taste. `taste_json` is the compact
+    // ranking context; the taste profile (the axes, their works and their
+    // calibration) is stored whole beside it: in `profile_json` when it fits
+    // one piece, otherwise in `profile_parts` pieces in
+    // `discover_taste_parts`. `input_digest` names the inputs the builder
+    // read and `base_generation` the generation it was staged to replace
+    // (empty for a subject with none). `started_ms` is when the write began
+    // and `retired_ms` when a newer generation replaced it (both Unix
+    // milliseconds); a retired generation stays readable for a grace
+    // period, and one that never became active is abandoned after an age,
+    // never sooner.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_generations (
+        subject_key TEXT NOT NULL,
+        generation TEXT NOT NULL,
         taste_json TEXT NOT NULL,
         seed_scope TEXT NOT NULL,
         computed_at TEXT NOT NULL,
+        input_digest TEXT NOT NULL,
+        base_generation TEXT NOT NULL,
         profile_json TEXT NOT NULL DEFAULT '',
-        profile_version TEXT,
-        profile_parts INTEGER
+        profile_parts INTEGER,
+        started_ms INTEGER NOT NULL,
+        retired_ms INTEGER,
+        PRIMARY KEY (subject_key, generation)
     )",
     ),
     // A taste profile too wide for one statement or cell of the database
-    // plugin, cut into pieces joined again in `seq` order. The pieces go in
-    // first under a new `version`; the subject's `discover_tastes` row then
-    // names that version and its piece count, so a profile is read whole or
-    // not at all, and pieces no row names are dropped after each write.
+    // plugin, cut into pieces joined again in `seq` order under the
+    // generation they belong to. A generation becomes active only once all
+    // its pieces are in, so a profile is read whole or not at all.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_taste_parts (
         subject_key TEXT NOT NULL,
-        version TEXT NOT NULL,
+        generation TEXT NOT NULL,
         seq INTEGER NOT NULL,
         body TEXT NOT NULL,
-        PRIMARY KEY (subject_key, version, seq)
+        PRIMARY KEY (subject_key, generation, seq)
     )",
     ),
     // A patron's own corrections to their taste profile, kept apart from

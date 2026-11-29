@@ -337,6 +337,9 @@ mod tests {
             seed_scope: bookclerk_library::SeedScope::Own,
             computed_at: Utc::now(),
             profile_json: Some(profile.encode().unwrap()),
+            generation: bookclerk_library::TasteGeneration::new("g1"),
+            revision: bookclerk_library::TasteRevision::new(1),
+            input_digest: None,
         };
         let back = StoredTaste::read(&row).unwrap();
         assert_eq!(back.profile, Some(profile));
