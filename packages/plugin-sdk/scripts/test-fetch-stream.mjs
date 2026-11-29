@@ -15,6 +15,7 @@ const load = (name) => import(pathToFileURL(join(dist, name)).href);
 const fs = await load("fetch-stream.js");
 const { drainTestFetch } = await load("testkit-fetch.js");
 const abi = await load("abi.js");
+const { PluginError } = await load("errors.js");
 
 const text = (s) => new TextEncoder().encode(s);
 const decode = (b) => new TextDecoder().decode(b);
@@ -163,7 +164,9 @@ const separately = (files) =>
   await fs.releaseFetchStream("unknown");
   assert.deepEqual(released, [["s4"]]);
   await assert.rejects(fs.openFetchStream(wire.files[1].body.id), /store went away/);
-  assert.deepEqual(released, [["s4"], ["s3"]]);
+  // The body that failed to open is released too: the storefront may still
+  // hold it.
+  assert.deepEqual(released, [["s4"], ["s2", "s3"]]);
   await assert.rejects(fs.openFetchStream(wire.files[2].body.id), /no such fetched file stream/);
 }
 
@@ -426,7 +429,11 @@ const separately = (files) =>
     ),
   );
   for (const g of reading) await fs.openFetchStream(g[0].id);
-  // 3 x 511 held: room for 515, so a 300-file reply fits once, not twice.
+  // An older unread reply: a refused adoption that left its storefront ids
+  // behind would see it dropped first to make room for the retry.
+  const [sentinel] = fs.registerFetchReply([{ open: () => text("s"), startOffset: 0 }]);
+  // 3 x 511 held and the sentinel: room for 514, so a 300-file reply fits
+  // once, not twice.
   const files = Array.from({ length: 300 }, (_, i) => ({
     key: `p-${i}`,
     role: "part",
@@ -436,6 +443,7 @@ const separately = (files) =>
   // Nothing of the refused reply stays: a reply that fits once still does.
   const fits = fs.toWireFetch({ ...base, files: files.slice(0, 257) });
   assert.equal(await new Response(await fs.openFetchStream(fits.files[0].body.id)).text(), "0");
+  assert.equal(await new Response(await fs.openFetchStream(sentinel.id)).text(), "s");
   fs.clearFetchStreams();
 }
 
@@ -522,6 +530,79 @@ const separately = (files) =>
   assert.equal(await new Response(await fs.openFetchStream(fifth.files[0].body.id)).text(), "z");
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(released, [["s1"], ["s2"], ["s4"]]);
+  fs.clearFetchStreams();
+}
+
+// An open settles its outcome for the RPC hop, and the reader on the far
+// side throws a failure again with its code and details.
+{
+  fs.clearFetchStreams();
+  const [good, bad] = fs.registerFetchReply([
+    { open: () => text("ok"), startOffset: 0 },
+    {
+      open: () => {
+        throw new PluginError("rate_limited", "slow down", { retryAfterMs: 30000 });
+      },
+      startOffset: 0,
+    },
+  ]);
+  const ok = await fs.settleOpenFetchStream(good.id);
+  assert.equal(await new Response(fs.openedFetchBody(ok)).text(), "ok");
+  const settled = await fs.settleOpenFetchStream(bad.id);
+  assert.deepEqual(settled, {
+    err: { code: "rate_limited", message: "slow down", details: '{"retryAfterMs":30000}' },
+  });
+  assert.throws(
+    () => fs.openedFetchBody(settled),
+    (err) => err.wireCode === "rate_limited" && err.details?.retryAfterMs === 30000,
+  );
+  // A foreign error keeps its code and details too.
+  const foreign = Object.assign(new Error("gone"), { code: "not_found", details: { why: "x" } });
+  assert.deepEqual(fs.settledFailure(foreign), {
+    code: "not_found",
+    message: "gone",
+    details: '{"why":"x"}',
+  });
+  assert.throws(() => fs.openedFetchBody({}), /neither a body nor an error/);
+  assert.throws(() => fs.openedFetchBody(null), /neither a body nor an error/);
+  fs.clearFetchStreams();
+}
+
+// Releases that dropping unread replies would queue count against the
+// limit before anything is dropped.
+{
+  fs.clearFetchStreams();
+  let down = true;
+  const release = async () => {
+    if (down) throw new Error("storefront busy");
+  };
+  const marked = (ids) => ({
+    ...base,
+    files: ids.map((id, i) => ({
+      key: `part-000${i + 1}`,
+      role: "part",
+      startOffset: 0,
+      body: { fetchStream: id },
+    })),
+  });
+  for (let i = 0; i < fs.MAX_PENDING_FETCH_STREAMS - 1; i += 1) {
+    const wire = fs.adoptFetchReply(marked([`s${i}`]), async () => new Response("").body, release);
+    await fs.releaseFetchStream(wire.files[0].body.id);
+  }
+  const old = fs.adoptFetchReply(marked(["a", "b"]), async () => new Response("a").body, release);
+  fs.registerFetchReply(
+    Array.from({ length: fs.MAX_PENDING_FETCH_STREAMS - 2 }, () => ({
+      open: () => text(""),
+      startOffset: 0,
+    })),
+  );
+  assert.throws(
+    () => fs.adoptFetchReply(marked(["c"]), async () => new Response("").body, release),
+    /has not confirmed releasing/,
+  );
+  // Nothing was dropped for the refused reply.
+  assert.equal(await new Response(await fs.openFetchStream(old.files[0].body.id)).text(), "a");
+  down = false;
   fs.clearFetchStreams();
 }
 
@@ -616,6 +697,23 @@ const separately = (files) =>
   ]);
   const skipStream = await fs.openFetchStream(again[0].body.id);
   skipStream.getReader({ mode: "byob" }).releaseLock();
+  // A BYOB reader that took the whole suffix gets `done` on its next read.
+  const whole = separately([
+    {
+      key: "skip",
+      role: "part",
+      startOffset: 4,
+      body: async () => new Response("0123456789"),
+    },
+  ]);
+  const byobWhole = (await fs.openFetchStream(whole[0].body.id)).getReader({ mode: "byob" });
+  let got = "";
+  for (;;) {
+    const { done, value } = await byobWhole.read(new Uint8Array(16));
+    if (done) break;
+    got += new TextDecoder().decode(value);
+  }
+  assert.equal(got, "456789");
   fs.clearFetchStreams();
 }
 

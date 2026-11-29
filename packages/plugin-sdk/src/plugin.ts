@@ -21,10 +21,11 @@
  */
 
 import {
-  openFetchStream,
   prepareFetchReply,
   releaseFetchStream,
   releaseFetchStreams,
+  settleOpenFetchStream,
+  type SettledOpen,
   type StreamedFetch,
 } from "./fetch-stream.js";
 import "./cloudflare-workers.d.ts";
@@ -2526,7 +2527,8 @@ export class StorefrontEntrypoint<
     ...args: unknown[]
   ): Promise<unknown> {
     if (method === "openFetchStream") {
-      return openFetchStream(String(args[0] ?? ""));
+      // Settled, not thrown: a thrown error loses its code on the RPC hop.
+      return settleOpenFetchStream(String(args[0] ?? ""));
     }
     if (method === "releaseFetchStreams") {
       const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
@@ -5409,10 +5411,11 @@ function createInvocationAdapter() {
      * handed back. Each id opens once.
      *
      * @param id - The `fetchStream` capability id from the reply.
-     * @returns The body stream.
+     * @returns The body stream, or the failure as data: a thrown error
+     *   loses its code and details on the RPC hop to the bridge.
      */
-    async openFetchStream(id: string): Promise<{ body: ReadableStream<Uint8Array> }> {
-      return { body: await openFetchStream(String(id ?? "")) };
+    async openFetchStream(id: string): Promise<SettledOpen> {
+      return settleOpenFetchStream(String(id ?? ""));
     }
 
     /**

@@ -2705,7 +2705,8 @@ class StorefrontEntrypoint(NamedEntrypoint):
 
         A ``fetchTitle`` reply's bodies stay in this isolate behind markers
         (see :mod:`bookclerk_plugin_sdk.fetch_stream`), and
-        ``openFetchStream`` opens one when the host reads that file;
+        ``openFetchStream`` opens one when the host reads that file, answering
+        ``{"ok": body}`` or ``{"err": {"code", "message", "details"}}``;
         ``releaseFetchStreams`` drops the ones the host let go of unopened.
 
         Raises:
@@ -2715,8 +2716,13 @@ class StorefrontEntrypoint(NamedEntrypoint):
 
         method = str(method)
         if method == "openFetchStream":
-            value = await open_fetch_stream(str(py(args[0]) if args else ""))
-            return js(value) if isinstance(value, (bytes, bytearray)) else value
+            # Settled, not raised: a raised error loses its code and details
+            # on the Workers RPC hop to the adapter, which throws it again.
+            try:
+                value = await open_fetch_stream(str(py(args[0]) if args else ""))
+            except PluginError as err:
+                return js(_err_arm(err))
+            return js({"ok": bytes(value) if isinstance(value, bytearray) else value})
         if method == "releaseFetchStreams":
             ids = py(args[0]) if args else []
             release_fetch_streams([str(i) for i in ids] if isinstance(ids, list) else [])

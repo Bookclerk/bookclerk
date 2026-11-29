@@ -113,6 +113,13 @@ async function drainWire(wire: PlainFetch, options: DrainTestFetchOptions): Prom
   let cutAt: string | undefined;
   for (const file of wire.files) {
     const ref = file.body as unknown as { id: string };
+    if (file.size !== undefined && file.startOffset > file.size) {
+      // Like the host: a body cannot start past the size it declares.
+      throw PluginError.fromWire(
+        "invalid_params",
+        `fetched file ${file.key} starts at byte ${file.startOffset}, past its declared size ${file.size}`,
+      );
+    }
     const stream = await openFetchStream(ref.id);
     const reader = stream.getReader();
     const chunks: Uint8Array[] = [];
@@ -129,7 +136,9 @@ async function drainWire(wire: PlainFetch, options: DrainTestFetchOptions): Prom
       if (file.size !== undefined && file.startOffset + read + value.length > file.size) {
         // Like the host: a body past its declared size is the guest's
         // error, refused as soon as it shows, without reading further.
-        await reader.cancel();
+        // Cancelling is started, not awaited: a stream whose cancel rejects
+        // or never settles must not hide the error or hold the cleanup.
+        reader.cancel().catch(() => undefined);
         throw PluginError.fromWire(
           "invalid_params",
           `fetched file ${file.key} is longer than its declared size ${file.size}`,

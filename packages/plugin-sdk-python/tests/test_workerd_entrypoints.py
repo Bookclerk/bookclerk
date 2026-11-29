@@ -308,6 +308,21 @@ class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "not_found")
         self.assertEqual(await fetch_stream.open_fetch_stream(kept), b"k")
 
+    async def test_open_fetch_stream_settles_its_outcome_for_the_rpc_hop(self) -> None:
+        from bookclerk_plugin_sdk import fetch_stream
+
+        def throttled() -> bytes:
+            raise PluginError("rate_limited", "slow down", {"retryAfterMs": 30000})
+
+        fetch_stream.clear_fetch_streams()
+        good, bad = fetch_stream.register_fetch_reply([lambda: b"ok", throttled])
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        self.assertEqual(await store.bookclerkInvoke(None, "openFetchStream", good), {"ok": b"ok"})
+        settled = await store.bookclerkInvoke(None, "openFetchStream", bad)
+        self.assertEqual(settled["err"]["code"], "rate_limited")
+        self.assertEqual(settled["err"]["message"], "slow down")
+        self.assertIn("retryAfterMs", settled["err"]["details"])
+
 
 class PurchaseHintsDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_named_products_go_first_and_answers_keep_their_order(self) -> None:

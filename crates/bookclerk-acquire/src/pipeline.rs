@@ -1046,11 +1046,10 @@ async fn prepare_work_dir(
         dir_size(&resume_dir).await
     };
     let remaining = remaining_temp_budget(library, req, work_dir).await?;
-    let headroom = if remaining == u64::MAX {
-        remaining
-    } else {
-        remaining.saturating_add(own).min(quota)
-    };
+    // The title's own resume folder is left out of the used total before
+    // the remainder is taken, so a retry may replace its own bytes even at
+    // the quota, never more.
+    let headroom = remaining_temp_budget_beside(library, req, work_dir, own).await?;
     if headroom == 0 {
         return Err(AcquireError::Other(anyhow::anyhow!(
             "acquire scratch quota exceeded (0 bytes remaining)"
@@ -1146,6 +1145,31 @@ async fn remaining_temp_budget(
     req: &AcquireRequest,
     work_dir: &Path,
 ) -> Result<u64> {
+    remaining_temp_budget_beside(library, req, work_dir, 0).await
+}
+
+/// [`remaining_temp_budget`] with `own` more bytes left out of the used
+/// total: the title's own resume folder, which its fetch may replace. The
+/// bytes are left out before the remainder is taken, so the result is the
+/// quota less what everything else uses, never more.
+///
+/// # Arguments
+///
+/// * `library` - Store holding job reservations.
+/// * `req` - The acquire.
+/// * `work_dir` - The acquire's work directory.
+/// * `own` - Bytes of the title's own resume folder, counted in the used
+///   total on disk.
+///
+/// # Errors
+///
+/// Returns a store error reading reservations.
+async fn remaining_temp_budget_beside(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    work_dir: &Path,
+    own: u64,
+) -> Result<u64> {
     let Some(quota) = req.temp_quota_bytes else {
         return Ok(u64::MAX);
     };
@@ -1161,7 +1185,8 @@ async fn remaining_temp_budget(
             .find(|row| row.path == work_dir.to_string_lossy())
             .map(|row| row.reserved_bytes)
             .unwrap_or(0);
-        return Ok(quota.saturating_sub(used.saturating_sub(this)));
+        let others = used.saturating_sub(this).saturating_sub(own);
+        return Ok(quota.saturating_sub(others));
     }
     let used = scratch_usage(&req.cache_dir).await;
     let this = if counted_in_scratch(&req.cache_dir, work_dir) {
@@ -1169,7 +1194,7 @@ async fn remaining_temp_budget(
     } else {
         0
     };
-    Ok(quota.saturating_sub(used.saturating_sub(this)))
+    Ok(quota.saturating_sub(used.saturating_sub(this).saturating_sub(own)))
 }
 
 /// Bytes a new file written into `work_dir` may take: the remaining budget
@@ -1225,19 +1250,18 @@ async fn fetch_title_enforcing_quota(
         RESUME_MAX_AGE,
     )
     .await;
-    let mut remaining = remaining_temp_budget(library, req, work_dir).await?;
-    if remaining != u64::MAX {
-        // The fetch's budget covers its own resume folder (what it holds
-        // and what the drain adds; a file the guest starts over gives its
-        // bytes back), so those bytes are handed back here rather than
-        // counted twice. That also lets a retry with no other headroom
-        // restart a file, and keeps a storefront's full download into its
-        // own scratch within reach on a retry.
-        let own = dir_size(&resume_dir).await;
-        remaining = remaining
-            .saturating_add(own)
-            .min(req.temp_quota_bytes.unwrap_or(u64::MAX));
-    }
+    // The fetch's budget covers its own resume folder (what it holds and
+    // what the drain adds; a file the guest starts over gives its bytes
+    // back), so those bytes are left out of the used total rather than
+    // counted twice, before the remainder is taken: the budget is the quota
+    // less what everything else uses. That lets a retry with no other
+    // headroom restart a file without ever passing the quota.
+    let own = if req.temp_quota_bytes.is_some() {
+        dir_size(&resume_dir).await
+    } else {
+        0
+    };
+    let remaining = remaining_temp_budget_beside(library, req, work_dir, own).await?;
     if remaining == 0 {
         return Err(AcquireError::Other(anyhow::anyhow!(
             "acquire scratch quota exceeded (0 bytes remaining)"
@@ -5848,6 +5872,40 @@ mod tests {
         .await
         .expect_err("quota must fail after an oversized packaging write");
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn a_titles_own_resume_bytes_never_raise_the_budget_past_the_quota() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let work_dir = cache.join("acquire").join("B00TEST");
+        let req = dummy_req(cache, None, Some(100));
+        let other = cache.join("acquire").join("B00OTHER");
+        tokio::fs::create_dir_all(&other).await.unwrap();
+        tokio::fs::write(other.join("fetched.mp3"), vec![0u8; 90])
+            .await
+            .unwrap();
+        let own = resume_dir_for(&req);
+        tokio::fs::create_dir_all(&own).await.unwrap();
+        tokio::fs::write(own.join("whole"), vec![0u8; 30])
+            .await
+            .unwrap();
+
+        // 90 bytes elsewhere of a 100-byte quota leave this title 10 bytes,
+        // however much of its own it holds.
+        assert_eq!(
+            remaining_temp_budget(&store, &req, &work_dir)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            remaining_temp_budget_beside(&store, &req, &work_dir, 30)
+                .await
+                .unwrap(),
+            10
+        );
     }
 
     #[tokio::test]

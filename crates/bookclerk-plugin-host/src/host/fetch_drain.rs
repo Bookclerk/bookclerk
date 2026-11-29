@@ -196,7 +196,10 @@ impl FetchDrain {
     ///
     /// # Errors
     ///
-    /// * `cancelled` when the acquire's cancel flag is set.
+    /// * `cancelled` when the acquire's cancel flag is set; one set before
+    ///   the drain starts leaves every held file as it was.
+    /// * `internal` when a held file the reply drops or starts over cannot
+    ///   be removed.
     /// * `limit_exceeded` when the folder would hold more than the budget
     ///   (held files plus new bytes), judged from a declared size before the
     ///   body is opened, or from the bytes that arrive.
@@ -217,41 +220,51 @@ impl FetchDrain {
         } else {
             Manifest::default()
         };
+        // A cancelled acquire changes nothing on disk: what is held stays
+        // for the next attempt.
+        self.check_cancel()?;
+        // Every start is checked before anything is removed or counted, so
+        // a refused reply only drops the file it got wrong.
+        for file in files.iter() {
+            let offered = resume.iter().find(|entry| entry.key == file.key);
+            if let Err(err) = check_start(file, offered, manifest.files.get(&file.key)) {
+                let _ = self.discard(&mut manifest, &file.key);
+                return Err(err);
+            }
+        }
         // Files an earlier attempt held that this reply no longer lists
         // (the guest now sends another set, say a `whole` file instead of
-        // parts) are never resumed: drop them before they count.
-        let stale: Vec<String> = manifest
+        // parts) are never resumed, and files the guest starts over keep
+        // nothing: both are removed before the budget counts what the
+        // folder holds. A started-over file is removed before the manifest
+        // records what the guest sends now, so no new validator ever sits
+        // beside old bytes, and its new bytes go to a new file, never
+        // through a link the old one may have to a stored copy.
+        let dropped: Vec<String> = manifest
             .files
             .keys()
-            .filter(|key| !files.iter().any(|file| &file.key == *key))
+            .filter(|key| {
+                files
+                    .iter()
+                    .find(|file| &file.key == *key)
+                    .is_none_or(|file| file.start_offset == 0)
+            })
             .cloned()
             .collect();
-        for key in stale {
-            self.discard(&mut manifest, &key);
+        for key in dropped {
+            self.discard(&mut manifest, &key)?;
         }
-        // The budget covers what the folder holds plus what arrives: held
-        // files count from the start, and a file the guest starts over gives
-        // its held bytes back as it goes.
+        // The budget covers what the folder holds (the files being resumed)
+        // plus what arrives.
         let mut written = self.held_bytes();
         let max = self.max_bytes;
         for file in files.iter_mut() {
             self.check_cancel()?;
-            let offered = resume.iter().find(|entry| entry.key == file.key);
-            if let Err(err) = check_start(file, offered, manifest.files.get(&file.key)) {
-                self.discard(&mut manifest, &file.key);
-                return Err(err);
-            }
-            // A resumed file keeps the name it was given. A file started
-            // over is removed first, before the manifest records what the
-            // guest sends now: no new validator ever sits beside old bytes,
-            // and the new bytes go to a new file, never through a link the
-            // old one may have to a stored copy. It is named from what the
-            // guest says it is now.
+            // A resumed file keeps the name it was given; a started-over
+            // one is named from what the guest says it is now.
             let ext = if file.start_offset > 0 {
                 manifest.files.get(&file.key).and_then(Held::ext)
             } else {
-                written = written.saturating_sub(self.held_len(&manifest, &file.key));
-                self.discard(&mut manifest, &file.key);
                 extension_for(file.content_type.as_deref(), file.role)
             };
             if let (Some(size), Some(max)) = (file.size, max) {
@@ -277,7 +290,7 @@ impl FetchDrain {
                     paths.insert(file.key.clone(), path);
                 }
                 Err(DrainFailure::Refused(err)) => {
-                    self.discard(&mut manifest, &file.key);
+                    let _ = self.discard(&mut manifest, &file.key);
                     return Err(err);
                 }
                 Err(DrainFailure::Kept(err)) => return Err(err),
@@ -312,8 +325,11 @@ impl FetchDrain {
         let Some(sniffed) = sniff_extension(&head[..read]) else {
             return Ok(path);
         };
+        // MP4 audio is named by its role, whatever brand it carries: the
+        // whole edition is an `.m4b`, a part an `.m4a`.
         let sniffed = match (role, sniffed) {
-            (FetchedFileRole::Whole, "m4a") => "m4b",
+            (FetchedFileRole::Whole, "m4a" | "m4b") => "m4b",
+            (FetchedFileRole::Part, "m4a" | "m4b") => "m4a",
             (_, other) => other,
         };
         let named = self.path_of(key, Some(sniffed));
@@ -410,15 +426,6 @@ impl FetchDrain {
             .fold(0u64, |total, meta| total.saturating_add(meta.len()))
     }
 
-    /// Bytes held of the file `key`, under the name the manifest gives it.
-    fn held_len(&self, manifest: &Manifest, key: &str) -> u64 {
-        let ext = manifest.files.get(key).and_then(Held::ext);
-        std::fs::symlink_metadata(self.path_of(key, ext))
-            .ok()
-            .filter(std::fs::Metadata::is_file)
-            .map_or(0, |meta| meta.len())
-    }
-
     /// Fails when the acquire was cancelled.
     fn check_cancel(&self) -> std::result::Result<(), PluginError> {
         if self
@@ -432,17 +439,24 @@ impl FetchDrain {
     }
 
     /// Forgets the held file `key` (its bytes and its manifest entry), so
-    /// the next attempt starts it over.
-    fn discard(&self, manifest: &mut Manifest, key: &str) {
+    /// the next attempt starts it over. The manifest entry goes only once
+    /// the file is gone (or was never there).
+    ///
+    /// # Errors
+    ///
+    /// Returns `internal` when the file exists and cannot be removed, or the
+    /// manifest cannot be written.
+    fn discard(&self, manifest: &mut Manifest, key: &str) -> std::result::Result<(), PluginError> {
         let ext = manifest.files.get(key).and_then(Held::ext);
-        if let Err(err) = std::fs::remove_file(self.path_of(key, ext)) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                tracing::debug!(key, error = %err, "could not discard a fetched file");
-            }
+        match std::fs::remove_file(self.path_of(key, ext)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(io_failure(key, &err)),
         }
         if self.resumable && manifest.files.remove(key).is_some() {
-            let _ = self.write_manifest(manifest);
+            self.write_manifest(manifest)?;
         }
+        Ok(())
     }
 
     /// The resume folder's manifest; empty when it is missing or unreadable.

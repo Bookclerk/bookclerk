@@ -339,6 +339,24 @@ def test_short_ranges_skipped_prefixes_and_declared_sizes() -> None:
     assert longer.value.code == "invalid_params"
 
 
+def test_cut_drains_check_the_declared_size_like_the_host() -> None:
+    def drain(file: dict[str, Any], cut: tuple[str, int]) -> Any:
+        whole = {"key": "whole", "role": "whole", **file}
+        return run(drain_fetch({**BASE, "files": [whole]}, cut=cut))
+
+    # A positive cut inside the size still refuses a body past it.
+    with pytest.raises(PluginError, match="longer than its declared size 2") as longer:
+        drain({"size": 2, "body": b"abc"}, ("whole", 1))
+    assert longer.value.code == "invalid_params"
+    # A body within its size is cut as asked.
+    assert drain({"size": 3, "body": b"abc"}, ("whole", 1)).files[0].data == b"a"
+    # A zero cut reads nothing, so checks nothing about the body.
+    assert drain({"size": 2, "body": b"abc"}, ("whole", 0)).cut_at == "whole"
+    # A body cannot start past the size it declares, cut or not.
+    with pytest.raises(PluginError, match="past its declared size 2"):
+        drain({"size": 2, "startOffset": 3, "body": b""}, ("whole", 0))
+
+
 def test_a_cut_drain_leaves_nothing_registered() -> None:
     files = [{"key": f"p-{i}", "role": "part", "body": b"x"} for i in range(3)]
     done = run(drain_fetch({**BASE, "files": files}, cut=("p-0", 0)))

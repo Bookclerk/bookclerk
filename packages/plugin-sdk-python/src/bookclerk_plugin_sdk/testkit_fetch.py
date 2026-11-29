@@ -142,18 +142,29 @@ async def _drain_marked(marked: dict[str, Any], cut: tuple[str, int] | None) -> 
     out = DrainedFetch()
     for file in marked["files"]:
         start = int(file["startOffset"])
+        size = file.get("size")
+        if size is not None and start > int(size):
+            # Like the host: a body cannot start past the size it declares.
+            raise PluginError(
+                "invalid_params",
+                f"fetched file {file['key']} starts at byte {start}, past its declared size {size}",
+            )
         opened = await open_fetch_stream(file["body"]["fetchStream"])
         data = _bytes_of(opened, start, file.get("validator"))
-        if cut is not None and cut[0] == file["key"]:
-            data = data[: cut[1]]
-            out.cut_at = file["key"]
-        size = file.get("size")
-        if size is not None and start + len(data) > int(size):
+        cut_here = cut is not None and cut[0] == file["key"]
+        # A zero cut ends the drain before the body is read, so it checks
+        # nothing; any other read is checked against the declared size
+        # before it is cut, as the host checks each chunk before writing it.
+        zero_cut = cut_here and cut is not None and cut[1] <= 0
+        if not zero_cut and size is not None and start + len(data) > int(size):
             # Like the host: a body past its declared size is the guest's error.
             raise PluginError(
                 "invalid_params",
                 f"fetched file {file['key']} is longer than its declared size {size}",
             )
+        if cut_here and cut is not None:
+            data = data[: max(0, cut[1])]
+            out.cut_at = file["key"]
         if out.cut_at is None and size is not None and start + len(data) != int(size):
             raise PluginError(
                 "unavailable",

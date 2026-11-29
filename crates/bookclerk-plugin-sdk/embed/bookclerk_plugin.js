@@ -789,12 +789,27 @@ function registerFetchReply(entries, release, keep) {
     if (pending.size - droppable + entries.length > MAX_PENDING_FETCH_STREAMS) {
       throw PluginError.fromWire("unavailable", `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`);
     }
-    for (const old of [...replies]) {
-      if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS)
+    const drop = [];
+    let left = pending.size;
+    let queued = 0;
+    for (const old of replies) {
+      if (left + entries.length <= MAX_PENDING_FETCH_STREAMS)
         break;
-      if (droppableReply(old))
-        forgetReply(old);
+      if (!droppableReply(old))
+        continue;
+      drop.push(old);
+      left -= old.ids.size;
+      if (old.releaseRemote) {
+        for (const id of old.ids)
+          if (pending.get(id)?.remoteId)
+            queued += 1;
+      }
     }
+    if (release && unconfirmed.size + queued > MAX_UNCONFIRMED_RELEASES) {
+      throw PluginError.fromWire("unavailable", `the storefront has not confirmed releasing ${unconfirmed.size} fetched files`);
+    }
+    for (const old of drop)
+      forgetReply(old);
     flushReleasesLater();
   }
   const reply = { reading: false, ids: /* @__PURE__ */ new Set() };
@@ -831,10 +846,48 @@ async function openFetchStream(id) {
     const value = await entry.open();
     return bodyStream(value, entry.startOffset, entry.validator);
   } catch (err) {
+    queueRelease(id, entry);
     forgetReply(reply);
     await flushReleases();
     throw err;
   }
+}
+function settledFailure(err) {
+  const e = err;
+  const code = e && typeof e === "object" ? typeof e.wireCode === "string" ? e.wireCode : typeof e.code === "string" ? e.code : "internal" : "internal";
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : String(err);
+  let details = "";
+  if (err instanceof PluginError) {
+    details = err.detailsText;
+  } else {
+    const raw = e && typeof e === "object" ? e.details : void 0;
+    if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+      try {
+        details = JSON.stringify(raw) ?? "";
+      } catch {
+        details = "";
+      }
+    }
+  }
+  return { code, message, details };
+}
+async function settleOpenFetchStream(id) {
+  try {
+    return { ok: await openFetchStream(id) };
+  } catch (err) {
+    return { err: settledFailure(err) };
+  }
+}
+function openedFetchBody(reply) {
+  const settled = reply;
+  if (settled && typeof settled === "object" && settled.err && typeof settled.err === "object") {
+    const { code, message, details } = settled.err;
+    throw PluginError.fromWire(typeof code === "string" && code ? code : "internal", typeof message === "string" ? message : "", typeof details === "string" ? details : "");
+  }
+  if (settled && typeof settled === "object" && "ok" in settled && settled.ok != null) {
+    return settled.ok;
+  }
+  throw PluginError.fromWire("internal", "openFetchStream answered neither a body nor an error");
 }
 async function releaseFetchStream(id) {
   const entry = pending.get(id);
@@ -994,6 +1047,7 @@ function trimmedStream(source, skip, length) {
             throw PluginError.fromWire("unavailable", `store sent ${sent} of the ${length} bytes it promised`);
           }
           controller.close();
+          controller.byobRequest?.respond(0);
           return;
         }
         let chunk = value;
@@ -12894,9 +12948,15 @@ var METHODS = {
           p.params
         ]);
         const opener = {};
-        return adoptFetchReply(marked, async (id) => await named(s, opener, "openFetchStream", [id]), async (ids) => {
-          await named(s, opener, "releaseFetchStreams", [ids]);
-        });
+        return adoptFetchReply(
+          marked,
+          // The storefront settles the open: its failure arrives as data, with
+          // its code and details, and is thrown again here.
+          async (id) => openedFetchBody(await named(s, opener, "openFetchStream", [id])),
+          async (ids) => {
+            await named(s, opener, "releaseFetchStreams", [ids]);
+          }
+        );
       },
       ok: okPass
     }),
@@ -15115,7 +15175,7 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   async bookclerkInvoke(context, method, ...args) {
     if (method === "openFetchStream") {
-      return openFetchStream(String(args[0] ?? ""));
+      return settleOpenFetchStream(String(args[0] ?? ""));
     }
     if (method === "releaseFetchStreams") {
       const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
@@ -17262,10 +17322,11 @@ function createInvocationAdapter() {
      * handed back. Each id opens once.
      *
      * @param id - The `fetchStream` capability id from the reply.
-     * @returns The body stream.
+     * @returns The body stream, or the failure as data: a thrown error
+     *   loses its code and details on the RPC hop to the bridge.
      */
     async openFetchStream(id) {
-      return { body: await openFetchStream(String(id ?? "")) };
+      return settleOpenFetchStream(String(id ?? ""));
     }
     /**
      * `DELETE /fetch/stream` route: the host let go of one file body

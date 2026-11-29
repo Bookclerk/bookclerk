@@ -12,7 +12,12 @@
  * @module
  */
 
-import { FetchStreamRef, type MarkedFetch, adoptFetchReply } from "./fetch-stream.js";
+import {
+  FetchStreamRef,
+  type MarkedFetch,
+  adoptFetchReply,
+  openedFetchBody,
+} from "./fetch-stream.js";
 import type { CapTable } from "./db-capnp.js";
 import { MAX_BATCH_KEYS, MAX_SCALAR_BYTES } from "./abi.js";
 import { PluginError } from "./errors.js";
@@ -725,8 +730,9 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
         const opener = {} as GrantedContext;
         return adoptFetchReply(
           marked,
-          async (id) =>
-            (await named(s, opener, "openFetchStream", [id])) as ReadableStream<Uint8Array>,
+          // The storefront settles the open: its failure arrives as data, with
+          // its code and details, and is thrown again here.
+          async (id) => openedFetchBody(await named(s, opener, "openFetchStream", [id])),
           async (ids) => {
             await named(s, opener, "releaseFetchStreams", [ids]);
           },

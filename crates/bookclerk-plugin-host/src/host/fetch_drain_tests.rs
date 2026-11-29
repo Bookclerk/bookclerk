@@ -616,6 +616,58 @@ async fn held_files_the_reply_drops_do_not_count() {
     );
 }
 
+/// Every file the guest starts over gives its held bytes back before any
+/// file is judged against the budget, wherever it sits in the reply.
+#[tokio::test]
+async fn restarts_later_in_a_reply_are_credited_first() {
+    let cache = tempfile::tempdir().unwrap();
+    let resume = cache.path().join("resume");
+    let first = FetchDrain::new(&options(cache.path(), Some(&resume), None, None));
+    first.prepare().unwrap();
+    let (reader, _) = Chunks::new(&[b"12345678"], true);
+    let mut held = streamed("part-0002", 0, reader);
+    held.size = Some(10);
+    first.drain(&mut [held], &[]).await.unwrap_err();
+
+    // 8 held bytes of part 2 and a 10-byte budget: a new 3-byte part 1
+    // fits because part 2, listed after it, starts over at 7 bytes.
+    let bounded = FetchDrain::new(&options(cache.path(), Some(&resume), Some(10), None));
+    let offered = bounded.prepare().unwrap();
+    let mut one = stream("part-0001", 0, b"abc");
+    one.size = Some(3);
+    let mut two = stream("part-0002", 0, b"defghij");
+    two.size = Some(7);
+    bounded.drain(&mut [one, two], &offered).await.unwrap();
+    assert_eq!(
+        std::fs::read(bounded.path_of("part-0002", None)).unwrap(),
+        b"defghij"
+    );
+}
+
+/// A drain whose acquire is already cancelled changes nothing on disk, not
+/// even the held files the reply no longer lists.
+#[tokio::test]
+async fn a_cancelled_drain_keeps_what_is_held() {
+    let cache = tempfile::tempdir().unwrap();
+    let resume = cache.path().join("resume");
+    let first = FetchDrain::new(&options(cache.path(), Some(&resume), None, None));
+    first.prepare().unwrap();
+    let (reader, _) = Chunks::new(&[b"1234"], true);
+    let mut part = streamed("part-0001", 0, reader);
+    part.size = Some(10);
+    first.drain(&mut [part], &[]).await.unwrap_err();
+
+    let cancel = Arc::new(AtomicBool::new(true));
+    let cancelled = FetchDrain::new(&options(cache.path(), Some(&resume), None, Some(cancel)));
+    let offered = cancelled.prepare().unwrap();
+    let mut whole = stream("whole", 0, b"abc");
+    whole.role = FetchedFileRole::Whole;
+    let err = cancelled.drain(&mut [whole], &offered).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Cancelled, "{err}");
+    assert!(cancelled.path_of("part-0001", None).exists());
+    assert_eq!(cancelled.prepare().unwrap().len(), 1);
+}
+
 /// Drained files carry the extension acquire reads their format from: from
 /// the guest's content type when it is on the list, else from their first
 /// bytes; a resumed file keeps its name, and a file started over under
@@ -683,10 +735,17 @@ async fn drained_files_are_named_for_their_format() {
             None,
             b"\0\0\0\x20ftypM4A ",
         ),
+        typed(
+            "part-0010",
+            FetchedFileRole::Part,
+            None,
+            b"\0\0\0\x20ftypM4B ",
+        ),
     ];
     let paths = drain.drain(&mut sniffed, &[]).await.unwrap();
     assert_eq!(paths["edition"], resume.join("edition.m4b"));
     assert_eq!(paths["part-0009"], resume.join("part-0009.m4a"));
+    assert_eq!(paths["part-0010"], resume.join("part-0010.m4a"));
 
     // A sniffed name sticks for a resume; a restart as another format
     // removes the old copy.

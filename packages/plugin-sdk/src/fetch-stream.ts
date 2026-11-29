@@ -265,10 +265,28 @@ export function registerFetchReply(
         `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`,
       );
     }
-    for (const old of [...replies]) {
-      if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS) break;
-      if (droppableReply(old)) forgetReply(old);
+    // The replies to drop, oldest first, and the storefront releases that
+    // dropping them queues: planned before anything is dropped, so the
+    // release limit holds for them too.
+    const drop: PendingReply[] = [];
+    let left = pending.size;
+    let queued = 0;
+    for (const old of replies) {
+      if (left + entries.length <= MAX_PENDING_FETCH_STREAMS) break;
+      if (!droppableReply(old)) continue;
+      drop.push(old);
+      left -= old.ids.size;
+      if (old.releaseRemote) {
+        for (const id of old.ids) if (pending.get(id)?.remoteId) queued += 1;
+      }
     }
+    if (release && unconfirmed.size + queued > MAX_UNCONFIRMED_RELEASES) {
+      throw PluginError.fromWire(
+        "unavailable",
+        `the storefront has not confirmed releasing ${unconfirmed.size} fetched files`,
+      );
+    }
+    for (const old of drop) forgetReply(old);
     flushReleasesLater();
   }
   const reply: PendingReply = { reading: false, ids: new Set() };
@@ -335,10 +353,108 @@ export async function openFetchStream(id: string): Promise<ReadableStream<Uint8A
     const value = await entry.open();
     return bodyStream(value, entry.startOffset, entry.validator);
   } catch (err) {
+    // The storefront may still hold the body that failed to open, as well
+    // as the rest of its reply; releasing one it already let go of is
+    // harmless.
+    queueRelease(id, entry);
     forgetReply(reply);
     await flushReleases();
     throw err;
   }
+}
+
+/** A failure as it crosses a Workers RPC hop: code, message and details text. */
+export interface SettledFailure {
+  /** Wire error code, as {@link PluginError.wireCode}. */
+  code: string;
+  /** Operator-facing message. */
+  message: string;
+  /** `details` as JSON object text; empty when there is none. */
+  details: string;
+}
+
+/**
+ * The outcome of opening a body, settled for a Workers RPC hop: the body, or
+ * the failure as data. A thrown error loses its code and details on that
+ * hop, so the storefront and the adapter answer with this instead and only
+ * the final reader turns a failure back into a {@link PluginError}.
+ */
+export type SettledOpen = { ok: ReadableStream<Uint8Array> } | { err: SettledFailure };
+
+/**
+ * A thrown value as a {@link SettledFailure}, read structurally so an error
+ * from another copy of the SDK keeps its code and details.
+ *
+ * @param err - The thrown value.
+ * @returns Its code, message and details text.
+ */
+export function settledFailure(err: unknown): SettledFailure {
+  const e = err as { wireCode?: unknown; code?: unknown; details?: unknown } | null;
+  const code =
+    e && typeof e === "object"
+      ? typeof e.wireCode === "string"
+        ? e.wireCode
+        : typeof e.code === "string"
+          ? e.code
+          : "internal"
+      : "internal";
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : String(err);
+  let details = "";
+  if (err instanceof PluginError) {
+    details = err.detailsText;
+  } else {
+    const raw = e && typeof e === "object" ? e.details : undefined;
+    if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+      try {
+        details = JSON.stringify(raw) ?? "";
+      } catch {
+        details = "";
+      }
+    }
+  }
+  return { code, message, details };
+}
+
+/**
+ * Opens a registered body and settles the outcome for an RPC hop (the
+ * storefront's `openFetchStream`, and the adapter's for the bridge).
+ *
+ * @param id - The body's id here.
+ * @returns The body, or the failure as data.
+ * @internal
+ */
+export async function settleOpenFetchStream(id: string): Promise<SettledOpen> {
+  try {
+    return { ok: await openFetchStream(id) };
+  } catch (err) {
+    return { err: settledFailure(err) };
+  }
+}
+
+/**
+ * The body a settled open answered with, or its failure thrown again as a
+ * {@link PluginError} with its code and details.
+ *
+ * @param reply - What the other isolate's `openFetchStream` returned.
+ * @returns The body.
+ * @throws {PluginError} The settled failure; `internal` for a reply that is
+ *   neither arm.
+ * @internal
+ */
+export function openedFetchBody(reply: unknown): ReadableStream<Uint8Array> {
+  const settled = reply as { ok?: unknown; err?: Partial<SettledFailure> } | null;
+  if (settled && typeof settled === "object" && settled.err && typeof settled.err === "object") {
+    const { code, message, details } = settled.err;
+    throw PluginError.fromWire(
+      typeof code === "string" && code ? code : "internal",
+      typeof message === "string" ? message : "",
+      typeof details === "string" ? details : "",
+    );
+  }
+  if (settled && typeof settled === "object" && "ok" in settled && settled.ok != null) {
+    return settled.ok as ReadableStream<Uint8Array>;
+  }
+  throw PluginError.fromWire("internal", "openFetchStream answered neither a body nor an error");
 }
 
 /**
@@ -688,6 +804,9 @@ function trimmedStream(
             );
           }
           controller.close();
+          // A BYOB read waiting at the end completes with zero bytes: closing
+          // alone does not answer it.
+          (controller as ReadableByteStreamController).byobRequest?.respond(0);
           return;
         }
         let chunk = value;

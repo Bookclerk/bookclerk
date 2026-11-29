@@ -64,6 +64,16 @@ function errDetails(err) {
     : undefined;
 }
 
+// A settled failure's `details` JSON object text as an object, or undefined.
+function parsedDetails(text) {
+  if (typeof text !== "string" || text === "") return undefined;
+  try {
+    return errDetails({ details: JSON.parse(text) });
+  } catch {
+    return undefined;
+  }
+}
+
 function catchErr(err) {
   const code =
     err && typeof err === "object" && typeof err.wireCode === "string"
@@ -348,8 +358,21 @@ async function handleRoute(request, env, url) {
   if (request.method === "GET" && url.pathname === "/fetch/stream") {
     try {
       const id = url.searchParams.get("id") || "";
+      // The adapter settles the open: a failure arrives as data, since a
+      // thrown error loses its code and details on the RPC hop.
       const result = await adapterMethod(plugin, "openFetchStream")(id);
-      return new Response(result.body);
+      if (result && typeof result === "object" && result.err) {
+        const code = typeof result.err.code === "string" ? result.err.code : "internal";
+        const message = typeof result.err.message === "string" ? result.err.message : "";
+        return errJson(
+          null,
+          code,
+          message,
+          code === "not_found" ? 404 : 502,
+          parsedDetails(result.err.details),
+        );
+      }
+      return new Response(result.ok);
     } catch (err) {
       // Never 200: the launcher would store an error envelope as file bytes.
       // `details` travels too, so a store's throttle keeps its retry delay.
