@@ -1378,8 +1378,10 @@ again:
    the account's whole credentials, in the same JSON form the host sent
    them. Leave it empty when nothing changed.
 2. The value must be one JSON object of at most
-   `MAX_REFRESHED_CREDENTIAL_BYTES` (64 KiB). The host refuses a scan page
-   that breaks either rule and fails the scan.
+   `MAX_REFRESHED_CREDENTIAL_BYTES` (64 KiB), and no top-level key may
+   start with `$serde_json::private::` (the JSON library reserves those
+   names). The host refuses a scan page that breaks either rule and fails
+   the scan.
 3. The host keeps the renewed credentials before it writes the page's
    titles, and sends them on the pass's later pages. A `PlainFetch` reply
    that breaks the rules keeps its title; the credentials are logged and
