@@ -22,8 +22,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_library::control_plane::AdminControl;
 use bookclerk_library::notifications::{
-    AccountMailKind, RecoveryCancel, RecoveryCancelLink, RecoveryPolicy, RecoveryRequest,
-    MAX_RECOVERY_DELAY_DAYS,
+    AccountMailKind, RecoveryCancel, RecoveryCancelLink, RecoveryPolicy, RecoveryPolicyRequest,
+    RecoveryRequest, MAX_RECOVERY_DELAY_DAYS,
 };
 use bookclerk_library::{LibraryStore, RecoveryCompletion, RecoveryRefusal, UserRecord, UserRole};
 use chrono::{DateTime, Utc};
@@ -129,9 +129,10 @@ pub(crate) struct PendingRecovery {
     /// recovery started again since is not acted on unseen.
     #[schema(example = "2026-11-26T09:30:00Z")]
     started_at: DateTime<Utc>,
-    /// The earliest it completes on its own: the next sweep after this
-    /// time completes it (sweeps run every minute). `null` while only an
-    /// approval completes it.
+    /// When it becomes due to complete on its own: from then on a sweep
+    /// (they run every minute, up to 100 due recoveries each) completes
+    /// it, so it may still be pending for a while after this time. `null`
+    /// while only an approval completes it.
     #[schema(example = "2026-11-29T09:30:00Z")]
     completes_at: Option<DateTime<Utc>>,
     /// Whether the caller may approve or refuse it: the provisioning rules
@@ -147,11 +148,12 @@ pub(crate) struct PendingRecovery {
 pub(crate) struct PendingRecoveryPage {
     /// The page, by user id.
     recoveries: Vec<PendingRecovery>,
-    /// The `after` to pass for the next page, the last user id on this
-    /// one; `null` when this page is empty. It does not promise another
-    /// recovery exists: the next page may be empty, and a page shorter
-    /// than `limit` does not mean the list ended, since the database may
-    /// cap a page.
+    /// The `after` to pass for the next page: the last user id this page
+    /// scanned, which may not be the last one listed, since a recovery
+    /// whose account could not be read is skipped. `null` when the scan
+    /// found nothing more. Keep asking until it is `null`: a page may be
+    /// empty with a cursor, and a page shorter than `limit` does not mean
+    /// the list ended, since the database may cap a page.
     #[schema(example = 7)]
     next_after: Option<i64>,
 }
@@ -781,18 +783,13 @@ pub(crate) async fn get_recovery_policy(State(state): State<Arc<AppState>>) -> R
 pub(crate) async fn put_recovery_policy(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    body: Result<Json<RecoveryPolicyJson>, JsonRejection>,
+    body: Result<Json<RecoveryPolicyRequest>, JsonRejection>,
 ) -> Response {
     let body = match body {
         Ok(Json(body)) => body,
         Err(rejection) => return refused(&rejection),
     };
-    let policy = match (RecoveryPolicy {
-        member_delay_days: body.member_delay_days,
-        administrator_delay_days: body.administrator_delay_days,
-    })
-    .validate()
-    {
+    let policy = match body.validate() {
         Ok(policy) => policy,
         Err(_) => {
             return json_auth_error(

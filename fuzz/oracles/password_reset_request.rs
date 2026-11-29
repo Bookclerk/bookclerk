@@ -3,7 +3,8 @@
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The boundary is the five bodies anyone who can reach the library sends
-//! to self-service password reset and recovery: the address to mail a
+//! to self-service password reset and recovery, plus the Owner's recovery
+//! policy: the address to mail a
 //! link to (`POST /api/auth/password-reset`, [`parse_password_reset_ask`]),
 //! a link's token (`POST /api/auth/password-reset/check` and `/passkey`,
 //! [`parse_password_reset_link`]), the finish body
@@ -11,9 +12,11 @@
 //! [`parse_password_reset_finish`]), the body that starts a recovery
 //! without a second factor (`POST /api/auth/password-reset/recovery`,
 //! [`parse_password_reset_recovery`]) and a recovery's cancel link
-//! (`POST /api/auth/recovery/cancel`, [`parse_recovery_cancel`]). The
-//! input's first byte picks the body (modulo 5: ask, link, finish,
-//! recovery, cancel); the rest is the body.
+//! (`POST /api/auth/recovery/cancel`, [`parse_recovery_cancel`]), and
+//! the delayed-recovery waits (`PUT /api/auth/recovery-policy`,
+//! [`parse_recovery_policy`]). The input's first byte picks the body
+//! (modulo 6: ask, link, finish, recovery, cancel, policy); the rest is
+//! the body.
 //!
 //! The invariant, checked against this file's own reading of the bytes as
 //! an untyped JSON value: every body must be one JSON object with no
@@ -36,12 +39,15 @@
 //! - Recovery: exactly `token` (as above) and `password` (as above); the
 //!   parsed values equal the ones written.
 //! - Cancel: the only key is `token`, exactly 64 lowercase hex characters.
+//! - Policy: exactly `member_delay_days` and `administrator_delay_days`,
+//!   each a JSON integer (no fraction or exponent) from 0 to 90; the
+//!   parsed waits equal the ones written.
 //!
 //! A refused body is `Invalid`, never another error.
 
 use bookclerk_library::notifications::{
     parse_password_reset_ask, parse_password_reset_finish, parse_password_reset_link,
-    parse_password_reset_recovery, parse_recovery_cancel, ResetSecondFactor,
+    parse_password_reset_recovery, parse_recovery_cancel, parse_recovery_policy, ResetSecondFactor,
 };
 use bookclerk_library::LibraryError;
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
@@ -76,12 +82,13 @@ pub fn check(data: &[u8]) -> bool {
     // The messages name the input and the verdict, never the parsed value,
     // so a failure prints only what the fuzzer fed in.
     let shown = String::from_utf8_lossy(body);
-    match selector % 5 {
+    match selector % 6 {
         0 => check_ask(body, &shown),
         1 => check_link(body, &shown),
         2 => check_finish(body, &shown),
         3 => check_recovery(body, &shown),
-        _ => check_cancel(body, &shown),
+        4 => check_cancel(body, &shown),
+        _ => check_policy(body, &shown),
     }
 }
 
@@ -161,6 +168,43 @@ fn check_cancel(body: &[u8], shown: &str) -> bool {
         Some(want) => {
             assert!(
                 got.is_ok_and(|token| token.expose() == want),
+                "{shown:?}: the parser and the oracle disagree"
+            );
+            true
+        }
+    }
+}
+
+/// The policy body: exactly the two waits, each a whole number of days
+/// from 0 to 90.
+fn check_policy(body: &[u8], shown: &str) -> bool {
+    let got = parse_recovery_policy(body);
+    let days = |value: &Value| match value {
+        // `as_u64` is `None` for a negative number or one written with a
+        // fraction or exponent, which a whole-day count refuses.
+        Value::Number(n) => n.as_u64().filter(|d| *d <= 90),
+        _ => None,
+    };
+    let want = object_of(body, &["member_delay_days", "administrator_delay_days"])
+        .filter(|f| f.len() == 2)
+        .and_then(|f| {
+            Some((
+                days(f.get("member_delay_days")?)?,
+                days(f.get("administrator_delay_days")?)?,
+            ))
+        });
+    match want {
+        None => {
+            assert!(
+                matches!(got, Err(LibraryError::Invalid(_))),
+                "{shown:?}: the parser took a body the oracle refuses"
+            );
+            false
+        }
+        Some((member, administrator)) => {
+            assert!(
+                got.is_ok_and(|policy| u64::from(policy.member_delay_days) == member
+                    && u64::from(policy.administrator_delay_days) == administrator),
                 "{shown:?}: the parser and the oracle disagree"
             );
             true

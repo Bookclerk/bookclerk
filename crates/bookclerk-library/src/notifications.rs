@@ -985,6 +985,63 @@ impl Default for RecoveryPolicy {
     }
 }
 
+/// The body of `PUT /api/auth/recovery-policy`, read from a JSON object
+/// only: both waits, in whole days.
+pub struct RecoveryPolicyRequest(RecoveryPolicyBody);
+
+/// The fields of [`RecoveryPolicyRequest`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryPolicyBody {
+    /// Days for Members.
+    member_delay_days: u32,
+    /// Days for Administrators and Owners.
+    administrator_delay_days: u32,
+}
+
+impl std::fmt::Debug for RecoveryPolicyRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<'de> Deserialize<'de> for RecoveryPolicyRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        crate::control_plane::from_object(d, "a JSON object").map(Self)
+    }
+}
+
+impl RecoveryPolicyRequest {
+    /// Checks both waits.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::LibraryError::Invalid`] when either is above
+    /// [`MAX_RECOVERY_DELAY_DAYS`].
+    pub fn validate(self) -> crate::Result<RecoveryPolicy> {
+        RecoveryPolicy {
+            member_delay_days: self.0.member_delay_days,
+            administrator_delay_days: self.0.administrator_delay_days,
+        }
+        .validate()
+    }
+}
+
+/// Parses the body of `PUT /api/auth/recovery-policy` from bytes
+/// (sans-IO), for the fuzz target and tests; the route reads the same
+/// [`RecoveryPolicyRequest`] with the JSON extractor.
+///
+/// The body is one JSON object of exactly `member_delay_days` and
+/// `administrator_delay_days`, each a whole number from 0 to
+/// [`MAX_RECOVERY_DELAY_DAYS`]; neither key may repeat.
+///
+/// # Errors
+///
+/// [`crate::LibraryError::Invalid`] naming the first rule the body breaks.
+pub fn parse_recovery_policy(body: &[u8]) -> crate::Result<RecoveryPolicy> {
+    read_body::<RecoveryPolicyRequest>(body, "recovery policy")?.validate()
+}
+
 impl RecoveryPolicy {
     /// The wait for a user of `role`; `None` when delayed recovery is off
     /// for that role.

@@ -123,9 +123,10 @@ pub(crate) struct PasswordResetRecoveryStarted {
     /// Always true.
     #[schema(example = true)]
     ok: bool,
-    /// The earliest the recovery completes on its own unless it is
-    /// cancelled: the next sweep after this time completes it (sweeps run
-    /// every minute). `null` when it waits for an administrator's approval.
+    /// When the recovery becomes due to complete on its own unless it is
+    /// cancelled: from then on a sweep (they run every minute) completes
+    /// it, so it may still be pending for a while after this time. `null`
+    /// when it waits for an administrator's approval.
     #[schema(example = "2026-11-29T09:30:00Z")]
     completes_at: Option<DateTime<Utc>>,
 }
