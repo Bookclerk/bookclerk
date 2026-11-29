@@ -54,6 +54,7 @@ boundary extends it.
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
 | `quality_offers` | A storefront's `qualityOffers` reply: how many titles it answers, the stream bounds of each offer and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_quality_offers` |
 | `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
+| `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
@@ -507,9 +508,21 @@ only that. The others check:
   reply lists `part`s or a `whole` file but not both. An accepted reply
   round-trips through the codec and is accepted again. The shared oracle is
   `fuzz/oracles/plain_fetch.rs`, replayed from `bookclerk-plugin-abi`. The
-  file bodies are bytes the host copies without parsing; the drain's rules
-  for where a body may start and how long it may run are unit-tested beside
-  it in `bookclerk-plugin-host`.
+  file bodies are bytes the host copies without parsing; where a body may
+  start and how long it may run is `fetch_resume`.
+- **`fetch_resume`**: the input describes one streamed body (its start
+  offset, validator and declared size), what the host offered and held for
+  the file, and the lengths of the chunks the body sends. A body may
+  continue a held file exactly when an independent truth table allows it:
+  it starts at 0, or the host offered that very offset, holds a record of
+  the file, and the validator (or, when the earlier file had none, a
+  declared size) is unchanged; a refusal names the first condition that
+  failed. A chunk is accepted exactly when the body's bytes, counted in
+  128-bit arithmetic from its start offset, stay within the declared size; a
+  refused chunk moves nothing, and a body is short exactly when it ends
+  before its size. So no guest byte lands past the size the guest declared.
+  The shared oracle is `fuzz/oracles/fetch_resume.rs`, replayed from
+  `bookclerk-plugin-abi`; the host drain calls the same functions.
 - **`metadata_file_record`**: the input is a `MetadataFileRecord` message.
   The host accepts it exactly when an independent restatement of every
   rule agrees: no field or credit role listed twice, a value only for a

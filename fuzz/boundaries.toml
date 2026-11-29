@@ -147,9 +147,23 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.fetch_resume]
+crate = "bookclerk-plugin-abi"
+boundary = "A streamed fetched file's start offset, validator, declared size and byte count: when the host appends guest bytes to a file it kept"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.plain_fetch]
 crate = "bookclerk-plugin-abi"
 boundary = "A storefront's fetchTitle reply: the declared carrier, file roles, parts or one whole file, and at most one cover"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.bridge_error]
+crate = "bookclerk-workerd"
+boundary = "The bridge's error envelope for a failed streamed body: code, message and details from the isolate"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]

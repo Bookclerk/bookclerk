@@ -511,6 +511,17 @@ const separately = (files) =>
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(released, [["s1"], ["s2"]]);
   assert.equal(await new Response(await fs.openFetchStream(third.files[0].body.id)).text(), "x");
+
+  // An open alone retries a failed release: both replies are registered
+  // before the release fails, so no registration retries it.
+  failures = 1;
+  const fourth = fs.adoptFetchReply(marked(["s4"]), async () => new Response("y").body, release);
+  const fifth = fs.adoptFetchReply(marked(["s5"]), async () => new Response("z").body, release);
+  await fs.releaseFetchStream(fourth.files[0].body.id);
+  assert.deepEqual(released, [["s1"], ["s2"]]);
+  assert.equal(await new Response(await fs.openFetchStream(fifth.files[0].body.id)).text(), "z");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(released, [["s1"], ["s2"], ["s4"]]);
   fs.clearFetchStreams();
 }
 

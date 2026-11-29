@@ -24,7 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bookclerk_plugin_abi::{
-    valid_fetch_key, FetchResume, FetchedFileRole, FetchedStream, LimitExceeded, PluginError,
+    check_resume_start, valid_fetch_key, BodyLength, BodyStart, FetchResume, FetchedFileRole,
+    FetchedStream, HeldFile, LengthBroken, LimitExceeded, PluginError,
 };
 use bookclerk_source::FetchOptions;
 use serde::{Deserialize, Serialize};
@@ -354,7 +355,7 @@ impl FetchDrain {
             .map_err(|err| DrainFailure::Kept(io_failure(&file.key, &err)))?;
         let body = std::mem::take(&mut file.body);
         let mut reader = body.open().await.map_err(DrainFailure::Kept)?;
-        let mut position = file.start_offset;
+        let mut length = BodyLength::new(file.start_offset, file.size);
         let mut buf = vec![0u8; CHUNK_BYTES];
         loop {
             self.check_cancel().map_err(DrainFailure::Kept)?;
@@ -367,8 +368,7 @@ impl FetchDrain {
             }
             let chunk = &buf[..read];
             let len = u64::try_from(read).unwrap_or(u64::MAX);
-            position = position.saturating_add(len);
-            if file.size.is_some_and(|size| position > size) {
+            if length.push(len).is_err() {
                 return Err(DrainFailure::Refused(PluginError::invalid_params(format!(
                     "fetched file {} is longer than its declared size",
                     file.key
@@ -385,15 +385,15 @@ impl FetchDrain {
         }
         out.flush()
             .map_err(|err| DrainFailure::Kept(io_failure(&file.key, &err)))?;
-        if let Some(size) = file.size {
-            if position < size {
-                return Err(DrainFailure::Kept(PluginError::unavailable(format!(
-                    "fetched file {} ended at byte {position} of {size}",
+        match length.finish() {
+            Err(LengthBroken::Short { at, size }) => {
+                Err(DrainFailure::Kept(PluginError::unavailable(format!(
+                    "fetched file {} ended at byte {at} of {size}",
                     file.key
-                ))));
+                ))))
             }
+            Err(LengthBroken::Overrun { .. }) | Ok(()) => Ok(()),
         }
-        Ok(())
     }
 
     /// Bytes the files in the folder take together (the manifest left
@@ -479,12 +479,8 @@ enum DrainFailure {
     Kept(PluginError),
 }
 
-/// Checks where a body starts against what the host offered.
-///
-/// A body may start at 0 (the guest starts the file over) or at exactly the
-/// offset the host offered for that key. Resuming at a nonzero offset also
-/// needs the file to be the same one: its validator must match the held
-/// one, or, when the earlier attempt had no validator, its size must.
+/// Checks where a body starts against what the host offered, with
+/// [`check_resume_start`] (the rules the `fetch_resume` fuzz target checks).
 ///
 /// # Arguments
 ///
@@ -500,32 +496,21 @@ fn check_start(
     offered: Option<&FetchResume>,
     held: Option<&Held>,
 ) -> std::result::Result<(), PluginError> {
-    if file.start_offset == 0 {
-        return Ok(());
-    }
-    let refused = |why: &str| {
+    let body = BodyStart {
+        start_offset: file.start_offset,
+        validator: file.validator.as_deref(),
+        size: file.size,
+    };
+    let held = held.map(|held| HeldFile {
+        validator: held.validator.as_deref(),
+        size: held.size,
+    });
+    check_resume_start(body, offered.map(|entry| entry.offset), held).map_err(|why| {
         PluginError::invalid_params(format!(
             "fetched file {} starts at byte {}: {why}",
             file.key, file.start_offset
         ))
-    };
-    let Some(offered) = offered else {
-        return Err(refused("the host offered no resume for it"));
-    };
-    if offered.offset != file.start_offset {
-        return Err(refused("the host offered a different offset"));
-    }
-    let Some(held) = held else {
-        return Err(refused("the host holds no record of the earlier file"));
-    };
-    let same = match (&held.validator, &file.validator) {
-        (Some(was), now) => now.as_ref() == Some(was),
-        (None, _) => held.size.is_some() && held.size == file.size,
-    };
-    if !same {
-        return Err(refused("the file changed since the earlier attempt"));
-    }
-    Ok(())
+    })
 }
 
 /// Every extension the host names drained files with: what acquire reads

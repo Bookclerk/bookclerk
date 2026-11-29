@@ -78,6 +78,7 @@ pub mod db_value;
 pub mod error;
 pub mod event_read;
 mod features;
+pub mod fetch_resume;
 pub mod fetch_stream;
 pub mod generated;
 pub mod guest_sql;
@@ -182,6 +183,9 @@ pub use event_read::{
     is_cursor_event_id, parse_event_read_json, validate_event_read_request, EventCursor,
     EventReadPage, EventReadQuery, EventReadRequest, EventReadStart, MAX_CURSOR_CREATED_AT_BYTES,
     MAX_CURSOR_EVENT_ID_BYTES,
+};
+pub use fetch_resume::{
+    check_resume_start, BodyLength, BodyStart, HeldFile, LengthBroken, StartRefused,
 };
 pub use fetch_stream::{FetchBody, FetchOpenFuture, FetchReader, FetchedStream, PlainFetch};
 pub use generated::*;
