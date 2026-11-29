@@ -57,7 +57,10 @@ use crate::models::AcquireStatus;
 ///   (no cover edition unless the edition row had a cover) are rebuilt.
 /// - 3: rows count the held editions an acquire would still queue
 ///   (`acquirable_editions`).
-pub const LIBRARY_INDEX_LAYOUT: i64 = 3;
+/// - 4: genre facets split store categories with [`genre_labels`], which
+///   keeps a category holding a comma whole, so facets written under 3
+///   ("Mystery" and "Thriller & Suspense" from one category) are rebuilt.
+pub const LIBRARY_INDEX_LAYOUT: i64 = 4;
 
 /// RFC 3339 now, with microseconds so stamps order as text.
 fn stamp(at: chrono::DateTime<Utc>) -> String {
