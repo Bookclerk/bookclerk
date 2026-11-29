@@ -444,6 +444,76 @@ column, so a long series is stood in for by an author's long run
 ([Held-out tastes about names](#held-out-tastes-about-names)) and other
 languages are covered only by the search queries.
 
+## Semantic search
+
+Search by meaning and the taste profile read the same vectors, so the
+harness measures search too (`semantic_search_is_measured`). A query is
+embedded the way a search embeds one (with the model's query prefix,
+when it has one) and the books are ordered by cosine to it.
+
+The fixture (`crates/bookclerk-discover/src/testdata/search_eval_run11.tsv`)
+holds the 528 books of a later measuring run as the default model
+stored them, and 40 judged queries
+(`crates/bookclerk-discover/src/testdata/search_queries.tsv`). Its
+vectors are reduced to the 128 strongest directions of the export and
+one byte a dimension; query-to-book cosines correlate 0.998 with the
+model's own.
+
+| Queries | Count | Example | Wanted |
+| --- | --- | --- | --- |
+| Label | 7 | "war stories" | Books of that kind |
+| Paraphrase | 14 | "astronauts stranded far from Earth" | Books of that kind |
+| Known item | 12 (9 on offer) | "a teacher wakes alone on a spaceship with no memory and has to save the sun" | The one book, by its title |
+| Other language | 7 | The paraphrases in German, French, Spanish, Italian, Portuguese and Japanese | Books of that kind |
+
+The baseline orders books by how many of the query's words their title,
+authors and genre line hold: what a search can do with no model.
+
+| Queries | Method | Wanted in top 10 | NDCG@10 | Mean reciprocal rank | Wanted book first |
+| --- | --- | --- | --- | --- | --- |
+| All (37) | By meaning | 0.85 | 0.828 | 0.85 | 0.81 |
+| All (37) | By shared words | 0.31 | 0.302 | 0.40 | 0.27 |
+| Label | By meaning | 1.00 | 1.000 | 1.00 | 1.00 |
+| Label | By shared words | 0.67 | 0.638 | 0.64 | 0.43 |
+| Paraphrase | By meaning | 0.81 | 0.827 | 0.90 | 0.86 |
+| Paraphrase | By shared words | 0.41 | 0.407 | 0.54 | 0.36 |
+| Known item | By meaning | 0.89 | 0.754 | 0.72 | 0.67 |
+| Known item | By shared words | 0.00 | 0.000 | 0.01 | 0.00 |
+| Other language | By meaning | 0.76 | 0.752 | 0.78 | 0.71 |
+| Other language | By shared words | 0.13 | 0.144 | 0.36 | 0.29 |
+
+On the full vectors, by meaning:
+
+| Model | All: NDCG@10 | Label | Paraphrase | Known item | Other language | Known item first |
+| --- | --- | --- | --- | --- | --- | --- |
+| bekko-a8m (384 dimensions) | 0.826 | 1.000 | 0.834 | 0.745 | 0.743 | 0.67 |
+| Harrier 270m (640 dimensions, 460 books) | 0.784 | 0.793 | 0.803 | 0.751 | 0.777 | 0.56 |
+
+What it shows:
+
+- **A book described without its title is on the first row** for eight
+  of nine, and first for six. Shared words find none of them: the
+  fixture's baseline has no descriptions to match.
+- **Other languages work, less well.** Three quarters of the row is the
+  right kind for a query in a language none of the books is in.
+- **Harrier is weaker on a bare label.** "war stories" brings a
+  biography and a summary bundle into its ten; its cosines for one
+  query span 0.02 to 0.04 against 0.05 to 0.10, so near ties decide.
+  It puts a book of the right kind first for every query in another
+  language.
+- A query takes a median of 2.1 ms to embed on the default model and
+  28.5 ms on Harrier (warm, on the measuring machine). The first search
+  after the embedder has been idle for a minute takes about 0.3 to
+  0.4 s.
+
+What it does not cover: how a store's own order is blended with meaning
+on a store search page, the cut that decides which library books "stand
+out" for a query, and filters. A book's kind is read from its genre
+line, which is also part of the text the model read.
+
+To measure another export: `BOOKCLERK_SEARCH_EVAL_FIXTURE=<file>` with
+the same six-field rows (`work`, `candidate` and `query`).
+
 ## Cost
 
 On one core of a cloud machine, in a test build:

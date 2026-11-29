@@ -44,6 +44,11 @@
 //! kind, wishes only, a large household and low-rated works, with a
 //! conventional recall of the 100 best.
 //!
+//! A fourth test measures search by meaning on the same model's vectors
+//! ([`SEARCH_FIXTURE`]): 40 judged queries (genre labels, paraphrases,
+//! known books described without their titles, and paraphrases in six
+//! other languages) ranked by cosine and, as a baseline, by shared words.
+//!
 //! `cargo test -p bookclerk-discover taste_eval -- --nocapture` prints the
 //! report. See `docs/internals/taste-evaluation.md`.
 
@@ -2076,6 +2081,236 @@ fn harder_tastes_are_measured() {
     let best = mean(household, Method::Profile);
     assert!(best.beside > Some(0.05), "{:?}", best.beside);
     assert!(best.ndcg > 0.9, "{}", best.ndcg);
+}
+
+/// The books of a later measuring run with the judged search queries
+/// (`testdata/search_queries.tsv`) as the default model reads them:
+/// library works and store candidates as stored, and each query embedded
+/// the way a search embeds one. Reduced to the 128 strongest directions
+/// of the export and to one byte a dimension.
+const SEARCH_FIXTURE: &str = include_str!("testdata/search_eval_run11.tsv");
+
+/// What a search query is judged by.
+enum Judged {
+    /// Books of this kind are what it asks for.
+    Kind(String),
+    /// The one book with this title is.
+    Title(String),
+}
+
+/// One judged search query.
+struct SearchQuery {
+    /// What a person typed.
+    text: String,
+    /// Its family: a label, a paraphrase, a known item described
+    /// without its title, or a paraphrase in another language.
+    family: String,
+    /// What it is judged by.
+    judged: Judged,
+    /// Its vector.
+    vector: Vec<f32>,
+}
+
+/// The search fixture, read: its books and its queries. Another export
+/// in the same format (the full dimensions, another model) is read when
+/// `BOOKCLERK_SEARCH_EVAL_FIXTURE` names one.
+fn search_fixture() -> (Vec<Item>, Vec<SearchQuery>) {
+    let other = std::env::var("BOOKCLERK_SEARCH_EVAL_FIXTURE")
+        .ok()
+        .map(|path| std::fs::read_to_string(path).expect("the fixture named by the environment"));
+    let mut books = Vec::new();
+    let mut queries = Vec::new();
+    for line in other.as_deref().unwrap_or(SEARCH_FIXTURE).lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 6, "{line}");
+        match fields[0] {
+            "work" | "candidate" => books.push(Item {
+                id: fields[1].to_string(),
+                title: fields[2].to_string(),
+                authors: fields[3]
+                    .split(',')
+                    .map(author_key)
+                    .filter(|author| !author.is_empty())
+                    .collect(),
+                genres: fields[4].to_string(),
+                kinds: kinds_of(fields[4]),
+                vector: vector_of(fields[5]),
+            }),
+            "query" => queries.push(SearchQuery {
+                text: fields[2].to_string(),
+                family: fields[3].to_string(),
+                judged: if fields[3] == "known item" {
+                    Judged::Title(fields[4].to_string())
+                } else {
+                    Judged::Kind(fields[4].to_string())
+                },
+                vector: vector_of(fields[5]),
+            }),
+            other => panic!("unknown search fixture row {other}"),
+        }
+    }
+    (books, queries)
+}
+
+/// A way to order books for a search query.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum SearchMethod {
+    /// By the cosine of the query's vector to each book's: what a search
+    /// by meaning does.
+    Meaning,
+    /// By how many of the query's words a book's title, authors and
+    /// genre line hold: what a search can do with no model.
+    Words,
+}
+
+/// The words of `text` that could match: lowercase, three letters or
+/// more.
+fn search_words(text: &str) -> BTreeSet<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3)
+        .map(str::to_string)
+        .collect()
+}
+
+/// What one method did for one query.
+#[derive(Default, Clone, Copy)]
+struct SearchMeasures {
+    /// Wanted books among the ten best, over the most there could be.
+    top: f64,
+    /// NDCG of the ten best.
+    ndcg: f64,
+    /// One over the place of the first wanted book.
+    reciprocal: f64,
+    /// Whether the first result is a wanted book.
+    first: f64,
+}
+
+/// Evaluates one query with one method; `None` when no book on offer is
+/// what it asks for.
+fn measure_search(
+    books: &[Item],
+    query: &SearchQuery,
+    method: SearchMethod,
+) -> Option<SearchMeasures> {
+    let wanted = |book: &Item| match &query.judged {
+        Judged::Kind(kind) => book.kinds.contains(&kind.as_str()),
+        Judged::Title(title) => book.title.eq_ignore_ascii_case(title),
+    };
+    let all = books.iter().filter(|book| wanted(book)).count();
+    if all == 0 {
+        return None;
+    }
+    let words = search_words(&query.text);
+    let score = |book: &Item| -> f32 {
+        match method {
+            SearchMethod::Meaning => cosine(&query.vector, &book.vector),
+            SearchMethod::Words => {
+                let held = search_words(&format!(
+                    "{} {} {}",
+                    book.title,
+                    book.authors.join(" "),
+                    book.genres
+                ));
+                u8::try_from(words.intersection(&held).count()).map_or(255.0, f32::from)
+            }
+        }
+    };
+    let mut ranked: Vec<(f32, &Item)> = books.iter().map(|book| (score(book), book)).collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    let most = all.min(TOP);
+    let gain = |places: &mut dyn Iterator<Item = usize>| -> f64 {
+        places.map(|place| 1.0 / (float(place) + 2.0).log2()).sum()
+    };
+    let hits: Vec<usize> = ranked
+        .iter()
+        .take(TOP)
+        .enumerate()
+        .filter(|(_, (_, book))| wanted(book))
+        .map(|(place, _)| place)
+        .collect();
+    let first = ranked.iter().position(|(_, book)| wanted(book));
+    Some(SearchMeasures {
+        top: float(hits.len()) / float(most),
+        // An empty sum is -0.0; adding 0.0 prints it as 0.
+        ndcg: gain(&mut hits.iter().copied()) / gain(&mut (0..most)) + 0.0,
+        reciprocal: first.map_or(0.0, |place| 1.0 / (float(place) + 1.0)),
+        first: f64::from(u8::from(first == Some(0))),
+    })
+}
+
+#[test]
+fn semantic_search_is_measured() {
+    let (books, queries) = search_fixture();
+    assert_eq!(queries.len(), 40);
+    let mut by_family: BTreeMap<(String, SearchMethod), Vec<SearchMeasures>> = BTreeMap::new();
+    let mut unjudged = 0_usize;
+    for query in &queries {
+        for method in [SearchMethod::Meaning, SearchMethod::Words] {
+            match measure_search(&books, query, method) {
+                Some(measures) => {
+                    for family in [query.family.clone(), "**All**".to_string()] {
+                        by_family
+                            .entry((family, method))
+                            .or_default()
+                            .push(measures);
+                    }
+                }
+                None => unjudged += 1,
+            }
+        }
+    }
+    let mean = |family: &str, method: SearchMethod| -> SearchMeasures {
+        let all = &by_family[&(family.to_string(), method)];
+        let count = float(all.len().max(1));
+        SearchMeasures {
+            top: all.iter().map(|m| m.top).sum::<f64>() / count,
+            ndcg: all.iter().map(|m| m.ndcg).sum::<f64>() / count,
+            reciprocal: all.iter().map(|m| m.reciprocal).sum::<f64>() / count,
+            first: all.iter().map(|m| m.first).sum::<f64>() / count,
+        }
+    };
+    let mut report = String::from(
+        "| Queries | Judged | Method | Wanted in top 10 | NDCG@10 | Mean reciprocal rank | Wanted book first |\n| --- | --- | --- | --- | --- | --- | --- |\n",
+    );
+    for ((family, method), measures) in &by_family {
+        let m = mean(family, *method);
+        writeln!(
+            report,
+            "| {family} | {} | {} | {:.2} | {:.3} | {:.2} | {:.2} |",
+            measures.len(),
+            match method {
+                SearchMethod::Meaning => "by meaning",
+                SearchMethod::Words => "by shared words",
+            },
+            m.top,
+            m.ndcg,
+            m.reciprocal,
+            m.first,
+        )
+        .unwrap();
+    }
+    println!("{report}");
+    println!(
+        "{} books; {} queries have no book on offer",
+        books.len(),
+        unjudged / 2
+    );
+
+    // Guard rails: what this head measures, less a margin.
+    let (meaning, words) = (
+        mean("**All**", SearchMethod::Meaning),
+        mean("**All**", SearchMethod::Words),
+    );
+    assert!(meaning.ndcg > 0.75, "{}", meaning.ndcg);
+    // Meaning finds what shared words cannot.
+    assert!(meaning.ndcg > words.ndcg + 0.2, "{}", words.ndcg);
+    // A book described without its title is on the first row.
+    let known = mean("known item", SearchMethod::Meaning);
+    assert!(known.top > 0.7, "{}", known.top);
+    // A query in another language still finds its kind of book.
+    let other = mean("other language", SearchMethod::Meaning);
+    assert!(other.top > 0.5, "{}", other.top);
 }
 
 #[test]
