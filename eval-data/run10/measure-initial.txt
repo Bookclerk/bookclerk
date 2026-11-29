@@ -1,0 +1,164 @@
+== m-1: GET /api/discover/taste -> 200 (47 ms)
+   state=ready rev=25615d98874f3617 up_to_date=True calibrated=True library_prior=on uses_library=False unplaced=3 excluded=[]
+   [ax_90cf238671] 'Historical Fiction' strength=0.959 confidence=0.772 importance=usual books=9 provenance=own
+       James w=1.5 ['wished']
+       The Women w=1.5 ['wished']
+       Where the Crawdads Sing: Reese's Book Club w=0.5 ['held']
+       The Book Thief w=0.5 ['held']
+       All the Light We Cannot See w=0.5 ['held']
+       Tomorrow, and Tomorrow, and Tomorrow w=0.5 ['held']
+       Pachinko (National Book Award Finalist) w=0.5 ['held']
+       Lessons in Chemistry w=0.5 ['held']
+       The Midnight Library w=0.5 ['held']
+   [ax_efcb24f3ea] 'Fantasy' strength=1.000 confidence=0.725 importance=usual books=7 provenance=own
+       Iron Flame w=1.5 ['wished']
+       Wind and Truth w=1.5 ['wished']
+       Mistborn 1: The Final Empire 2 of 3 w=0.5 ['held']
+       Ender's Game w=0.5 ['held']
+       Mistborn 1: The Final Empire 1 of 3 w=0.5 ['held']
+       Dune w=0.5 ['held']  ALSO NEAR ['Hard Science Fiction']
+       The Way of Kings w=0.5 ['held']
+   [ax_54f873721a] 'Mystery' strength=0.798 confidence=0.667 importance=usual books=4 provenance=own
+       The Silent Patient w=0.5 ['held']
+       And Then There Were None w=0.5 ['held']
+       Gone Girl w=0.5 ['held']
+       The Girl with the Dragon Tattoo w=0.5 ['held']
+   [ax_4696cfaa8a] 'Hard Science Fiction' strength=0.798 confidence=0.600 importance=usual books=3 provenance=own
+       The Martian w=0.5 ['held']
+       Children of Time w=0.5 ['held']
+       Project Hail Mary w=0.5 ['held']
+   unplaced: [('Atomic Habits', 0.5), ('Born a Crime', 0.5), ('Sapiens', 0.5)]
+   Similar shelf (first 10 cover 2 of 4 axes: ['Fantasy', 'Mystery']):
+     1. The Alloy of Law | Brandon Sanderson | 15.6 | no sim | best Fantasy 0.984
+     2. Elantris | Brandon Sanderson | 13.4 | (sim 0.80) | best Fantasy 0.946
+     3. The First Five Peter Andrassy Thrillers | D. J. Maughan | 7.5 | (sim 0.77) | best Mystery 0.871
+     4. The Dark Heart (DS Max Craigie Scottish Crime Thrillers | Neil Lancaster | 7.0 | (sim 0.75) | best Mystery 0.827
+     5. The Girls He Adored - Abridged | Jonathan Nasaw | 10.6 | (sim 0.75) | best Mystery 0.824
+     6. The Devil You Know (DS Max Craigie Scottish Crime Thril | Neil Lancaster | 7.0 | (sim 0.75) | best Mystery 0.815
+     7. Kate Jones Thrillers, Vol. 1 | DV Berkom | 6.7 | (sim 0.74) | best Mystery 0.772
+     8. Girl who Played with Fire, The | Stieg Larsson | 15.3 | (sim 0.73) | best Mystery 0.77
+     9. THE AVA MARTINEZ THRILLERS: BOOKS 1–3 | Bill Bennett | 8.2 | (sim 0.73) | best Mystery 0.753
+     10. The Tenant | Katrine Engberg | 10.9 | (sim 0.73) | best Mystery 0.751
+     11. Trust No One | James Rollins | 15.7 | (sim 0.73) | best Mystery 0.748
+     12. The Sanctuary | Katrine Engberg | 10.9 | (sim 0.73) | best Mystery 0.747
+   radar Project Hail Mary: [200] Historical Fiction 0.000 | Fantasy 0.120 | Mystery 0.311 | Hard Science Fiction 0.866 | identical twice: True | 33/32 ms
+   radar Dune: [200] Historical Fiction 0.000 | Fantasy 0.595 | Mystery 0.000 | Hard Science Fiction 0.430 | identical twice: True | 32/33 ms
+   radar Ender's Game: [200] Historical Fiction 0.000 | Fantasy 0.505 | Mystery 0.000 | Hard Science Fiction 0.292 | identical twice: True | 34/32 ms
+
+== m-2: GET /api/discover/taste -> 200 (48 ms)
+   state=ready rev=8175f73b2a8742c6 up_to_date=True calibrated=True library_prior=on uses_library=True unplaced=0 excluded=[]
+   [ax_ab8f8e01e2] 'World War II' strength=1.000 confidence=0.768 importance=usual books=8 provenance=mixed
+       The Rise and Fall of the Third Reich w=1.5 ['wished']
+       The Splendid and the Vile w=1.5 ['wished']
+       D-Day w=1.5 ['wished']
+       Band of Brothers w=1.5 ['wished']
+       Citizen Soldiers w=1.5 ['wished']
+       Unbroken w=1.5 ['wished']
+       Sapiens w=0.25 ['household']
+       All the Light We Cannot See w=0.25 ['household']
+   [ax_40db19c863] 'Science Fiction & Fantasy' strength=0.778 confidence=0.701 importance=usual books=8 provenance=mixed
+       Leviathan Wakes w=1.5 ['wished']
+       Hyperion w=1.5 ['wished']  ALSO NEAR ['Fantasy']
+       Red Rising w=1.5 ['wished']  ALSO NEAR ['Fantasy']
+       The Martian w=0.25 ['household']
+       Ender's Game w=0.25 ['household']  ALSO NEAR ['Fantasy']
+       Dune w=0.25 ['household']  ALSO NEAR ['Fantasy']
+       Children of Time w=0.25 ['household']
+       Project Hail Mary w=0.25 ['household']
+   [ax_3a2a6303b6] 'Mystery, Thriller & Suspense' strength=0.778 confidence=0.701 importance=usual books=8 provenance=mixed
+       Murder on the Orient Express w=1.5 ['wished']
+       The Thursday Murder Club w=1.5 ['wished']
+       The No. 1 Ladies' Detective Agency w=1.5 ['wished']
+       Where the Crawdads Sing: Reese's Book Club w=0.25 ['household']
+       The Silent Patient w=0.25 ['household']
+       And Then There Were None w=0.25 ['household']
+       Gone Girl w=0.25 ['household']
+       The Girl with the Dragon Tattoo w=0.25 ['household']
+   [ax_cbbf6cc4d5] 'Fiction - Literary' strength=0.459 confidence=0.750 importance=usual books=6 provenance=library
+       The Book Thief w=0.25 ['household']
+       Tomorrow, and Tomorrow, and Tomorrow w=0.25 ['household']
+       Pachinko (National Book Award Finalist) w=0.25 ['household']
+       Lessons in Chemistry w=0.25 ['household']
+       Circe w=0.25 ['household']
+       The Midnight Library w=0.25 ['household']
+   [ax_7e92f6d22a] 'Fantasy' strength=0.459 confidence=0.714 importance=usual books=5 provenance=library
+       The Hobbit w=0.25 ['household']
+       Mistborn 1: The Final Empire 2 of 3 w=0.25 ['household']
+       Fourth Wing w=0.25 ['household']  ALSO NEAR ['Science Fiction & Fantasy']
+       Mistborn 1: The Final Empire 1 of 3 w=0.25 ['household']
+       The Way of Kings w=0.25 ['household']
+   [ax_152877b8c1] 'San Francisco Chronicle' strength=0.459 confidence=0.600 importance=usual books=3 provenance=library
+       Atomic Habits w=0.25 ['household']
+       Born a Crime w=0.25 ['household']
+       Educated w=0.25 ['household']
+   unplaced: []
+   Similar shelf (first 10 cover 2 of 6 axes: ['Mystery, Thriller & Suspense', 'World War II']):
+     1. Fierce Valor | Jared Frederick | 7.6 | (sim 0.79) | best World War II 0.956
+     2. Parachute Infantry | David Kenyon Webster | 7.6 | (sim 0.79) | best World War II 0.943
+     3. Easy Company Soldier | Don Malarkey | 7.5 | (sim 0.78) | best World War II 0.936
+     4. CLASSIC CAMBRIDGE MURDER MYSTERIES four gripping crime  | V.C. CLINTON-BADDELEY | 10.3 | (sim 0.79) | best Mystery, Thriller & Suspense 1.0
+     5. A Deadly Confession | Matthew Costello | 10.3 | (sim 0.79) | best Mystery, Thriller & Suspense 1.0
+     6. Listen for the Lie | Amy Tintera | 11.0 | (sim 0.77) | best Mystery, Thriller & Suspense 0.97
+     7. Snowblind | Matthew Costello | 10.1 | (sim 0.77) | best Mystery, Thriller & Suspense 0.967
+     8. Panzer Ace | Richard Freiherr von Rosen | 6.8 | (sim 0.73) | best World War II 0.808
+     9. The Mysterious Affair at Styles | Agatha Christie | 6.8 | (sim 0.75) | best Mystery, Thriller & Suspense 0.897
+     10. Lock Every Door | Riley Sager | 10.6 | (sim 0.74) | best Mystery, Thriller & Suspense 0.869
+     11. Partners in Crime | Agatha Christie | 6.6 | (sim 0.74) | best Mystery, Thriller & Suspense 0.861
+     12. Girl who Played with Fire, The | Stieg Larsson | 11.1 | (sim 0.74) | best Mystery, Thriller & Suspense 0.859
+   radar Project Hail Mary: [200] World War II 0.000 | Science Fiction & Fantasy 0.588 | Mystery, Thriller & Suspense 0.149 | Fiction - Literary 0.000 | Fantasy 0.000 | San Francisco Chronicle 0.000 | identical twice: True | 30/29 ms
+   radar Dune: [200] World War II 0.000 | Science Fiction & Fantasy 0.857 | Mystery, Thriller & Suspense 0.000 | Fiction - Literary 0.000 | Fantasy 0.489 | San Francisco Chronicle 0.000 | identical twice: True | 29/27 ms
+   radar Ender's Game: [200] World War II 0.000 | Science Fiction & Fantasy 0.734 | Mystery, Thriller & Suspense 0.000 | Fiction - Literary 0.000 | Fantasy 0.447 | San Francisco Chronicle 0.000 | identical twice: True | 30/28 ms
+
+== m-3: GET /api/discover/taste -> 200 (54 ms)
+   state=ready rev=3f15495799d90112 up_to_date=True calibrated=True library_prior=on uses_library=True unplaced=0 excluded=[]
+   [ax_90cf238671] 'Historical Fiction' strength=0.984 confidence=0.790 importance=usual books=10 provenance=library
+       James w=1.5 ['household']
+       The Women w=1.5 ['household']
+       Where the Crawdads Sing: Reese's Book Club w=0.5 ['household']
+       The Book Thief w=0.5 ['household']
+       All the Light We Cannot See w=0.5 ['household']
+       Tomorrow, and Tomorrow, and Tomorrow w=0.5 ['household']
+       Pachinko (National Book Award Finalist) w=0.5 ['household']
+       Lessons in Chemistry w=0.5 ['household']
+       Circe w=0.5 ['household']
+       The Midnight Library w=0.5 ['household']
+   [ax_efcb24f3ea] 'Fantasy' strength=1.000 confidence=0.772 importance=usual books=9 provenance=library
+       Iron Flame w=1.5 ['household']
+       Wind and Truth w=1.5 ['household']
+       The Hobbit w=0.5 ['household']
+       Mistborn 1: The Final Empire 2 of 3 w=0.5 ['household']
+       Fourth Wing w=0.5 ['household']
+       Ender's Game w=0.5 ['household']
+       Mistborn 1: The Final Empire 1 of 3 w=0.5 ['household']
+       Dune w=0.5 ['household']
+       The Way of Kings w=0.5 ['household']
+   [ax_4696cfaa8a] 'Mystery, Thriller & Suspense' strength=0.832 confidence=0.778 importance=usual books=7 provenance=library
+       The Martian w=0.5 ['household']
+       The Silent Patient w=0.5 ['household']
+       And Then There Were None w=0.5 ['household']
+       Gone Girl w=0.5 ['household']
+       Children of Time w=0.5 ['household']
+       Project Hail Mary w=0.5 ['household']
+       The Girl with the Dragon Tattoo w=0.5 ['household']
+   [ax_152877b8c1] 'Biographies & Memoirs' strength=0.832 confidence=0.667 importance=usual books=4 provenance=library
+       Atomic Habits w=0.5 ['household']
+       Born a Crime w=0.5 ['household']
+       Sapiens w=0.5 ['household']
+       Educated w=0.5 ['household']
+   unplaced: []
+   Similar shelf (first 10 cover 2 of 4 axes: ['Historical Fiction', 'Mystery, Thriller & Suspense']):
+     1. White Oleander - Abridged | Janet Fitch | 9.7 | (sim 0.78) | best Historical Fiction 1.0
+     2. The Immortalists | Chloe Benjamin | 9.7 | (sim 0.79) | best Historical Fiction 1.0
+     3. Middlesex | Jeffrey Eugenides | 9.4 | (sim 0.76) | best Historical Fiction 0.953
+     4. The Game You Played | Anni Taylor | 14.3 | (sim 0.76) | best Mystery, Thriller & Suspense 0.992
+     5. Trust No One | James Rollins | 18.6 | (sim 0.76) | best Mystery, Thriller & Suspense 0.97
+     6. A Tree Grows in Brooklyn | Betty Smith | 9.4 | (sim 0.75) | best Historical Fiction 0.884
+     7. 10 Rules for the Perfect Murder | James Patterson | 13.2 | (sim 0.75) | best Mystery, Thriller & Suspense 0.953
+     8. THE AVA MARTINEZ THRILLERS: BOOKS 1–3 | Bill Bennett | 10.2 | (sim 0.75) | best Mystery, Thriller & Suspense 0.945
+     9. Lock Every Door | Riley Sager | 16.1 | (sim 0.75) | best Mystery, Thriller & Suspense 0.941
+     10. The Dark | Emma Haughton | 11.8 | (sim 0.75) | best Mystery, Thriller & Suspense 0.94
+     11. The Hours | Michael Cunningham | 8.8 | (sim 0.75) | best Historical Fiction 0.862
+     12. Nasty Little Secrets | Gabbie Hanks | 13.2 | (sim 0.74) | best Mystery, Thriller & Suspense 0.913
+   radar Project Hail Mary: [200] Historical Fiction 0.000 | Fantasy 0.123 | Mystery, Thriller & Suspense 0.984 | Biographies & Memoirs 0.000 | identical twice: True | 38/40 ms
+   radar Dune: [200] Historical Fiction 0.000 | Fantasy 0.667 | Mystery, Thriller & Suspense 0.159 | Biographies & Memoirs 0.000 | identical twice: True | 39/39 ms
+   radar Ender's Game: [200] Historical Fiction 0.000 | Fantasy 0.546 | Mystery, Thriller & Suspense 0.000 | Biographies & Memoirs 0.000 | identical twice: True | 38/39 ms

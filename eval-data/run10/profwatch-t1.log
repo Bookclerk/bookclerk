@@ -1,0 +1,6 @@
+   4.2s reference=0 (None..None) profiles=[]
+  18.2s reference=0 (None..None) profiles=[('user:1', None, None, None)]
+  36.2s reference=64 (05:45:37..05:45:37) profiles=[('user:1', None, None, None)]
+  37.2s reference=192 (05:45:37..05:45:38) profiles=[('user:1', '25615d98874f3617', True, 4)]
+  52.3s reference=192 (05:45:37..05:45:38) profiles=[('user:1', '25615d98874f3617', True, 4), ('user:2', None, None, None)]
+  65.3s reference=192 (05:45:37..05:45:38) profiles=[('user:1', '25615d98874f3617', True, 4), ('user:2', '3f15495799d90112', True, 4)]

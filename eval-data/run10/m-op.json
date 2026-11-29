@@ -1,0 +1,88 @@
+{
+ "who": "op",
+ "taste": {
+  "state": "no_taste",
+  "profile_revision": null,
+  "built_at": null,
+  "up_to_date": true,
+  "calibrated": false,
+  "library_prior": "on",
+  "uses_library": false,
+  "axes": [],
+  "unplaced": 0,
+  "excluded": []
+ },
+ "taste_status": 200,
+ "profile": null,
+ "radar": {
+  "Project Hail Mary": {
+   "first": {
+    "state": "no_taste",
+    "profile_revision": null,
+    "calibrated": false,
+    "axes": []
+   },
+   "second": {
+    "state": "no_taste",
+    "profile_revision": null,
+    "calibrated": false,
+    "axes": []
+   },
+   "ms": [
+    4.16111946105957,
+    4.053831100463867
+   ],
+   "identical": true,
+   "status": [
+    200,
+    200
+   ]
+  },
+  "Dune": {
+   "first": {
+    "state": "no_taste",
+    "profile_revision": null,
+    "calibrated": false,
+    "axes": []
+   },
+   "second": {
+    "state": "no_taste",
+    "profile_revision": null,
+    "calibrated": false,
+    "axes": []
+   },
+   "ms": [
+    3.7965774536132812,
+    3.859996795654297
+   ],
+   "identical": true,
+   "status": [
+    200,
+    200
+   ]
+  },
+  "Ender's Game": {
+   "first": {
+    "state": "no_taste",
+    "profile_revision": null,
+    "calibrated": false,
+    "axes": []
+   },
+   "second": {
+    "state": "no_taste",
+    "profile_revision": null,
+    "calibrated": false,
+    "axes": []
+   },
+   "ms": [
+    3.9992332458496094,
+    4.059791564941406
+   ],
+   "identical": true,
+   "status": [
+    200,
+    200
+   ]
+  }
+ }
+}

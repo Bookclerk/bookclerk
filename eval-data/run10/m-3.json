@@ -1,0 +1,1601 @@
+{
+ "who": "3",
+ "taste": {
+  "state": "ready",
+  "profile_revision": "3f15495799d90112",
+  "built_at": "2026-11-29T05:46:40.112054210+00:00",
+  "up_to_date": true,
+  "calibrated": true,
+  "library_prior": "on",
+  "uses_library": true,
+  "axes": [
+   {
+    "id": "ax_90cf238671",
+    "name": "Historical Fiction",
+    "profile_name": "Historical Fiction",
+    "renamed": false,
+    "importance": "usual",
+    "strength": 0.98449516,
+    "confidence": 0.7903226,
+    "books": 10,
+    "provenance": "library",
+    "works": [
+     {
+      "work_id": "1009007f-4fef-4adb-a312-53dff368e571",
+      "title": "Where the Crawdads Sing: Reese's Book Club",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "1869806a-ad26-4634-b80e-1820140c1491",
+      "title": "The Book Thief",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "3771ca97-5ad2-4a82-b397-52eb69fe37af",
+      "title": "All the Light We Cannot See",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "567775cb-1bef-4092-97b2-76be0890e3a8",
+      "title": "Tomorrow, and Tomorrow, and Tomorrow",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "60bd47c6-d93d-453c-9317-08b780428633",
+      "title": "Pachinko (National Book Award Finalist)",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "625352a0-f221-447c-99ad-adc46fc08298",
+      "title": "Lessons in Chemistry",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "b114f38d-2c8d-4c34-83bf-97669f14abdf",
+      "title": "Circe",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "d71d01a4-48dc-4f06-84d3-7be801750360",
+      "title": "The Midnight Library",
+      "evidence": [
+       "household"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "ax_efcb24f3ea",
+    "name": "Fantasy",
+    "profile_name": "Fantasy",
+    "renamed": false,
+    "importance": "usual",
+    "strength": 1.0,
+    "confidence": 0.7716895,
+    "books": 9,
+    "provenance": "library",
+    "works": [
+     {
+      "work_id": "39633704-4658-4be2-a6da-b133e0628023",
+      "title": "The Hobbit",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "a36fcf3e-b55b-436d-996a-5b6f8ada178a",
+      "title": "Fourth Wing",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "b3fe4584-5681-49b3-aef8-aeeac43eeb49",
+      "title": "Ender's Game",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "bc5a1c51-53d6-456f-8311-a9ed65b9621a",
+      "title": "Dune",
+      "evidence": [
+       "household"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "ax_4696cfaa8a",
+    "name": "Mystery, Thriller & Suspense",
+    "profile_name": "Mystery, Thriller & Suspense",
+    "renamed": false,
+    "importance": "usual",
+    "strength": 0.8320503,
+    "confidence": 0.7777778,
+    "books": 7,
+    "provenance": "library",
+    "works": [
+     {
+      "work_id": "3b19d9ef-3909-49c6-be24-cc9316ffbfe2",
+      "title": "The Martian",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "6213eac9-9b70-4883-a1e9-6a6c59bc74a5",
+      "title": "The Silent Patient",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "72dbfe93-d6e5-4f89-b4b4-ba140a7878ee",
+      "title": "And Then There Were None",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "ba84d088-3150-4faa-b968-c4c1a08e7ecc",
+      "title": "Gone Girl",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "c2fe680f-2203-491b-a3ce-90c9a89394e4",
+      "title": "Children of Time",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "e1331585-717c-4356-bef3-be4d43aed253",
+      "title": "Project Hail Mary",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "f07739e3-6940-4f40-9f8e-e877414be261",
+      "title": "The Girl with the Dragon Tattoo",
+      "evidence": [
+       "household"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "ax_152877b8c1",
+    "name": "Biographies & Memoirs",
+    "profile_name": "Biographies & Memoirs",
+    "renamed": false,
+    "importance": "usual",
+    "strength": 0.8320503,
+    "confidence": 0.6666667,
+    "books": 4,
+    "provenance": "library",
+    "works": [
+     {
+      "work_id": "26334075-f0c2-4caa-a55e-b9fa678048f3",
+      "title": "Atomic Habits",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "2ce10a9d-f476-4fc0-83bb-ab297a80ae0b",
+      "title": "Born a Crime",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "323f80dc-46f9-4976-a7e2-8d7df4f43a25",
+      "title": "Sapiens",
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "a8ed512c-5404-42ab-b525-a0cc7bdfc7e9",
+      "title": "Educated",
+      "evidence": [
+       "household"
+      ]
+     }
+    ]
+   }
+  ],
+  "unplaced": 0,
+  "excluded": []
+ },
+ "taste_status": 200,
+ "profile": {
+  "format": 1,
+  "revision": "3f15495799d90112",
+  "space": {
+   "model": "@embedder/bekko-a8m",
+   "revision": "a5588897d5b08ecc0617e3e29ad9d5c8",
+   "packs": "",
+   "text_format": 2
+  },
+  "calibration_version": 1,
+  "reference": "91f7ed57a7a61dde",
+  "axes": [
+   {
+    "id": "ax_90cf238671",
+    "name": "Historical Fiction",
+    "members": [
+     {
+      "work_id": "5929065a-ae7a-5a44-b064-fdcf5c718eed",
+      "weight": 1.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "98a4fbd4-0258-5ef8-94b2-1085270aca32",
+      "weight": 1.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "1009007f-4fef-4adb-a312-53dff368e571",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "1869806a-ad26-4634-b80e-1820140c1491",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "3771ca97-5ad2-4a82-b397-52eb69fe37af",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "567775cb-1bef-4092-97b2-76be0890e3a8",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "60bd47c6-d93d-453c-9317-08b780428633",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "625352a0-f221-447c-99ad-adc46fc08298",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "b114f38d-2c8d-4c34-83bf-97669f14abdf",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "d71d01a4-48dc-4f06-84d3-7be801750360",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     }
+    ],
+    "centroid": "e18a923b60c1183c531f74bd59fb9cbd62f50c3b7df7c63d237b42bd2ef226bc566847bd05c392bd5a8102bda651a4bba10da5bd2503053cdea0333d49ae2e3c0b48cfbd4b2a64bd3ea00abdbf2eb0bc82b068bde4c771bd96c24abd4f5ac8bdd70b48bd550ea4bd23d698bd85bef63c749bc5bc5b5a153d13692ebc6a80883d1a473abd7dd69a3ae136923dd61506bd2ad767bd2d6c1ebcbde6f23d835084bc7fc8c63c9c7b7abc495766bd8896fbbc4051e53cb4120f3df92c62bc4371cebd62a39b3d985799bd789bcb3d8db5b33db209f53c310bc83cf53334bd0ac98a3d31c66dbd189ab4bd1c7b7fbd4059f3b844bd5ebd70b90fbdfe8c953dad6e013d142aaebc4d5834bd3c5a173d3d34c8bb9685ea3ad62268bd5f912fbcbd9de43ca3a17fbd4d8cd7bc51e360bc1357c4bda2e73cbd3a9b593dca4b68bdcb1c8ebdbb75983d2cd9ce3b02c3f33b7ca51ebdb0e236bda439473db6754dbd75f39d3b615665bcfb79973a4cbc663b3b5d8cbde84945bca74f25bd1ad52b3cce33ef3c71b4b3bc63ac363c5648b33b6cdf363d5fa90b3d8f4504bc37b1ab3cbd95a4bcae6277bd4793d2bcf2ee31bc6e2dc53b28c3d1bb61dfb2bd4e2b9c3c67d497bc5b4082bde84f3fbd02787b3d4423f3bcb7bedebcbc0e3e3d3974513c8e47eabcb90c723b6dac20bc97511bbd1fa6a93c574804bd46832ebd41dde83c174382bde03f8f3aa3e9dfbbec82d63c20b39c3c6d0361bd9e3bcbbc60fe46bcce4d1dbd55f70a3c99130ebc3cd8c9b9529fe3bdc1f792bc3fc32cbd5007fc3b4e99fdbcc17057bd40f537bc57de5dbd26b68d39b640a2bcbe3eb6bc1fba313b387212bd9099553dcc820b3d389a1d3ba176de3cc621793ce08bf5ba209f263ce4e1b9b81124363de29b453c373f4cbde8e9e93cc999983c7eb286bd7e4e4fbd256566bd395f53bdd4b8d3bb2b04803cb5dba83d5c7701bd061d89bdaf2b09bcd84395bb4f14f9bcddd599bab58901bdb245afbc0a8e2ebd173d0a3c21e794bc59cfcd3c5621adbc90115d3c62ac05bb8d91bbbc704a01bd37ab613ced45753c67c490bd6cca42bc6bd6003c97952c3ce645cdbd5cca183cf50014bcbd752abd375da1bc99679cbd135b59bc66d8cf3c5e5e503c5fe7da3c0f0b8cbddd0d34bdd318dfbb3d07afbdfbc89f3c88db353d5184cbbcd49dd7bc38fbffba4b7b323d377420bd29a009bb382a0d3d13b9da3b10fa03bd650946bce0e52abde8f5ad3d842350bde5b74fbd5d0f89bbb3dd6ebc4993ebbbb7b807bdaaf099bdcf1fb13d2fc820bdc39904bd11ce02bdd2ee8cbdb57430bdc4832bbcc73693bb7b18a1bbab33a8bd46c30a3c282dd13c930c34bc28e7073b305f89bb132fedbc86c7d33bb01cecbc52b7aabca7b9b63c4dce7c3d6938f4bc8811e93c5f9020bde3bc0e3c3b8b6dba3808d6bbc3ac5dbbc174613c53dfa23ced40e0bcdd45dabc3fb88b3dd7ac953c524c8abd68d35bb34b4ecabcaeda6f3cd09633bd11bcfc3bbe93fdbc81ce7f3c8ad6663c45ffbfbc226eec3c612b673d1f6d2e3caa07463cd666223c20348dbc23d07abc10dc96bc4f55aab77bd1dcbcd57bc63cb13bfa3c14adfabc6a513e3c5e2ba3bdb4c4203d87a397b4863510bc23e4393bdea3fdbc06a3893c61ba93bba9a297322e9650bcad0dfa3b36f341bd73c086bc0bafed3993e2c8bb14dbf03c1f198cbbf5cbdbbcb911533d56efc5bc696336bcd661663d1856d0bcdd020cbdf8042fbcc26d62bce300debca47559bca2020ebd541614bdd20fc1bd84e8313c2c0f57bc4338713bfd9a613db10ff5bcb8b0bbbca0dc003cdfe8a2baaa3f2e3b82ba54bda38bbfbb8957e83b2d5cacbcd858a7bc468c5abd2a3c5cbc1de203bc093dca3b86d1d9bbf8cb893c526768bcb09892bdeccdba3cc98f243d8ac90fbcc52a28bc97d028bd3bfe8bbcfa61b83a19bb60bd267755bc9a334a3d4e12e23ca6a3eebcd79e29bc70381cbdcbf849bcd4ad8e3c83dc0dbd05d712bdb00b36bcf038ce3c72fdf53b635ace3b921324bd0298773c36ac9e3d340bccbc1a4156ba57de0b3c9ddd06bc53ed76ba10978a3c0e688c3bdbdf54bc41350bbc14b2b03b1e5171bccc5157bdbad616bcb711e1bc4b1b703c3a9c86bd3fb251bcab57b5bc",
+    "mass": 7.0,
+    "near": 0.767356,
+    "far": 0.60800755,
+    "strength": 0.98449516,
+    "calibration": {
+     "own_inside": 0.767356,
+     "own_held_out": 0.68373656,
+     "own_expected": 0.6892038,
+     "own_lowest": 0.5960404,
+     "reference": {
+      "count": 192,
+      "p50": 0.35204878,
+      "p75": 0.42667568,
+      "p90": 0.60800755,
+      "max": 0.7550475
+     }
+    }
+   },
+   {
+    "id": "ax_efcb24f3ea",
+    "name": "Fantasy",
+    "members": [
+     {
+      "work_id": "b6b8e133-7072-5861-a0b4-69b1e9701edd",
+      "weight": 1.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "d50dc283-90c1-54d7-8412-eae7e229eddb",
+      "weight": 1.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "39633704-4658-4be2-a6da-b133e0628023",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "848f876c-21f9-4d22-9dac-344d80fc7baa",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "a36fcf3e-b55b-436d-996a-5b6f8ada178a",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "b3fe4584-5681-49b3-aef8-aeeac43eeb49",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "b99b4f98-7ea1-4d7c-b193-ccc7ab0e5836",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "bc5a1c51-53d6-456f-8311-a9ed65b9621a",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "c1da48e0-0ed4-4c09-b731-dc6ec958d095",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     }
+    ],
+    "centroid": "e200afbc505daf3bd7c175bc773fb6bc58ad583dfc5e1abd89d1293d15b329bdc4671ebd27270bbd934170bd9e82aebd3a0797bd307e293d8859683c85b92b3cb71b98bdf441ecbd43bc95bd769412bc1e1926bde453ca3b23b1f739eba58bbd506ac3bc598ac0bdbdfe9abdeaebbabb1ce1593d134b313d5a0184bd4e1a323db6163fbdf2ba54bc4187d03dd55fdebcc266abbdda4147bd6666c63d53ced23c7086473d330ff63c9aff37bd953b11bcbfc84ebbb7551f3c8aca443d28c5eabd85acd13d03d4cdbd16347cbc53b2ae3c5ffe2d3d9a02dabb74faac3c1e48503d36593abd91ab18be51b97ebd78e38a3dc52515beb861a0bde050d03c00ec22bdfc7869bbedb7b5bca2a2f73cfd5b2cbd5376acbc2e63b4bd09326dbbd768b9bb26e831bc96e63ebd37bffbbc9ba568bd7945c83ce889d7baccf345bd79d0c6bcfcc2313d62613bbd1017c73ac5d638bc056985bd42bc46bc3941a6bc7fcc533cac6062bde2c3693cfd97133c09be32bdd4db883d0cae74bd5307edbb6493d83b8a06ffbce810a23cb3d5ad3c0218b23c9b62053d505ba03cd357103d54260ebcdc124b3ca2e2cebce9ab1c3c5b2d3a3c263deb3c2ff198bd12b5483c07b884bdfe0b823b2a9cc1bdfc19763c68afa0bc0590d1bd37bbb83d3d9f28bcd8bddfbc4bc7b7bdc20b6abcdaa731bd5278953dd1fd8cbde9d0cfbcb8177ebc51bb7fbd5a7f87bdb7e557bd55c3473da3b9223b5e034bbd055147bd2a81c0bc2674fcbc3f3fa0bdbab42b3d33afe7bcfe7ad9bd631055bd4a65e7bc8756903cccceb63b562d2ebdfa11873c3fb750bd3f250a3ced8c23bb028767bd2d274fbd4f03e93cdf03c43c5d36833bb2ac19bd73c0573d34b908bdcbf821bdf36831bdd48eb2bc68d8b03de46dafba7f7847bd5418fb3b4dec0cbcf64ddfbcdb6111bdd5b4e2bd97965dbd1b2d0ebdc60ef93ccf9519bc28e1ca3a72708ebd3f45e4bcb4d07bbd5767c63c13b7833cb4444ebd5fad693de0e374bcd275023d68d88abb8a3a00bd95611c3c1781d1bba686aabcaeed06bd3f3ef0bc8e59e53cfdc934bcca66cebcaf1b94bcbb584cbcab5fb5baafc798bd74130c3d457bafbcd0261ebd8febf4bc30c788bc59b7763b163acd3c8abf29bc4c079e3c2dd364bc4b31adbb38664dbdf5e936bd475d3f3d95604dbc497d58bdaca4153cb704d9bba7ec79bc091162bd76cd3bbdcd9e943bf681df3c4c8974bdf7df77bc394c75bde27e1f3deb71e4ba79baa4bcef3f93bc967afebca903793c2d8e18bdac766ebccfd79b3db2aef0bb8a5e353c159945bce30957bdf1ee8fbdf0d7af3cb7bf983c3c7f423de74983bce67f0e3c865d213c0b1505bdb59c0cbc18aaeeba23d5ea39d04f2fba6ff93cbdcbf450bc87a1afbc65d1c03d93aa08bd4210d23ccfa62abdcd8d11bccd770dbd824c66bc95d5d3ba694bfa3ce10515bcf0be3fbc559035bd6d7b293dc597803ccef38bbc59a562b3de15e63b970a80bbd2b190bc276deb3c430a813c36cd303d6c5094bbcdcf30bbd90820bc3a23ed3c4651e7bbeb7269bcd0663e3c2416113c25a0e8baa33a16bca52ca4b7962224bcdfc1dd3cccd5523d48e6053c13cf3d3d9f6021bd05b6113def5c92b4e8662cbd938370bc271cde3b63d391bcb6a6a53c58b97e32ad0d7c3c6dacb2bc4f7604bdefe5253dbbac9ebc467a93bc881b483dc3ce60bc40fb1fbc7e39503d0acb6bbc6351303c1e29a33d46f1083dd59d00bdc42a71bd4cb0223db44b3bbd25052cbdbe1381bdb36637bdc69f4ebddb8c1bbc86ca7fbcaffd02bd6c6b5e3dcd588a3c1829393c10edbdbc54252f3cba54f1bc51ff6cbdd2e147bc0e6a9f3cd19c96bc73a445bced843abc844cb43a6985bc3acc82613d2def473c231ecc3c9732ecbca15e20bdd3d19dbb65279cbb5c4e58bdbe1ed63ceceb7cbd0347383c293ee0bc05a50bbb9c8167bc6d849c3b3981af3c11730cbcd8dd2bbb75e961bdecd1163c0940593b4e4594bc74b65abda5bc16bdfff63cbcf3ed363dad35babdbcb316bb79a8a03b386d793d32e3373c1d51283d38cf5dbd0a5a2abd84e020bc76f901bc437d263d3840f539bb8ce5bcf38704bdd31804bd05652ebd0e54c1bb88e256bcd1a1bb3c8c374bbd05ce02bce474f0bc",
+    "mass": 6.5,
+    "near": 0.80773634,
+    "far": 0.49928495,
+    "strength": 1.0,
+    "calibration": {
+     "own_inside": 0.80773634,
+     "own_held_out": 0.7368809,
+     "own_expected": 0.7425011,
+     "own_lowest": 0.6139882,
+     "reference": {
+      "count": 192,
+      "p50": 0.30811,
+      "p75": 0.38515988,
+      "p90": 0.49928495,
+      "max": 0.6968152
+     }
+    }
+   },
+   {
+    "id": "ax_4696cfaa8a",
+    "name": "Mystery, Thriller & Suspense",
+    "members": [
+     {
+      "work_id": "3b19d9ef-3909-49c6-be24-cc9316ffbfe2",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "6213eac9-9b70-4883-a1e9-6a6c59bc74a5",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "72dbfe93-d6e5-4f89-b4b4-ba140a7878ee",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "ba84d088-3150-4faa-b968-c4c1a08e7ecc",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "c2fe680f-2203-491b-a3ce-90c9a89394e4",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "e1331585-717c-4356-bef3-be4d43aed253",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "f07739e3-6940-4f40-9f8e-e877414be261",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     }
+    ],
+    "centroid": "e4b75a3d3efb25bc801f68bd30955fbd288cf5bca62ff7bbbcb4acbb56eaf7bc0540bebde100d8bc929f9abda28e7abb928089bd4d48133d48a1d43c1db4833cc51cd5bc68c094bd909473bd29e926bd2e16b2bd381453bc98a60e3bc98b77bdc052d1bcdf3ab0bdc989d6bd00d085bb3da5d03cac52cd3c4365713bf450c73da8aa84bcd2762cbd1792943d2c083ebd9bcb87bd8b36a8bb495d8e3d02a7eb3cd203be3907e2b23de33d343b3ec74ebc083fbabc62856d3d6ab350bd26ceb2bd9a9e2bbd5f78cebd5bfc813dc403cb3d3f8efd3c06a494bd49950b3c386a773d6cad88bd2074e7bda17fbdbd91991fbd2b99dabd90df98bb69508ebc9c8e823cf98739bcbb25e4bc86970a3dd75089bc0a800abda4aa55bd4e27643c9f021f3d1b7458bb1e6cb3bd7cd50cbd7ede193c5953043cfc6a033d9b8dbebcb53c46bd5fb45e3dcba3c7bc64defebb7ee66b3cf2467fbdb1117f3bb22383bc4a5aa9bcefce31bd5be1f33cb663473cc91b103c74f258bd0b8044bdcdcc093c50313d3bf7de51bdcef3293c53ab813c39b1643de05b3c3da1420dbd3d9c99bc50b9ad3a4960febba379ccbcf8c3553d656730bd69f77b3c172ae0bdfa2a463cd8e207bdbfdc51bd14d53abd6e382f3d5b38f73b1041f5bb40e91c3d1bb62d3c1d9e11bddd407fbc302fc9bba9e86abd90e0793c6dedfcba25a590bc4004543b1f9095bd11e7cebc4f4911bdd5ba9d3d8277253dbc5c46bd7f3d9dbd1d473ebc204f16bc99dd01bd756d25bc46e0373d51aa02bd6c2e21bd98279abc63f657bcc4afa43b43276abd80b4c83b809b22bde1d5e0bcc7b3153c1c285d3b0ff43ebdb6d902bd4fd0373d4543153b360bc43c29be003ddb946dbd28c7ae3baa1c723c411267bd5c1ecf3cc9ddba3c48c91dbd90ffbc3c4c19043c86ecf1bcc3f421bd4406a5bdccf5f1bc7f551ebde04a5b3d22f436bc7d36ec3c2aa554bd49bfbabd50a8163cc2bc82bda3696fbddf5a7ebc1d447ebbdc570dbd1926f63a86b850bbcbae813c2438acbd4a2375bdae8d11bd429d12bc7c133fbdd07ea1bc0d2041bdd62853bd49dcaa3c1f633d3d8d84003da0b8fabcb0249f3d61eca1bce4e48cbd2bb4fd3cb72988ba9b828cbcc2f1c93ceed3353d9b8803bcebec85bc0d5f96bc6c5aa0bc475e8abdabc3b63c2768173dd59628bd696c27bd2ba144bc0a5647bd1dba743c5e8b8f3cf18f233b4b4196bc16e083bd05606c3cd1f21fbdb3594d3cfe1e28bc15192dbda328293a937f843b95a8e93cf10132bdb8f361bd03f66e3c8c2e36bd1b4d3e3bb71892bcdefb2bbd05f502bd8bc53bbdb90d4b3d13da62bde7399ebd66be473c958fc23cb1c42ebd312677b80870babde6553bbc573dec3bb8efabbb6ccc543c073984bba0ca0b3dfd4ef2bc51a4083d34005d3beb8737bde38251bbf44b7cbc75446cba06911dbdd73ec83c6f9c6d3c2a6312bbe1401e3dac4867bc05c40fbc9bd067b38c4e073c3cbc203d52baf7bc824b9abb166d21bdff16d83b2f38413ba6029bbcd7e5fd3ccd62fa3b9258f13a70068c3c875152ba910c12bb46e247bcc4eedabcf171a5b767906f3c202a843ce8c6813d1a6f2b3a0f86023d49a41abd8e17003d954092b41f74fa3ab4a2b93c42e896bc760e953cd10113bb5bbf9332d99fa6bc6599b63ccc59593c2737debbce42b4bb2a44d2bc6081f53cac0d9d3b8f2987bd5759053df14938bd36cba63b19b0113cc28bb03c2ab713bcb56402bd2916243da20820bd927424bd02f4acbd91fd9dbc7e260fbd9d00e23c5985483ba5403c3cefda9a3d2866f3bcd7165db912c128bdd75b25bd222ab3bb3fb941bddd30da3bc2ba863c2de2f83b0de6e5bc6cc2c4ba59ad75bc2e189cbc5888883c87d6e1bc160e0ebc44fa26bdf8a363bd02c0593d0579d73cb5329c3c007393bc2bea4bbcc80710bd0e54fd3c1f1d41bdcd9e97bc649846bc893c46bc9502b7bc4239c7bce2e380bccaeb8fbc2e50863c37a0bebdcd1933bd5cd069bcb868423dec88d93c26f73ebd39a02abc1ee09a3c96485a3c9e477ebcf2a3773d45c7b83c420476bc2161563cc82712bca5b1013db2f8e73bd67dd13bc0d9143d0ef059bd18b519bd269e0abd04d3c2bc2046853cd41468bdc3f7283d6460d0bc",
+    "mass": 3.5,
+    "near": 0.76404434,
+    "far": 0.47673118,
+    "strength": 0.8320503,
+    "calibration": {
+     "own_inside": 0.76404434,
+     "own_held_out": 0.66825527,
+     "own_expected": 0.6747967,
+     "own_lowest": 0.4764444,
+     "reference": {
+      "count": 192,
+      "p50": 0.32142055,
+      "p75": 0.40348697,
+      "p90": 0.47673118,
+      "max": 0.60928154
+     }
+    }
+   },
+   {
+    "id": "ax_152877b8c1",
+    "name": "Biographies & Memoirs",
+    "members": [
+     {
+      "work_id": "26334075-f0c2-4caa-a55e-b9fa678048f3",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "2ce10a9d-f476-4fc0-83bb-ab297a80ae0b",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "323f80dc-46f9-4976-a7e2-8d7df4f43a25",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     },
+     {
+      "work_id": "a8ed512c-5404-42ab-b525-a0cc7bdfc7e9",
+      "weight": 0.5,
+      "evidence": [
+       "household"
+      ]
+     }
+    ],
+    "centroid": "b16ad53caee325bd121ccdbdcdf44fbd0d5f20bd8f3c8c3d1c8194bc3b6501bd708e14bd7fb737bd120c3b3d11383fbd7e32fbbc8e645bbdb48e683d0f8b9c3cb31d6cbd35224fbdca521cbded9e84bc77df9fbdcf3a6fbd33722a3b51392fbdeab7b1ba94e5d3bcb81377bdb3c7883d4e99ee3c2064ba3c2d3d443c18df613d5721a1bdab2f6bbde44b01bd5efc58bd6816ab3c7771aabc8087193e20701ebca8e144bb44b19abd66438cbd56e258bd52e1ef3a438a0e3d0e8e8dbcf15d98bdd7f331bc1c72aa3ccc94153da2d343bc8ebe273dc527e1bb5d824cbccec6793d00ff9cbd85db08beb819fcbcfc1a05bd817a5fbdd7c66fbd25a5203d90e3dcbae9430cbd5dbf08bde70b2a3ce52c7dbc020ddd3c4cb896bd2703943cec9801bd2b80693c0a113ebd2e1b383c0d2f96bc3f673e3c38c6fe3c7abe2fbdef27c1bd8756993bb24c84bc3cfdee3c483deabcc3b63abdee68c8bc2437f0bc06b0173ca7c28bbc0a4593bd601c81bc486e83bddbb24cbd127044bd9e9912bdda96893c5669033d7d46eb3c7df583bdb456f33ca33c1b3da15bb5bb7f293d3c5acb70bcc7842abdf6164abc9ba382ba2787133b87bd09bd93bb0cbdeccc0cbc642c53bcbcecd83ca6c6a4bcaf56dd3c44d12e3d437527bd971ca83c3083e2bc8591a23cfd31c93cc07d093dd1033c3c16eede3cb24f86bd5669e0bccba8a2bc8f4853bdb32f4ebc8a94523ccdc5bb3ce5d2c23cd49429bd7e1925bda05d4dbd06386c395d0c0bbc1fd1febc2dab18bd7196babc7c340dbd589f31bdf4ebb6bc0263ec3c041c74bda14aa3bcc1216bbd054bfc3cbd6483bdc48d863ce178743cd5d526bdb05773bbde352bbc0f6bde3cbe27933bcc2f023da40ea6bc2c56f73c995cfabc678eb93c955f30bdbc3d1dbdb5b98a3b3dcd17bc1746803c496ba6bc8a4c90bd39d8c9bcebc16fbc4bbf20bde442693ca0071abcc459d0bca02342bd793ef9bc935521ba0b0e5cbc2ba1733ccecc56bb039ca3bc5e673abd543421bd1dc4473d252e02bdcbd839bd0064263c4f83b8bbb1144ebcc0c2213d40c5f9bb8fe2afbc14268cbbad67f33c4301ca3bb63c86bd4539c73c2348173c66e109bd64c4e8bc3303c5bb78fe3abdbc46093b4dae123b8beb2b3d80b06ebdc8fe01bd8946f5bc848d96bd69c3843a633728bb9d1effbc53ca16bc5d8c873b08819ebc1ab4c23c8dd789bd94d57fbd745c3abdd82f92bd4970f0bb6b06d8bc140969bc97d9c73c1cb51ebdb251efbce2e0f6bb5b710fbc583314bdb3b941bcfc81803d93c8b4bc9c9e43bdb2d916bd41710abd1817cebd98270ebd74e00c3da617c9bbd3b252bd570d0a3d0657083d01f82bbd48eaa93c048d4bbcac68903c9574e0bbd9cee3bcf1c204bd00422b3d1d746d3ca29281bbdb05ab3b4af9d83c2040ef3a84f683bd8004b6bcbc8abbbb191871bdc1f068bc8ec7bd39694b72bb03953d3d32ade3bc9870afbc44845bb3af20cfbc39de8abc238aabbc53ed5a3bee0b18bd1f53033d5c6666bc0e65f8bc8c65cc3cdb77be3cf7303abbb60a183bc2dd9a3bbacc01bdd0f95fbcfb65e7bcf9cba3b77f27993c75a8303a7c27173c63343f3b41a06e3c8d809dbdd35b3e3d8af992b4722b833b694a58bc4e30ff3a2202923d2ab9a8bcfa2b753260cc73bcedb891bccdd14fbcd725373cb90c933c9e87103c8a7a073d81a19abc81bccfbc598dee3c20d661bd5c79973b78d9893db9e3b3bc5dc3b9bc605beebc78a3863c8c1191bc88191fbde95c06bd4217e4bc664fc1bc8612cc3c24c425bd9f1f453dcf68be3da14229bc5281e9bca996683b9db009bb5ac3c2bce03dccbcc69efbbc5483983c27235b3d19844abda9dce1bb818b623cea5e55bd4c3b08bc35e9e73a001028bde1c7feba9f631dbdb43d9f3cc34e4c3caae624bdc616113bc15a0ebdadb360bc39c289bc3b33b8bc444690bbbd7e03bc05938ebcb24217bc0d165639608b3bbdc5b325bd594e413bce0d8abddd2c00bdf633f2bc04502f3d7c9113bb5474c3bc602e93bcf0998b3db6434f3d95a582bd83162e3c2f4f153d2701c33c562e9a3c9096a5bb4913723b5c59b1bae197a6bcbd88403cb3cfe53c3db38a3c3d263cbc3b4704bc2ddee7bb8d34f0bc510956bd23f5f43b",
+    "mass": 2.0,
+    "near": 0.70965874,
+    "far": 0.43743107,
+    "strength": 0.8320503,
+    "calibration": {
+     "own_inside": 0.70965874,
+     "own_held_out": 0.45438582,
+     "own_expected": 0.4784875,
+     "own_lowest": 0.34870434,
+     "reference": {
+      "count": 192,
+      "p50": 0.33929935,
+      "p75": 0.39893028,
+      "p90": 0.43743107,
+      "max": 0.6101798
+     }
+    }
+   }
+  ],
+  "unplaced": [],
+  "seeds": {
+   "wanted": 30,
+   "with_vector": 30
+  }
+ },
+ "feed_rev": "2026-11-29T05:48:01.512125167+00:00",
+ "similar": [
+  {
+   "title": "White Oleander - Abridged",
+   "authors": "Janet Fitch",
+   "score": 9.6534854888916,
+   "sim": "(sim 0.78)",
+   "best_axis": "Historical Fiction",
+   "best_fit": 1.0,
+   "reasons": [
+    "libro related to “The Midnight Library”",
+    "similar to your books and wishes (sim 0.78)",
+    "matches liked category (Fiction)"
+   ]
+  },
+  {
+   "title": "The Immortalists",
+   "authors": "Chloe Benjamin",
+   "score": 9.6534854888916,
+   "sim": "(sim 0.79)",
+   "best_axis": "Historical Fiction",
+   "best_fit": 1.0,
+   "reasons": [
+    "libro related to “The Midnight Library”",
+    "similar to your books and wishes (sim 0.79)",
+    "matches liked category (Fiction)"
+   ]
+  },
+  {
+   "title": "Middlesex",
+   "authors": "Jeffrey Eugenides",
+   "score": 9.371979069709775,
+   "sim": "(sim 0.76)",
+   "best_axis": "Historical Fiction",
+   "best_fit": 0.953,
+   "reasons": [
+    "libro related to “The Midnight Library”",
+    "similar to your books and wishes (sim 0.76)",
+    "matches liked category (Fiction)"
+   ]
+  },
+  {
+   "title": "The Game You Played",
+   "authors": "Anni Taylor",
+   "score": 14.32545256614685,
+   "sim": "(sim 0.76)",
+   "best_axis": "Mystery, Thriller & Suspense",
+   "best_fit": 0.992,
+   "reasons": [
+    "search",
+    "similar to your books and wishes (sim 0.76)",
+    "matches liked category (Mystery)"
+   ]
+  },
+  {
+   "title": "Trust No One",
+   "authors": "James Rollins",
+   "score": 18.60650553703308,
+   "sim": "(sim 0.76)",
+   "best_axis": "Mystery, Thriller & Suspense",
+   "best_fit": 0.97,
+   "reasons": [
+    "search",
+    "matches liked narrator (Simon Vance)",
+    "similar to your books and wishes (sim 0.76)"
+   ]
+  },
+  {
+   "title": "A Tree Grows in Brooklyn",
+   "authors": "Betty Smith",
+   "score": 9.412718677520752,
+   "sim": "(sim 0.75)",
+   "best_axis": "Historical Fiction",
+   "best_fit": 0.884,
+   "reasons": [
+    "libro related to “The Midnight Library”",
+    "similar to your books and wishes (sim 0.75)",
+    "matches liked category (Classics)"
+   ]
+  },
+  {
+   "title": "10 Rules for the Perfect Murder",
+   "authors": "James Patterson, Chris Tebbetts",
+   "score": 13.21397898197174,
+   "sim": "(sim 0.75)",
+   "best_axis": "Mystery, Thriller & Suspense",
+   "best_fit": 0.953,
+   "reasons": [
+    "search",
+    "similar to your books and wishes (sim 0.75)",
+    "matches liked category (Mystery)"
+   ]
+  },
+  {
+   "title": "THE AVA MARTINEZ THRILLERS: BOOKS 1–3",
+   "authors": "Bill Bennett",
+   "score": 10.244080948829652,
+   "sim": "(sim 0.75)",
+   "best_axis": "Mystery, Thriller & Suspense",
+   "best_fit": 0.945,
+   "reasons": [
+    "search",
+    "similar to your books and wishes (sim 0.75)",
+    "matches liked category (Thrillers)"
+   ]
+  },
+  {
+   "title": "Lock Every Door",
+   "authors": "Riley Sager",
+   "score": 16.073425793647765,
+   "sim": "(sim 0.75)",
+   "best_axis": "Mystery, Thriller & Suspense",
+   "best_fit": 0.941,
+   "reasons": [
+    "search",
+    "similar to your books and wishes (sim 0.75)",
+    "matches liked category (Literature)"
+   ]
+  },
+  {
+   "title": "The Dark",
+   "authors": "Emma Haughton",
+   "score": 11.791617631912231,
+   "sim": "(sim 0.75)",
+   "best_axis": "Mystery, Thriller & Suspense",
+   "best_fit": 0.94,
+   "reasons": [
+    "libro catalog search (“The Silent Patient”)",
+    "similar to your books and wishes (sim 0.75)",
+    "matches liked category (Fiction)"
+   ]
+  },
+  {
+   "title": "The Hours",
+   "authors": "Michael Cunningham",
+   "score": 8.83057804107666,
+   "sim": "(sim 0.75)",
+   "best_axis": "Historical Fiction",
+   "best_fit": 0.862,
+   "reasons": [
+    "libro related to “The Midnight Library”",
+    "similar to your books and wishes (sim 0.75)",
+    "matches liked category (Fiction)"
+   ]
+  },
+  {
+   "title": "Nasty Little Secrets",
+   "authors": "Gabbie Hanks",
+   "score": 13.216230463981628,
+   "sim": "(sim 0.74)",
+   "best_axis": "Mystery, Thriller & Suspense",
+   "best_fit": 0.913,
+   "reasons": [
+    "search",
+    "similar to your books and wishes (sim 0.74)",
+    "matches liked category (Mystery)"
+   ]
+  }
+ ],
+ "shelves_first": [
+  [
+   "On the wishlist",
+   "Iron Flame"
+  ],
+  [
+   "Finish these series",
+   "The Girl Who Played with Fire"
+  ],
+  [
+   "Similar to your books and wishes",
+   "White Oleander - Abridged"
+  ],
+  [
+   "Popular in Thrillers",
+   "The Lions of Al-Rassan"
+  ],
+  [
+   "Popular in Fantasy",
+   "House of Rayne"
+  ],
+  [
+   "Popular in Crime Fiction & Mysteries",
+   "Sons of Valor IV: False Flag"
+  ],
+  [
+   "Picked for you on Audible",
+   "The Dead Fathers Club"
+  ],
+  [
+   "Picked for you on Chirp",
+   "Blood Runs Cold (DS Max Craigie Scottish Crime Thrillers, Book 4)"
+  ],
+  [
+   "Picked for you on GraphicAudio",
+   "Alcatraz 5: Alcatraz Versus The Dark Talent"
+  ],
+  [
+   "Picked for you on Libro.fm",
+   "Hope and Destiny"
+  ]
+ ],
+ "radar": {
+  "Project Hail Mary": {
+   "first": {
+    "state": "ready",
+    "profile_revision": "3f15495799d90112",
+    "calibrated": true,
+    "axes": [
+     {
+      "id": "ax_90cf238671",
+      "name": "Historical Fiction",
+      "score": 0.0,
+      "strength": 0.98449516,
+      "confidence": 0.7903226,
+      "books": 10,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "d71d01a4-48dc-4f06-84d3-7be801750360",
+        "title": "The Midnight Library",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "567775cb-1bef-4092-97b2-76be0890e3a8",
+        "title": "Tomorrow, and Tomorrow, and Tomorrow",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "3771ca97-5ad2-4a82-b397-52eb69fe37af",
+        "title": "All the Light We Cannot See",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_efcb24f3ea",
+      "name": "Fantasy",
+      "score": 0.12264173,
+      "strength": 1.0,
+      "confidence": 0.7716895,
+      "books": 9,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "bc5a1c51-53d6-456f-8311-a9ed65b9621a",
+        "title": "Dune",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "b3fe4584-5681-49b3-aef8-aeeac43eeb49",
+        "title": "Ender's Game",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a36fcf3e-b55b-436d-996a-5b6f8ada178a",
+        "title": "Fourth Wing",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_4696cfaa8a",
+      "name": "Mystery, Thriller & Suspense",
+      "score": 0.9843707,
+      "strength": 0.8320503,
+      "confidence": 0.7777778,
+      "books": 7,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "3b19d9ef-3909-49c6-be24-cc9316ffbfe2",
+        "title": "The Martian",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "c2fe680f-2203-491b-a3ce-90c9a89394e4",
+        "title": "Children of Time",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "ba84d088-3150-4faa-b968-c4c1a08e7ecc",
+        "title": "Gone Girl",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_152877b8c1",
+      "name": "Biographies & Memoirs",
+      "score": 0.0,
+      "strength": 0.8320503,
+      "confidence": 0.6666667,
+      "books": 4,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "323f80dc-46f9-4976-a7e2-8d7df4f43a25",
+        "title": "Sapiens",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "2ce10a9d-f476-4fc0-83bb-ab297a80ae0b",
+        "title": "Born a Crime",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "26334075-f0c2-4caa-a55e-b9fa678048f3",
+        "title": "Atomic Habits",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "second": {
+    "state": "ready",
+    "profile_revision": "3f15495799d90112",
+    "calibrated": true,
+    "axes": [
+     {
+      "id": "ax_90cf238671",
+      "name": "Historical Fiction",
+      "score": 0.0,
+      "strength": 0.98449516,
+      "confidence": 0.7903226,
+      "books": 10,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "d71d01a4-48dc-4f06-84d3-7be801750360",
+        "title": "The Midnight Library",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "567775cb-1bef-4092-97b2-76be0890e3a8",
+        "title": "Tomorrow, and Tomorrow, and Tomorrow",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "3771ca97-5ad2-4a82-b397-52eb69fe37af",
+        "title": "All the Light We Cannot See",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_efcb24f3ea",
+      "name": "Fantasy",
+      "score": 0.12264173,
+      "strength": 1.0,
+      "confidence": 0.7716895,
+      "books": 9,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "bc5a1c51-53d6-456f-8311-a9ed65b9621a",
+        "title": "Dune",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "b3fe4584-5681-49b3-aef8-aeeac43eeb49",
+        "title": "Ender's Game",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a36fcf3e-b55b-436d-996a-5b6f8ada178a",
+        "title": "Fourth Wing",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_4696cfaa8a",
+      "name": "Mystery, Thriller & Suspense",
+      "score": 0.9843707,
+      "strength": 0.8320503,
+      "confidence": 0.7777778,
+      "books": 7,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "3b19d9ef-3909-49c6-be24-cc9316ffbfe2",
+        "title": "The Martian",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "c2fe680f-2203-491b-a3ce-90c9a89394e4",
+        "title": "Children of Time",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "ba84d088-3150-4faa-b968-c4c1a08e7ecc",
+        "title": "Gone Girl",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_152877b8c1",
+      "name": "Biographies & Memoirs",
+      "score": 0.0,
+      "strength": 0.8320503,
+      "confidence": 0.6666667,
+      "books": 4,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "323f80dc-46f9-4976-a7e2-8d7df4f43a25",
+        "title": "Sapiens",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "2ce10a9d-f476-4fc0-83bb-ab297a80ae0b",
+        "title": "Born a Crime",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "26334075-f0c2-4caa-a55e-b9fa678048f3",
+        "title": "Atomic Habits",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "ms": [
+    38.24472427368164,
+    39.823293685913086
+   ],
+   "identical": true,
+   "status": [
+    200,
+    200
+   ]
+  },
+  "Dune": {
+   "first": {
+    "state": "ready",
+    "profile_revision": "3f15495799d90112",
+    "calibrated": true,
+    "axes": [
+     {
+      "id": "ax_90cf238671",
+      "name": "Historical Fiction",
+      "score": 0.0,
+      "strength": 0.98449516,
+      "confidence": 0.7903226,
+      "books": 10,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "d71d01a4-48dc-4f06-84d3-7be801750360",
+        "title": "The Midnight Library",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "567775cb-1bef-4092-97b2-76be0890e3a8",
+        "title": "Tomorrow, and Tomorrow, and Tomorrow",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "b114f38d-2c8d-4c34-83bf-97669f14abdf",
+        "title": "Circe",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_efcb24f3ea",
+      "name": "Fantasy",
+      "score": 0.66712546,
+      "strength": 1.0,
+      "confidence": 0.7716895,
+      "books": 9,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "b3fe4584-5681-49b3-aef8-aeeac43eeb49",
+        "title": "Ender's Game",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a36fcf3e-b55b-436d-996a-5b6f8ada178a",
+        "title": "Fourth Wing",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "39633704-4658-4be2-a6da-b133e0628023",
+        "title": "The Hobbit",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_4696cfaa8a",
+      "name": "Mystery, Thriller & Suspense",
+      "score": 0.15888672,
+      "strength": 0.8320503,
+      "confidence": 0.7777778,
+      "books": 7,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "e1331585-717c-4356-bef3-be4d43aed253",
+        "title": "Project Hail Mary",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "c2fe680f-2203-491b-a3ce-90c9a89394e4",
+        "title": "Children of Time",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "3b19d9ef-3909-49c6-be24-cc9316ffbfe2",
+        "title": "The Martian",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_152877b8c1",
+      "name": "Biographies & Memoirs",
+      "score": 0.0,
+      "strength": 0.8320503,
+      "confidence": 0.6666667,
+      "books": 4,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "323f80dc-46f9-4976-a7e2-8d7df4f43a25",
+        "title": "Sapiens",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a8ed512c-5404-42ab-b525-a0cc7bdfc7e9",
+        "title": "Educated",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "2ce10a9d-f476-4fc0-83bb-ab297a80ae0b",
+        "title": "Born a Crime",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "second": {
+    "state": "ready",
+    "profile_revision": "3f15495799d90112",
+    "calibrated": true,
+    "axes": [
+     {
+      "id": "ax_90cf238671",
+      "name": "Historical Fiction",
+      "score": 0.0,
+      "strength": 0.98449516,
+      "confidence": 0.7903226,
+      "books": 10,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "d71d01a4-48dc-4f06-84d3-7be801750360",
+        "title": "The Midnight Library",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "567775cb-1bef-4092-97b2-76be0890e3a8",
+        "title": "Tomorrow, and Tomorrow, and Tomorrow",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "b114f38d-2c8d-4c34-83bf-97669f14abdf",
+        "title": "Circe",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_efcb24f3ea",
+      "name": "Fantasy",
+      "score": 0.66712546,
+      "strength": 1.0,
+      "confidence": 0.7716895,
+      "books": 9,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "b3fe4584-5681-49b3-aef8-aeeac43eeb49",
+        "title": "Ender's Game",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a36fcf3e-b55b-436d-996a-5b6f8ada178a",
+        "title": "Fourth Wing",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "39633704-4658-4be2-a6da-b133e0628023",
+        "title": "The Hobbit",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_4696cfaa8a",
+      "name": "Mystery, Thriller & Suspense",
+      "score": 0.15888672,
+      "strength": 0.8320503,
+      "confidence": 0.7777778,
+      "books": 7,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "e1331585-717c-4356-bef3-be4d43aed253",
+        "title": "Project Hail Mary",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "c2fe680f-2203-491b-a3ce-90c9a89394e4",
+        "title": "Children of Time",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "3b19d9ef-3909-49c6-be24-cc9316ffbfe2",
+        "title": "The Martian",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_152877b8c1",
+      "name": "Biographies & Memoirs",
+      "score": 0.0,
+      "strength": 0.8320503,
+      "confidence": 0.6666667,
+      "books": 4,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "323f80dc-46f9-4976-a7e2-8d7df4f43a25",
+        "title": "Sapiens",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a8ed512c-5404-42ab-b525-a0cc7bdfc7e9",
+        "title": "Educated",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "2ce10a9d-f476-4fc0-83bb-ab297a80ae0b",
+        "title": "Born a Crime",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "ms": [
+    39.49332237243652,
+    39.10231590270996
+   ],
+   "identical": true,
+   "status": [
+    200,
+    200
+   ]
+  },
+  "Ender's Game": {
+   "first": {
+    "state": "ready",
+    "profile_revision": "3f15495799d90112",
+    "calibrated": true,
+    "axes": [
+     {
+      "id": "ax_90cf238671",
+      "name": "Historical Fiction",
+      "score": 0.0,
+      "strength": 0.98449516,
+      "confidence": 0.7903226,
+      "books": 10,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "d71d01a4-48dc-4f06-84d3-7be801750360",
+        "title": "The Midnight Library",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "3771ca97-5ad2-4a82-b397-52eb69fe37af",
+        "title": "All the Light We Cannot See",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "567775cb-1bef-4092-97b2-76be0890e3a8",
+        "title": "Tomorrow, and Tomorrow, and Tomorrow",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_efcb24f3ea",
+      "name": "Fantasy",
+      "score": 0.54599243,
+      "strength": 1.0,
+      "confidence": 0.7716895,
+      "books": 9,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "bc5a1c51-53d6-456f-8311-a9ed65b9621a",
+        "title": "Dune",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a36fcf3e-b55b-436d-996a-5b6f8ada178a",
+        "title": "Fourth Wing",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "39633704-4658-4be2-a6da-b133e0628023",
+        "title": "The Hobbit",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_4696cfaa8a",
+      "name": "Mystery, Thriller & Suspense",
+      "score": 0.0,
+      "strength": 0.8320503,
+      "confidence": 0.7777778,
+      "books": 7,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "c2fe680f-2203-491b-a3ce-90c9a89394e4",
+        "title": "Children of Time",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "e1331585-717c-4356-bef3-be4d43aed253",
+        "title": "Project Hail Mary",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "3b19d9ef-3909-49c6-be24-cc9316ffbfe2",
+        "title": "The Martian",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_152877b8c1",
+      "name": "Biographies & Memoirs",
+      "score": 0.0,
+      "strength": 0.8320503,
+      "confidence": 0.6666667,
+      "books": 4,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "323f80dc-46f9-4976-a7e2-8d7df4f43a25",
+        "title": "Sapiens",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "2ce10a9d-f476-4fc0-83bb-ab297a80ae0b",
+        "title": "Born a Crime",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a8ed512c-5404-42ab-b525-a0cc7bdfc7e9",
+        "title": "Educated",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "second": {
+    "state": "ready",
+    "profile_revision": "3f15495799d90112",
+    "calibrated": true,
+    "axes": [
+     {
+      "id": "ax_90cf238671",
+      "name": "Historical Fiction",
+      "score": 0.0,
+      "strength": 0.98449516,
+      "confidence": 0.7903226,
+      "books": 10,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "d71d01a4-48dc-4f06-84d3-7be801750360",
+        "title": "The Midnight Library",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "3771ca97-5ad2-4a82-b397-52eb69fe37af",
+        "title": "All the Light We Cannot See",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "567775cb-1bef-4092-97b2-76be0890e3a8",
+        "title": "Tomorrow, and Tomorrow, and Tomorrow",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_efcb24f3ea",
+      "name": "Fantasy",
+      "score": 0.54599243,
+      "strength": 1.0,
+      "confidence": 0.7716895,
+      "books": 9,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "bc5a1c51-53d6-456f-8311-a9ed65b9621a",
+        "title": "Dune",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a36fcf3e-b55b-436d-996a-5b6f8ada178a",
+        "title": "Fourth Wing",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "39633704-4658-4be2-a6da-b133e0628023",
+        "title": "The Hobbit",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_4696cfaa8a",
+      "name": "Mystery, Thriller & Suspense",
+      "score": 0.0,
+      "strength": 0.8320503,
+      "confidence": 0.7777778,
+      "books": 7,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "c2fe680f-2203-491b-a3ce-90c9a89394e4",
+        "title": "Children of Time",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "e1331585-717c-4356-bef3-be4d43aed253",
+        "title": "Project Hail Mary",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "3b19d9ef-3909-49c6-be24-cc9316ffbfe2",
+        "title": "The Martian",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ax_152877b8c1",
+      "name": "Biographies & Memoirs",
+      "score": 0.0,
+      "strength": 0.8320503,
+      "confidence": 0.6666667,
+      "books": 4,
+      "provenance": "library",
+      "examples": [
+       {
+        "work_id": "323f80dc-46f9-4976-a7e2-8d7df4f43a25",
+        "title": "Sapiens",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "2ce10a9d-f476-4fc0-83bb-ab297a80ae0b",
+        "title": "Born a Crime",
+        "evidence": [
+         "household"
+        ]
+       },
+       {
+        "work_id": "a8ed512c-5404-42ab-b525-a0cc7bdfc7e9",
+        "title": "Educated",
+        "evidence": [
+         "household"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "ms": [
+    37.74094581604004,
+    39.006948471069336
+   ],
+   "identical": true,
+   "status": [
+    200,
+    200
+   ]
+  }
+ }
+}
