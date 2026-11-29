@@ -88,9 +88,10 @@ pub(crate) enum RadarState {
     /// make no axis: too few of them, or none that sit together.
     NoTaste,
     /// A taste is stored, but its profile is not one this book can be
-    /// measured against: it was built for another model, or is being
-    /// built. The next ranking of the caller's shelves replaces it. A
-    /// book has no score meanwhile; it does not score zero.
+    /// measured against: it was built for another model, is being
+    /// built, or holds works the caller may no longer see. The next
+    /// ranking of the caller's shelves replaces it. A book has no score
+    /// meanwhile; it does not score zero.
     Rebuilding,
 }
 
@@ -193,7 +194,7 @@ pub(crate) struct RadarAxis {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct TasteRadar {
     /// `ready` when `axes` places the book; otherwise why it is empty.
-    state: RadarState,
+    pub(crate) state: RadarState,
     /// The revision of the caller's taste profile the book was measured
     /// against. A book's scores are the same wherever they are shown
     /// while this stays; absent unless `state` is `ready`.
@@ -377,6 +378,14 @@ pub(crate) async fn caller_profile(
         .filter(|profile| !profile.axes.is_empty())?;
     let standing = Standing::read(state, library, ROUTE).await.ok()?;
     if standing.similar() != MeaningState::Ready || !profile.serves(&standing.reading) {
+        return None;
+    }
+    let scope = caller_scope(state, library, headers, ROUTE).await.ok()?;
+    if !shows_only_visible(library, scope.as_ref(), &profile)
+        .await
+        .ok()?
+    {
+        crate::my_taste::rebuild(state, &subject).await;
         return None;
     }
     let matrix = matrix(state, library, &standing.reading, ROUTE)
@@ -587,6 +596,46 @@ pub(crate) async fn hidden_works(
         .map_err(|err| read_failed(ROUTE, &err).into_response())
 }
 
+/// Whether `profile` may be shown to a caller whose reads are made in
+/// `scope`: every work in it, on an axis or unplaced, is one the scope
+/// lets them see, or one they wished for themselves.
+///
+/// A profile is a summary of its works: its axes, names, strengths,
+/// support, confidence and every fit read against it come from all of
+/// them, so a profile holding one work the caller may not see is not
+/// shown at all rather than shown with that work's title taken out (see
+/// `docs/internals/discovery.md#what-a-taste-may-show`). The check is made
+/// on every read, against the scope and the works as they are now, so a
+/// scope narrowed or a work retagged since the profile was built takes
+/// effect at once.
+///
+/// # Errors
+///
+/// A 500 when the works cannot be read: the caller sees no taste.
+pub(crate) async fn shows_only_visible(
+    library: &LibraryStore,
+    scope: Option<&WorkScope>,
+    profile: &SemanticProfile,
+) -> Result<bool, Response> {
+    let Some(scope) = scope else {
+        return Ok(true);
+    };
+    let mut ids: Vec<String> = profile
+        .axes
+        .iter()
+        .flat_map(|axis| axis.members.iter())
+        .chain(profile.unplaced.iter())
+        .filter(|member| !is_own_wish(member))
+        .map(|member| member.work_id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(true);
+    }
+    ids.sort();
+    ids.dedup();
+    Ok(hidden_works(library, scope, ids).await?.is_empty())
+}
+
 /// The axes with a book placed on each.
 ///
 /// # Arguments
@@ -729,6 +778,10 @@ pub(crate) async fn taste_radar(
     };
     if profile.axes.is_empty() {
         return Ok(TasteRadar::empty(RadarState::NoTaste));
+    }
+    if !shows_only_visible(&library, scope.as_ref(), &profile).await? {
+        crate::my_taste::rebuild(&state, &subject).await;
+        return Ok(TasteRadar::empty(RadarState::Rebuilding));
     }
     let matrix = matrix(&state, &library, &standing.reading, ROUTE)
         .await

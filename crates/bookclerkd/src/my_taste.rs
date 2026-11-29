@@ -42,7 +42,8 @@ use crate::http_error::ErrorMessage;
 use crate::library_meaning::{MeaningState, Standing};
 use crate::library_works::{caller_scope, read_failed};
 use crate::taste_radar::{
-    hidden_works, is_own_wish, provenance, AxisProvenance, RadarState, UNNAMED_AXIS,
+    hidden_works, is_own_wish, provenance, shows_only_visible, AxisProvenance, RadarState,
+    UNNAMED_AXIS,
 };
 
 /// The route these errors are logged under.
@@ -235,8 +236,9 @@ fn refused(err: &LibraryError) -> Response {
 async fn shown_profile(
     state: &AppState,
     library: &LibraryStore,
-    subject: &DiscoverSubject,
+    caller: &Caller,
 ) -> Result<(Option<DateTime<Utc>>, Result<SemanticProfile, RadarState>), Response> {
+    let subject = &caller.subject;
     let Some(stored) = bookclerk_discover::stored_profile(library, subject)
         .await
         .map_err(|err| {
@@ -266,6 +268,15 @@ async fn shown_profile(
             Some(profile) => Ok(profile),
         },
     };
+    // A profile holding a work the caller may not see is not shown at
+    // all; the taste is built again from what they may see.
+    let shown = match shown {
+        Ok(profile) if !shows_only_visible(library, caller.scope.as_ref(), &profile).await? => {
+            rebuild(state, subject).await;
+            Err(RadarState::Rebuilding)
+        }
+        other => other,
+    };
     Ok((built, shown))
 }
 
@@ -283,7 +294,7 @@ async fn my_taste(
         .taste_choices(&caller.subject)
         .await
         .map_err(|err| failed(&err))?;
-    let (built, shown) = shown_profile(state, library, &caller.subject).await?;
+    let (built, shown) = shown_profile(state, library, caller).await?;
     let up_to_date = match (built, choices.changed_at) {
         (Some(built), Some(changed)) => changed <= built,
         // With no taste stored there is nothing to be behind.
@@ -425,9 +436,9 @@ async fn my_taste(
 }
 
 /// Queues the caller's candidate fetch, which builds their taste again
-/// from the choices just changed. A fetch already waiting absorbs it; a
+/// from the choices just changed, or from what they may see now. A fetch already waiting absorbs it; a
 /// full queue leaves the change to the next daily fetch.
-async fn rebuild(state: &AppState, subject: &DiscoverSubject) {
+pub(crate) async fn rebuild(state: &AppState, subject: &DiscoverSubject) {
     if let Err(err) = crate::discover_jobs::enqueue_discover_candidates(
         state,
         subject,
@@ -714,3 +725,7 @@ pub(crate) fn names(choices: &TasteChoices) -> HashMap<&str, &str> {
 #[cfg(test)]
 #[path = "my_taste_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "taste_visibility_tests.rs"]
+mod visibility_tests;
