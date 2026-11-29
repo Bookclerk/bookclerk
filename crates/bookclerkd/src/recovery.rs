@@ -580,8 +580,8 @@ fn recovery_changed() -> Response {
     json_auth_error(
         StatusCode::CONFLICT,
         "recovery_changed",
-        "This recovery started again since the list was loaded. Refresh the list and review \
-         it again.",
+        "This recovery started again, or the account changed role, since it was reviewed. \
+         Refresh the list and review it again.",
     )
 }
 
@@ -675,7 +675,7 @@ pub(crate) async fn get_recoveries(
         (status = 401, description = "The caller is not signed in.", body = crate::http_error::ErrorJson),
         (status = 403, description = "The caller may not approve this user's recovery.", body = crate::http_error::ErrorJson),
         (status = 404, description = "No such user (`not_found`), or the user has no pending recovery (`no_recovery`).", body = crate::http_error::ErrorJson),
-        (status = 409, description = "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list), or it can no longer complete: the account was disabled, changed role, or no longer has the address it started from, verified (`recovery_stale`).", body = crate::http_error::ErrorJson, example = json!({"error": "recovery_stale", "message": "This recovery can no longer complete: the account is disabled, changed role or no longer has the address it started from. Refuse it instead.", "status": 409})),
+        (status = 409, description = "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list), or it can no longer complete: the account was disabled, no longer has the address it started from, verified, or changed role after the approval's permission check (`recovery_stale`). Who may approve is decided by the account's role at that check, not the role the list showed.", body = crate::http_error::ErrorJson, example = json!({"error": "recovery_stale", "message": "This recovery can no longer complete: the account is disabled, changed role or no longer has the address it started from. Refuse it instead.", "status": 409})),
         (status = 500, description = "The library could not be read or written.", body = crate::http_error::ErrorJson),
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again."))),
     ),
@@ -753,7 +753,7 @@ pub(crate) async fn post_recovery_approve(
         (status = 401, description = "The caller is not signed in.", body = crate::http_error::ErrorJson),
         (status = 403, description = "The caller may not refuse this user's recovery.", body = crate::http_error::ErrorJson),
         (status = 404, description = "No such user (`not_found`), or the user has no pending recovery (`no_recovery`).", body = crate::http_error::ErrorJson),
-        (status = 409, description = "The pending recovery is not the one reviewed: it started again since, or the account changed role (`recovery_changed`; refresh the list).", body = crate::http_error::ErrorJson, example = json!({"error": "recovery_changed", "message": "This recovery started again since the list was loaded. Refresh the list and review it again.", "status": 409})),
+        (status = 409, description = "The pending recovery is not the one reviewed: it started again since, or the account changed role after the refusal's permission check (`recovery_changed`; refresh the list). Who may refuse is decided by the account's role at that check, not the role the list showed.", body = crate::http_error::ErrorJson, example = json!({"error": "recovery_changed", "message": "This recovery started again, or the account changed role, since it was reviewed. Refresh the list and review it again.", "status": 409})),
         (status = 500, description = "The library could not be written.", body = crate::http_error::ErrorJson),
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again."))),
     ),

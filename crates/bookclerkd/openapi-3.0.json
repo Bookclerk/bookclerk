@@ -46556,7 +46556,7 @@
             }
           },
           "409": {
-            "description": "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list), or it can no longer complete: the account was disabled, changed role, or no longer has the address it started from, verified (`recovery_stale`).",
+            "description": "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list), or it can no longer complete: the account was disabled, no longer has the address it started from, verified, or changed role after the approval's permission check (`recovery_stale`). Who may approve is decided by the account's role at that check, not the role the list showed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -46722,7 +46722,7 @@
             }
           },
           "409": {
-            "description": "The pending recovery is not the one reviewed: it started again since, or the account changed role (`recovery_changed`; refresh the list).",
+            "description": "The pending recovery is not the one reviewed: it started again since, or the account changed role after the refusal's permission check (`recovery_changed`; refresh the list). Who may refuse is decided by the account's role at that check, not the role the list showed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -46730,7 +46730,7 @@
                 },
                 "example": {
                   "error": "recovery_changed",
-                  "message": "This recovery started again since the list was loaded. Refresh the list and review it again.",
+                  "message": "This recovery started again, or the account changed role, since it was reviewed. Refresh the list and review it again.",
                   "status": 409
                 }
               }
