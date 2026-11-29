@@ -155,7 +155,8 @@ A recovery is cancelled, and the account left as it was, when:
 - someone opens a cancel link and selects **Cancel the recovery** (the
   link needs no sign-in, works once, and the page asks for a click so a
   mail scanner that opens it cancels nothing);
-- the account signs in successfully;
+- the account signs in to the web app (a clerk app signing in with a
+  library card does not cancel it);
 - the password is reset with the second factor or a recovery code; or
 - an administrator refuses it.
 
@@ -168,9 +169,12 @@ log (`recovery_started`, `recovery_approved`, `recovery_denied`,
 `recovery_cancelled_reset`, `recovery_completed`), without tokens.
 
 **Approving.** Pending recoveries show at the top of
-**Settings → User Management** for whoever may decide them: the operator
-or an Owner for anyone, an Administrator (with member management on)
-for Members. Nobody approves their own. Approve only once you have
+**Settings → User Management**. Who may approve or refuse one follows
+the rules for granting roles: the operator or an elevated Owner for an
+Owner, an Owner for Administrators and Members, and an Administrator
+(with member management on) for Members. Nobody approves their own. An
+approval or refusal applies only to the recovery you reviewed: if the
+patron started a new one meanwhile, the list asks you to look again. Approve only once you have
 confirmed it is them, for example in person or by phone.
 
 **The wait.** The operator or an Owner sets the two waits in
@@ -524,7 +528,7 @@ A branch in Settings → Library has **Use a library card instead**. See
 | Passkeys | `GET`/`POST`/`DELETE /api/auth/passkeys…` (sign-in, register, elevate) |
 | TOTP | `POST /api/auth/totp/enroll/begin` and `/finish`, `GET`/`DELETE /api/auth/totp`, `POST /api/auth/totp/login` |
 | Recovery codes | `GET /api/auth/recovery-codes` (`{ remaining }`), `POST /api/auth/recovery-codes` `{ current_password? }` (a new set, `{ codes }`); TOTP enrollment and passkey registration answer `recovery_codes` for a first second factor |
-| Recovery | `POST /api/auth/password-reset/recovery` `{ token, password }` (starts one; `{ completes_at }`), `POST /api/auth/recovery/cancel` `{ token }` (no sign-in), `GET /api/users/recoveries?after&limit`, `POST /api/users/{id}/recovery/approve`, `DELETE /api/users/{id}/recovery` (operator, Owner or Administrator), `GET`/`PUT /api/auth/recovery-policy` `{ member_delay_days, administrator_delay_days }` (operator or Owner) |
+| Recovery | `POST /api/auth/password-reset/recovery` `{ token, password }` (starts one; `{ completes_at }`), `POST /api/auth/recovery/cancel` `{ token }` (no sign-in), `GET /api/users/recoveries?after&limit`, `POST /api/users/{id}/recovery/approve?started_at=…`, `DELETE /api/users/{id}/recovery?started_at=…` (operator, Owner or Administrator; `started_at` names the recovery reviewed, and one that started again since answers `409` `recovery_changed`), `GET`/`PUT /api/auth/recovery-policy` `{ member_delay_days, administrator_delay_days }` (operator or Owner) |
 | Second-factor policy | `GET`/`PUT /api/auth/mfa-policy` `{ require_second_factor }` (Owner or operator reads, operator changes) |
 | Preferences | `GET`/`PATCH /api/preferences`: `default_view`, `disabled_shelves`, `theme` (subject `user:{id}`, `portal:{identity_id}` or `operator`) |
 | Portal | `/api/portal/*` (Accounts, invite claims) |

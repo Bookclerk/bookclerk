@@ -10,6 +10,10 @@ import {
   refuseRecovery,
   type PendingRecovery,
 } from "@/lib/api";
+import { useLiveRefresh } from "@/lib/live";
+
+/** How often the pending list is read again while it is open, in ms. */
+const RECOVERY_POLL_MS = 30_000;
 
 /** Longest wait an Owner may set, in days (the server's limit). */
 const MAX_DELAY_DAYS = 90;
@@ -60,15 +64,21 @@ export function PendingRecoveriesCard({ onChanged }: { onChanged?: () => void | 
   useEffect(() => {
     reload();
   }, [reload]);
+  // A recovery starts from a reset link, which sends no live event, so the
+  // list is read again on a timer too; a failed first read retries there.
+  useLiveRefresh(["users"], reload, {
+    pollMs: RECOVERY_POLL_MS,
+    openPollMs: RECOVERY_POLL_MS,
+  });
 
   async function act(recovery: PendingRecovery, approve: boolean) {
     setBusyId(recovery.user_id);
     setError(null);
     try {
       if (approve) {
-        await approveRecovery(recovery.user_id);
+        await approveRecovery(recovery.user_id, recovery.started_at);
       } else {
-        await refuseRecovery(recovery.user_id);
+        await refuseRecovery(recovery.user_id, recovery.started_at);
       }
       reload();
       await onChanged?.();
@@ -248,7 +258,7 @@ export function RecoveryPolicyCard() {
             value={member}
             onChange={(e) => setMember(e.target.value)}
             className="mt-1.5"
-            disabled={!loaded}
+            disabled={!loaded || saving}
           />
         </div>
         <div>
@@ -264,7 +274,7 @@ export function RecoveryPolicyCard() {
             value={administrator}
             onChange={(e) => setAdministrator(e.target.value)}
             className="mt-1.5"
-            disabled={!loaded}
+            disabled={!loaded || saving}
           />
         </div>
         <Button

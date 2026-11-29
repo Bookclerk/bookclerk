@@ -45784,7 +45784,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Starts a recovery for an account whose second factor and recovery\ncodes are lost: uses the link up and keeps the new password until the\nrecovery completes, when an administrator approves it or, unless the\nlibrary turned it off for the account's role, once its wait is over.\nNothing about the account changes until then. A notice with a link\nthat cancels it goes to the verified address now and daily, and\nsigning in also cancels it. Other Owners hear when an Administrator or\nOwner starts one.",
+        "summary": "Starts a recovery for an account whose second factor and recovery\ncodes are lost: uses the link up and keeps the new password until the\nrecovery completes, when an administrator approves it or, unless the\nlibrary turned it off for the account's role, once its wait is over.\nNothing about the account changes until then. A notice with a link\nthat cancels it goes to the verified address now and daily, and\nsigning in to the web app also cancels it (a clerk app's library-card\nsign-in does not). Other Owners hear when an Administrator or Owner\nstarts one.",
         "description": "Access: anyone holding the link; a link that does not work counts\ntoward the client's sign-in throttle.",
         "operationId": "post_password_reset_recovery",
         "requestBody": {
@@ -45809,7 +45809,7 @@
             }
           },
           "400": {
-            "description": "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or the account has no second factor to recover (finish the reset instead); `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or the account has no second factor to recover (finish the reset instead); `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.",
             "content": {
               "application/json": {
                 "schema": {
@@ -45820,12 +45820,6 @@
                   "message": "This reset link is invalid or has expired. Ask for a new one.",
                   "status": 400
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
               }
             }
           },
@@ -45845,7 +45839,7 @@
             }
           },
           "415": {
-            "description": "The body is not sent as `application/json`. As `text/plain`, when the request did not declare a JSON body.",
+            "description": "The body is not sent as `application/json`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -45856,23 +45850,6 @@
                   "message": "Send JSON with Content-Type: application/json.",
                   "status": 415
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Expected request with `Content-Type: application/json`"
-              }
-            }
-          },
-          "422": {
-            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize the JSON body into the target type: missing field `token` at line 1 column 2"
               }
             }
           },
@@ -46247,7 +46224,7 @@
             }
           },
           "400": {
-            "description": "The body is not one object whose only key is a 64-character lowercase hex `token` (`bad_request`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The body is not one object whose only key is a 64-character lowercase hex `token` (`bad_request`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -46258,12 +46235,6 @@
                   "message": "The request could not be understood.",
                   "status": 400
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
               }
             }
           },
@@ -46283,7 +46254,7 @@
             }
           },
           "415": {
-            "description": "The body is not sent as `application/json`. As `text/plain`, when the request did not declare a JSON body.",
+            "description": "The body is not sent as `application/json`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -46294,23 +46265,6 @@
                   "message": "Send JSON with Content-Type: application/json.",
                   "status": 415
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Expected request with `Content-Type: application/json`"
-              }
-            }
-          },
-          "422": {
-            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize the JSON body into the target type: missing field `token` at line 1 column 2"
               }
             }
           },
@@ -46393,7 +46347,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Most recoveries to return, 1 to 100 (default 100); the database\nmay return fewer.",
+            "description": "Most recoveries to return (default 100). A value below 1 counts as\n1 and one above 100 as 100; the database may return fewer.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -46458,6 +46412,36 @@
               }
             }
           },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
           "504": {
             "description": "The request ran past the API's time budget.",
             "content": {
@@ -46490,7 +46474,7 @@
           "Users"
         ],
         "summary": "Approves a user's pending recovery: sets the password it was started\nwith, removes the account's authenticator, passkeys and recovery\ncodes, signs every device out and mails the patron.",
-        "description": "Access: the operator or an Owner for anyone else; an Administrator\n(with `manage_members` on) for a Member. Nobody approves their own.",
+        "description": "Access: under the provisioning rules: the operator or an elevated\nOwner for an Owner, an Owner for an Administrator or Member, and an\nAdministrator (with `manage_members` on) for a Member. Nobody approves\ntheir own.",
         "operationId": "post_recovery_approve",
         "parameters": [
           {
@@ -46502,6 +46486,17 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "started_at",
+            "in": "query",
+            "description": "The `started_at` of the recovery as the pending list showed it.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-11-26T09:30:00Z"
           }
         ],
         "responses": {
@@ -46561,15 +46556,15 @@
             }
           },
           "409": {
-            "description": "The recovery can no longer complete: the account was disabled or no longer has the address it started from, verified (`recovery_stale`).",
+            "description": "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list), or it can no longer complete: the account was disabled, changed role, or no longer has the address it started from, verified (`recovery_stale`).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorJson"
                 },
                 "example": {
-                  "error": "conflict",
-                  "message": "Conflict",
+                  "error": "recovery_stale",
+                  "message": "This recovery can no longer complete: the account is disabled, changed role or no longer has the address it started from. Refuse it instead.",
                   "status": 409
                 }
               }
@@ -46586,6 +46581,36 @@
                   "error": "internal_error",
                   "message": "Something went wrong on the Bookclerk daemon.",
                   "status": 500
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
                 }
               }
             }
@@ -46634,6 +46659,17 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "started_at",
+            "in": "query",
+            "description": "The `started_at` of the recovery as the pending list showed it.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-11-26T09:30:00Z"
           }
         ],
         "responses": {
@@ -46685,6 +46721,21 @@
               }
             }
           },
+          "409": {
+            "description": "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "recovery_changed",
+                  "message": "This recovery started again since the list was loaded. Refresh the list and review it again.",
+                  "status": 409
+                }
+              }
+            }
+          },
           "500": {
             "description": "The library could not be written.",
             "content": {
@@ -46696,6 +46747,36 @@
                   "error": "internal_error",
                   "message": "Something went wrong on the Bookclerk daemon.",
                   "status": 500
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
                 }
               }
             }
@@ -46887,7 +46968,7 @@
             }
           },
           "400": {
-            "description": "A wait is above 90 days, or the body is malformed (`bad_request`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "A wait is above 90 days, or the body is malformed (`bad_request`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -46898,12 +46979,6 @@
                   "message": "The request could not be understood.",
                   "status": 400
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
               }
             }
           },
@@ -46951,7 +47026,7 @@
             }
           },
           "415": {
-            "description": "The body is not sent as `application/json`. As `text/plain`, when the request did not declare a JSON body.",
+            "description": "The body is not sent as `application/json`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -46962,23 +47037,6 @@
                   "message": "Send JSON with Content-Type: application/json.",
                   "status": 415
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Expected request with `Content-Type: application/json`"
-              }
-            }
-          },
-          "422": {
-            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize the JSON body into the target type: missing field `member_delay_days` at line 1 column 2"
               }
             }
           },
@@ -69741,7 +69799,10 @@
           "token": {
             "type": "string",
             "description": "The token from the link: 64 lowercase hex characters.",
-            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
           },
           "password": {
             "type": "string",
@@ -69766,7 +69827,7 @@
           "completes_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When the recovery completes on its own unless it is cancelled;\n`null` when it waits for an administrator's approval.",
+            "description": "The earliest the recovery completes on its own unless it is\ncancelled: the next sweep after this time completes it (sweeps run\nevery minute). `null` when it waits for an administrator's approval.",
             "example": "2026-11-29T09:30:00Z",
             "nullable": true
           }
@@ -70186,19 +70247,19 @@
           "started_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When it started.",
+            "description": "When it started; approving or refusing passes it back, so a\nrecovery started again since is not acted on unseen.",
             "example": "2026-11-26T09:30:00Z"
           },
           "completes_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When it completes on its own; `null` while only an approval\ncompletes it.",
+            "description": "The earliest it completes on its own: the next sweep after this\ntime completes it (sweeps run every minute). `null` while only an\napproval completes it.",
             "example": "2026-11-29T09:30:00Z",
             "nullable": true
           },
           "actionable": {
             "type": "boolean",
-            "description": "Whether the caller may approve or refuse it (an Administrator only\na Member's, and nobody their own).",
+            "description": "Whether the caller may approve or refuse it: the provisioning rules\nallow them to act on this account (an Administrator only on a\nMember, and only with member management on; an Owner's recovery\nneeds the operator or an elevated Owner), and it is not their own.",
             "example": true
           }
         }
@@ -70220,7 +70281,7 @@
           "next_after": {
             "type": "integer",
             "format": "int64",
-            "description": "The `after` of the next page; `null` when this page was the last.",
+            "description": "The `after` to pass for the next page, the last user id on this\none; `null` when this page is empty. It does not promise another\nrecovery exists: the next page may be empty, and a page shorter\nthan `limit` does not mean the list ended, since the database may\ncap a page.",
             "example": 7,
             "nullable": true
           }
@@ -75928,7 +75989,7 @@
           "revoked_sessions": {
             "type": "integer",
             "format": "int64",
-            "description": "Sessions of the account that were signed out.",
+            "description": "How many of the account's browser (portal) sessions were signed\nout. Elevated sessions and OpenID tokens are revoked too but not\ncounted.",
             "example": 2,
             "minimum": 0
           }
@@ -75944,7 +76005,10 @@
           "token": {
             "type": "string",
             "description": "The token from the notice's link: 64 lowercase hex characters.",
-            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
           }
         },
         "additionalProperties": false

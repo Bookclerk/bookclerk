@@ -77,10 +77,34 @@ pub struct CompletedRecovery {
 pub enum RecoveryCompletion {
     /// Its wait is over (`recovery_completed`, by the user).
     Delay,
-    /// An administrator or the operator approved it (`recovery_approved`);
-    /// the actor as the security audit log writes it.
-    Approved(String),
+    /// An administrator or the operator approved it (`recovery_approved`).
+    Approved {
+        /// Who approved it, as the security audit log writes it.
+        actor: String,
+        /// When the recovery they reviewed started: a recovery the patron
+        /// started again since is a different one, and is left pending.
+        started_at: DateTime<Utc>,
+        /// The role the approval was checked against: an account whose
+        /// role changed since is left pending.
+        role: UserRole,
+    },
 }
+
+/// What came of refusing a recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryRefusal {
+    /// The recovery was refused.
+    Refused,
+    /// The user has no pending recovery.
+    NoRecovery,
+    /// The user's pending recovery is not the one reviewed: it started
+    /// again since. It is left pending.
+    Changed,
+}
+
+/// How long a sweep's claim on a recovery's Owner alerts holds before
+/// another sweep may take it over, when the first one never finished.
+const ALERT_CLAIM_LEASE: Duration = Duration::minutes(10);
 
 impl LibraryStore {
     /// The library's delayed self-recovery policy; the defaults (3 and 7
@@ -154,6 +178,91 @@ impl LibraryStore {
         ))
         .await?;
         Ok(())
+    }
+
+    /// Changes only the waits given, leaving the other as stored, with an
+    /// audit row (`recovery_policy_changed`) in the same write, so a change
+    /// someone else made to the other wait meanwhile is kept.
+    ///
+    /// # Arguments
+    ///
+    /// * `member_delay_days` - The Members' new wait, if it changes.
+    /// * `administrator_delay_days` - The Administrators' and Owners' new
+    ///   wait, if it changes.
+    /// * `actor` - Who changed it, as the security audit log writes it.
+    ///
+    /// # Returns
+    ///
+    /// The policy as stored afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Invalid`] for a wait above the maximum, or an error
+    /// when the batch or the read fails.
+    pub async fn update_recovery_policy(
+        &self,
+        member_delay_days: Option<u32>,
+        administrator_delay_days: Option<u32>,
+        actor: &str,
+    ) -> Result<RecoveryPolicy> {
+        let defaults = RecoveryPolicy::default();
+        RecoveryPolicy {
+            member_delay_days: member_delay_days.unwrap_or(defaults.member_delay_days),
+            administrator_delay_days: administrator_delay_days
+                .unwrap_or(defaults.administrator_delay_days),
+        }
+        .validate()?;
+        let changes: Vec<(&str, i64)> = [
+            ("member_delay_days", member_delay_days),
+            ("administrator_delay_days", administrator_delay_days),
+        ]
+        .into_iter()
+        .filter_map(|(column, days)| days.map(|days| (column, i64::from(days))))
+        .collect();
+        if changes.is_empty() {
+            return self.recovery_policy().await;
+        }
+        let now = super::now_str();
+        let set_sql = changes
+            .iter()
+            .map(|(column, _)| format!("{column} = ?"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut set_params: Vec<_> = changes.iter().map(|(_, days)| batch::int(*days)).collect();
+        set_params.push(batch::text(&now));
+        let detail = serde_json::Value::Object(
+            changes
+                .iter()
+                .map(|(column, days)| ((*column).to_string(), serde_json::json!(days)))
+                .collect(),
+        )
+        .to_string();
+        self.execute_host_batch(batch::request(
+            &format!("recovery-policy-{}", uuid::Uuid::new_v4()),
+            vec![
+                batch::exec(
+                    "INSERT INTO recovery_policy (id, member_delay_days, \
+                     administrator_delay_days, updated_at) SELECT 1, ?, ?, ? \
+                     WHERE NOT EXISTS (SELECT 1 FROM recovery_policy WHERE id = 1)",
+                    vec![
+                        batch::int(i64::from(defaults.member_delay_days)),
+                        batch::int(i64::from(defaults.administrator_delay_days)),
+                        batch::text(&now),
+                    ],
+                ),
+                batch::exec(
+                    &format!("UPDATE recovery_policy SET {set_sql}, updated_at = ? WHERE id = 1"),
+                    set_params,
+                ),
+                batch::exec(
+                    "INSERT INTO security_audit_events (at, actor, action, detail_json) \
+                     VALUES (?, ?, 'recovery_policy_changed', ?)",
+                    vec![batch::text(&now), batch::text(actor), batch::text(&detail)],
+                ),
+            ],
+        ))
+        .await?;
+        self.recovery_policy().await
     }
 
     /// Starts a recovery from a reset link, for an account that has a
@@ -475,6 +584,115 @@ impl LibraryStore {
         Ok(batch::rows_affected(&reply, 0) == 1)
     }
 
+    /// Recoveries whose Owner alerts were not sent yet and that no sweep
+    /// holds a fresh claim on, by user id.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read fails.
+    pub async fn recoveries_awaiting_alerts(
+        &self,
+        now: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<Vec<RecoveryRequest>> {
+        let stale = (now - ALERT_CLAIM_LEASE).to_rfc3339();
+        Ok(recovery_requests::Entity::find()
+            .filter(recovery_requests::Column::OwnersAlertedAt.is_null())
+            .filter(
+                sea_orm::Condition::any()
+                    .add(recovery_requests::Column::AlertClaimedAt.is_null())
+                    .add(recovery_requests::Column::AlertClaimedAt.lte(stale)),
+            )
+            .order_by_asc(recovery_requests::Column::UserId)
+            .limit(limit.clamp(1, 1000).min(self.result_row_cap()))
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .into_iter()
+            .map(request)
+            .collect())
+    }
+
+    /// Claims a recovery's Owner alerts for one sweep, only while they were
+    /// not sent, no other sweep holds a fresh claim and the recovery still
+    /// started at `started_at`.
+    ///
+    /// # Returns
+    ///
+    /// Whether the caller should send them.
+    ///
+    /// # Errors
+    ///
+    /// An error when the batch fails.
+    pub async fn claim_owner_alerts(
+        &self,
+        user_id: i64,
+        started_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let stale = (now - ALERT_CLAIM_LEASE).to_rfc3339();
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-alert-claim-{}", uuid::Uuid::new_v4()),
+                vec![batch::exec(
+                    "UPDATE recovery_requests SET alert_claimed_at = ? \
+                     WHERE user_id = ? AND started_at = ? AND owners_alerted_at IS NULL \
+                     AND (alert_claimed_at IS NULL OR alert_claimed_at <= ?)",
+                    vec![
+                        batch::text(&now.to_rfc3339()),
+                        batch::int(user_id),
+                        batch::text(&started_at.to_rfc3339()),
+                        batch::text(&stale),
+                    ],
+                )],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) == 1)
+    }
+
+    /// Ends a claim on a recovery's Owner alerts: records them as sent, or
+    /// releases the claim so the next sweep tries again.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The user recovering.
+    /// * `started_at` - When the recovery started; a newer one is left
+    ///   alone.
+    /// * `sent` - Whether every alert was queued.
+    /// * `now` - The current time.
+    ///
+    /// # Errors
+    ///
+    /// An error when the batch fails.
+    pub async fn finish_owner_alerts(
+        &self,
+        user_id: i64,
+        started_at: DateTime<Utc>,
+        sent: bool,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let (sql, mut params) = if sent {
+            (
+                "UPDATE recovery_requests SET owners_alerted_at = ?, alert_claimed_at = NULL \
+                 WHERE user_id = ? AND started_at = ?",
+                vec![batch::text(&now.to_rfc3339())],
+            )
+        } else {
+            (
+                "UPDATE recovery_requests SET alert_claimed_at = NULL \
+                 WHERE user_id = ? AND started_at = ?",
+                Vec::new(),
+            )
+        };
+        params.extend([batch::int(user_id), batch::text(&started_at.to_rfc3339())]);
+        self.execute_host_batch(batch::request(
+            &format!("recovery-alert-done-{}", uuid::Uuid::new_v4()),
+            vec![batch::exec(sql, params)],
+        ))
+        .await?;
+        Ok(())
+    }
+
     /// Mints the cancel link a recovery notice carries. Earlier links keep
     /// working until the recovery ends.
     ///
@@ -556,6 +774,7 @@ impl LibraryStore {
                 &format!("user:{}", row.user_id),
                 RecoveryCancel::Link,
                 Some(&token_hash),
+                None,
             )
             .await?;
         Ok(ended.then_some(row.user_id))
@@ -583,25 +802,74 @@ impl LibraryStore {
         actor: &str,
         why: RecoveryCancel,
     ) -> Result<bool> {
-        self.end_recovery(user_id, actor, why, None).await
+        self.end_recovery(user_id, actor, why, None, None).await
+    }
+
+    /// Refuses a user's pending recovery (`recovery_denied`), only while it
+    /// is the one the administrator reviewed: one the patron started again
+    /// since is left pending.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The user recovering.
+    /// * `actor` - Who refused it, as the security audit log writes it.
+    /// * `started_at` - When the reviewed recovery started.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read or the batch fails.
+    pub async fn refuse_recovery(
+        &self,
+        user_id: i64,
+        actor: &str,
+        started_at: DateTime<Utc>,
+    ) -> Result<RecoveryRefusal> {
+        let expected = started_at.to_rfc3339();
+        if self
+            .end_recovery(
+                user_id,
+                actor,
+                RecoveryCancel::Denied,
+                None,
+                Some(&expected),
+            )
+            .await?
+        {
+            return Ok(RecoveryRefusal::Refused);
+        }
+        Ok(if self.recovery_request(user_id).await?.is_some() {
+            RecoveryRefusal::Changed
+        } else {
+            RecoveryRefusal::NoRecovery
+        })
     }
 
     /// Deletes a pending recovery and its cancel links with an audit row,
-    /// optionally only while the cancel link `token_hash` is one of them.
+    /// optionally only while the cancel link `token_hash` is one of them,
+    /// and only while it started at `started_at` (as stored).
     async fn end_recovery(
         &self,
         user_id: i64,
         actor: &str,
         why: RecoveryCancel,
         token_hash: Option<&str>,
+        started_at: Option<&str>,
     ) -> Result<bool> {
-        let (link_sql, link_params) = match token_hash {
-            Some(hash) => (
+        let mut link_sql = String::new();
+        let mut link_params = Vec::new();
+        if let Some(hash) = token_hash {
+            link_sql.push_str(
                 " AND EXISTS (SELECT 1 FROM recovery_cancels WHERE token_hash = ? AND user_id = ?)",
-                vec![batch::text(hash), batch::int(user_id)],
-            ),
-            None => ("", Vec::new()),
-        };
+            );
+            link_params.extend([batch::text(hash), batch::int(user_id)]);
+        }
+        if let Some(started_at) = started_at {
+            link_sql.push_str(
+                " AND EXISTS (SELECT 1 FROM recovery_requests \
+                 WHERE user_id = ? AND started_at = ?)",
+            );
+            link_params.extend([batch::int(user_id), batch::text(started_at)]);
+        }
         let now = super::now_str();
         let mut audit_params = vec![
             batch::text(&now),
@@ -644,14 +912,17 @@ impl LibraryStore {
     /// Completes a pending recovery: sets the password it was started
     /// with, removes the account's authenticator, passkeys and recovery
     /// codes, spends any live reset link, signs every device out (portal
-    /// and elevated sessions, and OpenID refresh tokens) and records
+    /// and elevated sessions, OpenID refresh tokens and unused
+    /// authorization codes) and records
     /// `recovery_completed` or `recovery_approved`, all in one atomic
     /// batch.
     ///
     /// The first statement claims the recovery, only while it still holds
     /// the password hash read for it, the user still has its address
     /// verified and is not disabled, and either its wait is over or it was
-    /// `approved`. Every later write is guarded by that claim, and the
+    /// approved: then only while it is the recovery the approver reviewed
+    /// (the same `started_at`) and the account still has the role the
+    /// approval was checked against. Every later write is guarded by that claim, and the
     /// claimed row is deleted last. When the claim matches nothing, nothing
     /// changes.
     ///
@@ -687,7 +958,16 @@ impl LibraryStore {
                 " AND completes_at IS NOT NULL AND completes_at <= ?",
                 vec![batch::text(&now_text)],
             ),
-            RecoveryCompletion::Approved(_) => ("", Vec::new()),
+            RecoveryCompletion::Approved {
+                started_at, role, ..
+            } => (
+                " AND started_at = ? AND EXISTS (SELECT 1 FROM users \
+                 WHERE users.id = recovery_requests.user_id AND users.role = ?)",
+                vec![
+                    batch::text(&started_at.to_rfc3339()),
+                    batch::text(role.as_str()),
+                ],
+            ),
         };
         let mut params = vec![
             batch::text(COMPLETE_CLAIM),
@@ -709,7 +989,7 @@ impl LibraryStore {
         };
         let (actor, action) = match how {
             RecoveryCompletion::Delay => (format!("user:{user_id}"), "recovery_completed"),
-            RecoveryCompletion::Approved(actor) => (actor.clone(), "recovery_approved"),
+            RecoveryCompletion::Approved { actor, .. } => (actor.clone(), "recovery_approved"),
         };
         let statements = vec![
             batch::exec(
@@ -744,6 +1024,10 @@ impl LibraryStore {
                 "UPDATE oidc_refresh_tokens SET revoked_at = ? \
                  WHERE user_id = ? AND revoked_at IS NULL",
                 vec![batch::text(&now_text), batch::int(user_id)],
+            ),
+            guarded(
+                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
+                vec![batch::int(user_id)],
             ),
             guarded(
                 "DELETE FROM encrypted_secrets WHERE kind = 'totp' AND account_type = 'user' \

@@ -7305,7 +7305,9 @@ pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_tes
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
 pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use recovery_codes::RecoveryCodeIssue;
-pub use recovery_requests::{CompletedRecovery, RecoveryCompletion, RECOVERY_NOTICE_INTERVAL};
+pub use recovery_requests::{
+    CompletedRecovery, RecoveryCompletion, RecoveryRefusal, RECOVERY_NOTICE_INTERVAL,
+};
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
 pub use vectors::{NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_TEXT, VECTOR_KIND_WORK};

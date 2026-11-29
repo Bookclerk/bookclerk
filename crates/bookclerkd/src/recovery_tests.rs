@@ -299,10 +299,11 @@ async fn administrators_approve_and_refuse_under_the_provisioning_rules() {
     let owner_cookie = cookie(&library, owner).await;
     let member_cookie = cookie(&library, member).await;
 
+    let any_time = "?started_at=2026-11-26T09:30:00Z";
     let (status, json) = send(
         &app,
         "POST",
-        &format!("/api/users/{member}/recovery/approve"),
+        &format!("/api/users/{member}/recovery/approve{any_time}"),
         None,
         Some(&admin_cookie),
     )
@@ -334,6 +335,15 @@ async fn administrators_approve_and_refuse_under_the_provisioning_rules() {
     };
     assert_eq!(find(member)["actionable"], true);
     assert_eq!(find(other_admin)["actionable"], false);
+    // The approve and refuse routes name the recovery reviewed by the
+    // `started_at` the list showed.
+    let reviewed = |id: i64| {
+        format!(
+            "?started_at={}",
+            find(id)["started_at"].as_str().expect("a time")
+        )
+    };
+    let (member_q, other_q) = (reviewed(member), reviewed(other_admin));
     let (status, _) = send(
         &app,
         "GET",
@@ -347,16 +357,37 @@ async fn administrators_approve_and_refuse_under_the_provisioning_rules() {
     let (status, _) = send(
         &app,
         "POST",
-        &format!("/api/users/{other_admin}/recovery/approve"),
+        &format!("/api/users/{other_admin}/recovery/approve{other_q}"),
         None,
         Some(&admin_cookie),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    // Another recovery than the one reviewed is left alone.
     let (status, json) = send(
         &app,
         "POST",
-        &format!("/api/users/{member}/recovery/approve"),
+        &format!("/api/users/{member}/recovery/approve{any_time}"),
+        None,
+        Some(&admin_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"], "recovery_changed");
+    let (status, json) = send(
+        &app,
+        "DELETE",
+        &format!("/api/users/{member}/recovery{any_time}"),
+        None,
+        Some(&admin_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert!(library.recovery_request(member).await.unwrap().is_some());
+    let (status, json) = send(
+        &app,
+        "POST",
+        &format!("/api/users/{member}/recovery/approve{member_q}"),
         None,
         Some(&admin_cookie),
     )
@@ -374,7 +405,7 @@ async fn administrators_approve_and_refuse_under_the_provisioning_rules() {
     let (status, _) = send(
         &app,
         "DELETE",
-        &format!("/api/users/{other_admin}/recovery"),
+        &format!("/api/users/{other_admin}/recovery{other_q}"),
         None,
         Some(&owner_cookie),
     )
@@ -395,12 +426,39 @@ async fn administrators_approve_and_refuse_under_the_provisioning_rules() {
     let (status, _) = send(
         &app,
         "DELETE",
-        &format!("/api/users/{other_admin}/recovery"),
+        &format!("/api/users/{other_admin}/recovery{other_q}"),
         None,
         Some(&owner_cookie),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // With member management off, an Administrator still sees the list
+    // but may act on nothing in it.
+    let second = patron(&library, UserRole::Member, "lou@example.com").await;
+    let (status, _) = start(&app, &library, second, "lou@example.com").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    bookclerk_library::control_plane::set_admin_control_overrides(
+        &library,
+        admin,
+        bookclerk_library::control_plane::AdminControlOverrides {
+            manage_members: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("switch off");
+    let (status, json) = send(
+        &app,
+        "GET",
+        "/api/users/recoveries",
+        None,
+        Some(&admin_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["recoveries"][0]["user_id"], second);
+    assert_eq!(json["recoveries"][0]["actionable"], false);
 }
 
 #[tokio::test]

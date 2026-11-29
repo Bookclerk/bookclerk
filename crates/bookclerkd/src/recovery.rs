@@ -8,7 +8,8 @@
 //! the library's policy sets for the patron's role is over; the
 //! notification sweep completes due recoveries and mails a notice with a
 //! cancel link when one starts and daily after. Opening a cancel link,
-//! signing in, resetting with a second factor or an administrator's
+//! signing in to the web app (not a clerk app's library card), resetting
+//! with a second factor or an administrator's
 //! refusal cancels it. Other Owners hear when an Administrator or Owner
 //! starts one.
 
@@ -24,7 +25,7 @@ use bookclerk_library::notifications::{
     AccountMailKind, RecoveryCancel, RecoveryCancelLink, RecoveryPolicy, RecoveryRequest,
     MAX_RECOVERY_DELAY_DAYS,
 };
-use bookclerk_library::{LibraryStore, RecoveryCompletion, UserRecord, UserRole};
+use bookclerk_library::{LibraryStore, RecoveryCompletion, RecoveryRefusal, UserRecord, UserRole};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -100,7 +101,12 @@ pub(crate) struct RecoveryCancelDone {
 #[allow(dead_code)] // Documents the body; the route reads `RecoveryCancelLink`.
 pub(crate) struct RecoveryCancelBody {
     /// The token from the notice's link: 64 lowercase hex characters.
-    #[schema(example = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")]
+    #[schema(
+        example = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        pattern = "^[0-9a-f]{64}$",
+        min_length = 64,
+        max_length = 64
+    )]
     token: String,
 }
 
@@ -119,15 +125,19 @@ pub(crate) struct PendingRecovery {
     /// The verified address the reset link went to.
     #[schema(example = "dana@example.com")]
     email: String,
-    /// When it started.
+    /// When it started; approving or refusing passes it back, so a
+    /// recovery started again since is not acted on unseen.
     #[schema(example = "2026-11-26T09:30:00Z")]
     started_at: DateTime<Utc>,
-    /// When it completes on its own; `null` while only an approval
-    /// completes it.
+    /// The earliest it completes on its own: the next sweep after this
+    /// time completes it (sweeps run every minute). `null` while only an
+    /// approval completes it.
     #[schema(example = "2026-11-29T09:30:00Z")]
     completes_at: Option<DateTime<Utc>>,
-    /// Whether the caller may approve or refuse it (an Administrator only
-    /// a Member's, and nobody their own).
+    /// Whether the caller may approve or refuse it: the provisioning rules
+    /// allow them to act on this account (an Administrator only on a
+    /// Member, and only with member management on; an Owner's recovery
+    /// needs the operator or an elevated Owner), and it is not their own.
     #[schema(example = true)]
     actionable: bool,
 }
@@ -137,7 +147,11 @@ pub(crate) struct PendingRecovery {
 pub(crate) struct PendingRecoveryPage {
     /// The page, by user id.
     recoveries: Vec<PendingRecovery>,
-    /// The `after` of the next page; `null` when this page was the last.
+    /// The `after` to pass for the next page, the last user id on this
+    /// one; `null` when this page is empty. It does not promise another
+    /// recovery exists: the next page may be empty, and a page shorter
+    /// than `limit` does not mean the list ended, since the database may
+    /// cap a page.
     #[schema(example = 7)]
     next_after: Option<i64>,
 }
@@ -148,9 +162,18 @@ pub(crate) struct PendingRecoveryPage {
 pub(crate) struct RecoveryPageQuery {
     /// The `next_after` of the previous page; omit for the first.
     after: Option<i64>,
-    /// Most recoveries to return, 1 to 100 (default 100); the database
-    /// may return fewer.
+    /// Most recoveries to return (default 100). A value below 1 counts as
+    /// 1 and one above 100 as 100; the database may return fewer.
     limit: Option<u64>,
+}
+
+/// The query of approving or refusing a recovery: which one was reviewed.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct RecoveryReviewQuery {
+    /// The `started_at` of the recovery as the pending list showed it.
+    #[param(example = "2026-11-26T09:30:00Z")]
+    started_at: DateTime<Utc>,
 }
 
 /// The answer to an approved recovery.
@@ -159,7 +182,9 @@ pub(crate) struct RecoveryApproved {
     /// Always true.
     #[schema(example = true)]
     ok: bool,
-    /// Sessions of the account that were signed out.
+    /// How many of the account's browser (portal) sessions were signed
+    /// out. Elevated sessions and OpenID tokens are revoked too but not
+    /// counted.
     #[schema(example = 2)]
     revoked_sessions: u64,
 }
@@ -212,23 +237,19 @@ fn cancel_throttle_key(client: &str) -> String {
     format!("recovery-cancel:{client}")
 }
 
-/// Mails the notices a recovery sends when it starts or a day passes: the
-/// notice with its cancel link to the patron, taken by one sweeper only,
-/// and, when it starts for an Administrator or Owner, a notice to every
-/// other Owner with a verified address. Failures are logged; the next
-/// sweep sends the next notice.
+/// Mails the notice a recovery sends when it starts or a day passes, with
+/// its cancel link, to the patron, taken by one sweeper only. A failure is
+/// logged; the next day's sweep sends the next notice.
 ///
 /// # Arguments
 ///
 /// * `state` - Daemon state.
 /// * `library` - The library.
 /// * `request` - The pending recovery.
-/// * `started` - True when it just started, so other Owners hear of it.
 pub(crate) async fn send_notices(
     state: &AppState,
     library: &LibraryStore,
     request: &RecoveryRequest,
-    started: bool,
 ) {
     match library
         .take_recovery_notice(request.user_id, request.started_at, Utc::now())
@@ -255,38 +276,87 @@ pub(crate) async fn send_notices(
             warn!(user_id = request.user_id, error = %err, "could not take a recovery notice");
         }
     }
-    if !started {
-        return;
+}
+
+/// Tells every other Owner with a verified address that an Administrator
+/// or Owner started a recovery, once per recovery: the alerts are claimed
+/// for one sweeper and recorded as sent only when every one was queued,
+/// so one that could not be queued is sent again by a later sweep. A
+/// Member's recovery needs no alert and is recorded as done.
+///
+/// # Arguments
+///
+/// * `state` - Daemon state.
+/// * `library` - The library.
+/// * `request` - The pending recovery.
+pub(crate) async fn alert_owners(
+    state: &AppState,
+    library: &LibraryStore,
+    request: &RecoveryRequest,
+) {
+    let now = Utc::now();
+    match library
+        .claim_owner_alerts(request.user_id, request.started_at, now)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(err) => {
+            warn!(user_id = request.user_id, error = %err, "could not claim a recovery's Owner alerts");
+            return;
+        }
     }
+    let sent = queue_owner_alerts(state, library, request).await;
+    if let Err(err) = library
+        .finish_owner_alerts(request.user_id, request.started_at, sent, Utc::now())
+        .await
+    {
+        warn!(user_id = request.user_id, error = %err, "could not record a recovery's Owner alerts");
+    }
+}
+
+/// Queues the Owner alerts of [`alert_owners`].
+///
+/// # Returns
+///
+/// True when every alert the recovery needs was queued (or it needs
+/// none).
+async fn queue_owner_alerts(
+    state: &AppState,
+    library: &LibraryStore,
+    request: &RecoveryRequest,
+) -> bool {
     let role = match library.get_user(request.user_id).await {
         Ok(Some(user)) => user.role,
-        Ok(None) => return,
+        // The account is gone; its recovery goes with it.
+        Ok(None) => return true,
         Err(err) => {
             warn!(user_id = request.user_id, error = %err, "could not read a recovering user");
-            return;
+            return false;
         }
     };
     if role == UserRole::Member {
-        return;
+        return true;
     }
+    let mut sent = true;
     let mut after = None;
     loop {
         let owners = match library.verified_owners_after(after, 100).await {
             Ok(owners) => owners,
             Err(err) => {
                 warn!(error = %err, "could not list the Owners to tell of a recovery");
-                return;
+                return false;
             }
         };
         let Some(last) = owners.last() else {
-            return;
+            return sent;
         };
         after = Some(last.id);
         for owner in owners.iter().filter(|owner| owner.id != request.user_id) {
             let Some(address) = owner.email.as_deref() else {
                 continue;
             };
-            if let Err(_) | Ok(Err(_)) = crate::account_mail::queue(
+            match crate::account_mail::queue(
                 state,
                 AccountMailKind::RecoveryAlert,
                 owner.id,
@@ -295,7 +365,14 @@ pub(crate) async fn send_notices(
             )
             .await
             {
-                warn!(owner = owner.id, "could not queue a recovery alert");
+                Ok(Ok(_)) => {}
+                // Account mail is off, so no account mail goes out; the
+                // alert is not owed later.
+                Ok(Err(_)) => {}
+                Err(_) => {
+                    warn!(owner = owner.id, "could not queue a recovery alert");
+                    sent = false;
+                }
             }
         }
     }
@@ -368,7 +445,10 @@ pub(crate) async fn sweep_once(
         }
     }
     for request in library.recoveries_due_a_notice(now, batch).await? {
-        send_notices(state, library, &request, false).await;
+        send_notices(state, library, &request).await;
+    }
+    for request in library.recoveries_awaiting_alerts(now, batch).await? {
+        alert_owners(state, library, &request).await;
     }
     Ok(())
 }
@@ -462,6 +542,16 @@ async fn target(
     Ok((actor, user, library))
 }
 
+/// The `409` for a recovery that started again since it was reviewed.
+fn recovery_changed() -> Response {
+    json_auth_error(
+        StatusCode::CONFLICT,
+        "recovery_changed",
+        "This recovery started again since the list was loaded. Refresh the list and review \
+         it again.",
+    )
+}
+
 /// The `404` for a user with no pending recovery.
 fn no_recovery() -> Response {
     json_auth_error(
@@ -485,6 +575,7 @@ fn no_recovery() -> Response {
         (status = 401, description = "The caller is not signed in.", body = crate::http_error::ErrorJson),
         (status = 403, description = "The caller is a Member.", body = crate::http_error::ErrorJson),
         (status = 500, description = "The library could not be read.", body = crate::http_error::ErrorJson),
+        (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again."))),
     ),
 )]
 pub(crate) async fn get_recoveries(
@@ -507,6 +598,9 @@ pub(crate) async fn get_recoveries(
         Err(_) => return unavailable(),
     };
     let next_after = page.last().map(|request| request.user_id);
+    let may_manage = require_admin_control(&library, actor, AdminControl::ManageMembers)
+        .await
+        .is_ok();
     let mut recoveries = Vec::with_capacity(page.len());
     for request in page {
         let Ok(Some(user)) = library.get_user(request.user_id).await else {
@@ -519,7 +613,7 @@ pub(crate) async fn get_recoveries(
             email: request.email,
             started_at: request.started_at,
             completes_at: request.completes_at,
-            actionable: actor.can_provision_target(user.role, user.id),
+            actionable: may_manage && actor.can_provision_target(user.role, user.id),
         });
     }
     Json(PendingRecoveryPage {
@@ -533,28 +627,32 @@ pub(crate) async fn get_recoveries(
 /// with, removes the account's authenticator, passkeys and recovery
 /// codes, signs every device out and mails the patron.
 ///
-/// Access: the operator or an Owner for anyone else; an Administrator
-/// (with `manage_members` on) for a Member. Nobody approves their own.
+/// Access: under the provisioning rules: the operator or an elevated
+/// Owner for an Owner, an Owner for an Administrator or Member, and an
+/// Administrator (with `manage_members` on) for a Member. Nobody approves
+/// their own.
 #[utoipa::path(
     post,
     path = "/api/users/{id}/recovery/approve",
-    params(("id" = i64, Path, description = "User id.")),
+    params(("id" = i64, Path, description = "User id."), RecoveryReviewQuery),
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
         (status = 200, description = "The recovery completed.", body = RecoveryApproved),
         (status = 401, description = "The caller is not signed in.", body = crate::http_error::ErrorJson),
         (status = 403, description = "The caller may not approve this user's recovery.", body = crate::http_error::ErrorJson),
         (status = 404, description = "No such user (`not_found`), or the user has no pending recovery (`no_recovery`).", body = crate::http_error::ErrorJson),
-        (status = 409, description = "The recovery can no longer complete: the account was disabled or no longer has the address it started from, verified (`recovery_stale`).", body = crate::http_error::ErrorJson),
+        (status = 409, description = "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list), or it can no longer complete: the account was disabled, changed role, or no longer has the address it started from, verified (`recovery_stale`).", body = crate::http_error::ErrorJson, example = json!({"error": "recovery_stale", "message": "This recovery can no longer complete: the account is disabled, changed role or no longer has the address it started from. Refuse it instead.", "status": 409})),
         (status = 500, description = "The library could not be read or written.", body = crate::http_error::ErrorJson),
+        (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again."))),
     ),
 )]
 pub(crate) async fn post_recovery_approve(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
+    Query(review): Query<RecoveryReviewQuery>,
 ) -> Response {
-    let (actor, _user, library) = match target(&state, &headers, user_id).await {
+    let (actor, user, library) = match target(&state, &headers, user_id).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -563,10 +661,17 @@ pub(crate) async fn post_recovery_approve(
         Ok(None) => return no_recovery(),
         Err(_) => return unavailable(),
     };
+    if request.started_at != review.started_at {
+        return recovery_changed();
+    }
     match library
         .complete_recovery(
             user_id,
-            &RecoveryCompletion::Approved(actor.audit_actor()),
+            &RecoveryCompletion::Approved {
+                actor: actor.audit_actor(),
+                started_at: review.started_at,
+                role: user.role,
+            },
             Utc::now(),
         )
         .await
@@ -581,11 +686,14 @@ pub(crate) async fn post_recovery_approve(
         }
         Ok(None) => match library.recovery_request(user_id).await {
             Ok(None) => no_recovery(),
+            Ok(Some(now_pending)) if now_pending.started_at != review.started_at => {
+                recovery_changed()
+            }
             Ok(Some(_)) => json_auth_error(
                 StatusCode::CONFLICT,
                 "recovery_stale",
-                "This recovery can no longer complete: the account is disabled or no longer \
-                 has the address it started from. Refuse it instead.",
+                "This recovery can no longer complete: the account is disabled, changed role \
+                 or no longer has the address it started from. Refuse it instead.",
             ),
             Err(_) => unavailable(),
         },
@@ -599,31 +707,35 @@ pub(crate) async fn post_recovery_approve(
 #[utoipa::path(
     delete,
     path = "/api/users/{id}/recovery",
-    params(("id" = i64, Path, description = "User id.")),
+    params(("id" = i64, Path, description = "User id."), RecoveryReviewQuery),
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
         (status = 204, description = "The recovery was refused."),
         (status = 401, description = "The caller is not signed in.", body = crate::http_error::ErrorJson),
         (status = 403, description = "The caller may not refuse this user's recovery.", body = crate::http_error::ErrorJson),
         (status = 404, description = "No such user (`not_found`), or the user has no pending recovery (`no_recovery`).", body = crate::http_error::ErrorJson),
+        (status = 409, description = "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list).", body = crate::http_error::ErrorJson, example = json!({"error": "recovery_changed", "message": "This recovery started again since the list was loaded. Refresh the list and review it again.", "status": 409})),
         (status = 500, description = "The library could not be written.", body = crate::http_error::ErrorJson),
+        (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again."))),
     ),
 )]
 pub(crate) async fn delete_recovery(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
+    Query(review): Query<RecoveryReviewQuery>,
 ) -> Response {
     let (actor, _user, library) = match target(&state, &headers, user_id).await {
         Ok(found) => found,
         Err(response) => return response,
     };
     match library
-        .cancel_recovery(user_id, &actor.audit_actor(), RecoveryCancel::Denied)
+        .refuse_recovery(user_id, &actor.audit_actor(), review.started_at)
         .await
     {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => no_recovery(),
+        Ok(RecoveryRefusal::Refused) => StatusCode::NO_CONTENT.into_response(),
+        Ok(RecoveryRefusal::NoRecovery) => no_recovery(),
+        Ok(RecoveryRefusal::Changed) => recovery_changed(),
         Err(_) => unavailable(),
     }
 }

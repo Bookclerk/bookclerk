@@ -173,7 +173,7 @@ export default function App() {
   const [cancelRecoveryPage] = useState(() => isCancelRecoveryPath());
 
   useEffect(() => {
-    if (!knownPath || verifyEmailPage || resetPasswordPage) return;
+    if (!knownPath || verifyEmailPage || resetPasswordPage || cancelRecoveryPage) return;
     dropTicketUnlessInvitePath();
     let cancelled = false;
     void (async () => {
@@ -205,7 +205,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [knownPath, verifyEmailPage, resetPasswordPage]);
+  }, [knownPath, verifyEmailPage, resetPasswordPage, cancelRecoveryPage]);
 
   useEffect(() => {
     if (auth !== "authed") return;

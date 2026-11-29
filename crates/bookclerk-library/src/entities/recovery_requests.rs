@@ -24,6 +24,13 @@ pub struct Model {
     /// RFC 3339 time the last recovery notice was queued; `None` before
     /// the first.
     pub last_notice_at: Option<String>,
+    /// RFC 3339 time the other Owners were told of this recovery (or found
+    /// to need no alert); `None` until then, so a failed alert is sent
+    /// again.
+    pub owners_alerted_at: Option<String>,
+    /// RFC 3339 time a sweep took the Owner alerts on; another sweep takes
+    /// them over only once that claim is old.
+    pub alert_claimed_at: Option<String>,
 }
 
 /// Declared SeaORM relations (none).

@@ -25,8 +25,7 @@ use bookclerk_library::control_plane::{
     ControlOverrides, ExplicitContent, MemberControl, MemberControls, PatronScope, RuleEffect,
     ScopeField, ScopeRule,
 };
-use bookclerk_library::notifications::{RecoveryCancel, RecoveryPolicy};
-use bookclerk_library::{RecoveryCompletion, UserRecord, UserRole};
+use bookclerk_library::{RecoveryCompletion, RecoveryRefusal, UserRecord, UserRole};
 use clap::Subcommand;
 use serde_json::json;
 
@@ -478,13 +477,17 @@ async fn run_recovery(
         }
         RecoveryCommand::Approve { user } => {
             let user = resolve_user(store, &user).await?;
-            if store.recovery_request(user.id).await?.is_none() {
+            let Some(request) = store.recovery_request(user.id).await? else {
                 anyhow::bail!("user {} has no pending recovery", user.id);
-            }
+            };
             let Some(done) = store
                 .complete_recovery(
                     user.id,
-                    &RecoveryCompletion::Approved("operator".into()),
+                    &RecoveryCompletion::Approved {
+                        actor: "operator".into(),
+                        started_at: request.started_at,
+                        role: user.role,
+                    },
                     chrono::Utc::now(),
                 )
                 .await?
@@ -503,11 +506,21 @@ async fn run_recovery(
         }
         RecoveryCommand::Refuse { user } => {
             let user = resolve_user(store, &user).await?;
-            if !store
-                .cancel_recovery(user.id, "operator", RecoveryCancel::Denied)
+            let Some(request) = store.recovery_request(user.id).await? else {
+                anyhow::bail!("user {} has no pending recovery", user.id);
+            };
+            match store
+                .refuse_recovery(user.id, "operator", request.started_at)
                 .await?
             {
-                anyhow::bail!("user {} has no pending recovery", user.id);
+                RecoveryRefusal::Refused => {}
+                RecoveryRefusal::NoRecovery => {
+                    anyhow::bail!("user {} has no pending recovery", user.id)
+                }
+                RecoveryRefusal::Changed => anyhow::bail!(
+                    "the recovery of user {} started again meanwhile; list it and try again",
+                    user.id
+                ),
             }
             emit(format, &json!({ "user_id": user.id }), || {
                 println!("Refused the recovery of user {}.", user.id);
@@ -517,15 +530,11 @@ async fn run_recovery(
             member_days,
             administrator_days,
         } => {
-            let mut policy = store.recovery_policy().await?;
-            if member_days.is_some() || administrator_days.is_some() {
-                policy = RecoveryPolicy {
-                    member_delay_days: member_days.unwrap_or(policy.member_delay_days),
-                    administrator_delay_days: administrator_days
-                        .unwrap_or(policy.administrator_delay_days),
-                };
-                store.set_recovery_policy(policy, "operator").await?;
-            }
+            // Only the waits given change, so a change someone else made to
+            // the other one meanwhile is kept.
+            let policy = store
+                .update_recovery_policy(member_days, administrator_days, "operator")
+                .await?;
             emit(
                 format,
                 &json!({

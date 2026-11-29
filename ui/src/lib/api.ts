@@ -6033,13 +6033,26 @@ export async function listRecoveries(): Promise<PendingRecovery[]> {
 }
 
 /**
- * Approves a user's pending recovery.
+ * The query naming the recovery an administrator reviewed.
+ *
+ * @param startedAt - The recovery's `started_at`, as the list showed it.
+ * @returns The query string, with its `?`.
+ */
+function reviewedQuery(startedAt: string): string {
+  return `?${new URLSearchParams({ started_at: startedAt }).toString()}`;
+}
+
+/**
+ * Approves a user's pending recovery, only while it is the one reviewed.
  *
  * @param id - User id.
+ * @param startedAt - The reviewed recovery's `started_at`; the library
+ *   answers `409` `recovery_changed` when it started again since.
  * @returns Resolves once the recovery completed.
  */
-export async function approveRecovery(id: number): Promise<void> {
-  const res = await fetch(`/api/users/${encodeURIComponent(String(id))}/recovery/approve`, {
+export async function approveRecovery(id: number, startedAt: string): Promise<void> {
+  const path = `/api/users/${encodeURIComponent(String(id))}/recovery/approve`;
+  const res = await fetch(`${path}${reviewedQuery(startedAt)}`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
@@ -6049,13 +6062,16 @@ export async function approveRecovery(id: number): Promise<void> {
 }
 
 /**
- * Refuses a user's pending recovery.
+ * Refuses a user's pending recovery, only while it is the one reviewed.
  *
  * @param id - User id.
+ * @param startedAt - The reviewed recovery's `started_at`; the library
+ *   answers `409` `recovery_changed` when it started again since.
  * @returns Resolves once it was refused.
  */
-export async function refuseRecovery(id: number): Promise<void> {
-  const res = await fetch(`/api/users/${encodeURIComponent(String(id))}/recovery`, {
+export async function refuseRecovery(id: number, startedAt: string): Promise<void> {
+  const path = `/api/users/${encodeURIComponent(String(id))}/recovery`;
+  const res = await fetch(`${path}${reviewedQuery(startedAt)}`, {
     method: "DELETE",
     credentials: "include",
   });

@@ -321,6 +321,22 @@ pub fn spawn_notify_sweep(state: Arc<AppState>) {
 ///
 /// An error when a library read or write fails.
 pub async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
+    sweep_deliveries(state).await?;
+    // The recovery pass queues account mail, which takes an admission
+    // permit of its own for each message, so it runs once this pass's
+    // permit is released: a database swap waiting between the two would
+    // otherwise make every one of those enqueues time out.
+    let library = state.library_snapshot().await;
+    crate::recovery::sweep_once(state, &library, NOTIFY_SWEEP_BATCH).await
+}
+
+/// The deliveries and account-mail part of a sweep pass, under one
+/// admission permit.
+///
+/// # Errors
+///
+/// An error when a library read or write fails.
+async fn sweep_deliveries(state: &AppState) -> anyhow::Result<()> {
     // Hold off a database swap while this pass works on its snapshot, so
     // nothing it enqueues lands on a superseded store.
     let _permit = crate::jobs::admission_permit(state).await?;
@@ -367,8 +383,7 @@ pub async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
             }
         }
     }
-    crate::account_mail::sweep_once(state, &library, NOTIFY_SWEEP_BATCH).await?;
-    crate::recovery::sweep_once(state, &library, NOTIFY_SWEEP_BATCH).await
+    crate::account_mail::sweep_once(state, &library, NOTIFY_SWEEP_BATCH).await
 }
 
 /// Fails the deliveries whose send job has been ready to run for longer

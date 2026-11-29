@@ -123,8 +123,9 @@ pub(crate) struct PasswordResetRecoveryStarted {
     /// Always true.
     #[schema(example = true)]
     ok: bool,
-    /// When the recovery completes on its own unless it is cancelled;
-    /// `null` when it waits for an administrator's approval.
+    /// The earliest the recovery completes on its own unless it is
+    /// cancelled: the next sweep after this time completes it (sweeps run
+    /// every minute). `null` when it waits for an administrator's approval.
     #[schema(example = "2026-11-29T09:30:00Z")]
     completes_at: Option<DateTime<Utc>>,
 }
@@ -135,7 +136,12 @@ pub(crate) struct PasswordResetRecoveryStarted {
 #[allow(dead_code)] // Documents the body; the route reads `PasswordResetRecovery`.
 pub(crate) struct PasswordResetRecoveryBody {
     /// The token from the link: 64 lowercase hex characters.
-    #[schema(example = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")]
+    #[schema(
+        example = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        pattern = "^[0-9a-f]{64}$",
+        min_length = 64,
+        max_length = 64
+    )]
     token: String,
     /// The password the recovery sets when it completes: 1 to 1024 bytes
     /// after trimming.
@@ -717,8 +723,9 @@ pub(crate) async fn post_password_reset_finish(
 /// library turned it off for the account's role, once its wait is over.
 /// Nothing about the account changes until then. A notice with a link
 /// that cancels it goes to the verified address now and daily, and
-/// signing in also cancels it. Other Owners hear when an Administrator or
-/// Owner starts one.
+/// signing in to the web app also cancels it (a clerk app's library-card
+/// sign-in does not). Other Owners hear when an Administrator or Owner
+/// starts one.
 ///
 /// Access: anyone holding the link; a link that does not work counts
 /// toward the client's sign-in throttle.
@@ -795,7 +802,10 @@ pub(crate) async fn post_password_reset_recovery(
         Err(_) => return unavailable(),
     }
     match library.recovery_request(user.id).await {
-        Ok(Some(request)) => crate::recovery::send_notices(&state, &library, &request, true).await,
+        Ok(Some(request)) => {
+            crate::recovery::send_notices(&state, &library, &request).await;
+            crate::recovery::alert_owners(&state, &library, &request).await;
+        }
         Ok(None) => {}
         Err(err) => {
             tracing::warn!(user_id = user.id, error = %err, "could not read a new recovery")

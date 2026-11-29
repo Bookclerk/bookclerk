@@ -5,7 +5,7 @@
 use chrono::{Duration, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
-use super::{LibraryStore, RecoveryCodeIssue, RecoveryCompletion};
+use super::{LibraryStore, RecoveryCodeIssue, RecoveryCompletion, RecoveryRefusal};
 use crate::entities::{encrypted_secrets, security_audit_events};
 use crate::models::UserRole;
 use crate::notifications::{
@@ -307,9 +307,24 @@ async fn approval_completes_at_once_and_waits_for_nothing_under_every_profile() 
             .set_user_email(user, Some("new@example.com"))
             .await
             .unwrap();
+        let started = store
+            .recovery_request(user)
+            .await
+            .unwrap()
+            .unwrap()
+            .started_at;
+        let approved = |actor: &str, started_at, role| RecoveryCompletion::Approved {
+            actor: actor.into(),
+            started_at,
+            role,
+        };
         assert_eq!(
             store
-                .complete_recovery(user, &RecoveryCompletion::Approved("operator".into()), now)
+                .complete_recovery(
+                    user,
+                    &approved("operator", started, UserRole::Administrator),
+                    now
+                )
                 .await
                 .unwrap(),
             None,
@@ -323,8 +338,38 @@ async fn approval_completes_at_once_and_waits_for_nothing_under_every_profile() 
             .verify_user_email_if(user, "ada@example.com")
             .await
             .unwrap());
+        // An approval of another recovery, or checked against another
+        // role, completes nothing.
+        assert_eq!(
+            store
+                .complete_recovery(
+                    user,
+                    &approved(
+                        "user:1",
+                        started - Duration::seconds(1),
+                        UserRole::Administrator
+                    ),
+                    now
+                )
+                .await
+                .unwrap(),
+            None,
+            "{name}: an approval completed a recovery it did not review"
+        );
+        assert_eq!(
+            store
+                .complete_recovery(user, &approved("user:1", started, UserRole::Member), now)
+                .await
+                .unwrap(),
+            None,
+            "{name}: an approval checked against another role completed"
+        );
         assert!(store
-            .complete_recovery(user, &RecoveryCompletion::Approved("user:1".into()), now)
+            .complete_recovery(
+                user,
+                &approved("user:1", started, UserRole::Administrator),
+                now
+            )
             .await
             .unwrap()
             .is_some());
@@ -570,5 +615,175 @@ async fn recoveries_that_can_no_longer_complete_never_fill_the_due_batch_under_e
         // The stale ones stay for an administrator to refuse.
         assert!(store.recovery_request(off).await.unwrap().is_some());
         assert!(store.recovery_request(moved).await.unwrap().is_some());
+    }
+}
+
+#[tokio::test]
+async fn refusals_apply_only_to_the_reviewed_recovery_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = verified_user(&store, UserRole::Member, "lee@example.com").await;
+        store
+            .insert_webauthn_credential(user, "cred-lee", "{}", None)
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+        let link = reset_link(&store, user, "lee@example.com").await;
+        assert!(store
+            .start_recovery(&link, user, &hash, None, now)
+            .await
+            .unwrap());
+        let started = store
+            .recovery_request(user)
+            .await
+            .unwrap()
+            .unwrap()
+            .started_at;
+        assert_eq!(
+            store
+                .refuse_recovery(user, "operator", started - Duration::seconds(1))
+                .await
+                .unwrap(),
+            RecoveryRefusal::Changed,
+            "{name}"
+        );
+        assert!(store.recovery_request(user).await.unwrap().is_some());
+        assert_eq!(
+            store
+                .refuse_recovery(user, "operator", started)
+                .await
+                .unwrap(),
+            RecoveryRefusal::Refused,
+            "{name}"
+        );
+        assert_eq!(audited(&store, "recovery_denied").await, 1, "{name}");
+        assert_eq!(
+            store
+                .refuse_recovery(user, "operator", started)
+                .await
+                .unwrap(),
+            RecoveryRefusal::NoRecovery,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_partial_policy_change_keeps_the_other_wait_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        // With no row yet, the other wait keeps its default.
+        let policy = store
+            .update_recovery_policy(Some(5), None, "operator")
+            .await
+            .unwrap();
+        assert_eq!(
+            policy,
+            RecoveryPolicy {
+                member_delay_days: 5,
+                administrator_delay_days: 7
+            },
+            "{name}"
+        );
+        // Someone else changes the Administrators' wait; a later change of
+        // the Members' wait keeps it.
+        store
+            .update_recovery_policy(None, Some(14), "user:1")
+            .await
+            .unwrap();
+        let policy = store
+            .update_recovery_policy(Some(2), None, "operator")
+            .await
+            .unwrap();
+        assert_eq!(
+            policy,
+            RecoveryPolicy {
+                member_delay_days: 2,
+                administrator_delay_days: 14
+            },
+            "{name}"
+        );
+        assert!(store
+            .update_recovery_policy(None, Some(91), "operator")
+            .await
+            .is_err());
+        assert_eq!(store.recovery_policy().await.unwrap(), policy);
+        // Nothing given changes nothing and writes no audit row.
+        let before = audited(&store, "recovery_policy_changed").await;
+        assert_eq!(
+            store
+                .update_recovery_policy(None, None, "operator")
+                .await
+                .unwrap(),
+            policy
+        );
+        assert_eq!(audited(&store, "recovery_policy_changed").await, before);
+    }
+}
+
+#[tokio::test]
+async fn owner_alerts_are_claimed_once_and_retried_until_sent_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = verified_user(&store, UserRole::Administrator, "ada@example.com").await;
+        store
+            .insert_webauthn_credential(user, "cred-ada", "{}", None)
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+        let link = reset_link(&store, user, "ada@example.com").await;
+        assert!(store
+            .start_recovery(&link, user, &hash, None, now)
+            .await
+            .unwrap());
+        let started = store
+            .recovery_request(user)
+            .await
+            .unwrap()
+            .unwrap()
+            .started_at;
+        let awaiting = |at| {
+            let store = &store;
+            async move {
+                store
+                    .recoveries_awaiting_alerts(at, 10)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| r.user_id)
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(awaiting(now).await, vec![user], "{name}");
+        assert!(store.claim_owner_alerts(user, started, now).await.unwrap());
+        // A second sweeper finds it claimed, until the claim is old.
+        assert!(!store.claim_owner_alerts(user, started, now).await.unwrap());
+        assert!(awaiting(now).await.is_empty(), "{name}");
+        let later = now + Duration::minutes(11);
+        assert_eq!(awaiting(later).await, vec![user], "{name}");
+        // A failed send releases the claim at once.
+        store
+            .finish_owner_alerts(user, started, false, now)
+            .await
+            .unwrap();
+        assert_eq!(awaiting(now).await, vec![user], "{name}");
+        assert!(store.claim_owner_alerts(user, started, now).await.unwrap());
+        store
+            .finish_owner_alerts(user, started, true, now)
+            .await
+            .unwrap();
+        assert!(
+            awaiting(later).await.is_empty(),
+            "{name}: sent alerts are owed again"
+        );
+        assert!(!store
+            .claim_owner_alerts(user, started, later)
+            .await
+            .unwrap());
     }
 }

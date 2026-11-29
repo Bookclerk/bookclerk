@@ -2508,6 +2508,9 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // only an administrator can complete it). `email` is the verified
     // address the reset link went to; the recovery's notices go there and
     // it completes only while the user still has it, verified.
+    // `owners_alerted_at` records that the other Owners were told (empty
+    // until then, so a failed alert is sent again), and `alert_claimed_at`
+    // the sweep that is telling them.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS recovery_requests (
         user_id INTEGER PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2515,7 +2518,9 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         email TEXT NOT NULL,
         started_at TEXT NOT NULL,
         completes_at TEXT,
-        last_notice_at TEXT
+        last_notice_at TEXT,
+        owners_alerted_at TEXT,
+        alert_claimed_at TEXT
     )",
     ),
     MigrationOp::Schema(
