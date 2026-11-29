@@ -1116,11 +1116,14 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       json: {
         state: "ready",
         profile_revision: "9f2c4e6a8b0d1f35",
+        ranked_by: TASTE_AXES[0].id,
         calibrated: true,
         axes: TASTE_AXES.map((axis, i) => ({
           id: axis.id,
           name: axis.name,
           score: axis.score,
+          importance_factor: 1,
+          contribution: axis.score * (0.5 + 0.5 * axis.strength),
           strength: axis.strength,
           confidence: axis.books / (axis.books + 2),
           books: axis.books,
@@ -1148,6 +1151,8 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           profile_name: axis.name,
           renamed: i === 1,
           importance: i === 1 ? "more" : "usual",
+          importance_factor: i === 1 ? 1.5 : 1,
+          pull: (0.5 + 0.5 * axis.strength) * (i === 1 ? 1.5 : 1),
           strength: axis.strength,
           confidence: axis.books / (axis.books + 2),
           books: axis.books,

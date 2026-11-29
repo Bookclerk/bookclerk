@@ -4227,6 +4227,13 @@ export interface TasteRadarAxis {
    * that the viewer would dislike the book.
    */
   score: number;
+  /** What the viewer asked of the axis, as the factor a ranking applies (0.5, 1 or 1.5). */
+  importance_factor: number;
+  /**
+   * What the axis adds to the book's place on the viewer's shelves:
+   * `score` times the axis's pull times `importance_factor`, 0 to 1.5.
+   */
+  contribution: number;
   /**
    * How much the axis weighs in the viewer's taste when shelves are
    * ranked, 0 to 1. A property of the taste, not of the book: a book that
@@ -4266,6 +4273,8 @@ export interface TasteRadar {
   calibrated: boolean;
   /** One to six axes; empty unless `state` is `ready`. */
   axes: TasteRadarAxis[];
+  /** The id of the axis the book ranks by on the viewer's shelves, if it fits one. */
+  ranked_by?: string | null;
 }
 
 /** The book a radar is asked for: a library work, or a store title. */
@@ -4334,6 +4343,10 @@ export interface MyTasteAxis {
   renamed: boolean;
   /** How much the viewer wants the axis to count. */
   importance: TasteImportance;
+  /** `importance` as the factor a ranking applies (0.5, 1 or 1.5). */
+  importance_factor: number;
+  /** What a ranking multiplies a book's fit on this axis by, importance included. */
+  pull: number;
   /** How much the axis weighs when shelves are ranked, 0 to 1. */
   strength: number;
   /**

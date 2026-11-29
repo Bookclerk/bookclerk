@@ -66181,6 +66181,8 @@
           "profile_name",
           "renamed",
           "importance",
+          "importance_factor",
+          "pull",
           "strength",
           "confidence",
           "books",
@@ -66211,6 +66213,18 @@
           "importance": {
             "$ref": "#/components/schemas/TasteImportance",
             "description": "How much the caller wants the axis to count."
+          },
+          "importance_factor": {
+            "type": "number",
+            "format": "float",
+            "description": "[`Self::importance`] as the factor a ranking applies: 0.5 for\nless, 1 for usual, 1.5 for more.",
+            "example": 1.5
+          },
+          "pull": {
+            "type": "number",
+            "format": "float",
+            "description": "What a ranking multiplies a book's fit on this axis by: half, and\nhalf of [`Self::strength`], times [`Self::importance_factor`], so\nfrom above 0.25 to 1.5. A book ranks by the axis where its fit\ntimes this is largest.",
+            "example": 1.35
           },
           "strength": {
             "type": "number",
@@ -74002,6 +74016,8 @@
           "id",
           "name",
           "score",
+          "importance_factor",
+          "contribution",
           "strength",
           "confidence",
           "books",
@@ -74024,6 +74040,18 @@
             "format": "float",
             "description": "How well the book fits the axis, 0 to 1: 0 is no closer than\nbooks that have nothing to do with it, 1 as close as the axis's\nown works sit to each other. A low score says little similarity\nwas found, not that the caller would dislike the book.",
             "example": 0.72
+          },
+          "importance_factor": {
+            "type": "number",
+            "format": "float",
+            "description": "What the caller asked of the axis, as the factor a ranking applies:\n0.5 for less, 1 for usual, 1.5 for more.",
+            "example": 1.0
+          },
+          "contribution": {
+            "type": "number",
+            "format": "float",
+            "description": "What the axis adds to the book's place on the caller's shelves:\n`score` times the axis's pull (half, and half of its strength)\ntimes `importance_factor`, so from 0 to 1.5. A ranking takes the\nlargest over the axes (`ranked_by`); `score` alone is the raw fit.",
+            "example": 0.61
           },
           "strength": {
             "type": "number",
@@ -77531,6 +77559,14 @@
               "$ref": "#/components/schemas/RadarAxis"
             },
             "description": "One to six axes, the one that weighs most in the caller's taste\nfirst. Empty unless `state` is `ready`."
+          },
+          "ranked_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of the axis the book ranks by on the caller's shelves: the\none of the largest `contribution`, which need not be the one of\nthe largest `score`. Absent when the book fits no axis.",
+            "example": "ax_3f9c1d2e4a"
           }
         }
       },

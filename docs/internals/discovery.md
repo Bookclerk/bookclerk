@@ -994,6 +994,41 @@ node that answers. It lists only held works inside the caller's
 [patron scope](../guide/sharing.md#limit-what-a-patron-sees), and a work outside the scope
 answers `404` as its own page does.
 
+#### What a taste may show
+
+A profile is a summary of its works. Its axes, their names (a series, a
+phrase, a genre, a title), strengths, counts, confidence and every fit
+read against it come from all of its works together, so a work cannot
+be taken out of what a profile shows after it was built. The contract
+for a patron with a [patron scope](../guide/sharing.md#limit-what-a-patron-sees):
+
+1. **Built from what they may see.** A patron's profile is built only
+   from works their scope shows and from their own wishes
+   ([what a patron may not see is no seed](#taste-axes)). Another
+   patron's wishes never enter it; only the operator's taste, which is
+   the library's, takes everyone's.
+2. **Shown only while that holds.** The radar, My Taste and a search
+   ordered by taste show a patron's profile only when every work in
+   it, on an axis or unplaced, is one their scope shows now, or a wish
+   of their own (`shows_only_visible` in
+   `crates/bookclerkd/src/taste_radar.rs`). Otherwise they show no
+   taste at all, with `state` `rebuilding` (a search is ordered without
+   it), and queue the patron's taste to be built again. The check reads
+   the scope and the library's page index on every request, before any
+   kept profile is used, so a scope narrowed, or a work retagged so the
+   scope hides it, takes effect at once, without waiting for the
+   rebuild.
+3. **One patron's taste is theirs.** Each reader reads their own
+   subject's profile and choices; the profiles kept in memory are kept
+   by subject, so one patron never sees another's axes, names or
+   choices.
+4. **Titles as well.** On a profile that passes, a work the scope hides
+   is still never named; this matters only for a patron's own wishes,
+   which are always theirs to see.
+
+A scope that cannot be read shows no taste. The operator has no scope
+and sees the library's taste whole.
+
 ### The taste radar
 
 A book's dialog shows how well the book fits each part of the viewer's
@@ -1011,6 +1046,14 @@ radar and one or two as a row each.
 [the axis's scale](#the-scale-of-an-axis), before the axis's strength.
 It is read from the profile, so it is the fit a ranking gives the same
 book for the same `profile_revision`, which the answer carries.
+
+**Contribution.** What an axis adds to the book's place on the
+viewer's shelves is `contribution`: the score times the axis's pull
+(half, and half of its strength) times `importance_factor`, the factor
+for what the viewer asked of the axis on [My Taste](#my-taste) (0.5,
+1 or 1.5). A ranking takes the largest; `ranked_by` names that axis,
+which need not be the axis of the largest score. The score itself is
+never weighed.
 
 **Strength.** Each axis also carries its strength in the viewer's
 taste. It is a property of the taste, not of the book, and the web app
@@ -1055,16 +1098,19 @@ nearest the book first, how many works make the axis, and whose they
 are (`provenance`: `own`, `library` or `mixed`). Each example carries
 its evidence. The book is never its own example.
 
-**What a caller may see.** A caller with a patron scope is shown only
-works that scope shows, and their own wishes. Hidden works are not
-named as examples. An axis named after one work ("Like *title*") that
-the caller may not see is shown as "From the library's shelves". The
-check is made on every request, so a change of scope takes effect at
-once. The axis's score and its count of works are not affected.
+**What a caller may see.** The radar holds to
+[what a taste may show](#what-a-taste-may-show): a profile with a work
+the caller may not see is not shown, and the answer is `rebuilding`.
+On a profile that passes, a work the scope hides (only ever a wish of
+the caller's own) is still not named as an example, and an axis named
+after one ("Like *title*") is shown as "From the library's shelves".
 
-Profiles are kept in memory with their works' titles, by viewer, profile
-revision and index (32 viewers), until the viewer's taste is stored
-again or the index is rebuilt. The radar writes nothing to the database.
+Profiles are kept in memory with their works' titles, by viewer,
+weighing, profile revision and index (32 entries), until the viewer's
+taste is stored again or the index is rebuilt. The radar keeps the
+profile as stored; a search keeps it weighed by the viewer's choices
+(`SemanticProfile::weighing_choices`), so its order follows what they
+asked of each axis as their shelves do. The radar writes nothing to the database.
 
 | `state` | Meaning |
 | --- | --- |
@@ -1094,7 +1140,7 @@ the derived profile, so a rebuild never loses it
 
 | Route | Does |
 | --- | --- |
-| `GET /api/discover/taste` | The axes with up to 24 of their works each, heaviest first; each axis's strength, importance and name; the works left out; the library setting |
+| `GET /api/discover/taste` | The axes with up to 24 of their works each, heaviest first; each axis's strength, importance (and the `importance_factor` a ranking applies), `pull` (what a ranking multiplies a book's fit by, importance included) and name; the works left out; the library setting |
 | `PATCH /api/discover/taste/axes/{axis_id}` | Renames an axis (`name`, at most 60 characters; `null` gives back the profile's) or sets its `importance` (`less`, `usual`, `more`). The axis must be on the caller's current profile |
 | `PUT /api/discover/taste/exclusions/{work_id}` | Leaves out a work on the caller's current profile that they may see |
 | `DELETE /api/discover/taste/exclusions/{work_id}` | Takes a work back |
@@ -1177,10 +1223,11 @@ is gone is kept and applies again if an axis with that id returns (the
 same middle work). A profile of another model is compared by works
 alone.
 
-**What a caller may see.** As on the radar, a work the caller's scope
-hides is not listed or named (their own wishes are always theirs), and
-an axis named after a hidden work shows as "From the library's
-shelves". A hidden work cannot be left out, so the route cannot be used
+**What a caller may see.** As on the radar, the page holds to
+[what a taste may show](#what-a-taste-may-show): a profile with a work
+the caller may not see is not shown (`state` `rebuilding`, no axes), and
+a rebuild is queued. On a profile that passes, a hidden work (only ever
+a wish of their own) is not listed or named. A hidden work cannot be left out, so the route cannot be used
 to learn whether one is on the profile. A left-out work that is now
 hidden is listed as "A book you can no longer see".
 

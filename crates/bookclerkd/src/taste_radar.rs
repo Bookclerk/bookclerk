@@ -34,7 +34,8 @@ use bookclerk_discover::{
     embed_text, BookFit, EmbedFields, Evidence, ProfileAxis, ProfileMember, SemanticProfile,
 };
 use bookclerk_library::{
-    DiscoverSubject, LibraryStore, VectorSpace, WorkPageQuery, WorkScope, VECTOR_KIND_TEXT,
+    DiscoverSubject, LibraryStore, TasteChoices, TasteImportance, VectorSpace, WorkPageQuery,
+    WorkScope, VECTOR_KIND_TEXT,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -88,9 +89,10 @@ pub(crate) enum RadarState {
     /// make no axis: too few of them, or none that sit together.
     NoTaste,
     /// A taste is stored, but its profile is not one this book can be
-    /// measured against: it was built for another model, or is being
-    /// built. The next ranking of the caller's shelves replaces it. A
-    /// book has no score meanwhile; it does not score zero.
+    /// measured against: it was built for another model, is being
+    /// built, or holds works the caller may no longer see. The next
+    /// ranking of the caller's shelves replaces it. A book has no score
+    /// meanwhile; it does not score zero.
     Rebuilding,
 }
 
@@ -167,6 +169,16 @@ pub(crate) struct RadarAxis {
     /// was found, not that the caller would dislike the book.
     #[schema(example = 0.72)]
     score: f32,
+    /// What the caller asked of the axis, as the factor a ranking applies:
+    /// 0.5 for less, 1 for usual, 1.5 for more.
+    #[schema(example = 1.0)]
+    importance_factor: f32,
+    /// What the axis adds to the book's place on the caller's shelves:
+    /// `score` times the axis's pull (half, and half of its strength)
+    /// times `importance_factor`, so from 0 to 1.5. A ranking takes the
+    /// largest over the axes (`ranked_by`); `score` alone is the raw fit.
+    #[schema(example = 0.61)]
+    contribution: f32,
     /// How much the axis weighs in the caller's taste when shelves are
     /// ranked, 0 to 1: 1 for the axis whose works weigh most. A property
     /// of the caller's taste, not of the book: a book that fits an axis
@@ -193,7 +205,7 @@ pub(crate) struct RadarAxis {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct TasteRadar {
     /// `ready` when `axes` places the book; otherwise why it is empty.
-    state: RadarState,
+    pub(crate) state: RadarState,
     /// The revision of the caller's taste profile the book was measured
     /// against. A book's scores are the same wherever they are shown
     /// while this stays; absent unless `state` is `ready`.
@@ -208,6 +220,11 @@ pub(crate) struct TasteRadar {
     /// One to six axes, the one that weighs most in the caller's taste
     /// first. Empty unless `state` is `ready`.
     pub(crate) axes: Vec<RadarAxis>,
+    /// The id of the axis the book ranks by on the caller's shelves: the
+    /// one of the largest `contribution`, which need not be the one of
+    /// the largest `score`. Absent when the book fits no axis.
+    #[schema(example = "ax_3f9c1d2e4a")]
+    ranked_by: Option<String>,
 }
 
 impl TasteRadar {
@@ -218,6 +235,7 @@ impl TasteRadar {
             profile_revision: None,
             calibrated: false,
             axes: Vec::new(),
+            ranked_by: None,
         })
     }
 }
@@ -227,6 +245,10 @@ impl TasteRadar {
 pub(crate) struct KeptProfile {
     /// The subject's key.
     subject: String,
+    /// The importance the profile's axes were weighed by
+    /// ([`weighing_key`]), or `None` for the profile as stored: the radar
+    /// shows raw fit, a search orders by the weighed one.
+    weighing: Option<String>,
     /// The matrix the works were read against. A rebuilt matrix (new
     /// vectors, another space, another library store) is another `Arc`.
     matrix: Arc<WorkMatrix>,
@@ -283,6 +305,7 @@ impl ProfileCache {
     async fn get(
         &self,
         subject: &str,
+        weighing: Option<&str>,
         revision: &str,
         matrix: &Arc<WorkMatrix>,
     ) -> Option<Arc<KeptProfile>> {
@@ -292,17 +315,20 @@ impl ProfileCache {
             .iter()
             .find(|kept| {
                 kept.subject == subject
+                    && kept.weighing.as_deref() == weighing
                     && kept.profile.revision == revision
                     && Arc::ptr_eq(&kept.matrix, matrix)
             })
             .cloned()
     }
 
-    /// Keeps `profile` in place of the subject's earlier one, forgetting
-    /// the oldest subject beyond [`PROFILE_CACHE_ENTRIES`].
+    /// Keeps `profile` in place of the subject's earlier one of the same
+    /// weighing, forgetting the oldest beyond [`PROFILE_CACHE_ENTRIES`].
     async fn put(&self, profile: Arc<KeptProfile>) {
         let mut kept = self.kept.lock().await;
-        kept.retain(|earlier| earlier.subject != profile.subject);
+        kept.retain(|earlier| {
+            earlier.subject != profile.subject || earlier.weighing != profile.weighing
+        });
         while kept.len() >= PROFILE_CACHE_ENTRIES {
             kept.pop_front();
         }
@@ -320,11 +346,15 @@ async fn kept_profile(
     state: &AppState,
     library: &LibraryStore,
     subject_key: String,
+    weighing: Option<String>,
     profile: SemanticProfile,
     matrix: &Arc<WorkMatrix>,
 ) -> Result<Arc<KeptProfile>, Response> {
     let cache = &state.work_vectors.radars;
-    if let Some(kept) = cache.get(&subject_key, &profile.revision, matrix).await {
+    if let Some(kept) = cache
+        .get(&subject_key, weighing.as_deref(), &profile.revision, matrix)
+        .await
+    {
         return Ok(kept);
     }
     let ids: Vec<String> = profile
@@ -342,6 +372,7 @@ async fn kept_profile(
         .collect();
     let kept = Arc::new(KeptProfile {
         subject: subject_key,
+        weighing,
         matrix: Arc::clone(matrix),
         profile,
         titles,
@@ -379,12 +410,45 @@ pub(crate) async fn caller_profile(
     if standing.similar() != MeaningState::Ready || !profile.serves(&standing.reading) {
         return None;
     }
+    let scope = caller_scope(state, library, headers, ROUTE).await.ok()?;
+    if !shows_only_visible(library, scope.as_ref(), &profile)
+        .await
+        .ok()?
+    {
+        crate::my_taste::rebuild(state, &subject).await;
+        return None;
+    }
+    // A search orders by the taste as the caller weighed it, as their
+    // shelves do.
+    let choices = library.taste_choices(&subject).await.ok()?;
+    let weighing = weighing_key(&choices);
+    let profile = profile.weighing_choices(&choices);
     let matrix = matrix(state, library, &standing.reading, ROUTE)
         .await
         .ok()?;
-    kept_profile(state, library, subject_key, profile, &matrix)
-        .await
-        .ok()
+    kept_profile(
+        state,
+        library,
+        subject_key,
+        Some(weighing),
+        profile,
+        &matrix,
+    )
+    .await
+    .ok()
+}
+
+/// Names how `choices` weigh a profile's axes: each axis whose importance
+/// is not the usual one, with its factor, in axis id order. Two sets of
+/// choices with the same key weigh a profile the same.
+fn weighing_key(choices: &TasteChoices) -> String {
+    choices
+        .axes
+        .iter()
+        .filter(|choice| choice.importance != TasteImportance::Usual)
+        .map(|choice| format!("{}={}", choice.axis_id.as_str(), choice.importance.factor()))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Refuses a request that names neither a work nor a title, or whose
@@ -587,6 +651,61 @@ pub(crate) async fn hidden_works(
         .map_err(|err| read_failed(ROUTE, &err).into_response())
 }
 
+/// Whether `profile` may be shown to a caller whose reads are made in
+/// `scope`: every work in it, on an axis or unplaced, is one the scope
+/// lets them see, or one they wished for themselves.
+///
+/// A profile is a summary of its works: its axes, names, strengths,
+/// support, confidence and every fit read against it come from all of
+/// them, so a profile holding one work the caller may not see is not
+/// shown at all rather than shown with that work's title taken out (see
+/// `docs/internals/discovery.md#what-a-taste-may-show`). The check is made
+/// on every read, against the scope and the works as they are now, so a
+/// scope narrowed or a work retagged since the profile was built takes
+/// effect at once.
+///
+/// # Errors
+///
+/// A 500 when the works cannot be read: the caller sees no taste.
+pub(crate) async fn shows_only_visible(
+    library: &LibraryStore,
+    scope: Option<&WorkScope>,
+    profile: &SemanticProfile,
+) -> Result<bool, Response> {
+    let Some(scope) = scope else {
+        return Ok(true);
+    };
+    let mut ids: Vec<String> = profile
+        .axes
+        .iter()
+        .flat_map(|axis| axis.members.iter())
+        .chain(profile.unplaced.iter())
+        .filter(|member| !is_own_wish(member))
+        .map(|member| member.work_id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(true);
+    }
+    ids.sort();
+    ids.dedup();
+    Ok(hidden_works(library, scope, ids).await?.is_empty())
+}
+
+/// The axis a book placed on `axes` ranks by: the one of the largest
+/// contribution above zero, the first of equals, as
+/// [`bookclerk_discover::BookFit::best_axis`] picks it.
+fn ranked_by(axes: &[RadarAxis]) -> Option<String> {
+    axes.iter()
+        .enumerate()
+        .filter(|(_, axis)| axis.contribution > 0.0)
+        .max_by(|a, b| {
+            a.1.contribution
+                .total_cmp(&b.1.contribution)
+                .then(b.0.cmp(&a.0))
+        })
+        .map(|(_, axis)| axis.id.clone())
+}
+
 /// The axes with a book placed on each.
 ///
 /// # Arguments
@@ -596,12 +715,15 @@ pub(crate) async fn hidden_works(
 /// * `candidates` - The works each axis may name ([`example_candidates`]).
 /// * `hidden` - The works the caller may not see.
 /// * `names` - The caller's own names for axes, by axis id.
+/// * `weighed` - The same profile weighed by the caller's choices, as
+///   their shelves read it.
 fn placed(
     kept: &KeptProfile,
     fit: &BookFit,
     candidates: &[Vec<&ProfileMember>],
     hidden: &HashSet<String>,
     names: &HashMap<&str, &str>,
+    weighed: &SemanticProfile,
 ) -> Vec<RadarAxis> {
     let may_see = |member: &ProfileMember| is_own_wish(member) || !hidden.contains(&member.work_id);
     kept.profile
@@ -609,7 +731,8 @@ fn placed(
         .iter()
         .zip(&fit.axes)
         .zip(candidates)
-        .map(|((axis, fit), candidates)| {
+        .zip(&weighed.axes)
+        .map(|(((axis, fit), candidates), weighed)| {
             // A name that carries one work's title is shown only to a
             // caller who may see that work.
             let named_after_hidden = axis.named_after.as_ref().is_some_and(|work| {
@@ -626,6 +749,8 @@ fn placed(
                     None => axis.name.clone(),
                 },
                 score: fit.fit,
+                importance_factor: weighed.importance,
+                contribution: fit.fit * weighed.pull(),
                 strength: axis.strength,
                 confidence: axis.confidence(),
                 books: axis.support(),
@@ -730,10 +855,14 @@ pub(crate) async fn taste_radar(
     if profile.axes.is_empty() {
         return Ok(TasteRadar::empty(RadarState::NoTaste));
     }
+    if !shows_only_visible(&library, scope.as_ref(), &profile).await? {
+        crate::my_taste::rebuild(&state, &subject).await;
+        return Ok(TasteRadar::empty(RadarState::Rebuilding));
+    }
     let matrix = matrix(&state, &library, &standing.reading, ROUTE)
         .await
         .map_err(IntoResponse::into_response)?;
-    let kept = kept_profile(&state, &library, subject_key, profile, &matrix).await?;
+    let kept = kept_profile(&state, &library, subject_key, None, profile, &matrix).await?;
     let (book, fit): (Arc<Vec<f32>>, _) = match work_id {
         Some(id) => match matrix.vector_of(id) {
             Some(vector) => (
@@ -784,11 +913,16 @@ pub(crate) async fn taste_radar(
             .into_response()
     })?;
     let names = crate::my_taste::names(&choices);
+    // The same profile as the caller's shelves read it, for what each
+    // axis adds there; the scores stay the raw fit.
+    let weighed = kept.profile.clone().weighing_choices(&choices);
+    let axes = placed(&kept, &fit, &candidates, &hidden, &names, &weighed);
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
         calibrated: kept.profile.is_calibrated(),
-        axes: placed(&kept, &fit, &candidates, &hidden, &names),
+        ranked_by: ranked_by(&axes),
+        axes,
     }))
 }
 
@@ -1148,7 +1282,7 @@ pub(crate) mod tests {
         let matrix = matrix(&state, &library, &standing.reading, ROUTE)
             .await
             .unwrap();
-        let kept = kept_profile(&state, &library, "operator".into(), profile, &matrix)
+        let kept = kept_profile(&state, &library, "operator".into(), None, profile, &matrix)
             .await
             .unwrap();
         let book = matrix.vector_of(&song).unwrap().to_vec();
@@ -1170,7 +1304,14 @@ pub(crate) mod tests {
             .map_err(|response| response.status())
             .unwrap();
         assert_eq!(hidden, HashSet::from([tale.clone(), returns.clone()]));
-        let axes = placed(&kept, &fit, &candidates, &hidden, &HashMap::new());
+        let axes = placed(
+            &kept,
+            &fit,
+            &candidates,
+            &hidden,
+            &HashMap::new(),
+            &kept.profile,
+        );
         assert_eq!(axes[0].name, UNNAMED_AXIS, "the title is not shown");
         assert!(axes[0].examples.is_empty());
         assert_eq!(axes[0].provenance, AxisProvenance::Library);
@@ -1179,10 +1320,17 @@ pub(crate) mod tests {
         assert!((axes[0].strength - kept.profile.axes[0].strength).abs() < f32::EPSILON);
         // A name the caller gave the axis is theirs to see.
         let own = HashMap::from([(kept.profile.axes[0].id.as_str(), "Dragons, mostly")]);
-        let axes = placed(&kept, &fit, &candidates, &hidden, &own);
+        let axes = placed(&kept, &fit, &candidates, &hidden, &own, &kept.profile);
         assert_eq!(axes[0].name, "Dragons, mostly");
         // Nothing hidden: both are named, and marked as the library's.
-        let axes = placed(&kept, &fit, &candidates, &HashSet::new(), &HashMap::new());
+        let axes = placed(
+            &kept,
+            &fit,
+            &candidates,
+            &HashSet::new(),
+            &HashMap::new(),
+            &kept.profile,
+        );
         assert_eq!(axes[0].name, "Like A Dragon Tale");
         assert_eq!(examples(&axes[0]), ["A Dragon Tale", "The Dragon Returns"]);
         assert!(axes[0]
@@ -1199,12 +1347,20 @@ pub(crate) mod tests {
         let first = wished.axes[0].members[0].work_id.clone();
         let kept = KeptProfile {
             subject: "operator".into(),
+            weighing: None,
             matrix: Arc::clone(&matrix),
             titles: kept.titles.clone(),
             profile: wished,
         };
         let candidates = example_candidates(&kept, &book, Some(&song));
-        let axes = placed(&kept, &fit, &candidates, &hidden, &HashMap::new());
+        let axes = placed(
+            &kept,
+            &fit,
+            &candidates,
+            &hidden,
+            &HashMap::new(),
+            &kept.profile,
+        );
         assert_eq!(axes[0].provenance, AxisProvenance::Mixed);
         assert_eq!(axes[0].examples.len(), 1);
         assert_eq!(axes[0].examples[0].work_id, first);
@@ -1278,6 +1434,7 @@ pub(crate) mod tests {
         let space = kept.space();
         let dragons = Arc::new(KeptProfile {
             subject: kept.subject.clone(),
+            weighing: None,
             matrix: Arc::clone(&kept.matrix),
             profile: dragon_profile(&space, "Fantasy", ["a", "b"]),
             titles: HashMap::new(),
@@ -1354,6 +1511,73 @@ pub(crate) mod tests {
             titles(&tasted),
             ["Dragon Flight", "Emma", "Dragon Song", "Persuasion"]
         );
+    }
+
+    #[tokio::test]
+    async fn importance_moves_the_contribution_and_the_search_not_the_score() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let song = work(&library, "Dragon Song").await;
+        let song_id = song.work_id.clone().unwrap();
+        let before = radar(&state, song).await.unwrap();
+        let fantasy = before
+            .axes
+            .iter()
+            .find(|axis| axis.name == "Fantasy")
+            .unwrap();
+        assert!((fantasy.importance_factor - 1.0).abs() < f32::EPSILON);
+        assert!(fantasy.contribution > 0.0 && fantasy.contribution <= fantasy.score);
+        assert_eq!(before.ranked_by.as_deref(), Some(fantasy.id.as_str()));
+        let searched = caller_profile(&state, &library, &HeaderMap::new())
+            .await
+            .unwrap();
+        let matrix = Arc::clone(&searched.matrix);
+        let vector = matrix.vector_of(&song_id).unwrap().to_vec();
+        let space = searched.space();
+        let plain = searched.fit(&space, &vector).unwrap();
+
+        // The patron asks for more of the axis: what it adds grows, its
+        // raw fit does not, and a search reads it weighed.
+        let axis = bookclerk_library::TasteAxisId::parse(&fantasy.id).unwrap();
+        let current: Vec<_> = before
+            .axes
+            .iter()
+            .map(|axis| bookclerk_library::TasteAxisId::parse(&axis.id).unwrap())
+            .collect();
+        library
+            .set_taste_axis_choice(
+                &DiscoverSubject::Operator,
+                &axis,
+                bookclerk_library::TasteAxisChange {
+                    name: None,
+                    importance: Some(TasteImportance::More),
+                },
+                &current,
+            )
+            .await
+            .unwrap();
+        let after = radar(&state, work(&library, "Dragon Song").await)
+            .await
+            .unwrap();
+        let more = after.axes.iter().find(|a| a.id == fantasy.id).unwrap();
+        assert!((more.score - fantasy.score).abs() < f32::EPSILON, "raw fit");
+        assert!((more.importance_factor - 1.5).abs() < f32::EPSILON);
+        assert!((more.contribution - 1.5 * fantasy.contribution).abs() < 1e-5);
+        assert_eq!(after.ranked_by, before.ranked_by);
+        let weighed = caller_profile(&state, &library, &HeaderMap::new())
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&weighed, &searched), "another weighing");
+        let heavier = weighed.fit(&space, &vector).unwrap();
+        assert!(heavier > plain, "{heavier} > {plain}");
+        // The radar's own profile stays the one as stored.
+        let again = radar(&state, work(&library, "Dragon Song").await)
+            .await
+            .unwrap();
+        let same = again.axes.iter().find(|a| a.id == fantasy.id).unwrap();
+        assert!((same.score - fantasy.score).abs() < f32::EPSILON);
     }
 
     #[tokio::test]

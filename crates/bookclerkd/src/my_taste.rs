@@ -42,7 +42,8 @@ use crate::http_error::ErrorMessage;
 use crate::library_meaning::{MeaningState, Standing};
 use crate::library_works::{caller_scope, read_failed};
 use crate::taste_radar::{
-    hidden_works, is_own_wish, provenance, AxisProvenance, RadarState, UNNAMED_AXIS,
+    hidden_works, is_own_wish, provenance, shows_only_visible, AxisProvenance, RadarState,
+    UNNAMED_AXIS,
 };
 
 /// The route these errors are logged under.
@@ -94,6 +95,16 @@ pub(crate) struct MyTasteAxis {
     renamed: bool,
     /// How much the caller wants the axis to count.
     importance: TasteImportance,
+    /// [`Self::importance`] as the factor a ranking applies: 0.5 for
+    /// less, 1 for usual, 1.5 for more.
+    #[schema(example = 1.5)]
+    importance_factor: f32,
+    /// What a ranking multiplies a book's fit on this axis by: half, and
+    /// half of [`Self::strength`], times [`Self::importance_factor`], so
+    /// from above 0.25 to 1.5. A book ranks by the axis where its fit
+    /// times this is largest.
+    #[schema(example = 1.35)]
+    pull: f32,
     /// How much the axis weighs in the caller's taste when shelves are
     /// ranked, 0 to 1: 1 for the axis whose works weigh most. It says how
     /// strong the interest is, not how well any book fits it.
@@ -235,8 +246,9 @@ fn refused(err: &LibraryError) -> Response {
 async fn shown_profile(
     state: &AppState,
     library: &LibraryStore,
-    subject: &DiscoverSubject,
+    caller: &Caller,
 ) -> Result<(Option<DateTime<Utc>>, Result<SemanticProfile, RadarState>), Response> {
+    let subject = &caller.subject;
     let Some(stored) = bookclerk_discover::stored_profile(library, subject)
         .await
         .map_err(|err| {
@@ -266,6 +278,15 @@ async fn shown_profile(
             Some(profile) => Ok(profile),
         },
     };
+    // A profile holding a work the caller may not see is not shown at
+    // all; the taste is built again from what they may see.
+    let shown = match shown {
+        Ok(profile) if !shows_only_visible(library, caller.scope.as_ref(), &profile).await? => {
+            rebuild(state, subject).await;
+            Err(RadarState::Rebuilding)
+        }
+        other => other,
+    };
     Ok((built, shown))
 }
 
@@ -283,7 +304,7 @@ async fn my_taste(
         .taste_choices(&caller.subject)
         .await
         .map_err(|err| failed(&err))?;
-    let (built, shown) = shown_profile(state, library, &caller.subject).await?;
+    let (built, shown) = shown_profile(state, library, caller).await?;
     let up_to_date = match (built, choices.changed_at) {
         (Some(built), Some(changed)) => changed <= built,
         // With no taste stored there is nothing to be behind.
@@ -372,11 +393,14 @@ async fn my_taste(
             .flat_map(|axis| axis.members.iter())
             .chain(profile.unplaced.iter())
             .any(|member| member.evidence.contains(&Evidence::Household));
+        // The profile as the caller's shelves read it.
+        let weighed = profile.clone().weighing_choices(&choices);
         taste.axes = profile
             .axes
             .iter()
             .zip(&listed)
-            .map(|(axis, listed)| {
+            .zip(&weighed.axes)
+            .map(|((axis, listed), weighed)| {
                 let named_after_hidden = axis.named_after.as_ref().is_some_and(|work| {
                     axis.members
                         .iter()
@@ -396,6 +420,8 @@ async fn my_taste(
                     name: own_name.unwrap_or_else(|| profile_name.clone()),
                     profile_name,
                     importance: choice.map_or(TasteImportance::Usual, |choice| choice.importance),
+                    importance_factor: weighed.importance,
+                    pull: weighed.pull(),
                     strength: axis.strength,
                     confidence: axis.confidence(),
                     books: axis.support(),
@@ -425,9 +451,9 @@ async fn my_taste(
 }
 
 /// Queues the caller's candidate fetch, which builds their taste again
-/// from the choices just changed. A fetch already waiting absorbs it; a
+/// from the choices just changed, or from what they may see now. A fetch already waiting absorbs it; a
 /// full queue leaves the change to the next daily fetch.
-async fn rebuild(state: &AppState, subject: &DiscoverSubject) {
+pub(crate) async fn rebuild(state: &AppState, subject: &DiscoverSubject) {
     if let Err(err) = crate::discover_jobs::enqueue_discover_candidates(
         state,
         subject,
@@ -714,3 +740,7 @@ pub(crate) fn names(choices: &TasteChoices) -> HashMap<&str, &str> {
 #[cfg(test)]
 #[path = "my_taste_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "taste_visibility_tests.rs"]
+mod visibility_tests;
