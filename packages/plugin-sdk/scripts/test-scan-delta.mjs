@@ -79,7 +79,7 @@ const isCursorError = (err) => err instanceof PluginError && err.code === "inval
 
 // --- Fingerprints and migrations --------------------------------------------
 {
-  const book = (title) => ({ productId: "1", title });
+  const book = (title) => ({ productId: "1", title, lengthMinutes: 10n });
   assert.notEqual(await scanBookFingerprint(book("A")), await scanBookFingerprint(book("B")));
   assert.equal(await scanBookFingerprint(book("A")), await scanBookFingerprint(book("A")));
   const key = await scanDeltaKey(new TextEncoder().encode("account@example.com"));

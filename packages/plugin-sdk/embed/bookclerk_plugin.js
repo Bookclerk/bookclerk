@@ -18015,7 +18015,7 @@ async function scanDeltaKey(raw) {
   return hex(digest.subarray(0, 8));
 }
 async function scanBookFingerprint(book) {
-  const digest = await sha256(concat(UTF83.encode(FINGERPRINT_DOMAIN), UTF83.encode(JSON.stringify(book))));
+  const digest = await sha256(concat(UTF83.encode(FINGERPRINT_DOMAIN), UTF83.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
   return new DataView(digest.buffer, digest.byteOffset, 8).getBigInt64(0, false);
 }
 async function sha256(bytes) {
