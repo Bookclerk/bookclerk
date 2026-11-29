@@ -40,6 +40,10 @@
 //! authors, and compares text formats when an export of several is named
 //! (`BOOKCLERK_TASTE_EVAL_VARIANTS`).
 //!
+//! A third test measures harder tastes ([`harder_cases`]): within one
+//! kind, wishes only, a large household and low-rated works, with a
+//! conventional recall of the 100 best.
+//!
 //! `cargo test -p bookclerk-discover taste_eval -- --nocapture` prints the
 //! report. See `docs/internals/taste-evaluation.md`.
 
@@ -1795,6 +1799,283 @@ fn held_out_name_tastes_are_measured() {
         }
     }
     println!("{report}");
+}
+
+/// How deep the conventional recall of the harder tastes looks.
+const DEEP: usize = 100;
+
+/// A test of one book: whether it is of some sort.
+type Sort = Box<dyn Fn(&Item) -> bool>;
+
+/// A harder taste: one whose wanted books are not simply "books of the
+/// seeds' kinds", or whose seeds are few, many or partly unwanted.
+struct HarderCase {
+    /// The family of cases it belongs to.
+    family: &'static str,
+    /// Its seed works: positions in the fixture's items, with weights.
+    seeds: Vec<(usize, f64)>,
+    /// Whether a book is one the taste wants.
+    wanted: Sort,
+    /// Books the family watches for beside the wanted ones (what they
+    /// are is the family's own; see [`harder_cases`]), when it has any.
+    beside: Option<Sort>,
+}
+
+/// What one method did for one harder taste.
+#[derive(Default, Clone, Copy)]
+struct HarderMeasures {
+    /// Wanted books among the ten best, over the most there could be.
+    top: f64,
+    /// NDCG of the ten best.
+    ndcg: f64,
+    /// Conventional recall: the wanted books among the [`DEEP`] best,
+    /// over all the wanted books on offer.
+    deep_recall: f64,
+    /// The share of the ten best that are the family's watched books.
+    beside: Option<f64>,
+}
+
+/// The labels, narrower than a kind, that a "within a kind" taste is
+/// drawn from: the kind each sits in and the start of a genre label
+/// that names it.
+const NARROW: [(&str, &str); 5] = [
+    ("fantasy", "epic"),
+    ("war", "world war ii"),
+    ("mystery", "psychological"),
+    ("science fiction", "space opera"),
+    ("mystery", "cozy"),
+];
+
+/// Whether one of the labels of a genre line starts with `label`.
+fn labelled(item: &Item, label: &str) -> bool {
+    item.genres
+        .split([';', ','])
+        .any(|part| part.trim().to_lowercase().starts_with(label))
+}
+
+/// The harder tastes, the same on every run:
+///
+/// - **within a kind**: four books sharing a narrower label (epic
+///   fantasy, cozy mysteries); the other books with the label are
+///   wanted, and the books of the kind without it are watched;
+/// - **wishes only**: three wished works of one kind and nothing else;
+/// - **large household**: 34 works over four kinds, 12, 10, 8 and 4;
+///   the smallest kind is watched;
+/// - **low ratings**: eight liked works of one kind, with four works of
+///   another kind the person rated low either dropped (as a taste is
+///   loaded) or kept as plain held books; the low-rated kind is watched.
+fn harder_cases(fixture: &Fixture) -> Vec<HarderCase> {
+    let of_kind = |kind: &str| -> Vec<usize> {
+        fixture
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.kinds == [kind])
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let kinds: Vec<(&'static str, Vec<usize>)> = KINDS
+        .iter()
+        .map(|(kind, _)| (*kind, of_kind(kind)))
+        .filter(|(_, books)| books.len() >= 16)
+        .collect();
+    let is_kind =
+        |kind: &'static str| -> Sort { Box::new(move |item: &Item| item.kinds.contains(&kind)) };
+    let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+    let mut cases = Vec::new();
+    for draw in 0..3_usize {
+        for (kind, label) in NARROW {
+            let books: Vec<usize> = fixture
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| labelled(item, label))
+                .map(|(at, _)| at)
+                .collect();
+            if books.len() < 8 {
+                continue;
+            }
+            cases.push(HarderCase {
+                family: "within a kind (4 works of one narrower label)",
+                seeds: dice.draw(&books, 4).into_iter().map(|b| (b, 1.0)).collect(),
+                wanted: Box::new(move |item: &Item| labelled(item, label)),
+                beside: Some(Box::new(move |item: &Item| {
+                    item.kinds.contains(&kind) && !labelled(item, label)
+                })),
+            });
+        }
+        for (at, (kind, books)) in kinds.iter().enumerate() {
+            cases.push(HarderCase {
+                family: "wishes only (3 works)",
+                seeds: dice.draw(books, 3).into_iter().map(|b| (b, 1.5)).collect(),
+                wanted: is_kind(kind),
+                beside: None,
+            });
+            let (low, low_books) = &kinds[(at + 1 + draw) % kinds.len()];
+            if low == kind {
+                continue;
+            }
+            let liked: Vec<(usize, f64)> =
+                dice.draw(books, 8).into_iter().map(|b| (b, 3.5)).collect();
+            let disliked: Vec<(usize, f64)> = dice
+                .draw(low_books, 4)
+                .into_iter()
+                .map(|b| (b, 0.5))
+                .collect();
+            cases.push(HarderCase {
+                family: "low ratings dropped (8 liked)",
+                seeds: liked.clone(),
+                wanted: is_kind(kind),
+                beside: Some(is_kind(low)),
+            });
+            cases.push(HarderCase {
+                family: "low ratings kept as held books (8 liked + 4)",
+                seeds: liked.into_iter().chain(disliked).collect(),
+                wanted: is_kind(kind),
+                beside: Some(is_kind(low)),
+            });
+        }
+        if kinds.len() >= 4 {
+            let order: Vec<usize> = (0..4).map(|at| (at + draw) % kinds.len()).collect();
+            let sizes = [12, 10, 8, 4];
+            let seeds: Vec<(usize, f64)> = order
+                .iter()
+                .zip(sizes)
+                .flat_map(|(kind, size)| dice.draw(&kinds[*kind].1, size))
+                .map(|book| (book, 1.0))
+                .collect();
+            let held: Vec<&'static str> = order.iter().map(|kind| kinds[*kind].0).collect();
+            let smallest = held[3];
+            cases.push(HarderCase {
+                family: "large household (34 works of 4 kinds)",
+                seeds,
+                wanted: Box::new(move |item: &Item| {
+                    item.kinds.iter().any(|kind| held.contains(kind))
+                }),
+                beside: Some(is_kind(smallest)),
+            });
+        }
+    }
+    cases
+}
+
+/// Evaluates one harder taste with one method.
+fn measure_harder(fixture: &Fixture, case: &HarderCase, method: Method) -> HarderMeasures {
+    let seeded: HashSet<usize> = case.seeds.iter().map(|(book, _)| *book).collect();
+    let pool: Vec<usize> = (0..fixture.items.len())
+        .filter(|book| !seeded.contains(book))
+        .collect();
+    let wanted = |book: usize| (case.wanted)(&fixture.items[book]);
+    let ranked = Scorer::build(method, fixture, &case.seeds, &pool).ranked(fixture, &pool);
+    let top: Vec<usize> = ranked.iter().take(TOP).map(|(book, _)| *book).collect();
+    let all = pool.iter().filter(|book| wanted(**book)).count();
+    let most = all.min(TOP);
+    let gain = |places: &mut dyn Iterator<Item = usize>| -> f64 {
+        places.map(|place| 1.0 / (float(place) + 2.0).log2()).sum()
+    };
+    let dcg = gain(
+        &mut top
+            .iter()
+            .enumerate()
+            .filter(|(_, book)| wanted(**book))
+            .map(|(place, _)| place),
+    );
+    let ideal = gain(&mut (0..most));
+    let deep = ranked
+        .iter()
+        .take(DEEP)
+        .filter(|(book, _)| wanted(*book))
+        .count();
+    HarderMeasures {
+        top: float(top.iter().filter(|book| wanted(**book)).count()) / float(most.max(1)),
+        ndcg: if ideal > 0.0 { dcg / ideal } else { 0.0 },
+        deep_recall: float(deep) / float(all.max(1)),
+        beside: case.beside.as_ref().map(|beside| {
+            float(
+                top.iter()
+                    .filter(|book| beside(&fixture.items[**book]))
+                    .count(),
+            ) / float(TOP)
+        }),
+    }
+}
+
+#[test]
+fn harder_tastes_are_measured() {
+    let fixture = fixture();
+    let methods = [
+        Method::Centroid,
+        Method::Profile,
+        Method::ProfileVaried,
+        Method::InventedCorpus,
+    ];
+    let mut by_family: BTreeMap<(&'static str, Method), Vec<HarderMeasures>> = BTreeMap::new();
+    for case in harder_cases(&fixture) {
+        for method in methods {
+            by_family
+                .entry((case.family, method))
+                .or_default()
+                .push(measure_harder(&fixture, &case, method));
+        }
+    }
+    let mean = |family: &'static str, method: Method| -> HarderMeasures {
+        let all = &by_family[&(family, method)];
+        let count = float(all.len().max(1));
+        let watched: Vec<f64> = all.iter().filter_map(|m| m.beside).collect();
+        HarderMeasures {
+            top: all.iter().map(|m| m.top).sum::<f64>() / count,
+            ndcg: all.iter().map(|m| m.ndcg).sum::<f64>() / count,
+            deep_recall: all.iter().map(|m| m.deep_recall).sum::<f64>() / count,
+            beside: (!watched.is_empty())
+                .then(|| watched.iter().sum::<f64>() / float(watched.len())),
+        }
+    };
+    let mut report = String::from(
+        "| Taste | Cases | Method | Wanted in top 10 | NDCG@10 | Recall@100 | Watched books in top 10 |\n| --- | --- | --- | --- | --- | --- | --- |\n",
+    );
+    for ((family, method), measures) in &by_family {
+        let m = mean(family, *method);
+        writeln!(
+            report,
+            "| {family} | {} | {} | {:.2} | {:.3} | {:.2} | {} |",
+            measures.len(),
+            method.name(),
+            m.top,
+            m.ndcg,
+            m.deep_recall,
+            m.beside
+                .map_or_else(|| "n/a".to_string(), |share| format!("{share:.2}")),
+        )
+        .unwrap();
+    }
+    println!("{report}");
+
+    // Guard rails: what this head measures, less a margin.
+    let within = "within a kind (4 works of one narrower label)";
+    let wishes = "wishes only (3 works)";
+    let household = "large household (34 works of 4 kinds)";
+    let dropped = "low ratings dropped (8 liked)";
+    let kept = "low ratings kept as held books (8 liked + 4)";
+    for family in [within, wishes, household, dropped, kept] {
+        assert!(
+            by_family.contains_key(&(family, Method::Profile)),
+            "{family}"
+        );
+    }
+    // Three wishes are enough to rank by.
+    assert!(mean(wishes, Method::Profile).ndcg > 0.85);
+    // A low-rated kind kept as held books shows on the row; dropped, as
+    // a taste is loaded, it does not.
+    let (without, with) = (
+        mean(dropped, Method::Profile).beside.unwrap(),
+        mean(kept, Method::Profile).beside.unwrap(),
+    );
+    assert!(without < 0.05, "{without}");
+    assert!(with > without, "{with} {without}");
+    // A large household's smallest kind still has a place on the row.
+    let best = mean(household, Method::Profile);
+    assert!(best.beside > Some(0.05), "{:?}", best.beside);
+    assert!(best.ndcg > 0.9, "{}", best.ndcg);
 }
 
 #[test]

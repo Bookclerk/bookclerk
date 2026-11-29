@@ -386,6 +386,64 @@ What these say:
   scaling does not touch. The similar-taste shelf's limit of two by one author
   applies after this ranking and is not measured here.
 
+## Harder tastes
+
+A third test (`harder_tastes_are_measured`) draws tastes whose wanted
+books are not simply "books of the seeds' kinds", or whose seeds are
+few, many or partly unwanted. It adds a conventional recall: the wanted
+books among the 100 best, over all the wanted books on offer.
+
+| Family | Cases | Seed works | Wanted | Watched |
+| --- | --- | --- | --- | --- |
+| Within a kind | 15 | 4 books sharing a narrower label (epic fantasy, World War II, psychological thrillers, space opera, cozy mysteries) | Other books with the label | Books of the same kind without the label |
+| Wishes only | 12 | 3 wished works of one kind (1.5 each) | Books of the kind | None |
+| Large household | 3 | 34 works over four kinds: 12, 10, 8 and 4 | Books of the four kinds | Books of the smallest kind |
+| Low ratings dropped | 12 | 8 liked works of one kind (3.5 each) | Books of the kind | Books of the low-rated kind |
+| Low ratings kept | 12 | The same 8, and 4 low-rated works of another kind kept as held books (0.5 each) | Books of the liked kind | Books of the low-rated kind |
+
+On the committed 128-dimension fixture:
+
+| Taste | Method | Wanted in top 10 | NDCG@10 | Recall@100 | Watched in top 10 |
+| --- | --- | --- | --- | --- | --- |
+| Within a kind | One centroid | 0.85 | 0.883 | 0.97 | 0.23 |
+| Within a kind | Profile | 0.83 | 0.875 | 0.97 | 0.25 |
+| Wishes only | One centroid | 0.94 | 0.958 | 0.84 | n/a |
+| Wishes only | Profile | 0.94 | 0.958 | 0.84 | n/a |
+| Large household | One centroid | 0.93 | 0.948 | 0.24 | 0.20 |
+| Large household | Profile | 1.00 | 1.000 | 0.31 | 0.20 |
+| Large household | Profile, row varied | 1.00 | 1.000 | 0.31 | 0.17 |
+| Low ratings dropped | One centroid | 0.95 | 0.959 | 0.86 | 0.02 |
+| Low ratings dropped | Profile | 0.96 | 0.969 | 0.84 | 0.02 |
+| Low ratings kept | One centroid | 0.95 | 0.959 | 0.86 | 0.02 |
+| Low ratings kept | Profile | 0.93 | 0.952 | 0.63 | 0.07 |
+
+What they show:
+
+- **Within a kind, the profile does not beat one centroid.** A quarter
+  of the row is the right kind and the wrong part of it. Four works
+  give one axis, so the two methods point the same way; the profile is
+  slightly behind (0.875 against 0.883). The narrower label is also
+  part of the text the model read, so this family flatters every
+  method.
+- **Three wishes rank as one centroid.** A taste that small is given no
+  axis, and the harness then scores as a ranking does, by the one
+  centroid of the seeds. The two rows are the same by construction.
+- **A large household is where axes help most.** The ten best are all
+  of the household's kinds, and its smallest kind (4 of 34 works) holds
+  two of the ten. Recall@100 is low for every method because four kinds
+  have far more than 100 books on offer.
+- **Dropping a low-rated book matters once a taste has axes.** Kept as
+  held books, four low-rated works form an axis of their own: their
+  kind takes 7% of the row and Recall@100 of the liked kind falls from
+  0.84 to 0.63. One centroid hides them, since they weigh little. A
+  taste is loaded without them (`drop_disliked`), which is the first
+  pair of rows.
+
+Not measured here: the fixture has no series numbers and no language
+column, so a long series is stood in for by an author's long run
+([Held-out tastes about names](#held-out-tastes-about-names)) and other
+languages are covered only by the search queries.
+
 ## Cost
 
 On one core of a cloud machine, in a test build:
