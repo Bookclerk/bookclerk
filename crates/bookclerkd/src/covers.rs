@@ -1905,6 +1905,8 @@ mod tests {
         Changed,
         /// An error.
         Fails,
+        /// The image host says the image no longer exists.
+        Gone,
     }
 
     /// Serves [`PNG`] for every URL containing `ok`, says a URL containing
@@ -1966,6 +1968,7 @@ mod tests {
                                 policy: policy(store, "\"v2\""),
                             },
                             Revalidation::Fails => Download::Failed("HTTP 500".into()),
+                            Revalidation::Gone => Download::Missing("HTTP 404".into()),
                         };
                     }
                     if url.contains("ok") {
@@ -2310,6 +2313,31 @@ mod tests {
             service.recent_failure(&key),
             Err(CoverFailure::Missing("HTTP 404".into()))
         );
+    }
+
+    #[test]
+    fn a_plain_fetch_keeps_only_a_body() {
+        let policy = policy(true, "\"v1\"");
+        assert_eq!(
+            plain_image(Download::Body {
+                bytes: vec![1],
+                policy: policy.clone(),
+            })
+            .map(|(bytes, _)| bytes),
+            Ok(vec![1])
+        );
+        assert_eq!(
+            plain_image(Download::Missing("HTTP 410".into())).map(drop),
+            Err(CoverFailure::Missing("HTTP 410".into()))
+        );
+        assert_eq!(
+            plain_image(Download::Failed("HTTP 500".into())).map(drop),
+            Err(CoverFailure::Refused("HTTP 500".into()))
+        );
+        assert!(matches!(
+            plain_image(Download::NotModified { policy }),
+            Err(CoverFailure::Refused(_))
+        ));
     }
 
     #[test]
@@ -2659,6 +2687,31 @@ mod tests {
         }
         assert_eq!(failing.calls.load(Ordering::SeqCst), 1);
         assert!(lock(&service.index).get(&key).is_some());
+
+        // Stale and gone upstream: the copy stays too, with the same backoff.
+        lock(&service.failures).clear();
+        let gone = Arc::new(Fake {
+            revalidation: Revalidation::Gone,
+            ..Fake::default()
+        });
+        for _ in 0..2 {
+            let kept = service
+                .image_detached(
+                    Arc::clone(&gone),
+                    url.clone(),
+                    CoverSize::Thumb,
+                    Refresh::WhenStale,
+                )
+                .await
+                .expect("old copy kept");
+            assert_eq!(kept, replaced);
+            settle(&service).await;
+        }
+        assert_eq!(gone.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            service.recent_failure(&key),
+            Err(CoverFailure::Missing("HTTP 404".into()))
+        );
 
         // A new image that can't be written: the old copy stays and the
         // same backoff applies.
