@@ -8,8 +8,8 @@
 //! sends. The invariants:
 //!
 //! - [`check_resume_start`] lets a body continue a held file exactly when the
-//!   truth table below allows it: the body starts at 0, or the host offered
-//!   that very offset, holds a record of the file, and the validator (or,
+//!   truth table below allows it: the body starts at 0, or it starts no
+//!   further than its declared size, the host offered that very offset, holds a record of the file, and the validator (or,
 //!   when the earlier file had none, a declared size) is unchanged; a
 //!   refusal names the first condition that failed;
 //! - [`BodyLength`] accepts a chunk exactly when the body's bytes, counted
@@ -94,6 +94,8 @@ pub fn check(data: &[u8]) {
     // The truth table, condition by condition.
     let expected = if start_offset == 0 {
         Ok(())
+    } else if matches!(body.size, Some(size) if start_offset > size) {
+        Err(StartRefused::PastSize)
     } else if offered.is_none() {
         Err(StartRefused::NotOffered)
     } else if offered != Some(start_offset) {

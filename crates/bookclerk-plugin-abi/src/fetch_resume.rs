@@ -35,6 +35,8 @@ pub struct BodyStart<'a> {
 /// Why a body may not continue a held file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartRefused {
+    /// The body starts past the size it declares for the whole file.
+    PastSize,
     /// The host offered no resume for the file.
     NotOffered,
     /// The host offered another offset than the body starts at.
@@ -49,6 +51,7 @@ pub enum StartRefused {
 impl fmt::Display for StartRefused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::PastSize => "that is past the file's declared size",
             Self::NotOffered => "the host offered no resume for it",
             Self::OtherOffset => "the host offered a different offset",
             Self::NoRecord => "the host holds no record of the earlier file",
@@ -60,7 +63,9 @@ impl fmt::Display for StartRefused {
 /// Whether a body may start where it says.
 ///
 /// A body may start at 0 (the guest starts the file over, and the held bytes
-/// are dropped) or at exactly the offset the host offered for that file.
+/// are dropped) or at exactly the offset the host offered for that file, and
+/// never past the size it declares (the host would keep more bytes than the
+/// whole file has).
 /// Resuming at a nonzero offset also needs the file to be the same one: its
 /// validator must equal the held one, or, when the earlier attempt had no
 /// validator, both attempts must declare the same size.
@@ -81,6 +86,9 @@ pub fn check_resume_start(
 ) -> Result<(), StartRefused> {
     if body.start_offset == 0 {
         return Ok(());
+    }
+    if body.size.is_some_and(|size| body.start_offset > size) {
+        return Err(StartRefused::PastSize);
     }
     let offered = offered.ok_or(StartRefused::NotOffered)?;
     if offered != body.start_offset {

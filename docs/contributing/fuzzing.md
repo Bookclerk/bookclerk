@@ -514,7 +514,8 @@ only that. The others check:
   offset, validator and declared size), what the host offered and held for
   the file, and the lengths of the chunks the body sends. A body may
   continue a held file exactly when an independent truth table allows it:
-  it starts at 0, or the host offered that very offset, holds a record of
+  it starts at 0, or it starts no further than its declared size, the host
+  offered that very offset, holds a record of
   the file, and the validator (or, when the earlier file had none, a
   declared size) is unchanged; a refusal names the first condition that
   failed. A chunk is accepted exactly when the body's bytes, counted in
