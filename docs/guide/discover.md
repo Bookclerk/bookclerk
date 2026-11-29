@@ -74,7 +74,8 @@ books and wishes make at least three groups. With one or two groups, each
 is shown as a row with a bar instead. Every book in the library counts a
 little, so a library nobody has rated yet still has a taste. A wish counts for more
 than a book that is only in the library, and for less than a book you
-finished or rated well.
+finished or rated well. A book you rated one or two stars does not count
+towards your taste at all.
 
 Your rows use the same groups: a book close to one of them ranks higher,
 and a book close to several ranks higher still.

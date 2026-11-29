@@ -606,6 +606,16 @@ with a weight:
 
 The weights add up: a finished book in the library counts 3.5.
 
+**A book rated low is no seed.** A book the person rated under three
+stars is taken out of the taste before anything is counted
+(`drop_disliked` in `precompute.rs`), with its listening: holding it,
+finishing it and the hours spent on it stop counting as liking it. It
+seeds no axis and no store query and adds nothing to a liked author,
+narrator or series. It is not held against anything either: one disliked
+book says nothing of its genre, so nothing is subtracted. It still counts
+as held, and as something known of the person. An open wish for the same
+work stays a seed: it is the newer and more direct thing they said.
+
 A household book blended into a member's taste counts at half or less,
 as it does everywhere. So a wish outweighs a book that is only in the house
 library and weighs less than a book the person finished or rated well.
@@ -1061,7 +1071,9 @@ stored taste, and a ranking that finds the stored taste older than
 - With `library_prior` `off` the library's books are not blended in.
   A patron with nothing of their own then has an empty taste of their
   own, and their shelves come from the starter genres until they have
-  books or wishes.
+  books or wishes. This holds for every patron, with or without a linked
+  identity. The operator's taste is the library's, so the setting does
+  not apply to them.
 - Importance is put on the profile's axes when a ranking reads it
   (`SemanticProfile::weighing`), divided by the largest factor among the
   profile's axes, so a score stays between 0 and 1: `more` on one axis
@@ -1069,11 +1081,21 @@ stored taste, and a ranking that finds the stored taste older than
   its revision do not change. Search and the radar read the profile
   without it.
 
-**The library's share declines.** While a patron has fewer than five
-books and listens of their own, the library's other books blend in. They
-count 0.5 of an own book beside one book of the patron's own and less
-with each further one (0.375, 0.25, 0.125), then not at all. These are
-first settings, not measured.
+**The library's share declines and is bounded.** While fewer than five
+things are known of a patron (their books and listens, the works they
+wish for, and the books they rated, low ratings included), the library's
+other books blend in. They count 0.5 of an own book beside one such
+thing and less with each further one (0.375, 0.25, 0.125), then not at
+all (`household_blend_weight`). All of them together never count more
+than eight books that are only held would (`HOUSEHOLD_PRIOR_MASS`, 4
+points, shrinking in the same steps), so in a library of hundreds each
+counts for very little (`household_book_weight`). These are first
+settings, not measured.
+
+> [!NOTE]
+> The bound is on weight. The library's books still take part in the
+> grouping of a patron's works into axes while they blend in, so a large
+> library can still decide which axes a patron with two books has.
 
 **Kept choices.** A choice belongs to an axis id, which stays while the
 work nearest the axis's middle stays. A choice for an axis that is gone
