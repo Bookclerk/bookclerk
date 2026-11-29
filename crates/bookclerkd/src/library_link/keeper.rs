@@ -77,20 +77,51 @@ const REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
 /// When each kept account (plugin key, account id) is next due a
 /// refresh check; an account not listed is due now.
 #[derive(Debug, Default)]
-pub struct RefreshSchedule(Mutex<HashMap<(String, String), Instant>>);
+pub struct RefreshSchedule {
+    /// When each account is next due.
+    due: Mutex<HashMap<(String, String), Instant>>,
+    /// Refreshes that outlived [`REFRESH_TIMEOUT`] and still run: the
+    /// storefront may already be renewing the token at the store, so the
+    /// task finishes and stores the result, and no second refresh of that
+    /// account starts until it has.
+    running: Mutex<HashMap<(String, String), tokio::task::JoinHandle<()>>>,
+}
 
 impl RefreshSchedule {
     /// True when the account is due a check at `now`.
     fn due(&self, key: &(String, String), now: Instant) -> bool {
-        self.0
+        self.due
             .lock()
             .map_or(true, |due| due.get(key).is_none_or(|at| *at <= now))
     }
 
     /// Records when the account is next due.
     fn set(&self, key: (String, String), at: Instant) {
-        if let Ok(mut due) = self.0.lock() {
+        if let Ok(mut due) = self.due.lock() {
             due.insert(key, at);
+        }
+    }
+
+    /// True while an earlier refresh of the account still runs; forgets
+    /// one that has finished.
+    fn still_running(&self, key: &(String, String)) -> bool {
+        let Ok(mut running) = self.running.lock() else {
+            return false;
+        };
+        match running.get(key) {
+            Some(task) if !task.is_finished() => true,
+            Some(_) => {
+                running.remove(key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Keeps a refresh that outlived its wait until it finishes.
+    fn left_running(&self, key: (String, String), task: tokio::task::JoinHandle<()>) {
+        if let Ok(mut running) = self.running.lock() {
+            running.insert(key, task);
         }
     }
 }
@@ -398,7 +429,7 @@ impl SignInPusher {
     /// account is tried again after [`REFRESH_RECHECK`].
     pub async fn refresh_ahead(&self, key: &(String, String), wanted: bool) {
         let now = Instant::now();
-        if !wanted && !self.schedule.due(key, now) {
+        if self.schedule.still_running(key) || (!wanted && !self.schedule.due(key, now)) {
             return;
         }
         let (plugin_key, account_id) = (key.0.as_str(), key.1.as_str());
@@ -417,11 +448,28 @@ impl SignInPusher {
         let scope = bookclerk_source::source_scope(&self.library, source.as_ref());
         // The library found the sign-in expired: refresh whatever it says.
         let within = if wanted { Duration::MAX } else { REFRESH_AHEAD };
-        let refreshed = tokio::time::timeout(
-            REFRESH_TIMEOUT,
-            source.refresh_credentials(&scope, account_id, within),
-        )
-        .await;
+        // The refresh runs in its own task: a storefront busy with a long
+        // download answers late, and by then it may have renewed the token
+        // at the store, so the result must still be stored (the host saves
+        // it inside `refresh_credentials`) even when this wait gives up.
+        let (sender, answer) = tokio::sync::oneshot::channel();
+        let account = account_id.to_owned();
+        let task = tokio::spawn(async move {
+            let refreshed = source.refresh_credentials(&scope, &account, within).await;
+            // Nobody waits any more after a timeout: the result is stored.
+            let _ = sender.send(refreshed);
+        });
+        let refreshed = match tokio::time::timeout(REFRESH_TIMEOUT, answer).await {
+            Ok(Ok(refreshed)) => Ok(refreshed),
+            // The task ended without answering: it panicked.
+            Ok(Err(_)) => Ok(Err(bookclerk_source::SourceError::Other(anyhow::anyhow!(
+                "the refresh task ended without an answer"
+            )))),
+            Err(elapsed) => {
+                self.schedule.left_running(key.clone(), task);
+                Err(elapsed)
+            }
+        };
         let now_unix_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
         let next = match refreshed {
             Ok(Ok(Some(done))) => {
@@ -452,7 +500,7 @@ impl SignInPusher {
                     library_id = %self.library_id,
                     %plugin_key,
                     account_id,
-                    "refreshing a kept store sign-in timed out; trying again later"
+                    "refreshing a kept store sign-in is taking long; its result is stored when it finishes"
                 );
                 now + REFRESH_RECHECK
             }
@@ -486,6 +534,30 @@ mod tests {
         assert_eq!(next_check(now, unix, Some(unix - hour)), now + PUSH_POLL);
         // No expiry said: the recheck interval.
         assert_eq!(next_check(now, unix, None), now + REFRESH_RECHECK);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_left_running_blocks_another_until_it_finishes() {
+        let schedule = RefreshSchedule::default();
+        let key = ("p".to_string(), "a".to_string());
+        assert!(!schedule.still_running(&key));
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        schedule.left_running(
+            key.clone(),
+            tokio::spawn(async move {
+                let _ = finished.await;
+            }),
+        );
+        assert!(schedule.still_running(&key));
+        finish.send(()).unwrap();
+        for _ in 0..100 {
+            if !schedule.still_running(&key) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!schedule.still_running(&key));
+        assert!(schedule.running.lock().unwrap().is_empty());
     }
 
     #[test]
