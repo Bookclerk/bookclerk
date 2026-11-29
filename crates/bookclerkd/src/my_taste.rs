@@ -90,6 +90,7 @@ pub(crate) struct MyTasteAxis {
     #[schema(example = "Mystery")]
     profile_name: String,
     /// Whether [`Self::name`] is the caller's own.
+    #[schema(example = false)]
     renamed: bool,
     /// How much the caller wants the axis to count.
     importance: TasteImportance,
@@ -126,20 +127,24 @@ pub(crate) struct MyTaste {
     /// `false` while a change to what the taste is built from (a work
     /// left out or taken back, the library setting, a reset) is newer
     /// than the taste shown: the next fetch builds it again.
+    #[schema(example = true)]
     up_to_date: bool,
     /// Whether the profile's scales were measured against the reference
     /// books every library shares.
+    #[schema(example = true)]
     calibrated: bool,
     /// Whether the library's shelves may stand in while the caller has
     /// few books of their own.
     library_prior: LibraryPrior,
     /// Whether any of the taste shown comes from the library's shelves
     /// rather than the caller's own books and wishes.
+    #[schema(example = false)]
     uses_library: bool,
     /// The axes, the one that weighs most first.
     axes: Vec<MyTasteAxis>,
     /// How many of the caller's works are on no axis yet: they show no
     /// leaning so far.
+    #[schema(example = 2)]
     unplaced: usize,
     /// The works the caller left out, by title.
     excluded: Vec<TasteWork>,

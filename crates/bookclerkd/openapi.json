@@ -66133,11 +66133,13 @@
           },
           "up_to_date": {
             "type": "boolean",
-            "description": "`false` while a change to what the taste is built from (a work\nleft out or taken back, the library setting, a reset) is newer\nthan the taste shown: the next fetch builds it again."
+            "description": "`false` while a change to what the taste is built from (a work\nleft out or taken back, the library setting, a reset) is newer\nthan the taste shown: the next fetch builds it again.",
+            "example": true
           },
           "calibrated": {
             "type": "boolean",
-            "description": "Whether the profile's scales were measured against the reference\nbooks every library shares."
+            "description": "Whether the profile's scales were measured against the reference\nbooks every library shares.",
+            "example": true
           },
           "library_prior": {
             "$ref": "#/components/schemas/LibraryPrior",
@@ -66145,7 +66147,8 @@
           },
           "uses_library": {
             "type": "boolean",
-            "description": "Whether any of the taste shown comes from the library's shelves\nrather than the caller's own books and wishes."
+            "description": "Whether any of the taste shown comes from the library's shelves\nrather than the caller's own books and wishes.",
+            "example": false
           },
           "axes": {
             "type": "array",
@@ -66157,6 +66160,7 @@
           "unplaced": {
             "type": "integer",
             "description": "How many of the caller's works are on no axis yet: they show no\nleaning so far.",
+            "example": 2,
             "minimum": 0
           },
           "excluded": {
@@ -66201,7 +66205,8 @@
           },
           "renamed": {
             "type": "boolean",
-            "description": "Whether [`Self::name`] is the caller's own."
+            "description": "Whether [`Self::name`] is the caller's own.",
+            "example": false
           },
           "importance": {
             "$ref": "#/components/schemas/TasteImportance",
