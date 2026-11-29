@@ -164,6 +164,7 @@ export type {
   PluginDescribe,
   PluginMigration,
   PluginMigrationOp,
+  PurchaseHintAnswer,
   PutResult,
   ReadOptions,
   ByteRange,
@@ -291,6 +292,31 @@ export type {
   GenreLabel,
   GenreLabelPiece,
   SocketMessageOk,
+  Brand,
+  CatalogCapabilities,
+  CatalogDetailParams,
+  CatalogHit,
+  ExpandCandidatesParams,
+  FetchTitleParams,
+  ListDealsParams,
+  LoginCompleteParams,
+  LoginParams,
+  LoginResult,
+  LoginStartResult,
+  PricedRecord,
+  PurchaseHint,
+  PurchaseHintParams,
+  PurchaseHintsParams,
+  QualityOffersParams,
+  QualityOffersResult,
+  RefreshCredentialsParams,
+  RefreshCredentialsResult,
+  RevokeAccountParams,
+  ScanBook,
+  ScanPage,
+  ScanParams,
+  SearchCatalogParams,
+  SourceAccount,
 } from "./generated.js";
 export type {
   Abridgement,
@@ -358,6 +384,33 @@ export {
   writeChunksOperationId,
 } from "./db-execute.js";
 export { scanPage } from "./scan-page.js";
+export {
+  SCAN_DELTA_RETENTION_SECONDS,
+  SCAN_STATE_BINDING,
+  ScanDelta,
+  readKeyed,
+  scanDeltaMigrations,
+  scanDeltaMigrationsFor,
+} from "./scan-delta.js";
+export type { DeltaPage } from "./scan-delta.js";
+export {
+  DEFAULT_PREFERRED_LANGUAGE,
+  NAME_SEPARATOR,
+  abridgementFromFlag,
+  credit,
+  creditsFromDisplay,
+  creditsFromNames,
+  decodeHtmlEntities,
+  identifier,
+  languageRank,
+  normalizeIdentifier,
+  normalizeLanguage,
+  sampleUrl,
+  seriesEntries,
+  splitDisplayNames,
+} from "./storefront.js";
+export { HtmlElement, Selector, parseHtml, parseSelector } from "./html.js";
+export type { HtmlNode, HtmlText } from "./html.js";
 export { STREAM_COPY_COMMAND, streamCopy, streamCopyCommitToken } from "./stream-copy.js";
 export type { StreamCopySpec } from "./stream-copy.js";
 export {

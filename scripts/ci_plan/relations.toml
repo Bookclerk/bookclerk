@@ -23,6 +23,8 @@ paths = [
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_wire.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/plugin_migration.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/scan_page.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/storefront.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/html_tree.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/object_store.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/tcp.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/fetch_stream.py",
@@ -421,11 +423,6 @@ package = "bookclerk-resolve"
 paths = ["fuzz/corpus/library_resolve/**"]
 
 [[test_input]]
-package = "bookclerk-plugin-source-libro"
-# The catalog oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/libro_catalog/**", "fuzz/oracles/libro_catalog.rs"]
-
-[[test_input]]
 package = "bookclerk-audible-catalog"
 # The catalog oracle is shared with the replay test through `#[path]`.
 paths = ["fuzz/corpus/audible_catalog/**", "fuzz/oracles/audible_catalog.rs"]
@@ -434,16 +431,6 @@ paths = ["fuzz/corpus/audible_catalog/**", "fuzz/oracles/audible_catalog.rs"]
 package = "bookclerk-storefront"
 # The throttle classifier oracle is shared with the replay test through `#[path]`.
 paths = ["fuzz/corpus/throttle_reason/**", "fuzz/oracles/throttle_reason.rs"]
-
-[[test_input]]
-package = "bookclerk-plugin-source-graphicaudio"
-# The product page oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/graphicaudio_catalog/**", "fuzz/oracles/graphicaudio_catalog.rs"]
-
-[[test_input]]
-package = "bookclerk-plugin-source-chirp"
-# The title detail oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/chirp_catalog_detail/**", "fuzz/oracles/chirp_catalog_detail.rs"]
 
 [[test_input]]
 package = "bookclerk-node-proto"
@@ -547,7 +534,7 @@ package = "bookclerkd"
 # Daemon reconcile and reload tests read these manifests to build grants
 # and package those guests as local archives.
 paths = [
-    "crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml",
+    "crates/bookclerk-plugins/optional/source-audible/plugin.toml",
     "crates/bookclerk-plugins/platform/destination-local/plugin.toml",
 ]
 
@@ -592,6 +579,12 @@ paths = ["fuzz/corpus/fetch_answer/**"]
 checks = ["plugin_sdk_abi", "python_sdk"]
 
 [[check_input]]
+# The store-page seeds (`html_parse`) are replayed and mutated by the TS
+# SDK's `test:html` and the Python SDK's `test_html.py`; no crate reads them.
+paths = ["fuzz/corpus/html_parse/**"]
+checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
 # The shared email library (`@bookclerk/email`) is bundled into the email
 # guest and tested by its suite.
 paths = ["packages/email/**"]
@@ -628,7 +621,7 @@ build = [
     "bookclerk-plugin-database-postgres",
     "bookclerk-plugin-destination-local",
     "bookclerk-plugin-destination-s3",
-    "bookclerk-plugin-source-graphicaudio",
+    "bookclerk-plugin-source-audible",
     "bookclerk-jail",
     "bookclerk-workerd",
 ]
@@ -636,7 +629,7 @@ ensure_workerd = true
 
 [test_guests.bookclerkd]
 build = [
-    "bookclerk-plugin-source-graphicaudio",
+    "bookclerk-plugin-source-audible",
     "bookclerk-plugin-destination-local",
     "bookclerk-jail",
     "bookclerk-workerd",

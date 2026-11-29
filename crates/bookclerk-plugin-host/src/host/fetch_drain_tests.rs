@@ -616,6 +616,26 @@ async fn held_files_the_reply_drops_do_not_count() {
     );
 }
 
+/// An earlier attempt's archive expansions are removed before a drain, so
+/// they never sit uncounted beside the budget.
+#[tokio::test]
+async fn earlier_expansions_are_cleared_before_a_drain() {
+    let cache = tempfile::tempdir().unwrap();
+    let resume = cache.path().join("resume");
+    let drain = FetchDrain::new(&options(cache.path(), Some(&resume), Some(10), None));
+    drain.prepare().unwrap();
+    for key in ["zip", "dropped"] {
+        let unpacked = drain.unpack_dir(key);
+        std::fs::create_dir_all(&unpacked).unwrap();
+        std::fs::write(unpacked.join("01.mp3"), [0u8; 64]).unwrap();
+    }
+    let mut whole = stream("whole", 0, b"abcdefghij");
+    whole.size = Some(10);
+    drain.drain(&mut [whole], &[]).await.unwrap();
+    assert!(!drain.unpack_dir("zip").exists());
+    assert!(!drain.unpack_dir("dropped").exists());
+}
+
 /// Every file the guest starts over gives its held bytes back before any
 /// file is judged against the budget, wherever it sits in the reply.
 #[tokio::test]

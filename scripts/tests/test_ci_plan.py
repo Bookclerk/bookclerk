@@ -163,7 +163,9 @@ class WorkspaceModelTests(unittest.TestCase):
         )
 
     def test_guest_inventory(self) -> None:
-        self.assertEqual(GUESTS["libro"].package, "bookclerk-plugin-source-libro")
+        self.assertEqual(GUESTS["audible"].package, "bookclerk-plugin-source-audible")
+        self.assertEqual(GUESTS["libro"].runtime, "workerd")
+        self.assertIsNone(GUESTS["libro"].package)
         self.assertEqual(GUESTS["sqlite"].tier, "platform")
         self.assertEqual(GUESTS["echo_workerd_ts"].runtime, "workerd")
         self.assertIsNone(GUESTS["echo_workerd_ts"].package)
@@ -459,14 +461,14 @@ class ScenarioTests(unittest.TestCase):
         self.assertFalse(p.selected("e2e"))
 
     def test_single_optional_plugin(self) -> None:
-        p = plan("crates/bookclerk-plugins/optional/source-libro/src/client.rs")
-        self.assertEqual(p.test_packages(), ["bookclerk-plugin-source-libro"])
-        self.assertEqual(p.params("e2e")["scope"], ["libro"])
+        p = plan("crates/bookclerk-plugins/optional/destination-r2/src/plugin.rs")
+        self.assertEqual(p.test_packages(), ["bookclerk-plugin-destination-r2"])
+        self.assertEqual(p.params("e2e")["scope"], ["r2"])
         build = next(x for x in p.prereqs("e2e") if x["kind"] == "build")
-        self.assertIn("bookclerk-plugin-source-libro", build["packages"])
+        self.assertIn("bookclerk-plugin-destination-r2", build["packages"])
         self.assertNotIn("bookclerk-plugin-source-audible", build["packages"])
         stage = next(x for x in p.prereqs("e2e") if x["kind"] == "stage_plugins")
-        self.assertEqual(stage["plugins"], ["libro"])
+        self.assertEqual(stage["plugins"], ["r2"])
         self.assertFalse(p.selected("release"))
         self.assertFalse(p.selected("postgres"))
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
@@ -474,12 +476,12 @@ class ScenarioTests(unittest.TestCase):
             e2e_cmd.argv,
             ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier"],
         )
-        self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "libro")
+        self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "r2")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")
         stage_cmd = [c.argv for key, c in planned_commands(artifact(p), "e2e", CTX) if key.startswith("stage_plugins")]
         self.assertEqual(
             stage_cmd,
-            [["cargo", "stage-plugins", "--skip-build", "--dest", "/tmp/x/art", "--plugin", "libro"]],
+            [["cargo", "stage-plugins", "--skip-build", "--dest", "/tmp/x/art", "--plugin", "r2"]],
         )
 
     def test_test_only_file_selects_owner_only(self) -> None:
@@ -593,15 +595,15 @@ class ScenarioTests(unittest.TestCase):
 
     def test_e2e_full_takes_precedence_over_subsets(self) -> None:
         p = plan(
-            "crates/bookclerk-plugins/optional/source-libro/src/client.rs",
+            "crates/bookclerk-plugins/optional/source-audible/src/catalog.rs",
             "crates/bookclerk-workerd/src/config.rs",
         )
         self.assertEqual(p.params("e2e")["scope"], "full")
 
     def test_e2e_subsets_union(self) -> None:
         p = plan(
-            "crates/bookclerk-plugins/optional/source-libro/src/client.rs",
-            "crates/bookclerk-plugins/optional/source-chirp/src/main.rs",
+            "crates/bookclerk-plugins/optional/source-libro/src/client.ts",
+            "crates/bookclerk-plugins/optional/source-chirp/src/index.ts",
         )
         self.assertEqual(p.params("e2e")["scope"], ["chirp", "libro"])
 
@@ -1168,7 +1170,9 @@ class CoverageCommandTests(unittest.TestCase):
         self.assertTrue(execute._declares_database(REPO / "crates/bookclerk-plugins/optional/integration-audiobookshelf"))
         self.assertFalse(execute._declares_database(REPO / "crates/bookclerk-plugins/optional/media-download"))
         self.assertIn("crates/bookclerk-plugins/optional/metadata-files", dirs)
-        self.assertNotIn("crates/bookclerk-plugins/optional/source-libro", dirs)
+        self.assertIn("crates/bookclerk-plugins/optional/source-libro", dirs)
+        self.assertTrue(execute._declares_database(REPO / "crates/bookclerk-plugins/optional/source-libro"))
+        self.assertNotIn("crates/bookclerk-plugins/optional/source-audible", dirs)
 
     def test_rust_report_needs_instrumentation(self) -> None:
         p = plan("crates/bookclerk-config/src/lib.rs")
@@ -1283,7 +1287,7 @@ class NativeGatewayTests(unittest.TestCase):
             "crates/bookclerk-cli/src/main.rs",
             "ui/src/App.tsx",
             "docs/plugins/README.md",
-            "crates/bookclerk-plugins/optional/source-libro/src/client.rs",
+            "crates/bookclerk-plugins/optional/source-audible/src/catalog.rs",
             "crates/bookclerk-plugin-host/tests/guest_jail.rs",
             "crates/bookclerk-workerd/tests/connect_gateway.rs",
             "crates/bookclerk-plugin-e2e/tests/staged_plugins.rs",
@@ -1416,7 +1420,7 @@ class NativeGatewayTests(unittest.TestCase):
         targets = sorted(
             f.stem for f in tests_dir.glob("*.rs") if not f.stem.startswith("native_gateway")
         )
-        argv = check_argv(plan("crates/bookclerk-plugins/optional/source-libro/src/client.rs"), "e2e")[0]
+        argv = check_argv(plan("crates/bookclerk-plugins/optional/source-audible/src/catalog.rs"), "e2e")[0]
         named = sorted(argv[i + 1] for i, a in enumerate(argv) if a == "--test")
         self.assertEqual(named, targets)
         self.assertIn("--lib", argv)
@@ -1741,7 +1745,7 @@ class ExecutionTests(unittest.TestCase):
             planned_commands(artifact(plan("docs/a.md")), "rust_test", CTX)
 
     def test_prerequisites_run_before_the_check_in_declared_order(self) -> None:
-        p = plan("crates/bookclerk-plugins/optional/source-libro/src/client.rs")
+        p = plan("crates/bookclerk-plugins/optional/source-audible/src/catalog.rs")
         kinds = [key.split("-")[0] for key, _ in planned_commands(artifact(p), "e2e", CTX)]
         self.assertEqual(kinds, ["build", "ensure_workerd", "install_platform", "stage_plugins", ""])
 
@@ -1825,7 +1829,7 @@ class ExecutionTests(unittest.TestCase):
             run_id="local",
             checkout_sha="abc",
             event="pull_request",
-            paths=["crates/bookclerk-plugins/optional/source-libro/src/client.rs"],
+            paths=["crates/bookclerk-plugins/optional/source-audible/src/catalog.rs"],
             metadata=META,
             workspace=REPO,
         )
@@ -1958,7 +1962,7 @@ class ExecutionTests(unittest.TestCase):
             execute.write_github_env({"A": "1"})
 
     def test_failed_prerequisite_is_not_marked_complete(self) -> None:
-        art = artifact(plan("crates/bookclerk-plugins/optional/source-libro/src/client.rs"))
+        art = artifact(plan("crates/bookclerk-plugins/optional/source-audible/src/catalog.rs"))
         calls: list[list[str]] = []
         fail_workerd = True
 
@@ -1989,7 +1993,7 @@ class ExecutionTests(unittest.TestCase):
             self.assertTrue(any(n.startswith("ensure_workerd-") for n in names))
 
     def test_dry_run_does_not_create_completion_markers(self) -> None:
-        art = artifact(plan("crates/bookclerk-plugins/optional/source-libro/src/client.rs"))
+        art = artifact(plan("crates/bookclerk-plugins/optional/source-audible/src/catalog.rs"))
         with tempfile.TemporaryDirectory(prefix="bc-exec-") as tmp:
             ctx = self._exec_ctx(Path(tmp))
             with mock.patch("ci_plan.execute.subprocess.run") as run:

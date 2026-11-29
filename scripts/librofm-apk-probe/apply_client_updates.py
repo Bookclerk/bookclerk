@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Apply APK-probe suggested constants onto crates/bookclerk-plugins/optional/source-libro/src/client.rs.
+"""Apply APK-probe suggested constants onto crates/bookclerk-plugins/optional/source-libro/src/client.ts.
 
 Reads artifacts/librofm-apk-probe/report.json (or --report) and rewrites the
-tracked `pub const ...: &str = "...";` lines. Does not touch CLIENT_ID.
+tracked `export const NAME = "...";` lines in the guest's TypeScript client and
+in the module it compiles to (`modules/client.js`, which CI checks against the
+source). Does not touch CLIENT_ID.
 """
 
 from __future__ import annotations
@@ -14,8 +16,8 @@ import sys
 from pathlib import Path
 
 CONST_LINE_RE = re.compile(
-    r'^(pub\s+const\s+(?P<name>DEFAULT_BASE_URL|OAUTH_TOKEN_PATH|LIBRARY_PATH|'
-    r'DOWNLOAD_MANIFEST_PATH|PACKAGED_M4B_PATH|APP_VER|USER_AGENT_VALUE)\s*:\s*&str\s*=\s*)'
+    r'^(export\s+const\s+(?P<name>DEFAULT_BASE_URL|OAUTH_TOKEN_PATH|LIBRARY_PATH|'
+    r'DOWNLOAD_MANIFEST_PATH|PACKAGED_M4B_PATH|APP_VER|USER_AGENT_VALUE)\s*=\s*)'
     r'"(?P<value>[^"]*)"(\s*;)',
     re.MULTILINE,
 )
@@ -42,8 +44,9 @@ def suggested_from_report(report: dict) -> dict[str, str]:
     return out
 
 
-def apply(client_rs: Path, updates: dict[str, str]) -> list[str]:
-    text = client_rs.read_text(encoding="utf-8")
+def rewrite(client_file: Path, updates: dict[str, str]) -> tuple[str, list[str]]:
+    """The file's text with the tracked constants rewritten, and what changed."""
+    text = client_file.read_text(encoding="utf-8")
     changed: list[str] = []
 
     def repl(match: re.Match[str]) -> str:
@@ -52,15 +55,13 @@ def apply(client_rs: Path, updates: dict[str, str]) -> list[str]:
         if name not in updates or updates[name] == old:
             return match.group(0)
         changed.append(f"{name}: {old!r} -> {updates[name]!r}")
-        # group(1) is the `pub const NAME: &str = ` prefix (includes named name group).
+        # group(1) is the `export const NAME = ` prefix (includes named name group).
         return f'{match.group(1)}"{updates[name]}";'
 
     new_text, n = CONST_LINE_RE.subn(repl, text)
     if n == 0:
-        raise RuntimeError("no tracked const lines matched in client.rs")
-    if changed:
-        client_rs.write_text(new_text, encoding="utf-8")
-    return changed
+        raise RuntimeError(f"no tracked const lines matched in {client_file}")
+    return new_text, changed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -76,13 +77,16 @@ def main(argv: list[str] | None = None) -> int:
     report_path = args.report or (
         args.repo_root / "artifacts/librofm-apk-probe/report.json"
     )
-    client_rs = args.repo_root / "crates/bookclerk-plugins/optional/source-libro/src/client.rs"
+    guest = args.repo_root / "crates/bookclerk-plugins/optional/source-libro"
+    client_ts = guest / "src/client.ts"
+    module_js = guest / "modules/client.js"
     if not report_path.exists():
         print(f"error: missing report {report_path}", file=sys.stderr)
         return 2
-    if not client_rs.exists():
-        print(f"error: missing {client_rs}", file=sys.stderr)
-        return 2
+    for path in (client_ts, module_js):
+        if not path.exists():
+            print(f"error: missing {path}", file=sys.stderr)
+            return 2
 
     report = json.loads(report_path.read_text(encoding="utf-8"))
     updates = suggested_from_report(report)
@@ -90,11 +94,19 @@ def main(argv: list[str] | None = None) -> int:
     suggested_path.write_text(json.dumps(updates, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"suggested": updates}, indent=2))
 
-    changed = apply(client_rs, updates)
+    # Both files change together or not at all: a module that drifted from
+    # its source is refused before anything is written.
+    client_text, changed = rewrite(client_ts, updates)
+    module_text, module_changed = rewrite(module_js, updates)
+    if module_changed != changed:
+        print(f"error: {module_js} differs from {client_ts}; rebuild the guest", file=sys.stderr)
+        return 2
     if not changed:
-        print("No client.rs changes needed.")
+        print("No client.ts changes needed.")
         return 0
-    print("Updated client.rs:")
+    client_ts.write_text(client_text, encoding="utf-8")
+    module_js.write_text(module_text, encoding="utf-8")
+    print("Updated client.ts and modules/client.js:")
     for line in changed:
         print(f"  - {line}")
     return 0

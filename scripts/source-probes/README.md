@@ -52,11 +52,12 @@ Scheduled GitHub Actions (staggered weekly) keep reverse-engineered surfaces hon
 - **Drift and failures file an issue.** On scheduled/manual runs, APK drift or
   a failed probe files or updates one `api-drift` issue per source.
 - **Verified fixes open a PR.** When every drifted constant has a suggestion,
-  `apply_apk_updates.py` writes them into `client.rs` (and the matching
-  needles in `check_client_constants.py`), the contract check and the live
+  `apply_apk_updates.py` writes them into the guest's `src/client.ts` and its
+  emitted `modules/client.js` (and the matching needles in
+  `check_client_constants.py`), the contract check and the live
   probe re-run against them, and if the probe passes **with auth** the change
   goes up as a pull request that closes the issue. `probe_all.py` reads its
-  endpoints from `client.rs`, so the re-run exercises the new values.
+  endpoints from `client.ts`, so the re-run exercises the new values.
   Pull requests and issues use the automation App token (`docs/contributing/automation.md#automation-app`).
 
 - **Public endpoints always run.** Missing credential secrets do **not** fail

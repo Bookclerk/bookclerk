@@ -438,7 +438,7 @@ a guest sets this only when a credit departs from it.
 Ordinal-ordered ``CreditLevel`` wire names (index = Cap'n Proto ordinal).
 """
 
-FETCHED_FILE_ROLES: tuple[str, ...] = ("unspecified", "part", "whole", "cover", "catalogRecord", "annotations")
+FETCHED_FILE_ROLES: tuple[str, ...] = ("unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive")
 """What one fetched file is to the edition it belongs to.
 
 Ordinal-ordered ``FetchedFileRole`` wire names (index = Cap'n Proto ordinal).

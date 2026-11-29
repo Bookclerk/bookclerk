@@ -27,6 +27,7 @@ bookclerk-workerd = { path = "../bookclerk-workerd" }
 clap.workspace = true
 flate2 = "1"
 hex.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 tar = "0.4"
 toml.workspace = true

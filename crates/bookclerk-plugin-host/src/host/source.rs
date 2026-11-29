@@ -2423,13 +2423,41 @@ async fn drain_reply(
     })?;
     // Every file was drained, so each key has a path; the fallback is the
     // name the file would have without a known format.
-    SourceFetch::from_drained(plain, |file| {
+    let path_of = |key: &str| {
         paths
-            .get(&file.key)
+            .get(key)
             .cloned()
-            .unwrap_or_else(|| drain.path_of(&file.key, None))
-    })
-    .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))
+            .unwrap_or_else(|| drain.path_of(key, None))
+    };
+    let archives: Vec<super::fetch_archive::ArchiveJob> =
+        super::fetch_archive::pending_archives(&plain)
+            .into_iter()
+            .map(|pending| super::fetch_archive::ArchiveJob {
+                input: path_of(&pending.key),
+                output_dir: drain.unpack_dir(&pending.key),
+                key: pending.key,
+                parts_before: pending.parts_before,
+            })
+            .collect();
+    let mut fetch = SourceFetch::from_drained(plain, |file| path_of(&file.key))
+        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))?;
+    if !archives.is_empty() {
+        // Archives are expanded only by the confined media worker; with no
+        // worker, the fetch fails rather than parse the store's bytes here.
+        super::fetch_archive::expand_archives(
+            &mut fetch,
+            archives,
+            drain.bytes_left(),
+            |input, output_dir, limits| async move {
+                bookclerk_media::extract_archive(&input, &output_dir, limits)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+        )
+        .await
+        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err)))?;
+    }
+    Ok(fetch)
 }
 
 #[cfg(test)]

@@ -1,12 +1,56 @@
 api_version = 3
 id = "chirp"
 name = "Chirp"
-version = "0.1.0"
+version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=chirpbooks.com&sz=128"
-runtime = "native"
-command = "./bookclerk-plugin-source-chirp"
+runtime = "workerd"
 entrypoints = ["storefront"]
 credentials = "shareable"
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 30000
+subrequests = 200
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "catalog.js"
+path = "catalog.js"
+type = "js"
+
+[[modules]]
+name = "library.js"
+path = "library.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "records.js"
+path = "records.js"
+type = "js"
+
+[[modules]]
+name = "queries.js"
+path = "queries.js"
+type = "js"
+
+[[modules]]
+name = "parse.js"
+path = "parse.js"
+type = "js"
 
 [[databases]]
 binding = "SCAN_STATE"
@@ -21,8 +65,6 @@ description = "Override the Chirp GraphQL endpoint (testing only)."
 
 [secrets]
 
-[work_fs]
-
 [media]
 works = ["book"]
 lists = ["audio"]
@@ -35,10 +77,7 @@ cooldown_seconds = 3600
 
 [capabilities.network]
 mode = "outbound"
-
-[[capabilities.network.tcp]]
-host = "*.chirpbooks.com"
-ports = [443]
+domains = ["*.chirpbooks.com"]
 
 [capabilities.network.own_user_agent]
 hosts = ["*.chirpbooks.com"]

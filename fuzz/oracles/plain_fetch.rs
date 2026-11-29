@@ -12,7 +12,8 @@
 //!   a role, a key of 1 to 64 bytes of `[a-z0-9-]` that no other file
 //!   repeats, and a validator of at most 256 bytes; there is at most one
 //!   `whole`, `cover`, `catalogRecord` and `annotations` file, and the reply
-//!   has `part`s or a `whole` file but not both;
+//!   has `part`s or `archive`s (which the host expands into parts) or a
+//!   `whole` file but not both;
 //! - an accepted reply re-encodes, decodes back to the same fields, and is
 //!   accepted again. (A standalone message carries no capability table, so
 //!   file bodies are not part of the comparison.)
@@ -54,7 +55,7 @@ fn key_is_well_formed(key: &str) -> bool {
 /// The reply rules restated directly: true when the reply keeps them all.
 fn keeps_every_rule(fetch: &PlainFetch) -> bool {
     let count = |role: FetchedFileRole| fetch.files.iter().filter(|f| f.role == role).count();
-    let parts = count(FetchedFileRole::Part);
+    let parts = count(FetchedFileRole::Part) + count(FetchedFileRole::Archive);
     let wholes = count(FetchedFileRole::Whole);
     let unique = fetch
         .files

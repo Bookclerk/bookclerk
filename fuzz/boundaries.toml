@@ -700,13 +700,6 @@ input_from = "web page"
 side = "host"
 artifacts = ["bookclerk"]
 
-[targets.libro_catalog]
-crate = "bookclerk-plugin-source-libro"
-boundary = "Libro.fm catalog search pages and audiobook details from the store's app API"
-input_from = "store"
-side = "guest"
-artifacts = ["bookclerk"]
-
 [targets.audible_catalog]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible public catalog answers: search results and a title's similar titles"
@@ -730,20 +723,6 @@ crate = "bookclerk-storefront"
 boundary = "A store's refusal text, classified as a throttle or a plain refusal"
 input_from = "store"
 # The audible guest classifies refused license requests with it.
-side = "guest"
-artifacts = ["bookclerk"]
-
-[targets.graphicaudio_catalog]
-crate = "bookclerk-plugin-source-graphicaudio"
-boundary = "GraphicAudio product pages from the public Magento store"
-input_from = "store"
-side = "guest"
-artifacts = ["bookclerk"]
-
-[targets.chirp_catalog_detail]
-crate = "bookclerk-plugin-source-chirp"
-boundary = "Chirp title detail answers from its public GraphQL catalog"
-input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 

@@ -91,12 +91,9 @@ boundary extends it.
 | `relayed_log_line` | A jailed helper's or guest's stderr line, which the host relays into its own log at the level the line names (never above WARN) | `bookclerk-config::parse_relayed_line` |
 | `diagnostics_submit_reply` | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history | `bookclerk-config::parse_submit_reply` |
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
-| `libro_catalog` | Libro.fm catalog search pages and audiobook details, which the `libro` guest turns into Discover records, purchase links, prices and audio samples | `bookclerk-plugin-source-libro` |
 | `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `throttle_reason` | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal | `bookclerk-storefront::is_throttle_reason` |
-| `graphicaudio_catalog` | GraphicAudio product pages, which the `graphicaudio` guest turns into catalog records (credits, synopsis, ISBN, running time, price, audio sample) for title dialogs, the listing pool and the demo seed | `bookclerk-plugin-source-graphicaudio::parse_product_detail` |
-| `chirp_catalog_detail` | Chirp's answers to a title detail query, which the `chirp` guest turns into a catalog record whose audio sample the host downloads for title dialogs | `bookclerk-plugin-source-chirp::audiobook_detail_record` |
 | `plan_authz` | Scan and acquire requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them | `bookclerk-library::control_plane::plan_scan` / `plan_acquire` |
 | `clerk_authorization` | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person | `bookclerk-node-proto::parse_clerk_authorization` |
 | `clerk_authorize` | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem` |
@@ -514,7 +511,7 @@ only that. The others check:
   every file has a role, a key of 1 to 64 bytes of `[a-z0-9-]` that no other
   file repeats, and a validator of at most 256 bytes; there is at most one
   `whole` file, `cover`, `catalogRecord` and `annotations` file, and the
-  reply lists `part`s or a `whole` file but not both. An accepted reply
+  reply lists `part`s or `archive`s or a `whole` file but not both. An accepted reply
   round-trips through the codec and is accepted again. The shared oracle is
   `fuzz/oracles/plain_fetch.rs`, replayed from `bookclerk-plugin-abi`. The
   file bodies are bytes the host copies without parsing; where a body may
@@ -2142,6 +2139,63 @@ run.
   as listed without B2's computed fields.
   Readers in `src/b2-events.ts`; corpus `fuzz/b2_event/`.
 
+### Storefront guests
+
+The `chirp`, `libro` and `graphicaudio` guests read their store's catalog
+answers inside the jailed isolate; the records they build reach Discover,
+purchase links, prices and title dialogs, and name the audio samples the
+host downloads. Each guest's `test/fuzz.test.ts` replays the corpus under
+its `fuzz/` and runs seeded mutation fuzzing (on the bytes, and on the
+parsed JSON tree or spliced page fragments) against an independent oracle, in `npm test` (the `workerd_guests` check).
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+- **`chirp_catalog_detail`**: the input is the whole answer, as JSON text.
+  An answer whose `data.audiobook` is missing or null names no record; any
+  other answer that does not read is refused as `unavailable`, and reading
+  answers the same twice. A record keeps the audiobook's string `id` as
+  its product id, which is not blank, and has a non-blank title. It has a
+  sample only when `sampleUrl` is a string, and then that string trimmed
+  (Unicode white space, by the oracle's own table): an absolute `https`
+  link with a host and no white space or control characters, and such a
+  string is always kept. Reader `audiobookDetailRecord` in
+  `source-chirp/src/catalog.ts`; corpus `fuzz/chirp_catalog_detail/`.
+- **`libro_catalog`**: one Libro.fm catalog answer from the app API. The
+  first byte picks the reader: an even byte is an `explore/search` page
+  (the second byte is the row limit), an odd byte an
+  `explore/audiobook_details` body; the rest is the body, read as text the
+  way `Response.text()` reads it. Text that is not JSON is refused, and an
+  answer is accepted exactly when its envelope has the documented shape
+  (objects where the API sends objects, a list or nothing where it sends
+  rows); every refusal is `unavailable`. An accepted page keeps exactly the
+  first `limit` rows with an ISBN (a string, or a safe integer, not blank)
+  and a title (`title`, or `name` when there is no `title`), in order, each
+  with its trimmed ISBN and title, a non-blank product id, a storefront URL
+  and never a scheme-relative cover. A details body's audiobook, related
+  titles and sale flag follow the same rows and `purchase_info.for_sale`
+  (missing means for sale); a price appears only when
+  `purchase_info.price` does, always in USD and, for the API's
+  `digits.dd` form, exactly that many cents; the sample is
+  `data.sample_url` trimmed when it is a usable `https` link, and nothing
+  otherwise. Readers `parseSearchPage` and `parseDetails` in
+  `source-libro/src/catalog.ts`; corpus `fuzz/libro_catalog/`.
+- **`graphicaudio_catalog`**: one product page as GraphicAudio's public
+  Magento store sends it, read as text the way `Response.text()` reads it.
+  The oracle reads the raw text, not the parsed tree. Reading never throws
+  and gives the same record twice. A page with neither Magento's
+  `catalog_product_view_id_` tag nor a `data-product-id` attribute (in any
+  case) has no record. When the tag is followed by digits, the record's id
+  is the first tag's digits; any id is 1 to 20 ASCII digits found in the
+  page, unless a character reference could decode to them. The title,
+  credit names and genre names are non-blank, trimmed and on one line; an
+  ISBN is 13 digits and the only identifier; the running time is 1 to
+  10,080 minutes, the date is `YYYY-MM-DD`, the score is 0 to 5 and a
+  review count comes only with a score; a price is 0 to 10,000,000 cents
+  in a three-letter currency, labelled in dollars only for USD; the
+  product link, cover and sample are absolute `https` links; the synopsis
+  has trimmed lines and no runs of blank lines. Reader
+  `parseProductDetail` in `source-graphicaudio/src/detail.ts`; corpus
+  `fuzz/graphicaudio_catalog/`.
+
 ### Metadata provider guests
 
 The `openlibrary` and `audnexus` guests parse upstream JSON inside the
@@ -2548,6 +2602,31 @@ offsets and validators; `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
   host holds; otherwise it must start at the promised offset. Each seed's
   file name names the step it must take (`body-*`, `skip-*`, `empty-*`,
   `fail-*`), and the random runs must reach all four.
+
+### Plugin SDK store pages
+
+Guests that scrape a store's HTML read it with the SDKs' HTML reader:
+`parseHtml` and `parseSelector` in `packages/plugin-sdk/src/html.ts`, and
+their line-by-line port `parse_html` and `parse_selector` in the Python
+SDK's `html_tree.py`. Both read the page sans-IO and never throw on it.
+`packages/plugin-sdk/scripts/test-html.mjs` (`npm run test:html`, in the
+`plugin_sdk_abi` check) and `packages/plugin-sdk-python/tests/test_html_tree.py`
+check the shared vectors in
+`packages/plugin-sdk/scripts/fixtures/html-select-vectors.json`, then replay
+`fuzz/corpus/html_parse/` and run seeded mutations of it (inserted tags,
+comments, references and quotes, deleted runs and replaced bytes);
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+- Oracle: every node's parent is the element that lists it, void elements
+  hold nothing, text runs are never empty or adjacent, and tag and
+  attribute names hold no ASCII capitals. Writing the tree back out (text
+  escaped, attributes quoted, every element closed) and reading it again
+  gives the same tree. A single-compound selector built from the page
+  selects exactly the elements an independent check of tag, class and
+  attribute picks, in document order, and a selector list selects each
+  element once, in document order. Pages nested 200,000 deep, and patterns
+  that would rescan the open elements or re-copy a text run on every tag,
+  parse in linear time.
 
 ## Still to add
 

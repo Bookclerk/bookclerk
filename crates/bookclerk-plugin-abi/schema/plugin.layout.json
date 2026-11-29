@@ -18972,7 +18972,8 @@
         "whole",
         "cover",
         "catalogRecord",
-        "annotations"
+        "annotations",
+        "archive"
       ]
     },
     "IdentifierScheme": {

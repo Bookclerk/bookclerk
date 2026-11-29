@@ -8,7 +8,7 @@ engineered clients (including crates/bookclerk-plugins/optional/source-libro). T
   2. Decompiles with jadx
   3. Extracts Retrofit endpoints, auth headers, base URL / API version,
      OkHttp user-agent, and app version metadata
-  4. Diffs against the constants in crates/bookclerk-plugins/optional/source-libro/src/client.rs
+  4. Diffs against the constants in crates/bookclerk-plugins/optional/source-libro/src/client.ts
 
 Exit codes:
   0 — extraction succeeded and tracked constants match
@@ -54,7 +54,7 @@ TRACKED_RELATIVE_PATHS = {
 }
 TRACKED_OAUTH_SUFFIX = "/oauth/token"
 
-# Signed-out catalog endpoints source-libro/src/catalog.rs calls. The plugin
+# Signed-out catalog endpoints source-libro/src/catalog.ts calls. The plugin
 # derives their absolute paths from LIBRARY_PATH's /api/vN/ prefix, so a
 # version bump is caught there; a rename or removal is caught here.
 CATALOG_RELATIVE_PATHS = (
@@ -67,8 +67,10 @@ CATALOG_RELATIVE_PATHS = (
 # explore/audiobook_details answers 404 without it).
 REQUIRED_APP_HEADERS = ("Authorization", "X-LibroFm-AppVer")
 
+# `export const NAME = "value";` in the guest's TypeScript client.
 CONST_RE = re.compile(
-    r'pub\s+const\s+(?P<name>[A-Z0-9_]+)\s*:\s*&str\s*=\s*"(?P<value>[^"]*)"\s*;'
+    r'^\s*export\s+const\s+(?P<name>[A-Z0-9_]+)\s*=\s*"(?P<value>[^"]*)"\s*;',
+    re.MULTILINE,
 )
 RETROFIT_RE = re.compile(
     r'@(GET|POST|PUT|DELETE|PATCH|HTTP)\((?:value\s*=\s*)?"([^"]*)"\)'
@@ -414,7 +416,7 @@ def extract_surface(sources: Path, meta: dict[str, Any]) -> ApkSurface:
     )
 
 
-def parse_client_rs(path: Path) -> ClientConsts:
+def parse_client(path: Path) -> ClientConsts:
     text = path.read_text(encoding="utf-8")
     consts = {m.group("name"): m.group("value") for m in CONST_RE.finditer(text)}
     return ClientConsts(
@@ -561,7 +563,7 @@ def render_markdown(
     lines.append(f"- OkHttp UA: `{surface.okhttp_user_agent}`")
     lines.append(f"- Source archive: `{meta.get('source_archive')}`")
     lines.append("")
-    lines.append("## Drift vs `crates/bookclerk-plugins/optional/source-libro/src/client.rs` + `expected_shapes.json`")
+    lines.append("## Drift vs `crates/bookclerk-plugins/optional/source-libro/src/client.ts` + `expected_shapes.json`")
     lines.append("")
     errors = [d for d in drifts if d["severity"] == "error"]
     infos = [d for d in drifts if d["severity"] != "error"]
@@ -707,16 +709,16 @@ def main(argv: list[str] | None = None) -> int:
         "--fail-on-drift",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Exit 1 when tracked client.rs constants differ from the APK",
+        help="Exit 1 when tracked client.ts constants differ from the APK",
     )
     args = parser.parse_args(argv)
 
     repo = args.repo_root.resolve()
-    client_rs = (
-        repo / "crates" / "bookclerk-plugins" / "optional" / "source-libro" / "src" / "client.rs"
+    client_ts = (
+        repo / "crates" / "bookclerk-plugins" / "optional" / "source-libro" / "src" / "client.ts"
     )
-    if not client_rs.exists():
-        log(f"error: missing {client_rs}")
+    if not client_ts.exists():
+        log(f"error: missing {client_ts}")
         return 2
 
     out_dir = (args.out_dir or (repo / "artifacts" / "librofm-apk-probe")).resolve()
@@ -741,7 +743,7 @@ def main(argv: list[str] | None = None) -> int:
         jadx = ensure_jadx(tools, args.jadx_version)
         sources = decompile(jadx, base_apk, work / "jadx-out")
         surface = extract_surface(sources, meta)
-        client = parse_client_rs(client_rs)
+        client = parse_client(client_ts)
         expected_shapes = load_expected_shapes(repo)
         drifts = compare_with_schema(surface, client, expected_shapes)
         write_outputs(out_dir, surface, client, drifts, meta)

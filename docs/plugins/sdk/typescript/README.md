@@ -134,7 +134,25 @@ resumably; see
 [Working within database limits](../../database-limits.md).
 A storefront's `scan` can hand its paging to `scanPage(params, fetch)`,
 which slices the store's own pages into replies the host accepts; see
-[Paged scans](../../abi.md#paged-scans).
+[Paged scans](../../abi.md#paged-scans). A store with no "changed since"
+query can still send only what changed: declare a `SCAN_STATE` database,
+return `scanDeltaMigrations()` from `databaseMigrations`, open
+`ScanDelta.open(env.SCAN_STATE, params)` and pass each store page through
+`delta.page(...)` inside `scanPage`. Its tokens match the Rust
+`bookclerk-scan-delta` crate and the Python SDK, so a plugin keeps them when
+it changes language. The record helpers (`creditsFromDisplay`,
+`splitDisplayNames`, `decodeHtmlEntities`, `identifier`,
+`normalizeIdentifier`, `seriesEntries`, `sampleUrl`, `normalizeLanguage`,
+`languageRank`, `abridgementFromFlag`) build listings the way the
+first-party storefronts do.
+A storefront that scrapes HTML reads the page with `parseHtml(text)`, which
+gives a tree of `HtmlElement`s (`attr`, `classes`, `text`, `elements`,
+`ancestors`) and never throws, and finds things in it with
+`select(selector)` / `selectFirst(selector)`. Selectors cover tags, `*`,
+`.class`, `#id`, `[attr]`, `[attr=v]`, `[attr*=v]`, `[attr^=v]`,
+`[attr$=v]` and `[attr~=v]`, the descendant and `>` combinators and comma
+lists; `parseSelector` parses one once for reuse and throws a `SyntaxError`
+outside that subset.
 A storage plugin can build its entrypoint from `ObjectStoreDestination`
 over a small backend, follow bucket notifications with `QueueFeed` and
 `webhookQueue(env.WEBHOOKS, name)`, and answer the `stream_copy` job with

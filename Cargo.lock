@@ -1796,7 +1796,6 @@ dependencies = [
  "bookclerk-node-proto",
  "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-host",
- "bookclerk-plugin-source-libro",
  "bookclerk-resolve",
  "bookclerk-source",
  "chrono",
@@ -1843,6 +1842,7 @@ dependencies = [
  "clap",
  "flate2",
  "hex",
+ "serde_json",
  "sha2 0.11.1",
  "tar",
  "tempfile",
@@ -2440,10 +2440,12 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bookclerk-acquire",
+ "bookclerk-archive",
  "bookclerk-config",
  "bookclerk-db-exec",
  "bookclerk-integrations",
  "bookclerk-library",
+ "bookclerk-media",
  "bookclerk-node-proto",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-catalog",
@@ -2562,74 +2564,6 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
-]
-
-[[package]]
-name = "bookclerk-plugin-source-chirp"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bookclerk-plugin-sdk",
- "bookclerk-scan-delta",
- "bookclerk-storefront",
- "bytes",
- "chrono",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "wiremock",
-]
-
-[[package]]
-name = "bookclerk-plugin-source-graphicaudio"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bookclerk-plugin-sdk",
- "bookclerk-scan-delta",
- "bookclerk-storefront",
- "bytes",
- "chrono",
- "html-escape",
- "scraper",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
- "uuid",
- "wiremock",
- "zip",
-]
-
-[[package]]
-name = "bookclerk-plugin-source-libro"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bookclerk-db-testkit",
- "bookclerk-plugin-sdk",
- "bookclerk-scan-delta",
- "bookclerk-storefront",
- "bytes",
- "chrono",
- "futures",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "wiremock",
- "zip",
 ]
 
 [[package]]

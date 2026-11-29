@@ -208,6 +208,22 @@ impl FetchDrain {
         }
     }
 
+    /// Where the entries of the `archive` file with `key` are expanded:
+    /// `<key>.unpacked`, a folder no file key or extension can name.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - An accepted key.
+    pub(crate) fn unpack_dir(&self, key: &str) -> PathBuf {
+        self.dir.join(format!("{key}.unpacked"))
+    }
+
+    /// Bytes the folder may still take under the budget, when bounded.
+    pub(crate) fn bytes_left(&self) -> Option<u64> {
+        self.max_bytes
+            .map(|max| max.saturating_sub(self.held_bytes()))
+    }
+
     /// Pulls every file's body into the folder, one at a time, in list
     /// order.
     ///
@@ -277,6 +293,10 @@ impl FetchDrain {
         for key in dropped {
             self.discard(&mut manifest, &key)?;
         }
+        // Archive expansions are redone from the archive after every drain,
+        // so an earlier attempt's (including one for an archive this reply
+        // dropped) is removed before the budget counts the folder.
+        self.clear_expansions()?;
         // The budget covers what the folder holds (the files being resumed)
         // plus what arrives.
         let mut written = self.held_bytes();
@@ -440,6 +460,34 @@ impl FetchDrain {
             .filter_map(|entry| entry.metadata().ok())
             .filter(std::fs::Metadata::is_file)
             .fold(0u64, |total, meta| total.saturating_add(meta.len()))
+    }
+
+    /// Removes every `<key>.unpacked` folder an earlier attempt expanded.
+    ///
+    /// # Errors
+    ///
+    /// Returns `internal` when the folder cannot be listed or an expansion
+    /// cannot be removed.
+    fn clear_expansions(&self) -> std::result::Result<(), PluginError> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                return Err(PluginError::internal(format!(
+                    "list the fetch folder: {err}"
+                )))
+            }
+        };
+        for entry in entries.flatten() {
+            let is_expansion = entry.file_name().to_string_lossy().ends_with(".unpacked")
+                && entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if is_expansion {
+                std::fs::remove_dir_all(entry.path()).map_err(|err| {
+                    PluginError::internal(format!("remove an earlier expansion: {err}"))
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// Fails when the acquire was cancelled.

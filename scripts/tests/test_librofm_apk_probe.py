@@ -110,26 +110,27 @@ class CatalogSmokeTests(unittest.TestCase):
             },
         )
         self.assertNotIn("X-LibroFm-AppVer", smoke.catalog_headers("7.37.4", "1", with_app_ver=False))
-        catalog_rs = (
-            ROOT / "crates/bookclerk-plugins/optional/source-libro/src/catalog.rs"
-        ).read_text(encoding="utf-8")
+        guest = ROOT / "crates/bookclerk-plugins/optional/source-libro/src"
+        catalog_ts = (guest / "catalog.ts").read_text(encoding="utf-8")
         # The plugin's user agent and header name, as the smoke builds them.
-        self.assertIn('"bookclerk/",', catalog_rs)
-        self.assertIn('" (+https://bookclerk.app)"', catalog_rs)
-        self.assertIn('.header("x-librofm-appver", APP_VER)', catalog_rs)
+        self.assertIn(
+            "export const CATALOG_USER_AGENT = `bookclerk/${PLUGIN_VERSION} (+https://bookclerk.app)`;",
+            catalog_ts,
+        )
+        self.assertIn('"x-librofm-appver": APP_VER,', catalog_ts)
+        self.assertEqual(smoke.ts_consts(guest / "client.ts")["APP_VER"], extract.parse_client(guest / "client.ts").app_ver)
 
-    def test_workspace_version_reads_the_package_table(self) -> None:
+    def test_plugin_version_reads_the_guest_constant(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "Cargo.toml").write_text(
-                '[workspace]\nmembers = []\nversion = "9"\n\n[workspace.package]\nedition = "2021"\nversion = "4.5.6"  # bump on release\n',
-                encoding="utf-8",
-            )
-            self.assertEqual(smoke.workspace_version(root), "4.5.6")
-            (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            src = root / smoke.GUEST_SRC
+            src.mkdir(parents=True)
+            (src / "catalog.ts").write_text('export const PLUGIN_VERSION = "4.5.6";\n', encoding="utf-8")
+            self.assertEqual(smoke.plugin_version(root), "4.5.6")
+            (src / "catalog.ts").write_text("export const OTHER = 1;\n", encoding="utf-8")
             with self.assertRaises(ValueError):
-                smoke.workspace_version(root)
-        self.assertTrue(smoke.workspace_version(ROOT))
+                smoke.plugin_version(root)
+        self.assertTrue(smoke.plugin_version(ROOT))
 
     def test_details_missing_fields(self) -> None:
         full = {
@@ -159,6 +160,31 @@ class CatalogSmokeTests(unittest.TestCase):
             ],
         )
         self.assertEqual(smoke.details_missing_fields(None), ["data"])
+
+
+class ApplyTests(unittest.TestCase):
+    """The fixer rewrites the client and the module it compiles to together."""
+
+    def test_rewrites_the_client_and_its_module(self) -> None:
+        apply = _load("apply_client_updates", PROBE / "apply_client_updates.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guest = root / "crates/bookclerk-plugins/optional/source-libro"
+            (guest / "src").mkdir(parents=True)
+            (guest / "modules").mkdir()
+            source = 'export const APP_VER = "7.37.4";\nexport const CLIENT_ID = "";\n'
+            (guest / "src/client.ts").write_text(source, encoding="utf-8")
+            (guest / "modules/client.js").write_text(source, encoding="utf-8")
+            report = root / "report.json"
+            report.write_text('{"apk": {"version_name": "7.40.0"}}', encoding="utf-8")
+            self.assertEqual(apply.main(["--repo-root", str(root), "--report", str(report)]), 0)
+            for path in ("src/client.ts", "modules/client.js"):
+                self.assertIn('export const APP_VER = "7.40.0";', (guest / path).read_text(encoding="utf-8"))
+            # A module that no longer matches its source is refused.
+            (guest / "modules/client.js").write_text('export const APP_VER = "1";\n', encoding="utf-8")
+            report.write_text('{"apk": {"version_name": "7.41.0"}}', encoding="utf-8")
+            self.assertEqual(apply.main(["--repo-root", str(root), "--report", str(report)]), 2)
+            self.assertIn('"7.40.0"', (guest / "src/client.ts").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

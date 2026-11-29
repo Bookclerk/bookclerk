@@ -259,7 +259,9 @@ impl PlainFetch {
                 abi::FetchedFileRole::Cover => cover_path = Some(path),
                 abi::FetchedFileRole::CatalogRecord => store_records.catalog_record = Some(path),
                 abi::FetchedFileRole::Annotations => store_records.annotations = Some(path),
-                abi::FetchedFileRole::Unspecified => {}
+                // The plugin host expands archives into parts before it
+                // maps the reply; one that reaches here has no audio to give.
+                abi::FetchedFileRole::Archive | abi::FetchedFileRole::Unspecified => {}
             }
         }
         Ok(Self {

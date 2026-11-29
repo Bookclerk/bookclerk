@@ -303,7 +303,9 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
         }
         match file.role {
             FetchedFileRole::Unspecified => return Err(FetchError::UnspecifiedRole { index }),
-            FetchedFileRole::Part => parts += 1,
+            // An archive's audio entries become parts once the host
+            // expands it.
+            FetchedFileRole::Part | FetchedFileRole::Archive => parts += 1,
             FetchedFileRole::Whole => wholes += 1,
             FetchedFileRole::Cover => covers += 1,
             FetchedFileRole::CatalogRecord => records += 1,

@@ -1,0 +1,136 @@
+/**
+ * GraphicAudio storefront (workerd guest).
+ *
+ * Exports the `storefront` entrypoint `plugin.toml` declares: sign-in with
+ * email and password, whole-library scans (hash deltas in the `SCAN_STATE`
+ * database), streamed title downloads over the access path the settings
+ * pick, and the public Magento catalog (search, product records, Discover
+ * candidates and purchase lookups). This module only reads the instance's
+ * settings and hands each call to its module.
+ */
+import { BookclerkEntrypoint, FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, StorefrontEntrypoint, decodeExtensibleConfig, scanDeltaMigrationsFor, } from "@bookclerk/plugin-sdk/workerd";
+import { Catalog, ID } from "./catalog.js";
+import { fetchTitle, login, scan, storeBaseUrl } from "./library.js";
+/** `storefront` entrypoint: one line per storefront method. */
+export class Storefront extends StorefrontEntrypoint {
+    /**
+     * The public catalog of the store this instance's settings name.
+     *
+     * @returns The catalog client.
+     */
+    get #catalog() {
+        return new Catalog(storeBaseUrl(this.env.CONFIG));
+    }
+    /** @inheritDoc */
+    health() {
+        return Promise.resolve({ ok: true, detail: "graphicaudio source plugin ready" });
+    }
+    /** @inheritDoc */
+    diagnose() {
+        return Promise.resolve(["graphicaudio plugin diagnose: ok"]);
+    }
+    /** @inheritDoc */
+    login(params) {
+        return login(this.env.CONFIG, params);
+    }
+    /** @inheritDoc */
+    scan(params) {
+        return scan(this.env.CONFIG, params, this.env.SCAN_STATE);
+    }
+    /** @inheritDoc */
+    fetchTitle(params) {
+        return fetchTitle(decodeExtensibleConfig(params.sourceConfig), params);
+    }
+    /** @inheritDoc */
+    searchCatalog(params) {
+        return this.#catalog.search(params);
+    }
+    /**
+     * The full record of a product, read from its page.
+     *
+     * @param params - The product.
+     * @returns The record, or `null`.
+     */
+    catalogDetail(params) {
+        return this.#catalog.detail(params.productId);
+    }
+    /** @inheritDoc */
+    expandCandidates(params) {
+        return this.#catalog.expand(params);
+    }
+    /**
+     * One title's purchase answer: the hint, and for a title lookup every
+     * good match as a priced record.
+     *
+     * @param params - The title to price.
+     * @returns The answer.
+     */
+    purchaseHint(params) {
+        return this.#catalog.purchaseAnswer(params);
+    }
+    /**
+     * A page of purchase answers, looked up one title after another.
+     *
+     * @param params - The titles to price, in order.
+     * @returns One answer per title.
+     */
+    async purchaseHints(params) {
+        const catalog = this.#catalog;
+        const answers = [];
+        for (const query of params.queries)
+            answers.push(await catalog.purchaseAnswer(query));
+        return answers;
+    }
+    /**
+     * GraphicAudio lists no deals.
+     *
+     * @param _params - Unused.
+     * @returns No hits.
+     */
+    listDeals(_params) {
+        return Promise.resolve([]);
+    }
+}
+/** Identity the host merges over `plugin.toml`, and the scan state schema. */
+export default class GraphicAudioPlugin extends BookclerkEntrypoint {
+    /**
+     * Describes the store: password sign-in, its brand, and a catalog whose
+     * product pages answer its own product ids (it has no ISBN or ASIN
+     * lookup, so prices come from title searches with records).
+     *
+     * @returns Presentation and catalog capabilities.
+     */
+    describe() {
+        return Promise.resolve({
+            displayName: "GraphicAudio",
+            rpcFeatures: [FEATURE_SCALAR_LIMITS, FEATURE_STREAMS],
+            portalAuthMode: "password",
+            aliases: ["ga", "graphic-audio"],
+            sortKey: 2,
+            brand: {
+                id: ID,
+                name: "GraphicAudio",
+                bg: "#111827",
+                fg: "#F9FAFB",
+                accent: "#DC2626",
+                iconUrl: "https://www.google.com/s2/favicons?domain=graphicaudio.com&sz=128",
+            },
+            catalog: {
+                detailByIsbn: false,
+                priceByIsbn: false,
+                priceByAsin: false,
+                detailByProductId: true,
+                qualityOffers: false,
+            },
+        });
+    }
+    /**
+     * The schema of the scan delta tables, for the `SCAN_STATE` database.
+     *
+     * @param binding - The database's binding name.
+     * @returns Its migrations (none for another binding).
+     */
+    databaseMigrations(binding) {
+        return scanDeltaMigrationsFor(binding);
+    }
+}

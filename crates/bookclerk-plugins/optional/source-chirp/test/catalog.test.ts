@@ -1,0 +1,612 @@
+/**
+ * The public catalog against a fake Chirp: search, detail, Discover
+ * candidates, batched purchase lookups and deals, plus the record rules.
+ * Ported from the native guest's wiremock and unit tests.
+ */
+
+import "./sdk.ts";
+
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+
+import type {
+  PurchaseHint,
+  PurchaseHintParams,
+  SearchCatalogParams,
+} from "@bookclerk/plugin-sdk/workerd";
+
+import type { CatalogAudiobook } from "../src/client.ts";
+import { GRAPHQL_URL, installFake, json, type FakeChirp } from "./fake-chirp.ts";
+
+const {
+  DEFAULT_SEARCH_LIMIT,
+  catalogDetail,
+  expandCandidates,
+  languageFetchLimit,
+  listDeals,
+  purchaseAnswers,
+  searchCatalog,
+} = await import("../src/catalog.ts");
+const { ChirpClient, slugCandidates } = await import("../src/client.ts");
+const {
+  applyPricing,
+  catalogHit,
+  chirpDate,
+  isbnFromCoverUrl,
+  languageMatches,
+  moneyLabelCents,
+  primaryAuthor,
+  purchaseTitleMatches,
+} = await import("../src/records.ts");
+
+/** The fake of the running test. */
+let fake: FakeChirp | undefined;
+
+afterEach(() => {
+  fake?.restore();
+  fake = undefined;
+});
+
+/** A client for the fake's endpoint. */
+const client = (): InstanceType<typeof ChirpClient> => new ChirpClient(GRAPHQL_URL);
+
+/**
+ * A price query for the Chirp product `id`.
+ *
+ * @param id - The product id.
+ * @returns The query.
+ */
+function priced(id: string): PurchaseHintParams {
+  return {
+    productId: id,
+    title: `Title ${id}`,
+    region: "us",
+    withPrice: true,
+  } as PurchaseHintParams;
+}
+
+/**
+ * A title-only price query.
+ *
+ * @param title - The title.
+ * @param authors - Its authors.
+ * @returns The query.
+ */
+function byTitle(title: string, authors?: string): PurchaseHintParams {
+  const q = { title, region: "us", withPrice: true } as PurchaseHintParams;
+  if (authors !== undefined) q.authors = authors;
+  return q;
+}
+
+/**
+ * Search params.
+ *
+ * @param over - Fields to change.
+ * @returns The params.
+ */
+function search(over: Partial<SearchCatalogParams>): SearchCatalogParams {
+  return {
+    query: "title",
+    region: "us",
+    limit: 10,
+    page: 1,
+    sort: "relevance",
+    field: "any",
+    ...over,
+  } as SearchCatalogParams;
+}
+
+test("a page of titles is priced in one aliased query", async () => {
+  fake = installFake((seen) => {
+    assert.equal(seen.operation, "BookclerkAudiobookPricings");
+    assert.deepEqual(seen.variables, { id0: "1", id1: "2" });
+    return {
+      data: {
+        a0: {
+          id: "1",
+          currentProduct: {
+            id: "p1",
+            discountPrice: "$3.99",
+            discountedPriceCents: 399,
+            listingPrice: "$19.99",
+            isFreeListing: false,
+          },
+        },
+        a1: null,
+      },
+    };
+  });
+  const answers = await purchaseAnswers(client(), [priced("1"), priced("2")]);
+  assert.equal(answers.length, 2);
+  assert.equal(answers[0]?.hint?.priceLabel, "$3.99");
+  assert.equal(answers[0]?.hint?.priceCents, 399n);
+  assert.equal(answers[0]?.hint?.currency, "USD");
+  assert.equal(answers[0]?.hint?.url, "https://www.chirpbooks.com/audiobooks/1");
+  assert.equal(answers[1]?.hint?.productId, "2");
+  assert.equal(answers[1]?.hint?.priceLabel, undefined);
+  assert.equal(fake.seen.length, 1);
+});
+
+test("many titles are split across queries", async () => {
+  fake = installFake(() => ({ data: {} }));
+  const queries = Array.from({ length: 120 }, (_, i) => priced(String(i)));
+  const answers = await purchaseAnswers(client(), queries);
+  assert.equal(answers.length, 120);
+  assert.equal(fake.seen.length, 3);
+});
+
+test("a 429 reaches the host with its wait", async () => {
+  fake = installFake(() => json({}, 429, { "retry-after": "30" }));
+  await assert.rejects(purchaseAnswers(client(), [priced("1")]), {
+    code: "rate_limited",
+    details: { retryAfterMs: 30_000 },
+  });
+});
+
+test("a 429 on a title lookup stops the batch at once", async () => {
+  fake = installFake(() => json({}, 429, { "retry-after": "20" }));
+  await assert.rejects(purchaseAnswers(client(), [byTitle("First"), byTitle("Second")]), {
+    code: "rate_limited",
+    details: { retryAfterMs: 20_000 },
+  });
+  assert.equal(fake.seen.length, 1);
+});
+
+test("a failed pricing query leaves the titles unpriced", async () => {
+  fake = installFake(() => new Response("oops", { status: 500 }));
+  const [answer] = await purchaseAnswers(client(), [priced("1")]);
+  assert.equal(answer?.hint?.productId, "1");
+  assert.equal(answer?.hint?.priceLabel, undefined);
+  // Nothing to price asks nothing.
+  fake.seen.length = 0;
+  const unpriced = { ...priced("1"), withPrice: false };
+  assert.equal((await purchaseAnswers(client(), [unpriced])).length, 1);
+  assert.equal(fake.seen.length, 0);
+});
+
+test("known products resolve before the lookup budget runs out", async () => {
+  fake = installFake(() => ({ data: {} }));
+  const answers = await purchaseAnswers(
+    client(),
+    [byTitle("Title Only"), { productId: "42", region: "us" } as PurchaseHintParams],
+    0,
+  );
+  assert.equal(answers[0]?.hint, null);
+  assert.deepEqual(answers[0]?.records, []);
+  assert.equal(answers[1]?.hint?.productId, "42");
+  assert.deepEqual(fake.operations(), []);
+});
+
+test("a title lookup returns priced records for every match", async () => {
+  fake = installFake((seen) => {
+    if (seen.operation === "BookclerkTypeahead") {
+      assert.equal(seen.variables["searchTerm"], "The Sunlit Man Brandon Sanderson");
+      return {
+        data: {
+          typeahead: {
+            audiobooks: [
+              {
+                id: "cast",
+                displayTitle: "The Sunlit Man (Dramatized Adaptation)",
+                displayAuthors: "Brandon Sanderson",
+                displayNarrators: "a full cast",
+                publisher: "GraphicAudio",
+              },
+              {
+                id: "narrated",
+                displayTitle: "The Sunlit Man",
+                displayAuthors: "Brandon Sanderson",
+                displayNarrators: "Joe Jameson",
+                url: "/audiobooks/narrated",
+              },
+              { id: "narrated", displayTitle: "The Sunlit Man" },
+            ],
+            authors: [],
+          },
+        },
+      };
+    }
+    assert.equal(seen.operation, "BookclerkAudiobookPricings");
+    // Each product priced once, the pick first.
+    assert.deepEqual(seen.variables, { id0: "narrated", id1: "cast" });
+    return {
+      data: {
+        a0: {
+          id: "narrated",
+          currentProduct: {
+            id: "p1",
+            discountPrice: "$9.99",
+            discountedPriceCents: 999,
+            isFreeListing: false,
+          },
+        },
+        a1: {
+          id: "cast",
+          currentProduct: {
+            id: "p2",
+            discountPrice: "$14.99",
+            discountedPriceCents: 1499,
+            isFreeListing: false,
+          },
+        },
+      },
+    };
+  });
+  const [answer] = await purchaseAnswers(client(), [
+    byTitle("The Sunlit Man", "Brandon Sanderson"),
+  ]);
+  assert.deepEqual(
+    answer?.records.map((r) => [
+      r.record.productId,
+      r.record.credits.filter((c) => c.role === "narrator").map((c) => c.name),
+      r.hint.priceCents,
+    ]),
+    [
+      ["cast", ["a full cast"], 1499n],
+      ["narrated", ["Joe Jameson"], 999n],
+    ],
+  );
+  assert.equal(answer?.hint?.productId, "narrated");
+  assert.equal(answer?.hint?.priceCents, 999n);
+  assert.equal(answer?.hint?.url, "https://www.chirpbooks.com/audiobooks/narrated");
+  assert.deepEqual(fake.operations(), ["BookclerkTypeahead", "BookclerkAudiobookPricings"]);
+});
+
+test("a zero-limit search returns the default page", async () => {
+  fake = installFake((seen) => {
+    assert.equal(seen.operation, "BookclerkCatalogSearch");
+    assert.equal(seen.variables["pageSize"], DEFAULT_SEARCH_LIMIT);
+    assert.equal(seen.variables["page"], 2);
+    const objects = Array.from({ length: 25 }, (_, i) => ({
+      id: `book-${i}`,
+      displayTitle: `Title ${i}`,
+    }));
+    return { data: { audiobooks: { totalCount: 25, objects } } };
+  });
+  // Page 2 skips typeahead, so the single request is the catalog search.
+  const hits = await searchCatalog(client(), search({ limit: 0, page: 2 }));
+  assert.equal(hits.length, DEFAULT_SEARCH_LIMIT);
+  assert.equal(hits[0]?.title, "Title 0");
+  assert.equal(fake.seen.length, 1);
+});
+
+test("a first-page search tops typeahead up with full results and filters by language", async () => {
+  fake = installFake((seen) => {
+    if (seen.operation === "BookclerkTypeahead") {
+      return {
+        data: {
+          typeahead: {
+            audiobooks: [
+              { id: "1", displayTitle: "One", language: "English" },
+              { id: "2", displayTitle: "Dos", language: "Spanish" },
+            ],
+            authors: [],
+          },
+        },
+      };
+    }
+    assert.equal(seen.operation, "BookclerkCatalogSearch");
+    // A language filter asks for a few more.
+    assert.equal(seen.variables["pageSize"], 18);
+    return {
+      data: {
+        audiobooks: {
+          objects: [
+            { id: "1", displayTitle: "One", language: "English", description: "Full row" },
+            { id: "3", displayTitle: "Three" },
+          ],
+        },
+      },
+    };
+  });
+  const hits = await searchCatalog(client(), search({ language: "en-US" }));
+  assert.deepEqual(
+    hits.map((h) => [h.productId, h.description]),
+    [
+      ["1", "Full row"],
+      ["3", undefined],
+    ],
+  );
+});
+
+test("a series search reads the series page", async () => {
+  fake = installFake((seen) => {
+    assert.equal(seen.operation, "BookclerkSeriesAudiobooks");
+    if (seen.variables["slug"] !== "mistborn-audiobooks") return { data: { series: null } };
+    return {
+      data: {
+        series: {
+          id: "s1",
+          name: "Mistborn",
+          slug: "mistborn-audiobooks",
+          paginatedAudiobooks: { objects: [{ id: "7", displayTitle: "The Final Empire" }] },
+        },
+      },
+    };
+  });
+  const hits = await searchCatalog(client(), search({ query: "Mistborn", field: "series" }));
+  assert.deepEqual(
+    hits.map((h) => [h.productId, h.origin]),
+    [["7", "chirp series (“Mistborn”)"]],
+  );
+});
+
+test("empty requests answer without calling the store", async () => {
+  fake = installFake(() => assert.fail("no request expected"));
+  assert.deepEqual(await searchCatalog(client(), search({ query: "  " })), []);
+  const seed = { source: "chirp", productId: "1", title: "Title", limit: 0 };
+  assert.deepEqual(await expandCandidates(client(), seed as never), []);
+  assert.deepEqual(await listDeals(client(), 0), []);
+  assert.equal(await catalogDetail(client(), "B08G9PRS1K"), null);
+  assert.equal(await catalogDetail(client(), "1".repeat(21)), null);
+  assert.equal(fake.seen.length, 0);
+});
+
+test("a title detail carries its sample and an unknown id is none", async () => {
+  fake = installFake((seen) => {
+    assert.equal(seen.operation, "BookclerkAudiobookDetail");
+    if (seen.variables["id"] === "287595") {
+      return {
+        data: {
+          audiobook: {
+            id: "287595",
+            displayTitle: "Dune",
+            displayAuthors: "Frank Herbert",
+            sampleUrl: "https://audio.chirpbooks.com/audio/1/2.m4a?Expires=1&Signature=x",
+          },
+        },
+      };
+    }
+    return {
+      errors: [{ message: "Audiobook not found", path: ["audiobook"] }],
+      data: { audiobook: null },
+    };
+  });
+  const hit = await catalogDetail(client(), " 287595 ");
+  assert.equal(hit?.productId, "287595");
+  assert.equal(hit?.title, "Dune");
+  assert.equal(hit?.origin, "details");
+  assert.equal(hit?.sampleUrl, "https://audio.chirpbooks.com/audio/1/2.m4a?Expires=1&Signature=x");
+  assert.equal(await catalogDetail(client(), "999999999"), null);
+});
+
+test("deals take top deals, then free titles, each product once", async () => {
+  fake = installFake((seen) => {
+    if (seen.operation === "BookclerkTopDeals") {
+      assert.equal(seen.variables["count"], 3);
+      return { data: { topDealsAudiobooks: [{ id: "1" }, { id: "2" }] } };
+    }
+    assert.equal(seen.operation, "BookclerkFreeDeals");
+    return { data: { freeDeals: [{ id: "2" }, { id: "3" }, { id: "4" }] } };
+  });
+  const hits = await listDeals(client(), 3);
+  assert.deepEqual(
+    hits.map((h) => [h.productId, h.origin]),
+    [
+      ["1", "chirp top deals"],
+      ["2", "chirp top deals"],
+      ["3", "chirp free deals"],
+    ],
+  );
+});
+
+test("Discover candidates for a Chirp seed come from related titles, then its series", async () => {
+  fake = installFake((seen) => {
+    switch (seen.operation) {
+      case "BookclerkRelatedAudiobooks":
+        return {
+          data: {
+            audiobook: {
+              relatedAudiobooks: [{ id: "10" }, { id: "11" }],
+              seriesAudiobook: { series: { id: "s", name: "Saga", slug: "saga-audiobooks" } },
+            },
+          },
+        };
+      case "BookclerkSeriesAudiobooks":
+        return {
+          data: {
+            series: {
+              id: "s",
+              name: "Saga",
+              slug: "saga-audiobooks",
+              paginatedAudiobooks: { objects: [{ id: "11" }, { id: "12" }, { id: "13" }] },
+            },
+          },
+        };
+      default:
+        return assert.fail(`unexpected ${seen.operation}`);
+    }
+  });
+  const hits = await expandCandidates(client(), {
+    source: "Chirp",
+    productId: "1",
+    title: "Seed",
+    limit: 3,
+  } as never);
+  assert.deepEqual(
+    hits.map((h) => [h.productId, h.origin]),
+    [
+      ["10", "chirp related to “Seed”"],
+      ["11", "chirp related to “Seed”"],
+      ["12", "chirp series (“Saga”)"],
+    ],
+  );
+});
+
+test("Discover candidates for another store's seed search by author and title", async () => {
+  fake = installFake((seen) => {
+    switch (seen.operation) {
+      case "BookclerkTypeahead":
+        return {
+          data: {
+            typeahead: {
+              audiobooks: [],
+              authors: [{ id: "a", name: "Jane Doe", slug: "jane-doe" }],
+            },
+          },
+        };
+      case "BookclerkAuthorSummary":
+        assert.equal(seen.variables["slug"], "jane-doe");
+        return {
+          data: {
+            author: {
+              id: "a",
+              name: "Jane Doe",
+              slug: "jane-doe",
+              summaryAudiobooks: [{ id: "20" }],
+            },
+          },
+        };
+      case "BookclerkCatalogSearch":
+        assert.equal(seen.variables["query"], "Seed Jane Doe");
+        return { data: { audiobooks: { objects: [{ id: "20" }, { id: "21" }] } } };
+      default:
+        return assert.fail(`unexpected ${seen.operation}`);
+    }
+  });
+  const hits = await expandCandidates(client(), {
+    source: "audible",
+    productId: "B0",
+    title: "Seed",
+    authors: "Jane Doe, John Roe",
+    limit: 5,
+  } as never);
+  assert.deepEqual(
+    hits.map((h) => [h.productId, h.origin]),
+    [
+      ["20", "chirp author (Jane Doe)"],
+      ["21", "chirp catalog search (“Seed”)"],
+    ],
+  );
+});
+
+test("language over-fetch never drops below the page", () => {
+  assert.equal(languageFetchLimit(10, false), 10);
+  assert.equal(languageFetchLimit(10, true), 18);
+  assert.equal(languageFetchLimit(35, true), 40);
+  assert.equal(languageFetchLimit(50, true), 50);
+});
+
+test("a catalog hit maps genres, language, abridgement and sample", () => {
+  const book: CatalogAudiobook = {
+    id: "249058",
+    displayTitle: "The Black Ice",
+    displayAuthors: "Michael Connelly",
+    displayNarrators: "Dick Hill",
+    url: "/audiobooks/249058",
+    publisher: "Brilliance Audio",
+    durationMs: 40_260_000,
+    language: "English",
+    abridged: false,
+    sampleUrl: "https://audio.chirpbooks.com/audio/1/2.m4a?Expires=1&Signature=x",
+    promotedTags: ["Thrillers", "Crime Fiction & Mysteries", " "],
+  };
+  const hit = catalogHit(book, "search");
+  assert.deepEqual(hit.genres, [
+    { path: [{ name: "Thrillers" }] },
+    { path: [{ name: "Crime Fiction & Mysteries" }] },
+  ]);
+  assert.equal(hit.language, "English");
+  assert.equal(hit.abridgement, "unabridged");
+  assert.equal(hit.lengthMinutes, 671n);
+  assert.equal(hit.url, "https://www.chirpbooks.com/audiobooks/249058");
+  assert.equal(hit.sampleUrl, "https://audio.chirpbooks.com/audio/1/2.m4a?Expires=1&Signature=x");
+});
+
+test("a cover named after an ISBN gives the hit that ISBN", () => {
+  assert.equal(
+    isbnFromCoverUrl(
+      "https://img.chirpbooks.com/image/upload/f_jpg,q_auto:eco,w_200,h_200/v1790151929/cover_images/hachette/9781600245497.jpg",
+    ),
+    "9781600245497",
+  );
+  assert.equal(
+    isbnFromCoverUrl("https://img.chirpbooks.com/x/cover_images/podium/9798895397145.jpg?v=2"),
+    "9798895397145",
+  );
+  // Chirp's own ids, a bad check digit and a non-ISBN prefix give none.
+  for (const url of [
+    "https://img.chirpbooks.com/x/cover_images/spotify/170469.jpg",
+    "https://img.chirpbooks.com/x/9781600245498.jpg",
+    "https://img.chirpbooks.com/x/1231600245497.jpg",
+    "https://img.chirpbooks.com/x/grmmdbcdmbalonsmlzgi.jpg",
+    "",
+  ]) {
+    assert.equal(isbnFromCoverUrl(url), undefined, url);
+  }
+  const hit = catalogHit(
+    {
+      id: "279927",
+      coverUrl:
+        "https://img.chirpbooks.com/image/upload/v1/cover_images/hachette/9781600245497.jpg",
+      promotedTags: [],
+    },
+    "search",
+  );
+  assert.deepEqual(hit.identifiers, [{ scheme: "isbn", value: "9781600245497" }]);
+});
+
+test("language matching drops Spanish when English is preferred", () => {
+  assert.equal(languageMatches("English", "en"), true);
+  assert.equal(languageMatches("Spanish", "en"), false);
+  assert.equal(languageMatches(undefined, "en"), true);
+  assert.equal(languageMatches("Spanish", undefined), true);
+});
+
+test("slug candidates include the audiobooks suffix", () => {
+  const c = slugCandidates("Mistborn Saga");
+  assert.ok(c.includes("mistborn-saga-audiobooks"));
+  assert.ok(c.includes("mistborn-saga"));
+  assert.deepEqual(slugCandidates(" !! "), []);
+});
+
+test("purchase title matching", () => {
+  assert.equal(purchaseTitleMatches("The Sunlit Man", "the sunlit man!"), true);
+  assert.equal(
+    purchaseTitleMatches("The Sunlit Man", "The Sunlit Man (Dramatized Adaptation)"),
+    false,
+  );
+  assert.equal(purchaseTitleMatches("Project Hail Mary", "Project Hail Mary: A Novel"), true);
+  assert.equal(purchaseTitleMatches("Dune", "Dune Messiah"), false);
+  assert.equal(purchaseTitleMatches("", "x"), false);
+  assert.equal(primaryAuthor(" , Jane Doe & John"), "Jane Doe");
+  assert.equal(primaryAuthor(undefined), undefined);
+});
+
+test("prices and price labels", () => {
+  assert.equal(moneyLabelCents("$4.99"), 499);
+  assert.equal(moneyLabelCents("1,299.00"), 129_900);
+  assert.equal(moneyLabelCents("Free!"), 0);
+  assert.equal(moneyLabelCents("n/a"), undefined);
+  assert.equal(moneyLabelCents(""), undefined);
+  const hint = (): PurchaseHint => ({ productId: "1", url: "u" });
+  const free = hint();
+  applyPricing(free, { discountPrice: "Free", isFreeListing: false });
+  assert.deepEqual(free, {
+    productId: "1",
+    url: "u",
+    priceCents: 0n,
+    currency: "USD",
+    priceLabel: "FREE",
+  });
+  const cents = hint();
+  applyPricing(cents, {
+    discountPrice: "",
+    discountedPriceCents: 1205,
+    isFreeListing: false,
+    purchaseUrl: "/buy/1",
+  });
+  assert.equal(cents.priceLabel, "$12.05");
+  assert.equal(cents.url, "https://www.chirpbooks.com/buy/1");
+  const none = hint();
+  applyPricing(none, { discountPrice: "soon", isFreeListing: false });
+  assert.deepEqual(none, hint());
+});
+
+test("Chirp dates become RFC 3339", () => {
+  assert.equal(chirpDate("2005-10-03"), "2005-10-03T00:00:00Z");
+  assert.equal(chirpDate("2023-02-30"), undefined);
+  assert.equal(chirpDate("2024-05-01T10:20:30+02:00"), "2024-05-01T08:20:30Z");
+  assert.equal(chirpDate("2024-05-01 10:20:30.5Z"), "2024-05-01T10:20:30.500Z");
+  assert.equal(chirpDate("May 1"), undefined);
+});

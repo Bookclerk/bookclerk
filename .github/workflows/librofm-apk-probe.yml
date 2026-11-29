@@ -25,15 +25,15 @@ on:
       - "scripts/librofm-apk-probe/**"
       - ".github/workflows/librofm-apk-probe.yml"
       - ".github/actions/api-drift-report/**"
-      - "crates/bookclerk-plugins/optional/source-libro/src/client.rs"
-      - "crates/bookclerk-plugins/optional/source-libro/src/catalog.rs"
+      - "crates/bookclerk-plugins/optional/source-libro/src/client.ts"
+      - "crates/bookclerk-plugins/optional/source-libro/src/catalog.ts"
   pull_request:
     paths:
       - "scripts/librofm-apk-probe/**"
       - ".github/workflows/librofm-apk-probe.yml"
       - ".github/actions/api-drift-report/**"
-      - "crates/bookclerk-plugins/optional/source-libro/src/client.rs"
-      - "crates/bookclerk-plugins/optional/source-libro/src/catalog.rs"
+      - "crates/bookclerk-plugins/optional/source-libro/src/client.ts"
+      - "crates/bookclerk-plugins/optional/source-libro/src/catalog.ts"
 
 # Issues, branches and pull requests are written with the automation App
 # token, not GITHUB_TOKEN.
@@ -192,7 +192,7 @@ jobs:
             artifacts/librofm-apk-probe/live_smoke.json
           if-no-files-found: warn
 
-      - name: Apply suggested client.rs updates
+      - name: Apply suggested client.ts updates
         id: apply
         if: >
           always()
@@ -206,7 +206,7 @@ jobs:
           python3 scripts/librofm-apk-probe/apply_client_updates.py \
             --repo-root "$GITHUB_WORKSPACE" \
             --report "$GITHUB_WORKSPACE/artifacts/librofm-apk-probe/report.json"
-          if git diff --quiet -- crates/bookclerk-plugins/optional/source-libro/src/client.rs; then
+          if git diff --quiet -- crates/bookclerk-plugins/optional/source-libro/src/client.ts crates/bookclerk-plugins/optional/source-libro/modules/client.js; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -256,22 +256,27 @@ jobs:
           )"
             echo "closes_issue=$complete" >> "$GITHUB_OUTPUT"
             if [[ "$complete" == "true" ]]; then
-              summary="The Android APK no longer matches \`source-libro/src/client.rs\`. Auth live smoke passed against the extracted constants, so a fix pull request was opened."
+              summary="The Android APK no longer matches \`source-libro/src/client.ts\`. Auth live smoke passed against the extracted constants, so a fix pull request was opened."
             else
-              summary="The Android APK no longer matches \`source-libro/src/client.rs\`. Auth live smoke passed against the extracted constants, so a pull request with the constant changes was opened; the remaining drift (see the report) needs a manual change."
+              summary="The Android APK no longer matches \`source-libro/src/client.ts\`. Auth live smoke passed against the extracted constants, so a pull request with the constant changes was opened; the remaining drift (see the report) needs a manual change."
             fi
-            echo "fix_paths=crates/bookclerk-plugins/optional/source-libro/src/client.rs" >> "$GITHUB_OUTPUT"
+            {
+              echo "fix_paths<<PATHS_EOF"
+              echo "crates/bookclerk-plugins/optional/source-libro/src/client.ts"
+              echo "crates/bookclerk-plugins/optional/source-libro/modules/client.js"
+              echo "PATHS_EOF"
+            } >> "$GITHUB_OUTPUT"
           elif [[ "$LIVE_RUN" == "true" && "$SMOKE_SKIPPED" == "true" ]]; then
-            summary="The Android APK no longer matches \`source-libro/src/client.rs\`. Auth live smoke was skipped because the \`TEST_LIBRO_*\` secrets are not configured (\`TEST_LIBRO_EMAIL\` or \`TEST_LIBRO_USER\` plus \`TEST_LIBRO_PASSWORD\`), so no fix pull request was opened."
+            summary="The Android APK no longer matches \`source-libro/src/client.ts\`. Auth live smoke was skipped because the \`TEST_LIBRO_*\` secrets are not configured (\`TEST_LIBRO_EMAIL\` or \`TEST_LIBRO_USER\` plus \`TEST_LIBRO_PASSWORD\`), so no fix pull request was opened."
             echo "fix_paths=" >> "$GITHUB_OUTPUT"
           elif [[ "$LIVE_RUN" == "true" && "$SMOKE_EXIT" != "0" ]]; then
-            summary="The Android APK no longer matches \`source-libro/src/client.rs\`, and auth live smoke failed against the extracted constants, so no fix pull request was opened. Schema field renames need a manual change."
+            summary="The Android APK no longer matches \`source-libro/src/client.ts\`, and auth live smoke failed against the extracted constants, so no fix pull request was opened. Schema field renames need a manual change."
             echo "fix_paths=" >> "$GITHUB_OUTPUT"
           elif [[ "$LIVE_RUN" != "true" ]]; then
-            summary="The Android APK no longer matches \`source-libro/src/client.rs\`, but auth live smoke did not run, so no fix pull request was opened."
+            summary="The Android APK no longer matches \`source-libro/src/client.ts\`, but auth live smoke did not run, so no fix pull request was opened."
             echo "fix_paths=" >> "$GITHUB_OUTPUT"
           else
-            summary="The Android APK no longer matches \`source-libro/src/client.rs\`, but the fixer produced no change to commit. The drift needs a manual change."
+            summary="The Android APK no longer matches \`source-libro/src/client.ts\`, but the fixer produced no change to commit. The drift needs a manual change."
             echo "fix_paths=" >> "$GITHUB_OUTPUT"
           fi
           {

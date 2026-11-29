@@ -2804,6 +2804,13 @@ enum FetchedFileRole {
   # host asked for them (`FetchOptions.downloadClipsBookmarks`). The host
   # stores it beside the audio as `<name>.clips.json` and never parses it.
   annotations @5;
+  # A ZIP or tar archive of ordered parts, as the store hands it out. The
+  # host expands it in its confined media worker, under the fetch's byte
+  # budget, and the archive's audio entries, in entry-name order, become
+  # `part`s in its place (each titled by its file name without the
+  # extension). Other entries are dropped; an archive with no audio entry
+  # fails the fetch. Counts as a part: a reply may not also carry `whole`.
+  archive @6;
 }
 
 

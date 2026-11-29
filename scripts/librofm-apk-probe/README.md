@@ -14,7 +14,8 @@ probe:
 1. jadx finds `AppModule` / `BuildConfig` → `/api/vN/`
 2. Drift vs `LIBRARY_PATH` / `DOWNLOAD_MANIFEST_PATH` / `PACKAGED_M4B_PATH`
 3. Live smoke derives explore URLs from the library path’s `/api/vN/` prefix
-4. The auto-sync PR rewrites the Rust constants when the major bumps
+4. The auto-sync PR rewrites the guest's TypeScript constants (and the
+   module they compile to) when the major bumps
 
 A fallback that assumed `v12` would hide the very change this workflow exists
 to catch — there is no such fallback.
@@ -32,7 +33,7 @@ to catch — there is no such fallback.
 - OAuth password-grant path (`/oauth/token`) plus auth request/response fields
 
 Then it diffs tracked path/header/version constants against
-`crates/bookclerk-plugins/optional/source-libro/src/client.rs` and request/response shapes against
+`crates/bookclerk-plugins/optional/source-libro/src/client.ts` and request/response shapes against
 `scripts/librofm-apk-probe/expected_shapes.json`.
 
 | Client constant | APK source |
@@ -49,7 +50,7 @@ Then it diffs tracked path/header/version constants against
 
 Declared Gson/Retrofit contracts are **not** a live wire dump. We auto-update
 path/version/UA constants after a successful **auth** smoke. We do **not**
-auto-rewrite Rust `serde` structs.
+auto-rewrite the guest's response parsing.
 
 ## Live API validation (auth required for acquire path)
 

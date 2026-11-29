@@ -1,0 +1,384 @@
+{
+  "trees": [
+    {
+      "html": "<p>a<p>b",
+      "outline": "p(\"a\"),p(\"b\")"
+    },
+    {
+      "html": "<ul><li>one<li>two</ul><p>after",
+      "outline": "ul(li(\"one\"),li(\"two\")),p(\"after\")"
+    },
+    {
+      "html": "<dl><dt>t<dd>d<dt>t2</dl>",
+      "outline": "dl(dt(\"t\"),dd(\"d\"),dt(\"t2\"))"
+    },
+    {
+      "html": "<table><tr><td>a<td>b<tr><td>c</table>",
+      "outline": "table(tr(td(\"a\"),td(\"b\")),tr(td(\"c\")))"
+    },
+    {
+      "html": "<select><option>a<option>b</select>",
+      "outline": "select(option(\"a\"),option(\"b\"))"
+    },
+    {
+      "html": "<div><p>x<div>y</div></div>",
+      "outline": "div(p(\"x\"),div(\"y\"))"
+    },
+    {
+      "html": "<p>one<br>two<img src=a.jpg>three</p>",
+      "outline": "p(\"one\",br(),\"two\",img{src=\"a.jpg\"}(),\"three\")"
+    },
+    {
+      "html": "<script>if (a < b && c > d) { x = '</div>'; }</script>after",
+      "outline": "script(\"if (a < b && c > d) { x = '</div>'; }\"),\"after\""
+    },
+    {
+      "html": "<style>p > a { }</style>",
+      "outline": "style(\"p > a { }\")"
+    },
+    {
+      "html": "<title>A &amp; B &lt;</title><textarea>x &amp;amp; <b></textarea>",
+      "outline": "title(\"A & B <\"),textarea(\"x &amp; <b>\")"
+    },
+    {
+      "html": "<script>never closed <p>",
+      "outline": "script(\"never closed <p>\")"
+    },
+    {
+      "html": "a <!-- comment <p> --> b<!-- open",
+      "outline": "\"a  b\""
+    },
+    {
+      "html": "<!DOCTYPE html><?xml x?><html><body>t</body></html>",
+      "outline": "html(body(\"t\"))"
+    },
+    {
+      "html": "<p>a</b>c</p>",
+      "outline": "p(\"ac\")"
+    },
+    {
+      "html": "x</>y</ z>w",
+      "outline": "\"xyw\""
+    },
+    {
+      "html": "1 < 2 <3 <-",
+      "outline": "\"1 < 2 <3 <-\""
+    },
+    {
+      "html": "<a href=x.html title='It&#39;s' data-x=\"&quot;q&quot;\" HREF=dup checked>l</a>",
+      "outline": "a{href=\"x.html\",title=\"It's\",data-x=\"\\\"q\\\"\",checked=\"\"}(\"l\")"
+    },
+    {
+      "html": "<input value=\"a > b\" disabled/><span/>s</span>",
+      "outline": "input{value=\"a > b\",disabled=\"\"}(),span(\"s\")"
+    },
+    {
+      "html": "<div class=\"a  b\tc\">t</div",
+      "outline": "div{class=\"a  b\\tc\"}(\"t\")"
+    },
+    {
+      "html": "<p class=x",
+      "outline": ""
+    },
+    {
+      "html": "<a href=\"unterminated>text",
+      "outline": ""
+    },
+    {
+      "html": "caf&eacute; &amp &unknown; &#x1F600; &#0; &#xD800;",
+      "outline": "\"café &amp &unknown; 😀 &#0; &#xD800;\""
+    },
+    {
+      "html": "<DIV ID=Main><SPAN>Up</SPAN></div>",
+      "outline": "div{id=\"Main\"}(span(\"Up\"))"
+    },
+    {
+      "html": "<li>a<ul><li>b</ul><li>c",
+      "outline": "li(\"a\",ul(li(\"b\"))),li(\"c\")"
+    },
+    {
+      "html": "<p><div>block</div>",
+      "outline": "p(),div(\"block\")"
+    },
+    {
+      "html": "<b><p>x</b>y</p>",
+      "outline": "b(p(\"x\")),\"y\""
+    }
+  ],
+  "selects": [
+    {
+      "html": "<ul><li class=item>a<li class='item product'>b</ul>",
+      "selector": "li.item",
+      "expected": [
+        {
+          "name": "li",
+          "text": "a"
+        },
+        {
+          "name": "li",
+          "text": "b"
+        }
+      ]
+    },
+    {
+      "html": "<ul><li class=item>a<li class='item product'>b</ul>",
+      "selector": "li.item.product",
+      "expected": [
+        {
+          "name": "li",
+          "text": "b"
+        }
+      ]
+    },
+    {
+      "html": "<div id=catalog.product.related><a>r</a></div>",
+      "selector": "#catalog\\.product\\.related a",
+      "expected": [
+        {
+          "name": "a",
+          "text": "r"
+        }
+      ]
+    },
+    {
+      "html": "<div><span><a>deep</a></span></div><a>top</a>",
+      "selector": "div a",
+      "expected": [
+        {
+          "name": "a",
+          "text": "deep"
+        }
+      ]
+    },
+    {
+      "html": "<div><span><a>deep</a></span><a>child</a></div>",
+      "selector": "div > a",
+      "expected": [
+        {
+          "name": "a",
+          "text": "child"
+        }
+      ]
+    },
+    {
+      "html": "<h1 class=page-title><span>T</span></h1>",
+      "selector": "h1.page-title span, h1.page-title",
+      "expected": [
+        {
+          "name": "h1",
+          "text": "T"
+        },
+        {
+          "name": "span",
+          "text": "T"
+        }
+      ]
+    },
+    {
+      "html": "<a href=\"/x/downloadable/download/link/id/5/\">d</a><a href=/y>n</a>",
+      "selector": "a[href*=\"/downloadable/download/link/id/\"]",
+      "attr": "href",
+      "expected": [
+        {
+          "name": "a",
+          "text": "d",
+          "value": "/x/downloadable/download/link/id/5/"
+        }
+      ]
+    },
+    {
+      "html": "<input name=form_key value=K1><input name=other value=2>",
+      "selector": "input[name=\"form_key\"]",
+      "attr": "value",
+      "expected": [
+        {
+          "name": "input",
+          "text": "",
+          "value": "K1"
+        }
+      ]
+    },
+    {
+      "html": "<div data-product-id=7>x</div><div data-product-id>y</div><div>z</div>",
+      "selector": "[data-product-id]",
+      "attr": "data-product-id",
+      "expected": [
+        {
+          "name": "div",
+          "text": "x",
+          "value": "7"
+        },
+        {
+          "name": "div",
+          "text": "y",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "html": "<div data-product-id=7>x</div><div data-product-id=8>y</div>",
+      "selector": "[data-product-id='8']",
+      "expected": [
+        {
+          "name": "div",
+          "text": "y"
+        }
+      ]
+    },
+    {
+      "html": "<meta property=og:url content=https://a/b>",
+      "selector": "meta[property=\"og:url\"]",
+      "attr": "content",
+      "expected": [
+        {
+          "name": "meta",
+          "text": "",
+          "value": "https://a/b"
+        }
+      ]
+    },
+    {
+      "html": "<a class=\"x y\">1</a><a class=xy>2</a>",
+      "selector": "[class~=y]",
+      "expected": [
+        {
+          "name": "a",
+          "text": "1"
+        }
+      ]
+    },
+    {
+      "html": "<a href=https://a>1</a><a href=http://b>2</a>",
+      "selector": "a[href^='https']",
+      "expected": [
+        {
+          "name": "a",
+          "text": "1"
+        }
+      ]
+    },
+    {
+      "html": "<img src=a.jpg><img src=a.png>",
+      "selector": "img[src$=\".png\"]",
+      "attr": "src",
+      "expected": [
+        {
+          "name": "img",
+          "text": "",
+          "value": "a.png"
+        }
+      ]
+    },
+    {
+      "html": "<p>a</p><p>b</p>",
+      "selector": "*",
+      "expected": [
+        {
+          "name": "p",
+          "text": "a"
+        },
+        {
+          "name": "p",
+          "text": "b"
+        }
+      ]
+    },
+    {
+      "html": "<p>a</p><P>b</P>",
+      "selector": "P",
+      "expected": [
+        {
+          "name": "p",
+          "text": "a"
+        },
+        {
+          "name": "p",
+          "text": "b"
+        }
+      ]
+    },
+    {
+      "html": "<audio id=audio-player src=s.mp3></audio><audio src=t.mp3></audio>",
+      "selector": "audio#audio-player, #audio-player, audio",
+      "attr": "src",
+      "expected": [
+        {
+          "name": "audio",
+          "text": "",
+          "value": "s.mp3"
+        },
+        {
+          "name": "audio",
+          "text": "",
+          "value": "t.mp3"
+        }
+      ]
+    },
+    {
+      "html": "<div class=a><div class=b><div class=a><i>x</i></div></div></div>",
+      "selector": ".a .b .a i",
+      "expected": [
+        {
+          "name": "i",
+          "text": "x"
+        }
+      ]
+    },
+    {
+      "html": "<div class=a><i>x</i></div><div class=b><i>y</i></div>",
+      "selector": ".b i, .a i",
+      "expected": [
+        {
+          "name": "i",
+          "text": "x"
+        },
+        {
+          "name": "i",
+          "text": "y"
+        }
+      ]
+    },
+    {
+      "html": "<span aria-hidden=\"true\">ISBN #: 978</span>",
+      "selector": ".missing, [aria-hidden=\"true\"]",
+      "expected": [
+        {
+          "name": "span",
+          "text": "ISBN #: 978"
+        }
+      ]
+    },
+    {
+      "html": "<a href=''>e</a>",
+      "selector": "a[href*='']",
+      "expected": []
+    },
+    {
+      "html": "<x-y>custom</x-y>",
+      "selector": "x-y",
+      "expected": [
+        {
+          "name": "x-y",
+          "text": "custom"
+        }
+      ]
+    }
+  ],
+  "errors": [
+    "",
+    " ",
+    "a,",
+    ",a",
+    "a >",
+    "[x",
+    "[x=]",
+    "[x=\"y]",
+    "a b)",
+    ".",
+    "#",
+    "a\\",
+    "[x|=y]",
+    "a:hover",
+    "a + b"
+  ]
+}

@@ -439,6 +439,14 @@ const SDK_TCP_PY: &str =
 /// bodies, which `workerd.py` imports and authors import directly).
 const SDK_FETCH_STREAM_PY: &str =
     include_str!("../../../packages/plugin-sdk-python/src/bookclerk_plugin_sdk/fetch_stream.py");
+/// Injected as `bookclerk_plugin_sdk/storefront.py` (the storefront record
+/// helpers authors import directly).
+const SDK_STOREFRONT_PY: &str =
+    include_str!("../../../packages/plugin-sdk-python/src/bookclerk_plugin_sdk/storefront.py");
+/// Injected as `bookclerk_plugin_sdk/html_tree.py` (the store-page HTML
+/// reader authors import directly).
+const SDK_HTML_TREE_PY: &str =
+    include_str!("../../../packages/plugin-sdk-python/src/bookclerk_plugin_sdk/html_tree.py");
 /// First-party adapter isolate: owns GRANTED / BRIDGE_TOKEN (author `PLUGIN`).
 const ADAPTER_JS: &str = r#"import { wrapPluginFromBinding } from "@bookclerk/plugin-sdk/workerd";
 export default wrapPluginFromBinding();
@@ -485,6 +493,10 @@ pub const SDK_PY_OBJECT_STORE_MODULE: &str = "bookclerk_plugin_sdk/object_store.
 pub const SDK_PY_TCP_MODULE: &str = "bookclerk_plugin_sdk/tcp.py";
 /// Python module path for streamed `fetchTitle` bodies.
 pub const SDK_PY_FETCH_STREAM_MODULE: &str = "bookclerk_plugin_sdk/fetch_stream.py";
+/// Python module path for the storefront record helpers.
+pub const SDK_PY_STOREFRONT_MODULE: &str = "bookclerk_plugin_sdk/storefront.py";
+/// Python module path for the store-page HTML reader.
+pub const SDK_PY_HTML_TREE_MODULE: &str = "bookclerk_plugin_sdk/html_tree.py";
 /// Python module path that initializes the sparse workerd guest SDK.
 pub const SDK_PY_INIT_MODULE: &str = "bookclerk_plugin_sdk/__init__.py";
 
@@ -569,6 +581,16 @@ const SDK_PY_MODULES: &[InjectedPyModule] = &[
         module: SDK_PY_FETCH_STREAM_MODULE,
         embed_file: "sdk-fetch-stream.py",
         source: SDK_FETCH_STREAM_PY,
+    },
+    InjectedPyModule {
+        module: SDK_PY_STOREFRONT_MODULE,
+        embed_file: "sdk-storefront.py",
+        source: SDK_STOREFRONT_PY,
+    },
+    InjectedPyModule {
+        module: SDK_PY_HTML_TREE_MODULE,
+        embed_file: "sdk-html-tree.py",
+        source: SDK_HTML_TREE_PY,
     },
 ];
 
@@ -2340,7 +2362,8 @@ mode = "deny"
     #[test]
     fn python_sdk_injection_covers_the_import_closure() {
         // Walk the imports from the modules authors import (`workerd.py`,
-        // `scan_page.py`, `object_store.py`, `tcp.py`, `fetch_stream.py`) and
+        // `scan_page.py`, `object_store.py`, `tcp.py`, `fetch_stream.py`,
+        // `storefront.py`, `html_tree.py`) and
         // require every module reached to be injected, so an isolate never
         // meets `ModuleNotFoundError` on an SDK path.
         let mut pending = vec![
@@ -2349,6 +2372,8 @@ mode = "deny"
             SDK_PY_OBJECT_STORE_MODULE.to_string(),
             SDK_PY_TCP_MODULE.to_string(),
             SDK_PY_FETCH_STREAM_MODULE.to_string(),
+            SDK_PY_STOREFRONT_MODULE.to_string(),
+            SDK_PY_HTML_TREE_MODULE.to_string(),
         ];
         let mut reached = std::collections::BTreeSet::new();
         while let Some(module) = pending.pop() {
