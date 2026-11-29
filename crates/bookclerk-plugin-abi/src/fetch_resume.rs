@@ -163,13 +163,15 @@ impl BodyLength {
     ///
     /// Returns [`LengthBroken::Overrun`] when the chunk runs past the size.
     pub fn push(&mut self, len: u64) -> Result<(), LengthBroken> {
-        let next = self.position.saturating_add(len);
+        let next = self.position.checked_add(len);
         if let Some(size) = self.size {
-            if next > size {
-                return Err(LengthBroken::Overrun { size });
+            // An end past `u64::MAX` is past any declared size too.
+            match next {
+                Some(end) if end <= size => {}
+                _ => return Err(LengthBroken::Overrun { size }),
             }
         }
-        self.position = next;
+        self.position = next.unwrap_or(u64::MAX);
         Ok(())
     }
 

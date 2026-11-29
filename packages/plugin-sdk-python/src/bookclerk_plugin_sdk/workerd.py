@@ -405,9 +405,16 @@ class PluginError(RuntimeError):
         """``details`` as the JSON text the wire carries.
 
         Returns:
-            JSON object text, or an empty string when the error has none.
+            JSON object text, or an empty string when the error has none or
+            its details are not JSON (such as a set): the code and message
+            still reach the host.
         """
-        return "" if self.details is None else json.dumps(self.details, separators=(",", ":"))
+        if self.details is None:
+            return ""
+        try:
+            return json.dumps(self.details, separators=(",", ":"))
+        except (TypeError, ValueError):
+            return ""
 
 
 class WriteChunksError(PluginError):

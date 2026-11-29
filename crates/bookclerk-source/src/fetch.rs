@@ -11,6 +11,12 @@ use std::sync::Arc;
 use crate::options::DownloadOptions;
 use crate::SourceError;
 
+/// Name of the manifest the host keeps in a resume folder (and the prefix of
+/// its staged copy). It is small bounded metadata (one entry per fetched
+/// file), so neither the drain's budget nor the acquire's scratch quota
+/// counts it: both measure the same bytes, the files' own.
+pub const RESUME_MANIFEST: &str = ".resume.json";
+
 /// Options passed to [`crate::ContentSource::fetch_title`].
 #[derive(Debug, Clone)]
 pub struct FetchOptions {

@@ -362,6 +362,15 @@ def test_cut_drains_check_the_declared_size_like_the_host() -> None:
     assert zero.files[0].data == b""
     with pytest.raises(PluginError, match="1 of the 6 bytes it promised"):
         drain({"startOffset": 4, "body": short}, ("whole", 1))
+
+    # Nor is the body opened at all.
+    async def broken() -> bytes:
+        raise PluginError("unavailable", "store down")
+
+    assert drain({"body": broken}, ("whole", 0)).cut_at == "whole"
+    # A body that ends before the cut is checked like any other.
+    with pytest.raises(PluginError, match="ended at byte 2, not its declared size 3"):
+        drain({"size": 3, "body": b"ab"}, ("whole", 5))
     # A body cannot start past the size it declares, cut or not.
     with pytest.raises(PluginError, match="past its declared size 2"):
         drain({"size": 2, "startOffset": 3, "body": b""}, ("whole", 0))

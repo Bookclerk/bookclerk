@@ -127,7 +127,8 @@ async function drainWire(wire: PlainFetch, options: DrainTestFetchOptions): Prom
     const limit = options.cut?.key === file.key ? options.cut.afterBytes : Infinity;
     if (limit <= 0) {
       // A cut at zero bytes ends the drain before the body yields anything.
-      await reader.cancel();
+      // Cancelling is started, not awaited, as below.
+      reader.cancel().catch(() => undefined);
       cutAt = file.key;
     }
     while (cutAt === undefined) {
@@ -152,7 +153,10 @@ async function drainWire(wire: PlainFetch, options: DrainTestFetchOptions): Prom
       chunks.push(take);
       read += take.length;
       if (read >= limit) {
-        await reader.cancel();
+        // A deliberate cut has what it asked for: cancelling is started, not
+        // awaited, so a stream whose cancel never settles cannot hold the
+        // result or the cleanup.
+        reader.cancel().catch(() => undefined);
         cutAt = file.key;
       }
     }

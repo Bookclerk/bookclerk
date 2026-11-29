@@ -35,7 +35,7 @@ use tokio::io::AsyncReadExt;
 /// Name of the manifest kept beside the files in a resume folder. Files are
 /// named `<key>` or `<key>.<ext>` with keys of `[a-z0-9-]` only, never
 /// empty, so no file can be named like it (a leading dot).
-const MANIFEST: &str = ".resume.json";
+const MANIFEST: &str = bookclerk_source::RESUME_MANIFEST;
 
 /// Name of the folder under `cache_dir` a fetch without a resume folder
 /// drains into.
@@ -141,7 +141,8 @@ impl FetchDrain {
         if !self.resumable {
             return Ok(Vec::new());
         }
-        let manifest = self.read_manifest();
+        let mut manifest = self.read_manifest();
+        self.reconcile_renames(&mut manifest);
         // Rewriting the manifest marks the folder as in use (its time is
         // what the acquire's pruning of untouched folders judges), before
         // the guest starts downloading.
@@ -165,6 +166,27 @@ impl FetchDrain {
             });
         }
         Ok(resume)
+    }
+
+    /// Records the extension of a file an earlier attempt renamed to the
+    /// format its first bytes show but stopped before writing that to the
+    /// manifest, so the file is resumed or removed under its real name and
+    /// never left behind, still counted, under a name the manifest lacks.
+    ///
+    /// # Arguments
+    ///
+    /// * `manifest` - The manifest as read; entries without an extension
+    ///   whose bare file is missing take the first extension a file has.
+    fn reconcile_renames(&self, manifest: &mut Manifest) {
+        for (key, held) in &mut manifest.files {
+            if held.ext.is_some() || !valid_fetch_key(key) || self.path_of(key, None).exists() {
+                continue;
+            }
+            held.ext = FETCHED_EXTENSIONS
+                .iter()
+                .find(|ext| self.path_of(key, Some(ext)).is_file())
+                .map(|ext| (*ext).to_string());
+        }
     }
 
     /// Where the file with `key` is written.

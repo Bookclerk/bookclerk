@@ -1110,7 +1110,8 @@ async fn scratch_usage(cache_dir: &Path) -> u64 {
     total
 }
 
-/// Recursive directory size; missing paths count as zero.
+/// Recursive directory size; missing paths count as zero, and resume
+/// manifests ([`bookclerk_source::RESUME_MANIFEST`]) are left out.
 async fn dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
@@ -1124,7 +1125,13 @@ async fn dir_size(path: &Path) -> u64 {
             };
             if meta.is_dir() {
                 stack.push(entry.path());
-            } else {
+            } else if !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(bookclerk_source::RESUME_MANIFEST)
+            {
+                // A resume folder's manifest is left out, as the fetch
+                // drain's budget leaves it out, so both count the same bytes.
                 total = total.saturating_add(meta.len());
             }
         }

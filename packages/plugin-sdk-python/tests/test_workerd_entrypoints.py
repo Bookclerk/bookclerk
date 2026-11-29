@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import unittest
 from unittest import mock
 
@@ -321,7 +322,21 @@ class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
         settled = await store.bookclerkInvoke(None, "openFetchStream", bad)
         self.assertEqual(settled["err"]["code"], "rate_limited")
         self.assertEqual(settled["err"]["message"], "slow down")
-        self.assertIn("retryAfterMs", settled["err"]["details"])
+        self.assertEqual(json.loads(settled["err"]["details"]), {"retryAfterMs": 30000})
+
+    async def test_an_open_whose_details_are_not_json_keeps_its_code(self) -> None:
+        from bookclerk_plugin_sdk import fetch_stream
+
+        def odd() -> bytes:
+            raise PluginError("rate_limited", "slow down", {"tags": {"retry"}})
+
+        fetch_stream.clear_fetch_streams()
+        [ref] = fetch_stream.register_fetch_reply([odd])
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        settled = await store.bookclerkInvoke(None, "openFetchStream", ref)
+        self.assertEqual(
+            settled, {"err": {"code": "rate_limited", "message": "slow down", "details": ""}}
+        )
 
 
 class PurchaseHintsDefaultTests(unittest.IsolatedAsyncioTestCase):

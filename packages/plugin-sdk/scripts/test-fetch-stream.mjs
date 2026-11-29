@@ -895,6 +895,22 @@ const separately = (files) =>
   );
   assert.equal(zero.cutAt, "whole");
   assert.deepEqual(zero.resume, [{ key: "whole", offset: 0, validator: undefined }]);
+  // Nor does any cut wait for a source whose cancel never settles.
+  const stuck = () =>
+    new ReadableStream({
+      start(c) {
+        c.enqueue(text("abc"));
+      },
+      cancel: () => new Promise(() => {}),
+    });
+  for (const afterBytes of [0, 1]) {
+    const cut = await drainTestFetch(
+      { ...base, files: [{ key: "whole", role: "whole", startOffset: 0, body: stuck }] },
+      { cut: { key: "whole", afterBytes } },
+    );
+    assert.equal(cut.cutAt, "whole");
+    assert.equal(cut.files[0].bytes.length, afterBytes);
+  }
   // A storefront that enqueues the same Node Buffer again and again.
   const buffer = Buffer.alloc(2);
   let step = 0;

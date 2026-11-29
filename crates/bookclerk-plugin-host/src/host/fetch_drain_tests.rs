@@ -792,6 +792,38 @@ async fn drained_files_are_named_for_their_format() {
     assert!(resume.join("part-0003.flac").exists());
 }
 
+#[tokio::test]
+async fn a_rename_the_manifest_missed_is_found_again() {
+    let cache = tempfile::tempdir().unwrap();
+    let resume = cache.path().join("resume");
+    std::fs::create_dir_all(&resume).unwrap();
+    // An attempt renamed `whole` to its sniffed format, then stopped before
+    // recording the extension.
+    std::fs::write(resume.join("whole.mp3"), b"ID3\x04").unwrap();
+    std::fs::write(resume.join(MANIFEST), br#"{"files":{"whole":{"size":8}}}"#).unwrap();
+    let drain = FetchDrain::new(&options(cache.path(), Some(&resume), Some(10), None));
+    let offered = drain.prepare().unwrap();
+    assert_eq!(
+        offered,
+        vec![FetchResume {
+            key: "whole".into(),
+            offset: 4,
+            validator: None,
+        }]
+    );
+    // Starting it over removes the renamed file, so its bytes stop counting:
+    // 8 new bytes fit a budget of 10 that 4 held ones would break.
+    let mut again = stream("whole", 0, b"ID3\x04abcd");
+    again.size = Some(8);
+    drain.drain(&mut [again], &offered).await.unwrap();
+    assert_eq!(
+        std::fs::read(drain.path_of("whole", Some("mp3")))
+            .unwrap()
+            .len(),
+        8
+    );
+}
+
 #[test]
 fn every_named_extension_is_a_known_one() {
     use super::known_extension;
