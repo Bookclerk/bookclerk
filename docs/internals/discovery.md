@@ -730,12 +730,11 @@ profile, wherever it is shown and whatever else is shown beside it.
 | `unplaced` | Seed works with a vector that are on no axis |
 | `seeds` | How many seed works were wanted and how many had a vector |
 
-An axis's id is `ax_` and ten hex digits taken from the work nearest its
-centre. When a profile is built again, an axis that shares at least half
-of its works, by weight, with an axis of the stored profile keeps that
+An axis's id is `ax_` and ten hex digits, taken from the work nearest
+the centre of the axis when it first appears. When a profile is built
+again, an axis that continues an axis of the stored profile keeps that
 axis's id, so what a person set for an axis stays with it as their
-library grows. The pairs that share the most are matched first, and an
-id is carried once.
+library grows ([kept choices](#my-taste) has the rule).
 
 **Where an axis points** is stored: the weighted mean of its works' unit
 vectors when the profile was built. A reader of the profile does not
@@ -1075,11 +1074,18 @@ stored taste, and a ranking that finds the stored taste older than
   identity. The operator's taste is the library's, so the setting does
   not apply to them.
 - Importance is put on the profile's axes when a ranking reads it
-  (`SemanticProfile::weighing`), divided by the largest factor among the
-  profile's axes, so a score stays between 0 and 1: `more` on one axis
-  ranks as `usual` there and two thirds elsewhere. The stored profile and
-  its revision do not change. Search and the radar read the profile
-  without it.
+  (`SemanticProfile::weighing_choices`). Each axis takes its own factor
+  (0.5, 1 or 1.5, kept within 0.25 and 2 whatever is stored), which
+  multiplies the pull the evidence gave it: a choice for one axis changes
+  that axis alone, and a patron with one axis can still make it count for
+  more or less beside authors, series and the rest of a ranking. A score
+  for similarity can then pass 1. The stored profile and its revision do
+  not change.
+- The axis a book **ranks by** is the one its score comes from (fit times
+  pull, `BookFit::best_axis`). The similar shelf shares its row by that
+  axis. It is not always the axis of the largest raw fit
+  (`BookFit::closest_axis`), which is what the radar draws: the radar
+  shows the profile's own fits, without a patron's importance.
 
 **The library's share declines and is bounded.** While fewer than five
 things are known of a patron (their books and listens, the works they
@@ -1097,13 +1103,22 @@ settings, not measured.
 > grouping of a patron's works into axes while they blend in, so a large
 > library can still decide which axes a patron with two books has.
 
-**Kept choices.** A choice belongs to an axis id, which stays while the
-work nearest the axis's middle stays. A choice for an axis that is gone
-is kept in case it comes back and applies again if it does. A patron
-keeps at most 64 axis choices; past that, those for axes not on their
-current profile are dropped to make room. A patron leaves out at most
-500 works. Choices are patron state: a backend copy carries them, and
-deleting the patron deletes them.
+**Kept choices.** A choice belongs to an axis id. An id is born from the
+work at the middle of a new axis and is carried from then on
+(`SemanticProfile::continuing`): a rebuilt axis keeps the id of the
+earlier axis it continues, which is one made of mostly the same works
+(at least half of the works of either are in both, each counted once
+whatever it weighs), or one it grew out of or shrank from (most of the
+smaller is inside the larger, two works at least, and the two point the
+same way, cosine 0.9). So an id stays when every weight changes, when
+the axis gains works, and when its middle work leaves or is left out.
+Of all pairings of new axes with earlier ones the most alike in all is
+taken, and an id is given once. Two axes that merge keep the id of the
+one more like the result; an axis that splits leaves its id with the
+part more like it and the other part is new. A choice for an axis that
+is gone is kept and applies again if an axis with that id returns (the
+same middle work). A profile of another model is compared by works
+alone.
 
 **What a caller may see.** As on the radar, a work the caller's scope
 hides is not listed or named (their own wishes are always theirs), and

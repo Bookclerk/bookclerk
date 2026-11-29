@@ -1774,15 +1774,11 @@ async fn store_taste(
 }
 
 /// `taste` with each axis of its profile counting as the person asked
-/// ([`crate::taste_profile::SemanticProfile::weighing`]).
+/// ([`crate::taste_profile::SemanticProfile::weighing_choices`]).
 fn weighed(mut taste: StoredTaste, choices: &bookclerk_library::TasteChoices) -> StoredTaste {
-    taste.profile = taste.profile.map(|profile| {
-        profile.weighing(|axis| {
-            choices
-                .axis(axis)
-                .map_or(1.0, |choice| choice.importance.factor())
-        })
-    });
+    taste.profile = taste
+        .profile
+        .map(|profile| profile.weighing_choices(choices));
     taste
 }
 
@@ -3089,8 +3085,8 @@ mod tests {
         assert_eq!(first.axes.len(), 2);
         assert!(first.axes.iter().all(|axis| axis.importance == 1.0));
 
-        // "More" on one axis: the other counts two thirds beside it. The
-        // stored profile is the same one.
+        // "More" on one axis changes that axis alone. The stored profile
+        // is the same one.
         let ids: Vec<bookclerk_library::TasteAxisId> = first
             .axes
             .iter()
@@ -3111,9 +3107,10 @@ mod tests {
         let (_, weighed) = ranking_taste(&library, &subject, &opts).await.unwrap();
         let weighed = weighed.profile.unwrap();
         assert_eq!(weighed.revision, first.revision);
-        assert_eq!(weighed.axes[1].importance, 1.0);
-        assert!((weighed.axes[0].importance - 2.0 / 3.0).abs() < 1e-6);
-        assert!(weighed.axes[0].pull() < first.axes[0].pull());
+        assert_eq!(weighed.axes[1].importance, 1.5);
+        assert_eq!(weighed.axes[0].importance, 1.0);
+        assert_eq!(weighed.axes[0].pull(), first.axes[0].pull());
+        assert!(weighed.axes[1].pull() > first.axes[1].pull());
         let stored = crate::taste_profile::stored_profile(&library, &subject)
             .await
             .unwrap()
@@ -3149,7 +3146,7 @@ mod tests {
         assert!(rebuilt
             .axes
             .iter()
-            .any(|axis| axis.id == ids[1].as_str() && axis.importance == 1.0));
+            .any(|axis| axis.id == ids[1].as_str() && axis.importance == 1.5));
     }
 
     #[tokio::test]
