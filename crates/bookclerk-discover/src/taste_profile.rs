@@ -65,6 +65,15 @@ const REFERENCE_CORPUS: &str = include_str!("reference_corpus.tsv");
 /// more books of the axis's own kind do (76 in 100 against 66).
 const REFERENCE_FAR_SHARE: (usize, usize) = (9, 10);
 
+/// How much of a held-back book's score a book of another interest must
+/// reach to take its place in a row ([`varied_order`]). Lower shares were
+/// measured and gave up more of the ranking for the same variety.
+const VARIETY_SHARE: f32 = 0.85;
+
+/// The share of two axes' works, by weight, that they must have in common
+/// for the later one to continue the earlier one and keep its id.
+const SAME_AXIS_SHARE: f64 = 0.5;
+
 /// Longest one store of a taste spends embedding reference texts that
 /// have no vector yet. What is left is embedded by the next store; until
 /// the corpus is whole, axes are calibrated from the taste's own works.
@@ -345,8 +354,10 @@ pub struct ProfileAxis {
     /// nine tenths of the reference corpus are left behind, or,
     /// without the corpus, where the taste's other works sit.
     pub far: f32,
-    /// How much the axis counts in a ranking beside the profile's other
-    /// axes, above 0 and at most 1.
+    /// How strong the evidence for the axis is beside the profile's other
+    /// axes, above 0 and at most 1: the square root of its works' mean
+    /// weight over that of the heaviest axis. A ranking reads it through
+    /// [`ProfileAxis::pull`].
     pub strength: f32,
     /// What `near` and `far` were measured from.
     pub calibration: AxisCalibration,
@@ -362,6 +373,46 @@ impl ProfileAxis {
             far: self.far,
             strength: self.strength,
         }
+    }
+
+    /// What a ranking multiplies a book's fit on this axis by: half, and
+    /// half of the axis's strength, so from above 0.5 to 1.
+    ///
+    /// The strength alone let an axis of a few heavy works (wishes) take
+    /// a whole shelf from an axis of many light ones (books only held in
+    /// the library); without it a wish counted no more than a held book.
+    /// Half of each ranked best of the rules measured
+    /// (`docs/internals/taste-evaluation.md`).
+    #[must_use]
+    pub fn pull(&self) -> f32 {
+        0.5 + 0.5 * self.strength.clamp(0.0, 1.0)
+    }
+
+    /// How many works stand behind the axis.
+    #[must_use]
+    pub fn support(&self) -> usize {
+        self.members.len()
+    }
+
+    /// How far the axis can be trusted as a lasting interest, from 0 to
+    /// below 1: `n / (n + 2)` for `n` works counted by their weights (a
+    /// work much lighter than the rest counts as less than one). Two
+    /// equal works give 0.5 and eight give 0.8.
+    ///
+    /// It is told to the reader and not used to rank: lowering the fit of
+    /// axes with few works was measured and ranked no better.
+    #[must_use]
+    pub fn confidence(&self) -> f32 {
+        let squares: f64 = self
+            .members
+            .iter()
+            .map(|member| member.weight * member.weight)
+            .sum();
+        if squares <= 0.0 {
+            return 0.0;
+        }
+        let works = self.mass * self.mass / squares;
+        narrow(works / (works + 2.0))
     }
 }
 
@@ -494,6 +545,18 @@ pub struct BookFit {
 }
 
 impl BookFit {
+    /// The position of the axis the book fits best, when it fits one at
+    /// all; the first of equals.
+    #[must_use]
+    pub fn best_axis(&self) -> Option<usize> {
+        self.axes
+            .iter()
+            .enumerate()
+            .filter(|(_, axis)| axis.fit > 0.0)
+            .max_by(|a, b| a.1.fit.total_cmp(&b.1.fit).then(b.0.cmp(&a.0)))
+            .map(|(at, _)| at)
+    }
+
     /// The cosine to the axis the book fits best (by fit, then by
     /// cosine); `None` for a profile without axes.
     #[must_use]
@@ -901,6 +964,61 @@ impl SemanticProfile {
         digest
     }
 
+    /// Gives each axis the id of the axis of `previous` it continues, so
+    /// what a person set for an axis (a name, how much it counts) and
+    /// what a reader remembers of it stay with it when the profile is
+    /// built again.
+    ///
+    /// An axis continues the earlier axis it shares the most works with,
+    /// by weight, when the shared works are at least
+    /// half of the two axes' works together. The pairs
+    /// that share the most are matched first and an earlier id is given
+    /// once. An axis that continues none keeps the id of its middle work,
+    /// changed when a carried id took it. The revision follows.
+    #[must_use]
+    pub fn continuing(mut self, previous: &Self) -> Self {
+        // (overlap, new axis, earlier axis)
+        let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+        for (at, axis) in self.axes.iter().enumerate() {
+            for (earlier_at, earlier) in previous.axes.iter().enumerate() {
+                let overlap = shared_share(&axis.members, &earlier.members);
+                if overlap >= SAME_AXIS_SHARE {
+                    pairs.push((overlap, at, earlier_at));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        let mut carried: BTreeMap<usize, String> = BTreeMap::new();
+        let mut given: Vec<usize> = Vec::new();
+        for (_, at, earlier_at) in pairs {
+            if carried.contains_key(&at) || given.contains(&earlier_at) {
+                continue;
+            }
+            given.push(earlier_at);
+            carried.insert(at, previous.axes[earlier_at].id.clone());
+        }
+        let mut taken: Vec<String> = carried.values().cloned().collect();
+        for (at, axis) in self.axes.iter_mut().enumerate() {
+            if let Some(id) = carried.get(&at) {
+                axis.id.clone_from(id);
+                continue;
+            }
+            let mut salt = 0_u32;
+            let own = axis.id.clone();
+            while taken.contains(&axis.id) {
+                salt += 1;
+                axis.id = axis_id(&own, salt);
+            }
+            taken.push(axis.id.clone());
+        }
+        self.revision = self.digest();
+        self
+    }
+
     /// Whether the axes were calibrated against the reference corpus.
     #[must_use]
     pub fn is_calibrated(&self) -> bool {
@@ -1031,9 +1149,100 @@ impl SemanticProfile {
         let aggregate = taste_fit(
             axes.iter()
                 .zip(&self.axes)
-                .map(|(fit, axis)| fit.fit * axis.strength),
+                .map(|(fit, axis)| fit.fit * axis.pull()),
         );
         Ok(BookFit { axes, aggregate })
+    }
+}
+
+/// The order of a row of books ranked by fit so that one interest does not
+/// take it all: the first `row` places hold at most half of `row` books
+/// whose best axis is the same, while books of other axes that still fit
+/// are left to take the places.
+///
+/// # Arguments
+///
+/// * `ranked` - The books best first: each one's score and its best axis
+///   ([`BookFit::best_axis`]), `None` for a book that fits no axis.
+/// * `row` - How many places are seen first.
+/// * `floor` - The score a book must pass to take a place from a better
+///   one: a book that does not fit is never moved up for variety. It must
+///   also reach 85% of the score of the book it passes.
+///
+/// # Returns
+///
+/// Positions in `ranked`, each once, in the order to show them. Books
+/// past the first `row` places follow in their ranked order.
+#[must_use]
+pub fn varied_order(ranked: &[(f32, Option<usize>)], row: usize, floor: f32) -> Vec<usize> {
+    let cap = row.div_ceil(2).max(1);
+    let mut taken: HashMap<usize, usize> = HashMap::new();
+    let mut first: Vec<usize> = Vec::with_capacity(row);
+    let mut held_back: Vec<usize> = Vec::new();
+    for (at, (score, axis)) in ranked.iter().enumerate() {
+        if first.len() >= row {
+            break;
+        }
+        let Some(axis) = axis else {
+            first.push(at);
+            continue;
+        };
+        let others_wait = || {
+            ranked[at + 1..].iter().any(|(other_score, other)| {
+                *other_score > floor.max(VARIETY_SHARE * *score)
+                    && other.is_some_and(|o| o != *axis)
+            })
+        };
+        let count = taken.entry(*axis).or_insert(0);
+        if *count >= cap && *score > floor && others_wait() {
+            held_back.push(at);
+            continue;
+        }
+        *count += 1;
+        first.push(at);
+    }
+    let placed: std::collections::HashSet<usize> = first.iter().copied().collect();
+    let mut order = first;
+    // Books held back come next, then the rest, both as ranked.
+    let mut rest: Vec<usize> = (0..ranked.len())
+        .filter(|at| !placed.contains(at))
+        .collect();
+    rest.sort_by_key(|at| (!held_back.contains(at), *at));
+    order.extend(rest);
+    order
+}
+
+/// The weight of the works two axes share over the weight of the works
+/// of either (a weighted Jaccard overlap, each work at the lighter of its
+/// two weights over the heavier), from 0 to 1.
+fn shared_share(a: &[ProfileMember], b: &[ProfileMember]) -> f64 {
+    let earlier: BTreeMap<&str, f64> = b
+        .iter()
+        .map(|member| (member.work_id.as_str(), member.weight.max(0.0)))
+        .collect();
+    let mut shared = 0.0;
+    let mut either = 0.0;
+    for member in a {
+        let weight = member.weight.max(0.0);
+        match earlier.get(member.work_id.as_str()) {
+            Some(other) => {
+                shared += weight.min(*other);
+                either += weight.max(*other);
+            }
+            None => either += weight,
+        }
+    }
+    let own: std::collections::BTreeSet<&str> =
+        a.iter().map(|member| member.work_id.as_str()).collect();
+    either += earlier
+        .iter()
+        .filter(|(id, _)| !own.contains(*id))
+        .map(|(_, weight)| *weight)
+        .sum::<f64>();
+    if either > 0.0 {
+        shared / either
+    } else {
+        0.0
     }
 }
 
@@ -1088,13 +1297,23 @@ pub(crate) async fn build_profile(
     }
     let ids: Vec<String> = heaviest.iter().map(|(id, _)| (*id).clone()).collect();
     let stored = library.vectors(VECTOR_KIND_WORK, space, &ids).await?;
+    // A vector made by an earlier release's text format is of another
+    // kind of space: the work counts as not embedded yet, so the profile
+    // is never built from two formats.
+    let current: std::collections::HashSet<String> = library
+        .vector_text_hashes(VECTOR_KIND_WORK, space, &ids)
+        .await?
+        .into_iter()
+        .filter(|(_, stamp)| crate::embed::is_current_stamp(stamp))
+        .map(|(id, _)| id)
+        .collect();
     let axis_seeds: Vec<AxisSeed> = heaviest
         .iter()
         .filter_map(|(id, seed)| {
             Some(AxisSeed {
                 work_id: (*id).clone(),
                 weight: seed.weight,
-                vector: bytes_to_vector(stored.get(*id)?),
+                vector: bytes_to_vector(stored.get(*id).filter(|_| current.contains(*id))?),
             })
         })
         .collect();
@@ -1354,6 +1573,81 @@ mod tests {
     }
 
     #[test]
+    fn an_axis_built_again_from_mostly_the_same_works_keeps_its_id() {
+        let earlier = profile();
+        // X gains a work that becomes its middle; Y is other works now.
+        let mut vectors = vectors();
+        vectors.retain(|(id, _)| id.starts_with('x'));
+        vectors.push(("x-new", [1.0, 0.0, 0.0]));
+        vectors.push(("y-other-1", [0.0, 1.0, 0.1]));
+        vectors.push(("y-other-2", [0.1, 1.0, 0.0]));
+        let rebuilt = SemanticProfile::assemble(
+            &space(),
+            drafts(&vectors),
+            Vec::new(),
+            Some(&reference()),
+            SeedCoverage {
+                wanted: vectors.len(),
+                with_vector: vectors.len(),
+            },
+        );
+        let continued = rebuilt.clone().continuing(&earlier);
+        assert_eq!(continued.axes[0].id, earlier.axes[0].id);
+        assert_ne!(continued.axes[1].id, earlier.axes[1].id);
+        assert_ne!(continued.axes[1].id, continued.axes[0].id);
+        // The revision names the profile as it is stored, ids included.
+        assert_eq!(continued.revision, continued.digest());
+        // The same works in the same axes are the same profile.
+        assert_eq!(earlier.clone().continuing(&earlier), earlier);
+        // Nothing to continue: nothing changes.
+        let none = SemanticProfile::empty(&space(), SeedCoverage::default());
+        assert_eq!(rebuilt.clone().continuing(&none), rebuilt);
+        // An earlier id is given once, to the axis that shares the most.
+        let mut twice = earlier.clone();
+        twice.axes[1] = twice.axes[0].clone();
+        twice.axes[1].id = "ax_0000000000".into();
+        let once = rebuilt.continuing(&twice);
+        assert_eq!(once.axes[0].id, earlier.axes[0].id);
+        assert_ne!(once.axes[1].id, "ax_0000000000");
+    }
+
+    #[test]
+    fn a_row_is_shared_between_interests_that_fit_nearly_as_well() {
+        let ranked = [
+            (1.0, Some(0)),
+            (0.95, Some(0)),
+            (0.94, Some(0)),
+            (0.9, Some(1)),
+            (0.5, None),
+            (0.4, Some(1)),
+        ];
+        // Of a row of four, two places for one axis; the third book of
+        // axis 0 waits for the book of axis 1 that fits nearly as well,
+        // and a book on no axis keeps its place.
+        assert_eq!(varied_order(&ranked, 4, 0.25), [0, 1, 3, 4, 2, 5]);
+        // A book of another axis that fits much worse passes nobody.
+        let lopsided = [
+            (1.0, Some(0)),
+            (0.9, Some(0)),
+            (0.8, Some(0)),
+            (0.3, Some(1)),
+        ];
+        assert_eq!(varied_order(&lopsided, 2, 0.25), [0, 1, 2, 3]);
+        assert_eq!(varied_order(&lopsided, 4, 0.25), [0, 1, 2, 3]);
+        // Nor does one under the floor.
+        let low = [
+            (0.2, Some(0)),
+            (0.19, Some(0)),
+            (0.18, Some(0)),
+            (0.18, Some(1)),
+        ];
+        assert_eq!(varied_order(&low, 2, 0.25), [0, 1, 2, 3]);
+        // Every book is placed once, and an empty row is empty.
+        assert_eq!(varied_order(&ranked, 0, 0.25).len(), ranked.len());
+        assert!(varied_order(&[], 4, 0.25).is_empty());
+    }
+
+    #[test]
     fn the_reference_corpus_is_whole_and_named_by_its_texts() {
         let corpus = reference_corpus();
         assert_eq!(corpus.texts.len(), 192);
@@ -1390,7 +1684,8 @@ mod tests {
         assert!(alone.axes[0].fit > 0.9, "{alone:?}");
         assert!(alone.axes[1].fit < 0.2, "{alone:?}");
         assert_eq!(alone.nearest(), Some(alone.axes[0].closeness));
-        assert!((alone.aggregate - (alone.axes[0].fit + 0.5 * alone.axes[1].fit)).abs() < 1e-5);
+        // The book scores as its best axis, here the strongest one.
+        assert!((alone.aggregate - alone.axes[0].fit).abs() < 1e-5);
         // A book near neither fits neither: little similarity, not none
         // measured.
         let far = profile.fit(&space(), &[0.0, 0.0, 1.0]).unwrap();
@@ -1587,6 +1882,13 @@ mod tests {
         );
         assert_eq!(profile.axes[0].strength, 1.0);
         assert!((profile.axes[1].strength - 0.5).abs() < 1e-6);
+        // A ranking counts the weaker axis for more than its strength
+        // alone, and never for less than half.
+        assert_eq!(profile.axes[0].pull(), 1.0);
+        assert!((profile.axes[1].pull() - 0.75).abs() < 1e-6);
+        assert_eq!(profile.axes[0].support(), profile.axes[0].members.len());
+        let confidence = profile.axes[0].confidence();
+        assert!(confidence > 0.0 && confidence < 1.0, "{confidence}");
         assert_eq!(
             profile.axes[0].members[0].evidence,
             [Evidence::Finished, Evidence::Held]

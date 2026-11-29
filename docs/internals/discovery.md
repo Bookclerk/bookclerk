@@ -60,7 +60,9 @@ operator, a household user, or a portal identity) has a **subject key**
    from that person's own taste (books on the store accounts linked to their
    identities, household books they have listened to, their listening and
    their open wishlist, with book and wishlist seeds alternating so each
-   store's call budget reaches both) and asks **every
+   store's call budget reaches both, and the books of each
+   [taste axis](#taste-axes) taking turns so it reaches every interest)
+   and asks **every
    deployed storefront**, not only the stores they have accounts with.
    While a person has fewer than five books and listens of their own, the
    rest of the household's books **blend in** at half weight, behind their
@@ -432,7 +434,7 @@ every row of `embeddings` is stamped with:
 | `model` | `@<plugin>/<model>`, or `local-hash-v1` |
 | `revision` | The digest the model listed when it made the vector (empty for the stand-in) |
 | `packs` | The language packs loaded then; recorded, not part of the space |
-| `text_hash` | SHA-256 of the text the vector was made from |
+| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`2:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one |
 
 A row is one of two kinds:
 
@@ -558,7 +560,7 @@ the reader's taste has [axes](#taste-axes).
   axis of the reader's [taste profile](#the-taste-profile). Its fit on
   an axis runs from 0 (no closer to the axis than books that have
   nothing to do with it) to 1 (as close as the axis's own works sit to
-  it), times the axis's strength. The fit is a property of the
+  it), times the axis's pull (half, and half of its strength). The fit is a property of the
   book and the profile: it does not change with the other candidates of
   the ranking. The book scores as its best axis. A score above 0.25 adds
   `score × 6` points, so a book at a full fit on the strongest axis gets
@@ -669,7 +671,7 @@ make a shape.
 other works lack, whatever genre a store files them under. A name is a
 genre label, a series, or a phrase of two to four words from the works'
 descriptions (their first 1,200 characters, markup removed, with no
-common word or number in it), such as "New York Times bestseller". Its distinctiveness is the share of the axis's works that
+common word or number in it), such as "generation ship". Its distinctiveness is the share of the axis's works that
 carry it less the share of the other axes' works that do, each work
 counted by its weight: the wishes that make an axis name it, not the
 light library books that sit with them. A work only a wish names is
@@ -689,10 +691,12 @@ read with the genres, series and description its wish holds.
 No two axes of a taste share a name.
 
 A phrase written all in capitals is shown with only each word's first
-letter so ("NEW YORK TIMES" becomes "New York Times").
+letter so ("GENERATION SHIP" becomes "Generation Ship").
 A phrase made only of praise or of a reviewer's name ("Best Books",
 "Library Journal", "Starred Review") names no axis: it says how the books
-were received, not what they are about.
+were received, not what they are about. Nor does a phrase that says how
+a book sold or what it won ("New York Times bestseller", "million copies
+sold", "National Book Award"): unrelated books carry the same claim.
 
 ### The taste profile
 
@@ -716,7 +720,11 @@ profile, wherever it is shown and whatever else is shown beside it.
 | `seeds` | How many seed works were wanted and how many had a vector |
 
 An axis's id is `ax_` and ten hex digits taken from the work nearest its
-centre, so it stays the same across revisions while that work stays.
+centre. When a profile is built again, an axis that shares at least half
+of its works, by weight, with an axis of the stored profile keeps that
+axis's id, so what a person set for an axis stays with it as their
+library grows. The pairs that share the most are matched first, and an
+id is carried once.
 
 **Where an axis points** is stored: the weighted mean of its works' unit
 vectors when the profile was built. A reader of the profile does not
@@ -774,6 +782,17 @@ root of its works' mean weight over that of the taste's heaviest axis.
 An axis of wishes (1.5 each) has strength 1 beside an axis of books that
 are only in the house library (0.25 each), which has 0.41. The radar
 shows the fit without the strength.
+
+A ranking multiplies a fit by the axis's **pull**: half, and half of the
+strength, so 0.5 to 1. The strength alone let three wishes take a whole
+shelf from ten library books; with no strength a wish counted no more
+than a held book ([Taste evaluation](taste-evaluation.md)).
+
+An axis also reports its **support** (how many works are on it) and a
+**confidence**, `n / (n + 2)` for `n` works counted by their weights:
+0.5 for two works, 0.8 for eight. Confidence is told to the reader and
+does not rank: lowering the fit of axes with few works was measured and
+ranked no better.
 
 **A taste's own works.** A library work that is on an axis is measured
 against that axis without itself, so its fit says how well it goes with
@@ -1493,7 +1512,7 @@ queue order; Discover personalizes the feed (including wishlist items).
 | If you like {Author} | `because` | Related/similar titles **not** by that author |
 | Narrated by {Narrator} | `narrator` | Liked-narrator overlap |
 | Because you like {Genre} | `genre` | Category/subject overlap from finished titles |
-| Similar to your books and wishes | `similar_taste` | Titles that fit the taste by meaning, in order of that fit alone (a liked author or narrator does not move a title up this shelf), at most two by one author |
+| Similar to your books and wishes | `similar_taste` | Titles that fit the taste by meaning, in order of that fit alone (a liked author or narrator does not move a title up this shelf), at most two by one author. One taste axis takes at most half of the row while titles of another axis fit at least 85% as well |
 | Popular in {Genre} | `starter_genre` (`starter_genre:fantasy`, …; a label in a non-Latin script also carries eight hex digits of its hash, so two such genres never share an id) | Genre browse: the genres the taste leans to, and the starter genres while it is thin |
 | Chirp deals right now | `chirp_deals` | Chirp top + free deals |
 | Picked for you on {Store} | `from_store` (`from_audible`, …) | Titles no personal shelf took, ranked by taste, under the store where they cost the person least |

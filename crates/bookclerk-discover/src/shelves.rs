@@ -492,7 +492,9 @@ impl FeedBuilder<'_> {
         sorted.retain(|r| seen.insert(recommendation_map_key(r)));
         let picked = match rule {
             SeriesRule::Cap => cap_series(&sorted, self.cap, None),
-            SeriesRule::CapAuthors => cap_series(&sorted, self.cap, Some(AUTHOR_CAP)),
+            SeriesRule::CapAuthors => {
+                cap_series(&varied(&sorted, self.cap, &key), self.cap, Some(AUTHOR_CAP))
+            }
             SeriesRule::Interleave => interleave_series(&sorted, self.cap),
         };
         for r in &picked {
@@ -536,6 +538,31 @@ impl FeedBuilder<'_> {
             items,
         });
     }
+}
+
+/// `sorted` (best first by `key`) with its first `row` places shared
+/// between the interests of the taste: at most half of them go to titles
+/// that fit the same taste axis best while titles of another axis fit
+/// nearly as well ([`crate::taste_profile::varied_order`]). Titles that
+/// fit no axis keep their places.
+fn varied<'a>(
+    sorted: &[&'a Recommendation],
+    row: usize,
+    key: &impl Fn(&Recommendation) -> f64,
+) -> Vec<&'a Recommendation> {
+    let ranked: Vec<(f32, Option<usize>)> = sorted
+        .iter()
+        .map(|r| {
+            // Points of a ranking are small numbers: nothing is lost.
+            #[allow(clippy::cast_possible_truncation)]
+            let score = key(r) as f32;
+            (score, r.taste_axis)
+        })
+        .collect();
+    crate::taste_profile::varied_order(&ranked, row, 0.0)
+        .into_iter()
+        .map(|at| sorted[at])
+        .collect()
 }
 
 /// The series a title belongs to, as a comparison key, when it names one.
@@ -1526,6 +1553,36 @@ mod tests {
         let hidden = vec!["similar_taste".to_string()];
         let feed = build_discover_feed(&recs, &ShelfTaste::default(), 8, &hidden);
         assert!(titles(&feed, "similar_taste").is_empty());
+    }
+
+    #[test]
+    fn the_similar_shelf_shares_its_row_between_the_tastes_interests() {
+        let similar = |title: &str, taste_points: f64, axis: usize| Recommendation {
+            taste_points,
+            taste_axis: Some(axis),
+            authors: Some(format!("Author of {title}")),
+            series: None,
+            ..rec(title, taste_points, &["similar_taste"])
+        };
+        // Six titles of one interest fit a little better than three of
+        // another: of a row of four, each interest gets two.
+        let mut recs: Vec<Recommendation> = (0..6_u8)
+            .map(|n| similar(&format!("Dragons {n}"), 5.9 - 0.1 * f64::from(n), 0))
+            .collect();
+        recs.extend((0..3_u8).map(|n| similar(&format!("Ships {n}"), 5.2 - 0.1 * f64::from(n), 1)));
+        let feed = build_discover_feed(&recs, &ShelfTaste::default(), 4, &[]);
+        assert_eq!(
+            titles(&feed, "similar_taste"),
+            ["Dragons 0", "Dragons 1", "Ships 0", "Ships 1"]
+        );
+        // A second interest that fits far worse does not take the places.
+        let mut far: Vec<Recommendation> = recs[..6].to_vec();
+        far.extend((0..3_u8).map(|n| similar(&format!("Ships {n}"), 2.0, 1)));
+        let feed = build_discover_feed(&far, &ShelfTaste::default(), 4, &[]);
+        assert_eq!(
+            titles(&feed, "similar_taste"),
+            ["Dragons 0", "Dragons 1", "Dragons 2", "Dragons 3"]
+        );
     }
 
     #[test]
