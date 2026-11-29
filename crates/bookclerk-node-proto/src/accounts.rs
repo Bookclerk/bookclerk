@@ -629,17 +629,20 @@ mod tests {
             refresh_wanted_problem(&[account("p", "a"), account("p", "a")]),
             Some("duplicate_account")
         );
-        for bad in [
+        for (case, bad) in [
             account("", "a"),
             account("p", ""),
             account("p", "a\u{7}"),
             account(&"p".repeat(MAX_CARRIED_PLUGIN_KEY_BYTES + 1), "a"),
             account("p", &"a".repeat(MAX_CARRIED_ACCOUNT_ID_BYTES + 1)),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert_eq!(
                 refresh_wanted_problem(std::slice::from_ref(&bad)),
                 Some("bad_account"),
-                "{bad:?}"
+                "case {case}"
             );
         }
         let many: Vec<_> = (0..=MAX_REFRESH_WANTED)

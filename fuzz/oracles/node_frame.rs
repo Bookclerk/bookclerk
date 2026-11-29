@@ -794,14 +794,14 @@ fn check_refresh_wanted(body: &Body) {
     let mut seen = BTreeSet::new();
     for account in accounts {
         for field in [&account.plugin_key, &account.account_id] {
+            // The messages name no value: these fields are account ids.
             assert!(
                 !field.is_empty() && field.len() <= 256,
-                "field length {} accepted",
-                field.len()
+                "an empty or oversized account field was accepted"
             );
             assert!(
                 !field.chars().any(|c| c.is_control()),
-                "control character accepted in {field:?}"
+                "an account field with a control character was accepted"
             );
         }
         assert!(
