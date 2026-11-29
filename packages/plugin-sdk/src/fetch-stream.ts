@@ -280,7 +280,7 @@ export function registerFetchReply(
         for (const id of old.ids) if (pending.get(id)?.remoteId) queued += 1;
       }
     }
-    if (release && unconfirmed.size + queued > MAX_UNCONFIRMED_RELEASES) {
+    if (queued > 0 && unconfirmed.size + queued > MAX_UNCONFIRMED_RELEASES) {
       throw PluginError.fromWire(
         "unavailable",
         `the storefront has not confirmed releasing ${unconfirmed.size} fetched files`,

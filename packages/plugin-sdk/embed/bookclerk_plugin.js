@@ -805,7 +805,7 @@ function registerFetchReply(entries, release, keep) {
             queued += 1;
       }
     }
-    if (release && unconfirmed.size + queued > MAX_UNCONFIRMED_RELEASES) {
+    if (queued > 0 && unconfirmed.size + queued > MAX_UNCONFIRMED_RELEASES) {
       throw PluginError.fromWire("unavailable", `the storefront has not confirmed releasing ${unconfirmed.size} fetched files`);
     }
     for (const old of drop)

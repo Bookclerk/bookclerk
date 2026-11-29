@@ -600,7 +600,13 @@ const separately = (files) =>
     () => fs.adoptFetchReply(marked(["c"]), async () => new Response("").body, release),
     /has not confirmed releasing/,
   );
-  // Nothing was dropped for the refused reply.
+  // A local reply, with no release of its own, is held to the same limit
+  // when making room for it would drop a reply the storefront must release.
+  assert.throws(
+    () => fs.registerFetchReply([{ open: () => text(""), startOffset: 0 }]),
+    /has not confirmed releasing/,
+  );
+  // Nothing was dropped for the refused replies.
   assert.equal(await new Response(await fs.openFetchStream(old.files[0].body.id)).text(), "a");
   down = false;
   fs.clearFetchStreams();
