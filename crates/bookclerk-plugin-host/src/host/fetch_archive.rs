@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bookclerk_archive::{ExtractReport, Limits};
+use bookclerk_archive::{ExtractReport, Limits, RefusalReason};
 use bookclerk_plugin_abi::{FetchedFileRole, PlainFetch as WireFetch};
 use bookclerk_source::{PlainAudioPart, SourceFetch};
 
@@ -89,7 +89,8 @@ pub(crate) struct ArchiveJob {
 /// # Errors
 ///
 /// Returns a message when a folder cannot be emptied, the walk fails or
-/// stops early, or an archive holds no audio entry.
+/// stops early, an audio entry was refused (so the book would miss a part),
+/// or an archive holds no audio entry.
 pub(crate) async fn expand_archives<F, Fut>(
     fetch: &mut SourceFetch,
     jobs: Vec<ArchiveJob>,
@@ -115,6 +116,16 @@ where
             return Err(format!(
                 "archive `{}` could not be expanded: {reason:?}",
                 job.key
+            ));
+        }
+        if let Some(entry) = report
+            .refused
+            .iter()
+            .find(|entry| entry.reason != RefusalReason::SystemFile && is_audio_name(&entry.name))
+        {
+            return Err(format!(
+                "archive `{}` could not expand audio entry `{}`: {:?}",
+                job.key, entry.name, entry.reason
             ));
         }
         let written: u64 = report
@@ -152,15 +163,7 @@ fn audio_parts(report: &ExtractReport, output_dir: &Path) -> Vec<PlainAudioPart>
     let mut entries: Vec<_> = report
         .written
         .iter()
-        .filter(|entry| {
-            entry
-                .path
-                .as_str()
-                .rsplit_once('.')
-                .is_some_and(|(_, ext)| {
-                    AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
-                })
-        })
+        .filter(|entry| is_audio_name(entry.path.as_str()))
         .collect();
     entries.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
     entries
@@ -181,6 +184,12 @@ fn audio_parts(report: &ExtractReport, output_dir: &Path) -> Vec<PlainAudioPart>
             }
         })
         .collect()
+}
+
+/// Whether an entry name ends in an audio file extension.
+fn is_audio_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
 /// Removes `dir` and everything in it, if it exists, so a walk starts in
@@ -352,6 +361,55 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("could not be expanded"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_audio_entry_fails_the_fetch_but_bookkeeping_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(dir.path(), "zip", &[("01.mp3", b"one")]);
+        let job = || ArchiveJob {
+            key: "zip".into(),
+            parts_before: 0,
+            input: zip.clone(),
+            output_dir: dir.path().join("zip.unpacked"),
+        };
+        // The walk wrote one part and refused these entries.
+        let refusing = |refused: &'static [(&'static str, RefusalReason)]| {
+            move |input: PathBuf, output_dir: PathBuf, limits: Limits| async move {
+                let mut report = in_process(input, output_dir, limits).await?;
+                for (name, reason) in refused {
+                    report.refuse(name.as_bytes(), *reason);
+                }
+                Ok(report)
+            }
+        };
+
+        let err = expand_archives(
+            &mut fetch_with(&[]),
+            vec![job()],
+            None,
+            refusing(&[("02.MP3", RefusalReason::Corrupt)]),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("could not expand audio entry `02.MP3`"),
+            "{err}"
+        );
+
+        let mut fetch = fetch_with(&[]);
+        expand_archives(
+            &mut fetch,
+            vec![job()],
+            None,
+            refusing(&[
+                ("__MACOSX/._02.mp3", RefusalReason::SystemFile),
+                ("notes.txt", RefusalReason::Corrupt),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fetch.parts.len(), 1);
     }
 
     #[tokio::test]

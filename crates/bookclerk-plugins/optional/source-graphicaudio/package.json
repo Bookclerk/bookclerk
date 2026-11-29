@@ -2,6 +2,9 @@
   "name": "bookclerk-plugin-source-graphicaudio",
   "version": "0.2.0",
   "private": true,
+  "bookclerk": {
+    "pluginKey": "crate"
+  },
   "description": "GraphicAudio storefront for Bookclerk (workerd guest)",
   "type": "module",
   "scripts": {

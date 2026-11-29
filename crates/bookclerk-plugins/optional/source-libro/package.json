@@ -2,6 +2,9 @@
   "name": "bookclerk-plugin-source-libro",
   "version": "0.2.0",
   "private": true,
+  "bookclerk": {
+    "pluginKey": "crate"
+  },
   "description": "Libro.fm storefront for Bookclerk (workerd guest)",
   "type": "module",
   "scripts": {

@@ -158,7 +158,7 @@ fn is_platform_guest(guest: &DiscoveredGuest) -> bool {
 /// Canonical PluginKey used when staging/installing `guest`.
 ///
 /// Platform artifacts use `platform:bookclerk/{package}`. Workspace
-/// Cargo packages, and workerd guests that name their package in
+/// Cargo packages, and workerd guests ported from one that opt in from
 /// `package.json`, use the crates.io `cargo:` form so dest leaves stay stable
 /// and a guest ported between languages keeps its key. Other trees use a path
 /// key of the source directory.
@@ -680,9 +680,10 @@ fn try_discover_guest(root: &Path, dir: &Path) -> Result<Option<DiscoveredGuest>
             let bin = read_cargo_bin_name(dir, &pkg)?.unwrap_or_else(|| pkg.clone());
             (Some(pkg), Some(bin))
         }
-        // A TypeScript workerd guest names its package in `package.json`, so a
-        // port from Rust keeps its plugin key, install leaf and archive name.
-        None if runtime == "workerd" => (read_npm_package(dir)?, None),
+        // A TypeScript workerd guest ported from a crate opts in from
+        // `package.json` to keep its plugin key, install leaf and archive name;
+        // other workerd guests keep their path keys.
+        None if runtime == "workerd" => (read_ported_crate_package(dir)?, None),
         None => (None, None),
     };
 
@@ -720,12 +721,19 @@ fn read_cargo_package(dir: &Path) -> Result<Option<String>> {
         .map(str::to_string))
 }
 
-/// `name` from `dir/package.json`, or `None` when the file or field is missing.
+/// `name` from `dir/package.json` when the guest was ported from the crate of
+/// that name and says so with `"bookclerk": { "pluginKey": "crate" }`, so it
+/// keeps the crate's plugin key.
+///
+/// # Returns
+///
+/// The package name, or `None` when the file, the opt-in or the name is
+/// missing.
 ///
 /// # Errors
 ///
 /// Returns when the file exists but cannot be read or is not JSON.
-fn read_npm_package(dir: &Path) -> Result<Option<String>> {
+fn read_ported_crate_package(dir: &Path) -> Result<Option<String>> {
     let path = dir.join("package.json");
     if !path.is_file() {
         return Ok(None);
@@ -733,6 +741,14 @@ fn read_npm_package(dir: &Path) -> Result<Option<String>> {
     let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let value: serde_json::Value =
         serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    let keeps_crate_key = value
+        .get("bookclerk")
+        .and_then(|v| v.get("pluginKey"))
+        .and_then(|v| v.as_str())
+        == Some("crate");
+    if !keeps_crate_key {
+        return Ok(None);
+    }
     Ok(value
         .get("name")
         .and_then(|v| v.as_str())
@@ -1404,6 +1420,13 @@ mode = "deny"
                 format!("cargo:https://crates.io#{package}")
             );
         }
+        // A guest that was always TypeScript keeps its path key.
+        let abs = guests.iter().find(|g| g.id == "audiobookshelf").unwrap();
+        assert_eq!(abs.package, None);
+        assert!(guest_plugin_key(abs)
+            .unwrap()
+            .to_string()
+            .starts_with("path:"));
     }
 
     #[test]

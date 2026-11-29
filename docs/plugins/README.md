@@ -394,6 +394,10 @@ The workerd guests have no Cargo package:
   the built kit (or the kit on `PATH`).
 - The root `Cargo.toml` excludes each of them from the plugin-tree member
   globs by name.
+- A guest's plugin key is a path key of its folder, except for a guest
+  ported from a Rust crate (Chirp, Libro.fm, GraphicAudio): its
+  `package.json` sets `"bookclerk": { "pluginKey": "crate" }`, so it keeps
+  the crate's `cargo:` key and the accounts and settings keyed by it.
 
 CI builds and stages plugin artifacts with `cargo stage-plugins`, as local
 development does. Artifacts are **not** published to crates.io or GitHub
