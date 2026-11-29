@@ -220,14 +220,16 @@ only that. The others check:
   `bookclerk-plugin-manifest`.
 - **`abi_decode`**: the traversal budget is derived from the input size.
   Structured seeds cover the book records, the metadata replies and the
-  cover request and reply (`structured_*.bin`), plus the typed
-  `limit_exceeded` envelopes (`limit_error_reply.bin`, `caps_reply_*.bin`,
+  cover request and reply (`structured_*.bin`), the
+  `refreshCredentials` params, result and replies
+  (`refresh_credentials_*.bin`), plus the typed `limit_exceeded` envelopes (`limit_error_reply.bin`, `caps_reply_*.bin`,
   `empty_reply_*.bin`, `plugin_error_*.bin`). A guest error's `details`
   are kept only as one JSON object that serializes back to itself.
   Selectors 0 to 5 are the hand-written decoders and the generated table
   follows, so adding a hand-written decoder moves every generated seed's
-  selector byte (`structured_book_record_seeds_are_current` rewrites the
-  structured seeds with `UPDATE_FUZZ_SEEDS=1`).
+  selector byte (`structured_book_record_seeds_are_current` and
+  `refresh_credentials_seeds_are_current` rewrite their seeds with
+  `UPDATE_FUZZ_SEEDS=1`).
 - **`db_stream`**: decoding a frame stream in one push and in chunks of
   any size agree (both the same reply, or both refused), an accepted
   reply has no statement over the row cap, and it re-encodes to frames
