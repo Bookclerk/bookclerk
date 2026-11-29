@@ -1174,10 +1174,11 @@ async fn fetch_title_enforcing_quota(
     .await;
     let mut remaining = remaining_temp_budget(library, req, work_dir).await?;
     if req.job_id.is_some() && remaining != u64::MAX {
-        // What earlier attempts left to resume is on disk but not in this
-        // job's reservation; without a job it is already in the scratch
-        // usage `remaining_temp_budget` counts.
-        remaining = remaining.saturating_sub(dir_size(&resume_dir).await);
+        // Resume folders (this title's and every other acquire's, kept or
+        // still filling) are on disk but in no job's reservation; without a
+        // job they are already in the scratch usage `remaining_temp_budget`
+        // counts.
+        remaining = remaining.saturating_sub(dir_size(&req.cache_dir.join(RESUME_ROOT)).await);
     }
     if remaining == 0 {
         return Err(AcquireError::Other(anyhow::anyhow!(
@@ -5648,9 +5649,9 @@ mod tests {
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
     }
 
-    /// Bytes an earlier attempt left to resume count against a job's
-    /// budget for the next fetch, and only untouched folders of other titles
-    /// are pruned.
+    /// Bytes held to resume, this title's or another's, count against a
+    /// job's budget for the next fetch, and only untouched folders of other
+    /// titles are pruned.
     #[tokio::test]
     async fn resume_folders_count_against_the_fetch_and_stale_ones_go() {
         let store = test_store().await;
@@ -5684,6 +5685,18 @@ mod tests {
         fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
             .await
             .expect("16 bytes fit once nothing is held");
+        // Another acquire's resume folder counts against this job too.
+        let other = cache.join(RESUME_ROOT).join("B00OTHER");
+        tokio::fs::create_dir_all(&other).await.unwrap();
+        tokio::fs::write(other.join("whole"), vec![0u8; 30])
+            .await
+            .unwrap();
+        tokio::fs::remove_dir_all(&work_dir).await.unwrap();
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
+            .await
+            .expect_err("another title's 30 held bytes leave 10 of the 40");
+        remove_resume_dir(&other).await;
 
         let root = cache.join(RESUME_ROOT);
         let old = root.join("B00OLD");

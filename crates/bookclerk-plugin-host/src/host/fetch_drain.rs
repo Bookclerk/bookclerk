@@ -126,6 +126,11 @@ impl FetchDrain {
             return Ok(Vec::new());
         }
         let manifest = self.read_manifest();
+        // Rewriting the manifest marks the folder as in use (its time is
+        // what the acquire's pruning of untouched folders judges), before
+        // the guest starts downloading.
+        self.write_manifest(&manifest)
+            .map_err(|err| std::io::Error::other(err.message))?;
         let mut resume = Vec::new();
         for (key, held) in manifest.files {
             if !valid_fetch_key(&key) || (held.validator.is_none() && held.size.is_none()) {
@@ -192,6 +197,10 @@ impl FetchDrain {
             Manifest::default()
         };
         let mut written = 0u64;
+        // The budget grows by every held byte a body overwrites: held bytes
+        // already count as used scratch, so a file the guest starts over is
+        // not charged twice.
+        let mut max = self.max_bytes;
         for file in files.iter_mut() {
             self.check_cancel()?;
             let offered = resume.iter().find(|entry| entry.key == file.key);
@@ -199,9 +208,20 @@ impl FetchDrain {
                 self.discard(&mut manifest, &file.key);
                 return Err(err);
             }
-            if let (Some(size), Some(max)) = (file.size, self.max_bytes) {
+            let held = std::fs::symlink_metadata(self.path_of(&file.key))
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map_or(0, |meta| meta.len());
+            let freed = held.saturating_sub(file.start_offset);
+            max = max.map(|max| max.saturating_add(freed));
+            if let (Some(size), Some(max)) = (file.size, max) {
                 let incoming = size.saturating_sub(file.start_offset);
                 if written.saturating_add(incoming) > max {
+                    // Too big for this attempt: whatever is held of it goes,
+                    // so the scratch it took is free for the next one.
+                    if file.start_offset == 0 {
+                        self.discard(&mut manifest, &file.key);
+                    }
                     return Err(over_budget(max, written.saturating_add(incoming)));
                 }
             }
@@ -215,7 +235,7 @@ impl FetchDrain {
                 );
                 self.write_manifest(&manifest)?;
             }
-            match self.drain_one(file, &mut written).await {
+            match self.drain_one(file, &mut written, max).await {
                 Ok(()) => {}
                 Err(DrainFailure::Refused(err)) => {
                     self.discard(&mut manifest, &file.key);
@@ -234,10 +254,12 @@ impl FetchDrain {
     /// * `file` - The file; its body is taken.
     /// * `written` - Bytes this attempt has written so far, across files;
     ///   grows with every chunk.
+    /// * `max` - Most bytes `written` may reach, when bounded.
     async fn drain_one(
         &self,
         file: &mut FetchedStream,
         written: &mut u64,
+        max: Option<u64>,
     ) -> std::result::Result<(), DrainFailure> {
         let path = self.path_of(&file.key);
         let mut out = std::fs::OpenOptions::new()
@@ -276,7 +298,7 @@ impl FetchDrain {
                 ))));
             }
             *written = written.saturating_add(len);
-            if let Some(max) = self.max_bytes {
+            if let Some(max) = max {
                 if *written > max {
                     return Err(DrainFailure::Kept(over_budget(max, *written)));
                 }

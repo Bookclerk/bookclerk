@@ -219,11 +219,15 @@ and sweeps folders untouched for a day.
 The drain runs on the plugin's call thread, inside the same call as
 `fetchTitle`, so:
 
-1. A cancelled acquire drops the call and the stream being pulled together,
-   and no write of the drain is still in flight once the stop returns.
+1. A cancelled acquire drops the call, or the stream being pulled, on that
+   thread, and no write of the drain is still in flight once the stop
+   returns. Credentials the guest refreshed are taken from its reply before
+   the drain starts, so a cancel during the drain keeps them.
 2. Every byte that arrives is charged against the acquire's scratch budget;
    a file whose declared `size` would pass the budget is refused before its
-   transfer starts.
+   transfer starts. A storefront that downloads the title into its own
+   `TMPDIR` before answering is held to the same budget while the call
+   runs, and a stopped call has what it added there removed.
 3. The next attempt at the title cannot read the resume folder while an
    earlier drain still writes it: calls on one plugin run one at a time.
 
