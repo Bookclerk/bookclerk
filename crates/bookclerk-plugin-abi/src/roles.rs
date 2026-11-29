@@ -22,11 +22,11 @@ use crate::generated::{
     SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest, WebhookDelivered,
     WebhookPullPage, WebhookPullRequest,
 };
-use crate::PlainFetch;
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
     ListPage, ObjectMetadata, PluginDescribe, PutResult, WriteOptions,
 };
+use crate::PlainFetch;
 use crate::{PluginError, Result};
 
 /// How long the default [`ContentSource::purchase_hints`] keeps starting

@@ -335,7 +335,10 @@ fn write_fetched_stream(
 /// # Errors
 ///
 /// Returns a Cap'n Proto error when a field is malformed.
-fn read_fetched_stream(r: fetched_stream::Reader<'_>, bodies: bool) -> capnp::Result<FetchedStream> {
+fn read_fetched_stream(
+    r: fetched_stream::Reader<'_>,
+    bodies: bool,
+) -> capnp::Result<FetchedStream> {
     let body = if bodies {
         FetchBody(BodyInner::Remote(r.get_body()?))
     } else {
@@ -491,7 +494,10 @@ mod tests {
 
     #[tokio::test]
     async fn local_bodies_open_to_their_bytes() {
-        assert_eq!(read_all(FetchBody::bytes(b"cover".to_vec())).await, b"cover");
+        assert_eq!(
+            read_all(FetchBody::bytes(b"cover".to_vec())).await,
+            b"cover"
+        );
         assert_eq!(read_all(FetchBody::default()).await, b"");
         let lazy = FetchBody::lazy(|| async {
             Ok(Box::pin(std::io::Cursor::new(b"part".to_vec())) as FetchReader)

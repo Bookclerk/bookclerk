@@ -296,11 +296,9 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
         if !keys.insert(file.key.as_str()) {
             return Err(FetchError::DuplicateKey { index });
         }
-        if file
-            .validator
-            .as_ref()
-            .is_some_and(|v| v.len() > usize::try_from(MAX_FETCH_VALIDATOR_BYTES).unwrap_or(usize::MAX))
-        {
+        if file.validator.as_ref().is_some_and(|v| {
+            v.len() > usize::try_from(MAX_FETCH_VALIDATOR_BYTES).unwrap_or(usize::MAX)
+        }) {
             return Err(FetchError::ValidatorTooLong { index });
         }
         match file.role {
@@ -521,9 +519,7 @@ mod tests {
             ..PlainFetch::default()
         };
         assert_eq!(validate_plain_fetch(&fetch, &m), Ok(()));
-        fetch
-            .files
-            .push(file("book-m4b", FetchedFileRole::Whole));
+        fetch.files.push(file("book-m4b", FetchedFileRole::Whole));
         assert_eq!(
             validate_plain_fetch(&fetch, &m),
             Err(FetchError::PartsAndWhole)
