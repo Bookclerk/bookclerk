@@ -447,7 +447,7 @@ pub struct RefreshWanted {
 }
 
 /// The accounts this library asks the branch `node_id` to refresh now,
-/// oldest request first, at most one read page ([`read_page`]); the rest
+/// oldest request first, at most one read page (`read_page`); the rest
 /// are answered once pushes clear these.
 ///
 /// # Errors
