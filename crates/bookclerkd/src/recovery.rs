@@ -129,10 +129,11 @@ pub(crate) struct PendingRecovery {
     /// recovery started again since is not acted on unseen.
     #[schema(example = "2026-11-26T09:30:00Z")]
     started_at: DateTime<Utc>,
-    /// When it becomes due to complete on its own: from then on a sweep
-    /// (they run every minute, up to 100 due recoveries each) completes
-    /// it, so it may still be pending for a while after this time. `null`
-    /// while only an approval completes it.
+    /// When it becomes due to complete on its own. From then on a sweep
+    /// (they run every minute, up to 100 due recoveries each) may
+    /// complete it, while the account is enabled and still has the
+    /// verified address the recovery started from; it may stay pending
+    /// after this time. `null` while only an approval completes it.
     #[schema(example = "2026-11-29T09:30:00Z")]
     completes_at: Option<DateTime<Utc>>,
     /// Whether the caller may approve or refuse it: the provisioning rules
