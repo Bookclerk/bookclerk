@@ -155,7 +155,7 @@ A native guest gets three paths and nothing else:
 | --- | --- | --- |
 | its install directory | read-only | `cwd` |
 | `…/plugin-state/<PluginKey fs-id>/data` | read/write | `HOME`, and `plugin_data_dir` on the wire |
-| `…/plugin-state/<PluginKey fs-id>/tmp` | read/write | `TMPDIR` / `TEMP` / `TMP`; fetch scratch is `tmp/fetch` |
+| `…/plugin-state/<PluginKey fs-id>/tmp` | read/write | `TMPDIR` / `TEMP` / `TMP` |
 
 On a branch, a guest that runs for a library the branch joined gets that
 library's own subtree instead, `…/plugin-state/link-<32 hex>/<PluginKey fs-id>/`,
@@ -198,22 +198,46 @@ the ordinary way would fail on a permission error unrelated to anything it was
 denied. `XDG_RUNTIME_DIR` is dropped for the same reason and has no per-guest
 equivalent to point at.
 
-### Why fetched files are streams rather than paths in the cache root
+### Why fetched files stream back instead of being shared on disk
 
 A guest is long-lived — one process per plugin, serving every call for the life
 of the daemon — and filesystem confinement is fixed at spawn. Granting the whole
 download cache would let one plugin read or overwrite every other fetch's
 scratch.
 
-The host therefore never grants the cache root, and `fetchTitle` names no
-paths at all: a guest returns each file as a lazy byte stream, and the host
-drains the streams into its own work folder, one file at a time. A guest that
-must post-process a download (unzip, decrypt, remux) does that in its own
-`TMPDIR`; the Rust SDK's `FetchScratch` keeps one folder per title under
-`TMPDIR/bookclerk-fetch/`, removes each file once the host has read it, and
-sweeps folders untouched for a day. Destinations ingest **byte streams** over
-the plugin ABI rather than a host file descriptor. SQLite gets spawn-time file grants for `library.db` and
-its journal sidecars (never the files-dir parent).
+The host therefore never grants the cache root, and a guest never names a file
+for the host to read. `fetchTitle` answers with each file's metadata and a
+stream of its bytes; the host pulls the streams one at a time and writes them
+under names it picks, in the title's resume folder under the download cache
+(`acquire-resume/<title>`). Nothing a guest does in its own `TMPDIR`, such as
+swapping a folder for a link, can change which host file is read afterwards.
+A guest that must post-process a download (unzip, decrypt, remux) does that in
+its own `TMPDIR`; the Rust SDK's `FetchScratch` keeps one folder per title
+under `TMPDIR/bookclerk-fetch/`, removes each file once the host has read it,
+and sweeps folders untouched for a day.
+
+The drain runs on the plugin's call thread, inside the same call as
+`fetchTitle`, so:
+
+1. A cancelled acquire drops the call and the stream being pulled together,
+   and no write of the drain is still in flight once the stop returns.
+2. Every byte that arrives is charged against the acquire's scratch budget;
+   a file whose declared `size` would pass the budget is refused before its
+   transfer starts.
+3. The next attempt at the title cannot read the resume folder while an
+   earlier drain still writes it: calls on one plugin run one at a time.
+
+A failed attempt keeps what arrived. The next one offers each file back to the
+guest at the bytes already held, with the validator the guest gave it, and
+the guest continues the file or starts it over. A file is offered only when a
+validator or a size lets the host notice that it changed; a guest that resumes
+a changed file, starts at an offset the host did not offer, or sends more than
+its declared size has that file discarded so the next attempt starts it over.
+The folder goes when the title is stored, or after a day without an attempt.
+
+Destinations ingest **byte streams** over the plugin ABI rather than a host
+file descriptor. SQLite gets spawn-time file grants for `library.db` and its
+journal sidecars (never the files-dir parent).
 
 v1 passed a per-call directory over a Unix socket with `SCM_RIGHTS` on fd 3.
 The product ABI does not arm that channel: workerd cannot `recvmsg`, and a live

@@ -643,6 +643,7 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                         files_dir: paths.files_dir.clone(),
                         max_cache_bytes: None,
                         cancel: None,
+                        resume_dir: None,
                     },
                 )
                 .await?;
