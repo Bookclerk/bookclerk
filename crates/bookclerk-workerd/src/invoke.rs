@@ -555,7 +555,10 @@ impl InvokeClient {
         let http = self.inner.http.clone();
         let context = self.inner.context.clone();
         bookclerk_plugin_abi::FetchBody::lazy(move || async move {
-            let path = format!("/fetch/stream?id={}", crate::bridge_stdio::percent_encode(&id));
+            let path = format!(
+                "/fetch/stream?id={}",
+                crate::bridge_stdio::percent_encode(&id)
+            );
             let mut extra: Vec<(&str, &str)> = Vec::new();
             if let Some(ctx) = context.as_deref() {
                 extra.push(("x-bookclerk-context", ctx));

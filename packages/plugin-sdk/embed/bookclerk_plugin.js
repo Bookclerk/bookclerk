@@ -819,13 +819,13 @@ function resumableBody(params, key, url, init = {}, validator) {
   };
   return { startOffset, body };
 }
-function toWireFetch(fetched) {
+function prepareFetchReply(fetched) {
   const files = Array.isArray(fetched.files) ? fetched.files : [];
   if (files.length > MAX_FETCHED_FILES) {
     throw PluginError.fromWire("invalid_params", `fetch returned ${files.length} files, more than ${MAX_FETCHED_FILES}`);
   }
   const seen = /* @__PURE__ */ new Set();
-  const wire = files.map((file) => {
+  const marked = files.map((file) => {
     if (!isValidFetchKey(file.key) || seen.has(file.key)) {
       throw PluginError.fromWire("invalid_params", `bad or repeated fetched file key ${file.key}`);
     }
@@ -855,16 +855,30 @@ function toWireFetch(fetched) {
       contentType ??= body.headers.get("content-type") ?? void 0;
     }
     const open = typeof body === "function" ? body : () => body;
+    const ref = registerFetchStream(open, startOffset);
     return {
       ...meta,
       startOffset,
       size,
       validator,
       contentType,
-      body: registerFetchStream(open, startOffset)
+      body: { fetchStream: ref.id }
     };
   });
-  return { ...fetched, files: wire };
+  return { ...fetched, files: marked };
+}
+function adoptFetchReply(marked, open) {
+  const files = (Array.isArray(marked?.files) ? marked.files : []).map((file) => {
+    const id = file.body?.fetchStream;
+    if (typeof id !== "string" || !id) {
+      throw PluginError.fromWire("internal", `fetched file ${file.key} has no body`);
+    }
+    return {
+      ...file,
+      body: registerFetchStream(() => open(id), file.startOffset)
+    };
+  });
+  return { ...marked, files };
 }
 
 // dist/plugin.js
@@ -12678,7 +12692,19 @@ var METHODS = {
   ContentSource: {
     login: withParams("storefront", "login", ContentSourceLoginParamsCodec, ContentSourceLoginResultsCodec, okPass),
     scan: withParams("storefront", "scan", ContentSourceScanParamsCodec, ContentSourceScanResultsCodec, okPass),
-    fetchTitle: withParams("storefront", "fetchTitle", ContentSourceFetchTitleParamsCodec, ContentSourceFetchTitleResultsCodec, (value) => okValue(toWireFetch(value))),
+    fetchTitle: spec({
+      params: ContentSourceFetchTitleParamsCodec,
+      results: ContentSourceFetchTitleResultsCodec,
+      stub: "storefront",
+      call: async (s, p, cx) => {
+        const marked = await named(s, cx.host.bindContext(cx.ctx), "fetchTitle", [
+          p.params
+        ]);
+        const opener = {};
+        return adoptFetchReply(marked, async (id) => await named(s, opener, "openFetchStream", [id]));
+      },
+      ok: okPass
+    }),
     listAccounts: withoutParams("storefront", "listAccounts", ContentSourceListAccountsParamsCodec, ContentSourceListAccountsResultsCodec, (value) => okValue({ accounts: asList(value) })),
     loginStart: withParams("storefront", "loginStart", ContentSourceLoginStartParamsCodec, ContentSourceLoginStartResultsCodec, okPass),
     loginComplete: withParams("storefront", "loginComplete", ContentSourceLoginCompleteParamsCodec, ContentSourceLoginCompleteResultsCodec, okPass),
@@ -14879,6 +14905,24 @@ var STOREFRONT_METHODS = Object.freeze([
 ]);
 var StorefrontEntrypoint = class extends NamedEntrypoint {
   static bookclerkMethods = STOREFRONT_METHODS;
+  /**
+   * Adapter dispatch with the streamed fetch hand-off: a `fetchTitle` reply's
+   * bodies stay in this isolate behind markers, and `openFetchStream` opens
+   * one when the host reads that file.
+   *
+   * @param context - Granted bindings for this invocation.
+   * @param method - Method name from the static allowlist, or `openFetchStream`.
+   * @param args - Method arguments.
+   * @returns Method result.
+   * @internal
+   */
+  async bookclerkInvoke(context, method, ...args) {
+    if (method === "openFetchStream") {
+      return openFetchStream(String(args[0] ?? ""));
+    }
+    const result = await super.bookclerkInvoke(context, method, ...args);
+    return method === "fetchTitle" ? prepareFetchReply(result) : result;
+  }
   /**
    * Password or one-shot OAuth login. The host seals
    * `LoginResult.credentials` into `encrypted_secrets`.

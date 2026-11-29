@@ -338,6 +338,17 @@ async function handleRoute(request, env, url) {
     }
   }
 
+  if (request.method === "GET" && url.pathname === "/fetch/stream") {
+    try {
+      const id = url.searchParams.get("id") || "";
+      const result = await adapterMethod(plugin, "openFetchStream")(id);
+      return new Response(result.body);
+    } catch (err) {
+      const { code, message } = catchErr(err);
+      return errJson(null, code, message);
+    }
+  }
+
   if (request.method === "GET" && url.pathname === "/source/open") {
     try {
       const ctx = contextFrom(request, null);

@@ -2700,6 +2700,30 @@ class StorefrontEntrypoint(NamedEntrypoint):
 
     bookclerk_methods = STOREFRONT_METHODS
 
+    async def bookclerkInvoke(self, context=None, method="", *args):
+        """Adapter dispatch with the streamed fetch hand-off.
+
+        A ``fetchTitle`` reply's bodies stay in this isolate behind markers
+        (see :mod:`bookclerk_plugin_sdk.fetch_stream`), and
+        ``openFetchStream`` opens one when the host reads that file.
+
+        Raises:
+            PluginError: ``unsupported`` for methods outside ``bookclerk_methods``.
+        """
+        from .fetch_stream import open_fetch_stream, prepare_fetch_reply
+
+        method = str(method)
+        if method == "openFetchStream":
+            value = await open_fetch_stream(str(py(args[0]) if args else ""))
+            return js(value) if isinstance(value, (bytes, bytearray)) else value
+        if method == "fetchTitle":
+            target = self.fetchTitle
+            _apply_invocation_env(self, context)
+            self.invocation = _invocation_of(context)
+            result = await _await_maybe(target(*(py(a) for a in args)))
+            return js(prepare_fetch_reply(result))
+        return await super().bookclerkInvoke(context, method, *args)
+
     async def login(self, _params: abi.LoginParams):
         """Password or one-shot OAuth login (``LoginParams`` → ``LoginResult``)."""
         raise _unsupported("login")
@@ -2709,7 +2733,13 @@ class StorefrontEntrypoint(NamedEntrypoint):
         raise _unsupported("scan")
 
     async def fetchTitle(self, _params: abi.FetchTitleParams):
-        """Fetch one title's media and metadata (``FetchTitleParams`` → ``PlainFetch``)."""
+        """Fetch one title's files as streamed bodies (see :mod:`bookclerk_plugin_sdk.fetch_stream`).
+
+        Returns a ``PlainFetch``-shaped dict whose files carry a ``body``
+        (``bytes``, a JS ``Response`` or ``ReadableStream``, or a function
+        returning one, called when the host reads that file) instead of a
+        path. ``params["resume"]`` says how much of each file the host holds.
+        """
         raise _unsupported("fetchTitle")
 
     async def listAccounts(self):

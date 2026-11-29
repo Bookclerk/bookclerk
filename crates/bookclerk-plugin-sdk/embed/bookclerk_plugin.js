@@ -517,9 +517,6 @@ function createConnect(dial) {
   };
 }
 
-// dist/plugin.js
-import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
-
 // dist/abi.js
 var PRODUCT_API_VERSION = 3;
 var MAX_SCALAR_BYTES = 262144;
@@ -533,6 +530,9 @@ var MAX_SCAN_PAGE_BOOKS = 500;
 var MAX_SCAN_CURSOR_BYTES = 4096;
 var MAX_EVENT_PAYLOAD_BYTES = 65536;
 var MAX_KV_VALUE_BYTES = 1048576;
+var MAX_FETCHED_FILES = 1024;
+var MAX_FETCH_KEY_BYTES = 64;
+var MAX_FETCH_VALIDATOR_BYTES = 256;
 var MAX_KV_KEY_BYTES = 512;
 var MAX_SOCKET_FRAME_BYTES = 262144;
 var MAX_SOCKET_ATTACHMENT_BYTES = 2048;
@@ -589,6 +589,300 @@ var DB_RESULT_SELECTIONS = ["discard", "affectedRows", "rows"];
 var ISOLATION_REQS = ["atomicBatch", "nestedSavepoint", "consistentSnapshot"];
 var RESOLVED_SQL_TYPES = ["integer", "real", "text", "blob", "boolean", "null"];
 var INTEGER_ARITH_KINDS = ["add", "sub", "mul", "abs"];
+
+// dist/errors.js
+var KNOWN_ERROR_CODES = new Set(PLUGIN_ERROR_CODES);
+var MAX_DETAILS_BYTES = MAX_SCALAR_BYTES;
+var LIMIT_NAME = /^[A-Za-z0-9_]+$/;
+var UTF8 = new TextEncoder();
+function isCount(n) {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+}
+var LIMIT_MESSAGE_PREFIX = "limit exceeded: ";
+function limitExceededMessage(limit) {
+  return `${LIMIT_MESSAGE_PREFIX}${limit.limit} is ${limit.cap}; used ${limit.used}`;
+}
+function parseLimitExceeded(message) {
+  const start = message.indexOf(LIMIT_MESSAGE_PREFIX);
+  if (start < 0)
+    return void 0;
+  const match = /^([A-Za-z0-9_]+) is (\d+); used (\d+)/.exec(message.slice(start + LIMIT_MESSAGE_PREFIX.length));
+  if (!match)
+    return void 0;
+  const cap = Number(match[2]);
+  const used = Number(match[3]);
+  if (!Number.isSafeInteger(cap) || !Number.isSafeInteger(used))
+    return void 0;
+  return { limit: match[1] ?? "", cap, used };
+}
+function limitFromDetails(details) {
+  const { limit, cap, used } = details;
+  if (typeof limit !== "string" || !LIMIT_NAME.test(limit) || !isCount(cap) || !isCount(used)) {
+    return void 0;
+  }
+  return { limit, cap, used };
+}
+function parseDetails(text) {
+  if (text === "" || UTF8.encode(text).byteLength > MAX_DETAILS_BYTES)
+    return void 0;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return Object.freeze({ ...parsed });
+    }
+  } catch {
+  }
+  return void 0;
+}
+var PluginError = class _PluginError extends Error {
+  /** Known `PluginErrorCode` wire string, or `unknown`. */
+  code;
+  /** Raw wire code, including codes this SDK does not know. */
+  wireCode;
+  /** Structured detail object from the wire (`details` JSON), when the error carries one. */
+  details;
+  /**
+   * @param code - Wire error code.
+   * @param message - Operator-facing error text.
+   * @param details - Detail object, or its JSON text as carried on the wire.
+   */
+  constructor(code, message, details) {
+    super(message);
+    this.name = "PluginError";
+    this.wireCode = code;
+    this.code = KNOWN_ERROR_CODES.has(code) ? code : "unknown";
+    this.details = typeof details === "string" ? parseDetails(details) : details === void 0 ? void 0 : Object.freeze({ ...details });
+  }
+  /**
+   * Construct a {@link PluginError} from a Cap'n Proto / JSON wire code.
+   *
+   * Unknown codes become `unknown` on {@link PluginError.code} while
+   * {@link PluginError.wireCode} keeps the raw value.
+   *
+   * @param code - Wire error code (known or unknown).
+   * @param message - Operator-facing error text.
+   * @param details - `details` JSON text from the wire (empty when none).
+   * @returns Typed plugin error.
+   */
+  static fromWire(code, message, details = "") {
+    return new _PluginError(code, message, details);
+  }
+  /**
+   * Builds a `limit_exceeded` error whose message and `details` both carry
+   * the exceeded cap.
+   *
+   * @param limit - Exceeded cap.
+   * @returns Typed plugin error.
+   */
+  static limitExceeded(limit) {
+    return new _PluginError("limit_exceeded", limitExceededMessage(limit), { ...limit });
+  }
+  /**
+   * The exceeded cap when this is a `limit_exceeded` error.
+   *
+   * @returns The cap from `details` first, then from the canonical message;
+   * `undefined` for every other code.
+   */
+  get limit() {
+    if (this.wireCode !== "limit_exceeded")
+      return void 0;
+    return (this.details && limitFromDetails(this.details)) ?? parseLimitExceeded(this.message);
+  }
+  /**
+   * `details` as the JSON text the wire carries.
+   *
+   * @returns JSON object text, or an empty string when the error has none.
+   */
+  get detailsText() {
+    if (this.details === void 0)
+      return "";
+    try {
+      return JSON.stringify(this.details) ?? "";
+    } catch {
+      return "";
+    }
+  }
+};
+
+// dist/fetch-stream.js
+var FetchStreamRef = class {
+  id;
+  /**
+   * @param id - Registry id the host's `GET /fetch/stream?id=` names.
+   */
+  constructor(id) {
+    this.id = id;
+  }
+};
+var FETCH_STREAM_TTL_MS = 60 * 60 * 1e3;
+var MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES;
+var pending = /* @__PURE__ */ new Map();
+function sweep(now) {
+  for (const [id, entry] of pending) {
+    if (entry.expires <= now)
+      pending.delete(id);
+  }
+}
+function registerFetchStream(open, startOffset) {
+  const now = Date.now();
+  sweep(now);
+  if (pending.size >= MAX_PENDING_FETCH_STREAMS) {
+    throw PluginError.fromWire("unavailable", `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`);
+  }
+  const id = crypto.randomUUID();
+  pending.set(id, { open, startOffset, expires: now + FETCH_STREAM_TTL_MS });
+  return new FetchStreamRef(id);
+}
+async function openFetchStream(id) {
+  sweep(Date.now());
+  const entry = pending.get(id);
+  if (!entry) {
+    throw PluginError.fromWire("not_found", "no such fetched file stream");
+  }
+  pending.delete(id);
+  const value = await entry.open();
+  return bodyStream(value, entry.startOffset);
+}
+function bodyStream(value, startOffset) {
+  if (value instanceof Uint8Array) {
+    return new Response(value).body ?? emptyStream();
+  }
+  if (value instanceof Response) {
+    const begins = responseStart(value);
+    if (begins === void 0) {
+      void value.body?.cancel();
+      throw PluginError.fromWire("unavailable", `store answered HTTP ${value.status}`);
+    }
+    if (begins !== startOffset) {
+      void value.body?.cancel();
+      throw PluginError.fromWire("unavailable", `store answered from byte ${begins}, not the promised ${startOffset}`);
+    }
+    return value.body ?? emptyStream();
+  }
+  return value;
+}
+function emptyStream() {
+  return new ReadableStream({
+    start(controller) {
+      controller.close();
+    }
+  });
+}
+function parseContentRange(value) {
+  if (!value)
+    return void 0;
+  const m = /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15}|\*)$/.exec(value.trim());
+  if (!m)
+    return void 0;
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  if (end < start)
+    return void 0;
+  const total = m[3] === "*" ? void 0 : Number(m[3]);
+  if (total !== void 0 && end >= total)
+    return void 0;
+  return { start, total };
+}
+function responseStart(response) {
+  if (response.status === 200)
+    return 0;
+  if (response.status === 206) {
+    return parseContentRange(response.headers.get("content-range"))?.start;
+  }
+  return void 0;
+}
+function responseValidator(response) {
+  const etag = response.headers.get("etag");
+  const candidate = etag && !etag.startsWith("W/") ? etag : response.headers.get("last-modified") ?? void 0;
+  if (!candidate)
+    return void 0;
+  return new TextEncoder().encode(candidate).length <= MAX_FETCH_VALIDATOR_BYTES ? candidate : void 0;
+}
+function isValidFetchKey(key) {
+  return key.length >= 1 && key.length <= MAX_FETCH_KEY_BYTES && /^[a-z0-9-]+$/.test(key);
+}
+function fetchResume(params, key) {
+  return (params.resume ?? []).find((entry) => entry.key === key);
+}
+function resumableBody(params, key, url, init = {}, validator) {
+  const held = fetchResume(params, key);
+  const same = (held?.validator ?? void 0) === validator;
+  const startOffset = held && held.offset > 0 && same ? held.offset : 0;
+  const body = async () => {
+    const headers = new Headers(init.headers);
+    if (startOffset > 0) {
+      headers.set("range", `bytes=${startOffset}-`);
+      if (validator)
+        headers.set("if-range", validator);
+    }
+    return fetch(url, { ...init, headers });
+  };
+  return { startOffset, body };
+}
+function prepareFetchReply(fetched) {
+  const files = Array.isArray(fetched.files) ? fetched.files : [];
+  if (files.length > MAX_FETCHED_FILES) {
+    throw PluginError.fromWire("invalid_params", `fetch returned ${files.length} files, more than ${MAX_FETCHED_FILES}`);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const marked = files.map((file) => {
+    if (!isValidFetchKey(file.key) || seen.has(file.key)) {
+      throw PluginError.fromWire("invalid_params", `bad or repeated fetched file key ${file.key}`);
+    }
+    seen.add(file.key);
+    const { body, ...meta } = file;
+    let startOffset = file.startOffset ?? 0;
+    let size = file.size;
+    let validator = file.validator;
+    let contentType = file.contentType;
+    if (body instanceof Response) {
+      const begins = responseStart(body);
+      if (begins === void 0) {
+        void body.body?.cancel();
+        throw PluginError.fromWire("unavailable", `store answered HTTP ${body.status}`);
+      }
+      startOffset = file.startOffset ?? begins;
+      if (size === void 0) {
+        if (body.status === 206) {
+          size = parseContentRange(body.headers.get("content-range"))?.total;
+        } else {
+          const length = Number(body.headers.get("content-length") ?? NaN);
+          if (Number.isSafeInteger(length) && length >= 0)
+            size = length;
+        }
+      }
+      validator ??= responseValidator(body);
+      contentType ??= body.headers.get("content-type") ?? void 0;
+    }
+    const open = typeof body === "function" ? body : () => body;
+    const ref = registerFetchStream(open, startOffset);
+    return {
+      ...meta,
+      startOffset,
+      size,
+      validator,
+      contentType,
+      body: { fetchStream: ref.id }
+    };
+  });
+  return { ...fetched, files: marked };
+}
+function adoptFetchReply(marked, open) {
+  const files = (Array.isArray(marked?.files) ? marked.files : []).map((file) => {
+    const id = file.body?.fetchStream;
+    if (typeof id !== "string" || !id) {
+      throw PluginError.fromWire("internal", `fetched file ${file.key} has no body`);
+    }
+    return {
+      ...file,
+      body: registerFetchStream(() => open(id), file.startOffset)
+    };
+  });
+  return { ...marked, files };
+}
+
+// dist/plugin.js
+import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 
 // dist/db-capnp.js
 var WORD = 8;
@@ -1276,120 +1570,6 @@ var StructReader = class _StructReader {
       return new _StructReader(this.reader, 0, 0, 0);
     }
     return this.reader.structAt(ptr, dataWords, pointerWords);
-  }
-};
-
-// dist/errors.js
-var KNOWN_ERROR_CODES = new Set(PLUGIN_ERROR_CODES);
-var MAX_DETAILS_BYTES = MAX_SCALAR_BYTES;
-var LIMIT_NAME = /^[A-Za-z0-9_]+$/;
-var UTF8 = new TextEncoder();
-function isCount(n) {
-  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-}
-var LIMIT_MESSAGE_PREFIX = "limit exceeded: ";
-function limitExceededMessage(limit) {
-  return `${LIMIT_MESSAGE_PREFIX}${limit.limit} is ${limit.cap}; used ${limit.used}`;
-}
-function parseLimitExceeded(message) {
-  const start = message.indexOf(LIMIT_MESSAGE_PREFIX);
-  if (start < 0)
-    return void 0;
-  const match = /^([A-Za-z0-9_]+) is (\d+); used (\d+)/.exec(message.slice(start + LIMIT_MESSAGE_PREFIX.length));
-  if (!match)
-    return void 0;
-  const cap = Number(match[2]);
-  const used = Number(match[3]);
-  if (!Number.isSafeInteger(cap) || !Number.isSafeInteger(used))
-    return void 0;
-  return { limit: match[1] ?? "", cap, used };
-}
-function limitFromDetails(details) {
-  const { limit, cap, used } = details;
-  if (typeof limit !== "string" || !LIMIT_NAME.test(limit) || !isCount(cap) || !isCount(used)) {
-    return void 0;
-  }
-  return { limit, cap, used };
-}
-function parseDetails(text) {
-  if (text === "" || UTF8.encode(text).byteLength > MAX_DETAILS_BYTES)
-    return void 0;
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return Object.freeze({ ...parsed });
-    }
-  } catch {
-  }
-  return void 0;
-}
-var PluginError = class _PluginError extends Error {
-  /** Known `PluginErrorCode` wire string, or `unknown`. */
-  code;
-  /** Raw wire code, including codes this SDK does not know. */
-  wireCode;
-  /** Structured detail object from the wire (`details` JSON), when the error carries one. */
-  details;
-  /**
-   * @param code - Wire error code.
-   * @param message - Operator-facing error text.
-   * @param details - Detail object, or its JSON text as carried on the wire.
-   */
-  constructor(code, message, details) {
-    super(message);
-    this.name = "PluginError";
-    this.wireCode = code;
-    this.code = KNOWN_ERROR_CODES.has(code) ? code : "unknown";
-    this.details = typeof details === "string" ? parseDetails(details) : details === void 0 ? void 0 : Object.freeze({ ...details });
-  }
-  /**
-   * Construct a {@link PluginError} from a Cap'n Proto / JSON wire code.
-   *
-   * Unknown codes become `unknown` on {@link PluginError.code} while
-   * {@link PluginError.wireCode} keeps the raw value.
-   *
-   * @param code - Wire error code (known or unknown).
-   * @param message - Operator-facing error text.
-   * @param details - `details` JSON text from the wire (empty when none).
-   * @returns Typed plugin error.
-   */
-  static fromWire(code, message, details = "") {
-    return new _PluginError(code, message, details);
-  }
-  /**
-   * Builds a `limit_exceeded` error whose message and `details` both carry
-   * the exceeded cap.
-   *
-   * @param limit - Exceeded cap.
-   * @returns Typed plugin error.
-   */
-  static limitExceeded(limit) {
-    return new _PluginError("limit_exceeded", limitExceededMessage(limit), { ...limit });
-  }
-  /**
-   * The exceeded cap when this is a `limit_exceeded` error.
-   *
-   * @returns The cap from `details` first, then from the canonical message;
-   * `undefined` for every other code.
-   */
-  get limit() {
-    if (this.wireCode !== "limit_exceeded")
-      return void 0;
-    return (this.details && limitFromDetails(this.details)) ?? parseLimitExceeded(this.message);
-  }
-  /**
-   * `details` as the JSON text the wire carries.
-   *
-   * @returns JSON object text, or an empty string when the error has none.
-   */
-  get detailsText() {
-    if (this.details === void 0)
-      return "";
-    try {
-      return JSON.stringify(this.details) ?? "";
-    } catch {
-      return "";
-    }
   }
 };
 
@@ -3720,69 +3900,61 @@ var FetchTitleParamsCodec = {
     s.setText(0, v.pluginDataDir ?? "");
     s.setText(1, v.accountId ?? "");
     s.setText(2, v.titleId ?? "");
-    s.setText(3, v.cacheDir ?? "");
     if (v.credentials !== void 0) {
-      s.setData(4, v.credentials ?? EMPTY_BYTES);
+      s.setData(3, v.credentials ?? EMPTY_BYTES);
     }
     if (v.sourceConfig != null) {
-      ExtensibleConfigCodec.write(s.initStruct(5, 1, 2), v.sourceConfig, caps);
+      ExtensibleConfigCodec.write(s.initStruct(4, 1, 2), v.sourceConfig, caps);
     }
     if (v.fetch != null) {
-      FetchOptionsCodec.write(s.initStruct(6, 1, 4), v.fetch, caps);
+      FetchOptionsCodec.write(s.initStruct(5, 1, 4), v.fetch, caps);
     }
     s.setBool(0, v.refreshKeptElsewhere ?? false);
+    {
+      const list = v.resume ?? [];
+      const items = s.initStructList(6, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        FetchResumeCodec.write(items[i], list[i], caps);
+      }
+    }
   },
   read(s, caps) {
     const out = {
       pluginDataDir: s.getText(0),
       accountId: s.getText(1),
       titleId: s.getText(2),
-      cacheDir: s.getText(3),
-      sourceConfig: ExtensibleConfigCodec.read(s.getStruct(5, 1, 2), caps),
-      fetch: FetchOptionsCodec.read(s.getStruct(6, 1, 4), caps),
-      refreshKeptElsewhere: s.getBool(0)
+      sourceConfig: ExtensibleConfigCodec.read(s.getStruct(4, 1, 2), caps),
+      fetch: FetchOptionsCodec.read(s.getStruct(5, 1, 4), caps),
+      refreshKeptElsewhere: s.getBool(0),
+      resume: s.getStructList(6, 1, 2).map((item) => FetchResumeCodec.read(item, caps))
     };
-    const credentialsValue = s.getData(4);
+    const credentialsValue = s.getData(3);
     if (!(credentialsValue.length === 0)) {
       out.credentials = credentialsValue;
     }
     return out;
   }
 };
-var FetchedFileCodec = {
-  dataWords: 2,
-  pointerCount: 3,
+var FetchResumeCodec = {
+  dataWords: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     void caps;
-    s.setText(0, v.path ?? "");
-    s.setUint16(0, ord(FETCHED_FILE_ROLES, v.role ?? FETCHED_FILE_ROLES[0], "FetchedFileRole"));
-    if (v.contentType !== void 0) {
-      s.setText(1, v.contentType ?? "");
-    }
-    if (v.title !== void 0) {
-      s.setText(2, v.title ?? "");
-    }
-    if (v.durationMs !== void 0) {
-      s.setUint64(1, BigInt(v.durationMs ?? 0));
+    s.setText(0, v.key ?? "");
+    s.setUint64(0, BigInt(v.offset ?? 0));
+    if (v.validator !== void 0) {
+      s.setText(1, v.validator ?? "");
     }
   },
   read(s, caps) {
     void caps;
     const out = {
-      path: s.getText(0),
-      role: fromOrd(FETCHED_FILE_ROLES, s.getUint16(0), "FetchedFileRole")
+      key: s.getText(0),
+      offset: Number(s.getUint64(0))
     };
-    const contentTypeValue = s.getText(1);
-    if (!(contentTypeValue === "")) {
-      out.contentType = contentTypeValue;
-    }
-    const titleValue = s.getText(2);
-    if (!(titleValue === "")) {
-      out.title = titleValue;
-    }
-    const durationMsValue = Number(s.getUint64(1));
-    if (!(durationMsValue === 0)) {
-      out.durationMs = durationMsValue;
+    const validatorValue = s.getText(1);
+    if (!(validatorValue === "")) {
+      out.validator = validatorValue;
     }
     return out;
   }
@@ -3801,84 +3973,6 @@ var ChapterMarkerCodec = {
       title: s.getText(0),
       startMs: Number(s.getUint64(0))
     };
-  }
-};
-var PlainFetchCodec = {
-  dataWords: 1,
-  pointerCount: 4,
-  write(s, v, caps) {
-    s.setUint16(0, ord(MEDIA_KINDS, v.mediaKind ?? MEDIA_KINDS[0], "MediaKind"));
-    {
-      const list = v.files ?? [];
-      const items = s.initStructList(0, list.length, 2, 3);
-      for (let i = 0; i < items.length; i++) {
-        FetchedFileCodec.write(items[i], list[i], caps);
-      }
-    }
-    {
-      const list = v.chapters ?? [];
-      const items = s.initStructList(1, list.length, 1, 1);
-      for (let i = 0; i < items.length; i++) {
-        ChapterMarkerCodec.write(items[i], list[i], caps);
-      }
-    }
-    if (v.pdfUrl !== void 0) {
-      s.setText(2, v.pdfUrl ?? "");
-    }
-    if (v.refreshedCredentials !== void 0) {
-      s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
-    }
-    s.setUint16(1, ord(CHAPTER_KINDS, v.chapterKind ?? CHAPTER_KINDS[0], "ChapterKind"));
-  },
-  read(s, caps) {
-    const out = {
-      mediaKind: fromOrd(MEDIA_KINDS, s.getUint16(0), "MediaKind"),
-      files: s.getStructList(0, 2, 3).map((item) => FetchedFileCodec.read(item, caps)),
-      chapters: s.getStructList(1, 1, 1).map((item) => ChapterMarkerCodec.read(item, caps)),
-      chapterKind: fromOrd(CHAPTER_KINDS, s.getUint16(1), "ChapterKind")
-    };
-    const pdfUrlValue = s.getText(2);
-    if (!(pdfUrlValue === "")) {
-      out.pdfUrl = pdfUrlValue;
-    }
-    const refreshedCredentialsValue = s.getData(3);
-    if (!(refreshedCredentialsValue.length === 0)) {
-      out.refreshedCredentials = refreshedCredentialsValue;
-    }
-    return out;
-  }
-};
-var FetchTitleReplyCodec = {
-  dataWords: 1,
-  pointerCount: 1,
-  write(s, v, caps) {
-    switch (v.kind) {
-      case "ok":
-        s.setUint16(0, 0);
-        if (v.value != null) {
-          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
-        }
-        break;
-      case "err":
-        s.setUint16(0, 1);
-        if (v.value != null) {
-          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
-        }
-        break;
-      default:
-        throw unknownUnion("FetchTitleReply", v.kind);
-    }
-  },
-  read(s, caps) {
-    const disc = s.getUint16(0);
-    switch (disc) {
-      case 0:
-        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
-      case 1:
-        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
-      default:
-        throw unknownUnion("FetchTitleReply", disc);
-    }
   }
 };
 var SourceAccountsCodec = {
@@ -7130,6 +7224,143 @@ var EventAckParamsCodec = {
     return {
       externalUserIds: s.getTextList(0)
     };
+  }
+};
+var FetchedStreamCodec = {
+  dataWords: 4,
+  pointerCount: 5,
+  write(s, v, caps) {
+    s.setText(0, v.key ?? "");
+    s.setUint16(0, ord(FETCHED_FILE_ROLES, v.role ?? FETCHED_FILE_ROLES[0], "FetchedFileRole"));
+    if (v.contentType !== void 0) {
+      s.setText(1, v.contentType ?? "");
+    }
+    if (v.title !== void 0) {
+      s.setText(2, v.title ?? "");
+    }
+    if (v.durationMs !== void 0) {
+      s.setUint64(1, BigInt(v.durationMs ?? 0));
+    }
+    if (v.size !== void 0) {
+      s.setUint64(2, BigInt(v.size ?? 0));
+    }
+    s.setUint64(3, BigInt(v.startOffset ?? 0));
+    if (v.body != null) {
+      s.setCap(3, caps.exportCap(v.body));
+    }
+    if (v.validator !== void 0) {
+      s.setText(4, v.validator ?? "");
+    }
+  },
+  read(s, caps) {
+    const out = {
+      key: s.getText(0),
+      role: fromOrd(FETCHED_FILE_ROLES, s.getUint16(0), "FetchedFileRole"),
+      startOffset: Number(s.getUint64(3))
+    };
+    const contentTypeValue = s.getText(1);
+    if (!(contentTypeValue === "")) {
+      out.contentType = contentTypeValue;
+    }
+    const titleValue = s.getText(2);
+    if (!(titleValue === "")) {
+      out.title = titleValue;
+    }
+    const durationMsValue = Number(s.getUint64(1));
+    if (!(durationMsValue === 0)) {
+      out.durationMs = durationMsValue;
+    }
+    const sizeValue = Number(s.getUint64(2));
+    if (!(sizeValue === 0)) {
+      out.size = sizeValue;
+    }
+    const bodyValue = caps.importCap(s.getCapIndex(3));
+    if (!(bodyValue == null)) {
+      out.body = bodyValue;
+    }
+    const validatorValue = s.getText(4);
+    if (!(validatorValue === "")) {
+      out.validator = validatorValue;
+    }
+    return out;
+  }
+};
+var PlainFetchCodec = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    s.setUint16(0, ord(MEDIA_KINDS, v.mediaKind ?? MEDIA_KINDS[0], "MediaKind"));
+    {
+      const list = v.files ?? [];
+      const items = s.initStructList(0, list.length, 4, 5);
+      for (let i = 0; i < items.length; i++) {
+        FetchedStreamCodec.write(items[i], list[i], caps);
+      }
+    }
+    {
+      const list = v.chapters ?? [];
+      const items = s.initStructList(1, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        ChapterMarkerCodec.write(items[i], list[i], caps);
+      }
+    }
+    if (v.pdfUrl !== void 0) {
+      s.setText(2, v.pdfUrl ?? "");
+    }
+    if (v.refreshedCredentials !== void 0) {
+      s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+    s.setUint16(1, ord(CHAPTER_KINDS, v.chapterKind ?? CHAPTER_KINDS[0], "ChapterKind"));
+  },
+  read(s, caps) {
+    const out = {
+      mediaKind: fromOrd(MEDIA_KINDS, s.getUint16(0), "MediaKind"),
+      files: s.getStructList(0, 4, 5).map((item) => FetchedStreamCodec.read(item, caps)),
+      chapters: s.getStructList(1, 1, 1).map((item) => ChapterMarkerCodec.read(item, caps)),
+      chapterKind: fromOrd(CHAPTER_KINDS, s.getUint16(1), "ChapterKind")
+    };
+    const pdfUrlValue = s.getText(2);
+    if (!(pdfUrlValue === "")) {
+      out.pdfUrl = pdfUrlValue;
+    }
+    const refreshedCredentialsValue = s.getData(3);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    return out;
+  }
+};
+var FetchTitleReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("FetchTitleReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("FetchTitleReply", disc);
+    }
   }
 };
 var DbValueCodec = {
@@ -12461,7 +12692,19 @@ var METHODS = {
   ContentSource: {
     login: withParams("storefront", "login", ContentSourceLoginParamsCodec, ContentSourceLoginResultsCodec, okPass),
     scan: withParams("storefront", "scan", ContentSourceScanParamsCodec, ContentSourceScanResultsCodec, okPass),
-    fetchTitle: withParams("storefront", "fetchTitle", ContentSourceFetchTitleParamsCodec, ContentSourceFetchTitleResultsCodec, okPass),
+    fetchTitle: spec({
+      params: ContentSourceFetchTitleParamsCodec,
+      results: ContentSourceFetchTitleResultsCodec,
+      stub: "storefront",
+      call: async (s, p, cx) => {
+        const marked = await named(s, cx.host.bindContext(cx.ctx), "fetchTitle", [
+          p.params
+        ]);
+        const opener = {};
+        return adoptFetchReply(marked, async (id) => await named(s, opener, "openFetchStream", [id]));
+      },
+      ok: okPass
+    }),
     listAccounts: withoutParams("storefront", "listAccounts", ContentSourceListAccountsParamsCodec, ContentSourceListAccountsResultsCodec, (value) => okValue({ accounts: asList(value) })),
     loginStart: withParams("storefront", "loginStart", ContentSourceLoginStartParamsCodec, ContentSourceLoginStartResultsCodec, okPass),
     loginComplete: withParams("storefront", "loginComplete", ContentSourceLoginCompleteParamsCodec, ContentSourceLoginCompleteResultsCodec, okPass),
@@ -12833,6 +13076,10 @@ function requestCapTable(caps, host, stop) {
 function replyCapTable(caps) {
   return {
     exportCap(value) {
+      if (value instanceof FetchStreamRef) {
+        caps.push({ kind: "fetchStream", id: value.id });
+        return caps.length - 1;
+      }
       if (typeof value !== "string" || !value) {
         throw PluginError.fromWire("internal", "reply capability is not an isolate object id");
       }
@@ -14659,6 +14906,24 @@ var STOREFRONT_METHODS = Object.freeze([
 var StorefrontEntrypoint = class extends NamedEntrypoint {
   static bookclerkMethods = STOREFRONT_METHODS;
   /**
+   * Adapter dispatch with the streamed fetch hand-off: a `fetchTitle` reply's
+   * bodies stay in this isolate behind markers, and `openFetchStream` opens
+   * one when the host reads that file.
+   *
+   * @param context - Granted bindings for this invocation.
+   * @param method - Method name from the static allowlist, or `openFetchStream`.
+   * @param args - Method arguments.
+   * @returns Method result.
+   * @internal
+   */
+  async bookclerkInvoke(context, method, ...args) {
+    if (method === "openFetchStream") {
+      return openFetchStream(String(args[0] ?? ""));
+    }
+    const result = await super.bookclerkInvoke(context, method, ...args);
+    return method === "fetchTitle" ? prepareFetchReply(result) : result;
+  }
+  /**
    * Password or one-shot OAuth login. The host seals
    * `LoginResult.credentials` into `encrypted_secrets`.
    *
@@ -14686,10 +14951,15 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
     return Promise.reject(unsupported("scan"));
   }
   /**
-   * Fetches one title into `params.cacheDir` and returns plain media paths.
+   * Fetches one title and returns its plain (DRM-free) files with streamed
+   * bodies, the way a Worker returns a `Response`. The host drains each body
+   * into its own cache, one file at a time, in list order; a body given as a
+   * function is called only when the host reads that file. On a retry,
+   * `params.resume` says how much of each file the host already holds (see
+   * {@link resumableBody}).
    *
-   * @param _params - Title identifiers, credentials, fetch options.
-   * @returns Plain media parts plus metadata.
+   * @param _params - Title identifiers, credentials, fetch options, resume offsets.
+   * @returns The files plus chapters and other metadata.
    */
   fetchTitle(_params) {
     return Promise.reject(unsupported("fetchTitle"));
@@ -16786,6 +17056,16 @@ function createInvocationAdapter() {
       }
     }
     /**
+     * `GET /fetch/stream` route: opens one file body a `fetchTitle` reply
+     * handed back. Each id opens once.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     * @returns The body stream.
+     */
+    async openFetchStream(id) {
+      return { body: await openFetchStream(String(id ?? "")) };
+    }
+    /**
      * `/source/open` route → `storage.get`.
      *
      * @param ctx - Granted context.
@@ -17944,12 +18224,12 @@ function readState(value) {
   if (typeof value !== "object" || value === null)
     return null;
   const v = value;
-  const pending = v["pending"];
-  if (typeof v["feed"] !== "string" || v["feed"] === "" || !Number.isSafeInteger(v["nextSeq"]) || !Array.isArray(pending)) {
+  const pending2 = v["pending"];
+  if (typeof v["feed"] !== "string" || v["feed"] === "" || !Number.isSafeInteger(v["nextSeq"]) || !Array.isArray(pending2)) {
     return null;
   }
   const pages = [];
-  for (const page of pending) {
+  for (const page of pending2) {
     if (typeof page !== "object" || page === null)
       return null;
     const p = page;
@@ -18272,6 +18552,7 @@ export {
   FEATURE_STORAGE_MOVE,
   FEATURE_STORAGE_MOVE_MANY,
   FEATURE_STREAMS,
+  FETCH_STREAM_TTL_MS,
   GUEST_READ_ONLY_REPLAY_PAYLOAD,
   GUEST_RECEIPT_CLAIM_LOST,
   GUEST_RECEIPT_RESULT_LOST,
@@ -18289,6 +18570,7 @@ export {
   MAX_HOST_KEY_BYTES,
   MAX_LIST_PAGE,
   MAX_OBJECT_KEY_BYTES,
+  MAX_PENDING_FETCH_STREAMS,
   MAX_PLUGIN_MIGRATION_OPS,
   MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
   MAX_PLUGIN_MIGRATION_TOTAL_OPS,
@@ -18352,11 +18634,13 @@ export {
   executeAdapterBatchStreamed,
   executeReplyToD1Results,
   executeStreamLimits,
+  fetchResume,
   fromBridgeJson,
   guestBatchIsReadOnly,
   guestReceiptFinalizeStatements,
   guestReplayPayload,
   invocationOf,
+  isValidFetchKey,
   jobOutcomeFor,
   jsonPayload,
   orderChanges,
@@ -18370,6 +18654,8 @@ export {
   rawStreamCeiling,
   requireDisjointPrefixes,
   requirePluginMigrationRegistration,
+  responseValidator,
+  resumableBody,
   runAdapterBatch,
   scanPage,
   schemaMigrationOp,

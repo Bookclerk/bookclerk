@@ -20,7 +20,7 @@
  * types for `tsc` and for the trusted adapter isolate.
  */
 
-import { openFetchStream, type StreamedFetch } from "./fetch-stream.js";
+import { openFetchStream, prepareFetchReply, type StreamedFetch } from "./fetch-stream.js";
 import "./cloudflare-workers.d.ts";
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 import {
@@ -2500,6 +2500,29 @@ export class StorefrontEntrypoint<
   Env extends BookclerkEnv = BookclerkEnv,
 > extends NamedEntrypoint<Env> {
   static override bookclerkMethods = STOREFRONT_METHODS;
+
+  /**
+   * Adapter dispatch with the streamed fetch hand-off: a `fetchTitle` reply's
+   * bodies stay in this isolate behind markers, and `openFetchStream` opens
+   * one when the host reads that file.
+   *
+   * @param context - Granted bindings for this invocation.
+   * @param method - Method name from the static allowlist, or `openFetchStream`.
+   * @param args - Method arguments.
+   * @returns Method result.
+   * @internal
+   */
+  override async bookclerkInvoke(
+    context: GrantedContext,
+    method: string,
+    ...args: unknown[]
+  ): Promise<unknown> {
+    if (method === "openFetchStream") {
+      return openFetchStream(String(args[0] ?? ""));
+    }
+    const result = await super.bookclerkInvoke(context, method, ...args);
+    return method === "fetchTitle" ? prepareFetchReply(result as StreamedFetch) : result;
+  }
 
   /**
    * Password or one-shot OAuth login. The host seals

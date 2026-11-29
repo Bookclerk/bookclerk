@@ -169,6 +169,35 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
   }
 }
 
+// Across the storefront/adapter boundary only plain markers travel; the
+// adapter opens the storefront's body through the callback on first read.
+{
+  fs.clearFetchStreams();
+  const marked = fs.prepareFetchReply({
+    ...base,
+    files: [{ key: "whole", role: "whole", size: 3, body: () => text("abc") }],
+  });
+  const crossed = structuredClone(marked);
+  assert.deepEqual(Object.keys(crossed.files[0].body), ["fetchStream"]);
+  const opened = [];
+  const wire = fs.adoptFetchReply(crossed, async (id) => {
+    opened.push(id);
+    return fs.openFetchStream(id);
+  });
+  assert.equal(opened.length, 0, "nothing opens before the host reads");
+  const stream = await fs.openFetchStream(wire.files[0].body.id);
+  assert.equal(await new Response(stream).text(), "abc");
+  assert.deepEqual(opened, [crossed.files[0].body.fetchStream]);
+  assert.throws(
+    () =>
+      fs.adoptFetchReply(
+        { ...base, files: [{ key: "x", role: "part", body: {} }] },
+        async () => null,
+      ),
+    /has no body/,
+  );
+}
+
 // The registry is bounded.
 {
   fs.clearFetchStreams();

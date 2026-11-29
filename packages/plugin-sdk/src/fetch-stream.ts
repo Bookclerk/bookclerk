@@ -293,17 +293,34 @@ export function resumableBody(
 }
 
 /**
- * Turns a storefront's streamed fetch into the wire reply, registering each
- * body. A `Response` body fills in `startOffset`, `size`, `validator` and
- * `contentType` the file left out.
+ * A registered body as it crosses from the storefront entrypoint to the
+ * adapter: the author isolate keeps the body and hands back its id.
  *
- * @param fetched - What `fetchTitle` returned.
- * @returns The reply, each `body` a {@link FetchStreamRef}.
- * @throws {PluginError} `invalid_params` for a bad or repeated key, too
- *   many files, or a `Response` that is not a body.
  * @internal
  */
-export function toWireFetch(fetched: StreamedFetch): PlainFetch {
+export interface FetchStreamMarker {
+  /** Registry id in the storefront's isolate. */
+  fetchStream: string;
+}
+
+/** A fetch reply whose bodies are {@link FetchStreamMarker}s. */
+export interface MarkedFetch extends Omit<PlainFetch, "files"> {
+  /** The files, bodies replaced by markers. */
+  files: Array<Omit<FetchedStream, "body"> & { body: FetchStreamMarker }>;
+}
+
+/**
+ * Storefront side: checks a streamed fetch, registers each body in this
+ * isolate and replaces it with a marker. A `Response` body fills in
+ * `startOffset`, `size`, `validator` and `contentType` the file left out.
+ *
+ * @param fetched - What `fetchTitle` returned.
+ * @returns The reply with markers.
+ * @throws {PluginError} `invalid_params` for a bad or repeated key or too
+ *   many files; `unavailable` for a `Response` that is not a body.
+ * @internal
+ */
+export function prepareFetchReply(fetched: StreamedFetch): MarkedFetch {
   const files = Array.isArray(fetched.files) ? fetched.files : [];
   if (files.length > MAX_FETCHED_FILES) {
     throw PluginError.fromWire(
@@ -312,7 +329,7 @@ export function toWireFetch(fetched: StreamedFetch): PlainFetch {
     );
   }
   const seen = new Set<string>();
-  const wire: FetchedStream[] = files.map((file) => {
+  const marked = files.map((file) => {
     if (!isValidFetchKey(file.key) || seen.has(file.key)) {
       throw PluginError.fromWire("invalid_params", `bad or repeated fetched file key ${file.key}`);
     }
@@ -341,16 +358,60 @@ export function toWireFetch(fetched: StreamedFetch): PlainFetch {
       contentType ??= body.headers.get("content-type") ?? undefined;
     }
     const open = typeof body === "function" ? body : (): FetchBodyValue => body;
+    const ref = registerFetchStream(open, startOffset);
     return {
       ...meta,
       startOffset,
       size,
       validator,
       contentType,
-      body: registerFetchStream(open, startOffset) as unknown as FetchedStream["body"],
+      body: { fetchStream: ref.id },
     };
   });
-  return { ...fetched, files: wire };
+  return { ...fetched, files: marked };
+}
+
+/**
+ * Adapter side: turns a marked reply into the wire reply, registering one
+ * adapter-side body per file that opens the storefront's body through
+ * `open` on the host's first read.
+ *
+ * @param marked - The storefront's marked reply.
+ * @param open - Opens one storefront-side body by its marker id.
+ * @returns The reply, each `body` a {@link FetchStreamRef}.
+ * @throws {PluginError} `internal` when a file carries no marker.
+ * @internal
+ */
+export function adoptFetchReply(
+  marked: MarkedFetch,
+  open: (id: string) => Promise<ReadableStream<Uint8Array>>,
+): PlainFetch {
+  const files = (Array.isArray(marked?.files) ? marked.files : []).map((file) => {
+    const id = file.body?.fetchStream;
+    if (typeof id !== "string" || !id) {
+      throw PluginError.fromWire("internal", `fetched file ${file.key} has no body`);
+    }
+    return {
+      ...file,
+      body: registerFetchStream(
+        () => open(id),
+        file.startOffset,
+      ) as unknown as FetchedStream["body"],
+    };
+  });
+  return { ...marked, files };
+}
+
+/**
+ * Both sides in one isolate (tests and the testkit): checks, registers and
+ * returns the wire reply.
+ *
+ * @param fetched - What `fetchTitle` returned.
+ * @returns The wire reply.
+ * @internal
+ */
+export function toWireFetch(fetched: StreamedFetch): PlainFetch {
+  return adoptFetchReply(prepareFetchReply(fetched), openFetchStream);
 }
 
 /**

@@ -1,0 +1,159 @@
+"""Streamed fetchTitle bodies: markers, Response metadata, resume, the drain."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from bookclerk_plugin_sdk import fetch_stream as fs
+from bookclerk_plugin_sdk.testkit import drain_fetch
+from bookclerk_plugin_sdk.workerd import PluginError
+
+BASE: dict[str, Any] = {"mediaKind": "audio", "chapters": [], "chapterKind": "tracks"}
+
+
+class FakeResponse:
+    """A response-like object: status, headers and bytes body."""
+
+    def __init__(self, body: bytes, status: int = 200, headers: dict[str, str] | None = None):
+        self.body = body
+        self.status = status
+        self.headers = {k.lower(): v for k, v in (headers or {}).items()}
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+def setup_function() -> None:
+    fs.clear_fetch_streams()
+
+
+def test_bodies_drain_in_order_and_lazy_ones_wait() -> None:
+    calls: list[int] = []
+
+    async def cover() -> FakeResponse:
+        calls.append(1)
+        return FakeResponse(b"jpeg")
+
+    out = run(
+        drain_fetch(
+            {
+                **BASE,
+                "files": [
+                    {"key": "part-0001", "role": "part", "body": b"one"},
+                    {"key": "cover", "role": "cover", "body": cover},
+                ],
+            }
+        )
+    )
+    assert [(f.key, f.data) for f in out.files] == [("part-0001", b"one"), ("cover", b"jpeg")]
+    assert calls == [1]
+
+
+def test_markers_are_plain_and_open_once() -> None:
+    marked = fs.prepare_fetch_reply(
+        {**BASE, "files": [{"key": "whole", "role": "whole", "body": b"x"}]}
+    )
+    body = marked["files"][0]["body"]
+    assert list(body) == ["fetchStream"]
+    assert run(fs.open_fetch_stream(body["fetchStream"])) == b"x"
+    with pytest.raises(PluginError, match="no such fetched file stream"):
+        run(fs.open_fetch_stream(body["fetchStream"]))
+
+
+def test_a_206_response_sets_offset_size_and_validator() -> None:
+    response = FakeResponse(
+        b"world",
+        206,
+        {"Content-Range": "bytes 6-10/11", "ETag": '"v1"', "Content-Type": "audio/mpeg"},
+    )
+    marked = fs.prepare_fetch_reply(
+        {**BASE, "files": [{"key": "whole", "role": "whole", "body": response}]}
+    )
+    file = marked["files"][0]
+    assert (file["startOffset"], file["size"], file["validator"], file["contentType"]) == (
+        6,
+        11,
+        '"v1"',
+        "audio/mpeg",
+    )
+
+
+def test_bad_keys_and_failures_are_refused() -> None:
+    for files in (
+        [{"key": "Part 1", "role": "part", "body": b""}],
+        [{"key": "a", "role": "part", "body": b""}, {"key": "a", "role": "part", "body": b""}],
+        [{"key": f"p-{i}", "role": "part", "body": b""} for i in range(1025)],
+        [{"key": "a", "role": "part", "body": FakeResponse(b"", 404)}],
+    ):
+        with pytest.raises(PluginError):
+            fs.prepare_fetch_reply({**BASE, "files": files})
+    assert fs.is_valid_fetch_key("x" * 64)
+    assert not fs.is_valid_fetch_key("x" * 65)
+
+
+def test_a_cut_drain_resumes_at_the_cut() -> None:
+    full = b"0123456789"
+    seen: list[str | None] = []
+
+    async def fake_fetch(_url: str, headers: dict[str, str]) -> FakeResponse:
+        rng = headers.get("range")
+        seen.append(rng)
+        if rng:
+            start = int(rng.removeprefix("bytes=").rstrip("-"))
+            return FakeResponse(full[start:], 206, {"content-range": f"bytes {start}-9/10"})
+        return FakeResponse(full)
+
+    params: dict[str, Any] = {"titleId": "t", "resume": []}
+    first = run(
+        drain_fetch(
+            {
+                **BASE,
+                "files": [
+                    {
+                        "key": "whole",
+                        "role": "whole",
+                        **fs.resumable_body(params, "whole", "u", fetch=fake_fetch),
+                    }
+                ],
+            },
+            cut=("whole", 4),
+        )
+    )
+    assert first.cut_at == "whole"
+    assert first.resume == [{"key": "whole", "offset": 4}]
+    retry = {"titleId": "t", "resume": first.resume}
+    second = run(
+        drain_fetch(
+            {
+                **BASE,
+                "files": [
+                    {
+                        "key": "whole",
+                        "role": "whole",
+                        **fs.resumable_body(retry, "whole", "u", fetch=fake_fetch),
+                    }
+                ],
+            }
+        )
+    )
+    assert second.files[0].start_offset == 4
+    assert first.files[0].data + second.files[0].data == full
+    assert seen == [None, "bytes=4-"]
+    changed = fs.resumable_body(
+        {"resume": [{"key": "whole", "offset": 4, "validator": '"old"'}]},
+        "whole",
+        "u",
+        validator='"new"',
+    )
+    assert changed["startOffset"] == 0
+
+
+def test_the_registry_is_bounded() -> None:
+    for _ in range(fs.MAX_PENDING_FETCH_STREAMS):
+        fs.register_fetch_stream(lambda: b"")
+    with pytest.raises(PluginError, match="waiting for the host"):
+        fs.register_fetch_stream(lambda: b"")

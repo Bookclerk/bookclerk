@@ -49,6 +49,7 @@ SDK_PY_SIBLING_MODULES = (
     ("bookclerk_plugin_sdk/scan_page.py", "scan_page.py", "sdk-scan-page.py"),
     ("bookclerk_plugin_sdk/object_store.py", "object_store.py", "sdk-object-store.py"),
     ("bookclerk_plugin_sdk/tcp.py", "tcp.py", "sdk-tcp.py"),
+    ("bookclerk_plugin_sdk/fetch_stream.py", "fetch_stream.py", "sdk-fetch-stream.py"),
 )
 """SDK modules ``workerd.py`` imports inside the isolate, injected beside it,
 plus ``scan_page.py``, ``object_store.py`` and ``tcp.py``, which authors import

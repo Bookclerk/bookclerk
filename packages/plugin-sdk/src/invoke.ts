@@ -12,7 +12,7 @@
  * @module
  */
 
-import { FetchStreamRef, type StreamedFetch, toWireFetch } from "./fetch-stream.js";
+import { FetchStreamRef, type MarkedFetch, adoptFetchReply } from "./fetch-stream.js";
 import type { CapTable } from "./db-capnp.js";
 import { MAX_BATCH_KEYS, MAX_SCALAR_BYTES } from "./abi.js";
 import { PluginError } from "./errors.js";
@@ -711,13 +711,25 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceScanResultsCodec,
       okPass,
     ),
-    fetchTitle: withParams(
-      "storefront",
-      "fetchTitle",
-      W.ContentSourceFetchTitleParamsCodec,
-      W.ContentSourceFetchTitleResultsCodec,
-      (value) => okValue(toWireFetch(value as StreamedFetch)),
-    ),
+    fetchTitle: spec<W.ContentSourceFetchTitleParams, W.ContentSourceFetchTitleResults["result"]>({
+      params: W.ContentSourceFetchTitleParamsCodec,
+      results: W.ContentSourceFetchTitleResultsCodec,
+      stub: "storefront",
+      call: async (s, p, cx) => {
+        const marked = (await named(s, cx.host.bindContext(cx.ctx), "fetchTitle", [
+          p.params,
+        ])) as MarkedFetch;
+        // Each body opens later, when the host reads that file, through the
+        // storefront's own `openFetchStream`; it needs no granted bindings.
+        const opener = {} as GrantedContext;
+        return adoptFetchReply(
+          marked,
+          async (id) =>
+            (await named(s, opener, "openFetchStream", [id])) as ReadableStream<Uint8Array>,
+        );
+      },
+      ok: okPass,
+    }),
     listAccounts: withoutParams(
       "storefront",
       "listAccounts",

@@ -51,7 +51,10 @@ function authorize(request, env) {
 }
 
 function errJson(id, code, message, status) {
-  return Response.json({ id: id ?? null, error: { code, message } }, { status: status ?? 200 });
+  return Response.json(
+    { id: id ?? null, error: { code, message } },
+    { status: status ?? 200 },
+  );
 }
 
 function catchErr(err) {
@@ -61,7 +64,12 @@ function catchErr(err) {
       : err && typeof err === "object" && typeof err.code === "string"
         ? err.code
         : "internal";
-  const message = err instanceof Error ? err.message : typeof err === "string" ? err : String(err);
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : String(err);
   return { code, message };
 }
 
@@ -131,11 +139,7 @@ function fromBridgeJson(value) {
   for (const [key, inner] of Object.entries(value)) {
     if (BYTES_FIELDS.has(key) && typeof inner === "string") {
       out[key] = base64ToBytes(inner);
-    } else if (
-      BYTES_FIELDS.has(key) &&
-      Array.isArray(inner) &&
-      inner.every((n) => typeof n === "number")
-    ) {
+    } else if (BYTES_FIELDS.has(key) && Array.isArray(inner) && inner.every((n) => typeof n === "number")) {
       out[key] = Uint8Array.from(inner);
     } else {
       out[key] = fromBridgeJson(inner);
