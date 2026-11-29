@@ -438,8 +438,10 @@ cursor issued for one `sort` is refused under another.
 
 The same refresh writes the work's filter values to
 `library_work_facets`: its authors and narrators (from credits and
-listings), series, genres (the work's and listings' categories, split on
-commas, semicolons and bars), publishers, the storefronts it is held
+listings), series, genres (the work's and listings' categories, split by
+`genre_labels`: on `;`, `|` and `>` when the text holds any of them,
+so a store category such as *Mystery, Thriller & Suspense* stays one
+genre, otherwise on commas), publishers, the storefronts it is held
 through, its library tags (`work_tags`) and the collections whose
 storage prefixes hold one of its editions' files (`core.collections`),
 and `explicit` when a store marks one of its listings explicit, each under its lower-cased key. The row write, the removal of

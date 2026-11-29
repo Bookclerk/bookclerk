@@ -936,7 +936,9 @@ fn parse_named_string(v: Option<&Value>) -> Option<String> {
         })
 }
 
-/// Joins genre names from a string or array of strings/`{ name }` objects.
+/// Joins genre names from a string or array of strings/`{ name }` objects
+/// with `"; "`, the separator the host splits store genres on, so a genre
+/// name holding a comma stays one label.
 fn parse_genres(v: Option<&Value>) -> Option<String> {
     let v = v?;
     if let Some(s) = v.as_str() {
@@ -956,7 +958,7 @@ fn parse_genres(v: Option<&Value>) -> Option<String> {
     if names.is_empty() {
         None
     } else {
-        Some(names.join(", "))
+        Some(names.join("; "))
     }
 }
 
@@ -1399,7 +1401,7 @@ mod tests {
         let c = d.audiobook.unwrap();
         assert_eq!(c.title, "Circe");
         assert_eq!(c.publisher.as_deref(), Some("Hachette Audio"));
-        assert_eq!(c.categories.as_deref(), Some("Classics, Fiction"));
+        assert_eq!(c.categories.as_deref(), Some("Classics; Fiction"));
         assert_eq!(c.length_minutes, Some(728));
         assert_eq!(c.is_abridged, Some(false));
         assert_eq!(c.language.as_deref(), Some("eng"));

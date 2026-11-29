@@ -124,10 +124,11 @@ const BROAD_GENRES: [&str; 8] = [
 /// The genres a person's taste leans to, most common first: the labels
 /// their seeds (books and wishes) carry, counted, at most [`TASTE_GENRES`].
 ///
-/// A label is one comma-, semicolon- or `>`-separated part of a seed's
-/// genres. Labels that differ only in case count as one, a label in
-/// [`BROAD_GENRES`] is left out, and equal counts keep the order the seeds
-/// name them in, so the newest wish and the strongest book lead.
+/// A label is one part of a seed's genres as
+/// [`bookclerk_library::genre_labels`] splits them. Labels that differ only
+/// in case count as one, a label in [`BROAD_GENRES`] is left out, and equal
+/// counts keep the order the seeds name them in, so the newest wish and the
+/// strongest book lead.
 ///
 /// # Arguments
 ///
@@ -141,7 +142,7 @@ pub fn taste_genres(seeds: &[SeedTitle]) -> Vec<String> {
             continue;
         };
         let mut seen: Vec<String> = Vec::new();
-        for label in categories.split([',', ';', '>']).map(str::trim) {
+        for label in bookclerk_library::genre_labels(categories) {
             let key = label.to_lowercase();
             if key.is_empty() || BROAD_GENRES.contains(&key.as_str()) || seen.contains(&key) {
                 continue;

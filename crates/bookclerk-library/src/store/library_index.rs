@@ -321,7 +321,7 @@ impl UnheldItem<'_> {
             keys.push((WorkFacet::Series, facet_key(series)));
         }
         keys.extend(
-            split_genres(self.genres.unwrap_or_default()).map(|g| (WorkFacet::Genre, facet_key(g))),
+            genre_labels(self.genres.unwrap_or_default()).map(|g| (WorkFacet::Genre, facet_key(g))),
         );
         if self.is_explicit == Some(true) {
             keys.push((
@@ -791,12 +791,35 @@ fn first_number(text: &str) -> Option<(String, Option<String>)> {
 /// out rather than fail the row's write against the database's cell limit.
 const MAX_FACET_VALUE_BYTES: usize = 256;
 
-/// Splits a store's category text into genres: on commas, semicolons and
-/// bars, trimmed, empty pieces dropped.
-fn split_genres(text: &str) -> impl Iterator<Item = &str> {
-    text.split([',', ';', '|'])
-        .map(str::trim)
-        .filter(|g| !g.is_empty())
+/// Splits a store's genre / category text into its labels, trimmed, empty
+/// pieces dropped: the one splitter every reader of `categories` shares.
+///
+/// Stores list several labels with `;` (Audible, Chirp, Libro.fm,
+/// Audnexus), and a store category may itself hold a comma ("Mystery,
+/// Thriller & Suspense"), so text that holds a `;`, `|` or `>` is split on
+/// those alone and its commas stay inside labels. Only text with none of
+/// them is split on commas. `&` and `/` never split: "Science Fiction &
+/// Fantasy" is one label.
+///
+/// # Arguments
+///
+/// * `text` - A `categories` value as a store or metadata source wrote it.
+///
+/// # Returns
+///
+/// The labels in written order; repeats are left for the caller to fold
+/// (by [`facet_key`] or its own key).
+pub fn genre_labels(text: &str) -> impl Iterator<Item = &str> {
+    let listed = text.contains([';', '|', '>']);
+    text.split(move |c: char| {
+        if listed {
+            matches!(c, ';' | '|' | '>')
+        } else {
+            c == ','
+        }
+    })
+    .map(str::trim)
+    .filter(|label| !label.is_empty())
 }
 
 /// Derives a work's filter values: `(facet, key, value)`, one per key and
@@ -844,11 +867,11 @@ pub(crate) fn build_work_facets(
             .map(|n| (WorkFacet::Publisher, n.as_str())),
     );
     values.extend(
-        split_genres(work.categories.as_deref().unwrap_or_default()).map(|g| (WorkFacet::Genre, g)),
+        genre_labels(work.categories.as_deref().unwrap_or_default()).map(|g| (WorkFacet::Genre, g)),
     );
     for listing in &inputs.listings {
         values.extend(
-            split_genres(listing.categories.as_deref().unwrap_or_default())
+            genre_labels(listing.categories.as_deref().unwrap_or_default())
                 .map(|g| (WorkFacet::Genre, g)),
         );
         if held_listings.contains(listing.id.as_str()) {
@@ -2114,6 +2137,35 @@ fn held_works_subquery(holding: Condition) -> sea_orm::sea_query::SelectStatemen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Genre text is split the way stores list it: a `;` list keeps a
+    /// category's own comma, a plain comma list splits on commas, and `&`
+    /// or `/` never split.
+    #[test]
+    fn genre_labels_keep_a_store_category_with_a_comma_whole() {
+        let audible = "Mystery, Thriller & Suspense; Thriller & Suspense; Suspense";
+        assert_eq!(
+            genre_labels(audible).collect::<Vec<_>>(),
+            [
+                "Mystery, Thriller & Suspense",
+                "Thriller & Suspense",
+                "Suspense"
+            ]
+        );
+        assert_eq!(
+            genre_labels("Classics, Fiction").collect::<Vec<_>>(),
+            ["Classics", "Fiction"]
+        );
+        assert_eq!(
+            genre_labels("Fiction | Fantasy > Epic").collect::<Vec<_>>(),
+            ["Fiction", "Fantasy", "Epic"]
+        );
+        assert_eq!(
+            genre_labels(" Science Fiction & Fantasy ;; Biographies/Memoirs ").collect::<Vec<_>>(),
+            ["Science Fiction & Fantasy", "Biographies/Memoirs"]
+        );
+        assert_eq!(genre_labels("  ").count(), 0);
+    }
 
     /// A catalog item's metadata reads as the page index keys a held
     /// work's: people split on commas, genres on `;`, keys case-folded,
