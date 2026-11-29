@@ -377,7 +377,9 @@ class TcpSocket:
 
         Raises:
             RuntimeError: The socket was not opened with
-                ``secure_transport="starttls"``, or has already upgraded.
+                ``secure_transport="starttls"``, has already upgraded, or has
+                a read still waiting for server bytes (the socket stays plain
+                and usable; finish or cancel that read first).
             ConnectionError: The handshake failed (for example the
                 certificate does not verify for the host), or the connection
                 closed first.
@@ -388,6 +390,13 @@ class TcpSocket:
         if not self._can_upgrade:
             raise RuntimeError('start_tls() needs a socket opened with secure_transport="starttls"')
         link = self._link
+        # A read waiting for the server holds the read lock. The server is
+        # waiting for the ClientHello, so taking the lock would wait forever:
+        # refuse instead, before anything changes.
+        if link.reads.locked():
+            raise RuntimeError(
+                "a read is waiting for the server; finish or cancel it before start_tls()"
+            )
         link.generation += 1
         try:
             async with link.reads:

@@ -150,7 +150,10 @@ the relay's answer. Once the plugin asks for TLS, plaintext it has not
 read, or a data frame that arrives before TLS ready, fails the upgrade and
 closes the tunnel: a well-behaved server sends nothing between its
 go-ahead and the handshake, so those bytes could only be injected. The
-secure socket reads and writes only after TLS is ready. The TypeScript and
+secure socket reads and writes only after TLS is ready. In Python, where
+reads hold a lock on the tunnel, `start_tls()` refuses while a read is still
+waiting for the server (the socket stays plain), because the server waits
+for the handshake and neither could finish. The TypeScript and
 Python test suites drive this state machine with random relay answers
 against an oracle.
 

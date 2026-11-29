@@ -273,6 +273,19 @@ class TlsBoundaryTest(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertTrue(raw.closed)
 
+    async def test_a_pending_read_refuses_the_upgrade_without_hanging(self) -> None:
+        raw, sock = await scripted_go_ahead()
+        pending = asyncio.ensure_future(sock.read())
+        await asyncio.sleep(0.01)
+        # The peer is silent, waiting for a ClientHello that never comes.
+        with self.assertRaisesRegex(RuntimeError, "a read is waiting"):
+            await asyncio.wait_for(sock.start_tls(), 1)
+        self.assertEqual(bytes(raw.sent), b"", "no start frame went out")
+        # The socket stays plain and can still be closed, ending the read.
+        await sock.close()
+        self.assertTrue(raw.closed)
+        self.assertIsNone(await asyncio.wait_for(pending, 1))
+
     async def test_writes_from_the_stale_socket_are_refused(self) -> None:
         raw, sock = await scripted_go_ahead()
         raw.send(READY)

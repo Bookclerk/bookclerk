@@ -360,6 +360,21 @@ await test("secure writes wait for TLS ready and never precede the start frame",
   assert.deepEqual(state.sent().slice(start + 3), frame("EHLO\r\n"));
 });
 
+await test("an upgrade with a plain read still waiting settles", async () => {
+  // TypeScript sends the start frame at once, so a read waiting on the
+  // silent server cannot hold the upgrade back; the read ends with it.
+  const { plain, state } = await toGoAhead();
+  const reader = plain.readable.getReader();
+  const pending = reader.read();
+  await tick();
+  const secure = plain.startTls();
+  await tick();
+  assert.deepEqual(state.sent().slice(-3), [1, 0, 0], "the start frame went out");
+  state.send(READY);
+  await secure.opened;
+  assert.equal((await pending).done, true);
+});
+
 await test("the end of the connection before TLS ready fails the upgrade", async () => {
   const { plain, state } = await toGoAhead();
   const secure = plain.startTls();
