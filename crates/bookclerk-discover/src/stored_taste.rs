@@ -18,8 +18,8 @@
 //! The taste's profile ([`crate::taste_profile::SemanticProfile`]: its
 //! axes, their works and their scales) is not part of that cell and is
 //! never cut. It is stored whole beside it, in pieces when the database's
-//! statements are small, and the row names the pieces only once all are
-//! in (`LibraryStore::put_discover_taste`).
+//! statements are small, as one generation a reader sees whole or not at
+//! all (`LibraryStore::publish_discover_taste`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 

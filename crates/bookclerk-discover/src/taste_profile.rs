@@ -708,7 +708,7 @@ impl SemanticProfile {
     /// Each draft becomes an axis with its scale. Without a `reference`,
     /// as on every install, every draft is kept and its scale ends at the
     /// upper end of where the works of the taste's other interests sit,
-    /// at most [`SEED_AXIS_BAND`] below its own works. With one, an axis
+    /// at most `SEED_AXIS_BAND` (0.20) below its own works. With one, an axis
     /// whose own works, held out, sit no closer to it than the books of
     /// the background that do not fit is no axis, and its works go to the
     /// unplaced works.

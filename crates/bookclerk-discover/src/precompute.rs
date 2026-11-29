@@ -30,7 +30,8 @@ use std::time::Duration;
 use crate::listening::ListeningSignal;
 use bookclerk_library::{
     CandidateRef, DiscoverSubject, LibraryStore, ListingOffer, OfferAudience, RequestStatus,
-    SeedScope, StoreCallHit, TasteTitle,
+    SeedScope, StoreCallHit, TasteBase, TasteInputDigest, TastePublication, TastePublished,
+    TasteRevision, TasteTitle,
 };
 use bookclerk_source::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, ContentSource,
@@ -54,7 +55,8 @@ use crate::recommend::{
 };
 use crate::shelves::{shelf_is_disabled, DiscoverFeed};
 use crate::stored_feed::{
-    decode_stored_feed, encode_stored_feed, feed_needs_pool, join_feed, CandidatePool,
+    decode_stored_feed, encode_stored_feed, feed_needs_pool, join_feed, CandidatePool, DecodedFeed,
+    ScoringContext,
 };
 use crate::stored_taste::{is_fresh, taste_budget, StoredTaste};
 
@@ -813,7 +815,7 @@ pub async fn fetch_subject_candidates(
     let taste = load_subject_taste(library, subject, opts).await?;
     // The ranking that follows reads the taste from here instead of the
     // library.
-    let stored = store_taste(library, subject, &taste, opts).await?;
+    let (taste, stored, _) = store_taste(library, subject, taste, opts).await?;
     let owned = &taste.owned;
     let book_seeds = taste.book_seeds(
         opts.storefront_seed_limit,
@@ -1588,7 +1590,7 @@ pub async fn rank_subject_feed(
     subject: &DiscoverSubject,
     opts: &RecommendOptions,
 ) -> Result<RankReport> {
-    let (scope, taste) = ranking_taste(library, subject, opts).await?;
+    let (scope, taste, scored) = ranking_taste(library, subject, opts).await?;
     // With storefront candidates turned off, stored rows from before stay
     // out of the feed; rows fetched for another seed scope (before the
     // subject had taste of their own, or after they lost it) do too.
@@ -1638,9 +1640,9 @@ pub async fn rank_subject_feed(
     // Cards keep only what is personal to the subject; catalog metadata the
     // pool holds is joined back when the page reads the feed.
     let pool = CandidatePool::from_rows(&stored);
-    let json = encode_stored_feed(&mut feed, &pool, STORED_FEED_MAX_BYTES).map_err(|e| {
-        crate::error::DiscoverError::message(format!("encode the discover feed: {e}"))
-    })?;
+    let json = encode_stored_feed(&mut feed, &pool, Some(&scored), STORED_FEED_MAX_BYTES).map_err(
+        |e| crate::error::DiscoverError::message(format!("encode the discover feed: {e}")),
+    )?;
     library
         .put_discover_feed(subject, &json, scope, newest)
         .await?;
@@ -1668,7 +1670,7 @@ pub async fn refresh_subject_taste(
     opts: &RecommendOptions,
 ) -> Result<()> {
     let taste = load_subject_taste(library, subject, opts).await?;
-    store_taste(library, subject, &taste, opts).await?;
+    store_taste(library, subject, taste, opts).await?;
     Ok(())
 }
 
@@ -1739,37 +1741,135 @@ pub(crate) fn profile_seeds(
     seeds
 }
 
-/// Stores the ranking's part of `taste` as `subject`'s taste, with its
-/// profile.
+/// Version of the rules a ranking scores by beside the profile: how
+/// evidence becomes seed weights, the library's share and what a low
+/// rating does. Part of a taste's input digest, so a release that weighs
+/// evidence another way builds every taste again.
+pub const RANKING_POLICY_VERSION: u32 = 1;
+
+/// How often a taste is built before its store gives up: once, and again
+/// each time its inputs changed or another builder published while it
+/// was built.
+const TASTE_PUBLISH_ATTEMPTS: usize = 3;
+
+/// The digest of everything a build of `taste` reads: whose it is and in
+/// which scope, each seed work with how much it counts and what it is
+/// evidence of (which is where a work left out, a hidden work, a low
+/// rating and the library setting show), the wishes, the store accounts,
+/// the space, the stamp of each seed work's vector there and the
+/// versions of the rules.
+///
+/// Two loads of an unchanged library give the same digest; nothing in it
+/// depends on the order rows were read in.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn taste_inputs(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    taste: &SubjectTaste,
+    opts: &RecommendOptions,
+) -> Result<TasteInputDigest> {
+    let mut digest = Sha256::new();
+    let mut line = |text: &str| {
+        digest.update(text.as_bytes());
+        digest.update([0]);
+    };
+    line("taste-inputs");
+    line(&format!(
+        "{RANKING_POLICY_VERSION} {} {} {}",
+        crate::taste_profile::CALIBRATION_VERSION,
+        crate::embed::EMBED_TEXT_FORMAT,
+        crate::stored_taste::STORED_TASTE_FORMAT,
+    ));
+    line(&format!("{subject:?} {:?}", taste.scope));
+    let seeds = profile_seeds(subject, taste);
+    for (work, seed) in &seeds {
+        line(&format!(
+            "seed {work} {:016x} {:?}",
+            seed.weight.to_bits(),
+            seed.evidence
+        ));
+    }
+    let mut wishes: Vec<&String> = taste.wish_work_ids.iter().collect();
+    wishes.sort_unstable();
+    for work in wishes {
+        line(&format!("wish {work}"));
+    }
+    for title in &taste.wish_titles {
+        line(&format!("wish title {title}"));
+    }
+    let mut sources: Vec<&String> = taste.linked_sources.iter().collect();
+    sources.sort_unstable();
+    for source in sources {
+        line(&format!("source {source}"));
+    }
+    if opts.embeddings_enabled && !crate::embed::is_stand_in(&opts.vectors.space) {
+        let space = &opts.vectors.space;
+        line(&format!(
+            "space {} {} {}",
+            space.model, space.revision, space.packs
+        ));
+        let ids: Vec<String> = seeds.keys().cloned().collect();
+        let mut stamps: Vec<(String, String)> = library
+            .vector_text_hashes(bookclerk_library::VECTOR_KIND_WORK, space, &ids)
+            .await?
+            .into_iter()
+            .collect();
+        stamps.sort_unstable();
+        for (work, stamp) in stamps {
+            line(&format!("vector {work} {stamp}"));
+        }
+    }
+    Ok(TasteInputDigest::new(hex::encode(digest.finalize())))
+}
+
+/// Builds `taste` and publishes it as `subject`'s taste, with its
+/// profile, unless something it was built from changed meanwhile.
 ///
 /// With a model's vectors (`opts` names the space), the taste's seed works
 /// and wishes are grouped into the axes of a profile first
 /// ([`crate::taste_profile`]), each measured from the taste's own works.
 /// Works the model has not embedded yet join at the next store; while
 /// most of them have no vector, the next ranking stores the taste again
-/// ([`StoredTaste::serves`]). The cell and the profile are activated by
-/// one write, so a reader sees both of the earlier store or both of this
-/// one.
+/// ([`StoredTaste::serves`]).
+///
+/// The taste is published as one generation
+/// ([`LibraryStore::publish_discover_taste`]): a reader sees the earlier
+/// taste or this one whole. Just before it is activated the library is
+/// read once more, and the generation is withdrawn when the digest of
+/// what a build reads ([`taste_inputs`]) is no longer the one this build
+/// started from: a work left out, a setting changed, a work hidden or a
+/// vector made again while it was built. It is withdrawn too when
+/// another builder published first.
+///
+/// # Returns
+///
+/// The stored taste and the revision it became active as, or `None` when
+/// the generation was withdrawn and the stored taste is as it was.
 ///
 /// # Errors
 ///
 /// Returns the library read or write error, or an encoding error.
-async fn store_taste(
+async fn publish_taste(
     library: &LibraryStore,
     subject: &DiscoverSubject,
     taste: &SubjectTaste,
     opts: &RecommendOptions,
-) -> Result<StoredTaste> {
+) -> Result<Option<(StoredTaste, TasteRevision)>> {
+    let row = library.get_discover_taste(subject).await?;
+    let base = TasteBase::of(row.as_ref());
+    let built_from = taste_inputs(library, subject, taste, opts).await?;
     let mut stored = StoredTaste::of(taste);
     if opts.embeddings_enabled && !crate::embed::is_stand_in(&opts.vectors.space) {
         let seeds = profile_seeds(subject, taste);
         let built =
             crate::taste_profile::build_profile(library, &opts.vectors.space, &seeds).await?;
         // An axis that continues one of the stored profile keeps its id.
-        let earlier = library
-            .get_discover_taste(subject)
-            .await?
-            .and_then(|row| StoredTaste::read(&row))
+        let earlier = row
+            .as_ref()
+            .and_then(StoredTaste::read)
             .and_then(|taste| taste.profile);
         stored.profile = Some(match earlier {
             Some(earlier) => built.continuing(&earlier),
@@ -1790,10 +1890,70 @@ async fn store_taste(
         .map(crate::taste_profile::SemanticProfile::encode)
         .transpose()
         .map_err(encoding)?;
-    library
-        .put_discover_taste(subject, &json, profile_json.as_deref(), taste.scope)
+    let publication = TastePublication {
+        taste_json: &json,
+        profile_json: profile_json.as_deref(),
+        scope: taste.scope,
+        built_from,
+    };
+    // What the build read, read again: the store compares the two.
+    let current = || async {
+        let unavailable = |e: crate::error::DiscoverError| match e {
+            crate::error::DiscoverError::Library(e) => e,
+            crate::error::DiscoverError::Enrich(_)
+            | crate::error::DiscoverError::Http(_)
+            | crate::error::DiscoverError::Embed(_)
+            | crate::error::DiscoverError::Message(_) => {
+                bookclerk_library::LibraryError::Unavailable(e.to_string())
+            }
+        };
+        let now = load_subject_taste(library, subject, opts)
+            .await
+            .map_err(unavailable)?;
+        taste_inputs(library, subject, &now, opts)
+            .await
+            .map_err(unavailable)
+    };
+    let published = library
+        .publish_discover_taste(subject, base, publication, current)
         .await?;
-    Ok(stored)
+    Ok(match published {
+        TastePublished::Active(revision) => Some((stored, revision)),
+        TastePublished::Superseded | TastePublished::InputsChanged => None,
+    })
+}
+
+/// Stores `taste` as `subject`'s taste ([`publish_taste`]), loading and
+/// building it again when what it was built from changed meanwhile or
+/// another builder published first.
+///
+/// # Returns
+///
+/// The taste that was stored, as loaded and as stored (`taste` itself
+/// unless it had to be loaded again), and the revision it became active
+/// as.
+///
+/// # Errors
+///
+/// Returns the library read or write error, an encoding error, or an
+/// error when the taste's inputs changed under every attempt.
+async fn store_taste(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    mut taste: SubjectTaste,
+    opts: &RecommendOptions,
+) -> Result<(SubjectTaste, StoredTaste, TasteRevision)> {
+    for attempt in 0..TASTE_PUBLISH_ATTEMPTS {
+        if attempt > 0 {
+            taste = load_subject_taste(library, subject, opts).await?;
+        }
+        if let Some((stored, revision)) = publish_taste(library, subject, &taste, opts).await? {
+            return Ok((taste, stored, revision));
+        }
+    }
+    Err(crate::error::DiscoverError::message(
+        "the discover taste changed each time it was built; the next ranking builds it again",
+    ))
 }
 
 /// `taste` with each axis of its profile counting as the person asked
@@ -1817,7 +1977,7 @@ async fn ranking_taste(
     library: &LibraryStore,
     subject: &DiscoverSubject,
     opts: &RecommendOptions,
-) -> Result<(SeedScope, StoredTaste)> {
+) -> Result<(SeedScope, StoredTaste, ScoringContext)> {
     let choices = library.taste_choices(subject).await?;
     if let Some(row) = library.get_discover_taste(subject).await? {
         if is_fresh(row.computed_at, Utc::now()) {
@@ -1830,13 +1990,15 @@ async fn ranking_taste(
             // changed the library setting is built again too.
             let current = choices.changed_at.is_none_or(|at| at <= row.computed_at);
             if let Some(taste) = StoredTaste::read(&row).filter(|t| current && serves(t)) {
-                return Ok((row.seed_scope, weighed(taste, &choices)));
+                let scored = ScoringContext::of(Some(row.revision), &choices);
+                return Ok((row.seed_scope, weighed(taste, &choices), scored));
             }
         }
     }
     let taste = load_subject_taste(library, subject, opts).await?;
-    let stored = store_taste(library, subject, &taste, opts).await?;
-    Ok((taste.scope, weighed(stored, &choices)))
+    let (taste, stored, revision) = store_taste(library, subject, taste, opts).await?;
+    let scored = ScoringContext::of(Some(revision), &choices);
+    Ok((taste.scope, weighed(stored, &choices), scored))
 }
 
 /// The identifiers among `candidates` that belong to titles the library
@@ -1886,6 +2048,9 @@ pub struct StoredSubjectFeed {
     pub computed_at: DateTime<Utc>,
     /// Newest storefront fetch it used, when any.
     pub candidates_fetched_at: Option<DateTime<Utc>>,
+    /// What it was scored by; `None` for a feed stored before feeds
+    /// recorded it.
+    pub scored: Option<ScoringContext>,
 }
 
 /// Reads one subject's stored feed, drops their hidden shelves and joins
@@ -1951,12 +2116,13 @@ pub async fn stored_subject_feed_state(
     let Some(stored) = library.get_discover_feed(subject).await? else {
         return Ok(None);
     };
-    let Some(feed) = decode_stored_feed(&stored.feed_json) else {
+    let Some(DecodedFeed { feed, scored }) = decode_stored_feed(&stored.feed_json) else {
         tracing::debug!(subject = %subject.key(), "stored discover feed does not decode");
         return Ok(None);
     };
     Ok(Some(StoredSubjectFeed {
         feed,
+        scored,
         scope: stored.seed_scope,
         computed_at: stored.computed_at,
         candidates_fetched_at: stored.candidates_fetched_at,
@@ -2921,6 +3087,11 @@ mod tests {
         // and the read joins them back.
         let raw = library.get_discover_feed(&subject).await.unwrap().unwrap();
         assert!(!raw.feed_json.contains("long blurb"), "{}", raw.feed_json);
+        // The feed records what it was scored by.
+        let taste = library.get_discover_taste(&subject).await.unwrap().unwrap();
+        let scored = read.scored.clone().unwrap();
+        assert_eq!(scored.profile_revision, Some(taste.revision.get()));
+        assert_eq!(scored.ranking_policy, RANKING_POLICY_VERSION);
         let deals: Vec<_> = read
             .feed
             .shelves
@@ -3053,7 +3224,7 @@ mod tests {
         crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space), None)
             .await
             .unwrap();
-        let (_, taste) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, taste, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
         // Bought and never opened: each is a seed, at half a point.
         for work in &works {
             assert!(taste.scores.seed_work_ids.contains(work), "{work}");
@@ -3104,7 +3275,7 @@ mod tests {
         crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
             .await
             .unwrap();
-        let (_, taste) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, taste, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
         let profile = taste.profile.unwrap();
         let members: Vec<&str> = profile
             .axes
@@ -3136,7 +3307,7 @@ mod tests {
         refresh_subject_taste(&library, &subject, &opts)
             .await
             .unwrap();
-        let (_, taste) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, taste, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
         let profile = taste.profile.unwrap();
         let members: Vec<&str> = profile
             .axes
@@ -3197,10 +3368,15 @@ mod tests {
         crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
             .await
             .unwrap();
-        let (_, first) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, first, scored) = ranking_taste(&library, &subject, &opts).await.unwrap();
         let first = first.profile.unwrap();
         assert_eq!(first.axes.len(), 2);
         assert!(first.axes.iter().all(|axis| axis.importance == 1.0));
+        assert_eq!(scored.ranking_policy, RANKING_POLICY_VERSION);
+        assert_eq!(
+            scored,
+            ScoringContext::of(Some(TasteRevision::new(1)), &Default::default())
+        );
 
         // "More" on one axis changes that axis alone. The stored profile
         // is the same one.
@@ -3221,8 +3397,11 @@ mod tests {
             )
             .await
             .unwrap();
-        let (_, weighed) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, weighed, chosen) = ranking_taste(&library, &subject, &opts).await.unwrap();
         let weighed = weighed.profile.unwrap();
+        // The same stored taste, scored by other choices.
+        assert_eq!(chosen.profile_revision, scored.profile_revision);
+        assert_ne!(chosen.choices_revision, scored.choices_revision);
         assert_eq!(weighed.revision, first.revision);
         assert_eq!(weighed.axes[1].importance, 1.5);
         assert_eq!(weighed.axes[0].importance, 1.0);
@@ -3247,9 +3426,12 @@ mod tests {
             )
             .await
             .unwrap();
-        let (_, rebuilt) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, rebuilt, again) = ranking_taste(&library, &subject, &opts).await.unwrap();
         let rebuilt = rebuilt.profile.unwrap();
         assert_ne!(rebuilt.revision, first.revision);
+        // Another stored taste, the same axis choices.
+        assert_eq!(again.profile_revision, Some(2));
+        assert_eq!(again.choices_revision, chosen.choices_revision);
         let works: Vec<&str> = rebuilt
             .axes
             .iter()
@@ -3264,6 +3446,150 @@ mod tests {
             .axes
             .iter()
             .any(|axis| axis.id == ids[1].as_str() && axis.importance == 1.5));
+    }
+
+    #[tokio::test]
+    async fn a_taste_whose_inputs_changed_while_it_was_built_is_not_published() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        library
+            .upsert_account("audible", "acct", "us", Some("Main"), true, "audible")
+            .await
+            .unwrap();
+        for (at, (title, genre)) in [
+            ("Dragon Hoard", "Fantasy"),
+            ("Dragon Flight", "Fantasy"),
+            ("The Ledger", "Business"),
+            ("Ledger Lines", "Business"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut book =
+                bookclerk_library::NewBook::minimal(format!("B00000{at}"), "acct", "us", *title);
+            book.categories = Some((*genre).into());
+            library.upsert_book(&book).await.unwrap();
+        }
+        let space = bookclerk_library::VectorSpace {
+            model: "@embedder/topics".into(),
+            revision: "r1".into(),
+            packs: String::new(),
+        };
+        let subject = DiscoverSubject::Operator;
+        let opts = RecommendOptions {
+            vectors: crate::embed::VectorSource::new(space.clone(), None),
+            ..RecommendOptions::default()
+        };
+        crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
+            .await
+            .unwrap();
+        let active = || async { library.get_discover_taste(&subject).await.unwrap().unwrap() };
+
+        // The same library read twice is the same inputs, and a build of
+        // them is published with their digest.
+        let taste = load_subject_taste(&library, &subject, &opts).await.unwrap();
+        let read = taste_inputs(&library, &subject, &taste, &opts)
+            .await
+            .unwrap();
+        let again = load_subject_taste(&library, &subject, &opts).await.unwrap();
+        assert_eq!(
+            taste_inputs(&library, &subject, &again, &opts)
+                .await
+                .unwrap(),
+            read
+        );
+        let first = publish_taste(&library, &subject, &taste, &opts)
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        assert_eq!(first.profile.as_ref().unwrap().axes.len(), 2);
+        let stored = active().await;
+        assert_eq!(stored.input_digest.as_ref(), Some(&read));
+
+        // A work is left out after a build read the library and before it
+        // publishes: the build is withdrawn and the stored taste stays.
+        let hoard = taste
+            .books
+            .iter()
+            .find(|book| book.title == "Dragon Hoard")
+            .unwrap()
+            .work_id
+            .clone();
+        library
+            .set_taste_exclusion(
+                &subject,
+                &bookclerk_library::TasteWorkId::parse(&hoard).unwrap(),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(publish_taste(&library, &subject, &taste, &opts)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(active().await, stored);
+        // The store builds it again from what is there now.
+        let (loaded, rebuilt, revision) = store_taste(&library, &subject, taste.clone(), &opts)
+            .await
+            .unwrap();
+        assert!(loaded.books.iter().all(|book| book.work_id != hoard));
+        let in_profile = |work: &str| {
+            let profile = rebuilt.profile.as_ref().unwrap();
+            profile
+                .axes
+                .iter()
+                .flat_map(|axis| &axis.members)
+                .chain(&profile.unplaced)
+                .any(|member| member.work_id == work)
+        };
+        assert!(!in_profile(&hoard));
+        let now = active().await;
+        assert_eq!(now.revision.get(), stored.revision.get() + 1);
+        assert_eq!(revision, now.revision);
+        assert_ne!(now.input_digest, stored.input_digest);
+
+        // A seed work embedded again is another input: a build that began
+        // before it would be withdrawn, and one after it publishes.
+        let fresh = load_subject_taste(&library, &subject, &opts).await.unwrap();
+        let ledger = fresh
+            .books
+            .iter()
+            .find(|book| book.title == "The Ledger")
+            .unwrap()
+            .work_id
+            .clone();
+        let before = taste_inputs(&library, &subject, &fresh, &opts)
+            .await
+            .unwrap();
+        assert_eq!(Some(&before), now.input_digest.as_ref());
+        let vector: Vec<u8> = [0.8_f32, 0.1, 0.5, 0.1]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        library
+            .put_vectors(
+                bookclerk_library::VECTOR_KIND_WORK,
+                &space,
+                4,
+                &[bookclerk_library::NewVector {
+                    target_id: &ledger,
+                    vector: &vector,
+                    text_hash: "another text",
+                }],
+            )
+            .await
+            .unwrap();
+        let after = taste_inputs(&library, &subject, &fresh, &opts)
+            .await
+            .unwrap();
+        assert_ne!(after, before);
+        assert!(publish_taste(&library, &subject, &fresh, &opts)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(active().await.input_digest, Some(after));
     }
 
     #[tokio::test]
@@ -3307,7 +3633,7 @@ mod tests {
         // The axes are measured from the person's own books: each ends
         // where the other interest's books sit, and no node embeds
         // anything to build them.
-        let (_, first) = ranking_taste(&library, &subject, &reading).await.unwrap();
+        let (_, first, _) = ranking_taste(&library, &subject, &reading).await.unwrap();
         let calibrated = first.profile.unwrap();
         assert_eq!(calibrated.axes.len(), 2);
         assert!(!calibrated.has_background());
@@ -3323,7 +3649,7 @@ mod tests {
             ),
             ..RecommendOptions::default()
         };
-        let (_, second) = ranking_taste(&library, &subject, &embedding).await.unwrap();
+        let (_, second, _) = ranking_taste(&library, &subject, &embedding).await.unwrap();
         assert_eq!(second.profile.unwrap(), calibrated);
         // And building it stored no text's vector.
         let texts = library
@@ -3368,14 +3694,14 @@ mod tests {
         rank_subject_feed(&library, &SourceRegistry::new(), &subject, &reading)
             .await
             .unwrap();
-        let (_, kept) = ranking_taste(&library, &subject, &reading).await.unwrap();
+        let (_, kept, _) = ranking_taste(&library, &subject, &reading).await.unwrap();
         assert_eq!(kept.profile.unwrap(), calibrated);
         // Storing the taste again from the same books is the same
         // revision: nothing it is made of has changed.
         refresh_subject_taste(&library, &subject, &embedding)
             .await
             .unwrap();
-        let (_, same) = ranking_taste(&library, &subject, &embedding).await.unwrap();
+        let (_, same, _) = ranking_taste(&library, &subject, &embedding).await.unwrap();
         assert_eq!(same.profile.unwrap().revision, calibrated.revision);
     }
 
@@ -3486,7 +3812,7 @@ mod tests {
         // That taste is fresh, but its axes were looked for while no seed
         // work had a vector: the first ranking after the library is
         // embedded builds them, with no new fetch.
-        let (_, rebuilt) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, rebuilt, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
         let rebuilt = rebuilt.profile.unwrap();
         assert_eq!(rebuilt.axes.len(), 3, "{:?}", rebuilt.axes);
         assert!(rebuilt.is_settled());
@@ -3516,7 +3842,7 @@ mod tests {
         assert_eq!(wished.evidence, [Evidence::Wished]);
         assert_eq!(dragons[0].evidence, [Evidence::Finished, Evidence::Held]);
         // The wish is a seed of the one centroid too.
-        let (_, taste) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, taste, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
         assert!(taste.scores.seed_work_ids.contains(&wish.work_id));
         assert_eq!(taste.profile.as_ref(), Some(&profile));
 
@@ -3528,10 +3854,10 @@ mod tests {
         assert_eq!(stored(&library).await, None);
         // A ranking with the model finds the fresh taste has no profile
         // in its space and builds it again, the same as before.
-        let (_, again) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, again, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
         assert_eq!(again.profile.as_ref(), Some(&profile));
         // The stand-in reads whatever is stored.
-        let (_, kept) = ranking_taste(&library, &subject, &stand_in).await.unwrap();
+        let (_, kept, _) = ranking_taste(&library, &subject, &stand_in).await.unwrap();
         assert_eq!(kept.profile.as_ref(), Some(&profile));
 
         // A profile of another model's space is not this ranking's: it is
@@ -3546,7 +3872,7 @@ mod tests {
             ),
             ..RecommendOptions::default()
         };
-        let (_, other) = ranking_taste(&library, &subject, &moved).await.unwrap();
+        let (_, other, _) = ranking_taste(&library, &subject, &moved).await.unwrap();
         let other = other.profile.unwrap();
         assert_eq!(other.space.revision, "r2");
         assert!(other.axes.is_empty());
@@ -3589,7 +3915,7 @@ mod tests {
         crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
             .await
             .unwrap();
-        let (_, back) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let (_, back, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
         assert_eq!(back.profile.as_ref(), Some(&profile));
     }
 

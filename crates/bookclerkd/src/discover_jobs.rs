@@ -870,6 +870,7 @@ mod tests {
             scope: SeedScope::Own,
             candidates_fetched_at: used,
             computed_at: Utc::now(),
+            scored: None,
         }
     }
 

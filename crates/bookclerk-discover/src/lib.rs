@@ -80,8 +80,8 @@ pub use precompute::{
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,
     refresh_subject_taste, stored_subject_feed, stored_subject_feed_state, FetchReport,
     OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste, HOUSEHOLD_BLEND_WEIGHT,
-    OWN_TASTE_THRESHOLD, STARTER_GENRES, STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE,
-    STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
+    OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES, STARTER_GENRE_MIN_SEEDS,
+    STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
 pub use purchase::{
     best_purchase_hint, best_purchase_hint_preferring, format_money_label,
@@ -99,6 +99,7 @@ pub use shelves::{
     build_discover_feed, flatten_feed, shelf_is_disabled, shelf_kind_catalog, DiscoverFeed,
     DiscoverShelf, FeedState, ShelfKindInfo, ShelfTaste, SERIES_CAP,
 };
+pub use stored_feed::ScoringContext;
 pub use taste_axes::{
     axis_centroid, cluster, name_axes, taste_fit, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS,
     MAX_AXIS_SEEDS, MAX_TASTE_AXES, MIN_TASTE_AXES, RADAR_MIN_AXES, WISH_SEED_WEIGHT,

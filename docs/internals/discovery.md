@@ -210,6 +210,17 @@ operator, a household user, or a portal identity) has a **subject key**
    feed replaces the old row without reading it, so an old feed that is too
    large to read cannot block its replacement.
 
+   Beside its shelves the stored feed records what it was scored by
+   (`scored`), as three values that change independently:
+
+   | Field | Changes when |
+   | --- | --- |
+   | `profile_revision` | A new taste is published for the subject (`discover_tastes.revision`) |
+   | `choices_revision` | The person sets an axis to count more or less (a digest of those choices; renaming an axis does not change it) |
+   | `ranking_policy` | A release changes how evidence becomes scores (`RANKING_POLICY_VERSION`) |
+
+   A feed stored before this was recorded has no `scored` and still reads.
+
 > [!NOTE]
 > A candidate fetch asks the storefronts deployed on the node that claims
 > it. In a library that splits storefronts across nodes, stores deployed
@@ -874,6 +885,24 @@ A store goes through
 4. **Sweep.** Generations of that subject that were retired at least
    10 minutes ago, or staged at least an hour ago and never activated,
    are deleted. The active generation is never deleted, whatever its age.
+
+The digest is a SHA-256 over everything a build reads
+(`taste_inputs` in `precompute.rs`):
+
+- the ranking policy version (`RANKING_POLICY_VERSION`: how evidence
+  becomes seed weights), the scale version, the embedding text format and
+  the stored taste format;
+- the subject and whether the taste is their own or the library's;
+- every seed work with its weight and the evidence behind it, so a rating,
+  a finish, a work left out or a work a scope now hides changes it;
+- the wishes and the linked store accounts;
+- the vector space, and the stamp of each seed work's stored vector, so a
+  work embedded again from changed text changes it.
+
+The builder computes it before it reads the vectors and again at step 2
+from a fresh read of the library. A build that was withdrawn is made
+again from that fresh read, up to three times in one store; after that
+the ranking fails and the next one builds the taste again.
 
 A reader takes the pointer, then the generation it names, and takes the
 profile only when every piece is there. A retired generation stays
