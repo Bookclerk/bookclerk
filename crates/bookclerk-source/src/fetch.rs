@@ -27,6 +27,12 @@ pub struct FetchOptions {
     pub max_cache_bytes: Option<u64>,
     /// Cooperative cancel for mid-fetch quota or a lost job fence.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Folder kept between attempts at this title where the host drains the
+    /// files a guest streams back, so a retry resumes each file at the bytes
+    /// already held. `None` drains into a fresh folder under `cache_dir`
+    /// with nothing to resume. The acquire removes it once the title is
+    /// stored.
+    pub resume_dir: Option<PathBuf>,
 }
 
 impl FetchOptions {
@@ -94,6 +100,7 @@ mod tests {
             files_dir: cache_dir.to_path_buf(),
             max_cache_bytes: max,
             cancel,
+            resume_dir: None,
         }
     }
 

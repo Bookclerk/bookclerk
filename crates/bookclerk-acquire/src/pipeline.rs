@@ -863,7 +863,64 @@ async fn acquire_book_recorded(
     };
     let work_dir = req.cache_dir.join("acquire").join(status_key(&req));
     cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
+    if result.is_ok() {
+        // The title is stored: nothing is left to resume. A failed attempt
+        // keeps the folder for the next one.
+        remove_resume_dir(&resume_dir_for(&req)).await;
+    }
     result
+}
+
+/// Folder under the download cache holding one resume folder per title
+/// ([`FetchOptions::resume_dir`]).
+const RESUME_ROOT: &str = "acquire-resume";
+
+/// How long a title's resume folder is kept when no attempt touches it.
+const RESUME_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The folder where `req`'s fetched files are kept between attempts.
+fn resume_dir_for(req: &AcquireRequest) -> PathBuf {
+    req.cache_dir.join(RESUME_ROOT).join(status_key(req))
+}
+
+/// Removes a title's resume folder; a missing folder is fine.
+async fn remove_resume_dir(dir: &Path) {
+    match tokio::fs::remove_dir_all(dir).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            tracing::warn!(path = %dir.display(), error = %err, "failed to remove a fetch resume folder");
+        }
+    }
+}
+
+/// Removes the resume folders under `root` that no attempt has touched for
+/// `max_age`, except `keep`, so an acquire that never comes back does not
+/// hold scratch for good.
+///
+/// Every attempt rewrites a folder's manifest, which updates the folder's
+/// own modification time, so that time is when the title was last tried.
+async fn prune_stale_resume_dirs(root: &Path, keep: &Path, max_age: Duration) {
+    let Ok(mut entries) = tokio::fs::read_dir(root).await else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .await
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > max_age);
+        if stale {
+            remove_resume_dir(&path).await;
+        }
+    }
 }
 
 /// The request's key for logs and scratch paths: its account holding when
@@ -996,10 +1053,11 @@ async fn enforce_work_dir_quota(
     Ok(())
 }
 
-/// Best-effort size of `{cache}/acquire` and `{cache}/acquire-pdf`.
+/// Best-effort size of `{cache}/acquire`, `{cache}/acquire-pdf` and the
+/// fetch resume folders (`{cache}/acquire-resume`).
 async fn scratch_usage(cache_dir: &Path) -> u64 {
     let mut total = 0u64;
-    for name in ["acquire", "acquire-pdf"] {
+    for name in ["acquire", "acquire-pdf", RESUME_ROOT] {
         total = total.saturating_add(dir_size(&cache_dir.join(name)).await);
     }
     total
@@ -1090,11 +1148,12 @@ fn counted_in_scratch(cache_dir: &Path, work_dir: &Path) -> bool {
 /// Fetches a title while a watchdog cancels the source if the cache exceeds
 /// quota or the acquire is cancelled ([`AcquireRequest::cancel`]).
 ///
-/// The source gets the remaining budget and a cancel flag
-/// ([`FetchOptions`]): a source whose download lands elsewhere (an external
-/// guest writes its jail-granted scratch, not `work_dir`) enforces both on
-/// its own directory and stops the call in flight. The watchdog here covers
-/// a source that writes into `work_dir`.
+/// The source gets the remaining budget, a cancel flag and the title's
+/// resume folder ([`FetchOptions`]): a plugin host drains the guest's
+/// streamed files into that folder, charging the bytes against the budget
+/// and stopping on the flag itself, and keeps them there for a retry. What
+/// an earlier attempt left there counts against the budget. The watchdog
+/// here covers a source that writes into `work_dir`.
 ///
 /// # Errors
 ///
@@ -1106,7 +1165,20 @@ async fn fetch_title_enforcing_quota(
     source: &dyn ContentSource,
     work_dir: &Path,
 ) -> Result<PlainFetch> {
-    let remaining = remaining_temp_budget(library, req, work_dir).await?;
+    let resume_dir = resume_dir_for(req);
+    prune_stale_resume_dirs(
+        &req.cache_dir.join(RESUME_ROOT),
+        &resume_dir,
+        RESUME_MAX_AGE,
+    )
+    .await;
+    let mut remaining = remaining_temp_budget(library, req, work_dir).await?;
+    if req.job_id.is_some() && remaining != u64::MAX {
+        // What earlier attempts left to resume is on disk but not in this
+        // job's reservation; without a job it is already in the scratch
+        // usage `remaining_temp_budget` counts.
+        remaining = remaining.saturating_sub(dir_size(&resume_dir).await);
+    }
     if remaining == 0 {
         return Err(AcquireError::Other(anyhow::anyhow!(
             "acquire scratch quota exceeded (0 bytes remaining)"
@@ -1131,6 +1203,7 @@ async fn fetch_title_enforcing_quota(
         files_dir: req.files_dir.clone(),
         max_cache_bytes: bounded.then_some(remaining),
         cancel: watched.then(|| cancel.clone()),
+        resume_dir: Some(resume_dir),
     };
     let scope = bookclerk_source::source_scope(library, source);
     let fetch_fut = source.fetch_title(&scope, &req.account_id, &req.asin, &opts);
@@ -5573,6 +5646,57 @@ mod tests {
         .await
         .expect_err("quota must fail mid-fetch");
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+    }
+
+    /// Bytes an earlier attempt left to resume count against a job's
+    /// budget for the next fetch, and only untouched folders of other titles
+    /// are pruned.
+    #[tokio::test]
+    async fn resume_folders_count_against_the_fetch_and_stale_ones_go() {
+        let store = test_store().await;
+        let id = job_id(&store).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let work_dir = cache.join("acquire").join("B00TEST");
+        let req = dummy_req(cache, Some(id), Some(40));
+        let resume = resume_dir_for(&req);
+        assert_eq!(resume, cache.join(RESUME_ROOT).join("B00TEST"));
+        tokio::fs::create_dir_all(&resume).await.unwrap();
+        tokio::fs::write(resume.join("whole"), vec![0u8; 30])
+            .await
+            .unwrap();
+        prepare_work_dir(&store, &req, &work_dir).await.unwrap();
+        let source = QuotaBurstSource {
+            chunk: 16,
+            chunks: 1,
+        };
+        let err = fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
+            .await
+            .expect_err("30 held bytes leave 10 of the 40");
+        assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+        assert!(resume.join("whole").exists(), "a recent folder is kept");
+
+        remove_resume_dir(&resume).await;
+        remove_resume_dir(&resume).await;
+        assert!(!resume.exists());
+        tokio::fs::remove_dir_all(&work_dir).await.unwrap();
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
+            .await
+            .expect("16 bytes fit once nothing is held");
+
+        let root = cache.join(RESUME_ROOT);
+        let old = root.join("B00OLD");
+        tokio::fs::create_dir_all(&old).await.unwrap();
+        tokio::fs::write(old.join("part-0001"), b"x").await.unwrap();
+        tokio::fs::create_dir_all(&resume).await.unwrap();
+        prune_stale_resume_dirs(&root, &resume, Duration::from_secs(3600)).await;
+        assert!(old.exists(), "a folder tried within the hour stays");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        prune_stale_resume_dirs(&root, &resume, Duration::ZERO).await;
+        assert!(!old.exists(), "an untouched folder goes");
+        assert!(resume.exists(), "this title's folder stays");
+        prune_stale_resume_dirs(&cache.join("missing"), &resume, Duration::ZERO).await;
     }
 
     #[tokio::test]
