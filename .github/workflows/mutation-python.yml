@@ -123,9 +123,7 @@ jobs:
 
       - name: Install capnproto
         if: steps.select.outputs.mutate == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       - name: Build bookclerk-db-testkit
         if: steps.select.outputs.mutate == 'true'

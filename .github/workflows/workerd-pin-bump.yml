@@ -98,9 +98,7 @@ jobs:
       # invokes the capnp compiler (same as ci.yml check/release/postgres jobs).
       - name: Install capnproto
         if: steps.select.outputs.bump == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       - name: Build launcher + ensure workerd
         if: steps.select.outputs.bump == 'true'
