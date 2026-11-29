@@ -25,6 +25,7 @@ paths = [
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/scan_page.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/object_store.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/tcp.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/fetch_stream.py",
 ]
 # Injected into every workerd isolate: check the workerd-runtime guests,
 # not the whole installation.
