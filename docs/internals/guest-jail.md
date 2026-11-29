@@ -46,13 +46,11 @@ through `ContentSource` /
 `purchaseHints` / `listDeals` for Discover). Sources always return `PlainFetch` (`SourceFetch` is
 an alias) —
 DRM (Adrm/CENC) is decrypted inside the Audible plugin before the host sees
-media. Guest `fetchTitle` lists its files by role (`part`, `whole`,
-`cover`, `catalogRecord`, `annotations`) and carries an optional `pdfUrl`.
-The host refuses a reply naming any file that does not resolve, symlinks
-followed, to a regular file inside the fetch's cache directory, so a guest
-cannot have the host copy a host file into storage. The host pins where that
-directory resolves before it asks the guest, so swapping the folder for a
-link only makes the reply's files resolve elsewhere and be refused. Catalog methods are on the
+media. Guest `fetchTitle` returns its files by role (`part`, `whole`,
+`cover`, `catalogRecord`, `annotations`) as streamed bodies with stable
+keys, never paths, and carries an optional `pdfUrl`. The host drains each
+body into a folder only it names, so a guest cannot point the host at a
+host file. Catalog methods are on the
 Workers RPC wire for external guests. When an account is removed (Accounts
 page or `bookclerk library revoke-account`), the host first calls the guest's
 `revokeAccount` with the account's stored credentials so it can sign out at
@@ -200,18 +198,21 @@ the ordinary way would fail on a permission error unrelated to anything it was
 denied. `XDG_RUNTIME_DIR` is dropped for the same reason and has no per-guest
 equivalent to point at.
 
-### Why fetch scratch lives under plugin `tmp` rather than the cache root
+### Why fetched files are streams rather than paths in the cache root
 
 A guest is long-lived — one process per plugin, serving every call for the life
 of the daemon — and filesystem confinement is fixed at spawn. Granting the whole
 download cache would let one plugin read or overwrite every other fetch's
 scratch.
 
-The host therefore never grants the cache root. `fetchTitle` receives a
-`cache_dir` under the guest's already-granted `TMPDIR` (`plugin-state/<PluginKey fs-id>/tmp/fetch`).
-Returned media paths are under that directory; the unconfined host reads them
-afterward. Destinations ingest **byte streams** over the plugin ABI rather than a
-host file descriptor. SQLite gets spawn-time file grants for `library.db` and
+The host therefore never grants the cache root, and `fetchTitle` names no
+paths at all: a guest returns each file as a lazy byte stream, and the host
+drains the streams into its own work folder, one file at a time. A guest that
+must post-process a download (unzip, decrypt, remux) does that in its own
+`TMPDIR`; the Rust SDK's `FetchScratch` keeps one folder per title under
+`TMPDIR/bookclerk-fetch/`, removes each file once the host has read it, and
+sweeps folders untouched for a day. Destinations ingest **byte streams** over
+the plugin ABI rather than a host file descriptor. SQLite gets spawn-time file grants for `library.db` and
 its journal sidecars (never the files-dir parent).
 
 v1 passed a per-call directory over a Unix socket with `SCM_RIGHTS` on fd 3.

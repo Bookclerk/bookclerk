@@ -1184,7 +1184,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `scan` | Returns one page of one account's library (see [Paged scans](#paged-scans)). Params carry `pluginDataDir`, `accountId`, filters, that account's host-injected `credential` (`{ accountId, credentials, refreshKeptElsewhere }`, the credentials as opaque JSON bytes; **no** library database path), `cursor` and `syncToken`. The reply is a `ScanPage` of `books[]` records (see [Book records](#book-records)); the host stores them with `source` forced to the plugin id |
 | `searchCatalog` | `{ query, region, limit, page, sort, field }` → `CatalogHit[]` (see [Book records](#book-records)). A `limit` of `0` means the storefront's default page of 20 hits; an empty query returns `[]` |
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
-| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin writes media under the work folder and returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, each `{ path, role, contentType?, title?, durationMs? }` with `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) or `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`); every path must resolve, symlinks followed, to a regular file inside `cacheDir`, or the host refuses the reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and an optional `pdfUrl`. A reply lists `part`s or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
+| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (1024), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) or `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and an optional `pdfUrl`. A reply lists `part`s or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
 | `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
@@ -1536,6 +1536,43 @@ names, send one credit per name; split a display string such as
 > with no `storeSeriesId` is filed under the show named by
 > `parentProductId`. Ebook and print scan records are not stored yet, and
 > records with an unspecified kind are never stored.
+
+### Streamed fetches
+
+A `fetchTitle` reply returns each file the way a Worker returns a
+`Response`: metadata plus a body. `body` is a lazy `ByteSource`; the guest
+starts the transfer only on the host's first `pull`. The host drains the
+files one at a time, in list order, each to the end, into a work folder only
+it names, bounded by the cache budget, and keeps per-key partials when a
+drain fails.
+
+On the next attempt the host sends `resume`, one `{ key, offset, validator? }`
+per file it holds part of. The guest answers each file with `startOffset`
+equal to that offset when it can continue there, or `0` to start the file
+over (a DRM guest that cannot resume mid-stream always answers `0`). Any
+other offset is refused. `validator` (an ETag, a Last-Modified value or a
+guest token, at most 256 bytes) is echoed back; a guest whose current
+validator differs starts over, and without one the host resumes only when
+`size` matches the earlier attempt's. A body that ends short of a known
+`size` is a retryable failure.
+
+Each SDK builds the body for you:
+
+- TypeScript: return `body` as a `Response` (a `206` with `Content-Range`
+  sets `startOffset` and `size`; `ETag` or `Last-Modified` sets
+  `validator`), a `ReadableStream`, bytes, or a function returning one,
+  called on the host's first read. `resumableBody(params, key, url)` makes
+  a lazy ranged `fetch` that continues where the host left off.
+- Python: the same shapes from `bookclerk_plugin_sdk.fetch_stream`
+  (`resumable_body`), with JavaScript `Response` or `ReadableStream`
+  values from `js.fetch`.
+- Rust: `FetchBody::lazy` around an `AsyncRead`, or `FetchScratch::file`
+  for a finished file in the guest's scratch folder (see the
+  [Rust SDK](sdk/rust/README.md#returning-fetched-files)).
+
+The test kits drain a reply like the host and can cut one file mid-way to
+exercise a resume: `drainTestFetch` (TypeScript), `drain_fetch` (Python)
+and `bookclerk_plugin_sdk::fetch::drain_fetch` (Rust).
 
 ### Metadata providers
 
