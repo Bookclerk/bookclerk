@@ -110,6 +110,21 @@ fn record_failure(failed: &FailedUntil, key: &(String, String), failed_until: Op
     }
 }
 
+/// Closes a refresh's answer channel after its wait gave up and reads an
+/// answer sent before the close.
+///
+/// After the close the refresh task's send fails, so it records its own
+/// outcome; an answer that raced in before the close is returned here, so
+/// no outcome is lost between the two.
+///
+/// # Returns
+///
+/// The answer sent before the close, or `None` when the task still runs.
+fn last_answer<T>(answer: &mut tokio::sync::oneshot::Receiver<T>) -> Option<T> {
+    answer.close();
+    answer.try_recv().ok()
+}
+
 impl RefreshSchedule {
     /// True when the account is due a check at `now`.
     fn due(&self, key: &(String, String), now: Instant) -> bool {
@@ -529,16 +544,20 @@ impl SignInPusher {
                 record_failure(&failed_until, &late_key, until);
             }
         });
-        let refreshed = match tokio::time::timeout(REFRESH_TIMEOUT, answer).await {
+        let mut answer = answer;
+        let refreshed = match tokio::time::timeout(REFRESH_TIMEOUT, &mut answer).await {
             Ok(Ok(refreshed)) => Ok(refreshed),
             // The task ended without answering: it panicked.
             Ok(Err(_)) => Ok(Err(bookclerk_source::SourceError::Other(anyhow::anyhow!(
                 "the refresh task ended without an answer"
             )))),
-            Err(elapsed) => {
-                self.schedule.left_running(key.clone(), task);
-                Err(elapsed)
-            }
+            Err(elapsed) => match last_answer(&mut answer) {
+                Some(refreshed) => Ok(refreshed),
+                None => {
+                    self.schedule.left_running(key.clone(), task);
+                    Err(elapsed)
+                }
+            },
         };
         let now_unix_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
         // A refresh left running records its own outcome when it ends.
@@ -678,6 +697,18 @@ mod tests {
         assert!(!schedule.backing_off(&key, now + REFRESH_RECHECK));
         record_failure(&shared, &key, None);
         assert!(!schedule.backing_off(&key, now));
+    }
+
+    #[test]
+    fn an_answer_racing_the_timeout_is_read_and_a_later_one_is_refused() {
+        // Sent before the wait closed the channel: still read.
+        let (sender, mut answer) = tokio::sync::oneshot::channel::<u8>();
+        sender.send(1).unwrap();
+        assert_eq!(last_answer(&mut answer), Some(1));
+        // Sent after: the task's send fails, so it records its own outcome.
+        let (sender, mut answer) = tokio::sync::oneshot::channel::<u8>();
+        assert_eq!(last_answer(&mut answer), None);
+        assert_eq!(sender.send(2), Err(2));
     }
 
     #[test]
