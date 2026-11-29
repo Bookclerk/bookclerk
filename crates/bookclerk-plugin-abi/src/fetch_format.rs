@@ -138,6 +138,8 @@ pub fn sniff_extension(head: &[u8], role: FetchedFileRole) -> Option<&'static st
 }
 
 #[cfg(test)]
+// Test code: a failed assertion is the test failing, not a documented panic.
+#[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::{extension_for, sniff_extension, FETCHED_EXTENSIONS};
     use crate::FetchedFileRole;
