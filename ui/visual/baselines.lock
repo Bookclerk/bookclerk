@@ -16,6 +16,14 @@ desktop/app--book-details--dark.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
 
 desktop/app--book-details--light.png 504e2e168720c004f8d3e59d2892356ee9367435
 
+desktop/app--cancel-recovery--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+desktop/app--cancel-recovery--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+desktop/app--cancel-recovery-done--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+desktop/app--cancel-recovery-done--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
 desktop/app--change-picture--dark.png 04774c479aab654d9a0276d38d21e25dc5b36771
 
 desktop/app--change-picture--light.png 04774c479aab654d9a0276d38d21e25dc5b36771
@@ -76,13 +84,21 @@ desktop/app--plugin-consent--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--plugin-consent--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
+desktop/app--recovery-started--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+desktop/app--recovery-started--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
 desktop/app--reset-password--dark.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
 
 desktop/app--reset-password--light.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
 
-desktop/app--reset-password-recovery-code--dark.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
+desktop/app--reset-password-recovery--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
-desktop/app--reset-password-recovery-code--light.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
+desktop/app--reset-password-recovery--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+desktop/app--reset-password-recovery-code--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+desktop/app--reset-password-recovery-code--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
 desktop/app--second-factor--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -144,9 +160,9 @@ desktop/app--settings-sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--settings-sign-in--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/app--settings-users--dark.png 04774c479aab654d9a0276d38d21e25dc5b36771
+desktop/app--settings-users--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
-desktop/app--settings-users--light.png 04774c479aab654d9a0276d38d21e25dc5b36771
+desktop/app--settings-users--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
 desktop/app--sign-in--dark.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
 
@@ -556,6 +572,14 @@ phone/app--book-details--dark.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
 
 phone/app--book-details--light.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
 
+phone/app--cancel-recovery--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+phone/app--cancel-recovery--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+phone/app--cancel-recovery-done--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+phone/app--cancel-recovery-done--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
 phone/app--change-picture--dark.png 04774c479aab654d9a0276d38d21e25dc5b36771
 
 phone/app--change-picture--light.png 04774c479aab654d9a0276d38d21e25dc5b36771
@@ -616,13 +640,21 @@ phone/app--plugin-consent--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/app--plugin-consent--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
+phone/app--recovery-started--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+phone/app--recovery-started--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
 phone/app--reset-password--dark.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
 
 phone/app--reset-password--light.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
 
-phone/app--reset-password-recovery-code--dark.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
+phone/app--reset-password-recovery--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
-phone/app--reset-password-recovery-code--light.png 37eccdb56d93cfa31183b971bcd2d59053119cc2
+phone/app--reset-password-recovery--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+phone/app--reset-password-recovery-code--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
+
+phone/app--reset-password-recovery-code--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
 phone/app--second-factor--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -684,9 +716,9 @@ phone/app--settings-sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/app--settings-sign-in--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/app--settings-users--dark.png 04774c479aab654d9a0276d38d21e25dc5b36771
+phone/app--settings-users--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
-phone/app--settings-users--light.png 04774c479aab654d9a0276d38d21e25dc5b36771
+phone/app--settings-users--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
 phone/app--sign-in--dark.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
 
