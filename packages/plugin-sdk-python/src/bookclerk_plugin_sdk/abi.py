@@ -6201,6 +6201,12 @@ class DownloadResult(TypedDict):
         date: `Date` the server sent, verbatim. Omitted when absent (wire zero value).
         age: `Age` the server (or a cache in front of it) sent, verbatim. Omitted when
             absent (wire zero value).
+        status: HTTP status of the final response when the server answered but nothing
+            was stored because of that answer (for example `404` for an image that does
+            not exist). Absent when something else stopped the download (a timeout, a
+            refused host, the size cap) or a body was stored. The host answers its own
+            clients `404` for a `404` or `410` here instead of a gateway failure.
+            Omitted when absent (wire zero value).
     """
 
     url: str
@@ -6214,6 +6220,7 @@ class DownloadResult(TypedDict):
     expires: NotRequired[str]
     date: NotRequired[str]
     age: NotRequired[str]
+    status: NotRequired[int]
 
 
 class DownloadResults(TypedDict):

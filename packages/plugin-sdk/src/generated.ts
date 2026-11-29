@@ -4142,6 +4142,16 @@ export interface DownloadResult {
    * Omitted when absent (wire zero value).
    */
   age?: string;
+  /**
+   * HTTP status of the final response when the server answered but nothing
+   * was stored because of that answer (for example `404` for an image that
+   * does not exist). Absent when something else stopped the download (a
+   * timeout, a refused host, the size cap) or a body was stored. The host
+   * answers its own clients `404` for a `404` or `410` here instead of a
+   * gateway failure.
+   * Omitted when absent (wire zero value).
+   */
+  status?: number;
 }
 
 /** Success payload of `MediaDownloader.downloadMedia`. */

@@ -173,6 +173,10 @@ pub(crate) enum CoverFailure {
     /// Nothing on this node can fetch or process covers right now (no
     /// `media_download` plugin, isolation unavailable, or no cache directory).
     Unavailable(String),
+    /// The image host answered that the image does not exist (HTTP `404`
+    /// or `410`), such as a Gravatar for an address that has none: an
+    /// expected miss, answered `404` rather than a gateway failure.
+    Missing(String),
     /// The download failed or the image was refused.
     Refused(String),
 }
@@ -212,6 +216,9 @@ pub(crate) enum Download {
         /// Upstream's caching policy for the cached copy from now on.
         policy: UpstreamPolicy,
     },
+    /// The image host answered that the image does not exist (HTTP `404`
+    /// or `410`), and the plugin's reason.
+    Missing(String),
     /// The download failed, and why.
     Failed(String),
 }
@@ -349,8 +356,36 @@ fn download(
         (Some(bytes), _, _) => Download::Body { bytes, policy },
         (None, true, _) if conditional => Download::NotModified { policy },
         (None, true, _) => Download::Failed("not modified, but nothing was asked".into()),
+        (None, false, Some(error)) if cover.missing => Download::Missing(error),
         (None, false, Some(error)) => Download::Failed(error),
         (None, false, None) => Download::Failed("no body".into()),
+    }
+}
+
+/// The image a plain (unconditional) fetch downloaded, or why there is none.
+///
+/// # Arguments
+///
+/// * `download` - The backend's answer for one URL fetched without
+///   validators.
+///
+/// # Returns
+///
+/// The bytes and upstream's caching policy for them.
+///
+/// # Errors
+///
+/// [`CoverFailure::Missing`] when the image host said the image does not
+/// exist, and [`CoverFailure::Refused`] for any other failure, including a
+/// `304` that a plain request cannot get.
+fn plain_image(download: Download) -> Result<(Vec<u8>, UpstreamPolicy), CoverFailure> {
+    match download {
+        Download::Body { bytes, policy } => Ok((bytes, policy)),
+        Download::Missing(error) => Err(CoverFailure::Missing(error)),
+        Download::Failed(error) => Err(CoverFailure::Refused(error)),
+        Download::NotModified { .. } => Err(CoverFailure::Refused(
+            "not modified, but nothing was asked".into(),
+        )),
     }
 }
 
@@ -676,11 +711,7 @@ impl CoverService {
                     .fetch(vec![FetchRequest::plain(url)])
                     .await
                     .and_then(|mut downloads| match downloads.pop() {
-                        Some(Download::Body { bytes, policy }) => Ok((bytes, policy)),
-                        Some(Download::Failed(error)) => Err(CoverFailure::Refused(error)),
-                        Some(Download::NotModified { .. }) => Err(CoverFailure::Refused(
-                            "not modified, but nothing was asked".into(),
-                        )),
+                        Some(download) => plain_image(download),
                         None => Err(CoverFailure::Refused("no answer".into())),
                     });
                 let fetch_time = fetch_started.elapsed();
@@ -806,6 +837,7 @@ impl CoverService {
                 .store(backend, &dir, key, bytes, policy)
                 .await
                 .map(drop),
+            Ok(Some(Download::Missing(error))) => Err(CoverFailure::Missing(error)),
             Ok(Some(Download::Failed(error))) => Err(CoverFailure::Refused(error)),
             Ok(None) => Err(CoverFailure::Refused("no answer".into())),
             Err(failure) => Err(failure),
@@ -951,16 +983,7 @@ impl CoverService {
             let asked = todo.len();
             let outcomes: Vec<Result<(Vec<u8>, UpstreamPolicy), CoverFailure>> =
                 match backend.fetch(requests).await {
-                    Ok(downloads) => downloads
-                        .into_iter()
-                        .map(|download| match download {
-                            Download::Body { bytes, policy } => Ok((bytes, policy)),
-                            Download::Failed(error) => Err(CoverFailure::Refused(error)),
-                            Download::NotModified { .. } => Err(CoverFailure::Refused(
-                                "not modified, but nothing was asked".into(),
-                            )),
-                        })
-                        .collect(),
+                    Ok(downloads) => downloads.into_iter().map(plain_image).collect(),
                     Err(failure) => vec![Err(failure); todo.len()],
                 };
             let fetch_ms = millis(started.elapsed());
@@ -1517,7 +1540,7 @@ pub(crate) fn load_or_create_key(path: &Path) -> std::io::Result<TokenKey> {
     responses(
         (status = 200, description = "The cover as a JPEG.", content_type = "image/jpeg"),
         (status = 304, description = "`If-None-Match` names the current `ETag`; no body."),
-        (status = 404, description = "The token was not issued by this node, or the size is unknown."),
+        (status = 404, description = "The token was not issued by this node, the size is unknown, or the image host says the image does not exist."),
         (status = 502, description = "The image could not be downloaded or is not a supported image."),
         (status = 503, description = "This node cannot fetch or process covers right now."),
     ),
@@ -1592,9 +1615,6 @@ async fn serve(
     refresh: Refresh,
     admission: Admission,
 ) -> axum::response::Response {
-    use axum::http::StatusCode;
-    use axum::response::IntoResponse;
-
     let backend = Arc::new(LiveBackend {
         integrations: Arc::clone(&state.integrations),
     });
@@ -1615,6 +1635,30 @@ async fn serve(
         },
         None => Err(CoverFailure::UnknownToken),
     };
+    image_outcome_response(request, outcome, refresh)
+}
+
+/// The HTTP answer for one image request's outcome.
+///
+/// # Arguments
+///
+/// * `request` - The request's headers, for `If-None-Match`.
+/// * `outcome` - The JPEG, or why there is none.
+/// * `refresh` - Picks the browser's `Cache-Control` for a served image.
+///
+/// # Returns
+///
+/// `200`/`304` with the image, `404` for a token this node did not issue or
+/// an image its host says does not exist, `502` for any other refused
+/// download or image, and `503` when nothing can fetch or process images.
+fn image_outcome_response(
+    request: &axum::http::HeaderMap,
+    outcome: Result<Vec<u8>, CoverFailure>,
+    refresh: Refresh,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
     match outcome {
         Ok(bytes) => crate::cache_policy::image_response(
             request,
@@ -1623,6 +1667,10 @@ async fn serve(
             refresh.cache_control(),
         ),
         Err(CoverFailure::UnknownToken) => StatusCode::NOT_FOUND.into_response(),
+        Err(CoverFailure::Missing(reason)) => {
+            tracing::debug!(reason = %reason, "image does not exist upstream");
+            failure_response(StatusCode::NOT_FOUND)
+        }
         Err(CoverFailure::Refused(reason)) => {
             tracing::debug!(reason = %reason, "cover refused");
             failure_response(StatusCode::BAD_GATEWAY)
@@ -1652,7 +1700,7 @@ async fn serve(
     responses(
         (status = 200, description = "The image as a JPEG.", content_type = "image/jpeg"),
         (status = 304, description = "`If-None-Match` names the current `ETag`; no body."),
-        (status = 404, description = "The token was not issued by this node."),
+        (status = 404, description = "The token was not issued by this node, or the image host says the image does not exist."),
         (status = 502, description = "The image could not be downloaded or is not a supported image."),
         (status = 503, description = "This node cannot fetch or process images right now."),
     ),
@@ -1688,8 +1736,8 @@ pub(crate) async fn get_image(
     responses(
         (status = 200, description = "The picture as a JPEG.", content_type = "image/jpeg"),
         (status = 304, description = "`If-None-Match` names the current `ETag`; no body."),
-        (status = 404, description = "The hash is not 64 lowercase hex digits."),
-        (status = 502, description = "The email has no Gravatar, or the image is not a supported image."),
+        (status = 404, description = "The hash is not 64 lowercase hex digits, or the email has no Gravatar."),
+        (status = 502, description = "Gravatar could not be reached, or the image is not a supported image."),
         (status = 503, description = "This node cannot fetch or process images right now, or too many Gravatars are downloading at once."),
     ),
 )]
@@ -1723,7 +1771,7 @@ pub(crate) async fn get_gravatar(
     responses(
         (status = 200, description = "The icon as a JPEG.", content_type = "image/jpeg"),
         (status = 304, description = "`If-None-Match` names the current `ETag`; no body."),
-        (status = 404, description = "No deployed storefront or integration has this id, or it names no icon."),
+        (status = 404, description = "No deployed storefront or integration has this id, it names no icon, or the image host says the icon does not exist."),
         (status = 502, description = "The icon could not be downloaded or is not a supported image."),
         (status = 503, description = "This node cannot fetch or process images right now."),
     ),
@@ -1859,7 +1907,8 @@ mod tests {
         Fails,
     }
 
-    /// Serves [`PNG`] for every URL containing `ok`, an error otherwise, and
+    /// Serves [`PNG`] for every URL containing `ok`, says a URL containing
+    /// `gone` does not exist, fails any other, and
     /// processes in this process. A URL containing `nostore` comes with
     /// `no-store`; any other with an `ETag`.
     #[derive(Default)]
@@ -1929,8 +1978,10 @@ mod tests {
                             bytes: b"<html>".to_vec(),
                             policy: policy(store, "\"v1\""),
                         }
+                    } else if url.contains("gone") {
+                        Download::Missing("HTTP 404".into())
                     } else {
-                        Download::Failed("HTTP 404".into())
+                        Download::Failed("HTTP 403".into())
                     }
                 })
                 .collect())
@@ -2226,6 +2277,66 @@ mod tests {
             assert!(entry.join(name).is_file(), "{name}");
         }
         assert!(lock(&service.flights).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_image_its_host_says_is_gone_is_a_remembered_miss() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let service = service(temp.path());
+        let backend = Arc::new(Fake::default());
+        let url = "https://www.gravatar.com/avatar/gone?d=404&s=360";
+        for _ in 0..2 {
+            let err = service
+                .image_for_url(&backend, url.into(), CoverSize::Thumb, Refresh::WhenStale)
+                .await
+                .expect_err("missing");
+            assert_eq!(err, CoverFailure::Missing("HTTP 404".into()));
+        }
+        // The second answer came from the failure memory.
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+        // A prefetch learns the same miss.
+        service.prefetch(
+            Arc::clone(&backend),
+            ["https://img.example/gone-2.png".to_owned()],
+        );
+        let key = cache_key("https://img.example/gone-2.png");
+        for _ in 0..100 {
+            if service.recent_failure(&key).is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            service.recent_failure(&key),
+            Err(CoverFailure::Missing("HTTP 404".into()))
+        );
+    }
+
+    #[test]
+    fn each_image_outcome_has_its_status() {
+        use axum::http::StatusCode;
+        let headers = axum::http::HeaderMap::new();
+        let cases = [
+            (Err(CoverFailure::UnknownToken), StatusCode::NOT_FOUND),
+            (
+                Err(CoverFailure::Missing("HTTP 404".into())),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                Err(CoverFailure::Refused("HTTP 500".into())),
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                Err(CoverFailure::Unavailable("no fetcher".into())),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (Ok(vec![0xFF, 0xD8]), StatusCode::OK),
+        ];
+        for (outcome, status) in cases {
+            let label = format!("{outcome:?}");
+            let response = image_outcome_response(&headers, outcome, Refresh::WhenStale);
+            assert_eq!(response.status(), status, "{label}");
+        }
     }
 
     #[tokio::test]
@@ -2830,12 +2941,21 @@ mod tests {
             Download::Failed(_)
         ));
         let failed = FetchedMedia {
-            error: Some("HTTP 404".into()),
+            error: Some("HTTP 500".into()),
             ..FetchedMedia::default()
         };
         assert_eq!(
             download(failed, false, received),
-            Download::Failed("HTTP 404".into())
+            Download::Failed("HTTP 500".into())
+        );
+        let missing = FetchedMedia {
+            error: Some("HTTP 404".into()),
+            missing: true,
+            ..FetchedMedia::default()
+        };
+        assert_eq!(
+            download(missing, false, received),
+            Download::Missing("HTTP 404".into())
         );
         assert_eq!(
             download(FetchedMedia::default(), false, received),

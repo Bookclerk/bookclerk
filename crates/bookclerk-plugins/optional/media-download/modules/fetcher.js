@@ -368,7 +368,9 @@ export async function fetchOne(options, url, index, maxBytes, sink, condition = 
     }
     if (!response.ok) {
         await drop(response);
-        return failed(`HTTP ${response.status}`);
+        // The status tells the host an image that does not exist (404, 410)
+        // from a failed download.
+        return { ...failed(`HTTP ${response.status}`), status: response.status };
     }
     const contentType = response.headers.get("content-type");
     if (media === "audio" ? !maybeAudio(contentType) : !maybeImage(contentType)) {

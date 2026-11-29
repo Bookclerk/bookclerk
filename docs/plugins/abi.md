@@ -1595,7 +1595,7 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness |
-| `downloadMedia` | `({ urls, maxBytes, conditions, media }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age? }` |
+| `downloadMedia` | `({ urls, maxBytes, conditions, media }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age?, status? }` |
 
 - `urls` holds 1 to `MAX_DOWNLOAD_URLS` (32) absolute `https` URLs, and
   `maxBytes` is at most `MAX_IMAGE_BYTES` (10 MiB) for images and
@@ -1625,6 +1625,12 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
   `unsupported`.
 - Answer a failed URL with `stored: false` and an `error` such as
   `HTTP 404`. Throw only when the whole request is malformed.
+- When the failure is the server's own answer, also set `status` to that
+  HTTP status (for example `404`). The host treats a `404` or `410` as an
+  image that does not exist, and answers its own clients `404` instead of
+  a gateway failure; any other status, or none, is a failed download.
+  Leave `status` out for a timeout, a refused host or a body over the
+  cap.
 - The host checks the answer: one entry per URL, the URLs as asked, and a
   body for every `stored: true`. A `stored` answer with no body becomes an
   error.

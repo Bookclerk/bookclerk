@@ -34,6 +34,11 @@ pub struct FetchedMedia {
     /// The server answered `304 Not Modified` to the URL's conditions:
     /// there is no body and the caller's copy is still current.
     pub not_modified: bool,
+    /// The server answered that the media does not exist (HTTP `404 Not
+    /// Found` or `410 Gone`), so there is no body. Only set together with
+    /// `error`; a caller can treat it as an expected miss rather than a
+    /// failed download.
+    pub missing: bool,
     /// Upstream's caching headers, verbatim and untrusted: the caller parses
     /// and bounds them.
     pub headers: CoverHeaders,

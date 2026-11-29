@@ -5388,6 +5388,15 @@
             "kind": "text"
           },
           "offset": 8
+        },
+        {
+          "name": "status",
+          "codeOrder": 11,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint16"
+          },
+          "offset": 1
         }
       ]
     },

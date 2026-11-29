@@ -92,13 +92,18 @@ impl DownloadSink {
                 });
                 // The typed client refuses an answer that is both stored
                 // and not modified.
-                let (body, error) = match (image.stored, body) {
-                    (true, Some(body)) => (Some(body), None),
-                    (true, None) => (None, Some("plugin reported a body it never sent".into())),
-                    (false, _) if image.not_modified => (None, None),
+                let (body, error, missing) = match (image.stored, body) {
+                    (true, Some(body)) => (Some(body), None, false),
+                    (true, None) => (
+                        None,
+                        Some("plugin reported a body it never sent".into()),
+                        false,
+                    ),
+                    (false, _) if image.not_modified => (None, None, false),
                     (false, _) => (
                         None,
                         Some(image.error.unwrap_or_else(|| "not fetched".into())),
+                        status_means_missing(image.status),
                     ),
                 };
                 FetchedMedia {
@@ -107,6 +112,7 @@ impl DownloadSink {
                     content_type: image.content_type,
                     error,
                     not_modified: !image.stored && image.not_modified,
+                    missing,
                     headers: CoverHeaders {
                         etag: image.etag,
                         last_modified: image.last_modified,
@@ -155,6 +161,17 @@ impl DownloadSink {
             filled: false,
         })
     }
+}
+
+/// Whether an HTTP status a guest reported for an unstored URL says the
+/// media does not exist: `404 Not Found` or `410 Gone`.
+///
+/// # Arguments
+///
+/// * `status` - The guest's `DownloadResult.status`, untrusted; `None` when
+///   the server never answered or the guest did not say.
+fn status_means_missing(status: Option<u16>) -> bool {
+    matches!(status, Some(404 | 410))
 }
 
 /// One put's claim on a slot; releases it on failure or cancellation.
@@ -400,6 +417,40 @@ mod tests {
         );
         assert!(!fetched[1].not_modified);
         assert_eq!(fetched[1].headers, CoverHeaders::default());
+    }
+
+    #[tokio::test]
+    async fn only_a_not_found_or_gone_status_marks_a_url_missing() {
+        let sink = DownloadSink::new(6, 8);
+        sink.destination()
+            .put("5", body(b"img"), WriteOptions::default())
+            .await
+            .expect("stored");
+        let with_status = |url: &str, status: Option<u16>| DownloadResult {
+            status,
+            ..image(url, false, Some("HTTP error"))
+        };
+        let fetched = sink.take_fetched(vec![
+            with_status("https://a", Some(404)),
+            with_status("https://b", Some(410)),
+            with_status("https://c", Some(500)),
+            with_status("https://d", None),
+            // A not-modified answer is never a miss, whatever status it says.
+            DownloadResult {
+                not_modified: true,
+                status: Some(404),
+                ..image("https://e", false, None)
+            },
+            // Nor is a stored body.
+            DownloadResult {
+                status: Some(404),
+                ..image("https://f", true, None)
+            },
+        ]);
+        let missing: Vec<bool> = fetched.iter().map(|media| media.missing).collect();
+        assert_eq!(missing, [true, true, false, false, false, false]);
+        assert_eq!(fetched[0].error.as_deref(), Some("HTTP error"));
+        assert_eq!(fetched[5].body.as_deref(), Some(&b"img"[..]));
     }
 
     #[tokio::test]
