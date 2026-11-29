@@ -127,7 +127,8 @@ CUSTOM_HARNESS_TESTS: tuple[tuple[str, str], ...] = (("bookclerk-plugin-catalog"
 # Staged-installation targets of the e2e crate. `native_gateway*` is its own
 # check (three OSes) and must not run again here. `cold_start` only
 # measures (its one test is ignored); listing it keeps it compiling.
-# `workerd_isolate_egress` spawns a jailed isolate through the same helpers.
+# `workerd_isolate_egress` spawns a jailed isolate through the same helpers,
+# and `workerd_email_notifier` the email notifier's committed bundle.
 E2E_STAGED_TARGETS = (
     "--lib",
     "--test",
@@ -138,6 +139,8 @@ E2E_STAGED_TARGETS = (
     "cold_start",
     "--test",
     "workerd_isolate_egress",
+    "--test",
+    "workerd_email_notifier",
 )
 NATIVE_GATEWAY_TESTS = (
     "native_gateway",
@@ -878,6 +881,7 @@ def _workerd_guest_commands(ctx: "Context") -> list[Command]:
                 "--experimental-test-module-mocks",
                 "--experimental-test-coverage",
                 "--test-coverage-include=crates/bookclerk-plugins/*/*/src/**",
+                "--test-coverage-include=packages/email/src/**",
                 *reporters,
                 *tests,
             ],

@@ -132,15 +132,12 @@ paths = [
     "fuzz/oracles/origin_request.rs",
 ]
 
-# The SMTP session and checker answer oracles are shared by their fuzz
-# targets and the email notifier's replay tests through `#[path]`.
+# The email notifier's end-to-end test spawns its committed bundle.
 [[test_input]]
-package = "bookclerk-plugin-notifier-email"
+package = "bookclerk-plugin-e2e"
 paths = [
-    "fuzz/corpus/smtp_session/**",
-    "fuzz/oracles/smtp_session.rs",
-    "fuzz/corpus/checker_answers/**",
-    "fuzz/oracles/checker_answers.rs",
+    "crates/bookclerk-plugins/optional/notifier-email/plugin.toml",
+    "crates/bookclerk-plugins/optional/notifier-email/modules/**",
 ]
 
 # The guest SQL authorizer oracle is shared by the fuzz target and the
@@ -571,6 +568,12 @@ checks = ["plugin_sdk_abi", "python_sdk", "plugin_examples", "workerd_guests"]
 # names and compare the result with the Rust corpus.
 paths = ["crates/bookclerk-plugins/**/plugin.toml", "examples/**/plugin.toml"]
 checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
+# The shared email library (`@bookclerk/email`) is bundled into the email
+# guest and tested by its suite.
+paths = ["packages/email/**"]
+checks = ["workerd_guests"]
 
 [[check_input]]
 # `bookclerk-plugin test` runs each database example's suite per profile.
