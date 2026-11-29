@@ -581,18 +581,10 @@ pub(crate) async fn hidden_works(
     scope: &WorkScope,
     ids: Vec<String>,
 ) -> Result<HashSet<String>, Response> {
-    let filters = WorkPageQuery {
-        scope: Some(scope.clone()),
-        ..WorkPageQuery::default()
-    };
-    let shown: HashSet<String> = library
-        .library_works_by_ids(&ids, &filters)
+    library
+        .works_hidden_by(scope, ids)
         .await
-        .map_err(|err| read_failed(ROUTE, &err).into_response())?
-        .into_iter()
-        .map(|row| row.work_id)
-        .collect();
-    Ok(ids.into_iter().filter(|id| !shown.contains(id)).collect())
+        .map_err(|err| read_failed(ROUTE, &err).into_response())
 }
 
 /// The axes with a book placed on each.

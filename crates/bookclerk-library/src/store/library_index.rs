@@ -1462,6 +1462,38 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// The works among `ids` that `scope` hides.
+    ///
+    /// A work no account holds (a wish, a book since removed) has no row
+    /// to be shown by, so it counts as hidden; a caller that lets a
+    /// patron's own wishes through does so itself.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - The patron's page index filter.
+    /// * `ids` - Top-level work ids; duplicates are fine.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn works_hidden_by(
+        &self,
+        scope: &WorkScope,
+        ids: Vec<String>,
+    ) -> Result<std::collections::HashSet<String>> {
+        let query = WorkPageQuery {
+            scope: Some(scope.clone()),
+            ..WorkPageQuery::default()
+        };
+        let shown: std::collections::HashSet<String> = self
+            .library_works_by_ids(&ids, &query)
+            .await?
+            .into_iter()
+            .map(|row| row.work_id)
+            .collect();
+        Ok(ids.into_iter().filter(|id| !shown.contains(id)).collect())
+    }
+
     /// The rows of `ids` that pass `query`'s filters, in the order of
     /// `ids` (a search's relevance order); `query`'s order, cursor and
     /// limit are not used. Unheld works and ids with no row are left out.

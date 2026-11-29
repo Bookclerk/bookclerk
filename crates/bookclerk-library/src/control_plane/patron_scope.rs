@@ -920,6 +920,44 @@ pub async fn default_work_scope(store: &LibraryStore) -> Result<Option<WorkScope
     }))
 }
 
+/// The page index filter for a Discover subject: what a taste built for
+/// it may draw on, and what its taste pages may show.
+///
+/// The operator sees everything. A user gets [`work_scope_for_user`]; a
+/// user that no longer exists, and a portal identity linked to nobody,
+/// get the library default ([`default_work_scope`]), as a signed-in
+/// caller with no user does. A portal identity linked to a user gets that
+/// user's scope.
+///
+/// # Returns
+///
+/// `None` when nothing is hidden from the subject.
+///
+/// # Errors
+///
+/// Returns a read or parse error; callers fail closed on it.
+pub async fn work_scope_for_subject(
+    store: &LibraryStore,
+    subject: &crate::DiscoverSubject,
+) -> Result<Option<WorkScope>> {
+    let user_id = match subject {
+        crate::DiscoverSubject::Operator => return Ok(None),
+        crate::DiscoverSubject::User(id) => Some(*id),
+        crate::DiscoverSubject::Portal(id) => store
+            .get_portal_identity_by_id(*id)
+            .await?
+            .and_then(|identity| identity.user_id),
+    };
+    let user = match user_id {
+        Some(id) => store.get_user(id).await?,
+        None => None,
+    };
+    match user {
+        Some(user) => work_scope_for_user(store, &user).await,
+        None => default_work_scope(store).await,
+    }
+}
+
 /// Gives a user their own scope, or with `None` returns them to the
 /// library's default.
 ///
@@ -1596,6 +1634,75 @@ mod tests {
                     .map(|scope| scope.owner),
                 Some(Some(sam.id)),
                 "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_discover_subject_gets_the_scope_of_whoever_it_is() {
+        use crate::test_support::{sqlite, Profile};
+        use crate::DiscoverSubject;
+        for profile in Profile::ALL {
+            let kit = sqlite::memory(profile).await;
+            let store = kit.store();
+            let name = profile.name();
+            let sam = store
+                .create_user(UserRole::Member, Some("Sam"), None)
+                .await
+                .unwrap();
+            let admin = store
+                .create_user(UserRole::Administrator, Some("Ada"), None)
+                .await
+                .unwrap();
+            let actor = verify_patron_administrator(store, admin.id).await.unwrap();
+            set_default_patron_scope(
+                store,
+                &actor,
+                PatronScope {
+                    rules: vec![rule(ScopeField::Genre, "Kids", RuleEffect::Include)],
+                    explicit: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+            set_patron_scope(
+                store,
+                sam.id,
+                Some(PatronScope {
+                    rules: vec![rule(ScopeField::Series, "Discworld", RuleEffect::Exclude)],
+                    explicit: Default::default(),
+                }),
+            )
+            .await
+            .unwrap();
+            let of = |subject: DiscoverSubject| async move {
+                work_scope_for_subject(store, &subject).await.unwrap()
+            };
+            let sams = work_scope_for_user(store, &sam).await.unwrap();
+            assert!(sams.is_some(), "{name}");
+            assert_eq!(of(DiscoverSubject::Operator).await, None, "{name}");
+            assert_eq!(of(DiscoverSubject::User(admin.id)).await, None, "{name}");
+            assert_eq!(of(DiscoverSubject::User(sam.id)).await, sams, "{name}");
+            let default = default_work_scope(store).await.unwrap();
+            assert!(default.is_some(), "{name}");
+            assert_eq!(
+                of(DiscoverSubject::User(9999)).await,
+                default,
+                "{name}: a user since removed gets the default"
+            );
+            assert_eq!(
+                of(DiscoverSubject::Portal(9999)).await,
+                default,
+                "{name}: an identity linked to nobody gets the default"
+            );
+            let identity = store
+                .ensure_local_portal_identity(sam.id, None)
+                .await
+                .unwrap();
+            assert_eq!(
+                of(DiscoverSubject::Portal(identity.id)).await,
+                sams,
+                "{name}: a linked identity gets its user's scope"
             );
         }
     }
