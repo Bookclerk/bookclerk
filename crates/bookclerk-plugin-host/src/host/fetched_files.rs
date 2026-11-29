@@ -19,9 +19,11 @@
 //!   that handle and copied from it, and its entry is then unlinked.
 //! - Windows: every folder and then the file is opened without following
 //!   reparse points (`FILE_FLAG_OPEN_REPARSE_POINT`) and without
-//!   `FILE_SHARE_DELETE`, so none of them can be renamed or replaced while
-//!   the host holds them, then the file is copied from its handle and its
-//!   entry removed while the folders are still held.
+//!   `FILE_SHARE_DELETE` (folders also without `FILE_SHARE_WRITE`), so none
+//!   of them can be renamed, replaced or turned into a junction while the
+//!   host holds them. The folders are checked again once the file is held,
+//!   then the file is copied from its handle and its entry removed while
+//!   the folders are still held.
 //!
 //! A copy runs on a blocking thread that outlives a dropped fetch, so it
 //! reads in chunks and stops as soon as the acquire is cancelled or the
@@ -380,6 +382,12 @@ mod platform {
     /// Opens `path` without following a reparse point and without letting
     /// anyone rename or delete it while the handle is held.
     ///
+    /// A folder is also held without write sharing: turning a folder into a
+    /// junction takes a handle that can write it, so the guest cannot do that
+    /// to a folder on the path between holding it and opening what is
+    /// inside. Creating files inside needs no such handle, so this does not
+    /// get in the guest's way; a guest that holds one fails the take.
+    ///
     /// # Arguments
     ///
     /// * `path` - What to open.
@@ -394,9 +402,14 @@ mod platform {
         if folder {
             flags |= FILE_FLAG_BACKUP_SEMANTICS;
         }
+        let share = if folder {
+            FILE_SHARE_READ
+        } else {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        };
         let file = OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .share_mode(share)
             .custom_flags(flags)
             .open(path)
             .map_err(|e| format!("cannot be reached: {e}"))?;
@@ -451,6 +464,18 @@ mod platform {
         }
         path.push(base);
         let mut source = hold(&path, false)?;
+        // Every folder was a plain folder when it was held; checked again
+        // now that the file under them is held too, so a folder turned into
+        // a junction in between is caught before anything is read.
+        for held_folder in &held {
+            let attributes = held_folder
+                .metadata()
+                .map_err(|e| format!("cannot be read: {e}"))?
+                .file_attributes();
+            if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err("is reached through a link".into());
+            }
+        }
         let mut target = OpenOptions::new()
             .write(true)
             .create_new(true)

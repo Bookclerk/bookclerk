@@ -51,9 +51,10 @@ media. Guest `fetchTitle` lists its files by role (`part`, `whole`,
 The host refuses a reply naming any file that is not a regular file inside
 the fetch's cache directory, so a guest cannot have the host copy a host file
 into storage. The host pins where that directory resolves before it asks the
-guest, then reaches each file from a handle on that directory without
+guest, then reopens that path for each file and walks down to it without
 following any link (`openat` with `O_NOFOLLOW` per folder on Unix, handles
-that open reparse points and refuse deletion on Windows). It moves each file
+that open reparse points and refuse deletion on Windows), so it reads only
+what is at that path and never through a link. It moves each file
 from there into the acquire's work folder, which no guest is granted, and
 everything after reads only that copy. A guest still running after its reply
 cannot swap a checked file, or a folder above it, for a link to a host file.
