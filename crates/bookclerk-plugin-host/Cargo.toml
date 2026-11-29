@@ -77,5 +77,10 @@ zip.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util", "test-util"] }
 tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# The junction tests ask NTFS directly (`DeviceIoControl`) whether a held
+# folder can be turned into a reparse point.
+windows-sys = { version = "0.61", features = ["Win32_System_IO"] }
+
 [lints]
 workspace = true

@@ -494,6 +494,224 @@ mod platform {
         drop(held);
         Ok(())
     }
+
+    #[cfg(test)]
+    mod tests {
+        //! Asks NTFS directly whether a guest could turn a folder the host
+        //! holds into a junction, through each kind of handle it could open.
+        // Test-only FFI: std cannot open a folder with attribute access only
+        // or set a reparse point, which is exactly what is checked here.
+        #![allow(unsafe_code)]
+
+        use super::{hold, take};
+        use crate::host::fetched_files::CopyLimits;
+        use std::ffi::{c_void, OsStr};
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::MetadataExt;
+        use std::path::Path;
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        /// `FILE_WRITE_DATA` (`FILE_ADD_FILE` on a folder).
+        const FILE_WRITE_DATA: u32 = 0x0002;
+        /// `FILE_READ_ATTRIBUTES`.
+        const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+        /// `FILE_WRITE_ATTRIBUTES`, which sharing modes do not govern.
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        /// `GENERIC_READ`.
+        const GENERIC_READ: u32 = 0x8000_0000;
+        /// `GENERIC_WRITE`.
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        /// `FSCTL_SET_REPARSE_POINT`.
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+        /// `IO_REPARSE_TAG_MOUNT_POINT`: a junction.
+        const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+        /// `ERROR_SHARING_VIOLATION`.
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+
+        /// A raw folder handle, closed on drop.
+        struct Raw(
+            /// What `CreateFileW` returned; valid until the drop.
+            HANDLE,
+        );
+
+        impl Drop for Raw {
+            fn drop(&mut self) {
+                // SAFETY: the handle came from a successful `CreateFileW`
+                // and is closed once, here.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+
+        /// `path` as a NUL-terminated UTF-16 string.
+        fn wide(path: &Path) -> Vec<u16> {
+            path.as_os_str().encode_wide().chain(Some(0)).collect()
+        }
+
+        /// Opens the folder at `path` itself (never a junction's target)
+        /// with `access`, sharing everything, as a guest might.
+        fn open(path: &Path, access: u32) -> std::io::Result<Raw> {
+            let name = wide(path);
+            // SAFETY: `name` is NUL-terminated and outlives the call; the
+            // other pointers are null, which `CreateFileW` accepts.
+            let handle = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    access,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                    std::ptr::null_mut(),
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(Raw(handle))
+            }
+        }
+
+        /// Tries to turn the (empty) folder behind `folder` into a junction
+        /// to `target`.
+        fn make_junction(folder: &Raw, target: &Path) -> std::io::Result<()> {
+            let mut names: Vec<u16> = r"\??\"
+                .encode_utf16()
+                .chain(target.as_os_str().encode_wide())
+                .collect();
+            let substitute = u16::try_from(names.len() * 2).unwrap();
+            // The substitute name's NUL, then an empty print name and its NUL.
+            names.extend([0, 0]);
+            let path: Vec<u8> = names.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+            let data = u16::try_from(8 + path.len()).unwrap();
+            let mut buffer = Vec::new();
+            buffer.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+            buffer.extend(data.to_le_bytes());
+            buffer.extend(0_u16.to_le_bytes());
+            buffer.extend(0_u16.to_le_bytes());
+            buffer.extend(substitute.to_le_bytes());
+            buffer.extend((substitute + 2).to_le_bytes());
+            buffer.extend(0_u16.to_le_bytes());
+            buffer.extend(path);
+            let mut returned = 0_u32;
+            // SAFETY: `buffer` is a complete mount-point reparse buffer that
+            // outlives the call; no output buffer or overlapped I/O is used.
+            let ok = unsafe {
+                DeviceIoControl(
+                    folder.0,
+                    FSCTL_SET_REPARSE_POINT,
+                    buffer.as_ptr().cast::<c_void>(),
+                    u32::try_from(buffer.len()).unwrap(),
+                    std::ptr::null_mut(),
+                    0,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        }
+
+        /// Whether the entry at `path` is itself a reparse point.
+        fn is_junction(path: &Path) -> bool {
+            std::fs::symlink_metadata(path)
+                .map(|meta| meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+                .unwrap_or(false)
+        }
+
+        #[test]
+        fn a_held_folder_cannot_be_turned_into_a_junction() {
+            let scratch = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+
+            // Control: an empty folder nobody holds can be made a junction,
+            // so the refusals below come from the hold, not the machine.
+            let free = scratch.path().join("free");
+            std::fs::create_dir(&free).unwrap();
+            make_junction(
+                &open(&free, GENERIC_READ | GENERIC_WRITE).unwrap(),
+                outside.path(),
+            )
+            .unwrap();
+            assert!(is_junction(&free));
+            // What an attribute-only handle can do on a free folder, for the
+            // log: it tells whether NTFS needs more than attribute access.
+            let free_attributes = scratch.path().join("free-attributes");
+            std::fs::create_dir(&free_attributes).unwrap();
+            let attributes_only = open(
+                &free_attributes,
+                FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+            )
+            .and_then(|raw| make_junction(&raw, outside.path()));
+            eprintln!("attribute-only junction on a free folder: {attributes_only:?}");
+
+            let held_path = scratch.path().join("held");
+            std::fs::create_dir(&held_path).unwrap();
+            let held = hold(&held_path, true).unwrap();
+            for access in [FILE_WRITE_DATA, GENERIC_WRITE, GENERIC_READ | GENERIC_WRITE] {
+                let err = open(&held_path, access).err().unwrap_or_else(|| {
+                    panic!("a write handle ({access:#x}) opened on a held folder")
+                });
+                assert_eq!(
+                    err.raw_os_error(),
+                    Some(ERROR_SHARING_VIOLATION),
+                    "{access:#x}: {err}"
+                );
+            }
+            if let Ok(raw) = open(&held_path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES) {
+                let made = make_junction(&raw, outside.path());
+                assert!(
+                    made.is_err(),
+                    "an attribute-only handle turned a held folder into a junction"
+                );
+            }
+            assert!(!is_junction(&held_path));
+            // The guest still writes inside a held folder.
+            std::fs::write(held_path.join("new.m4b"), b"audio").unwrap();
+            drop(held);
+        }
+
+        #[test]
+        fn a_take_refuses_a_folder_that_is_a_junction() {
+            let scratch = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let dest = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("book.m4b"), b"host only").unwrap();
+            let linked = scratch.path().join("sub");
+            std::fs::create_dir(&linked).unwrap();
+            make_junction(
+                &open(&linked, GENERIC_READ | GENERIC_WRITE).unwrap(),
+                outside.path(),
+            )
+            .unwrap();
+
+            let err = take(
+                scratch.path(),
+                &[OsStr::new("sub")],
+                OsStr::new("book.m4b"),
+                dest.path(),
+                &CopyLimits::default(),
+                &mut None,
+            )
+            .unwrap_err();
+            assert!(err.contains("link"), "{err}");
+            assert!(!dest.path().join("book.m4b").exists());
+            assert_eq!(
+                std::fs::read(outside.path().join("book.m4b")).unwrap(),
+                b"host only"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
