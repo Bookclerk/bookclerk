@@ -173,7 +173,7 @@ const HOSTILE_VALUES: unknown[] = [
   "\u000b1.2.3\u000c",
   " 1.2.3",
   "linux x64",
-  "linux x64",
+  "linux\u2028x64",
   "linux  x64 ",
   "1.2.3​",
   "ſ",
