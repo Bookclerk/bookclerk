@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -52,10 +52,16 @@ export function PendingRecoveriesCard({ onChanged }: { onChanged?: () => void | 
   const [recoveries, setRecoveries] = useState<PendingRecovery[]>([]);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Counts the reads started, so an older read that answers last cannot
+  // bring back a recovery a newer read no longer lists.
+  const latestRead = useRef(0);
 
   const reload = useCallback(() => {
+    const read = ++latestRead.current;
     void listRecoveries()
-      .then(setRecoveries)
+      .then((list) => {
+        if (read === latestRead.current) setRecoveries(list);
+      })
       .catch(() => {
         /* Keep the last list; the card stays hidden while none loaded. */
       });

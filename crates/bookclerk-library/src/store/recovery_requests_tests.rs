@@ -6,7 +6,7 @@ use chrono::{Duration, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
 use super::{LibraryStore, RecoveryCodeIssue, RecoveryCompletion, RecoveryRefusal};
-use crate::entities::{encrypted_secrets, security_audit_events};
+use crate::entities::{encrypted_secrets, recovery_cancels, security_audit_events};
 use crate::models::UserRole;
 use crate::notifications::{
     PasswordResetFactor, PasswordResetToken, RecoveryCancel, RecoveryCancelToken, RecoveryPolicy,
@@ -641,27 +641,51 @@ async fn refusals_apply_only_to_the_reviewed_recovery_under_every_profile() {
             .unwrap()
             .unwrap()
             .started_at;
+        let links = || async {
+            recovery_cancels::Entity::find()
+                .filter(recovery_cancels::Column::UserId.eq(user))
+                .count(store.db())
+                .await
+                .unwrap()
+        };
+        cancel_link(&store, user, "lee@example.com").await;
         assert_eq!(
             store
-                .refuse_recovery(user, "operator", started - Duration::seconds(1))
+                .refuse_recovery(
+                    user,
+                    "operator",
+                    started - Duration::seconds(1),
+                    UserRole::Member
+                )
+                .await
+                .unwrap(),
+            RecoveryRefusal::Changed,
+            "{name}"
+        );
+        // A refusal authorized against another role leaves it pending.
+        assert_eq!(
+            store
+                .refuse_recovery(user, "operator", started, UserRole::Owner)
                 .await
                 .unwrap(),
             RecoveryRefusal::Changed,
             "{name}"
         );
         assert!(store.recovery_request(user).await.unwrap().is_some());
+        assert_eq!(links().await, 1, "{name}: a kept recovery lost its links");
         assert_eq!(
             store
-                .refuse_recovery(user, "operator", started)
+                .refuse_recovery(user, "operator", started, UserRole::Member)
                 .await
                 .unwrap(),
             RecoveryRefusal::Refused,
             "{name}"
         );
         assert_eq!(audited(&store, "recovery_denied").await, 1, "{name}");
+        assert_eq!(links().await, 0, "{name}: a refusal kept its links");
         assert_eq!(
             store
-                .refuse_recovery(user, "operator", started)
+                .refuse_recovery(user, "operator", started, UserRole::Member)
                 .await
                 .unwrap(),
             RecoveryRefusal::NoRecovery,
@@ -766,17 +790,26 @@ async fn owner_alerts_are_claimed_once_and_retried_until_sent_under_every_profil
         assert!(awaiting(now).await.is_empty(), "{name}");
         let later = now + Duration::minutes(11);
         assert_eq!(awaiting(later).await, vec![user], "{name}");
-        // A failed send releases the claim at once.
-        store
-            .finish_owner_alerts(user, started, false, now)
+        // A finish by a sweep whose claim was taken over changes nothing.
+        assert!(!store
+            .finish_owner_alerts(user, started, now - Duration::minutes(20), false, now)
             .await
-            .unwrap();
+            .unwrap());
+        assert!(
+            awaiting(now).await.is_empty(),
+            "{name}: a lost claim was released"
+        );
+        // A failed send releases the claim at once.
+        assert!(store
+            .finish_owner_alerts(user, started, now, false, now)
+            .await
+            .unwrap());
         assert_eq!(awaiting(now).await, vec![user], "{name}");
         assert!(store.claim_owner_alerts(user, started, now).await.unwrap());
-        store
-            .finish_owner_alerts(user, started, true, now)
+        assert!(store
+            .finish_owner_alerts(user, started, now, true, now)
             .await
-            .unwrap();
+            .unwrap());
         assert!(
             awaiting(later).await.is_empty(),
             "{name}: sent alerts are owed again"

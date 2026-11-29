@@ -658,8 +658,15 @@ impl LibraryStore {
     /// * `user_id` - The user recovering.
     /// * `started_at` - When the recovery started; a newer one is left
     ///   alone.
+    /// * `claimed_at` - The `now` the caller's
+    ///   [`Self::claim_owner_alerts`] wrote; a claim another sweep took
+    ///   over since is left alone.
     /// * `sent` - Whether every alert was queued.
     /// * `now` - The current time.
+    ///
+    /// # Returns
+    ///
+    /// Whether the caller still held the claim.
     ///
     /// # Errors
     ///
@@ -668,29 +675,35 @@ impl LibraryStore {
         &self,
         user_id: i64,
         started_at: DateTime<Utc>,
+        claimed_at: DateTime<Utc>,
         sent: bool,
         now: DateTime<Utc>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let (sql, mut params) = if sent {
             (
                 "UPDATE recovery_requests SET owners_alerted_at = ?, alert_claimed_at = NULL \
-                 WHERE user_id = ? AND started_at = ?",
+                 WHERE user_id = ? AND started_at = ? AND alert_claimed_at = ?",
                 vec![batch::text(&now.to_rfc3339())],
             )
         } else {
             (
                 "UPDATE recovery_requests SET alert_claimed_at = NULL \
-                 WHERE user_id = ? AND started_at = ?",
+                 WHERE user_id = ? AND started_at = ? AND alert_claimed_at = ?",
                 Vec::new(),
             )
         };
-        params.extend([batch::int(user_id), batch::text(&started_at.to_rfc3339())]);
-        self.execute_host_batch(batch::request(
-            &format!("recovery-alert-done-{}", uuid::Uuid::new_v4()),
-            vec![batch::exec(sql, params)],
-        ))
-        .await?;
-        Ok(())
+        params.extend([
+            batch::int(user_id),
+            batch::text(&started_at.to_rfc3339()),
+            batch::text(&claimed_at.to_rfc3339()),
+        ]);
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-alert-done-{}", uuid::Uuid::new_v4()),
+                vec![batch::exec(sql, params)],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) == 1)
     }
 
     /// Mints the cancel link a recovery notice carries. Earlier links keep
@@ -775,6 +788,7 @@ impl LibraryStore {
                 RecoveryCancel::Link,
                 Some(&token_hash),
                 None,
+                None,
             )
             .await?;
         Ok(ended.then_some(row.user_id))
@@ -802,18 +816,26 @@ impl LibraryStore {
         actor: &str,
         why: RecoveryCancel,
     ) -> Result<bool> {
-        self.end_recovery(user_id, actor, why, None, None).await
+        self.end_recovery(user_id, actor, why, None, None, None)
+            .await
     }
 
     /// Refuses a user's pending recovery (`recovery_denied`), only while it
-    /// is the one the administrator reviewed: one the patron started again
-    /// since is left pending.
+    /// is the one the administrator reviewed and the account still has the
+    /// role the refusal was authorized against: one the patron started
+    /// again since, or one whose account changed role, is left pending.
     ///
     /// # Arguments
     ///
     /// * `user_id` - The user recovering.
     /// * `actor` - Who refused it, as the security audit log writes it.
     /// * `started_at` - When the reviewed recovery started.
+    /// * `role` - The account's role the caller authorized against.
+    ///
+    /// # Returns
+    ///
+    /// [`RecoveryRefusal::Changed`] when a recovery is still pending but
+    /// was not the one reviewed or the account changed role.
     ///
     /// # Errors
     ///
@@ -823,6 +845,7 @@ impl LibraryStore {
         user_id: i64,
         actor: &str,
         started_at: DateTime<Utc>,
+        role: crate::UserRole,
     ) -> Result<RecoveryRefusal> {
         let expected = started_at.to_rfc3339();
         if self
@@ -832,6 +855,7 @@ impl LibraryStore {
                 RecoveryCancel::Denied,
                 None,
                 Some(&expected),
+                Some(role),
             )
             .await?
         {
@@ -846,7 +870,9 @@ impl LibraryStore {
 
     /// Deletes a pending recovery and its cancel links with an audit row,
     /// optionally only while the cancel link `token_hash` is one of them,
-    /// and only while it started at `started_at` (as stored).
+    /// only while it started at `started_at` (as stored) and only while
+    /// the account has `role`. The cancel links go only once the request
+    /// is gone, so a guard that kept the request keeps its links too.
     async fn end_recovery(
         &self,
         user_id: i64,
@@ -854,6 +880,7 @@ impl LibraryStore {
         why: RecoveryCancel,
         token_hash: Option<&str>,
         started_at: Option<&str>,
+        role: Option<crate::UserRole>,
     ) -> Result<bool> {
         let mut link_sql = String::new();
         let mut link_params = Vec::new();
@@ -870,6 +897,12 @@ impl LibraryStore {
             );
             link_params.extend([batch::int(user_id), batch::text(started_at)]);
         }
+        if let Some(role) = role {
+            link_sql.push_str(
+                " AND EXISTS (SELECT 1 FROM users WHERE users.id = ? AND users.role = ?)",
+            );
+            link_params.extend([batch::int(user_id), batch::text(role.as_str())]);
+        }
         let now = super::now_str();
         let mut audit_params = vec![
             batch::text(&now),
@@ -881,8 +914,7 @@ impl LibraryStore {
         audit_params.extend(link_params.clone());
         let mut request_params = vec![batch::int(user_id)];
         request_params.extend(link_params.clone());
-        let mut cancel_params = vec![batch::int(user_id)];
-        cancel_params.extend(link_params);
+        let cancel_params = vec![batch::int(user_id), batch::int(user_id)];
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("recovery-end-{}", uuid::Uuid::new_v4()),
@@ -900,7 +932,8 @@ impl LibraryStore {
                         request_params,
                     ),
                     batch::exec(
-                        &format!("DELETE FROM recovery_cancels WHERE user_id = ?{link_sql}"),
+                        "DELETE FROM recovery_cancels WHERE user_id = ? \
+                         AND NOT EXISTS (SELECT 1 FROM recovery_requests WHERE user_id = ?)",
                         cancel_params,
                     ),
                 ],

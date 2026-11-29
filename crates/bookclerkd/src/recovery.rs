@@ -313,11 +313,22 @@ pub(crate) async fn alert_owners(
         }
     }
     let sent = queue_owner_alerts(state, library, request).await;
-    if let Err(err) = library
-        .finish_owner_alerts(request.user_id, request.started_at, sent, Utc::now())
+    match library
+        .finish_owner_alerts(request.user_id, request.started_at, now, sent, Utc::now())
         .await
     {
-        warn!(user_id = request.user_id, error = %err, "could not record a recovery's Owner alerts");
+        Ok(true) => {}
+        // A sweep took the claim over after its lease ran out; it records
+        // the outcome.
+        Ok(false) => {
+            warn!(
+                user_id = request.user_id,
+                "a recovery's Owner alert claim was taken over"
+            )
+        }
+        Err(err) => {
+            warn!(user_id = request.user_id, error = %err, "could not record a recovery's Owner alerts")
+        }
     }
 }
 
@@ -731,7 +742,7 @@ pub(crate) async fn post_recovery_approve(
         (status = 401, description = "The caller is not signed in.", body = crate::http_error::ErrorJson),
         (status = 403, description = "The caller may not refuse this user's recovery.", body = crate::http_error::ErrorJson),
         (status = 404, description = "No such user (`not_found`), or the user has no pending recovery (`no_recovery`).", body = crate::http_error::ErrorJson),
-        (status = 409, description = "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list).", body = crate::http_error::ErrorJson, example = json!({"error": "recovery_changed", "message": "This recovery started again since the list was loaded. Refresh the list and review it again.", "status": 409})),
+        (status = 409, description = "The pending recovery is not the one reviewed: it started again since, or the account changed role (`recovery_changed`; refresh the list).", body = crate::http_error::ErrorJson, example = json!({"error": "recovery_changed", "message": "This recovery started again since the list was loaded. Refresh the list and review it again.", "status": 409})),
         (status = 500, description = "The library could not be written.", body = crate::http_error::ErrorJson),
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again."))),
     ),
@@ -742,12 +753,12 @@ pub(crate) async fn delete_recovery(
     Path(user_id): Path<i64>,
     Query(review): Query<RecoveryReviewQuery>,
 ) -> Response {
-    let (actor, _user, library) = match target(&state, &headers, user_id).await {
+    let (actor, user, library) = match target(&state, &headers, user_id).await {
         Ok(found) => found,
         Err(response) => return response,
     };
     match library
-        .refuse_recovery(user_id, &actor.audit_actor(), review.started_at)
+        .refuse_recovery(user_id, &actor.audit_actor(), review.started_at, user.role)
         .await
     {
         Ok(RecoveryRefusal::Refused) => StatusCode::NO_CONTENT.into_response(),

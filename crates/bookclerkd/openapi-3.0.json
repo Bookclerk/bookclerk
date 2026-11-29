@@ -46722,7 +46722,7 @@
             }
           },
           "409": {
-            "description": "The pending recovery is not the one reviewed: it started again since (`recovery_changed`; refresh the list).",
+            "description": "The pending recovery is not the one reviewed: it started again since, or the account changed role (`recovery_changed`; refresh the list).",
             "content": {
               "application/json": {
                 "schema": {

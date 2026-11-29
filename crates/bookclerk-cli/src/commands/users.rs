@@ -510,7 +510,7 @@ async fn run_recovery(
                 anyhow::bail!("user {} has no pending recovery", user.id);
             };
             match store
-                .refuse_recovery(user.id, "operator", request.started_at)
+                .refuse_recovery(user.id, "operator", request.started_at, user.role)
                 .await?
             {
                 RecoveryRefusal::Refused => {}
