@@ -1566,7 +1566,11 @@ Each SDK builds the body for you:
   opened. `resumableBody(params, key, url)` makes a lazy ranged `fetch`
   that continues where the host left off. A `416` whose `Content-Range`
   is `bytes */<startOffset>` means the host already holds the whole file
-  and reads as an empty body.
+  and reads as an empty body. The `bytes` unit matches in any letter
+  case. A `206` must carry exactly the bytes its `Content-Range` names,
+  and a store that answers with another `ETag` or `Last-Modified` than
+  the file's `validator` fails, since it serves another version of the
+  file.
 - Python: the same shapes from `bookclerk_plugin_sdk.fetch_stream`
   (`resumable_body`), with JavaScript `Response` or `ReadableStream`
   values from `js.fetch` returned by the function.

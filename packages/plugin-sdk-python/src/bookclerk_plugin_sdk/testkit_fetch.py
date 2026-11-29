@@ -93,7 +93,14 @@ def _bytes_of(value: Any, start_offset: int, validator: str | None = None) -> by
             raise PluginError(
                 "unavailable", f"store sent {len(body)} of the {step['count']} bytes the host holds"
             )
-        return body[step["count"] :]
+        body = body[step["count"] :]
+    length = step.get("length")
+    if length is not None and len(body) < length:
+        raise PluginError(
+            "unavailable", f"store sent {len(body)} of the {length} bytes it promised"
+        )
+    if length is not None and len(body) > length:
+        raise PluginError("unavailable", f"store sent more than the {length} bytes it promised")
     return body
 
 

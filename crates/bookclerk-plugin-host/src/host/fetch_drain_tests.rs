@@ -335,6 +335,51 @@ async fn a_body_must_match_its_declared_size() {
     );
 }
 
+/// A reader that fails at once with the guest's error, as a lazy body
+/// whose opener failed reads on the host.
+struct GuestFailure(Option<bookclerk_plugin_abi::PluginError>);
+
+impl AsyncRead for GuestFailure {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        _buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.0.take() {
+            Some(err) => Poll::Ready(Err(std::io::Error::other(err))),
+            None => Poll::Ready(Ok(())),
+        }
+    }
+}
+
+/// A body that fails with the guest's own error keeps its code and retry
+/// delay, so a store's "slow down" pauses the account instead of reading
+/// as a generic failure; a plain read error is `unavailable`.
+#[tokio::test]
+async fn a_failed_body_keeps_the_guests_error_code() {
+    let cache = tempfile::tempdir().unwrap();
+    let drain = FetchDrain::new(&options(cache.path(), None, None, None));
+    drain.prepare().unwrap();
+
+    let wait = std::time::Duration::from_secs(30);
+    let mut file = stream("whole", 0, b"");
+    file.body = FetchBody::reader(Box::pin(GuestFailure(Some(
+        bookclerk_plugin_abi::PluginError::rate_limited("store throttled", Some(wait)),
+    ))));
+    let err = drain.drain(&mut [file], &[]).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::RateLimited, "{err}");
+    assert_eq!(err.retry_after(), Some(wait));
+    assert!(err.message.contains("whole"), "{err}");
+
+    let (reader, _) = Chunks::new(&[], true);
+    let err = drain
+        .drain(&mut [streamed("whole", 0, reader)], &[])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+    assert!(err.message.contains("connection reset"), "{err}");
+}
+
 #[tokio::test]
 async fn the_budget_counts_this_attempts_bytes_across_files() {
     let cache = tempfile::tempdir().unwrap();
@@ -623,6 +668,25 @@ async fn drained_files_are_named_for_their_format() {
     let paths = drain.drain(&mut parts, &[]).await.unwrap();
     assert_eq!(paths["part-0001"], resume.join("part-0001.m4a"));
     assert_eq!(paths["part-0002"], resume.join("part-0002.mp3"));
+
+    // Sniffed MP4 audio is named for its role, as a content type names it.
+    let mut sniffed = vec![
+        typed(
+            "edition",
+            FetchedFileRole::Whole,
+            None,
+            b"\0\0\0\x20ftypisom",
+        ),
+        typed(
+            "part-0009",
+            FetchedFileRole::Part,
+            None,
+            b"\0\0\0\x20ftypM4A ",
+        ),
+    ];
+    let paths = drain.drain(&mut sniffed, &[]).await.unwrap();
+    assert_eq!(paths["edition"], resume.join("edition.m4b"));
+    assert_eq!(paths["part-0009"], resume.join("part-0009.m4a"));
 
     // A sniffed name sticks for a resume; a restart as another format
     // removes the old copy.

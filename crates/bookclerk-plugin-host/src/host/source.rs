@@ -2391,10 +2391,15 @@ async fn drain_reply(
 ) -> bookclerk_source::Result<SourceFetch> {
     bookclerk_plugin_abi::validate_plain_fetch(&plain, media)
         .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
-    let paths = drain
-        .drain(&mut plain.files, resume)
-        .await
-        .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+    // A body that failed with the store's "slow down" reaches the acquire
+    // as `RateLimited`, as it does when `fetchTitle` itself answers so.
+    let paths = drain.drain(&mut plain.files, resume).await.map_err(|err| {
+        if err.code == bookclerk_plugin_abi::PluginErrorCode::RateLimited {
+            bookclerk_source::SourceError::RateLimited(err.retry_after())
+        } else {
+            bookclerk_source::SourceError::api(err.to_string())
+        }
+    })?;
     // Every file was drained, so each key has a path; the fallback is the
     // name the file would have without a known format.
     SourceFetch::from_drained(plain, |file| {

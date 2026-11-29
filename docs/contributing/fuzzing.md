@@ -493,7 +493,7 @@ only that. The others check:
   `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
-  that fetches audio: the carrier is audio, there are at most 1024 files,
+  that fetches audio: the carrier is audio, there are at most 512 files,
   every file has a role, a key of 1 to 64 bytes of `[a-z0-9-]` that no other
   file repeats, and a validator of at most 256 bytes; there is at most one
   `whole` file, `cover`, `catalogRecord` and `annotations` file, and the

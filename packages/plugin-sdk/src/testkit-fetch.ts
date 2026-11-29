@@ -79,7 +79,14 @@ export async function drainTestFetch(
   options: DrainTestFetchOptions = {},
 ): Promise<DrainedFetch> {
   const marked = prepareFetchReply(fetched);
-  const wire = adoptFetchReply(marked, openFetchStream);
+  let wire: PlainFetch;
+  try {
+    wire = adoptFetchReply(marked, openFetchStream);
+  } catch (err) {
+    // Refused for room: the storefront half goes too, not left behind.
+    releaseFetchStreams(marked.files.map((file) => file.body.fetchStream));
+    throw err;
+  }
   // Both sides' ids, so whatever the drain does not open is released after.
   const registered = [
     ...marked.files.map((file) => file.body.fetchStream),
@@ -111,9 +118,23 @@ async function drainWire(wire: PlainFetch, options: DrainTestFetchOptions): Prom
     const chunks: Uint8Array[] = [];
     let read = 0;
     const limit = options.cut?.key === file.key ? options.cut.afterBytes : Infinity;
-    for (;;) {
+    if (limit <= 0) {
+      // A cut at zero bytes ends the drain before the body yields anything.
+      await reader.cancel();
+      cutAt = file.key;
+    }
+    while (cutAt === undefined) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (file.size !== undefined && file.startOffset + read + value.length > file.size) {
+        // Like the host: a body past its declared size is the guest's
+        // error, refused as soon as it shows, without reading further.
+        await reader.cancel();
+        throw PluginError.fromWire(
+          "invalid_params",
+          `fetched file ${file.key} is longer than its declared size ${file.size}`,
+        );
+      }
       // Copied: a storefront may reuse the buffer it enqueued, and a Node
       // `Buffer`'s `slice` is a view, not a copy.
       const take = Uint8Array.from(
@@ -124,17 +145,9 @@ async function drainWire(wire: PlainFetch, options: DrainTestFetchOptions): Prom
       if (read >= limit) {
         await reader.cancel();
         cutAt = file.key;
-        break;
       }
     }
     const held = file.startOffset + read;
-    if (file.size !== undefined && held > file.size) {
-      // Like the host: a body past its declared size is the guest's error.
-      throw PluginError.fromWire(
-        "invalid_params",
-        `fetched file ${file.key} is longer than its declared size ${file.size}`,
-      );
-    }
     if (cutAt === undefined && file.size !== undefined && held !== file.size) {
       throw PluginError.fromWire(
         "unavailable",

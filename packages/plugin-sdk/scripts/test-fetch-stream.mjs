@@ -208,7 +208,7 @@ const separately = (files) =>
     startOffset: 6,
     body: async () => new Response("whole file"),
   });
-  await assert.rejects(fs.openFetchStream(otherVersion), /not the promised 5/);
+  await assert.rejects(fs.openFetchStream(otherVersion), /another version of the file/);
   await assert.rejects(fs.openFetchStream(gone), /HTTP 404/);
   // The same file again from byte 0 (no validator either side): the held
   // prefix is skipped.
@@ -379,10 +379,20 @@ const separately = (files) =>
   fs.clearFetchStreams();
 }
 
-// A reply refused part-way registers nothing.
+// A reply refused part-way registers nothing: with the registry full of
+// unread replies, the refused one leaves every earlier handle in place.
 {
   fs.clearFetchStreams();
   const opened = [];
+  const full = () =>
+    Array.from({ length: abi.MAX_FETCHED_FILES }, () => ({
+      open: () => text("kept"),
+      startOffset: 0,
+    }));
+  const groups = Array.from(
+    { length: Math.floor(fs.MAX_PENDING_FETCH_STREAMS / abi.MAX_FETCHED_FILES) },
+    () => fs.registerFetchReply(full()),
+  );
   assert.throws(
     () =>
       fs.prepareFetchReply({
@@ -394,16 +404,132 @@ const separately = (files) =>
       }),
     /repeated/,
   );
-  // Nothing leaked: the registry still takes its full share of replies.
-  for (let i = 0; i < Math.floor(fs.MAX_PENDING_FETCH_STREAMS / abi.MAX_FETCHED_FILES); i++) {
+  assert.deepEqual(opened, []);
+  // Had the refused reply left an entry, the full registry would have
+  // dropped the oldest unread reply for it.
+  for (const g of groups) {
+    assert.equal(await new Response(await fs.openFetchStream(g[0].id)).text(), "kept");
+  }
+  fs.clearFetchStreams();
+}
+
+// Adopting a reply in the same isolate never drops the reply it adopts,
+// even when the registry has room for only one of the two.
+{
+  fs.clearFetchStreams();
+  const reading = Array.from({ length: 3 }, () =>
     fs.registerFetchReply(
       Array.from({ length: abi.MAX_FETCHED_FILES }, () => ({
         open: () => text(""),
         startOffset: 0,
       })),
-    );
-  }
-  assert.deepEqual(opened, []);
+    ),
+  );
+  for (const g of reading) await fs.openFetchStream(g[0].id);
+  // 3 x 511 held: room for 515, so a 300-file reply fits once, not twice.
+  const files = Array.from({ length: 300 }, (_, i) => ({
+    key: `p-${i}`,
+    role: "part",
+    body: text(`${i}`),
+  }));
+  assert.throws(() => fs.toWireFetch({ ...base, files }), /waiting for the host/);
+  // Nothing of the refused reply stays: a reply that fits once still does.
+  const fits = fs.toWireFetch({ ...base, files: files.slice(0, 257) });
+  assert.equal(await new Response(await fs.openFetchStream(fits.files[0].body.id)).text(), "0");
+  fs.clearFetchStreams();
+}
+
+// The host releasing a file retries a storefront release that failed.
+{
+  fs.clearFetchStreams();
+  const released = [];
+  let failNext = true;
+  const marked = (ids) => ({
+    ...base,
+    files: ids.map((id, i) => ({
+      key: `part-000${i + 1}`,
+      role: "part",
+      startOffset: 0,
+      body: { fetchStream: id },
+    })),
+  });
+  const release = async (ids) => {
+    if (failNext) {
+      failNext = false;
+      throw new Error("storefront busy");
+    }
+    released.push(ids);
+  };
+  const first = fs.adoptFetchReply(marked(["s1"]), async () => new Response("").body, release);
+  const second = fs.adoptFetchReply(marked(["s2"]), async () => new Response("").body, release);
+  await fs.releaseFetchStream(first.files[0].body.id);
+  assert.deepEqual(released, []);
+  await fs.releaseFetchStream(second.files[0].body.id);
+  assert.deepEqual(released, [["s1"], ["s2"]]);
+  fs.clearFetchStreams();
+}
+
+// A 206 is held to the length its range states, and resumed answers come
+// back as byte streams.
+{
+  fs.clearFetchStreams();
+  const wire = separately([
+    {
+      key: "short",
+      role: "part",
+      startOffset: 4,
+      body: async () =>
+        new Response("456", { status: 206, headers: { "content-range": "bytes 4-9/10" } }),
+    },
+    {
+      key: "long",
+      role: "part",
+      startOffset: 4,
+      body: async () =>
+        new Response("4567890", { status: 206, headers: { "content-range": "Bytes 4-9/10" } }),
+    },
+    {
+      key: "exact",
+      role: "part",
+      startOffset: 4,
+      body: async () =>
+        new Response("456789", { status: 206, headers: { "content-range": "bytes 4-9/*" } }),
+    },
+    {
+      key: "skip",
+      role: "part",
+      startOffset: 4,
+      body: async () =>
+        new Response("0123456789", { status: 206, headers: { "content-range": "bytes 0-9/10" } }),
+    },
+    {
+      key: "done",
+      role: "part",
+      startOffset: 10,
+      body: async () =>
+        new Response(null, { status: 416, headers: { "content-range": "BYTES */10" } }),
+    },
+  ]);
+  const read = async (ref) => new Response(await fs.openFetchStream(ref.body.id)).text();
+  await assert.rejects(read(wire[0]), /3 of the 6 bytes it promised/);
+  await assert.rejects(read(wire[1]), /more than the 6 bytes/);
+  assert.equal(await read(wire[2]), "456789");
+  const skipped = await fs.openFetchStream(wire[3].body.id);
+  assert.equal(await new Response(skipped).text(), "456789");
+  const empty = await fs.openFetchStream(wire[4].body.id);
+  // Byte streams (the only kind workerd sends over RPC) take a BYOB reader.
+  const byob = empty.getReader({ mode: "byob" });
+  assert.equal((await byob.read(new Uint8Array(4))).done, true);
+  const again = separately([
+    {
+      key: "skip",
+      role: "part",
+      startOffset: 4,
+      body: async () => new Response("0123456789"),
+    },
+  ]);
+  const skipStream = await fs.openFetchStream(again[0].body.id);
+  skipStream.getReader({ mode: "byob" }).releaseLock();
   fs.clearFetchStreams();
 }
 
@@ -541,6 +667,44 @@ const separately = (files) =>
     }),
     (err) => err.code === "invalid_params" && /longer than its declared size 2/.test(err.message),
   );
+  // An overlong body is refused at the chunk that overflows, even when the
+  // body then stalls.
+  await assert.rejects(
+    drainTestFetch({
+      ...base,
+      files: [
+        {
+          key: "whole",
+          role: "whole",
+          size: 2,
+          body: () =>
+            new ReadableStream({
+              start(c) {
+                c.enqueue(text("abc"));
+              },
+            }),
+        },
+      ],
+    }),
+    (err) => err.code === "invalid_params",
+  );
+  // A cut at zero bytes does not wait for a body that never yields.
+  const zero = await drainTestFetch(
+    {
+      ...base,
+      files: [
+        {
+          key: "whole",
+          role: "whole",
+          startOffset: 0,
+          body: () => new ReadableStream({ start() {} }),
+        },
+      ],
+    },
+    { cut: { key: "whole", afterBytes: 0 } },
+  );
+  assert.equal(zero.cutAt, "whole");
+  assert.deepEqual(zero.resume, [{ key: "whole", offset: 0, validator: undefined }]);
   // A storefront that enqueues the same Node Buffer again and again.
   const buffer = Buffer.alloc(2);
   let step = 0;
@@ -631,10 +795,16 @@ const separately = (files) =>
     while (b > a && (v[b - 1] === " " || v[b - 1] === "\t")) b -= 1;
     return v.slice(a, b);
   };
+  // The unit in ASCII lower case, letter by letter (no locale or Unicode
+  // case folding: "ſ" is not "s").
+  const asciiLower = (t) =>
+    [...t]
+      .map((c) => (c >= "A" && c <= "Z" ? String.fromCharCode(c.charCodeAt(0) + 32) : c))
+      .join("");
   const oracleRange = (value) => {
     if (!value) return undefined;
     const v = trim(value);
-    if (!v.startsWith("bytes ")) return undefined;
+    if (asciiLower(v.slice(0, 6)) !== "bytes ") return undefined;
     const parts = v.slice(6).split("/");
     if (parts.length !== 2) return undefined;
     const span = parts[0].split("-");
@@ -648,20 +818,29 @@ const separately = (files) =>
   };
   const oracleHeld = (value) => {
     const v = trim(value ?? "");
-    if (!v.startsWith("bytes */")) return undefined;
+    if (asciiLower(v.slice(0, 8)) !== "bytes */") return undefined;
     const n = v.slice(8);
     return isDigits(n) ? BigInt(n) : undefined;
   };
   const oracle = ({ status, contentRange, answerValidator, startOffset, validator }) => {
     const offset = BigInt(startOffset);
+    if (
+      offset > 0n &&
+      answerValidator != null &&
+      validator != null &&
+      answerValidator !== validator
+    )
+      return { kind: "fail" };
     if (status === 416 && offset > 0n && oracleHeld(contentRange) === offset)
       return { kind: "empty" };
     let begins = 0n;
+    let length;
     if (status === 206) {
       const range = oracleRange(contentRange);
       if (!range) return { kind: "fail" };
       if (range.total !== undefined && range.end + 1n !== range.total) return { kind: "fail" };
       begins = range.start;
+      length = range.end - range.start + 1n;
     } else if (status !== 200) {
       return { kind: "fail" };
     }
@@ -670,9 +849,12 @@ const separately = (files) =>
       offset > 0n &&
       (answerValidator ?? undefined) === (validator ?? undefined)
     ) {
-      return { kind: "skip", count: startOffset };
+      if (length === undefined) return { kind: "skip", count: startOffset };
+      if (length < offset) return { kind: "fail" };
+      return { kind: "skip", count: startOffset, length: Number(length - offset) };
     }
-    return begins === offset ? { kind: "body" } : { kind: "fail" };
+    if (begins !== offset) return { kind: "fail" };
+    return length === undefined ? { kind: "body" } : { kind: "body", length: Number(length) };
   };
   const run = (c) =>
     fs.answerStep(
@@ -681,14 +863,21 @@ const separately = (files) =>
       c.validator ?? undefined,
     );
   const same = (got, want) =>
-    got.kind === want.kind && (want.kind !== "skip" || got.count === want.count);
+    got.kind === want.kind &&
+    (want.kind !== "skip" || got.count === want.count) &&
+    got.length === want.length;
 
+  // The fixed corpus covers every step, so a short random run need not.
+  const seedKinds = new Set();
   for (const seed of seeds) {
     const got = run(seed);
     assert.equal(got.kind, seed.step, seed.name);
     if (seed.step === "skip") assert.equal(got.count, seed.count, seed.name);
+    assert.equal(got.length, seed.length, `${seed.name}: length`);
     assert.ok(same(got, oracle(seed)), `${seed.name}: oracle disagrees`);
+    seedKinds.add(got.kind);
   }
+  assert.deepEqual([...seedKinds].sort(), ["body", "empty", "fail", "skip"]);
 
   // mulberry32: a seeded generator whose low bits are as random as its high ones.
   let state = Number(process.env.FUZZ_SEED ?? 20261129) | 0;
@@ -709,7 +898,10 @@ const separately = (files) =>
     "\t",
     "\n",
     "b",
+    "B",
     "s",
+    "S",
+    "ſ",
     "١",
     "+",
     "e",
@@ -762,11 +954,15 @@ const separately = (files) =>
     if (got.kind === "fail") assert.equal(typeof got.message, "string");
     kinds.add(got.kind);
   }
-  assert.deepEqual(
-    [...kinds].sort(),
-    ["body", "empty", "fail", "skip"],
-    "random answers reach every step",
-  );
+  // A full-length run should still reach every step; a short replay
+  // (FUZZ_ITERATIONS) only compares what it draws.
+  if (iterations >= 10000) {
+    assert.deepEqual(
+      [...kinds].sort(),
+      ["body", "empty", "fail", "skip"],
+      "random answers reach every step",
+    );
+  }
 }
 
 console.log("fetch-stream: ok");

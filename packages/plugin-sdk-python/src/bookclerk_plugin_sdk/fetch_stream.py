@@ -41,8 +41,10 @@ MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES
 """Most bodies one isolate holds waiting for the host."""
 
 _KEY = re.compile(r"[a-z0-9-]+")
-_CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,15})-([0-9]{1,15})/([0-9]{1,15}|\*)")
-_UNSATISFIED_RANGE = re.compile(r"bytes \*/([0-9]{1,15})")
+_CONTENT_RANGE = re.compile(
+    r"bytes ([0-9]{1,15})-([0-9]{1,15})/([0-9]{1,15}|\*)", re.IGNORECASE | re.ASCII
+)
+_UNSATISFIED_RANGE = re.compile(r"bytes \*/([0-9]{1,15})", re.IGNORECASE | re.ASCII)
 
 Opener = Callable[[], Any]
 """Makes one body (may return an awaitable)."""
@@ -302,16 +304,22 @@ def answer_step(
 
     The same rules as the TypeScript SDK's ``answerStep``, in order:
 
-    1. A ``416`` with ``Content-Range: bytes */<start_offset>`` for a resumed
+    1. For a resumed request, an answer whose validator differs from the
+       reply's (both present) is another version of the file and fails.
+    2. A ``416`` with ``Content-Range: bytes */<start_offset>`` for a resumed
        request is ``empty``: the host already holds the whole file.
-    2. Only a ``200`` (from byte 0) or a ``206`` with a valid
+    3. Only a ``200`` (from byte 0) or a ``206`` with a valid
        ``bytes start-end/total`` range carries a body; anything else fails.
-    3. A ``206`` must run to the file's end (``end + 1 == total``, or a
+       The ``bytes`` unit matches in any letter case.
+    4. A ``206`` must run to the file's end (``end + 1 == total``, or a
        total of ``*``).
-    4. A body from byte 0 for a resumed request whose validator equals the
+    5. A body from byte 0 for a resumed request whose validator equals the
        reply's (or neither has one) is the same file again: ``skip`` the
        bytes the host holds.
-    5. Otherwise the body must start exactly at ``start_offset``.
+    6. Otherwise the body must start exactly at ``start_offset``.
+
+    A ``206`` also states the ``length`` of what follows (after a skip): a
+    body that ends sooner or runs longer is refused.
 
     Args:
         status: HTTP status.
@@ -321,9 +329,17 @@ def answer_step(
         validator: The file's validator in the reply, if any.
 
     Returns:
-        ``{"kind": "body"}``, ``{"kind": "skip", "count": n}``,
-        ``{"kind": "empty"}`` or ``{"kind": "fail", "message": why}``.
+        ``{"kind": "body", "length"?: n}``,
+        ``{"kind": "skip", "count": n, "length"?: m}``, ``{"kind": "empty"}``
+        or ``{"kind": "fail", "message": why}``.
     """
+    if (
+        start_offset > 0
+        and answer_validator is not None
+        and validator is not None
+        and answer_validator != validator
+    ):
+        return {"kind": "fail", "message": "store answered another version of the file"}
     if (
         status == 416
         and start_offset > 0
@@ -331,6 +347,7 @@ def answer_step(
     ):
         return {"kind": "empty"}
     begins = 0
+    length: int | None = None
     if status == 206:
         parsed = _parse_content_range(content_range)
         if parsed is None:
@@ -341,16 +358,26 @@ def answer_step(
                 "message": f"store answered {content_range}, not the rest of the file",
             }
         begins = parsed[0]
+        length = parsed[1] - parsed[0] + 1
     elif status != 200:
         return {"kind": "fail", "message": f"store answered HTTP {status}"}
     if begins == 0 and start_offset > 0 and answer_validator == validator:
-        return {"kind": "skip", "count": start_offset}
+        if length is None:
+            return {"kind": "skip", "count": start_offset}
+        if length < start_offset:
+            return {
+                "kind": "fail",
+                "message": (
+                    f"store answered {length} bytes, fewer than the {start_offset} the host holds"
+                ),
+            }
+        return {"kind": "skip", "count": start_offset, "length": length - start_offset}
     if begins != start_offset:
         return {
             "kind": "fail",
             "message": f"store answered from byte {begins}, not the promised {start_offset}",
         }
-    return {"kind": "body"}
+    return {"kind": "body"} if length is None else {"kind": "body", "length": length}
 
 
 def response_validator(response: Any) -> str | None:

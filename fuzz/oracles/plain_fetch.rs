@@ -8,7 +8,7 @@
 //! - decoding and validation never panic;
 //! - [`validate_plain_fetch`] accepts the reply exactly when the independent
 //!   recount below finds every rule kept, against a fixed declaration that
-//!   fetches audio: the carrier is audio, at most 1024 files, every file has
+//!   fetches audio: the carrier is audio, at most 512 files, every file has
 //!   a role, a key of 1 to 64 bytes of `[a-z0-9-]` that no other file
 //!   repeats, and a validator of at most 256 bytes; there is at most one
 //!   `whole`, `cover`, `catalogRecord` and `annotations` file, and the reply
@@ -55,7 +55,7 @@ fn keeps_every_rule(fetch: &PlainFetch) -> bool {
         .enumerate()
         .all(|(i, f)| fetch.files[..i].iter().all(|g| g.key != f.key));
     fetch.media_kind == MediaKind::Audio
-        && fetch.files.len() <= 1024
+        && fetch.files.len() <= 512
         && fetch.files.iter().all(|f| {
             f.role != FetchedFileRole::Unspecified
                 && key_is_well_formed(&f.key)

@@ -310,8 +310,27 @@ def test_short_ranges_skipped_prefixes_and_declared_sizes() -> None:
         "validator": '"v1"',
         "body": answer(b"0123456789", 200, {"etag": '"v2"'}),
     }
-    with pytest.raises(PluginError, match="not the promised 4"):
+    with pytest.raises(PluginError, match="another version of the file"):
         drain(other)
+    # A 206 at the promised offset, or a 416 for the held length, from
+    # another version is refused too; the same version is not.
+    newer = answer(b"456789", 206, {"content-range": "bytes 4-9/10", "etag": '"v2"'})
+    with pytest.raises(PluginError, match="another version of the file"):
+        drain({"startOffset": 4, "validator": '"v1"', "body": newer})
+    done = answer(b"", 416, {"content-range": "bytes */4", "etag": '"v2"'})
+    with pytest.raises(PluginError, match="another version of the file"):
+        drain({"startOffset": 4, "validator": '"v1"', "body": done})
+    same_version = answer(b"456789", 206, {"content-range": "Bytes 4-9/10", "etag": '"v1"'})
+    assert drain({"startOffset": 4, "validator": '"v1"', "body": same_version}).files[0].data == (
+        b"456789"
+    )
+    # A 206 body shorter or longer than its stated range is refused.
+    with pytest.raises(PluginError, match="3 of the 6 bytes it promised"):
+        drain({"startOffset": 4, "body": answer(b"456", 206, {"content-range": "bytes 4-9/10"})})
+    with pytest.raises(PluginError, match="more than the 6 bytes"):
+        drain(
+            {"startOffset": 4, "body": answer(b"4567890", 206, {"content-range": "bytes 4-9/10"})}
+        )
     with pytest.raises(PluginError, match="declared size 5"):
         drain({"size": 5, "body": b"abc"})
     # Like the host, a body past its declared size is the guest's error.
@@ -350,12 +369,17 @@ def _is_digits(text: str) -> bool:
     return 1 <= len(text) <= 15 and all("0" <= c <= "9" for c in text)
 
 
+def _ascii_lower(text: str) -> str:
+    """``text`` with only ASCII ``A``-``Z`` lowered (no Unicode case folding)."""
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in text)
+
+
 def _oracle_range(value: str | None) -> tuple[int, int, int | None] | None:
     """An independent reading of ``bytes start-end/total`` by splitting."""
     if not value:
         return None
     v = _trim(value)
-    if not v.startswith("bytes "):
+    if _ascii_lower(v[:6]) != "bytes ":
         return None
     parts = v[6:].split("/")
     if len(parts) != 2:
@@ -375,21 +399,32 @@ def _oracle_range(value: str | None) -> tuple[int, int, int | None] | None:
 def _oracle(case: dict[str, Any]) -> dict[str, Any]:
     """The step the rules give, worked out without regular expressions."""
     status, offset = case["status"], case["startOffset"]
+    ours, theirs = case["validator"], case["answerValidator"]
+    if offset > 0 and ours is not None and theirs is not None and ours != theirs:
+        return {"kind": "fail"}
     if status == 416 and offset > 0:
         v = _trim(case["contentRange"] or "")
-        if v.startswith("bytes */") and _is_digits(v[8:]) and int(v[8:]) == offset:
+        if _ascii_lower(v[:8]) == "bytes */" and _is_digits(v[8:]) and int(v[8:]) == offset:
             return {"kind": "empty"}
     begins = 0
+    length = None
     if status == 206:
         parsed = _oracle_range(case["contentRange"])
         if parsed is None or (parsed[2] is not None and parsed[1] + 1 != parsed[2]):
             return {"kind": "fail"}
         begins = parsed[0]
+        length = parsed[1] - parsed[0] + 1
     elif status != 200:
         return {"kind": "fail"}
-    if begins == 0 and offset > 0 and case["answerValidator"] == case["validator"]:
-        return {"kind": "skip", "count": offset}
-    return {"kind": "body"} if begins == offset else {"kind": "fail"}
+    if begins == 0 and offset > 0 and theirs == ours:
+        if length is None:
+            return {"kind": "skip", "count": offset}
+        if length < offset:
+            return {"kind": "fail"}
+        return {"kind": "skip", "count": offset, "length": length - offset}
+    if begins != offset:
+        return {"kind": "fail"}
+    return {"kind": "body"} if length is None else {"kind": "body", "length": length}
 
 
 def _step(case: dict[str, Any]) -> dict[str, Any]:
@@ -404,8 +439,12 @@ def _step(case: dict[str, Any]) -> dict[str, Any]:
 
 
 def _same(got: dict[str, Any], want: dict[str, Any]) -> bool:
-    """Whether two steps agree (kind, and count for a skip)."""
-    return got["kind"] == want["kind"] and (want["kind"] != "skip" or got["count"] == want["count"])
+    """Whether two steps agree (kind, count for a skip, and stated length)."""
+    return (
+        got["kind"] == want["kind"]
+        and (want["kind"] != "skip" or got["count"] == want["count"])
+        and got.get("length") == want.get("length")
+    )
 
 
 def _seeds() -> list[dict[str, Any]]:
@@ -424,7 +463,10 @@ def test_answer_corpus_seeds_give_their_named_step() -> None:
         assert got["kind"] == seed["step"], seed["name"]
         if seed["step"] == "skip":
             assert got["count"] == seed["count"], seed["name"]
+        assert got.get("length") == seed.get("length"), seed["name"]
         assert _same(got, _oracle(seed)), seed["name"]
+    # The fixed corpus covers every step, so a short random run need not.
+    assert {_step(seed)["kind"] for seed in seeds} == {"body", "empty", "fail", "skip"}
 
 
 def test_random_answers_match_an_independent_reading() -> None:
@@ -432,7 +474,7 @@ def test_random_answers_match_an_independent_reading() -> None:
     # defaults repeat on every pull request.
     rng = random.Random(int(os.environ.get("FUZZ_SEED", "20261129")))
     seeds = _seeds()
-    alphabet = list("019-/* \tbs+e.") + ["\n", "\u0661", "\u0663", "\x1c", "\u00a0"]
+    alphabet = list("019-/* \tbBsS+e.") + ["\n", "\u0661", "\u0663", "\x1c", "\u00a0", "\u017f"]
 
     def mutate(text: str) -> str:
         chars = list(text)
@@ -449,7 +491,8 @@ def test_random_answers_match_an_independent_reading() -> None:
 
     validators = [None, '"a"', '"b"']
     kinds: set[str] = set()
-    for _ in range(int(os.environ.get("FUZZ_ITERATIONS", "20000"))):
+    iterations = int(os.environ.get("FUZZ_ITERATIONS", "20000"))
+    for _ in range(iterations):
         seed = rng.choice(seeds)
         offsets = [0, 1, 5, 9, 10, 100, 999999999999998, seed["startOffset"]]
         off = rng.choice(offsets)
@@ -478,4 +521,7 @@ def test_random_answers_match_an_independent_reading() -> None:
         if got["kind"] == "fail":
             assert isinstance(got["message"], str)
         kinds.add(got["kind"])
-    assert kinds == {"body", "empty", "fail", "skip"}
+    # A full-length run should still reach every step; a short replay only
+    # compares what it draws.
+    if iterations >= 10000:
+        assert kinds == {"body", "empty", "fail", "skip"}

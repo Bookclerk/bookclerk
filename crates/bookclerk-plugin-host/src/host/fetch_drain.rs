@@ -30,9 +30,10 @@ use bookclerk_source::FetchOptions;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
-/// Name of the manifest kept beside the files in a resume folder. Keys are
-/// `[a-z0-9-]` only, so no file key can be spelled like it.
-const MANIFEST: &str = "resume.json";
+/// Name of the manifest kept beside the files in a resume folder. Files are
+/// named `<key>` or `<key>.<ext>` with keys of `[a-z0-9-]` only, never
+/// empty, so no file can be named like it (a leading dot).
+const MANIFEST: &str = ".resume.json";
 
 /// Name of the folder under `cache_dir` a fetch without a resume folder
 /// drains into.
@@ -271,7 +272,7 @@ impl FetchDrain {
             }
             match self.drain_one(file, ext, &mut written, max).await {
                 Ok(()) => {
-                    let path = self.name_sniffed(&mut manifest, &file.key, ext)?;
+                    let path = self.name_sniffed(&mut manifest, &file.key, file.role, ext)?;
                     paths.insert(file.key.clone(), path);
                 }
                 Err(DrainFailure::Refused(err)) => {
@@ -286,7 +287,8 @@ impl FetchDrain {
 
     /// The final path of a fully drained file: as named, or, when no
     /// content type named its format, renamed to the extension its first
-    /// bytes show (left as it is when they show none).
+    /// bytes show (left as it is when they show none). Sniffed MP4 audio
+    /// is an `.m4b` as the whole edition, as [`extension_for`] names it.
     ///
     /// # Errors
     ///
@@ -295,6 +297,7 @@ impl FetchDrain {
         &self,
         manifest: &mut Manifest,
         key: &str,
+        role: FetchedFileRole,
         ext: Option<&'static str>,
     ) -> std::result::Result<PathBuf, PluginError> {
         let path = self.path_of(key, ext);
@@ -307,6 +310,10 @@ impl FetchDrain {
             .map_err(|err| io_failure(key, &err))?;
         let Some(sniffed) = sniff_extension(&head[..read]) else {
             return Ok(path);
+        };
+        let sniffed = match (role, sniffed) {
+            (FetchedFileRole::Whole, "m4a") => "m4b",
+            (_, other) => other,
         };
         let named = self.path_of(key, Some(sniffed));
         std::fs::rename(&path, &named).map_err(|err| io_failure(key, &err))?;
@@ -351,12 +358,10 @@ impl FetchDrain {
         let mut buf = vec![0u8; CHUNK_BYTES];
         loop {
             self.check_cancel().map_err(DrainFailure::Kept)?;
-            let read = reader.read(&mut buf).await.map_err(|err| {
-                DrainFailure::Kept(PluginError::unavailable(format!(
-                    "fetched file {} failed mid-stream: {err}",
-                    file.key
-                )))
-            })?;
+            let read = reader
+                .read(&mut buf)
+                .await
+                .map_err(|err| DrainFailure::Kept(read_failure(&file.key, err)))?;
             if read == 0 {
                 break;
             }
@@ -612,6 +617,31 @@ fn sniff_extension(head: &[u8]) -> Option<&'static str> {
         [0xFF, second, ..] if second & 0xF6 == 0xF0 => Some("aac"),
         [0xFF, second, ..] if second & 0xE0 == 0xE0 => Some("mp3"),
         _ => None,
+    }
+}
+
+/// The error for a body read that failed: the guest's own error when the
+/// body carried one (its code, such as `rate_limited` with its retry
+/// delay, decides how the acquire handles it), else `unavailable`.
+///
+/// # Arguments
+///
+/// * `key` - The file being read.
+/// * `err` - The read's error.
+fn read_failure(key: &str, err: std::io::Error) -> PluginError {
+    let message = err.to_string();
+    match err
+        .into_inner()
+        .and_then(|inner| inner.downcast::<PluginError>().ok())
+    {
+        Some(guest) => {
+            let mut guest = *guest;
+            guest.message = format!("fetched file {key} failed mid-stream: {}", guest.message);
+            guest
+        }
+        None => {
+            PluginError::unavailable(format!("fetched file {key} failed mid-stream: {message}"))
+        }
     }
 }
 

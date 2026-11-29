@@ -737,12 +737,22 @@ function forgetReply(reply) {
   replies.delete(reply);
   return remote;
 }
+var MAX_UNCONFIRMED_RELEASES = MAX_PENDING_FETCH_STREAMS;
+var unconfirmed = [];
 async function releaseRemote(release, ids) {
-  if (!release || ids.length === 0)
-    return;
-  try {
-    await release(ids);
-  } catch {
+  const tries = unconfirmed.splice(0, unconfirmed.length);
+  if (release && ids.length > 0)
+    tries.push({ release, ids });
+  for (const attempt of tries) {
+    try {
+      await attempt.release(attempt.ids);
+    } catch {
+      unconfirmed.push(attempt);
+    }
+  }
+  let held = unconfirmed.reduce((total, attempt) => total + attempt.ids.length, 0);
+  while (held > MAX_UNCONFIRMED_RELEASES && unconfirmed.length > 0) {
+    held -= unconfirmed.shift()?.ids.length ?? 0;
   }
 }
 function sweep(now) {
@@ -751,13 +761,14 @@ function sweep(now) {
       forget(id, entry);
   }
 }
-function registerFetchReply(entries, release) {
+function registerFetchReply(entries, release, keep) {
   const now = Date.now();
   sweep(now);
+  const droppableReply = (old) => !old.reading && !(keep && [...old.ids].some((id) => keep.has(id)));
   if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
     let droppable = 0;
     for (const old of replies)
-      if (!old.reading)
+      if (droppableReply(old))
         droppable += old.ids.size;
     if (pending.size - droppable + entries.length > MAX_PENDING_FETCH_STREAMS) {
       throw PluginError.fromWire("unavailable", `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`);
@@ -765,7 +776,7 @@ function registerFetchReply(entries, release) {
     for (const old of [...replies]) {
       if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS)
         break;
-      if (!old.reading)
+      if (droppableReply(old))
         forgetReply(old);
     }
   }
@@ -826,9 +837,11 @@ function bodyStream(value, startOffset, validator) {
     }, startOffset, validator);
     switch (step.kind) {
       case "body":
-        return value.body ?? emptyStream();
+        if (step.length === void 0)
+          return value.body ?? emptyStream();
+        return trimmedStream(value.body ?? emptyStream(), 0, step.length);
       case "skip":
-        return skipBytes(value.body ?? emptyStream(), step.count);
+        return trimmedStream(value.body ?? emptyStream(), step.count, step.length);
       case "empty":
         void value.body?.cancel();
         return emptyStream();
@@ -841,12 +854,16 @@ function bodyStream(value, startOffset, validator) {
 }
 function emptyStream() {
   return new ReadableStream({
+    type: "bytes",
     start(controller) {
       controller.close();
     }
   });
 }
 function answerStep(answer, startOffset, validator) {
+  if (startOffset > 0 && answer.validator !== void 0 && validator !== void 0 && answer.validator !== validator) {
+    return { kind: "fail", message: "store answered another version of the file" };
+  }
   if (answer.status === 416 && startOffset > 0) {
     const held = parseUnsatisfiedRange(answer.contentRange);
     if (held === startOffset)
@@ -868,8 +885,17 @@ function answerStep(answer, startOffset, validator) {
     return { kind: "fail", message: `store answered HTTP ${answer.status}` };
   }
   const begins = range?.start ?? 0;
+  const length = range === void 0 ? void 0 : range.end - range.start + 1;
   if (begins === 0 && startOffset > 0 && answer.validator === validator) {
-    return { kind: "skip", count: startOffset };
+    if (length === void 0)
+      return { kind: "skip", count: startOffset };
+    if (length < startOffset) {
+      return {
+        kind: "fail",
+        message: `store answered ${length} bytes, fewer than the ${startOffset} the host holds`
+      };
+    }
+    return { kind: "skip", count: startOffset, length: length - startOffset };
   }
   if (begins !== startOffset) {
     return {
@@ -877,7 +903,7 @@ function answerStep(answer, startOffset, validator) {
       message: `store answered from byte ${begins}, not the promised ${startOffset}`
     };
   }
-  return { kind: "body" };
+  return length === void 0 ? { kind: "body" } : { kind: "body", length };
 }
 function trimOws(value) {
   return value.replace(/^[ \t]+|[ \t]+$/g, "");
@@ -885,7 +911,7 @@ function trimOws(value) {
 function parseContentRange(value) {
   if (!value)
     return void 0;
-  const m = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15}|\*)$/.exec(trimOws(value));
+  const m = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15}|\*)$/i.exec(trimOws(value));
   if (!m)
     return void 0;
   const start = Number(m[1]);
@@ -898,7 +924,7 @@ function parseContentRange(value) {
   return { start, end, total };
 }
 function parseUnsatisfiedRange(value) {
-  const m = /^bytes \*\/([0-9]{1,15})$/.exec(trimOws(value ?? ""));
+  const m = /^bytes \*\/([0-9]{1,15})$/i.exec(trimOws(value ?? ""));
   return m ? Number(m[1]) : void 0;
 }
 function responseValidator(response) {
@@ -931,23 +957,46 @@ function resumableBody(params, key, url, init = {}, validator) {
   };
   return validator === void 0 ? { startOffset, body } : { startOffset, body, validator };
 }
-function skipBytes(stream, count) {
-  let left = count;
-  return stream.pipeThrough(new TransformStream({
-    transform(chunk, controller) {
-      if (left >= chunk.length) {
-        left -= chunk.length;
+function trimmedStream(source, skip, length) {
+  const reader = source.getReader();
+  let skipLeft = skip;
+  let sent = 0;
+  return new ReadableStream({
+    type: "bytes",
+    async pull(controller) {
+      for (; ; ) {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (skipLeft > 0) {
+            throw PluginError.fromWire("unavailable", `store sent ${skip - skipLeft} of the ${skip} bytes the host holds`);
+          }
+          if (length !== void 0 && sent < length) {
+            throw PluginError.fromWire("unavailable", `store sent ${sent} of the ${length} bytes it promised`);
+          }
+          controller.close();
+          return;
+        }
+        let chunk = value;
+        if (skipLeft > 0) {
+          const dropped = Math.min(skipLeft, chunk.length);
+          skipLeft -= dropped;
+          chunk = chunk.subarray(dropped);
+        }
+        if (chunk.length === 0)
+          continue;
+        if (length !== void 0 && sent + chunk.length > length) {
+          void reader.cancel();
+          throw PluginError.fromWire("unavailable", `store sent more than the ${length} bytes it promised`);
+        }
+        sent += chunk.length;
+        controller.enqueue(chunk.slice());
         return;
       }
-      controller.enqueue(chunk.slice(left));
-      left = 0;
     },
-    flush() {
-      if (left > 0) {
-        throw PluginError.fromWire("unavailable", `store sent ${count - left} of the ${count} bytes the host holds`);
-      }
+    cancel(reason) {
+      return reader.cancel(reason);
     }
-  }));
+  });
 }
 function prepareFetchReply(fetched) {
   const files = Array.isArray(fetched.files) ? fetched.files : [];
@@ -990,7 +1039,7 @@ function adoptFetchReply(marked, open, release) {
     startOffset: file.startOffset,
     validator: file.validator ?? void 0,
     remoteId: ids[i] ?? ""
-  })), release);
+  })), release, new Set(ids));
   const files = listed.map((file, i) => ({
     ...file,
     body: refs[i]

@@ -554,13 +554,12 @@ impl InvokeClient {
     fn fetch_stream(&self, id: String) -> bookclerk_plugin_abi::plugin_capnp::byte_source::Client {
         let http = self.inner.http.clone();
         let context = self.inner.context.clone();
-        let mut unopened = ReleaseUnopened {
+        let unopened = ReleaseUnopened {
             http: http.clone(),
-            id: Some(id),
+            id: Some(id.clone()),
         };
         bookclerk_plugin_abi::FetchBody::lazy(move || async move {
-            // Opening hands the body to the guest's request; nothing to release.
-            let id = unopened.id.take().unwrap_or_default();
+            let mut unopened = unopened;
             let path = format!(
                 "/fetch/stream?id={}",
                 crate::bridge_stdio::percent_encode(&id)
@@ -577,6 +576,11 @@ impl InvokeClient {
                         "fetched file stream: {err}"
                     ))
                 })?;
+            // The guest's request has the body now; nothing to release. A
+            // GET that failed above leaves the guard armed, so the body is
+            // released when it drops (an id the isolate already took is
+            // ignored there).
+            unopened.id = None;
             Ok(body)
         })
         .into_byte_source()

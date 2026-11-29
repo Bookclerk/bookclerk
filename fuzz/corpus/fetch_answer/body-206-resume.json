@@ -4,5 +4,6 @@
   "answerValidator": "\"v1\"",
   "startOffset": 100,
   "validator": "\"v1\"",
-  "step": "body"
+  "step": "body",
+  "length": 100
 }

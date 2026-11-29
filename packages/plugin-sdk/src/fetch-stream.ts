@@ -145,20 +145,34 @@ function forgetReply(reply: PendingReply): string[] {
   return remote;
 }
 
+/** Most storefront-side ids kept for a release to try again. */
+const MAX_UNCONFIRMED_RELEASES = MAX_PENDING_FETCH_STREAMS;
+
+/** Releases the storefront isolate has not confirmed yet, oldest first. */
+const unconfirmed: Array<{ release: ReleaseRemote; ids: string[] }> = [];
+
 /**
- * Asks the storefront isolate to forget bodies (best effort).
+ * Asks the storefront isolate to forget bodies. A release that fails is
+ * kept and tried again with the next one, so a body the host let go of is
+ * not held there for good (up to {@link MAX_UNCONFIRMED_RELEASES} ids; the
+ * oldest beyond that are given up).
  *
  * @param release - The reply's remote release, if any.
  * @param ids - Storefront-isolate ids.
  */
 async function releaseRemote(release: ReleaseRemote | undefined, ids: string[]): Promise<void> {
-  if (!release || ids.length === 0) return;
-  try {
-    await release(ids);
-  } catch {
-    // Best effort: an unread body still expires there after
-    // FETCH_STREAM_TTL_MS; one of a reply being read stays until that
-    // isolate restarts.
+  const tries = unconfirmed.splice(0, unconfirmed.length);
+  if (release && ids.length > 0) tries.push({ release, ids });
+  for (const attempt of tries) {
+    try {
+      await attempt.release(attempt.ids);
+    } catch {
+      unconfirmed.push(attempt);
+    }
+  }
+  let held = unconfirmed.reduce((total, attempt) => total + attempt.ids.length, 0);
+  while (held > MAX_UNCONFIRMED_RELEASES && unconfirmed.length > 0) {
+    held -= unconfirmed.shift()?.ids.length ?? 0;
   }
 }
 
@@ -183,6 +197,8 @@ function sweep(now: number): void {
  * @param entries - The reply's bodies.
  * @param release - Releases the bodies' storefront-isolate halves (the
  *   adapter side), if any.
+ * @param keep - Ids whose replies must not be dropped for this one (the
+ *   storefront-side ids it adopts, when both live in this isolate).
  * @returns One handle per entry.
  * @throws {PluginError} `unavailable` when replies the host is reading leave
  *   too little room.
@@ -191,12 +207,17 @@ function sweep(now: number): void {
 export function registerFetchReply(
   entries: readonly BodyEntry[],
   release?: ReleaseRemote,
+  keep?: ReadonlySet<string>,
 ): FetchStreamRef[] {
   const now = Date.now();
   sweep(now);
+  // A reply this one is adopted from (in the same isolate, as in the test
+  // kit) is about to be read: never dropped to make room for it.
+  const droppableReply = (old: PendingReply): boolean =>
+    !old.reading && !(keep && [...old.ids].some((id) => keep.has(id)));
   if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
     let droppable = 0;
-    for (const old of replies) if (!old.reading) droppable += old.ids.size;
+    for (const old of replies) if (droppableReply(old)) droppable += old.ids.size;
     if (pending.size - droppable + entries.length > MAX_PENDING_FETCH_STREAMS) {
       throw PluginError.fromWire(
         "unavailable",
@@ -205,7 +226,7 @@ export function registerFetchReply(
     }
     for (const old of [...replies]) {
       if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS) break;
-      if (!old.reading) forgetReply(old);
+      if (droppableReply(old)) forgetReply(old);
     }
   }
   const reply: PendingReply = { reading: false, ids: new Set() };
@@ -321,9 +342,10 @@ function bodyStream(
     );
     switch (step.kind) {
       case "body":
-        return value.body ?? emptyStream();
+        if (step.length === undefined) return value.body ?? emptyStream();
+        return trimmedStream(value.body ?? emptyStream(), 0, step.length);
       case "skip":
-        return skipBytes(value.body ?? emptyStream(), step.count);
+        return trimmedStream(value.body ?? emptyStream(), step.count, step.length);
       case "empty":
         void value.body?.cancel();
         return emptyStream();
@@ -342,6 +364,7 @@ function bodyStream(
  */
 function emptyStream(): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
+    type: "bytes",
     start(controller) {
       controller.close();
     },
@@ -361,14 +384,16 @@ export interface StoreAnswer {
 /**
  * What to do with a store's answer to a body request.
  *
- * - `body`: the answer's body is the rest of the file, as promised.
- * - `skip`: the answer is the whole file again; drop the first `count` bytes.
+ * - `body`: the answer's body is the rest of the file, as promised; a `206`
+ *   states its `length`, and a body that ends sooner or runs longer fails.
+ * - `skip`: the answer is the whole file again; drop the first `count` bytes
+ *   (and expect `length` more after them, from a `206`).
  * - `empty`: the host already holds the whole file; nothing is left to read.
  * - `fail`: the answer is not the promised bytes; `message` says why.
  */
 export type AnswerStep =
-  | { kind: "body" }
-  | { kind: "skip"; count: number }
+  | { kind: "body"; length?: number }
+  | { kind: "skip"; count: number; length?: number }
   | { kind: "empty" }
   | { kind: "fail"; message: string };
 
@@ -377,17 +402,21 @@ export type AnswerStep =
  *
  * The rules, in order:
  *
- * 1. A `416` with `Content-Range: bytes *\/<startOffset>` for a resumed
+ * 1. For a resumed request, an answer whose validator differs from the
+ *    reply's (both present) is another version of the file: it fails,
+ *    whatever its status.
+ * 2. A `416` with `Content-Range: bytes *\/<startOffset>` for a resumed
  *    request is `empty`: the host already holds the whole file.
- * 2. Only a `200` (from byte 0) or a `206` with a valid
+ * 3. Only a `200` (from byte 0) or a `206` with a valid
  *    `bytes start-end/total` range carries a body; anything else fails.
- * 3. A `206` must run to the file's end (`end + 1 == total`, or a total of
+ *    The `bytes` unit matches in any letter case.
+ * 4. A `206` must run to the file's end (`end + 1 == total`, or a total of
  *    `*`), never a shorter range a server chose to send.
- * 4. A body from byte 0 (a `200`, or a `206` from 0) for a resumed request
+ * 5. A body from byte 0 (a `200`, or a `206` from 0) for a resumed request
  *    whose validator equals the reply's (or neither has one) is the same
  *    file again (a store that ignores `Range`): `skip` the bytes the host
  *    holds.
- * 5. Otherwise the body must start exactly at `startOffset`.
+ * 6. Otherwise the body must start exactly at `startOffset`.
  *
  * @param answer - The store's status, `Content-Range` and validator.
  * @param startOffset - Offset the reply promised.
@@ -399,6 +428,14 @@ export function answerStep(
   startOffset: number,
   validator?: string,
 ): AnswerStep {
+  if (
+    startOffset > 0 &&
+    answer.validator !== undefined &&
+    validator !== undefined &&
+    answer.validator !== validator
+  ) {
+    return { kind: "fail", message: "store answered another version of the file" };
+  }
   if (answer.status === 416 && startOffset > 0) {
     const held = parseUnsatisfiedRange(answer.contentRange);
     if (held === startOffset) return { kind: "empty" };
@@ -419,8 +456,16 @@ export function answerStep(
     return { kind: "fail", message: `store answered HTTP ${answer.status}` };
   }
   const begins = range?.start ?? 0;
+  const length = range === undefined ? undefined : range.end - range.start + 1;
   if (begins === 0 && startOffset > 0 && answer.validator === validator) {
-    return { kind: "skip", count: startOffset };
+    if (length === undefined) return { kind: "skip", count: startOffset };
+    if (length < startOffset) {
+      return {
+        kind: "fail",
+        message: `store answered ${length} bytes, fewer than the ${startOffset} the host holds`,
+      };
+    }
+    return { kind: "skip", count: startOffset, length: length - startOffset };
   }
   if (begins !== startOffset) {
     return {
@@ -428,7 +473,7 @@ export function answerStep(
       message: `store answered from byte ${begins}, not the promised ${startOffset}`,
     };
   }
-  return { kind: "body" };
+  return length === undefined ? { kind: "body" } : { kind: "body", length };
 }
 
 /** Parsed `Content-Range: bytes start-end/total`. */
@@ -460,7 +505,7 @@ function trimOws(value: string): string {
  */
 function parseContentRange(value: string | null): ContentRange | undefined {
   if (!value) return undefined;
-  const m = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15}|\*)$/.exec(trimOws(value));
+  const m = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15}|\*)$/i.exec(trimOws(value));
   if (!m) return undefined;
   const start = Number(m[1]);
   const end = Number(m[2]);
@@ -477,7 +522,7 @@ function parseContentRange(value: string | null): ContentRange | undefined {
  * @returns The length, or `undefined` when malformed.
  */
 function parseUnsatisfiedRange(value: string | null): number | undefined {
-  const m = /^bytes \*\/([0-9]{1,15})$/.exec(trimOws(value ?? ""));
+  const m = /^bytes \*\/([0-9]{1,15})$/i.exec(trimOws(value ?? ""));
   return m ? Number(m[1]) : undefined;
 }
 
@@ -559,35 +604,69 @@ export function resumableBody(
 }
 
 /**
- * The stream after its first `count` bytes.
+ * A byte stream of `source` after its first `skip` bytes, holding it to the
+ * `length` the store stated, when it stated one.
  *
- * @param stream - The whole file.
- * @param count - Bytes to drop from the front.
+ * @param source - The store's body.
+ * @param skip - Bytes to drop from the front (the ones the host holds).
+ * @param length - Bytes expected after them, if known.
  * @returns The rest of the stream.
- * @throws {PluginError} `unavailable` (on read) when the stream is shorter than `count`.
+ * @throws {PluginError} `unavailable` (on read) when the source ends before
+ *   `skip` bytes, or before or past `length` bytes after them.
  */
-function skipBytes(stream: ReadableStream<Uint8Array>, count: number): ReadableStream<Uint8Array> {
-  let left = count;
-  return stream.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        if (left >= chunk.length) {
-          left -= chunk.length;
+function trimmedStream(
+  source: ReadableStream<Uint8Array>,
+  skip: number,
+  length?: number,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let skipLeft = skip;
+  let sent = 0;
+  return new ReadableStream<Uint8Array>({
+    type: "bytes",
+    async pull(controller) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (skipLeft > 0) {
+            throw PluginError.fromWire(
+              "unavailable",
+              `store sent ${skip - skipLeft} of the ${skip} bytes the host holds`,
+            );
+          }
+          if (length !== undefined && sent < length) {
+            throw PluginError.fromWire(
+              "unavailable",
+              `store sent ${sent} of the ${length} bytes it promised`,
+            );
+          }
+          controller.close();
           return;
         }
-        controller.enqueue(chunk.slice(left));
-        left = 0;
-      },
-      flush() {
-        if (left > 0) {
+        let chunk = value;
+        if (skipLeft > 0) {
+          const dropped = Math.min(skipLeft, chunk.length);
+          skipLeft -= dropped;
+          chunk = chunk.subarray(dropped);
+        }
+        if (chunk.length === 0) continue;
+        if (length !== undefined && sent + chunk.length > length) {
+          void reader.cancel();
           throw PluginError.fromWire(
             "unavailable",
-            `store sent ${count - left} of the ${count} bytes the host holds`,
+            `store sent more than the ${length} bytes it promised`,
           );
         }
-      },
-    }),
-  );
+        sent += chunk.length;
+        // A copy: enqueuing hands its buffer to the stream.
+        controller.enqueue(chunk.slice());
+        return;
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
 }
 
 /**
@@ -686,6 +765,7 @@ export function adoptFetchReply(
       remoteId: ids[i] ?? "",
     })),
     release,
+    new Set(ids),
   );
   const files = listed.map((file, i) => ({
     ...file,
@@ -703,7 +783,14 @@ export function adoptFetchReply(
  * @internal
  */
 export function toWireFetch(fetched: StreamedFetch): PlainFetch {
-  return adoptFetchReply(prepareFetchReply(fetched), openFetchStream);
+  const marked = prepareFetchReply(fetched);
+  try {
+    return adoptFetchReply(marked, openFetchStream);
+  } catch (err) {
+    // Refused for room: the storefront half goes too, not left behind.
+    releaseFetchStreams(marked.files.map((file) => file.body.fetchStream));
+    throw err;
+  }
 }
 
 /**
@@ -728,4 +815,5 @@ export function releaseFetchStreams(ids: readonly string[]): void {
 export function clearFetchStreams(): void {
   pending.clear();
   replies.clear();
+  unconfirmed.length = 0;
 }

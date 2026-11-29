@@ -1,0 +1,8 @@
+{
+  "status": 416,
+  "contentRange": "bytes */10",
+  "answerValidator": "\"v2\"",
+  "startOffset": 10,
+  "validator": "\"v1\"",
+  "step": "fail"
+}
