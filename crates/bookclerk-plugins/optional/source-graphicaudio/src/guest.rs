@@ -292,21 +292,24 @@ pub async fn guest_fetch_title_rpc(
         .ok_or_else(|| GraphicAudioError::auth("fetch_title requires host credentials"))?;
     let creds =
         credentials_from_bytes(creds).map_err(|e| GraphicAudioError::auth(e.to_string()))?;
-    let work_dir = bookclerk_plugin_sdk::fetch_work_dir(params)
-        .map_err(|err| GraphicAudioError::api(format!("fetch work directory: {err}")))?;
+    let scratch = bookclerk_plugin_sdk::FetchScratch::open(params)
+        .map_err(|err| GraphicAudioError::api(format!("fetch scratch folder: {err}")))?;
     let plain = guest_fetch_title(
         access_base_url,
         store_base_url,
         &creds,
         &params.title_id,
-        &work_dir,
+        scratch.dir(),
         access,
         bitrate,
         container,
         magento_password,
     )
     .await?;
-    Ok(plain.into())
+    bookclerk_storefront::abi::into_wire_fetch(plain, |key, role, path| {
+        scratch.file(key, role, path)
+    })
+    .map_err(|err| GraphicAudioError::download(format!("fetched file: {err}")))
 }
 
 /// Resolve Access App API base URL from the plugin settings document.

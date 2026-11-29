@@ -1,8 +1,8 @@
 //! Receive descriptors the host *could* pass over a Unix SCM_RIGHTS side channel.
 //!
-//! Audience: leftover helpers for a native fetch/`putFile` shortcut that the
+//! Audience: leftover helpers for a native `putFile` shortcut that the
 //! product does **not** wire. Current hosts never set [`PLUGIN_FD_CHANNEL_ENV`], so
-//! [`crate::FetchWorkDir`] / [`crate::UploadFile`] use path strings. Calling
+//! [`crate::UploadFile`] uses a path string. Calling
 //! [`recv_passed_fd`] while the env is unset returns an error; if the env is
 //! set without a matching `sendmsg`, it blocks forever.
 //!
@@ -22,8 +22,7 @@ pub const PLUGIN_FD_CHANNEL: i32 = 3;
 
 /// Environment variable the host *would* set to the decimal form of [`PLUGIN_FD_CHANNEL`].
 ///
-/// Hosts do **not** set this. Presence still arms [`crate::FetchWorkDir::open`]
-/// / [`crate::UploadFile::open`] to call [`recv_passed_fd`] instead of path
+/// Hosts do **not** set this. Presence still arms [`crate::UploadFile::open`] to call [`recv_passed_fd`] instead of path
 /// strings — only set it when the host is actually sending an FD.
 pub const PLUGIN_FD_CHANNEL_ENV: &str = "BOOKCLERK_PLUGIN_FD_CHANNEL";
 
@@ -36,7 +35,7 @@ pub const PLUGIN_FD_CHANNEL_ENV: &str = "BOOKCLERK_PLUGIN_FD_CHANNEL";
 /// # Returns
 ///
 /// Raw OS file descriptor owned by the caller. Prefer wrapping it immediately
-/// (see [`crate::FetchWorkDir`] / [`crate::UploadFile`]) so Drop closes it.
+/// (see [`crate::UploadFile`]) so Drop closes it.
 ///
 /// # Errors
 ///

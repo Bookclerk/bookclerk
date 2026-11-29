@@ -210,10 +210,13 @@ pub async fn guest_fetch_title_rpc(
         .as_deref()
         .ok_or_else(|| ChirpError::auth("fetch_title requires host credentials"))?;
     let creds = credentials_from_bytes(creds).map_err(|e| ChirpError::auth(e.to_string()))?;
-    let work_dir = bookclerk_plugin_sdk::fetch_work_dir(params)
-        .map_err(|err| ChirpError::api(format!("fetch work directory: {err}")))?;
-    let plain = guest_fetch_title(graphql_url, &creds, &params.title_id, &work_dir).await?;
-    Ok(plain.into())
+    let scratch = bookclerk_plugin_sdk::FetchScratch::open(params)
+        .map_err(|err| ChirpError::api(format!("fetch scratch folder: {err}")))?;
+    let plain = guest_fetch_title(graphql_url, &creds, &params.title_id, scratch.dir()).await?;
+    bookclerk_storefront::abi::into_wire_fetch(plain, |key, role, path| {
+        scratch.file(key, role, path)
+    })
+    .map_err(|err| ChirpError::download(format!("fetched file: {err}")))
 }
 
 /// Resolve GraphQL endpoint (tests may override via the plugin settings document).

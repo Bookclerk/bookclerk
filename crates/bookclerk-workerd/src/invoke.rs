@@ -90,6 +90,12 @@ pub enum CapDescriptor {
         /// Isolate-side object id.
         id: String,
     },
+    /// Isolate-served `ByteSource` of one fetched file (`FetchedStream.body`);
+    /// the launcher streams it from `GET /fetch/stream` on the first pull.
+    FetchStream {
+        /// Isolate-side stream id.
+        id: String,
+    },
 }
 
 /// Static method-name table: `(interface type id, method ordinal)` → the
@@ -542,10 +548,36 @@ impl InvokeClient {
         Ok(InvokeResponse { reader, cap_table })
     }
 
+    /// A `ByteSource` that streams the isolate's fetched file `id` from
+    /// `GET /fetch/stream`, opening the route on the first pull so the guest
+    /// starts its transfer only when the host drains that file.
+    fn fetch_stream(&self, id: String) -> bookclerk_plugin_abi::plugin_capnp::byte_source::Client {
+        let http = self.inner.http.clone();
+        let context = self.inner.context.clone();
+        bookclerk_plugin_abi::FetchBody::lazy(move || async move {
+            let path = format!("/fetch/stream?id={}", crate::bridge_stdio::percent_encode(&id));
+            let mut extra: Vec<(&str, &str)> = Vec::new();
+            if let Some(ctx) = context.as_deref() {
+                extra.push(("x-bookclerk-context", ctx));
+            }
+            let (_meta, body) = http
+                .get_stream_headers(&path, &extra)
+                .await
+                .map_err(|err| {
+                    bookclerk_plugin_abi::PluginError::unavailable(format!(
+                        "fetched file stream: {err}"
+                    ))
+                })?;
+            Ok(body)
+        })
+        .into_byte_source()
+    }
+
     /// Hook for one entry of a reply capability table.
     fn reply_cap(&self, descriptor: CapDescriptor) -> Box<dyn ClientHook> {
         match descriptor {
             CapDescriptor::AdapterSession { id } => Box::new(self.with_target(&id)),
+            CapDescriptor::FetchStream { id } => self.fetch_stream(id).client.hook,
             other => {
                 capnp_rpc::new_broken_cap(Error::failed(format!(
                     "isolate replies may only carry adapterSession capabilities, not {other:?}"

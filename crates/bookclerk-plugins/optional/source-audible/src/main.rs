@@ -130,7 +130,7 @@ impl ContentSourceRole for AudibleContentSource {
     }
 
     async fn fetch_title(&self, params: FetchTitleParams) -> Result<PlainFetch, PluginError> {
-        let work_dir = bookclerk_plugin_sdk::fetch_work_dir(&params).map_err(internal)?;
+        let scratch = bookclerk_plugin_sdk::FetchScratch::open(&params).map_err(internal)?;
         let creds = params
             .credentials
             .as_deref()
@@ -141,7 +141,7 @@ impl ContentSourceRole for AudibleContentSource {
         bookclerk_plugin_source_audible::guest_fetch_title(
             &creds,
             &params.title_id,
-            &work_dir,
+            &scratch,
             &source_config,
             &params.fetch,
             params.refresh_kept_elsewhere,

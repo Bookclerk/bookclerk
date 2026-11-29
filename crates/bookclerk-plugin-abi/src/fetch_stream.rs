@@ -30,7 +30,7 @@ use crate::{PluginError, Result};
 pub type FetchReader = Pin<Box<dyn AsyncRead + Send>>;
 
 /// The future a lazy [`FetchBody`] runs to open its reader.
-pub type FetchOpenFuture = Pin<Box<dyn Future<Output = Result<FetchReader>> + Send>>;
+pub type FetchOpenFuture = Pin<Box<dyn Future<Output = Result<FetchReader>>>>;
 
 /// The body of one fetched file.
 ///
@@ -42,7 +42,7 @@ pub struct FetchBody(BodyInner);
 /// Where a [`FetchBody`]'s bytes come from.
 enum BodyInner {
     /// A function that opens the reader on the first pull.
-    Open(Box<dyn FnOnce() -> FetchOpenFuture + Send>),
+    Open(Box<dyn FnOnce() -> FetchOpenFuture>),
     /// The guest's `ByteSource`, as the host received it.
     Remote(byte_source::Client),
 }
@@ -90,8 +90,8 @@ impl FetchBody {
     #[must_use]
     pub fn lazy<F, Fut>(open: F) -> Self
     where
-        F: FnOnce() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<FetchReader>> + Send + 'static,
+        F: FnOnce() -> Fut + 'static,
+        Fut: Future<Output = Result<FetchReader>> + 'static,
     {
         Self(BodyInner::Open(Box::new(move || Box::pin(open()))))
     }
@@ -119,8 +119,14 @@ impl FetchBody {
         }
     }
 
-    /// The `ByteSource` capability that serves this body.
-    fn into_client(self) -> byte_source::Client {
+    /// The `ByteSource` capability that serves this body, opening it on the
+    /// first pull.
+    ///
+    /// # Returns
+    ///
+    /// A client to hand over in a Cap'n Proto message.
+    #[must_use]
+    pub fn into_byte_source(self) -> byte_source::Client {
         match self.0 {
             BodyInner::Open(open) => capnp_rpc::new_client(LazyByteSource {
                 state: Mutex::new(LazyState::Unopened(Some(open))),
@@ -149,7 +155,7 @@ impl Default for FetchBody {
 /// Progress of a [`LazyByteSource`].
 enum LazyState {
     /// Not pulled yet; holds the opener until the first pull takes it.
-    Unopened(Option<Box<dyn FnOnce() -> FetchOpenFuture + Send>>),
+    Unopened(Option<Box<dyn FnOnce() -> FetchOpenFuture>>),
     /// Opened; pulls read from here.
     Open(FetchReader),
     /// The opener failed or the reader ended; later pulls report the end.
@@ -318,7 +324,7 @@ fn write_fetched_stream(
         b.set_validator(value);
     }
     if bodies {
-        b.set_body(v.body.into_client());
+        b.set_body(v.body.into_byte_source());
     }
     Ok(())
 }
@@ -504,7 +510,7 @@ mod tests {
                     flag.store(true, std::sync::atomic::Ordering::SeqCst);
                     Ok(Box::pin(std::io::Cursor::new(vec![7u8; 3_000_000])) as FetchReader)
                 });
-                let client = body.into_client();
+                let client = body.into_byte_source();
                 assert!(!opened.load(std::sync::atomic::Ordering::SeqCst));
                 let remote = FetchBody(BodyInner::Remote(client));
                 let bytes = read_all(remote).await;
@@ -522,7 +528,7 @@ mod tests {
                 let body = FetchBody::lazy(|| async {
                     Err::<FetchReader, _>(PluginError::unavailable("store hung up"))
                 });
-                let remote = FetchBody(BodyInner::Remote(body.into_client()));
+                let remote = FetchBody(BodyInner::Remote(body.into_byte_source()));
                 let mut reader = remote.open().await.unwrap();
                 let mut out = Vec::new();
                 let err = reader.read_to_end(&mut out).await.unwrap_err();
