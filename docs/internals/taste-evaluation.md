@@ -150,6 +150,69 @@ Each was measured on the full vectors over the same 71 tastes.
 | A varied row: what a book must reach to pass a better one | 85% of the better book's score | 0.968 | Kept |
 | When works are no leaning | Bars from the 75% to the 90% point, or none | 0.971 each | The scale's own 0 is used: one fewer setting, and the group of unrelated nonfiction books is left out |
 
+## Names and kinds of book
+
+A book's text names its authors and series, and the ranking also adds
+points for a liked author on its own (see
+[Recommendation ranking](discovery.md#recommendation-ranking)). A second
+test measures how much of a taste's ranking follows names rather than
+kinds of book, so that text formats without names can be compared with
+today's on the same books:
+
+```bash
+cargo test -p bookclerk-discover taste_eval::content_and_entity -- --nocapture
+```
+
+It adds three families of tastes to the 71, all drawn from the
+fixture's authors (the fixture has no series, so an author's run of
+books stands in for a long series):
+
+| Family | Cases | Seed works |
+| --- | --- | --- |
+| One author's run | 5 | 6 books of one author and 2 of the same kind by others |
+| One author, two kinds | 4 | 2 books of one author in each of two kinds, and 3 of each kind by others |
+| Eclectic, no author twice | 3 | 4 books of each of three kinds, every one by another author |
+
+| Measure | Meaning |
+| --- | --- |
+| New-author recall@10 | Recall@10 once every book by an author of the seeds is taken out of the pool |
+| Seed authors in top 10 | The share of the ten by an author of the seeds, ranked by the semantic score alone |
+| Author-pure axes | The share of the profile's axes where one author holds more than half of the weight |
+| Seed authors in top 10, ranked with author points | The same share once the ranking's points are added: 6 per unit of semantic score above 0.25, and 0.9 per unit of a seed author's weight |
+| Top 10 kept when author points are added | The overlap (Jaccard) of the ten with and without the author points |
+
+Authors are compared as lowercase letters and digits, so "J.R.R.
+Tolkien" and "J. R. R. Tolkien" are one author.
+
+On the committed fixture (book text format 2), all 83 tastes:
+
+| Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors, with author points | Top 10 kept |
+| --- | --- | --- | --- | --- | --- | --- |
+| One centroid | 0.938 | 0.886 | 0.46 | n/a | 0.88 | 0.41 |
+| Profile | 0.971 | 0.952 | 0.60 | 0.27 | 0.83 | 0.59 |
+
+What these say:
+
+- On the semantic score alone, six of a profile's ten are by an author
+  the taste already has. Books by one author are often of one kind and
+  one series, so this alone does not show that the names in the text
+  decide it; comparing text formats on the same books does.
+- The author points then replace about four of the ten, and make five
+  of the remaining six books by known authors too. An author counts
+  twice: in the vector and in the points.
+- In the one-author's-run family, 0.73 of the profile's axes are made of
+  that author.
+
+`BOOKCLERK_TASTE_EVAL_VARIANTS` names an export of the same books
+embedded with several text formats: the fixture's rows, each led by the
+name of its format (seven fields a row). The test then reports every
+format side by side. The formats measured next are today's (format 2);
+title, genres and description without authors or series; genres and
+description alone; and the second with the author line kept for a book
+that has neither description nor genres. One without names is adopted
+when, on both models, NDCG@10 stays within 0.005 of format 2,
+new-author recall rises and fewer of the ten are by seed authors.
+
 ## Cost
 
 On one core of a cloud machine, in a test build:

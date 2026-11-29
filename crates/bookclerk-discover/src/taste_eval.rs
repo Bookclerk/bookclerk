@@ -31,6 +31,11 @@
 //! profile ([`crate::taste_profile`]). No model is called: the harness
 //! reads vectors only.
 //!
+//! A second test measures how much of a ranking follows the names of the
+//! seeds' authors rather than kinds of book, on extra tastes shaped by
+//! authors, and compares text formats when an export of several is named
+//! (`BOOKCLERK_TASTE_EVAL_VARIANTS`).
+//!
 //! `cargo test -p bookclerk-discover taste_eval -- --nocapture` prints the
 //! report. See `docs/internals/taste-evaluation.md`.
 
@@ -110,6 +115,10 @@ struct Item {
     id: String,
     /// Display title.
     title: String,
+    /// Its authors, each reduced to lowercase letters and digits so that
+    /// "J.R.R. Tolkien" and "J. R. R. Tolkien" are one author
+    /// ([`author_key`]).
+    authors: Vec<String>,
     /// Its genre line.
     genres: String,
     /// The kinds its genre line names.
@@ -147,23 +156,49 @@ fn vector_of(hex: &str) -> Vec<f32> {
         .collect()
 }
 
+/// An author as the harness compares authors: lowercase letters and
+/// digits only, so spacing and initials' dots do not split one author.
+fn author_key(author: &str) -> String {
+    author
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 /// Reads the fixture.
 fn fixture() -> Fixture {
-    let mut items = Vec::new();
-    let mut reference = Vec::new();
-    let mut tastes: BTreeMap<String, Vec<ExportedSeed>> = BTreeMap::new();
     // Another export in the same format can be evaluated without a
     // rebuild of the fixture: the full 384 dimensions, another model.
     let other = std::env::var("BOOKCLERK_TASTE_EVAL_FIXTURE")
         .ok()
         .map(|path| std::fs::read_to_string(path).expect("the fixture named by the environment"));
-    for line in other.as_deref().unwrap_or(FIXTURE).lines() {
+    parse_fixture(other.as_deref().unwrap_or(FIXTURE).lines(), "run7")
+}
+
+/// Reads fixture rows: books, reference corpus and seeds, six fields a
+/// row.
+///
+/// # Arguments
+///
+/// * `lines` - The rows.
+/// * `reference_id` - What the reference corpus of these rows is called.
+fn parse_fixture<'a>(lines: impl Iterator<Item = &'a str>, reference_id: &str) -> Fixture {
+    let mut items = Vec::new();
+    let mut reference = Vec::new();
+    let mut tastes: BTreeMap<String, Vec<ExportedSeed>> = BTreeMap::new();
+    for line in lines {
         let fields: Vec<&str> = line.split('\t').collect();
         assert_eq!(fields.len(), 6, "{line}");
         match fields[0] {
             "work" | "candidate" => items.push(Item {
                 id: fields[1].to_string(),
                 title: fields[2].to_string(),
+                authors: fields[3]
+                    .split(',')
+                    .map(author_key)
+                    .filter(|author| !author.is_empty())
+                    .collect(),
                 genres: fields[4].to_string(),
                 kinds: kinds_of(fields[4]),
                 vector: vector_of(fields[5]),
@@ -183,7 +218,7 @@ fn fixture() -> Fixture {
     Fixture {
         items,
         reference: Reference {
-            id: "run7".to_string(),
+            id: reference_id.to_string(),
             vectors: reference,
         },
         tastes,
@@ -948,4 +983,383 @@ fn the_exported_tastes_are_profiled_and_costed() {
         );
     }
     println!("{report}");
+}
+
+// Content and entity affinity (taste design, Phase 4 Part A).
+//
+// A book's text names its authors and series, and the ranking scores a
+// liked author again on its own. These measures show how much of a
+// taste's ranking follows names rather than kinds of book, so that text
+// formats without names can be compared with today's on the same books.
+// They read the fixture's author column; the fixture has no series, so an
+// author's run of books stands in for a long series.
+
+/// Points the ranking adds per unit of a liked author's weight
+/// (`score_candidate` in `recommend.rs`).
+const AUTHOR_POINTS: f64 = 0.9;
+
+/// Points the ranking adds per unit of semantic score above
+/// [`SIMILAR`] (`docs/internals/discovery.md`, *Scoring similarity*).
+const SIMILARITY_POINTS: f64 = 6.0;
+
+/// The share of an axis's weight one author must hold for the axis to
+/// count as made of that author.
+const AUTHOR_PURE: f64 = 0.5;
+
+/// What one method did for one case, about names.
+#[derive(Default, Clone, Copy)]
+struct EntityMeasures {
+    /// NDCG of the ten best, as in [`Measures::ndcg`].
+    ndcg: f64,
+    /// Recall of the ten best when every book by an author of the seeds
+    /// is taken out of the pool first: how well the taste finds its kinds
+    /// among authors it has not read.
+    new_author_recall: f64,
+    /// The share of the ten best by an author of the seeds, semantic
+    /// score alone.
+    name_share: f64,
+    /// The share of the profile's axes that one author holds more than
+    /// half of; `None` for a method without axes.
+    author_pure_axes: Option<f64>,
+    /// The share of the ten best by an author of the seeds once the
+    /// ranking's liked-author points are added to the semantic points.
+    ranked_name_share: f64,
+    /// How much of the ten best stays when the liked-author points are
+    /// added (Jaccard overlap): low means names decide the row.
+    ranked_overlap: f64,
+}
+
+/// The authors of a case's seed works, with the weight each carries.
+fn seed_authors(fixture: &Fixture, seeds: &[(usize, f64)]) -> BTreeMap<String, f64> {
+    let mut authors: BTreeMap<String, f64> = BTreeMap::new();
+    for (book, weight) in seeds {
+        for author in &fixture.items[*book].authors {
+            *authors.entry(author.clone()).or_default() += weight;
+        }
+    }
+    authors
+}
+
+/// Whether a book is by one of `authors`.
+fn by_any(item: &Item, authors: &BTreeMap<String, f64>) -> bool {
+    item.authors
+        .iter()
+        .any(|author| authors.contains_key(author))
+}
+
+/// The share of `books` by one of `authors`.
+fn name_share(fixture: &Fixture, books: &[usize], authors: &BTreeMap<String, f64>) -> f64 {
+    let named = books
+        .iter()
+        .filter(|book| by_any(&fixture.items[**book], authors))
+        .count();
+    float(named) / float(books.len().max(1))
+}
+
+/// Evaluates one case with one method, about names.
+fn measure_entities(fixture: &Fixture, case: &Case, method: Method) -> EntityMeasures {
+    let seeded: HashSet<usize> = case.seeds.iter().map(|(book, _)| *book).collect();
+    let pool: Vec<usize> = (0..fixture.items.len())
+        .filter(|book| !seeded.contains(book))
+        .collect();
+    let authors = seed_authors(fixture, &case.seeds);
+    let relevant = |book: usize| {
+        fixture.items[book]
+            .kinds
+            .iter()
+            .any(|kind| case.interests.contains(kind))
+    };
+    let scorer = Scorer::build(method, fixture, &case.seeds, &pool);
+    let ranked = scorer.ranked(fixture, &pool);
+    let top: Vec<usize> = ranked.iter().take(TOP).map(|(book, _)| *book).collect();
+
+    // Among authors the taste has not read.
+    let unread: Vec<usize> = pool
+        .iter()
+        .copied()
+        .filter(|book| !by_any(&fixture.items[*book], &authors))
+        .collect();
+    let unread_top: Vec<usize> = scorer
+        .ranked(fixture, &unread)
+        .into_iter()
+        .take(TOP)
+        .map(|(book, _)| book)
+        .collect();
+    let most = unread
+        .iter()
+        .filter(|book| relevant(**book))
+        .count()
+        .min(TOP);
+    let hits = unread_top.iter().filter(|book| relevant(**book)).count();
+
+    // The ranking's points: semantic score above the threshold, and the
+    // liked-author points on top.
+    let mut with_names: Vec<(usize, f64)> = ranked
+        .iter()
+        .map(|(book, score)| {
+            let semantic = if *score > SIMILAR {
+                f64::from(*score) * SIMILARITY_POINTS
+            } else {
+                0.0
+            };
+            let named: f64 = fixture.items[*book]
+                .authors
+                .iter()
+                .filter_map(|author| authors.get(author))
+                .map(|weight| weight * AUTHOR_POINTS)
+                .sum();
+            (*book, semantic + named)
+        })
+        .collect();
+    // A stable sort keeps the semantic order among equal points.
+    with_names.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let ranked_top: Vec<usize> = with_names.iter().take(TOP).map(|(book, _)| *book).collect();
+    let top_set: BTreeSet<usize> = top.iter().copied().collect();
+    let ranked_set: BTreeSet<usize> = ranked_top.iter().copied().collect();
+
+    let author_pure_axes = match &scorer {
+        Scorer::Profile(profile, ..) if !profile.axes.is_empty() => {
+            let by_id: BTreeMap<&str, usize> = fixture
+                .items
+                .iter()
+                .enumerate()
+                .map(|(at, item)| (item.id.as_str(), at))
+                .collect();
+            let pure = profile
+                .axes
+                .iter()
+                .filter(|axis| {
+                    let members: Vec<(usize, f64)> = axis
+                        .members
+                        .iter()
+                        .filter_map(|member| {
+                            by_id
+                                .get(member.work_id.as_str())
+                                .map(|at| (*at, member.weight))
+                        })
+                        .collect();
+                    let total: f64 = members.iter().map(|(_, weight)| weight).sum();
+                    let held = seed_authors(fixture, &members);
+                    held.values().any(|weight| *weight > AUTHOR_PURE * total)
+                })
+                .count();
+            Some(float(pure) / float(profile.axes.len()))
+        }
+        Scorer::Centroid(_) | Scorer::Previous(_) | Scorer::Profile(..) => None,
+    };
+
+    EntityMeasures {
+        ndcg: measure(fixture, case, method).ndcg,
+        new_author_recall: float(hits) / float(most.max(1)),
+        name_share: name_share(fixture, &top, &authors),
+        author_pure_axes,
+        ranked_name_share: name_share(fixture, &ranked_top, &authors),
+        ranked_overlap: float(top_set.intersection(&ranked_set).count())
+            / float(top_set.union(&ranked_set).count().max(1)),
+    }
+}
+
+/// Tastes shaped by names: one author's run, one author across two
+/// kinds, and an eclectic taste with no author twice.
+fn entity_cases(fixture: &Fixture) -> Vec<Case> {
+    // Single-kind books by author, then by kind.
+    let mut by_author: BTreeMap<&str, BTreeMap<&'static str, Vec<usize>>> = BTreeMap::new();
+    for (at, item) in fixture.items.iter().enumerate() {
+        let [kind] = item.kinds.as_slice() else {
+            continue;
+        };
+        for author in &item.authors {
+            by_author
+                .entry(author.as_str())
+                .or_default()
+                .entry(kind)
+                .or_default()
+                .push(at);
+        }
+    }
+    let of_kind_not_by = |kind: &str, author: &str| -> Vec<usize> {
+        fixture
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.kinds == [kind])
+            .filter(|(_, item)| !item.authors.iter().any(|a| a == author))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let mut dice = Dice(0x51_7cc1_b727_220a);
+    let mut cases = Vec::new();
+    for (author, kinds) in &by_author {
+        for (kind, books) in kinds {
+            // Six books of one author and two of the kind by others.
+            if books.len() >= 6 {
+                cases.push(Case {
+                    family: "one author's run (6 + 2 others)",
+                    seeds: dice
+                        .draw(books, 6)
+                        .into_iter()
+                        .chain(dice.draw(&of_kind_not_by(kind, author), 2))
+                        .map(|book| (book, 1.0))
+                        .collect(),
+                    interests: vec![kind],
+                    minority: None,
+                });
+            }
+        }
+        // An author with two or more books in each of two kinds.
+        let shared: Vec<(&&'static str, &Vec<usize>)> =
+            kinds.iter().filter(|(_, books)| books.len() >= 2).collect();
+        if let [(first, first_books), (second, second_books), ..] = shared.as_slice() {
+            cases.push(Case {
+                family: "one author, two kinds (2 + 2, and 3 + 3 by others)",
+                seeds: dice
+                    .draw(first_books, 2)
+                    .into_iter()
+                    .chain(dice.draw(second_books, 2))
+                    .chain(dice.draw(&of_kind_not_by(first, author), 3))
+                    .chain(dice.draw(&of_kind_not_by(second, author), 3))
+                    .map(|book| (book, 1.0))
+                    .collect(),
+                interests: vec![first, second],
+                minority: None,
+            });
+        }
+    }
+    // Three kinds, four books each, never the same author twice.
+    let kinds: Vec<&'static str> = KINDS.iter().map(|(kind, _)| *kind).collect();
+    for draw in 0..3_usize {
+        let chosen: Vec<&'static str> = (0..3)
+            .map(|at| kinds[(draw * 2 + at) % kinds.len()])
+            .collect();
+        let mut used: HashSet<&str> = HashSet::new();
+        let mut seeds = Vec::new();
+        for kind in &chosen {
+            let books: Vec<usize> = fixture
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.kinds == [*kind])
+                .map(|(at, _)| at)
+                .collect();
+            let mut taken = 0;
+            for book in dice.draw(&books, books.len()) {
+                let item = &fixture.items[book];
+                if taken == 4 || item.authors.iter().any(|a| used.contains(a.as_str())) {
+                    continue;
+                }
+                used.extend(item.authors.iter().map(String::as_str));
+                seeds.push((book, 1.0));
+                taken += 1;
+            }
+        }
+        cases.push(Case {
+            family: "eclectic, no author twice (4 + 4 + 4)",
+            seeds,
+            interests: chosen,
+            minority: None,
+        });
+    }
+    cases
+}
+
+/// The fixtures to compare, each with what the report calls it: the
+/// committed fixture, and every text format of a variants export when
+/// `BOOKCLERK_TASTE_EVAL_VARIANTS` names one.
+///
+/// A variants export holds the rows of a fixture, each led by the name of
+/// the text format its vectors were made from (seven fields a row). Every
+/// format holds the same books and seeds.
+fn variant_fixtures() -> Vec<(String, Fixture)> {
+    let Some(path) = std::env::var("BOOKCLERK_TASTE_EVAL_VARIANTS").ok() else {
+        return vec![("committed fixture (format 2)".to_string(), fixture())];
+    };
+    let text = std::fs::read_to_string(path).expect("the variants named by the environment");
+    let mut rows: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for line in text.lines() {
+        let (variant, row) = line.split_once('\t').expect("a variant leads each row");
+        rows.entry(variant).or_default().push(row);
+    }
+    rows.into_iter()
+        .map(|(variant, lines)| {
+            (
+                variant.to_string(),
+                parse_fixture(lines.into_iter(), variant),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn content_and_entity_affinity_is_measured() {
+    let mut report = String::from(
+        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors in top 10, ranked with author points | Top 10 kept when author points are added |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+    );
+    for (variant, fixture) in variant_fixtures() {
+        let mut groups: BTreeMap<(&'static str, Method), Vec<EntityMeasures>> = BTreeMap::new();
+        let all_cases: Vec<Case> = cases(&fixture)
+            .into_iter()
+            .chain(entity_cases(&fixture))
+            .collect();
+        let named_families: BTreeSet<&str> = entity_cases(&fixture)
+            .iter()
+            .map(|case| case.family)
+            .collect();
+        assert_eq!(named_families.len(), 3, "every family of names has a case");
+        for case in &all_cases {
+            for method in [Method::Centroid, Method::Profile] {
+                let measures = measure_entities(&fixture, case, method);
+                groups
+                    .entry((case.family, method))
+                    .or_default()
+                    .push(measures);
+                groups
+                    .entry(("**All**", method))
+                    .or_default()
+                    .push(measures);
+            }
+        }
+        for ((family, method), measures) in &groups {
+            let count = float(measures.len());
+            let mean =
+                |of: fn(&EntityMeasures) -> f64| measures.iter().map(of).sum::<f64>() / count;
+            let pure: Vec<f64> = measures.iter().filter_map(|m| m.author_pure_axes).collect();
+            let pure = if pure.is_empty() {
+                "n/a".to_string()
+            } else {
+                format!("{:.2}", pure.iter().sum::<f64>() / float(pure.len()))
+            };
+            writeln!(
+                report,
+                "| {variant} | {family} | {} | {} | {:.3} | {:.3} | {:.2} | {pure} | {:.2} | {:.2} |",
+                measures.len(),
+                method.name(),
+                mean(|m| m.ndcg),
+                mean(|m| m.new_author_recall),
+                mean(|m| m.name_share),
+                mean(|m| m.ranked_name_share),
+                mean(|m| m.ranked_overlap),
+            )
+            .unwrap();
+        }
+        // Sanity: the measures are shares, and author points can only add
+        // seed authors to the row.
+        for measures in groups.values().flatten() {
+            for share in [
+                measures.new_author_recall,
+                measures.name_share,
+                measures.ranked_name_share,
+                measures.ranked_overlap,
+            ] {
+                assert!((0.0..=1.0).contains(&share), "{share}");
+            }
+            assert!(measures.ranked_name_share + 1e-9 >= measures.name_share);
+        }
+    }
+    println!("{report}");
+}
+
+#[test]
+fn authors_compare_without_spacing_or_dots() {
+    assert_eq!(author_key("J.R.R. Tolkien"), author_key("J. R. R. Tolkien"));
+    assert_eq!(author_key(" Agatha Christie "), "agathachristie");
 }
