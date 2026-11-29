@@ -1214,6 +1214,13 @@ struct EntityMeasures {
     /// [`EntityMeasures::off_kind_share`] with the uncapped points from
     /// before.
     uncapped_off_kind: f64,
+    /// The share of the ten best of a kind the taste is interested in,
+    /// with today's liked-author points: whether the points lift books
+    /// the taste wants.
+    ranked_relevant: f64,
+    /// [`EntityMeasures::ranked_relevant`] with the uncapped points from
+    /// before.
+    uncapped_relevant: f64,
 }
 
 /// The ten best once liked-author points are added to the semantic points.
@@ -1222,12 +1229,15 @@ struct EntityMeasures {
 ///
 /// * `ranked` - books with their semantic scores, best first.
 /// * `named` - the liked-author points for the weights of a book's seed
-///   authors.
+///   authors and the book's fit to the taste's axes (`None` for a method
+///   without axes).
+/// * `axes` - whether the scores are fits to a profile's axes.
 fn ranked_with_names(
     fixture: &Fixture,
     ranked: &[(usize, f32)],
     authors: &BTreeMap<String, f64>,
-    named: fn(&[f64]) -> f64,
+    named: fn(&[f64], Option<f32>) -> f64,
+    axes: bool,
 ) -> Vec<usize> {
     let mut with_names: Vec<(usize, f64)> = ranked
         .iter()
@@ -1242,7 +1252,7 @@ fn ranked_with_names(
                 .iter()
                 .filter_map(|author| authors.get(author).copied())
                 .collect();
-            (*book, semantic + named(&weights))
+            (*book, semantic + named(&weights, axes.then_some(*score)))
         })
         .collect();
     // A stable sort keeps the semantic order among equal points.
@@ -1250,14 +1260,17 @@ fn ranked_with_names(
     with_names.iter().take(TOP).map(|(book, _)| *book).collect()
 }
 
-/// Today's liked-author points: the strongest author's weight, saturating.
-fn capped_points(weights: &[f64]) -> f64 {
+/// Today's liked-author points: the strongest author's weight, saturating,
+/// times the share the book's fit earns
+/// ([`crate::recommend::liked_person_share`]; full without axes).
+fn capped_points(weights: &[f64], fit: Option<f32>) -> f64 {
     let strongest = weights.iter().copied().fold(0.0, f64::max);
     crate::recommend::liked_person_points(strongest, crate::recommend::AUTHOR_POINTS_MAX)
+        * fit.map_or(1.0, crate::recommend::liked_person_share)
 }
 
 /// The points before the cap: every liked author's weight, linear.
-fn uncapped_points(weights: &[f64]) -> f64 {
+fn uncapped_points(weights: &[f64], _fit: Option<f32>) -> f64 {
     weights
         .iter()
         .map(|weight| weight * UNCAPPED_AUTHOR_POINTS)
@@ -1329,14 +1342,18 @@ fn measure_entities(fixture: &Fixture, case: &Case, method: Method) -> EntityMea
 
     // The ranking's points: semantic score above the threshold, and the
     // liked-author points on top, today's and the uncapped ones before.
-    let ranked_top = ranked_with_names(fixture, &ranked, &authors, capped_points);
-    let uncapped_top = ranked_with_names(fixture, &ranked, &authors, uncapped_points);
+    let axes = matches!(&scorer, Scorer::Profile(profile, ..) if !profile.axes.is_empty());
+    let ranked_top = ranked_with_names(fixture, &ranked, &authors, capped_points, axes);
+    let uncapped_top = ranked_with_names(fixture, &ranked, &authors, uncapped_points, axes);
     let off_kind = |books: &[usize]| {
         let off = books
             .iter()
             .filter(|book| by_any(&fixture.items[**book], &authors) && !relevant(**book))
             .count();
         float(off) / float(books.len().max(1))
+    };
+    let relevant_share = |books: &[usize]| {
+        float(books.iter().filter(|book| relevant(**book)).count()) / float(books.len().max(1))
     };
     let top_set: BTreeSet<usize> = top.iter().copied().collect();
     let kept = |books: &[usize]| {
@@ -1387,6 +1404,8 @@ fn measure_entities(fixture: &Fixture, case: &Case, method: Method) -> EntityMea
         off_kind_share: off_kind(&top),
         ranked_off_kind: off_kind(&ranked_top),
         uncapped_off_kind: off_kind(&uncapped_top),
+        ranked_relevant: relevant_share(&ranked_top),
+        uncapped_relevant: relevant_share(&uncapped_top),
     }
 }
 
@@ -1647,7 +1666,7 @@ fn parse_variants(text: &str) -> Vec<(String, Fixture)> {
 #[test]
 fn content_and_entity_affinity_is_measured() {
     let mut report = String::from(
-        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors in top 10, ranked with author points | Share of top 10 kept when author points are added | Seed authors in top 10, uncapped points (before) | Share kept, uncapped points (before) |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors in top 10, ranked with author points | Share of top 10 kept when author points are added | Seed authors in top 10, uncapped points (before) | Share kept, uncapped points (before) | Wanted kinds in top 10 with points (before) |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for (variant, fixture) in variant_fixtures() {
         let mut groups: BTreeMap<(&'static str, Method), Vec<EntityMeasures>> = BTreeMap::new();
@@ -1685,7 +1704,7 @@ fn content_and_entity_affinity_is_measured() {
             };
             writeln!(
                 report,
-                "| {variant} | {family} | {} | {} | {:.3} | {:.3} | {:.2} | {pure} | {:.2} | {:.2} | {:.2} | {:.2} |",
+                "| {variant} | {family} | {} | {} | {:.3} | {:.3} | {:.2} | {pure} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} ({:.2}) |",
                 measures.len(),
                 method.name(),
                 mean(|m| m.ndcg),
@@ -1695,6 +1714,8 @@ fn content_and_entity_affinity_is_measured() {
                 mean(|m| m.ranked_kept),
                 mean(|m| m.uncapped_name_share),
                 mean(|m| m.uncapped_kept),
+                mean(|m| m.ranked_relevant),
+                mean(|m| m.uncapped_relevant),
             )
             .unwrap();
         }
@@ -1721,7 +1742,7 @@ fn content_and_entity_affinity_is_measured() {
 #[test]
 fn held_out_name_tastes_are_measured() {
     let mut report = String::from(
-        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 (semantic / with points / uncapped before) | Seed authors' other kinds in top 10 (semantic / with points / uncapped before) |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 (semantic / with points / uncapped before) | Seed authors' other kinds in top 10 (semantic / with points / uncapped before) | Wanted kinds in top 10 (with points / uncapped before) |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for (variant, fixture) in variant_fixtures() {
         let cases = held_out_name_cases(&fixture);
@@ -1742,7 +1763,7 @@ fn held_out_name_tastes_are_measured() {
                 |of: fn(&EntityMeasures) -> f64| measures.iter().map(of).sum::<f64>() / count;
             writeln!(
                 report,
-                "| {variant} | {family} | {} | {} | {:.3} | {:.3} | {:.2} / {:.2} / {:.2} | {:.2} / {:.2} / {:.2} |",
+                "| {variant} | {family} | {} | {} | {:.3} | {:.3} | {:.2} / {:.2} / {:.2} | {:.2} / {:.2} / {:.2} | {:.2} / {:.2} |",
                 measures.len(),
                 method.name(),
                 mean(|m| m.ndcg),
@@ -1753,6 +1774,8 @@ fn held_out_name_tastes_are_measured() {
                 mean(|m| m.off_kind_share),
                 mean(|m| m.ranked_off_kind),
                 mean(|m| m.uncapped_off_kind),
+                mean(|m| m.ranked_relevant),
+                mean(|m| m.uncapped_relevant),
             )
             .unwrap();
         }
@@ -1761,6 +1784,8 @@ fn held_out_name_tastes_are_measured() {
                 measures.off_kind_share,
                 measures.ranked_off_kind,
                 measures.uncapped_off_kind,
+                measures.ranked_relevant,
+                measures.uncapped_relevant,
             ] {
                 assert!((0.0..=1.0).contains(&share), "{share}");
             }
