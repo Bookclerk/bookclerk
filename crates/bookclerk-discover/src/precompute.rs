@@ -312,19 +312,84 @@ impl SubjectTaste {
 
     /// The seeds the storefronts are asked about: the subject's books by
     /// engagement, then the household's blended-in books, each capped.
-    fn book_seeds(&self, limit: usize, region: &str) -> Vec<SeedTitle> {
+    ///
+    /// With a `profile` that has axes, the books of each interest take
+    /// turns ([`by_interest`]), so a small call budget asks the stores
+    /// about every interest and not only about the one with the most
+    /// engaging books.
+    fn book_seeds(
+        &self,
+        limit: usize,
+        region: &str,
+        profile: Option<&crate::taste_profile::SemanticProfile>,
+    ) -> Vec<SeedTitle> {
         let engagement = engagement_by_book(&self.listening);
         let ranked = select_taste_seeds(&self.books, &engagement);
         // Own books first: a blended household book never displaces one.
         let (own, blended): (Vec<TasteTitle>, Vec<TasteTitle>) = ranked
             .into_iter()
             .partition(|b| !self.weights.contains_key(&b.work_id));
+        let (own, blended) = match profile {
+            Some(profile) => {
+                /// The work a book is of.
+                fn work(book: &TasteTitle) -> &str {
+                    &book.work_id
+                }
+                (
+                    by_interest(own, work, profile),
+                    by_interest(blended, work, profile),
+                )
+            }
+            None => (own, blended),
+        };
         own.iter()
             .chain(blended.iter())
             .take(limit)
             .map(|b| SeedTitle::from_book(b, region))
             .collect()
     }
+}
+
+/// `books` (best first) with the interests of `profile` taking turns: the
+/// best book of the first axis, of the second, and so on, then the second
+/// best of each. Books on no axis take a turn of their own after the
+/// axes. A profile with fewer than two axes changes nothing.
+///
+/// # Arguments
+///
+/// * `books` - The books, best first.
+/// * `work` - The work id of a book.
+/// * `profile` - The taste profile whose axes take turns.
+fn by_interest<T>(
+    books: Vec<T>,
+    work: impl Fn(&T) -> &str,
+    profile: &crate::taste_profile::SemanticProfile,
+) -> Vec<T> {
+    if profile.axes.len() < 2 {
+        return books;
+    }
+    let axis_of = |work: &str| {
+        profile
+            .axes
+            .iter()
+            .position(|axis| axis.members.iter().any(|member| member.work_id == work))
+            .unwrap_or(profile.axes.len())
+    };
+    let mut turns: Vec<std::collections::VecDeque<T>> = (0..=profile.axes.len())
+        .map(|_| std::collections::VecDeque::new())
+        .collect();
+    let count = books.len();
+    for book in books {
+        let turn = axis_of(work(&book));
+        turns[turn].push_back(book);
+    }
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count {
+        for turn in &mut turns {
+            out.extend(turn.pop_front());
+        }
+    }
+    out
 }
 
 /// Loads one subject's taste.
@@ -589,9 +654,13 @@ pub async fn fetch_subject_candidates(
     let taste = load_subject_taste(library, subject, opts).await?;
     // The ranking that follows reads the taste from here instead of the
     // library.
-    store_taste(library, subject, &taste, opts).await?;
+    let stored = store_taste(library, subject, &taste, opts).await?;
     let owned = &taste.owned;
-    let book_seeds = taste.book_seeds(opts.storefront_seed_limit, &opts.region);
+    let book_seeds = taste.book_seeds(
+        opts.storefront_seed_limit,
+        &opts.region,
+        stored.profile.as_ref(),
+    );
     let wish_seeds: Vec<SeedTitle> = taste
         .wishlist
         .iter()
@@ -2009,6 +2078,46 @@ mod tests {
         (library, alice)
     }
 
+    #[test]
+    fn the_interests_of_a_taste_take_turns_as_seeds() {
+        use crate::taste_profile::{Evidence, ProfileMember, SemanticProfile};
+        let space = bookclerk_library::VectorSpace {
+            model: "@embedder/topics".into(),
+            revision: "r1".into(),
+            packs: String::new(),
+        };
+        let mut profile = SemanticProfile::measured(
+            &space,
+            &[
+                (&[1.0, 0.0, 0.0], 1.0, 0.0, 1.0),
+                (&[0.0, 1.0, 0.0], 1.0, 0.0, 1.0),
+            ],
+        );
+        let members = |ids: &[&str]| -> Vec<ProfileMember> {
+            ids.iter()
+                .map(|id| ProfileMember {
+                    work_id: (*id).into(),
+                    weight: 1.0,
+                    evidence: vec![Evidence::Held],
+                })
+                .collect()
+        };
+        profile.axes[0].members = members(&["d1", "d2", "d3"]);
+        profile.axes[1].members = members(&["s1"]);
+        // Best first, the three dragons ahead of everything else.
+        let books = vec!["d1", "d2", "d3", "loose", "s1"];
+        fn work<'a>(book: &'a &str) -> &'a str {
+            book
+        }
+        assert_eq!(
+            by_interest(books.clone(), work, &profile),
+            ["d1", "s1", "loose", "d2", "d3"]
+        );
+        // One axis, or none: the order stays.
+        profile.axes.truncate(1);
+        assert_eq!(by_interest(books.clone(), work, &profile), books);
+    }
+
     #[tokio::test]
     async fn a_member_seeds_from_their_own_books_and_others_from_the_household() {
         let (library, alice) = two_member_library().await;
@@ -2030,7 +2139,7 @@ mod tests {
         );
         assert_eq!(own.linked_sources, HashSet::from([String::from("libro")]));
         let seeds: Vec<String> = own
-            .book_seeds(8, "us")
+            .book_seeds(8, "us", None)
             .into_iter()
             .map(|s| s.seed.title)
             .collect();
