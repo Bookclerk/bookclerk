@@ -513,7 +513,7 @@ only that. The others check:
   every file has a role, a key of 1 to 64 bytes of `[a-z0-9-]` that no other
   file repeats, and a validator of at most 256 bytes; there is at most one
   `whole` file, `cover`, `catalogRecord` and `annotations` file, and the
-  reply lists `part`s or a `whole` file but not both. An accepted reply
+  reply lists `part`s or `archive`s or a `whole` file but not both. An accepted reply
   round-trips through the codec and is accepted again. The shared oracle is
   `fuzz/oracles/plain_fetch.rs`, replayed from `bookclerk-plugin-abi`. The
   file bodies are bytes the host copies without parsing; where a body may

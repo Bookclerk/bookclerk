@@ -129,6 +129,7 @@ FetchedFileRole = Literal[
     "cover",
     "catalogRecord",
     "annotations",
+    "archive",
 ]
 """What one fetched file is to the edition it belongs to."""
 

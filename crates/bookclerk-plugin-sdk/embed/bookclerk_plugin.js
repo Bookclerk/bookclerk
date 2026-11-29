@@ -150,11 +150,11 @@ function parseTcpAddress(address) {
   }
   return { hostname, port };
 }
-function withoutSuffix(text) {
-  if (text === void 0)
+function withoutSuffix(text2) {
+  if (text2 === void 0)
     return void 0;
-  const at = text.toLowerCase().indexOf(STARTTLS_HOST_SUFFIX);
-  return at === -1 ? text : text.slice(0, at) + text.slice(at + STARTTLS_HOST_SUFFIX.length);
+  const at = text2.toLowerCase().indexOf(STARTTLS_HOST_SUFFIX);
+  return at === -1 ? text2 : text2.slice(0, at) + text2.slice(at + STARTTLS_HOST_SUFFIX.length);
 }
 function deferred() {
   let resolve;
@@ -565,7 +565,7 @@ var MEDIA_KINDS = ["unspecified", "audio", "ebook", "print"];
 var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork"];
 var CREDIT_ROLES = ["author", "narrator", "translator", "editor", "illustrator", "publisher", "host", "cast", "adaptor"];
 var CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"];
-var FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations"];
+var FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive"];
 var CHAPTER_KINDS = ["unknown", "chapters", "tracks"];
 var CATALOG_SORTS = ["relevance", "popularity", "rating", "title", "author"];
 var CATALOG_FIELDS = ["any", "author", "narrator", "series", "genre"];
@@ -622,11 +622,11 @@ function limitFromDetails(details) {
   }
   return { limit, cap, used };
 }
-function parseDetails(text) {
-  if (text === "" || UTF8.encode(text).byteLength > MAX_DETAILS_BYTES)
+function parseDetails(text2) {
+  if (text2 === "" || UTF8.encode(text2).byteLength > MAX_DETAILS_BYTES)
     return void 0;
   try {
-    const parsed = JSON.parse(text);
+    const parsed = JSON.parse(text2);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       return Object.freeze({ ...parsed });
     }
@@ -1829,22 +1829,22 @@ function encodeMessage(codec, value, caps = NO_CAPS) {
 function decodeMessage(codec, bytes, caps = NO_CAPS) {
   return codec.read(new CapnpReader(bytes).root(codec.dataWords, codec.pointerCount), caps);
 }
-function ord(table, name, enumName) {
-  const i = table.indexOf(name);
+function ord(table2, name, enumName) {
+  const i = table2.indexOf(name);
   if (i < 0) {
     throw new Error(`unknown ${enumName} value: ${name}`);
   }
   return i;
 }
-function fromOrd(table, ordinal, enumName) {
-  const v = table[ordinal];
+function fromOrd(table2, ordinal, enumName) {
+  const v = table2[ordinal];
   if (v === void 0) {
     throw new Error(`unknown ${enumName} ordinal: ${ordinal}`);
   }
   return v;
 }
-function fromOrdOr(table, ordinal, fallback) {
-  return table[ordinal] ?? fallback;
+function fromOrdOr(table2, ordinal, fallback) {
+  return table2[ordinal] ?? fallback;
 }
 function unknownUnion(struct, member) {
   return new Error(`unknown ${struct} union member: ${String(member)}`);
@@ -11116,11 +11116,11 @@ var PluginWorkerDatabaseMigrationsResultsCodec = {
 // dist/db-value.js
 var KINDS = /* @__PURE__ */ new Set(["null", "boolean", "int64", "float64", "text", "bytes"]);
 var TYPES = new Set(DB_TYPES);
-function requirePortableText(text) {
-  if (text.includes("\0")) {
+function requirePortableText(text2) {
+  if (text2.includes("\0")) {
     throw new Error("BookclerkSQL TEXT cannot contain U+0000 (use BYTES/BLOB for binary)");
   }
-  return text;
+  return text2;
 }
 var I64_MIN = -0x8000000000000000n;
 var I64_MAX = 0x7fffffffffffffffn;
@@ -11999,14 +11999,14 @@ var WriteChunksError = class extends PluginError {
 };
 async function writeChunksOperationId(key, offset) {
   const bytes = new TextEncoder().encode(`bookclerk-write-chunks\0${key}\0${String(offset)}`);
-  let hex;
+  let hex2;
   if (globalThis.crypto?.subtle) {
-    hex = hexBytes(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes)));
+    hex2 = hexBytes(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes)));
   } else {
     const { createHash } = await import("node:crypto");
-    hex = createHash("sha256").update(bytes).digest("hex");
+    hex2 = createHash("sha256").update(bytes).digest("hex");
   }
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  return `${hex2.slice(0, 8)}-${hex2.slice(8, 12)}-${hex2.slice(12, 16)}-${hex2.slice(16, 20)}-${hex2.slice(20, 32)}`;
 }
 function encodeExecuteRequest(request) {
   if (request.statements.length === 0) {
@@ -13443,8 +13443,8 @@ function resolveStub(entry, host) {
   return stub;
 }
 async function dispatchInvoke(iface, method, context, caps, target, body, host) {
-  const table = Object.hasOwn(METHODS, iface) ? METHODS[iface] : void 0;
-  const entry = table && Object.hasOwn(table, method) ? table[method] : void 0;
+  const table2 = Object.hasOwn(METHODS, iface) ? METHODS[iface] : void 0;
+  const entry = table2 && Object.hasOwn(table2, method) ? table2[method] : void 0;
   if (!entry) {
     throw new InvokeError(400, "invalid_params", `unknown /invoke method ${iface}.${method}`);
   }
@@ -13545,10 +13545,10 @@ function toBase64(bytes) {
     bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
-function fromBase64(text) {
-  if (typeof text !== "string" || text === "")
+function fromBase64(text2) {
+  if (typeof text2 !== "string" || text2 === "")
     return new Uint8Array();
-  const bin = atob(text);
+  const bin = atob(text2);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++)
     out[i] = bin.charCodeAt(i);
@@ -13581,16 +13581,16 @@ function socketMessageData(frame2) {
 function encodeAttachment(value) {
   if (value === null || value === void 0)
     return new Uint8Array();
-  let text;
+  let text2;
   try {
-    text = JSON.stringify(value);
+    text2 = JSON.stringify(value);
   } catch (err) {
     throw PluginError.fromWire("invalid_params", `socket attachment is not JSON: ${String(err)}`);
   }
-  if (text === void 0) {
+  if (text2 === void 0) {
     throw PluginError.fromWire("invalid_params", "socket attachment is not JSON");
   }
-  const bytes = new TextEncoder().encode(text);
+  const bytes = new TextEncoder().encode(text2);
   if (bytes.byteLength > MAX_SOCKET_ATTACHMENT_BYTES) {
     throw PluginError.fromWire("payload_too_large", `socket attachment of ${bytes.byteLength} bytes exceeds ${MAX_SOCKET_ATTACHMENT_BYTES}`);
   }
@@ -13599,11 +13599,11 @@ function encodeAttachment(value) {
 function decodeAttachment(bytes) {
   if (bytes.byteLength === 0)
     return null;
-  const text = new TextDecoder().decode(bytes);
+  const text2 = new TextDecoder().decode(bytes);
   try {
-    return JSON.parse(text);
+    return JSON.parse(text2);
   } catch {
-    return text;
+    return text2;
   }
 }
 async function call(transport, op, body) {
@@ -13731,10 +13731,10 @@ function requestHeaders(headers) {
   });
   return out;
 }
-function bytesOf(text) {
-  if (typeof text !== "string" || !text)
+function bytesOf(text2) {
+  if (typeof text2 !== "string" || !text2)
     return new Uint8Array();
-  const binary = atob(text);
+  const binary = atob(text2);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++)
     out[i] = binary.charCodeAt(i);
@@ -13882,10 +13882,10 @@ async function readOriginResponse(body) {
   });
   return { ...head, body: out };
 }
-function parseResponseHead(text) {
+function parseResponseHead(text2) {
   let value;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(text2);
   } catch {
     throw PluginError.fromWire("internal", "origin response head is not JSON");
   }
@@ -13973,11 +13973,11 @@ function messageOf(err) {
 // dist/webhooks.js
 var DEFAULT_WEBHOOK_PULL_BATCH = 10;
 function checkWebhookName(name) {
-  const text = String(name ?? "");
-  if (text.length === 0 || text.length > MAX_WEBHOOK_NAME_BYTES || !/^[a-z0-9][a-z0-9-]*$/.test(text)) {
+  const text2 = String(name ?? "");
+  if (text2.length === 0 || text2.length > MAX_WEBHOOK_NAME_BYTES || !/^[a-z0-9][a-z0-9-]*$/.test(text2)) {
     throw PluginError.fromWire("invalid_params", "malformed webhook name");
   }
-  return text;
+  return text2;
 }
 function checkLeases(leases) {
   const list = Array.isArray(leases) ? leases.map(String) : [];
@@ -13991,10 +13991,10 @@ function checkLeases(leases) {
   }
   return list;
 }
-function fromBase642(text) {
-  if (typeof text !== "string" || text === "")
+function fromBase642(text2) {
+  if (typeof text2 !== "string" || text2 === "")
     return new Uint8Array();
-  const bin = atob(text);
+  const bin = atob(text2);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++)
     out[i] = bin.charCodeAt(i);
@@ -14374,28 +14374,28 @@ function decodeExtensibleConfig(cfg) {
     return {};
   const record = cfg;
   const payload = record.payload;
-  let text = "";
+  let text2 = "";
   if (payload instanceof Uint8Array) {
-    text = new TextDecoder().decode(payload);
+    text2 = new TextDecoder().decode(payload);
   } else if (payload instanceof ArrayBuffer) {
-    text = new TextDecoder().decode(new Uint8Array(payload));
+    text2 = new TextDecoder().decode(new Uint8Array(payload));
   } else if (typeof payload === "string") {
-    text = payload;
+    text2 = payload;
   } else if (payload && typeof payload === "object" && !("schemaVersion" in record)) {
     return payload;
   }
   const mediaType = String(record.mediaType ?? "");
-  if (!text.trim())
+  if (!text2.trim())
     return {};
   if (mediaType === "" || /json/i.test(mediaType)) {
     try {
-      const parsed = JSON.parse(text);
+      const parsed = JSON.parse(text2);
       return parsed === null || typeof parsed !== "object" ? {} : parsed;
     } catch {
       return {};
     }
   }
-  return { mediaType, text };
+  return { mediaType, text: text2 };
 }
 function jsonPayload(value) {
   return {
@@ -14519,11 +14519,11 @@ function unixMs(value) {
 function checkpointText(checkpoint) {
   if (checkpoint === void 0 || checkpoint === null)
     return "";
-  const text = typeof checkpoint === "string" ? checkpoint : JSON.stringify(checkpoint);
-  if (utf8Bytes2(text) > MAX_CHECKPOINT_BYTES) {
-    throw PluginError.fromWire("payload_too_large", `checkpoint is ${utf8Bytes2(text)} bytes; exceeds maxCheckpointBytes (${MAX_CHECKPOINT_BYTES})`);
+  const text2 = typeof checkpoint === "string" ? checkpoint : JSON.stringify(checkpoint);
+  if (utf8Bytes2(text2) > MAX_CHECKPOINT_BYTES) {
+    throw PluginError.fromWire("payload_too_large", `checkpoint is ${utf8Bytes2(text2)} bytes; exceeds maxCheckpointBytes (${MAX_CHECKPOINT_BYTES})`);
   }
-  return text;
+  return text2;
 }
 var EventMessage = class {
   #result = null;
@@ -16313,8 +16313,8 @@ var GrantedAi = class {
     if (typeof model !== "string" || !model) {
       throw PluginError.fromWire("invalid_params", "run requires a model name");
     }
-    const text = input?.text;
-    const list = typeof text === "string" ? [text] : text;
+    const text2 = input?.text;
+    const list = typeof text2 === "string" ? [text2] : text2;
     if (!Array.isArray(list) || list.some((t) => typeof t !== "string")) {
       throw PluginError.fromWire("invalid_params", "run requires input.text as a string or strings");
     }
@@ -16596,11 +16596,11 @@ function checkKvKey(key) {
   }
   return key;
 }
-function parseKvMetadata(text) {
-  if (typeof text !== "string" || text === "")
+function parseKvMetadata(text2) {
+  if (typeof text2 !== "string" || text2 === "")
     return null;
   try {
-    return JSON.parse(text);
+    return JSON.parse(text2);
   } catch {
     return null;
   }
@@ -16609,10 +16609,10 @@ function decodeKvValue(bytes, type) {
   if (type === "arrayBuffer") {
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   }
-  const text = new TextDecoder().decode(bytes);
+  const text2 = new TextDecoder().decode(bytes);
   if (type === "json")
-    return JSON.parse(text);
-  return text;
+    return JSON.parse(text2);
+  return text2;
 }
 var GrantedKv = class {
   #granted;
@@ -16976,10 +16976,10 @@ function errFrame(err) {
 }
 async function grantedDatabaseBody(resp, method = "execute") {
   if (!resp.ok) {
-    const text = await resp.text().catch(() => "");
-    const message = `database grant: ${resp.status} ${text}`.trim();
+    const text2 = await resp.text().catch(() => "");
+    const message = `database grant: ${resp.status} ${text2}`.trim();
     if (resp.status === 413) {
-      const limit = parseLimitExceeded(text);
+      const limit = parseLimitExceeded(text2);
       throw limit === void 0 ? PluginError.fromWire("limit_exceeded", message) : new PluginError("limit_exceeded", message, { ...limit });
     }
     if (resp.status === 404 || resp.status === 405) {
@@ -17022,8 +17022,8 @@ function bytesToBase64(bytes) {
     bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
-function base64ToBytes(text) {
-  const bin = atob(text);
+function base64ToBytes(text2) {
+  const bin = atob(text2);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++)
     out[i] = bin.charCodeAt(i);
@@ -17064,11 +17064,11 @@ function toBridgeJson(value) {
   }
   return out;
 }
-function parseHeaderJson(text, name) {
-  if (text === null || text === void 0 || text === "")
+function parseHeaderJson(text2, name) {
+  if (text2 === null || text2 === void 0 || text2 === "")
     return void 0;
   try {
-    return JSON.parse(String(text));
+    return JSON.parse(String(text2));
   } catch (err) {
     throw new InvokeError(400, "invalid_params", `${name} header is not JSON: ${errorMessage(err)}`);
   }
@@ -17634,12 +17634,12 @@ function shouldSkipRemainingGuestWork(results, total, guestHash) {
 function guestReplayPayload(reply) {
   const statements = reply.statements.map(statementJson).join(",");
   const t = reply.timing;
-  const text = `{"operation_id":${JSON.stringify(reply.operationId)},"statements":[${statements}],"timing":{"attemptElapsedUs":${uint(t.attemptElapsedUs)},"dbExecutionUs":${uint(t.dbExecutionUs)},"dbTimingSource":${JSON.stringify(t.dbTimingSource)}}}`;
-  const bytes = new TextEncoder().encode(text).byteLength;
+  const text2 = `{"operation_id":${JSON.stringify(reply.operationId)},"statements":[${statements}],"timing":{"attemptElapsedUs":${uint(t.attemptElapsedUs)},"dbExecutionUs":${uint(t.dbExecutionUs)},"dbTimingSource":${JSON.stringify(t.dbTimingSource)}}}`;
+  const bytes = new TextEncoder().encode(text2).byteLength;
   if (bytes > GUEST_REPLAY_PAYLOAD_MAX_BYTES) {
     throw PluginError.fromWire("internal", `guest replay payload is ${bytes} bytes; max is ${GUEST_REPLAY_PAYLOAD_MAX_BYTES}`);
   }
-  return text;
+  return text2;
 }
 function encodeExecuteStream(reply, frameTargetBytes = STREAM_FRAME_TARGET_BYTES, maxBytes = Number.POSITIVE_INFINITY) {
   const parts = [];
@@ -17817,6 +17817,468 @@ async function scanPage(params, fetchStorePage) {
   return reply;
 }
 
+// dist/scan-delta.js
+var SCAN_STATE_BINDING = "SCAN_STATE";
+var SCAN_DELTA_RETENTION_SECONDS = 21 * 24 * 60 * 60;
+var LAYOUT = "hd1";
+var FINGERPRINT_DOMAIN = "bookclerk-scan-delta-fingerprint-v1\0";
+var GENERATION_DOMAIN = "bookclerk-scan-delta-generation-v1\0";
+var KEY_DOMAIN = "bookclerk-scan-delta-key-v1\0";
+var UTF83 = new TextEncoder();
+function scanDeltaMigrations() {
+  return [
+    {
+      id: "scan-delta-v1",
+      operations: [
+        "CREATE TABLE IF NOT EXISTS scan_delta_titles (account TEXT NOT NULL, generation TEXT NOT NULL, page TEXT NOT NULL, product_id TEXT NOT NULL, fingerprint INTEGER NOT NULL, PRIMARY KEY (account, generation, product_id))",
+        "CREATE INDEX IF NOT EXISTS scan_delta_titles_page ON scan_delta_titles (account, generation, page, product_id)",
+        "CREATE TABLE IF NOT EXISTS scan_delta_passes (account TEXT NOT NULL, generation TEXT NOT NULL, finished INTEGER NOT NULL, touched_at INTEGER NOT NULL, PRIMARY KEY (account, generation))",
+        "CREATE INDEX IF NOT EXISTS scan_delta_passes_touched ON scan_delta_passes (touched_at)"
+      ].map((value) => ({ kind: "schema", value }))
+    }
+  ];
+}
+function scanDeltaMigrationsFor(binding) {
+  return binding === SCAN_STATE_BINDING ? scanDeltaMigrations() : [];
+}
+var ScanDelta = class _ScanDelta {
+  db;
+  account;
+  base;
+  generation;
+  /**
+   * @param db - The `SCAN_STATE` binding, or `undefined` when not granted.
+   * @param account - Hashed account column key (16 hex digits).
+   * @param base - Generation of the pass this one compares against, if any.
+   * @param generation - This pass's generation (32 hex digits).
+   */
+  constructor(db, account, base, generation) {
+    this.db = db;
+    this.account = account;
+    this.base = base;
+    this.generation = generation;
+  }
+  /**
+   * Opens the pass `params` names: records it on its first page and checks
+   * that its base pass finished.
+   *
+   * @param db - The `SCAN_STATE` binding, or `undefined` when not granted.
+   * @param params - The host's scan request.
+   * @returns The pass.
+   * @throws `PluginError` `invalid_cursor` when the sync token is not one this
+   * plugin can use (malformed, unfinished, expired, or issued while the
+   * binding was granted and it no longer is).
+   */
+  static async open(db, params) {
+    const base = params.syncToken === "" ? void 0 : parseScanDeltaToken(params.syncToken);
+    const delta = new _ScanDelta(db, await scanDeltaKey(UTF83.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
+    if (db === void 0) {
+      if (base !== void 0)
+        throw staleToken();
+      return delta;
+    }
+    if (params.cursor === "")
+      await delta.start(db);
+    if (base !== void 0) {
+      const row = await db.prepare("SELECT finished FROM scan_delta_passes WHERE account = ? AND generation = ?").bind(text(delta.account), text(base)).first();
+      if (!isFinished(row))
+        throw staleToken();
+    }
+    return delta;
+  }
+  /**
+   * Records one store page's titles and filters them to what changed.
+   *
+   * @param storeCursor - The store's own cursor for this page (`""` for the first).
+   * @param books - Every title the store listed on this page.
+   * @param last - True on the account's last store page.
+   * @returns The titles to send, and on the last page the removals and token.
+   * @throws `PluginError` `invalid_cursor` when another pass of the account
+   * started meanwhile and cleared this one.
+   */
+  async page(storeCursor, books, last) {
+    const db = this.db;
+    if (db === void 0)
+      return { books, removed: [], syncToken: "", complete: last };
+    const pageKey = await scanDeltaKey(UTF83.encode(storeCursor));
+    const inserts = [];
+    for (const book of books) {
+      inserts.push(db.prepare("INSERT OR IGNORE INTO scan_delta_titles (account, generation, page, product_id, fingerprint) VALUES (?, ?, ?, ?, ?)").bind(text(this.account), text(this.generation), text(pageKey), text(book.productId), int(await scanBookFingerprint(book))).asRun());
+    }
+    for await (const batch of db.chunk(inserts))
+      await db.batch(batch);
+    let sent = books;
+    if (this.base !== void 0) {
+      const changed = new Set(await readIds(db, "SELECT p.product_id AS product_id FROM scan_delta_titles p LEFT JOIN scan_delta_titles b ON b.account = p.account AND b.generation = ? AND b.product_id = p.product_id AND b.fingerprint = p.fingerprint WHERE p.account = ? AND p.generation = ? AND p.page = ? AND b.product_id IS NULL AND p.product_id > ? ORDER BY p.product_id LIMIT ?", [text(this.base), text(this.account), text(this.generation), text(pageKey)]));
+      sent = books.filter((book) => changed.has(book.productId));
+    }
+    const page = { books: sent, removed: [], syncToken: "", complete: false };
+    if (last)
+      await this.finish(db, page);
+    return page;
+  }
+  /**
+   * Drops the account's other passes and expired passes, then records this one.
+   *
+   * @param db - The scan-state binding.
+   */
+  async start(db) {
+    const now = nowSeconds();
+    const keep = text(this.base ?? "");
+    const expired = int(now - BigInt(SCAN_DELTA_RETENTION_SECONDS));
+    const statements = [
+      db.prepare("DELETE FROM scan_delta_titles WHERE account = ? AND generation <> ?").bind(text(this.account), keep).asRun(),
+      db.prepare("DELETE FROM scan_delta_passes WHERE account = ? AND generation <> ?").bind(text(this.account), keep).asRun(),
+      db.prepare("DELETE FROM scan_delta_titles WHERE generation IN (SELECT generation FROM scan_delta_passes WHERE touched_at < ?)").bind(expired).asRun(),
+      db.prepare("DELETE FROM scan_delta_passes WHERE touched_at < ?").bind(expired).asRun(),
+      db.prepare("INSERT OR IGNORE INTO scan_delta_passes (account, generation, finished, touched_at) VALUES (?, ?, 0, ?)").bind(text(this.account), text(this.generation), int(now)).asRun()
+    ];
+    for await (const batch of db.chunk(statements))
+      await db.batch(batch);
+  }
+  /**
+   * Works out the removals, marks the pass finished and issues its token.
+   *
+   * @param db - The scan-state binding.
+   * @param page - The last page's reply, completed in place.
+   */
+  async finish(db, page) {
+    page.complete = this.base === void 0;
+    const live = await db.prepare("SELECT finished FROM scan_delta_passes WHERE account = ? AND generation = ?").bind(text(this.account), text(this.generation)).first();
+    if (live === null)
+      throw clearedPass();
+    if (this.base !== void 0) {
+      page.removed = await readIds(db, "SELECT b.product_id AS product_id FROM scan_delta_titles b LEFT JOIN scan_delta_titles p ON p.account = b.account AND p.generation = ? AND p.product_id = b.product_id WHERE b.account = ? AND b.generation = ? AND p.product_id IS NULL AND b.product_id > ? ORDER BY b.product_id LIMIT ?", [text(this.generation), text(this.account), text(this.base)]);
+    }
+    const marked = await db.prepare("UPDATE scan_delta_passes SET finished = 1, touched_at = ? WHERE account = ? AND generation = ?").bind(int(nowSeconds()), text(this.account), text(this.generation)).run();
+    if (marked.meta.changes === 0)
+      throw clearedPass();
+    page.syncToken = `${LAYOUT}.${this.generation}`;
+  }
+};
+async function readKeyed(db, sql, binds, key) {
+  const caps = await db.limits();
+  const out = [];
+  if (streamsResults(caps)) {
+    const rows = db.prepare(sql).bind(...binds, text(""), int(BigInt("9223372036854775807"))).iterate();
+    for await (const row of rows)
+      out.push(row);
+    return out;
+  }
+  const maxPage = Math.max(1, caps.maxResultRows);
+  let pageSize = maxPage;
+  let after = "";
+  for (; ; ) {
+    let rows;
+    try {
+      const read = await db.prepare(sql).bind(...binds, text(after), int(BigInt(pageSize))).all();
+      rows = read.results ?? [];
+    } catch (err) {
+      if (err instanceof PluginError && err.limit?.limit === "maxResultBytes" && pageSize > 1) {
+        pageSize = Math.floor(pageSize / 2);
+        continue;
+      }
+      throw err;
+    }
+    for (const row of rows) {
+      const cell = row[key];
+      if (cell?.kind !== "text") {
+        throw new PluginError("internal", `keyed read row has no text ${key}`);
+      }
+      after = cell.value;
+      out.push(row);
+    }
+    if (rows.length < pageSize)
+      return out;
+    pageSize = Math.min(pageSize * 2, maxPage);
+  }
+}
+async function readIds(db, sql, binds) {
+  const rows = await readKeyed(db, sql, binds, "product_id");
+  return rows.map((row) => {
+    const cell = row["product_id"];
+    return cell?.kind === "text" ? cell.value : "";
+  });
+}
+function parseScanDeltaToken(token) {
+  const match = /^hd1\.([0-9a-f]{32})$/.exec(token);
+  if (match?.[1] === void 0)
+    throw staleToken();
+  return match[1];
+}
+async function scanDeltaGeneration(accountId, syncToken) {
+  const digest = await sha256(concat(UTF83.encode(GENERATION_DOMAIN), UTF83.encode(accountId), new Uint8Array([0]), UTF83.encode(syncToken)));
+  return hex(digest.subarray(0, 16));
+}
+async function scanDeltaKey(raw) {
+  const digest = await sha256(concat(UTF83.encode(KEY_DOMAIN), raw));
+  return hex(digest.subarray(0, 8));
+}
+async function scanBookFingerprint(book) {
+  const digest = await sha256(concat(UTF83.encode(FINGERPRINT_DOMAIN), UTF83.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
+  return new DataView(digest.buffer, digest.byteOffset, 8).getBigInt64(0, false);
+}
+async function sha256(bytes) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)));
+}
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+function hex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+function isFinished(row) {
+  if (row === null || "kind" in row)
+    return false;
+  const cell = row["finished"];
+  return cell?.kind === "int64" && cell.value === 1n;
+}
+function text(value) {
+  return { kind: "text", value };
+}
+function int(value) {
+  return { kind: "int64", value };
+}
+function nowSeconds() {
+  return BigInt(Math.floor(Date.now() / 1e3));
+}
+function clearedPass() {
+  return new PluginError("invalid_cursor", "another scan of this account replaced this one; start over");
+}
+function staleToken() {
+  return new PluginError("invalid_cursor", "scan sync token is not one this plugin can use");
+}
+
+// dist/html-entities.js
+var PACKED = '["AElig","Æ","AMP","&","Aacute","Á","Abreve","Ă","Acirc","Â","Acy","А","Afr","𝔄","Agrave","À","Alpha","Α","Amacr","Ā","And","⩓","Aogon","Ą","Aopf","𝔸","ApplyFunction","⁡","Aring","Å","Ascr","𝒜","Assign","≔","Atilde","Ã","Auml","Ä","Backslash","∖","Barv","⫧","Barwed","⌆","Bcy","Б","Because","∵","Bernoullis","ℬ","Beta","Β","Bfr","𝔅","Bopf","𝔹","Breve","˘","Bscr","ℬ","Bumpeq","≎","CHcy","Ч","COPY","©","Cacute","Ć","Cap","⋒","CapitalDifferentialD","ⅅ","Cayleys","ℭ","Ccaron","Č","Ccedil","Ç","Ccirc","Ĉ","Cconint","∰","Cdot","Ċ","Cedilla","¸","CenterDot","·","Cfr","ℭ","Chi","Χ","CircleDot","⊙","CircleMinus","⊖","CirclePlus","⊕","CircleTimes","⊗","ClockwiseContourIntegral","∲","CloseCurlyDoubleQuote","”","CloseCurlyQuote","’","Colon","∷","Colone","⩴","Congruent","≡","Conint","∯","ContourIntegral","∮","Copf","ℂ","Coproduct","∐","CounterClockwiseContourIntegral","∳","Cross","⨯","Cscr","𝒞","Cup","⋓","CupCap","≍","DD","ⅅ","DDotrahd","⤑","DJcy","Ђ","DScy","Ѕ","DZcy","Џ","Dagger","‡","Darr","↡","Dashv","⫤","Dcaron","Ď","Dcy","Д","Del","∇","Delta","Δ","Dfr","𝔇","DiacriticalAcute","´","DiacriticalDot","˙","DiacriticalDoubleAcute","˝","DiacriticalGrave","`","DiacriticalTilde","˜","Diamond","⋄","DifferentialD","ⅆ","Dopf","𝔻","Dot","¨","DotDot","⃜","DotEqual","≐","DoubleContourIntegral","∯","DoubleDot","¨","DoubleDownArrow","⇓","DoubleLeftArrow","⇐","DoubleLeftRightArrow","⇔","DoubleLeftTee","⫤","DoubleLongLeftArrow","⟸","DoubleLongLeftRightArrow","⟺","DoubleLongRightArrow","⟹","DoubleRightArrow","⇒","DoubleRightTee","⊨","DoubleUpArrow","⇑","DoubleUpDownArrow","⇕","DoubleVerticalBar","∥","DownArrow","↓","DownArrowBar","⤓","DownArrowUpArrow","⇵","DownBreve","̑","DownLeftRightVector","⥐","DownLeftTeeVector","⥞","DownLeftVector","↽","DownLeftVectorBar","⥖","DownRightTeeVector","⥟","DownRightVector","⇁","DownRightVectorBar","⥗","DownTee","⊤","DownTeeArrow","↧","Downarrow","⇓","Dscr","𝒟","Dstrok","Đ","ENG","Ŋ","ETH","Ð","Eacute","É","Ecaron","Ě","Ecirc","Ê","Ecy","Э","Edot","Ė","Efr","𝔈","Egrave","È","Element","∈","Emacr","Ē","EmptySmallSquare","◻","EmptyVerySmallSquare","▫","Eogon","Ę","Eopf","𝔼","Epsilon","Ε","Equal","⩵","EqualTilde","≂","Equilibrium","⇌","Escr","ℰ","Esim","⩳","Eta","Η","Euml","Ë","Exists","∃","ExponentialE","ⅇ","Fcy","Ф","Ffr","𝔉","FilledSmallSquare","◼","FilledVerySmallSquare","▪","Fopf","𝔽","ForAll","∀","Fouriertrf","ℱ","Fscr","ℱ","GJcy","Ѓ","GT",">","Gamma","Γ","Gammad","Ϝ","Gbreve","Ğ","Gcedil","Ģ","Gcirc","Ĝ","Gcy","Г","Gdot","Ġ","Gfr","𝔊","Gg","⋙","Gopf","𝔾","GreaterEqual","≥","GreaterEqualLess","⋛","GreaterFullEqual","≧","GreaterGreater","⪢","GreaterLess","≷","GreaterSlantEqual","⩾","GreaterTilde","≳","Gscr","𝒢","Gt","≫","HARDcy","Ъ","Hacek","ˇ","Hat","^","Hcirc","Ĥ","Hfr","ℌ","HilbertSpace","ℋ","Hopf","ℍ","HorizontalLine","─","Hscr","ℋ","Hstrok","Ħ","HumpDownHump","≎","HumpEqual","≏","IEcy","Е","IJlig","Ĳ","IOcy","Ё","Iacute","Í","Icirc","Î","Icy","И","Idot","İ","Ifr","ℑ","Igrave","Ì","Im","ℑ","Imacr","Ī","ImaginaryI","ⅈ","Implies","⇒","Int","∬","Integral","∫","Intersection","⋂","InvisibleComma","⁣","InvisibleTimes","⁢","Iogon","Į","Iopf","𝕀","Iota","Ι","Iscr","ℐ","Itilde","Ĩ","Iukcy","І","Iuml","Ï","Jcirc","Ĵ","Jcy","Й","Jfr","𝔍","Jopf","𝕁","Jscr","𝒥","Jsercy","Ј","Jukcy","Є","KHcy","Х","KJcy","Ќ","Kappa","Κ","Kcedil","Ķ","Kcy","К","Kfr","𝔎","Kopf","𝕂","Kscr","𝒦","LJcy","Љ","LT","<","Lacute","Ĺ","Lambda","Λ","Lang","⟪","Laplacetrf","ℒ","Larr","↞","Lcaron","Ľ","Lcedil","Ļ","Lcy","Л","LeftAngleBracket","⟨","LeftArrow","←","LeftArrowBar","⇤","LeftArrowRightArrow","⇆","LeftCeiling","⌈","LeftDoubleBracket","⟦","LeftDownTeeVector","⥡","LeftDownVector","⇃","LeftDownVectorBar","⥙","LeftFloor","⌊","LeftRightArrow","↔","LeftRightVector","⥎","LeftTee","⊣","LeftTeeArrow","↤","LeftTeeVector","⥚","LeftTriangle","⊲","LeftTriangleBar","⧏","LeftTriangleEqual","⊴","LeftUpDownVector","⥑","LeftUpTeeVector","⥠","LeftUpVector","↿","LeftUpVectorBar","⥘","LeftVector","↼","LeftVectorBar","⥒","Leftarrow","⇐","Leftrightarrow","⇔","LessEqualGreater","⋚","LessFullEqual","≦","LessGreater","≶","LessLess","⪡","LessSlantEqual","⩽","LessTilde","≲","Lfr","𝔏","Ll","⋘","Lleftarrow","⇚","Lmidot","Ŀ","LongLeftArrow","⟵","LongLeftRightArrow","⟷","LongRightArrow","⟶","Longleftarrow","⟸","Longleftrightarrow","⟺","Longrightarrow","⟹","Lopf","𝕃","LowerLeftArrow","↙","LowerRightArrow","↘","Lscr","ℒ","Lsh","↰","Lstrok","Ł","Lt","≪","Map","⤅","Mcy","М","MediumSpace"," ","Mellintrf","ℳ","Mfr","𝔐","MinusPlus","∓","Mopf","𝕄","Mscr","ℳ","Mu","Μ","NJcy","Њ","Nacute","Ń","Ncaron","Ň","Ncedil","Ņ","Ncy","Н","NegativeMediumSpace","​","NegativeThickSpace","​","NegativeThinSpace","​","NegativeVeryThinSpace","​","NestedGreaterGreater","≫","NestedLessLess","≪","NewLine","\\n","Nfr","𝔑","NoBreak","⁠","NonBreakingSpace"," ","Nopf","ℕ","Not","⫬","NotCongruent","≢","NotCupCap","≭","NotDoubleVerticalBar","∦","NotElement","∉","NotEqual","≠","NotEqualTilde","≂̸","NotExists","∄","NotGreater","≯","NotGreaterEqual","≱","NotGreaterFullEqual","≧̸","NotGreaterGreater","≫̸","NotGreaterLess","≹","NotGreaterSlantEqual","⩾̸","NotGreaterTilde","≵","NotHumpDownHump","≎̸","NotHumpEqual","≏̸","NotLeftTriangle","⋪","NotLeftTriangleBar","⧏̸","NotLeftTriangleEqual","⋬","NotLess","≮","NotLessEqual","≰","NotLessGreater","≸","NotLessLess","≪̸","NotLessSlantEqual","⩽̸","NotLessTilde","≴","NotNestedGreaterGreater","⪢̸","NotNestedLessLess","⪡̸","NotPrecedes","⊀","NotPrecedesEqual","⪯̸","NotPrecedesSlantEqual","⋠","NotReverseElement","∌","NotRightTriangle","⋫","NotRightTriangleBar","⧐̸","NotRightTriangleEqual","⋭","NotSquareSubset","⊏̸","NotSquareSubsetEqual","⋢","NotSquareSuperset","⊐̸","NotSquareSupersetEqual","⋣","NotSubset","⊂⃒","NotSubsetEqual","⊈","NotSucceeds","⊁","NotSucceedsEqual","⪰̸","NotSucceedsSlantEqual","⋡","NotSucceedsTilde","≿̸","NotSuperset","⊃⃒","NotSupersetEqual","⊉","NotTilde","≁","NotTildeEqual","≄","NotTildeFullEqual","≇","NotTildeTilde","≉","NotVerticalBar","∤","Nscr","𝒩","Ntilde","Ñ","Nu","Ν","OElig","Œ","Oacute","Ó","Ocirc","Ô","Ocy","О","Odblac","Ő","Ofr","𝔒","Ograve","Ò","Omacr","Ō","Omega","Ω","Omicron","Ο","Oopf","𝕆","OpenCurlyDoubleQuote","“","OpenCurlyQuote","‘","Or","⩔","Oscr","𝒪","Oslash","Ø","Otilde","Õ","Otimes","⨷","Ouml","Ö","OverBar","‾","OverBrace","⏞","OverBracket","⎴","OverParenthesis","⏜","PartialD","∂","Pcy","П","Pfr","𝔓","Phi","Φ","Pi","Π","PlusMinus","±","Poincareplane","ℌ","Popf","ℙ","Pr","⪻","Precedes","≺","PrecedesEqual","⪯","PrecedesSlantEqual","≼","PrecedesTilde","≾","Prime","″","Product","∏","Proportion","∷","Proportional","∝","Pscr","𝒫","Psi","Ψ","QUOT","\\"","Qfr","𝔔","Qopf","ℚ","Qscr","𝒬","RBarr","⤐","REG","®","Racute","Ŕ","Rang","⟫","Rarr","↠","Rarrtl","⤖","Rcaron","Ř","Rcedil","Ŗ","Rcy","Р","Re","ℜ","ReverseElement","∋","ReverseEquilibrium","⇋","ReverseUpEquilibrium","⥯","Rfr","ℜ","Rho","Ρ","RightAngleBracket","⟩","RightArrow","→","RightArrowBar","⇥","RightArrowLeftArrow","⇄","RightCeiling","⌉","RightDoubleBracket","⟧","RightDownTeeVector","⥝","RightDownVector","⇂","RightDownVectorBar","⥕","RightFloor","⌋","RightTee","⊢","RightTeeArrow","↦","RightTeeVector","⥛","RightTriangle","⊳","RightTriangleBar","⧐","RightTriangleEqual","⊵","RightUpDownVector","⥏","RightUpTeeVector","⥜","RightUpVector","↾","RightUpVectorBar","⥔","RightVector","⇀","RightVectorBar","⥓","Rightarrow","⇒","Ropf","ℝ","RoundImplies","⥰","Rrightarrow","⇛","Rscr","ℛ","Rsh","↱","RuleDelayed","⧴","SHCHcy","Щ","SHcy","Ш","SOFTcy","Ь","Sacute","Ś","Sc","⪼","Scaron","Š","Scedil","Ş","Scirc","Ŝ","Scy","С","Sfr","𝔖","ShortDownArrow","↓","ShortLeftArrow","←","ShortRightArrow","→","ShortUpArrow","↑","Sigma","Σ","SmallCircle","∘","Sopf","𝕊","Sqrt","√","Square","□","SquareIntersection","⊓","SquareSubset","⊏","SquareSubsetEqual","⊑","SquareSuperset","⊐","SquareSupersetEqual","⊒","SquareUnion","⊔","Sscr","𝒮","Star","⋆","Sub","⋐","Subset","⋐","SubsetEqual","⊆","Succeeds","≻","SucceedsEqual","⪰","SucceedsSlantEqual","≽","SucceedsTilde","≿","SuchThat","∋","Sum","∑","Sup","⋑","Superset","⊃","SupersetEqual","⊇","Supset","⋑","THORN","Þ","TRADE","™","TSHcy","Ћ","TScy","Ц","Tab","\\t","Tau","Τ","Tcaron","Ť","Tcedil","Ţ","Tcy","Т","Tfr","𝔗","Therefore","∴","Theta","Θ","ThickSpace","  ","ThinSpace"," ","Tilde","∼","TildeEqual","≃","TildeFullEqual","≅","TildeTilde","≈","Topf","𝕋","TripleDot","⃛","Tscr","𝒯","Tstrok","Ŧ","Uacute","Ú","Uarr","↟","Uarrocir","⥉","Ubrcy","Ў","Ubreve","Ŭ","Ucirc","Û","Ucy","У","Udblac","Ű","Ufr","𝔘","Ugrave","Ù","Umacr","Ū","UnderBar","_","UnderBrace","⏟","UnderBracket","⎵","UnderParenthesis","⏝","Union","⋃","UnionPlus","⊎","Uogon","Ų","Uopf","𝕌","UpArrow","↑","UpArrowBar","⤒","UpArrowDownArrow","⇅","UpDownArrow","↕","UpEquilibrium","⥮","UpTee","⊥","UpTeeArrow","↥","Uparrow","⇑","Updownarrow","⇕","UpperLeftArrow","↖","UpperRightArrow","↗","Upsi","ϒ","Upsilon","Υ","Uring","Ů","Uscr","𝒰","Utilde","Ũ","Uuml","Ü","VDash","⊫","Vbar","⫫","Vcy","В","Vdash","⊩","Vdashl","⫦","Vee","⋁","Verbar","‖","Vert","‖","VerticalBar","∣","VerticalLine","|","VerticalSeparator","❘","VerticalTilde","≀","VeryThinSpace"," ","Vfr","𝔙","Vopf","𝕍","Vscr","𝒱","Vvdash","⊪","Wcirc","Ŵ","Wedge","⋀","Wfr","𝔚","Wopf","𝕎","Wscr","𝒲","Xfr","𝔛","Xi","Ξ","Xopf","𝕏","Xscr","𝒳","YAcy","Я","YIcy","Ї","YUcy","Ю","Yacute","Ý","Ycirc","Ŷ","Ycy","Ы","Yfr","𝔜","Yopf","𝕐","Yscr","𝒴","Yuml","Ÿ","ZHcy","Ж","Zacute","Ź","Zcaron","Ž","Zcy","З","Zdot","Ż","ZeroWidthSpace","​","Zeta","Ζ","Zfr","ℨ","Zopf","ℤ","Zscr","𝒵","aacute","á","abreve","ă","ac","∾","acE","∾̳","acd","∿","acirc","â","acute","´","acy","а","aelig","æ","af","⁡","afr","𝔞","agrave","à","alefsym","ℵ","aleph","ℵ","alpha","α","amacr","ā","amalg","⨿","amp","&","and","∧","andand","⩕","andd","⩜","andslope","⩘","andv","⩚","ang","∠","ange","⦤","angle","∠","angmsd","∡","angmsdaa","⦨","angmsdab","⦩","angmsdac","⦪","angmsdad","⦫","angmsdae","⦬","angmsdaf","⦭","angmsdag","⦮","angmsdah","⦯","angrt","∟","angrtvb","⊾","angrtvbd","⦝","angsph","∢","angst","Å","angzarr","⍼","aogon","ą","aopf","𝕒","ap","≈","apE","⩰","apacir","⩯","ape","≊","apid","≋","apos","\'","approx","≈","approxeq","≊","aring","å","ascr","𝒶","ast","*","asymp","≈","asympeq","≍","atilde","ã","auml","ä","awconint","∳","awint","⨑","bNot","⫭","backcong","≌","backepsilon","϶","backprime","‵","backsim","∽","backsimeq","⋍","barvee","⊽","barwed","⌅","barwedge","⌅","bbrk","⎵","bbrktbrk","⎶","bcong","≌","bcy","б","bdquo","„","becaus","∵","because","∵","bemptyv","⦰","bepsi","϶","bernou","ℬ","beta","β","beth","ℶ","between","≬","bfr","𝔟","bigcap","⋂","bigcirc","◯","bigcup","⋃","bigodot","⨀","bigoplus","⨁","bigotimes","⨂","bigsqcup","⨆","bigstar","★","bigtriangledown","▽","bigtriangleup","△","biguplus","⨄","bigvee","⋁","bigwedge","⋀","bkarow","⤍","blacklozenge","⧫","blacksquare","▪","blacktriangle","▴","blacktriangledown","▾","blacktriangleleft","◂","blacktriangleright","▸","blank","␣","blk12","▒","blk14","░","blk34","▓","block","█","bne","=⃥","bnequiv","≡⃥","bnot","⌐","bopf","𝕓","bot","⊥","bottom","⊥","bowtie","⋈","boxDL","╗","boxDR","╔","boxDl","╖","boxDr","╓","boxH","═","boxHD","╦","boxHU","╩","boxHd","╤","boxHu","╧","boxUL","╝","boxUR","╚","boxUl","╜","boxUr","╙","boxV","║","boxVH","╬","boxVL","╣","boxVR","╠","boxVh","╫","boxVl","╢","boxVr","╟","boxbox","⧉","boxdL","╕","boxdR","╒","boxdl","┐","boxdr","┌","boxh","─","boxhD","╥","boxhU","╨","boxhd","┬","boxhu","┴","boxminus","⊟","boxplus","⊞","boxtimes","⊠","boxuL","╛","boxuR","╘","boxul","┘","boxur","└","boxv","│","boxvH","╪","boxvL","╡","boxvR","╞","boxvh","┼","boxvl","┤","boxvr","├","bprime","‵","breve","˘","brvbar","¦","bscr","𝒷","bsemi","⁏","bsim","∽","bsime","⋍","bsol","\\\\","bsolb","⧅","bsolhsub","⟈","bull","•","bullet","•","bump","≎","bumpE","⪮","bumpe","≏","bumpeq","≏","cacute","ć","cap","∩","capand","⩄","capbrcup","⩉","capcap","⩋","capcup","⩇","capdot","⩀","caps","∩︀","caret","⁁","caron","ˇ","ccaps","⩍","ccaron","č","ccedil","ç","ccirc","ĉ","ccups","⩌","ccupssm","⩐","cdot","ċ","cedil","¸","cemptyv","⦲","cent","¢","centerdot","·","cfr","𝔠","chcy","ч","check","✓","checkmark","✓","chi","χ","cir","○","cirE","⧃","circ","ˆ","circeq","≗","circlearrowleft","↺","circlearrowright","↻","circledR","®","circledS","Ⓢ","circledast","⊛","circledcirc","⊚","circleddash","⊝","cire","≗","cirfnint","⨐","cirmid","⫯","cirscir","⧂","clubs","♣","clubsuit","♣","colon",":","colone","≔","coloneq","≔","comma",",","commat","@","comp","∁","compfn","∘","complement","∁","complexes","ℂ","cong","≅","congdot","⩭","conint","∮","copf","𝕔","coprod","∐","copy","©","copysr","℗","crarr","↵","cross","✗","cscr","𝒸","csub","⫏","csube","⫑","csup","⫐","csupe","⫒","ctdot","⋯","cudarrl","⤸","cudarrr","⤵","cuepr","⋞","cuesc","⋟","cularr","↶","cularrp","⤽","cup","∪","cupbrcap","⩈","cupcap","⩆","cupcup","⩊","cupdot","⊍","cupor","⩅","cups","∪︀","curarr","↷","curarrm","⤼","curlyeqprec","⋞","curlyeqsucc","⋟","curlyvee","⋎","curlywedge","⋏","curren","¤","curvearrowleft","↶","curvearrowright","↷","cuvee","⋎","cuwed","⋏","cwconint","∲","cwint","∱","cylcty","⌭","dArr","⇓","dHar","⥥","dagger","†","daleth","ℸ","darr","↓","dash","‐","dashv","⊣","dbkarow","⤏","dblac","˝","dcaron","ď","dcy","д","dd","ⅆ","ddagger","‡","ddarr","⇊","ddotseq","⩷","deg","°","delta","δ","demptyv","⦱","dfisht","⥿","dfr","𝔡","dharl","⇃","dharr","⇂","diam","⋄","diamond","⋄","diamondsuit","♦","diams","♦","die","¨","digamma","ϝ","disin","⋲","div","÷","divide","÷","divideontimes","⋇","divonx","⋇","djcy","ђ","dlcorn","⌞","dlcrop","⌍","dollar","$","dopf","𝕕","dot","˙","doteq","≐","doteqdot","≑","dotminus","∸","dotplus","∔","dotsquare","⊡","doublebarwedge","⌆","downarrow","↓","downdownarrows","⇊","downharpoonleft","⇃","downharpoonright","⇂","drbkarow","⤐","drcorn","⌟","drcrop","⌌","dscr","𝒹","dscy","ѕ","dsol","⧶","dstrok","đ","dtdot","⋱","dtri","▿","dtrif","▾","duarr","⇵","duhar","⥯","dwangle","⦦","dzcy","џ","dzigrarr","⟿","eDDot","⩷","eDot","≑","eacute","é","easter","⩮","ecaron","ě","ecir","≖","ecirc","ê","ecolon","≕","ecy","э","edot","ė","ee","ⅇ","efDot","≒","efr","𝔢","eg","⪚","egrave","è","egs","⪖","egsdot","⪘","el","⪙","elinters","⏧","ell","ℓ","els","⪕","elsdot","⪗","emacr","ē","empty","∅","emptyset","∅","emptyv","∅","emsp"," ","emsp13"," ","emsp14"," ","eng","ŋ","ensp"," ","eogon","ę","eopf","𝕖","epar","⋕","eparsl","⧣","eplus","⩱","epsi","ε","epsilon","ε","epsiv","ϵ","eqcirc","≖","eqcolon","≕","eqsim","≂","eqslantgtr","⪖","eqslantless","⪕","equals","=","equest","≟","equiv","≡","equivDD","⩸","eqvparsl","⧥","erDot","≓","erarr","⥱","escr","ℯ","esdot","≐","esim","≂","eta","η","eth","ð","euml","ë","euro","€","excl","!","exist","∃","expectation","ℰ","exponentiale","ⅇ","fallingdotseq","≒","fcy","ф","female","♀","ffilig","ﬃ","fflig","ﬀ","ffllig","ﬄ","ffr","𝔣","filig","ﬁ","fjlig","fj","flat","♭","fllig","ﬂ","fltns","▱","fnof","ƒ","fopf","𝕗","forall","∀","fork","⋔","forkv","⫙","fpartint","⨍","frac12","½","frac13","⅓","frac14","¼","frac15","⅕","frac16","⅙","frac18","⅛","frac23","⅔","frac25","⅖","frac34","¾","frac35","⅗","frac38","⅜","frac45","⅘","frac56","⅚","frac58","⅝","frac78","⅞","frasl","⁄","frown","⌢","fscr","𝒻","gE","≧","gEl","⪌","gacute","ǵ","gamma","γ","gammad","ϝ","gap","⪆","gbreve","ğ","gcirc","ĝ","gcy","г","gdot","ġ","ge","≥","gel","⋛","geq","≥","geqq","≧","geqslant","⩾","ges","⩾","gescc","⪩","gesdot","⪀","gesdoto","⪂","gesdotol","⪄","gesl","⋛︀","gesles","⪔","gfr","𝔤","gg","≫","ggg","⋙","gimel","ℷ","gjcy","ѓ","gl","≷","glE","⪒","gla","⪥","glj","⪤","gnE","≩","gnap","⪊","gnapprox","⪊","gne","⪈","gneq","⪈","gneqq","≩","gnsim","⋧","gopf","𝕘","grave","`","gscr","ℊ","gsim","≳","gsime","⪎","gsiml","⪐","gt",">","gtcc","⪧","gtcir","⩺","gtdot","⋗","gtlPar","⦕","gtquest","⩼","gtrapprox","⪆","gtrarr","⥸","gtrdot","⋗","gtreqless","⋛","gtreqqless","⪌","gtrless","≷","gtrsim","≳","gvertneqq","≩︀","gvnE","≩︀","hArr","⇔","hairsp"," ","half","½","hamilt","ℋ","hardcy","ъ","harr","↔","harrcir","⥈","harrw","↭","hbar","ℏ","hcirc","ĥ","hearts","♥","heartsuit","♥","hellip","…","hercon","⊹","hfr","𝔥","hksearow","⤥","hkswarow","⤦","hoarr","⇿","homtht","∻","hookleftarrow","↩","hookrightarrow","↪","hopf","𝕙","horbar","―","hscr","𝒽","hslash","ℏ","hstrok","ħ","hybull","⁃","hyphen","‐","iacute","í","ic","⁣","icirc","î","icy","и","iecy","е","iexcl","¡","iff","⇔","ifr","𝔦","igrave","ì","ii","ⅈ","iiiint","⨌","iiint","∭","iinfin","⧜","iiota","℩","ijlig","ĳ","imacr","ī","image","ℑ","imagline","ℐ","imagpart","ℑ","imath","ı","imof","⊷","imped","Ƶ","in","∈","incare","℅","infin","∞","infintie","⧝","inodot","ı","int","∫","intcal","⊺","integers","ℤ","intercal","⊺","intlarhk","⨗","intprod","⨼","iocy","ё","iogon","į","iopf","𝕚","iota","ι","iprod","⨼","iquest","¿","iscr","𝒾","isin","∈","isinE","⋹","isindot","⋵","isins","⋴","isinsv","⋳","isinv","∈","it","⁢","itilde","ĩ","iukcy","і","iuml","ï","jcirc","ĵ","jcy","й","jfr","𝔧","jmath","ȷ","jopf","𝕛","jscr","𝒿","jsercy","ј","jukcy","є","kappa","κ","kappav","ϰ","kcedil","ķ","kcy","к","kfr","𝔨","kgreen","ĸ","khcy","х","kjcy","ќ","kopf","𝕜","kscr","𝓀","lAarr","⇚","lArr","⇐","lAtail","⤛","lBarr","⤎","lE","≦","lEg","⪋","lHar","⥢","lacute","ĺ","laemptyv","⦴","lagran","ℒ","lambda","λ","lang","⟨","langd","⦑","langle","⟨","lap","⪅","laquo","«","larr","←","larrb","⇤","larrbfs","⤟","larrfs","⤝","larrhk","↩","larrlp","↫","larrpl","⤹","larrsim","⥳","larrtl","↢","lat","⪫","latail","⤙","late","⪭","lates","⪭︀","lbarr","⤌","lbbrk","❲","lbrace","{","lbrack","[","lbrke","⦋","lbrksld","⦏","lbrkslu","⦍","lcaron","ľ","lcedil","ļ","lceil","⌈","lcub","{","lcy","л","ldca","⤶","ldquo","“","ldquor","„","ldrdhar","⥧","ldrushar","⥋","ldsh","↲","le","≤","leftarrow","←","leftarrowtail","↢","leftharpoondown","↽","leftharpoonup","↼","leftleftarrows","⇇","leftrightarrow","↔","leftrightarrows","⇆","leftrightharpoons","⇋","leftrightsquigarrow","↭","leftthreetimes","⋋","leg","⋚","leq","≤","leqq","≦","leqslant","⩽","les","⩽","lescc","⪨","lesdot","⩿","lesdoto","⪁","lesdotor","⪃","lesg","⋚︀","lesges","⪓","lessapprox","⪅","lessdot","⋖","lesseqgtr","⋚","lesseqqgtr","⪋","lessgtr","≶","lesssim","≲","lfisht","⥼","lfloor","⌊","lfr","𝔩","lg","≶","lgE","⪑","lhard","↽","lharu","↼","lharul","⥪","lhblk","▄","ljcy","љ","ll","≪","llarr","⇇","llcorner","⌞","llhard","⥫","lltri","◺","lmidot","ŀ","lmoust","⎰","lmoustache","⎰","lnE","≨","lnap","⪉","lnapprox","⪉","lne","⪇","lneq","⪇","lneqq","≨","lnsim","⋦","loang","⟬","loarr","⇽","lobrk","⟦","longleftarrow","⟵","longleftrightarrow","⟷","longmapsto","⟼","longrightarrow","⟶","looparrowleft","↫","looparrowright","↬","lopar","⦅","lopf","𝕝","loplus","⨭","lotimes","⨴","lowast","∗","lowbar","_","loz","◊","lozenge","◊","lozf","⧫","lpar","(","lparlt","⦓","lrarr","⇆","lrcorner","⌟","lrhar","⇋","lrhard","⥭","lrm","‎","lrtri","⊿","lsaquo","‹","lscr","𝓁","lsh","↰","lsim","≲","lsime","⪍","lsimg","⪏","lsqb","[","lsquo","‘","lsquor","‚","lstrok","ł","lt","<","ltcc","⪦","ltcir","⩹","ltdot","⋖","lthree","⋋","ltimes","⋉","ltlarr","⥶","ltquest","⩻","ltrPar","⦖","ltri","◃","ltrie","⊴","ltrif","◂","lurdshar","⥊","luruhar","⥦","lvertneqq","≨︀","lvnE","≨︀","mDDot","∺","macr","¯","male","♂","malt","✠","maltese","✠","map","↦","mapsto","↦","mapstodown","↧","mapstoleft","↤","mapstoup","↥","marker","▮","mcomma","⨩","mcy","м","mdash","—","measuredangle","∡","mfr","𝔪","mho","℧","micro","µ","mid","∣","midast","*","midcir","⫰","middot","·","minus","−","minusb","⊟","minusd","∸","minusdu","⨪","mlcp","⫛","mldr","…","mnplus","∓","models","⊧","mopf","𝕞","mp","∓","mscr","𝓂","mstpos","∾","mu","μ","multimap","⊸","mumap","⊸","nGg","⋙̸","nGt","≫⃒","nGtv","≫̸","nLeftarrow","⇍","nLeftrightarrow","⇎","nLl","⋘̸","nLt","≪⃒","nLtv","≪̸","nRightarrow","⇏","nVDash","⊯","nVdash","⊮","nabla","∇","nacute","ń","nang","∠⃒","nap","≉","napE","⩰̸","napid","≋̸","napos","ŉ","napprox","≉","natur","♮","natural","♮","naturals","ℕ","nbsp"," ","nbump","≎̸","nbumpe","≏̸","ncap","⩃","ncaron","ň","ncedil","ņ","ncong","≇","ncongdot","⩭̸","ncup","⩂","ncy","н","ndash","–","ne","≠","neArr","⇗","nearhk","⤤","nearr","↗","nearrow","↗","nedot","≐̸","nequiv","≢","nesear","⤨","nesim","≂̸","nexist","∄","nexists","∄","nfr","𝔫","ngE","≧̸","nge","≱","ngeq","≱","ngeqq","≧̸","ngeqslant","⩾̸","nges","⩾̸","ngsim","≵","ngt","≯","ngtr","≯","nhArr","⇎","nharr","↮","nhpar","⫲","ni","∋","nis","⋼","nisd","⋺","niv","∋","njcy","њ","nlArr","⇍","nlE","≦̸","nlarr","↚","nldr","‥","nle","≰","nleftarrow","↚","nleftrightarrow","↮","nleq","≰","nleqq","≦̸","nleqslant","⩽̸","nles","⩽̸","nless","≮","nlsim","≴","nlt","≮","nltri","⋪","nltrie","⋬","nmid","∤","nopf","𝕟","not","¬","notin","∉","notinE","⋹̸","notindot","⋵̸","notinva","∉","notinvb","⋷","notinvc","⋶","notni","∌","notniva","∌","notnivb","⋾","notnivc","⋽","npar","∦","nparallel","∦","nparsl","⫽⃥","npart","∂̸","npolint","⨔","npr","⊀","nprcue","⋠","npre","⪯̸","nprec","⊀","npreceq","⪯̸","nrArr","⇏","nrarr","↛","nrarrc","⤳̸","nrarrw","↝̸","nrightarrow","↛","nrtri","⋫","nrtrie","⋭","nsc","⊁","nsccue","⋡","nsce","⪰̸","nscr","𝓃","nshortmid","∤","nshortparallel","∦","nsim","≁","nsime","≄","nsimeq","≄","nsmid","∤","nspar","∦","nsqsube","⋢","nsqsupe","⋣","nsub","⊄","nsubE","⫅̸","nsube","⊈","nsubset","⊂⃒","nsubseteq","⊈","nsubseteqq","⫅̸","nsucc","⊁","nsucceq","⪰̸","nsup","⊅","nsupE","⫆̸","nsupe","⊉","nsupset","⊃⃒","nsupseteq","⊉","nsupseteqq","⫆̸","ntgl","≹","ntilde","ñ","ntlg","≸","ntriangleleft","⋪","ntrianglelefteq","⋬","ntriangleright","⋫","ntrianglerighteq","⋭","nu","ν","num","#","numero","№","numsp"," ","nvDash","⊭","nvHarr","⤄","nvap","≍⃒","nvdash","⊬","nvge","≥⃒","nvgt",">⃒","nvinfin","⧞","nvlArr","⤂","nvle","≤⃒","nvlt","<⃒","nvltrie","⊴⃒","nvrArr","⤃","nvrtrie","⊵⃒","nvsim","∼⃒","nwArr","⇖","nwarhk","⤣","nwarr","↖","nwarrow","↖","nwnear","⤧","oS","Ⓢ","oacute","ó","oast","⊛","ocir","⊚","ocirc","ô","ocy","о","odash","⊝","odblac","ő","odiv","⨸","odot","⊙","odsold","⦼","oelig","œ","ofcir","⦿","ofr","𝔬","ogon","˛","ograve","ò","ogt","⧁","ohbar","⦵","ohm","Ω","oint","∮","olarr","↺","olcir","⦾","olcross","⦻","oline","‾","olt","⧀","omacr","ō","omega","ω","omicron","ο","omid","⦶","ominus","⊖","oopf","𝕠","opar","⦷","operp","⦹","oplus","⊕","or","∨","orarr","↻","ord","⩝","order","ℴ","orderof","ℴ","ordf","ª","ordm","º","origof","⊶","oror","⩖","orslope","⩗","orv","⩛","oscr","ℴ","oslash","ø","osol","⊘","otilde","õ","otimes","⊗","otimesas","⨶","ouml","ö","ovbar","⌽","par","∥","para","¶","parallel","∥","parsim","⫳","parsl","⫽","part","∂","pcy","п","percnt","%","period",".","permil","‰","perp","⊥","pertenk","‱","pfr","𝔭","phi","φ","phiv","ϕ","phmmat","ℳ","phone","☎","pi","π","pitchfork","⋔","piv","ϖ","planck","ℏ","planckh","ℎ","plankv","ℏ","plus","+","plusacir","⨣","plusb","⊞","pluscir","⨢","plusdo","∔","plusdu","⨥","pluse","⩲","plusmn","±","plussim","⨦","plustwo","⨧","pm","±","pointint","⨕","popf","𝕡","pound","£","pr","≺","prE","⪳","prap","⪷","prcue","≼","pre","⪯","prec","≺","precapprox","⪷","preccurlyeq","≼","preceq","⪯","precnapprox","⪹","precneqq","⪵","precnsim","⋨","precsim","≾","prime","′","primes","ℙ","prnE","⪵","prnap","⪹","prnsim","⋨","prod","∏","profalar","⌮","profline","⌒","profsurf","⌓","prop","∝","propto","∝","prsim","≾","prurel","⊰","pscr","𝓅","psi","ψ","puncsp"," ","qfr","𝔮","qint","⨌","qopf","𝕢","qprime","⁗","qscr","𝓆","quaternions","ℍ","quatint","⨖","quest","?","questeq","≟","quot","\\"","rAarr","⇛","rArr","⇒","rAtail","⤜","rBarr","⤏","rHar","⥤","race","∽̱","racute","ŕ","radic","√","raemptyv","⦳","rang","⟩","rangd","⦒","range","⦥","rangle","⟩","raquo","»","rarr","→","rarrap","⥵","rarrb","⇥","rarrbfs","⤠","rarrc","⤳","rarrfs","⤞","rarrhk","↪","rarrlp","↬","rarrpl","⥅","rarrsim","⥴","rarrtl","↣","rarrw","↝","ratail","⤚","ratio","∶","rationals","ℚ","rbarr","⤍","rbbrk","❳","rbrace","}","rbrack","]","rbrke","⦌","rbrksld","⦎","rbrkslu","⦐","rcaron","ř","rcedil","ŗ","rceil","⌉","rcub","}","rcy","р","rdca","⤷","rdldhar","⥩","rdquo","”","rdquor","”","rdsh","↳","real","ℜ","realine","ℛ","realpart","ℜ","reals","ℝ","rect","▭","reg","®","rfisht","⥽","rfloor","⌋","rfr","𝔯","rhard","⇁","rharu","⇀","rharul","⥬","rho","ρ","rhov","ϱ","rightarrow","→","rightarrowtail","↣","rightharpoondown","⇁","rightharpoonup","⇀","rightleftarrows","⇄","rightleftharpoons","⇌","rightrightarrows","⇉","rightsquigarrow","↝","rightthreetimes","⋌","ring","˚","risingdotseq","≓","rlarr","⇄","rlhar","⇌","rlm","‏","rmoust","⎱","rmoustache","⎱","rnmid","⫮","roang","⟭","roarr","⇾","robrk","⟧","ropar","⦆","ropf","𝕣","roplus","⨮","rotimes","⨵","rpar",")","rpargt","⦔","rppolint","⨒","rrarr","⇉","rsaquo","›","rscr","𝓇","rsh","↱","rsqb","]","rsquo","’","rsquor","’","rthree","⋌","rtimes","⋊","rtri","▹","rtrie","⊵","rtrif","▸","rtriltri","⧎","ruluhar","⥨","rx","℞","sacute","ś","sbquo","‚","sc","≻","scE","⪴","scap","⪸","scaron","š","sccue","≽","sce","⪰","scedil","ş","scirc","ŝ","scnE","⪶","scnap","⪺","scnsim","⋩","scpolint","⨓","scsim","≿","scy","с","sdot","⋅","sdotb","⊡","sdote","⩦","seArr","⇘","searhk","⤥","searr","↘","searrow","↘","sect","§","semi",";","seswar","⤩","setminus","∖","setmn","∖","sext","✶","sfr","𝔰","sfrown","⌢","sharp","♯","shchcy","щ","shcy","ш","shortmid","∣","shortparallel","∥","shy","­","sigma","σ","sigmaf","ς","sigmav","ς","sim","∼","simdot","⩪","sime","≃","simeq","≃","simg","⪞","simgE","⪠","siml","⪝","simlE","⪟","simne","≆","simplus","⨤","simrarr","⥲","slarr","←","smallsetminus","∖","smashp","⨳","smeparsl","⧤","smid","∣","smile","⌣","smt","⪪","smte","⪬","smtes","⪬︀","softcy","ь","sol","/","solb","⧄","solbar","⌿","sopf","𝕤","spades","♠","spadesuit","♠","spar","∥","sqcap","⊓","sqcaps","⊓︀","sqcup","⊔","sqcups","⊔︀","sqsub","⊏","sqsube","⊑","sqsubset","⊏","sqsubseteq","⊑","sqsup","⊐","sqsupe","⊒","sqsupset","⊐","sqsupseteq","⊒","squ","□","square","□","squarf","▪","squf","▪","srarr","→","sscr","𝓈","ssetmn","∖","ssmile","⌣","sstarf","⋆","star","☆","starf","★","straightepsilon","ϵ","straightphi","ϕ","strns","¯","sub","⊂","subE","⫅","subdot","⪽","sube","⊆","subedot","⫃","submult","⫁","subnE","⫋","subne","⊊","subplus","⪿","subrarr","⥹","subset","⊂","subseteq","⊆","subseteqq","⫅","subsetneq","⊊","subsetneqq","⫋","subsim","⫇","subsub","⫕","subsup","⫓","succ","≻","succapprox","⪸","succcurlyeq","≽","succeq","⪰","succnapprox","⪺","succneqq","⪶","succnsim","⋩","succsim","≿","sum","∑","sung","♪","sup","⊃","sup1","¹","sup2","²","sup3","³","supE","⫆","supdot","⪾","supdsub","⫘","supe","⊇","supedot","⫄","suphsol","⟉","suphsub","⫗","suplarr","⥻","supmult","⫂","supnE","⫌","supne","⊋","supplus","⫀","supset","⊃","supseteq","⊇","supseteqq","⫆","supsetneq","⊋","supsetneqq","⫌","supsim","⫈","supsub","⫔","supsup","⫖","swArr","⇙","swarhk","⤦","swarr","↙","swarrow","↙","swnwar","⤪","szlig","ß","target","⌖","tau","τ","tbrk","⎴","tcaron","ť","tcedil","ţ","tcy","т","tdot","⃛","telrec","⌕","tfr","𝔱","there4","∴","therefore","∴","theta","θ","thetasym","ϑ","thetav","ϑ","thickapprox","≈","thicksim","∼","thinsp"," ","thkap","≈","thksim","∼","thorn","þ","tilde","˜","times","×","timesb","⊠","timesbar","⨱","timesd","⨰","tint","∭","toea","⤨","top","⊤","topbot","⌶","topcir","⫱","topf","𝕥","topfork","⫚","tosa","⤩","tprime","‴","trade","™","triangle","▵","triangledown","▿","triangleleft","◃","trianglelefteq","⊴","triangleq","≜","triangleright","▹","trianglerighteq","⊵","tridot","◬","trie","≜","triminus","⨺","triplus","⨹","trisb","⧍","tritime","⨻","trpezium","⏢","tscr","𝓉","tscy","ц","tshcy","ћ","tstrok","ŧ","twixt","≬","twoheadleftarrow","↞","twoheadrightarrow","↠","uArr","⇑","uHar","⥣","uacute","ú","uarr","↑","ubrcy","ў","ubreve","ŭ","ucirc","û","ucy","у","udarr","⇅","udblac","ű","udhar","⥮","ufisht","⥾","ufr","𝔲","ugrave","ù","uharl","↿","uharr","↾","uhblk","▀","ulcorn","⌜","ulcorner","⌜","ulcrop","⌏","ultri","◸","umacr","ū","uml","¨","uogon","ų","uopf","𝕦","uparrow","↑","updownarrow","↕","upharpoonleft","↿","upharpoonright","↾","uplus","⊎","upsi","υ","upsih","ϒ","upsilon","υ","upuparrows","⇈","urcorn","⌝","urcorner","⌝","urcrop","⌎","uring","ů","urtri","◹","uscr","𝓊","utdot","⋰","utilde","ũ","utri","▵","utrif","▴","uuarr","⇈","uuml","ü","uwangle","⦧","vArr","⇕","vBar","⫨","vBarv","⫩","vDash","⊨","vangrt","⦜","varepsilon","ϵ","varkappa","ϰ","varnothing","∅","varphi","ϕ","varpi","ϖ","varpropto","∝","varr","↕","varrho","ϱ","varsigma","ς","varsubsetneq","⊊︀","varsubsetneqq","⫋︀","varsupsetneq","⊋︀","varsupsetneqq","⫌︀","vartheta","ϑ","vartriangleleft","⊲","vartriangleright","⊳","vcy","в","vdash","⊢","vee","∨","veebar","⊻","veeeq","≚","vellip","⋮","verbar","|","vert","|","vfr","𝔳","vltri","⊲","vnsub","⊂⃒","vnsup","⊃⃒","vopf","𝕧","vprop","∝","vrtri","⊳","vscr","𝓋","vsubnE","⫋︀","vsubne","⊊︀","vsupnE","⫌︀","vsupne","⊋︀","vzigzag","⦚","wcirc","ŵ","wedbar","⩟","wedge","∧","wedgeq","≙","weierp","℘","wfr","𝔴","wopf","𝕨","wp","℘","wr","≀","wreath","≀","wscr","𝓌","xcap","⋂","xcirc","◯","xcup","⋃","xdtri","▽","xfr","𝔵","xhArr","⟺","xharr","⟷","xi","ξ","xlArr","⟸","xlarr","⟵","xmap","⟼","xnis","⋻","xodot","⨀","xopf","𝕩","xoplus","⨁","xotime","⨂","xrArr","⟹","xrarr","⟶","xscr","𝓍","xsqcup","⨆","xuplus","⨄","xutri","△","xvee","⋁","xwedge","⋀","yacute","ý","yacy","я","ycirc","ŷ","ycy","ы","yen","¥","yfr","𝔶","yicy","ї","yopf","𝕪","yscr","𝓎","yucy","ю","yuml","ÿ","zacute","ź","zcaron","ž","zcy","з","zdot","ż","zeetrf","ℨ","zeta","ζ","zfr","𝔷","zhcy","ж","zigrarr","⇝","zopf","𝕫","zscr","𝓏","zwj","‍","zwnj","‌"]';
+var table;
+function namedEntity(name) {
+  if (table === void 0) {
+    const flat = JSON.parse(PACKED);
+    const map = /* @__PURE__ */ new Map();
+    for (let i = 0; i + 1 < flat.length; i += 2)
+      map.set(flat[i] ?? "", flat[i + 1] ?? "");
+    table = map;
+  }
+  return table.get(name);
+}
+
+// dist/storefront.js
+var NAME_SEPARATOR = ", ";
+var NAME_SUFFIXES = /* @__PURE__ */ new Set([
+  "jr",
+  "jr.",
+  "sr",
+  "sr.",
+  "ii",
+  "iii",
+  "iv",
+  "phd",
+  "ph.d.",
+  "md",
+  "m.d.",
+  "esq",
+  "esq."
+]);
+var ENTITY = /&([^&;]*);/g;
+var WS = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+var WS_RUN = new RegExp(`[${WS}]+`, "u");
+var WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "gu");
+var WS_OR_CONTROL = new RegExp(`[${WS}\\p{Cc}]`, "u");
+var UTF84 = new TextEncoder();
+function decodeHtmlEntities(raw) {
+  if (!raw.includes("&"))
+    return raw;
+  return raw.replace(ENTITY, (whole, body) => decodeReference(body) ?? whole);
+}
+function decodeReference(body) {
+  if (body.startsWith("#x") || body.startsWith("#X")) {
+    const digits = body.slice(2);
+    return /^[0-9A-Fa-f]+$/.test(digits) ? character(parseInt(digits, 16)) : void 0;
+  }
+  if (body.startsWith("#")) {
+    const digits = body.slice(1);
+    return /^[0-9]+$/.test(digits) ? character(Number(digits)) : void 0;
+  }
+  return namedEntity(body);
+}
+function character(code) {
+  if (!Number.isSafeInteger(code) || code > 1114111)
+    return void 0;
+  if (code >= 55296 && code <= 57343)
+    return void 0;
+  if (code < 32 && code !== 9 && code !== 10 && code !== 12 && code !== 13) {
+    return void 0;
+  }
+  return String.fromCodePoint(code);
+}
+function splitDisplayNames(display) {
+  const text2 = decodeHtmlEntities(display).split(WS_RUN).filter(Boolean).join(" ");
+  const names = [];
+  for (const part of text2.split(/[,;&]/)) {
+    for (const raw of splitOnAnd(part)) {
+      const piece = trim(raw);
+      if (piece === "")
+        continue;
+      const last = names.length - 1;
+      if (last >= 0 && NAME_SUFFIXES.has(asciiLower(piece))) {
+        names[last] += NAME_SEPARATOR + piece;
+      } else {
+        names.push(piece);
+      }
+    }
+  }
+  return names;
+}
+function splitOnAnd(part) {
+  const lower = asciiLower(part);
+  const pieces = [];
+  let start = 0;
+  for (let at = lower.indexOf(" and "); at >= 0; at = lower.indexOf(" and ", start)) {
+    pieces.push(part.slice(start, at));
+    start = at + " and ".length;
+  }
+  pieces.push(part.slice(start));
+  return pieces;
+}
+function asciiLower(text2) {
+  return text2.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+function trim(text2) {
+  return text2.replace(WS_EDGES, "");
+}
+function credit(name, role) {
+  const trimmed = trim(name);
+  return trimmed === "" ? void 0 : { name: trimmed, role, level: "roleDefault" };
+}
+function creditsFromNames(names, role) {
+  const out = [];
+  for (const name of names) {
+    const made = credit(name, role);
+    if (made)
+      out.push(made);
+  }
+  return out;
+}
+function creditsFromDisplay(display, role) {
+  return display == null ? [] : creditsFromNames(splitDisplayNames(display), role);
+}
+function identifier(scheme, value, marketplace) {
+  const trimmed = trim(value);
+  if (trimmed === "")
+    return void 0;
+  const market = marketplace == null ? "" : trim(marketplace);
+  return market === "" ? { scheme, value: trimmed } : { scheme, value: trimmed, marketplace: market };
+}
+function normalizeIdentifier(scheme, raw) {
+  const value = trim(raw);
+  if (value === "")
+    return void 0;
+  let out;
+  switch (scheme) {
+    case "asin":
+      out = value.replace(/[a-z]/g, (c) => c.toUpperCase());
+      break;
+    case "isbn": {
+      const compact = value.replace(/[- ‐-―]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+      out = isbn10To13(compact) ?? compact;
+      break;
+    }
+    case "openLibraryEdition":
+    case "openLibraryWork":
+      out = value;
+      break;
+  }
+  return out === "" ? void 0 : out;
+}
+function isbn10To13(isbn10) {
+  if (!/^[0-9]{9}[0-9X]$/.test(isbn10))
+    return void 0;
+  let sum10 = 0;
+  for (let i = 0; i < 10; i++) {
+    const c = isbn10[i] ?? "";
+    sum10 += (10 - i) * (c === "X" ? 10 : Number(c));
+  }
+  if (sum10 % 11 !== 0)
+    return void 0;
+  const body = `978${isbn10.slice(0, 9)}`;
+  let sum13 = 0;
+  for (let i = 0; i < 12; i++)
+    sum13 += Number(body[i]) * (i % 2 === 0 ? 1 : 3);
+  return `${body}${(10 - sum13 % 10) % 10}`;
+}
+function seriesEntries(name, position) {
+  const series = name == null ? "" : trim(name);
+  if (series === "")
+    return [];
+  const place = position == null ? "" : trim(position);
+  return [place === "" ? { name: series } : { name: series, position: place }];
+}
+function sampleUrl(raw) {
+  const url = trim(raw);
+  if (!url.startsWith("https://"))
+    return void 0;
+  const host = url.slice("https://".length).split(/[/?#]/)[0] ?? "";
+  const clean = !WS_OR_CONTROL.test(url);
+  return clean && host !== "" ? url : void 0;
+}
+var LANGUAGE_NAMES = new Map([
+  ["en", "english eng"],
+  ["es", "spanish español espanol spa"],
+  ["fr", "french français francais fra fre"],
+  ["de", "german deutsch deu ger"],
+  ["it", "italian italiano ita"],
+  ["pt", "portuguese português portugues por"],
+  ["ja", "japanese 日本語 jpn"],
+  [
+    "zh",
+    "chinese 中文 chi zho mandarin cantonese chinese_simplified chinese_traditional simplified_chinese traditional_chinese"
+  ],
+  ["ko", "korean 한국어 kor"],
+  ["nl", "dutch nederlands nld dut"],
+  ["sv", "swedish svenska swe"],
+  ["da", "danish dansk dan"],
+  ["no", "norwegian norsk nor"],
+  ["fi", "finnish suomi fin"],
+  ["pl", "polish polski pol"],
+  ["ru", "russian русский rus"],
+  ["ar", "arabic العربية ara"],
+  ["hi", "hindi हिन्दी hin"],
+  ["tr", "turkish türkçe turkce tur"]
+].flatMap(([code, names]) => names.split(" ").map((name) => [name, code])));
+function normalizeLanguage(raw) {
+  const lower = asciiLower(trim(raw));
+  if (lower === "")
+    return void 0;
+  const primary = trim(lower.split(/[-_]/)[0] ?? "");
+  if (primary === "")
+    return void 0;
+  const named2 = LANGUAGE_NAMES.get(primary);
+  if (named2 !== void 0)
+    return named2;
+  const bytes = UTF84.encode(primary).length;
+  return bytes === 2 || bytes === 3 ? primary : void 0;
+}
+var DEFAULT_PREFERRED_LANGUAGE = "en";
+function languageRank(hitLanguage, preferred) {
+  const pref = normalizeLanguage(preferred) ?? DEFAULT_PREFERRED_LANGUAGE;
+  const code = hitLanguage == null ? void 0 : normalizeLanguage(hitLanguage);
+  if (code === void 0)
+    return 1;
+  return code === pref ? 0 : 2;
+}
+function abridgementFromFlag(isAbridged) {
+  if (isAbridged == null)
+    return "unknown";
+  return isAbridged ? "abridged" : "unabridged";
+}
+
 // dist/stream-copy.js
 var STREAM_COPY_COMMAND = "stream_copy";
 var HEX_DIGITS = "0123456789abcdef";
@@ -17837,11 +18299,11 @@ async function streamCopyCommitToken(idempotencyKey, stepId, destKey) {
     at += part.length;
   });
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", input));
-  let hex = "";
+  let hex2 = "";
   for (const byte of digest.subarray(0, 16)) {
-    hex += HEX_DIGITS.charAt(byte >> 4) + HEX_DIGITS.charAt(byte & 15);
+    hex2 += HEX_DIGITS.charAt(byte >> 4) + HEX_DIGITS.charAt(byte & 15);
   }
-  return `sc-${hex}`;
+  return `sc-${hex2}`;
 }
 function parseSpec(payloadJson) {
   let value;
@@ -17918,8 +18380,8 @@ var MAX_HOST_KEY_BYTES = 1024;
 var MAX_OBJECT_KEY_BYTES = 1024;
 var MAX_KEPT_EXTENSION_BYTES = 16;
 var ENCODER = new TextEncoder();
-function utf8Length(text) {
-  return ENCODER.encode(text).length;
+function utf8Length(text2) {
+  return ENCODER.encode(text2).length;
 }
 function isControl(char) {
   const code = char.codePointAt(0) ?? 0;
@@ -17966,10 +18428,10 @@ function keptExtension(segment) {
   const ext = segment.slice(dot);
   return utf8Length(ext) <= MAX_KEPT_EXTENSION_BYTES ? ext : null;
 }
-function cut(text, limit) {
+function cut(text2, limit) {
   let used = 0;
   let out = "";
-  for (const char of text) {
+  for (const char of text2) {
     used += utf8Length(char);
     if (used > limit)
       break;
@@ -17981,7 +18443,7 @@ function cut(text, limit) {
   const trimmed = out.slice(0, end);
   if (trimmed.length > 0)
     return trimmed;
-  for (const char of text)
+  for (const char of text2)
     return char;
   return "";
 }
@@ -18643,11 +19105,11 @@ var QueueFeed = class {
    * @returns The state.
    */
   async #load() {
-    const text = await this.#options.kv.get(this.#options.stateKey);
+    const text2 = await this.#options.kv.get(this.#options.stateKey);
     let stored = null;
-    if (text !== null) {
+    if (text2 !== null) {
       try {
-        stored = JSON.parse(text);
+        stored = JSON.parse(text2);
       } catch {
         stored = null;
       }
@@ -18850,6 +19312,7 @@ export {
   AiEntrypoint,
   BookclerkEntrypoint,
   CliEntrypoint,
+  DEFAULT_PREFERRED_LANGUAGE,
   DatabaseAdapterEntrypoint,
   Destination,
   ENTRYPOINT_BINDINGS,
@@ -18897,6 +19360,7 @@ export {
   MediaDownloadEntrypoint,
   MetadataEntrypoint,
   MetadataFilesEntrypoint,
+  NAME_SEPARATOR,
   NO_FEED_CURSOR,
   NamedEntrypoint,
   NotifierEntrypoint,
@@ -18912,15 +19376,19 @@ export {
   QueueMessage,
   RelayFrameDecoder,
   RemoteLibraryEntrypoint,
+  SCAN_DELTA_RETENTION_SECONDS,
+  SCAN_STATE_BINDING,
   STAGE_FOLDER,
   STARTTLS_HOST_SUFFIX,
   STREAM_COPY_COMMAND,
   STREAM_FRAME_TARGET_BYTES,
+  ScanDelta,
   Source,
   StorageEntrypoint,
   StorefrontEntrypoint,
   TRIGGER_FAMILIES,
   WriteChunksError,
+  abridgementFromFlag,
   allowedEntrypointFamilies,
   canonicalExecuteRequestHash,
   checkByteRange,
@@ -18931,12 +19399,16 @@ export {
   connect,
   createConnect,
   createDatabaseBinding,
+  credit,
+  creditsFromDisplay,
+  creditsFromNames,
   dataMigrationOp,
   decodeDbValue,
   decodeExecuteRequest,
   decodeExecuteResultReply,
   decodeExecuteStream,
   decodeExtensibleConfig,
+  decodeHtmlEntities,
   dispatchInvoke,
   encodeDataFrames,
   encodeDbValue,
@@ -18954,10 +19426,14 @@ export {
   guestBatchIsReadOnly,
   guestReceiptFinalizeStatements,
   guestReplayPayload,
+  identifier,
   invocationOf,
   isValidFetchKey,
   jobOutcomeFor,
   jsonPayload,
+  languageRank,
+  normalizeIdentifier,
+  normalizeLanguage,
   orderChanges,
   packEmbeddingVectors,
   parseDbValue,
@@ -18967,14 +19443,20 @@ export {
   provisioned,
   queueBatchResults,
   rawStreamCeiling,
+  readKeyed,
   requireDisjointPrefixes,
   requirePluginMigrationRegistration,
   responseValidator,
   resumableBody,
   runAdapterBatch,
+  sampleUrl,
+  scanDeltaMigrations,
+  scanDeltaMigrationsFor,
   scanPage,
   schemaMigrationOp,
+  seriesEntries,
   shouldSkipRemainingGuestWork,
+  splitDisplayNames,
   stageKey,
   statementResultToD1Result,
   streamCopy,

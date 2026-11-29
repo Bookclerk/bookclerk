@@ -47,10 +47,11 @@ through `ContentSource` /
 an alias) —
 DRM (Adrm/CENC) is decrypted inside the Audible plugin before the host sees
 media. Guest `fetchTitle` returns its files by role (`part`, `whole`,
-`cover`, `catalogRecord`, `annotations`) as streamed bodies with stable
-keys, never paths, and carries an optional `pdfUrl`. The host drains each
-body into a folder only it names, so a guest cannot point the host at a
-host file. Catalog methods are on the
+`cover`, `catalogRecord`, `annotations`, `archive`) as streamed bodies
+with stable keys, never paths, and carries an optional `pdfUrl`. The host
+drains each body into a folder only it names, so a guest cannot point the
+host at a host file, and expands an `archive` (a store's ZIP of parts) only
+in the confined media worker. Catalog methods are on the
 Workers RPC wire for external guests. When an account is removed (Accounts
 page or `bookclerk library revoke-account`), the host first calls the guest's
 `revokeAccount` with the account's stored credentials so it can sign out at

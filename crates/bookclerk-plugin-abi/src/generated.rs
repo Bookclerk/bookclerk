@@ -748,6 +748,13 @@ pub enum FetchedFileRole {
     /// host asked for them (`FetchOptions.downloadClipsBookmarks`). The host
     /// stores it beside the audio as `<name>.clips.json` and never parses it.
     Annotations,
+    /// A ZIP or tar archive of ordered parts, as the store hands it out. The
+    /// host expands it in its confined media worker, under the fetch's byte
+    /// budget, and the archive's audio entries, in entry-name order, become
+    /// `part`s in its place (each titled by its file name without the
+    /// extension). Other entries are dropped; an archive with no audio entry
+    /// fails the fetch. Counts as a part: a reply may not also carry `whole`.
+    Archive,
 }
 
 impl FetchedFileRole {
@@ -761,6 +768,7 @@ impl FetchedFileRole {
             Self::Cover => "cover",
             Self::CatalogRecord => "catalogRecord",
             Self::Annotations => "annotations",
+            Self::Archive => "archive",
         }
     }
 
@@ -774,6 +782,7 @@ impl FetchedFileRole {
             "cover" => Some(Self::Cover),
             "catalogRecord" => Some(Self::CatalogRecord),
             "annotations" => Some(Self::Annotations),
+            "archive" => Some(Self::Archive),
             _ => None,
         }
     }
@@ -788,6 +797,7 @@ impl From<FetchedFileRole> for plugin_capnp::FetchedFileRole {
             FetchedFileRole::Cover => Self::Cover,
             FetchedFileRole::CatalogRecord => Self::CatalogRecord,
             FetchedFileRole::Annotations => Self::Annotations,
+            FetchedFileRole::Archive => Self::Archive,
         }
     }
 }
@@ -801,6 +811,7 @@ impl From<plugin_capnp::FetchedFileRole> for FetchedFileRole {
             plugin_capnp::FetchedFileRole::Cover => Self::Cover,
             plugin_capnp::FetchedFileRole::CatalogRecord => Self::CatalogRecord,
             plugin_capnp::FetchedFileRole::Annotations => Self::Annotations,
+            plugin_capnp::FetchedFileRole::Archive => Self::Archive,
         }
     }
 }

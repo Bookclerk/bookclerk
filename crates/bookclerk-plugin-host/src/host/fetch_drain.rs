@@ -208,6 +208,22 @@ impl FetchDrain {
         }
     }
 
+    /// Where the entries of the `archive` file with `key` are expanded:
+    /// `<key>.unpacked`, a folder no file key or extension can name.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - An accepted key.
+    pub(crate) fn unpack_dir(&self, key: &str) -> PathBuf {
+        self.dir.join(format!("{key}.unpacked"))
+    }
+
+    /// Bytes the folder may still take under the budget, when bounded.
+    pub(crate) fn bytes_left(&self) -> Option<u64> {
+        self.max_bytes
+            .map(|max| max.saturating_sub(self.held_bytes()))
+    }
+
     /// Pulls every file's body into the folder, one at a time, in list
     /// order.
     ///

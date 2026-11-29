@@ -34,7 +34,8 @@ fn mp4_extension(role: FetchedFileRole) -> &'static str {
         | FetchedFileRole::Part
         | FetchedFileRole::Cover
         | FetchedFileRole::CatalogRecord
-        | FetchedFileRole::Annotations => "m4a",
+        | FetchedFileRole::Annotations
+        | FetchedFileRole::Archive => "m4a",
     }
 }
 

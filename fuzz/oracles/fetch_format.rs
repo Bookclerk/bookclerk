@@ -23,13 +23,14 @@ use bookclerk_plugin_abi::{
 pub const MAX_INPUT_BYTES: usize = 512;
 
 /// Every role, picked by the input's first byte.
-const ROLES: [FetchedFileRole; 6] = [
+const ROLES: [FetchedFileRole; 7] = [
     FetchedFileRole::Unspecified,
     FetchedFileRole::Part,
     FetchedFileRole::Whole,
     FetchedFileRole::Cover,
     FetchedFileRole::CatalogRecord,
     FetchedFileRole::Annotations,
+    FetchedFileRole::Archive,
 ];
 
 /// The content types the host knows, by essence, and their extension; `""`

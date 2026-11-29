@@ -1488,6 +1488,23 @@ fn plain_fetch_seeds_are_current() {
             audio(vec![file("book-m4b", FetchedFileRole::Whole)]),
         ),
         (
+            "archive.bin",
+            audio(vec![
+                file("part-1", FetchedFileRole::Part),
+                FetchedStream {
+                    content_type: Some("application/zip".into()),
+                    ..file("parts-zip", FetchedFileRole::Archive)
+                },
+            ]),
+        ),
+        (
+            "archive_and_whole.bin",
+            audio(vec![
+                file("parts-zip", FetchedFileRole::Archive),
+                file("book-m4b", FetchedFileRole::Whole),
+            ]),
+        ),
+        (
             "parts_and_whole.bin",
             audio(vec![
                 file("1-mp3", FetchedFileRole::Part),
