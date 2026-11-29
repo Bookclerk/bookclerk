@@ -80,13 +80,18 @@ def test_reading_one_file_keeps_the_rest_alive(monkeypatch: pytest.MonkeyPatch) 
             "files": [
                 {"key": "a", "role": "part", "body": b"a"},
                 {"key": "b", "role": "part", "body": b"b"},
+                {"key": "c", "role": "part", "body": b"c"},
             ],
         }
     )
     now[0] += fs.FETCH_STREAM_TTL_SECONDS - 1
     run(fs.open_fetch_stream(marked["files"][0]["body"]["fetchStream"]))
-    now[0] += fs.FETCH_STREAM_TTL_SECONDS - 1
+    # A slow first file: hours later the rest is still there.
+    now[0] += fs.FETCH_STREAM_READING_TTL_SECONDS - 1
     assert run(fs.open_fetch_stream(marked["files"][1]["body"]["fetchStream"])) == b"b"
+    now[0] += fs.FETCH_STREAM_READING_TTL_SECONDS + 1
+    with pytest.raises(PluginError, match="no such fetched file stream"):
+        run(fs.open_fetch_stream(marked["files"][2]["body"]["fetchStream"]))
 
 
 def test_bad_keys_and_failures_are_refused() -> None:

@@ -107,6 +107,7 @@ export type {
 export { STREAM_COPY_COMMAND, streamCopy, streamCopyCommitToken } from "./stream-copy.js";
 export type { StreamCopySpec } from "./stream-copy.js";
 export {
+  FETCH_STREAM_READING_TTL_MS,
   FETCH_STREAM_TTL_MS,
   MAX_PENDING_FETCH_STREAMS,
   fetchResume,

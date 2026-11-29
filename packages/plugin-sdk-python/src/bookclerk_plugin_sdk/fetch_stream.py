@@ -30,6 +30,13 @@ from .workerd import PluginError
 FETCH_STREAM_TTL_SECONDS = 60 * 60
 """How long a registered body waits for the host before it is dropped."""
 
+FETCH_STREAM_READING_TTL_SECONDS = 24 * 60 * 60
+"""How long the rest of a reply waits once the host has started reading it.
+
+A day, like the Rust SDK's scratch sweep, so a slow transfer of one large
+file does not outlive its siblings.
+"""
+
 MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES
 """Most bodies one isolate holds waiting for the host."""
 
@@ -93,8 +100,9 @@ async def open_fetch_stream(stream_id: str) -> Any:
     entry = _pending.pop(str(stream_id), None)
     if entry is None:
         raise PluginError("not_found", "no such fetched file stream")
-    # While the host reads one file, the rest of the reply stays alive.
-    expires = time.monotonic() + FETCH_STREAM_TTL_SECONDS
+    # Once the host has started reading, the rest of the reply waits a day,
+    # however long one file takes to transfer.
+    expires = time.monotonic() + FETCH_STREAM_READING_TTL_SECONDS
     for key, (opener, _) in list(_pending.items()):
         _pending[key] = (opener, expires)
     value = entry[0]()

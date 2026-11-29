@@ -62,6 +62,13 @@ export class FetchStreamRef {
 /** How long a registered body waits for the host before it is dropped, in milliseconds. */
 export const FETCH_STREAM_TTL_MS = 60 * 60 * 1000;
 
+/**
+ * How long the rest of a reply waits once the host has started reading it,
+ * in milliseconds: a day, like the Rust SDK's scratch sweep, so a slow
+ * transfer of one large file does not outlive its siblings.
+ */
+export const FETCH_STREAM_READING_TTL_MS = 24 * 60 * 60 * 1000;
+
 /** Most bodies one isolate holds waiting for the host. */
 export const MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES;
 
@@ -133,9 +140,9 @@ export async function openFetchStream(id: string): Promise<ReadableStream<Uint8A
     throw PluginError.fromWire("not_found", "no such fetched file stream");
   }
   pending.delete(id);
-  // The host reads files one after another; while it is reading, the rest
-  // of the reply stays alive however long the earlier files took.
-  const expires = Date.now() + FETCH_STREAM_TTL_MS;
+  // The host reads files one after another; once it has started, the rest
+  // of the reply waits a day, however long one file takes to transfer.
+  const expires = Date.now() + FETCH_STREAM_READING_TTL_MS;
   for (const other of pending.values()) other.expires = expires;
   const value = await entry.open();
   return bodyStream(value, entry.startOffset);

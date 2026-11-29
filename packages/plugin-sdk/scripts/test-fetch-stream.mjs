@@ -94,7 +94,7 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
   }
 }
 
-// Reading one file keeps the rest of the reply alive past the original TTL.
+// Reading one file keeps the rest of the reply alive for a day, past the original TTL.
 {
   fs.clearFetchStreams();
   const realNow = Date.now;
@@ -106,12 +106,16 @@ const base = { mediaKind: "audio", chapters: [], chapterKind: "tracks" };
       files: [
         { key: "part-0001", role: "part", body: text("a") },
         { key: "part-0002", role: "part", body: text("b") },
+        { key: "part-0003", role: "part", body: text("c") },
       ],
     });
     now += fs.FETCH_STREAM_TTL_MS - 1000;
     await new Response(await fs.openFetchStream(wire.files[0].body.id)).text();
-    now += fs.FETCH_STREAM_TTL_MS - 1000;
+    // A slow first file: hours later the rest is still there.
+    now += fs.FETCH_STREAM_READING_TTL_MS - 1000;
     assert.equal(await new Response(await fs.openFetchStream(wire.files[1].body.id)).text(), "b");
+    now += fs.FETCH_STREAM_READING_TTL_MS + 1000;
+    await assert.rejects(fs.openFetchStream(wire.files[2].body.id), /no such fetched file stream/);
   } finally {
     Date.now = realNow;
   }

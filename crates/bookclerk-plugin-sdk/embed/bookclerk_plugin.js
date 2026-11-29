@@ -715,6 +715,7 @@ var FetchStreamRef = class {
   }
 };
 var FETCH_STREAM_TTL_MS = 60 * 60 * 1e3;
+var FETCH_STREAM_READING_TTL_MS = 24 * 60 * 60 * 1e3;
 var MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES;
 var pending = /* @__PURE__ */ new Map();
 function sweep(now) {
@@ -740,7 +741,7 @@ async function openFetchStream(id) {
     throw PluginError.fromWire("not_found", "no such fetched file stream");
   }
   pending.delete(id);
-  const expires = Date.now() + FETCH_STREAM_TTL_MS;
+  const expires = Date.now() + FETCH_STREAM_READING_TTL_MS;
   for (const other of pending.values())
     other.expires = expires;
   const value = await entry.open();
@@ -18539,6 +18540,7 @@ export {
   FEATURE_STORAGE_MOVE,
   FEATURE_STORAGE_MOVE_MANY,
   FEATURE_STREAMS,
+  FETCH_STREAM_READING_TTL_MS,
   FETCH_STREAM_TTL_MS,
   GUEST_READ_ONLY_REPLAY_PAYLOAD,
   GUEST_RECEIPT_CLAIM_LOST,
