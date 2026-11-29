@@ -1355,9 +1355,17 @@ impl ContentSource for ExternalSource {
         // rotated its token during the fetch must not lose it to a bad reply.
         bookclerk_plugin_abi::validate_plain_fetch(&plain, &self.session.describe_snapshot().media)
             .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
-        confine_fetched_files(&mut plain, &cache_dir, &fetch_root)
-            .await
-            .map_err(bookclerk_source::SourceError::api)?;
+        // Moved out of the guest's scratch into the acquire's work
+        // directory, which no guest is granted, so nothing reads a name the
+        // guest can still swap (`fetched_files`).
+        super::fetched_files::take_fetched_files(
+            &mut plain,
+            &cache_dir,
+            &fetch_root,
+            &opts.cache_dir,
+        )
+        .await
+        .map_err(bookclerk_source::SourceError::api)?;
         SourceFetch::try_from(plain)
             .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))
     }
@@ -2276,59 +2284,6 @@ pub(crate) async fn prepare_fetch_dir(
     }
 }
 
-/// Checks that every file a `fetchTitle` reply names is a regular file inside
-/// the fetch's cache directory, and rewrites each path to the file it
-/// resolves to.
-///
-/// The guest names the files and the host then reads them into storage, so
-/// a reply naming a host file (directly, through `..`, or through a symlink
-/// the guest planted in its own scratch) must be refused before anything
-/// reads it. The spelling is checked first, against the directory as sent
-/// and as it resolved before the guest ran
-/// ([`bookclerk_plugin_abi::validate_fetched_paths`]), then each path is
-/// resolved on disk and must land under that pinned root. A guest that
-/// swaps the folder for a link after the root was pinned only makes its
-/// files resolve elsewhere, and so be refused.
-///
-/// # Arguments
-///
-/// * `plain` - The validated reply; its paths are replaced by the resolved
-///   ones.
-/// * `cache_dir` - The `cacheDir` the host sent with the fetch.
-/// * `root` - Where `cache_dir` resolved before the guest was asked
-///   ([`prepare_fetch_dir`]).
-///
-/// # Errors
-///
-/// Returns a message naming the first file that is outside the cache
-/// directory, cannot be resolved, or is not a regular file.
-pub(crate) async fn confine_fetched_files(
-    plain: &mut bookclerk_plugin_abi::PlainFetch,
-    cache_dir: &std::path::Path,
-    root: &std::path::Path,
-) -> std::result::Result<(), String> {
-    bookclerk_plugin_abi::validate_fetched_paths(plain, &[cache_dir, root])
-        .map_err(|e| e.to_string())?;
-    for (index, file) in plain.files.iter_mut().enumerate() {
-        let resolved = tokio::fs::canonicalize(&file.path)
-            .await
-            .map_err(|e| format!("fetched file {index} cannot be resolved: {e}"))?;
-        if !resolved.starts_with(root) || resolved == root {
-            return Err(format!(
-                "fetched file {index} resolves outside the fetch's cache directory"
-            ));
-        }
-        let meta = tokio::fs::metadata(&resolved)
-            .await
-            .map_err(|e| format!("fetched file {index} cannot be read: {e}"))?;
-        if !meta.is_file() {
-            return Err(format!("fetched file {index} is not a regular file"));
-        }
-        file.path = resolved.display().to_string();
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2368,70 +2323,122 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetched_files_must_resolve_inside_the_cache_dir() {
+    async fn fetched_files_move_out_of_the_guests_reach() {
+        use super::super::fetched_files::take_fetched_files;
         let outside = tempfile::tempdir().unwrap();
         let secret = outside.path().join("secret");
         std::fs::write(&secret, b"host only").unwrap();
         let scratch = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
         let (cache, root) = prepare_fetch_dir(scratch.path()).await.unwrap();
         assert_eq!(cache, scratch.path().join("fetch"));
-        std::fs::create_dir_all(cache.join("B0")).unwrap();
-        let whole = cache.join("B0/book.m4b");
-        std::fs::write(&whole, b"audio").unwrap();
-        let cover = cache.join("B0/cover.jpg");
-        std::fs::write(&cover, b"jpg").unwrap();
-
-        let mut ok = reply(&whole, &cover.display().to_string());
-        confine_fetched_files(&mut ok, &cache, &root).await.unwrap();
         assert_eq!(root, std::fs::canonicalize(&cache).unwrap());
-        assert!(ok
+        let write = |name: &str, bytes: &[u8]| {
+            let path = cache.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+
+        // A good reply: both files move into the work directory, keep their
+        // names and bytes, and leave the guest's scratch.
+        let whole = write("B0/book.m4b", b"audio");
+        let cover = write("B0/cover.jpg", b"jpg");
+        let mut ok = reply(&whole, &cover.display().to_string());
+        take_fetched_files(&mut ok, &cache, &root, work.path())
+            .await
+            .unwrap();
+        for (file, (name, bytes)) in ok
             .files
             .iter()
-            .all(|f| std::path::Path::new(&f.path).starts_with(&root)));
+            .zip([("book.m4b", &b"audio"[..]), ("cover.jpg", &b"jpg"[..])])
+        {
+            let path = std::path::Path::new(&file.path);
+            assert!(path.starts_with(work.path()), "{}", path.display());
+            assert_eq!(path.file_name().unwrap(), name);
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+        assert!(!whole.exists() && !cover.exists());
 
+        // Two entries naming one file share one host copy.
+        let whole = write("B0/book.m4b", b"audio");
+        let mut twice = reply(&whole, &whole.display().to_string());
+        take_fetched_files(&mut twice, &cache, &root, work.path())
+            .await
+            .unwrap();
+        assert_eq!(twice.files[0].path, twice.files[1].path);
+
+        // The resolved spelling of the directory is accepted too.
+        let whole = write("B0/book.m4b", b"audio");
+        let resolved = root.join("B0/book.m4b");
+        let mut spelled = reply(&whole, &resolved.display().to_string());
+        spelled.files.truncate(1);
+        spelled.files[0].path = resolved.display().to_string();
+        take_fetched_files(&mut spelled, &cache, &root, work.path())
+            .await
+            .unwrap();
+        assert!(std::path::Path::new(&spelled.files[0].path).starts_with(work.path()));
+
+        // A path outside the folder is refused by its spelling.
+        let whole = write("B0/book.m4b", b"audio");
         let mut named = reply(&whole, &secret.display().to_string());
-        let err = confine_fetched_files(&mut named, &cache, &root)
+        let err = take_fetched_files(&mut named, &cache, &root, work.path())
+            .await
+            .unwrap_err();
+        assert!(err.contains("fetched file 1"), "{err}");
+
+        let whole = write("B0/book.m4b", b"audio");
+        let mut directory = reply(&whole, &cache.join("B0").display().to_string());
+        let err = take_fetched_files(&mut directory, &cache, &root, work.path())
+            .await
+            .unwrap_err();
+        assert!(err.contains("regular file"), "{err}");
+
+        let whole = write("B0/book.m4b", b"audio");
+        let mut missing = reply(&whole, &cache.join("B0/none.jpg").display().to_string());
+        let err = take_fetched_files(&mut missing, &cache, &root, work.path())
             .await
             .unwrap_err();
         assert!(err.contains("fetched file 1"), "{err}");
 
         #[cfg(unix)]
         {
+            // A link as the file: never followed, and the host file stays.
+            let whole = write("B0/book.m4b", b"audio");
             let link = cache.join("B0/link.jpg");
             std::os::unix::fs::symlink(&secret, &link).unwrap();
             let mut linked = reply(&whole, &link.display().to_string());
-            let err = confine_fetched_files(&mut linked, &cache, &root)
+            let err = take_fetched_files(&mut linked, &cache, &root, work.path())
                 .await
                 .unwrap_err();
-            assert!(err.contains("outside"), "{err}");
-        }
+            assert!(err.contains("regular file"), "{err}");
+            assert_eq!(std::fs::read(&secret).unwrap(), b"host only");
 
-        let mut directory = reply(&whole, &cache.join("B0").display().to_string());
-        let err = confine_fetched_files(&mut directory, &cache, &root)
-            .await
-            .unwrap_err();
-        assert!(err.contains("regular file"), "{err}");
-
-        let mut missing = reply(&whole, &cache.join("B0/none.jpg").display().to_string());
-        let err = confine_fetched_files(&mut missing, &cache, &root)
-            .await
-            .unwrap_err();
-        assert!(err.contains("cannot be resolved"), "{err}");
-
-        // A guest that swaps the whole folder for a link to a host folder
-        // after the root was pinned: its files now resolve outside the root.
-        #[cfg(unix)]
-        {
+            // A link as a folder above the file.
+            let _ = write("B0/book.m4b", b"audio");
             std::fs::write(outside.path().join("book.m4b"), b"host audio").unwrap();
+            std::os::unix::fs::symlink(outside.path(), cache.join("L")).unwrap();
+            let through = cache.join("L/book.m4b");
+            let mut through = reply(&through, &through.display().to_string());
+            through.files.truncate(1);
+            let err = take_fetched_files(&mut through, &cache, &root, work.path())
+                .await
+                .unwrap_err();
+            assert!(err.contains("link"), "{err}");
+            assert!(outside.path().join("book.m4b").exists());
+
+            // A guest that swaps the whole folder for a link to a host
+            // folder after the root was pinned.
             std::fs::rename(&cache, scratch.path().join("moved")).unwrap();
             std::os::unix::fs::symlink(outside.path(), &cache).unwrap();
             let swapped = cache.join("book.m4b");
             let mut swapped = reply(&swapped, &swapped.display().to_string());
             swapped.files.truncate(1);
-            let err = confine_fetched_files(&mut swapped, &cache, &root)
+            let err = take_fetched_files(&mut swapped, &cache, &root, work.path())
                 .await
                 .unwrap_err();
-            assert!(err.contains("outside"), "{err}");
+            assert!(err.contains("cannot be reached"), "{err}");
+            assert!(outside.path().join("book.m4b").exists());
             // And the next fetch refuses to start in a folder that is a link.
             let err = prepare_fetch_dir(scratch.path()).await.unwrap_err();
             assert!(err.contains("not a directory"), "{err}");

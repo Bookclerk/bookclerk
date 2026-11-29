@@ -48,6 +48,9 @@ zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# Fetched files are moved from folder handles (`openat` / `renameat`), never
+# by a path the guest can swap.
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

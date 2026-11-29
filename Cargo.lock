@@ -2447,6 +2447,7 @@ dependencies = [
  "futures",
  "hex",
  "libc",
+ "rustix 1.1.6",
  "sea-orm",
  "serde",
  "serde_json",

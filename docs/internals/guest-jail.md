@@ -48,11 +48,15 @@ an alias) —
 DRM (Adrm/CENC) is decrypted inside the Audible plugin before the host sees
 media. Guest `fetchTitle` lists its files by role (`part`, `whole`,
 `cover`, `catalogRecord`, `annotations`) and carries an optional `pdfUrl`.
-The host refuses a reply naming any file that does not resolve, symlinks
-followed, to a regular file inside the fetch's cache directory, so a guest
-cannot have the host copy a host file into storage. The host pins where that
-directory resolves before it asks the guest, so swapping the folder for a
-link only makes the reply's files resolve elsewhere and be refused. Catalog methods are on the
+The host refuses a reply naming any file that is not a regular file inside
+the fetch's cache directory, so a guest cannot have the host copy a host file
+into storage. The host pins where that directory resolves before it asks the
+guest, then reaches each file from a handle on that directory without
+following any link (`openat` with `O_NOFOLLOW` per folder on Unix, handles
+that open reparse points and refuse deletion on Windows). It moves each file
+from there into the acquire's work folder, which no guest is granted, and
+everything after reads only that copy. A guest still running after its reply
+cannot swap a checked file, or a folder above it, for a link to a host file. Catalog methods are on the
 Workers RPC wire for external guests. When an account is removed (Accounts
 page or `bookclerk library revoke-account`), the host first calls the guest's
 `revokeAccount` with the account's stored credentials so it can sign out at

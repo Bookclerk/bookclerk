@@ -5,6 +5,7 @@ mod declared_media;
 mod destination;
 mod destination_local;
 mod download_sink;
+mod fetched_files;
 pub(crate) mod integration;
 mod plugin_backups;
 mod plugin_migration_apply;

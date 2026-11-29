@@ -290,9 +290,9 @@ pub use limits::{
     MAX_WEBHOOK_PULL_BATCH, MAX_WEBHOOK_VISIBILITY_MS, PRODUCT_API_VERSION,
 };
 pub use media::{
-    check_record_kinds, decode_plain_fetch_bytes, encode_plain_fetch_bytes, media_support_is_empty,
-    same_media_support, validate_fetched_paths, validate_media_support, validate_plain_fetch,
-    FetchError, MediaError,
+    check_record_kinds, decode_plain_fetch_bytes, encode_plain_fetch_bytes, fetched_relative_name,
+    media_support_is_empty, same_media_support, validate_fetched_paths, validate_media_support,
+    validate_plain_fetch, FetchError, MediaError,
 };
 pub use metadata_files::{
     check_parse_params, check_record_against_dialect, check_render_against_dialect,

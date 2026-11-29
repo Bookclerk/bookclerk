@@ -342,12 +342,38 @@ pub fn validate_fetched_paths(
 ///
 /// # Returns
 ///
-/// `true` when `path` is absolute, holds no `.` or `..` component, and has
-/// every component of `dir` as a prefix plus at least one more.
+/// `true` when [`fetched_relative_name`] finds a name for `path` under `dir`.
 fn lexically_inside(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    fetched_relative_name(path, dir).is_some()
+}
+
+/// The part of a fetched file's path below the cache directory, when the
+/// path spells a plain name inside it.
+///
+/// This is the spelling check on its own, for code that opens the file
+/// relative to a handle on the directory instead of by its full path: it
+/// never touches the disk, and the name it returns has only normal
+/// components, so walking it from the directory cannot climb out.
+///
+/// # Arguments
+///
+/// * `path` - The guest's path (untrusted).
+/// * `dir` - The directory it must lie under; must be absolute.
+///
+/// # Returns
+///
+/// The relative name, with at least one component and every component a
+/// plain name (no root, prefix, `.` or `..`), or `None` when `path` is not
+/// absolute, holds a `.` or `..`, or does not start with every component of
+/// `dir` plus at least one more.
+#[must_use]
+pub fn fetched_relative_name(
+    path: &std::path::Path,
+    dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
     use std::path::Component;
     if !path.is_absolute() || !dir.is_absolute() {
-        return false;
+        return None;
     }
     // `components()` drops a lone `.` in the middle of a path, so look at
     // the spelling for it too.
@@ -359,15 +385,18 @@ fn lexically_inside(path: &std::path::Path, dir: &std::path::Path) -> bool {
             .components()
             .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
     {
-        return false;
+        return None;
     }
     let mut rest = path.components();
     for want in dir.components() {
         if rest.next() != Some(want) {
-            return false;
+            return None;
         }
     }
-    rest.next().is_some()
+    let name: std::path::PathBuf = rest.collect();
+    let plain = name.components().next().is_some()
+        && name.components().all(|c| matches!(c, Component::Normal(_)));
+    plain.then_some(name)
 }
 
 /// Decodes an unpacked single-segment Cap'n Proto message whose root is a
@@ -658,6 +687,25 @@ mod tests {
         assert_eq!(
             validate_fetched_paths(&fetch(&in_resolved), &[dir]),
             Err(FetchError::OutsideCacheDir { index: 1 })
+        );
+    }
+
+    #[test]
+    fn a_fetched_relative_name_has_only_plain_components() {
+        let abs = |path: &str| format!("{}{path}", if cfg!(windows) { "C:" } else { "" });
+        let dir_spelling = abs("/scratch/fetch");
+        let dir = std::path::Path::new(&dir_spelling);
+        let name = |path: &str| fetched_relative_name(std::path::Path::new(&abs(path)), dir);
+        assert_eq!(
+            name("/scratch/fetch/B0/book.m4b"),
+            Some(std::path::PathBuf::from("B0").join("book.m4b"))
+        );
+        assert_eq!(name("/scratch/fetch"), None);
+        assert_eq!(name("/scratch/fetch/../fetch/c.jpg"), None);
+        assert_eq!(name("/scratch/fetchx/c.jpg"), None);
+        assert_eq!(
+            fetched_relative_name(std::path::Path::new("rel/c.jpg"), dir),
+            None
         );
     }
 }

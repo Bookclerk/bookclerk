@@ -15,11 +15,16 @@
 //! - [`validate_fetched_paths`] accepts the reply exactly when every path,
 //!   with repeated slashes folded, starts with `/c/`, has a non-empty
 //!   segment after it, and has no `.` or `..` segment;
+//! - [`fetched_relative_name`] finds a name for a path exactly when that
+//!   path passes the same rule, and the name it finds is the non-empty
+//!   segments after `/c/`, each a plain name, which the host walks from its
+//!   handle on the cache directory;
 //! - an accepted reply re-encodes, decodes back equal, and is accepted again.
 
 use bookclerk_plugin_abi::{
-    decode_plain_fetch_bytes, encode_plain_fetch_bytes, validate_fetched_paths,
-    validate_plain_fetch, FetchedFileRole, MediaKind, MediaSupport, PlainFetch, WorkKind,
+    decode_plain_fetch_bytes, encode_plain_fetch_bytes, fetched_relative_name,
+    validate_fetched_paths, validate_plain_fetch, FetchedFileRole, MediaKind, MediaSupport,
+    PlainFetch, WorkKind,
 };
 
 /// Largest input worth decoding; real replies are far smaller.
@@ -54,15 +59,21 @@ fn keeps_every_rule(fetch: &PlainFetch) -> bool {
 /// The cache directory every input's paths are checked against.
 const CACHE_DIR: &str = "/c";
 
-/// The path rule restated over the spelling: true when `path` lies inside
-/// [`CACHE_DIR`].
-fn inside_cache_dir(path: &str) -> bool {
+/// `path` with every run of `/` folded into one.
+fn fold_slashes(path: &str) -> String {
     let mut folded = String::with_capacity(path.len());
     for ch in path.chars() {
         if !(ch == '/' && folded.ends_with('/')) {
             folded.push(ch);
         }
     }
+    folded
+}
+
+/// The path rule restated over the spelling: true when `path` lies inside
+/// [`CACHE_DIR`].
+fn inside_cache_dir(path: &str) -> bool {
+    let folded = fold_slashes(path);
     if folded
         .split(['/', '\\'])
         .any(|seg| seg == "." || seg == "..")
@@ -108,6 +119,37 @@ pub fn check(data: &[u8]) {
         expected_confined(&fetch),
         "path confinement disagrees with the oracle: {confined:?}"
     );
+    if !cfg!(windows) {
+        for file in &fetch.files {
+            let name = fetched_relative_name(
+                std::path::Path::new(&file.path),
+                std::path::Path::new(CACHE_DIR),
+            );
+            assert_eq!(
+                name.is_some(),
+                inside_cache_dir(&file.path),
+                "the relative name disagrees with the oracle: {:?}",
+                file.path
+            );
+            if let Some(name) = name {
+                let folded = fold_slashes(&file.path);
+                let expected: Vec<&str> = folded
+                    .strip_prefix("/c/")
+                    .unwrap_or_default()
+                    .split('/')
+                    .filter(|seg| !seg.is_empty())
+                    .collect();
+                let found: Vec<&str> = name
+                    .components()
+                    .map(|c| match c {
+                        std::path::Component::Normal(part) => part.to_str().unwrap_or(""),
+                        other => panic!("a relative name holds {other:?}"),
+                    })
+                    .collect();
+                assert_eq!(found, expected, "the relative name is the rest of the path");
+            }
+        }
+    }
     if verdict.is_ok() {
         let bytes = encode_plain_fetch_bytes(&fetch)
             .unwrap_or_else(|err| panic!("an accepted reply must encode: {err}"));
