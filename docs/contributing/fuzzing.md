@@ -93,8 +93,6 @@ boundary extends it.
 | `throttle_reason` | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal | `bookclerk-storefront::is_throttle_reason` |
 | `graphicaudio_catalog` | GraphicAudio product pages, which the `graphicaudio` guest turns into catalog records (credits, synopsis, ISBN, running time, price, audio sample) for title dialogs, the listing pool and the demo seed | `bookclerk-plugin-source-graphicaudio::parse_product_detail` |
 | `chirp_catalog_detail` | Chirp's answers to a title detail query, which the `chirp` guest turns into a catalog record whose audio sample the host downloads for title dialogs | `bookclerk-plugin-source-chirp::audiobook_detail_record` |
-| `smtp_session` | What the `email` guest reads from the operator's mail server (replies, multiline replies, EHLO capabilities, the STARTTLS answer) and the address documents and `to` setting it sends to | `bookclerk-plugin-notifier-email::smtp` (`read_reply`, `Session`, `parse_address`, `parse_recipients`) |
-| `checker_answers` | What the `email` guest's deliverability check reads from Postmark's spam check, Cloudflare's DNS-over-HTTPS resolver and mail-tester.com | `bookclerk-plugin-notifier-email::deliverability` (`parse_spamcheck`, `parse_doh_txt`, `parse_mail_tester`) |
 | `plan_authz` | Scan and acquire requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them | `bookclerk-library::control_plane::plan_scan` / `plan_acquire` |
 | `clerk_authorization` | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person | `bookclerk-node-proto::parse_clerk_authorization` |
 | `clerk_authorize` | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem` |
@@ -1231,34 +1229,6 @@ only that. The others check:
   Seeds named after a step (`append-*`, `replace-*`, `complete-*`,
   `startover-*`, `retry-*`, `fail-*`) must take it. The shared oracle is
   `fuzz/oracles/download_resume.rs`, replayed from `bookclerk-plugin-sdk`.
-- **`checker_answers`**: byte 0 modulo 3 picks Postmark's spam check (0),
-  a DNS-over-HTTPS TXT answer (1) or a mail-tester result (2); the rest is
-  the answer body. A spam check is read exactly when it is a JSON object
-  with `"success": true` and a finite score; it keeps at most 64 rules,
-  each named only with a word from the report table, and its findings
-  never carry `skipped` advice. A DNS answer is read exactly when its
-  `Status` is 0 or 3, with one record per TXT answer among the first 64,
-  none longer than its data, and SPF and DMARC verdicts that name only the
-  DNS check. A mail-tester answer with `"access": false` is refused, one
-  with `"status": false` waits, and a read mark lies in 0 to 10 with at
-  most 24 findings and a check that links the report page. Merged advice
-  stays within its cap. The shared oracle is
-  `fuzz/oracles/checker_answers.rs`, replayed from
-  `bookclerk-plugin-notifier-email`.
-- **`smtp_session`**: byte 0 picks the case. A server's byte stream is
-  read reply by reply against the oracle's own line splitter, which must
-  agree on every prefix (incomplete, refused, or the same code, lines and
-  length), and each reply drives a session in one of the three security
-  modes. Every write is ASCII ending in CRLF with no bare CR or LF in a
-  command; only `EHLO` and `STARTTLS` go out before TLS when the mode
-  needs it; `AUTH` and the password go out only over TLS; `MAIL`, `RCPT`
-  and `DATA` keep the protocol's order; the payload is the dot-stuffed
-  message; and the session ends at most once. An address document is
-  accepted exactly when the oracle's own address rules accept its one
-  `email` field, and the saved document parses back unchanged; the `to`
-  setting yields at most 10 valid addresses without repeats. The shared
-  oracle is `fuzz/oracles/smtp_session.rs`, replayed from
-  `bookclerk-plugin-notifier-email`.
 - **`throttle_reason`**: restates the throttle words byte by byte. Refusal
   text is a throttle exactly when it contains `throttl`, `rate limit`,
   `rate-limit`, `ratelimit`, `too many requests` or `429`, ignoring ASCII
@@ -2403,6 +2373,50 @@ Standard Webhooks reference secret is joined from two parts).
   seconds; a date counts exactly when `toUTCString` prints it back
   unchanged (IMF-fixdate with the right weekday). The wait is capped at
   one hour and never negative.
+
+### Email notifier guest
+
+The `email` notifier reads the operator's mail server's replies, a
+patron's address document and the `to` setting, and its deliverability
+check reads answers from Postmark's spam check, Cloudflare's
+DNS-over-HTTPS resolver and mail-tester.com, in
+`crates/bookclerk-plugins/optional/notifier-email/src/smtp.ts` and
+`src/deliverability.ts`. Its `test/fuzz.test.ts` replays
+`fuzz/smtp_session/` and `fuzz/checker_answers/` (the seeds of the native
+guest's cargo-fuzz targets, which it replaced) and runs seeded byte
+mutations in `npm test` (the `workerd_guests` check); `FUZZ_SEED` and
+`FUZZ_ITERATIONS` pick another run. The parity suite,
+`test/vectors.test.ts`, also checks every answer against the one the
+native guest gave, from `test/fixtures/rust-vectors.json`.
+
+- **SMTP replies, sessions and addresses** (`readReply`, `Session`,
+  `parseAddress` and `parseRecipients`), corpus `fuzz/smtp_session/`. Byte
+  0 picks the case. A server's byte stream is read reply by reply against
+  the oracle's own line splitter, which must agree on every reply
+  (incomplete, refused, or the same code, lines and length), and each
+  reply drives a session in one of the three security modes. Every write
+  is ASCII ending in CRLF with no bare CR or LF in a command; only `EHLO`
+  and `STARTTLS` go out before TLS when the mode needs it; `AUTH` and the
+  password go out only over TLS; `MAIL`, `RCPT` and `DATA` keep the
+  protocol's order; the payload is the dot-stuffed message; and the
+  session ends at most once. An address document is accepted exactly when
+  the oracle's own address rules accept its one `email` field, and the
+  saved document parses back unchanged; the `to` setting yields at most 10
+  valid addresses without repeats.
+- **Checker answers** (`parseSpamcheck`, `parseDohTxt` and
+  `parseMailTester`), corpus `fuzz/checker_answers/`. Byte 0 modulo 3
+  picks Postmark's spam check (0), a DNS-over-HTTPS TXT answer (1) or a
+  mail-tester result (2); the rest is the answer body. A spam check is
+  read exactly when it is a JSON object with `"success": true` and a
+  finite score; it keeps at most 64 rules, each named only with a word
+  from the report, and its findings never carry `skipped` advice. A DNS
+  answer is read exactly when its `Status` is 0 or 3, with one record per
+  TXT answer among the first 64, none longer than its data, and SPF and
+  DMARC verdicts that name only the DNS check. A mail-tester answer with
+  `"access": false` or that is not JSON is refused, one with
+  `"status": false` waits, and a read mark lies in 0 to 10 with at most 24
+  findings and a check that links the report page. Merged advice stays
+  within its cap.
 
 ### Metadata file dialect guests
 

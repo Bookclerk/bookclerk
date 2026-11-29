@@ -1,0 +1,5429 @@
+{
+  "addresses": [
+    {
+      "address": {
+        "ok": {
+          "addressJson": "{\"email\":\"a@example.com\"}",
+          "email": "a@example.com"
+        }
+      },
+      "input": "{\"email\":\"a@example.com\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address has a field other than email"
+        }
+      },
+      "input": "{\"email\":\"A@EXAMPLE.com\",\"x\":1}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not a JSON object"
+        }
+      },
+      "input": "[1]",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not JSON"
+        }
+      },
+      "input": "nope",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address needs an email"
+        }
+      },
+      "input": "{\"email\":5}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address needs an email"
+        }
+      },
+      "input": "{}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "address": {
+        "ok": {
+          "addressJson": "{\"email\":\"b@example.com\"}",
+          "email": "b@example.com"
+        }
+      },
+      "input": "{\"email\":\"a@example.com\",\"email\":\"b@example.com\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not a JSON object"
+        }
+      },
+      "input": "null",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is longer than 4096 bytes"
+        }
+      },
+      "input": "{\"email\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is longer than 254 characters"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the email address is not an email address this notifier can send to"
+        }
+      },
+      "input": "{\"email\":\"a@example.com\\r\\nRCPT TO:<b@example.com>\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "address": {
+        "ok": {
+          "addressJson": "{\"email\":\"a@example.com\"}",
+          "email": "a@example.com"
+        }
+      },
+      "input": "{\"email\":\"x\",\"email\":\"a@example.com\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address has a field other than email"
+        }
+      },
+      "input": "{\"email\":\"a@example.com\",\"name\":\"x\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the email address is not an email address this notifier can send to"
+        }
+      },
+      "input": "{\"email\":\"jürgen@bücher.example\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the email address does not end in a host name"
+        }
+      },
+      "input": "{\"email\":\"a@[127.0.0.1]\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the email address does not end in a host name"
+        }
+      },
+      "input": "{\"email\":\"a@1.2.3.4\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "address": {
+        "ok": {
+          "addressJson": "{\"email\":\"Pat.Lee+books@mail.example.com\"}",
+          "email": "Pat.Lee+books@mail.example.com"
+        }
+      },
+      "input": "{\"email\":\" Pat.Lee+books@Mail.Example.COM \"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the email address is not an email address this notifier can send to"
+        }
+      },
+      "input": "{\"email\":\"\\\"a b\\\"@example.com\"}",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 1 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not JSON"
+        }
+      },
+      "input": "a@example.com, nope",
+      "recipients": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 2 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "address": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not JSON"
+        }
+      },
+      "input": "ops@example.com, OnCall@Example.com;ops@example.com\n c@example.org",
+      "recipients": {
+        "ok": [
+          "ops@example.com",
+          "OnCall@example.com",
+          "c@example.org"
+        ]
+      }
+    }
+  ],
+  "answers": [
+    {
+      "body": "<html>",
+      "kind": 1,
+      "name": "doh_html.bin",
+      "out": {
+        "dns": {
+          "advice": [],
+          "check": {
+            "outcome": "skipped",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "Not run: the answer is not JSON."
+          }
+        },
+        "records": {
+          "error": "the answer is not JSON"
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":3}",
+      "kind": 1,
+      "name": "doh_nxdomain.bin",
+      "out": {
+        "dns": {
+          "advice": [
+            {
+              "detail": "Receivers check SPF to see which servers may send for example.com. Add a TXT record at example.com from your mail provider's setup guide, such as v=spf1 include:<your provider> -all.",
+              "outcome": "failed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish an SPF record for example.com"
+            },
+            {
+              "detail": "Gmail, Yahoo and Outlook trust mail more from domains with DMARC. Add a TXT record at _dmarc.example.com, starting with v=DMARC1; p=none; and tighten p= once reports look clean.",
+              "outcome": "warning",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish a DMARC policy for example.com"
+            }
+          ],
+          "check": {
+            "outcome": "failed",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "SPF: missing or broken. DMARC: missing or incomplete. DKIM is checked on a delivered message (mail-tester)."
+          }
+        },
+        "records": {
+          "ok": []
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":2}",
+      "kind": 1,
+      "name": "doh_servfail.bin",
+      "out": {
+        "dns": {
+          "advice": [],
+          "check": {
+            "outcome": "skipped",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "Not run: the DNS lookup failed."
+          }
+        },
+        "records": {
+          "error": "the DNS lookup failed"
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":0,\"Answer\":[{\"type\":16,\"data\":\"\\\"v=spf1 include:_spf.example.net \\\" \\\"-all\\\"\"},{\"type\":5,\"data\":\"cname.\"},{\"type\":16,\"data\":\"\\\"say \\\\\\\"hi\\\\\\\"\\\"\"}]}",
+      "kind": 1,
+      "name": "doh_spf.bin",
+      "out": {
+        "dns": {
+          "advice": [
+            {
+              "detail": "Its policy ends in -all, so other servers can't pass as example.com.",
+              "outcome": "passed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "example.com has an SPF record"
+            },
+            {
+              "detail": "Gmail, Yahoo and Outlook trust mail more from domains with DMARC. Add a TXT record at _dmarc.example.com, starting with v=DMARC1; p=none; and tighten p= once reports look clean.",
+              "outcome": "warning",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish a DMARC policy for example.com"
+            }
+          ],
+          "check": {
+            "outcome": "warning",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "SPF: found. DMARC: missing or incomplete. DKIM is checked on a delivered message (mail-tester)."
+          }
+        },
+        "records": {
+          "ok": [
+            "v=spf1 include:_spf.example.net -all",
+            "say \"hi\""
+          ]
+        }
+      }
+    },
+    {
+      "body": "{\"status\":false,\"access\":false}",
+      "kind": 2,
+      "name": "mt_no_credits.bin",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": null,
+          "service": "mail-tester.com",
+          "summary": "Not run: mail-tester.com refused the test; check the account name and its credits."
+        }
+      }
+    },
+    {
+      "body": "{\"mark\":\"-1.5\"}",
+      "kind": 2,
+      "name": "mt_points_off.bin",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "warning",
+          "reportUrl": "https://www.mail-tester.com/acct-tok",
+          "service": "mail-tester.com",
+          "summary": "The delivered message scores 8.5 out of 10."
+        }
+      }
+    },
+    {
+      "body": "{\"status\":true,\"mark\":8.5,\"signature\":{\"title\":\"Authenticated\",\"statusClass\":\"warning\",\"subtests\":{\"dkim\":{\"title\":\"Not signed with DKIM\",\"statusClass\":\"failure\"}}},\"blacklists\":{\"list\":[{\"title\":\"Listed on Example BL\",\"statusClass\":\"failure\"}]}}",
+      "kind": 2,
+      "name": "mt_ready.bin",
+      "out": {
+        "advice": [
+          {
+            "detail": "mail-tester.com flagged this on the delivered message; its report explains the fix.",
+            "outcome": "failed",
+            "sources": [
+              "mail-tester.com"
+            ],
+            "title": "Listed on Example BL"
+          },
+          {
+            "detail": "mail-tester.com flagged this on the delivered message; its report explains the fix.",
+            "outcome": "warning",
+            "sources": [
+              "mail-tester.com"
+            ],
+            "title": "Authenticated"
+          },
+          {
+            "detail": "mail-tester.com flagged this on the delivered message; its report explains the fix.",
+            "outcome": "failed",
+            "sources": [
+              "mail-tester.com"
+            ],
+            "title": "Not signed with DKIM"
+          }
+        ],
+        "check": {
+          "outcome": "warning",
+          "reportUrl": "https://www.mail-tester.com/acct-tok",
+          "service": "mail-tester.com",
+          "summary": "The delivered message scores 8.5 out of 10."
+        }
+      }
+    },
+    {
+      "body": "{\"title\":\"Mail not found.\",\"mark\":0,\"status\":false,\"access\":true}",
+      "kind": 2,
+      "name": "mt_waiting.bin",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": "https://www.mail-tester.com/acct-tok",
+          "service": "mail-tester.com",
+          "summary": "The test message had not reached mail-tester.com in time. Open the report later, or check that the server delivers to outside addresses."
+        }
+      }
+    },
+    {
+      "body": "{\"status\":true,\"mark\":0}",
+      "kind": 2,
+      "name": "mt_zero.bin",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "failed",
+          "reportUrl": "https://www.mail-tester.com/acct-tok",
+          "service": "mail-tester.com",
+          "summary": "The delivered message scores 0.0 out of 10."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":true,\"score\":\"0.8\",\"rules\":[{\"score\":\"0.8\",\"description\":\"No valid author signature and domain not in DNS\"},{\"score\":\"0.0\",\"description\":\"BODY: HTML included in message\"}],\"report\":\" pts rule                   description\\n---- ---------------------- ----------------\\n 0.8 DKIM_ADSP_NXDOMAIN     No valid author signature and domain not in DNS\\n 0.0 HTML_MESSAGE           BODY: HTML included in message\\n\"}",
+      "kind": 0,
+      "name": "postmark_clean.bin",
+      "out": {
+        "advice": [
+          {
+            "detail": "SpamAssassin finds nothing in the wording or layout that looks like spam.",
+            "outcome": "passed",
+            "sources": [
+              "Postmark spam check"
+            ],
+            "title": "The message content scores well"
+          }
+        ],
+        "check": {
+          "outcome": "passed",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "SpamAssassin scores the content 0.0 (under 5 passes, under 2 is good)."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":true,\"score\":\"NaN\"}",
+      "kind": 0,
+      "name": "postmark_nan.bin",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "Not run: the answer has no score."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":false,\"message\":\"bad\"}",
+      "kind": 0,
+      "name": "postmark_refused.bin",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "Not run: the service refused the message."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":true,\"score\":\"3.3\",\"rules\":[{\"score\":\"2.5\",\"description\":\"Message is all caps\"},{\"score\":\"0.8\",\"description\":\"Unsigned\"}],\"report\":\" 0.0 EXTRA a rule the JSON omits\\n 0.8 DKIM_ADSP_ALL Unsigned\\n 2.5 ALL_CAPS Message is all caps\\n\"}",
+      "kind": 0,
+      "name": "postmark_shuffled.bin",
+      "out": {
+        "advice": [
+          {
+            "detail": "SpamAssassin adds 2.5 points for this (rule ALL_CAPS). If the message's From name or wording triggers it, change them in the plugin's settings; otherwise report it as a Bookclerk bug.",
+            "outcome": "failed",
+            "sources": [
+              "Postmark spam check"
+            ],
+            "title": "Message is all caps"
+          }
+        ],
+        "check": {
+          "outcome": "warning",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "SpamAssassin scores the content 2.5 (under 5 passes, under 2 is good)."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":true,\"score\":\"0.25\",\"rules\":[]}",
+      "kind": 0,
+      "name": "hand",
+      "out": {
+        "advice": [
+          {
+            "detail": "SpamAssassin finds nothing in the wording or layout that looks like spam.",
+            "outcome": "passed",
+            "sources": [
+              "Postmark spam check"
+            ],
+            "title": "The message content scores well"
+          }
+        ],
+        "check": {
+          "outcome": "passed",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "SpamAssassin scores the content -0.0 (under 5 passes, under 2 is good)."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":true,\"score\":\"6.5\",\"rules\":[{\"score\":\"2.5\",\"description\":\"HTML only\"},{\"score\":\"0.8\",\"description\":\"DKIM bad\"},{\"score\":\"1.2\",\"description\":\"Long description wrapped onto lines\"},{\"score\":\"2.5\",\"description\":\"Other\"}],\"report\":\"pts rule name description\\n---- ---------------------- --------\\n 2.5 HTML_ONLY HTML only\\n 0.8 DKIM_ADSP_NXDOMAIN DKIM bad\\n 1.2 LONG_DESC Long description\\n 2.5 OTHER_RULE Other\"}",
+      "kind": 0,
+      "name": "hand",
+      "out": {
+        "advice": [
+          {
+            "detail": "SpamAssassin adds 2.5 points for this (rule HTML_ONLY). If the message's From name or wording triggers it, change them in the plugin's settings; otherwise report it as a Bookclerk bug.",
+            "outcome": "failed",
+            "sources": [
+              "Postmark spam check"
+            ],
+            "title": "HTML only"
+          },
+          {
+            "detail": "SpamAssassin adds 1.2 points for this (rule LONG_DESC). If the message's From name or wording triggers it, change them in the plugin's settings; otherwise report it as a Bookclerk bug.",
+            "outcome": "warning",
+            "sources": [
+              "Postmark spam check"
+            ],
+            "title": "Long description wrapped onto lines"
+          },
+          {
+            "detail": "SpamAssassin adds 2.5 points for this (rule OTHER_RULE). If the message's From name or wording triggers it, change them in the plugin's settings; otherwise report it as a Bookclerk bug.",
+            "outcome": "failed",
+            "sources": [
+              "Postmark spam check"
+            ],
+            "title": "Other"
+          }
+        ],
+        "check": {
+          "outcome": "failed",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "SpamAssassin scores the content 6.2 (under 5 passes, under 2 is good)."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":true,\"score\":\"3\",\"rules\":[{\"score\":\"0.75\",\"description\":\"\"},{\"score\":\"-0.1\",\"description\":\"neg\"}],\"report\":\" 0.75 TIE_RULE x\\n\"}",
+      "kind": 0,
+      "name": "hand",
+      "out": {
+        "advice": [
+          {
+            "detail": "SpamAssassin adds 0.8 points for this (rule TIE_RULE). If the message's From name or wording triggers it, change them in the plugin's settings; otherwise report it as a Bookclerk bug.",
+            "outcome": "warning",
+            "sources": [
+              "Postmark spam check"
+            ],
+            "title": "TIE_RULE"
+          }
+        ],
+        "check": {
+          "outcome": "passed",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "SpamAssassin scores the content 0.7 (under 5 passes, under 2 is good)."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":false}",
+      "kind": 0,
+      "name": "hand",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "Not run: the service refused the message."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":true}",
+      "kind": 0,
+      "name": "hand",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "Not run: the answer has no score."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":true,\"score\":\"inf\"}",
+      "kind": 0,
+      "name": "hand",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "Not run: the answer has no score."
+        }
+      }
+    },
+    {
+      "body": "{\"success\":true,\"score\":1.05}",
+      "kind": 0,
+      "name": "hand",
+      "out": {
+        "advice": [
+          {
+            "detail": "SpamAssassin finds nothing in the wording or layout that looks like spam.",
+            "outcome": "passed",
+            "sources": [
+              "Postmark spam check"
+            ],
+            "title": "The message content scores well"
+          }
+        ],
+        "check": {
+          "outcome": "passed",
+          "reportUrl": null,
+          "service": "Postmark spam check",
+          "summary": "SpamAssassin scores the content -0.0 (under 5 passes, under 2 is good)."
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":0,\"Answer\":[{\"type\":16,\"data\":\"\\\"v=spf1 \\\" \\\"include:x -all\\\"\"},{\"type\":5,\"data\":\"cname\"}]}",
+      "kind": 1,
+      "name": "hand",
+      "out": {
+        "dns": {
+          "advice": [
+            {
+              "detail": "Its policy ends in -all, so other servers can't pass as example.com.",
+              "outcome": "passed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "example.com has an SPF record"
+            },
+            {
+              "detail": "Gmail, Yahoo and Outlook trust mail more from domains with DMARC. Add a TXT record at _dmarc.example.com, starting with v=DMARC1; p=none; and tighten p= once reports look clean.",
+              "outcome": "warning",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish a DMARC policy for example.com"
+            }
+          ],
+          "check": {
+            "outcome": "warning",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "SPF: found. DMARC: missing or incomplete. DKIM is checked on a delivered message (mail-tester)."
+          }
+        },
+        "records": {
+          "ok": [
+            "v=spf1 include:x -all"
+          ]
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":3}",
+      "kind": 1,
+      "name": "hand",
+      "out": {
+        "dns": {
+          "advice": [
+            {
+              "detail": "Receivers check SPF to see which servers may send for example.com. Add a TXT record at example.com from your mail provider's setup guide, such as v=spf1 include:<your provider> -all.",
+              "outcome": "failed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish an SPF record for example.com"
+            },
+            {
+              "detail": "Gmail, Yahoo and Outlook trust mail more from domains with DMARC. Add a TXT record at _dmarc.example.com, starting with v=DMARC1; p=none; and tighten p= once reports look clean.",
+              "outcome": "warning",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish a DMARC policy for example.com"
+            }
+          ],
+          "check": {
+            "outcome": "failed",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "SPF: missing or broken. DMARC: missing or incomplete. DKIM is checked on a delivered message (mail-tester)."
+          }
+        },
+        "records": {
+          "ok": []
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":2}",
+      "kind": 1,
+      "name": "hand",
+      "out": {
+        "dns": {
+          "advice": [],
+          "check": {
+            "outcome": "skipped",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "Not run: the DNS lookup failed."
+          }
+        },
+        "records": {
+          "error": "the DNS lookup failed"
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":0,\"Answer\":[{\"type\":16,\"data\":\"v=spf1 +all\"}]}",
+      "kind": 1,
+      "name": "hand",
+      "out": {
+        "dns": {
+          "advice": [
+            {
+              "detail": "It ends in +all, which lets any server send as this domain. End it in -all or ~all.",
+              "outcome": "failed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Tighten the SPF record for example.com"
+            },
+            {
+              "detail": "Gmail, Yahoo and Outlook trust mail more from domains with DMARC. Add a TXT record at _dmarc.example.com, starting with v=DMARC1; p=none; and tighten p= once reports look clean.",
+              "outcome": "warning",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish a DMARC policy for example.com"
+            }
+          ],
+          "check": {
+            "outcome": "failed",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "SPF: missing or broken. DMARC: missing or incomplete. DKIM is checked on a delivered message (mail-tester)."
+          }
+        },
+        "records": {
+          "ok": [
+            "v=spf1 +all"
+          ]
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":0,\"Answer\":[{\"type\":16,\"data\":\"v=spf1 a\"},{\"type\":16,\"data\":\"v=spf1 b\"}]}",
+      "kind": 1,
+      "name": "hand",
+      "out": {
+        "dns": {
+          "advice": [
+            {
+              "detail": "It has more than one record starting v=spf1, so receivers treat SPF as broken. Combine them into one.",
+              "outcome": "failed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Merge the SPF records for example.com"
+            },
+            {
+              "detail": "Gmail, Yahoo and Outlook trust mail more from domains with DMARC. Add a TXT record at _dmarc.example.com, starting with v=DMARC1; p=none; and tighten p= once reports look clean.",
+              "outcome": "warning",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish a DMARC policy for example.com"
+            }
+          ],
+          "check": {
+            "outcome": "failed",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "SPF: missing or broken. DMARC: missing or incomplete. DKIM is checked on a delivered message (mail-tester)."
+          }
+        },
+        "records": {
+          "ok": [
+            "v=spf1 a",
+            "v=spf1 b"
+          ]
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":0,\"Answer\":[{\"type\":16,\"data\":\"\\\"v=DMARC1; p=Reject\\\"\"},{\"type\":16,\"data\":\"\\\"a\\\\\\\"b\\\\\\\\c\\\"\"}]}",
+      "kind": 1,
+      "name": "hand",
+      "out": {
+        "dns": {
+          "advice": [
+            {
+              "detail": "Receivers check SPF to see which servers may send for example.com. Add a TXT record at example.com from your mail provider's setup guide, such as v=spf1 include:<your provider> -all.",
+              "outcome": "failed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish an SPF record for example.com"
+            },
+            {
+              "detail": "Its policy is p=reject.",
+              "outcome": "passed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "example.com has a DMARC policy"
+            }
+          ],
+          "check": {
+            "outcome": "failed",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "SPF: missing or broken. DMARC: found. DKIM is checked on a delivered message (mail-tester)."
+          }
+        },
+        "records": {
+          "ok": [
+            "v=DMARC1; p=Reject",
+            "a\"b\\c"
+          ]
+        }
+      }
+    },
+    {
+      "body": "{\"Status\":0,\"Answer\":[{\"type\":16,\"data\":\"V=DMARC1\"}]}",
+      "kind": 1,
+      "name": "hand",
+      "out": {
+        "dns": {
+          "advice": [
+            {
+              "detail": "Receivers check SPF to see which servers may send for example.com. Add a TXT record at example.com from your mail provider's setup guide, such as v=spf1 include:<your provider> -all.",
+              "outcome": "failed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "Publish an SPF record for example.com"
+            },
+            {
+              "detail": "A DMARC record is published.",
+              "outcome": "passed",
+              "sources": [
+                "DNS records"
+              ],
+              "title": "example.com has a DMARC policy"
+            }
+          ],
+          "check": {
+            "outcome": "failed",
+            "reportUrl": null,
+            "service": "DNS records",
+            "summary": "SPF: missing or broken. DMARC: found. DKIM is checked on a delivered message (mail-tester)."
+          }
+        },
+        "records": {
+          "ok": [
+            "V=DMARC1"
+          ]
+        }
+      }
+    },
+    {
+      "body": "{\"status\":false}",
+      "kind": 2,
+      "name": "hand",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": "https://www.mail-tester.com/acct-tok",
+          "service": "mail-tester.com",
+          "summary": "The test message had not reached mail-tester.com in time. Open the report later, or check that the server delivers to outside addresses."
+        }
+      }
+    },
+    {
+      "body": "{\"access\":false}",
+      "kind": 2,
+      "name": "hand",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": null,
+          "service": "mail-tester.com",
+          "summary": "Not run: mail-tester.com refused the test; check the account name and its credits."
+        }
+      }
+    },
+    {
+      "body": "{\"mark\":-1.5,\"a\":{\"statusClass\":\"failure\",\"title\":\"DKIM\"},\"b\":[{\"statusClass\":\"warning\",\"title\":\" Blocklist \"},{\"statusClass\":\"warning\",\"title\":\"DKIM\"}]}",
+      "kind": 2,
+      "name": "hand",
+      "out": {
+        "advice": [
+          {
+            "detail": "mail-tester.com flagged this on the delivered message; its report explains the fix.",
+            "outcome": "failed",
+            "sources": [
+              "mail-tester.com"
+            ],
+            "title": "DKIM"
+          },
+          {
+            "detail": "mail-tester.com flagged this on the delivered message; its report explains the fix.",
+            "outcome": "warning",
+            "sources": [
+              "mail-tester.com"
+            ],
+            "title": "Blocklist"
+          }
+        ],
+        "check": {
+          "outcome": "warning",
+          "reportUrl": "https://www.mail-tester.com/acct-tok",
+          "service": "mail-tester.com",
+          "summary": "The delivered message scores 8.5 out of 10."
+        }
+      }
+    },
+    {
+      "body": "{\"mark\":0}",
+      "kind": 2,
+      "name": "hand",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "failed",
+          "reportUrl": "https://www.mail-tester.com/acct-tok",
+          "service": "mail-tester.com",
+          "summary": "The delivered message scores 0.0 out of 10."
+        }
+      }
+    },
+    {
+      "body": "{\"mark\":\"9.0\"}",
+      "kind": 2,
+      "name": "hand",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "passed",
+          "reportUrl": "https://www.mail-tester.com/acct-tok",
+          "service": "mail-tester.com",
+          "summary": "The delivered message scores 9.0 out of 10."
+        }
+      }
+    },
+    {
+      "body": "{\"mark\":7.25,\"x\":{\"y\":{\"z\":{\"w\":{\"statusClass\":\"failure\",\"title\":\"deep\"}}}}}",
+      "kind": 2,
+      "name": "hand",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "warning",
+          "reportUrl": "https://www.mail-tester.com/acct-tok",
+          "service": "mail-tester.com",
+          "summary": "The delivered message scores 7.2 out of 10."
+        }
+      }
+    },
+    {
+      "body": "[]",
+      "kind": 2,
+      "name": "hand",
+      "out": {
+        "advice": [],
+        "check": {
+          "outcome": "skipped",
+          "reportUrl": null,
+          "service": "mail-tester.com",
+          "summary": "Not run: the answer has no mark."
+        }
+      }
+    }
+  ],
+  "compose": [
+    {
+      "footer": "Sent by your library at https://library.example.com/ with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Home <books>"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": "https://library.example.com/",
+        "link": "https://library.example.com/claim?t=a&b",
+        "notificationId": "n-7",
+        "notificationType": "invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nLibrary: Home <books>\n\nOpen your library: https://library.example.com/claim?t=a&b\n\n-- \nSent by your library at https://library.example.com/ with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "Bookclerk",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>Pat invited you.</p>\n<p>Use the link below.<br>  second line</p>\n<table cellpadding=\"4\">\n<tr><th align=\"left\">Library</th><td>Home &lt;books&gt;</td></tr>\n</table>\n<p><a href=\"https://library.example.com/claim?t=a&amp;b\">Open your library</a></p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Home <books>"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": "https://library.example.com/",
+        "link": "https://library.example.com/claim?t=a&b",
+        "notificationId": "n-7",
+        "notificationType": "invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library at https://library.example.com/ with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open Riverside Library",
+      "message": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Home <books>"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": "https://library.example.com/",
+        "link": "https://library.example.com/claim?t=a&b",
+        "notificationId": "n-7",
+        "notificationType": "invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nLibrary: Home <books>\n\nOpen Riverside Library: https://library.example.com/claim?t=a&b\n\n-- \nSent by your library at https://library.example.com/ with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "Riverside Library",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>Pat invited you.</p>\n<p>Use the link below.<br>  second line</p>\n<table cellpadding=\"4\">\n<tr><th align=\"left\">Library</th><td>Home &lt;books&gt;</td></tr>\n</table>\n<p><a href=\"https://library.example.com/claim?t=a&amp;b\">Open Riverside Library</a></p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Home <books>"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": "https://library.example.com/",
+        "link": "https://library.example.com/claim?t=a&b",
+        "notificationId": "n-7",
+        "notificationType": "invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library at https://library.example.com/ with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Home <books>"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": "https://library.example.com/",
+        "link": "https://library.example.com/claim?t=a&b",
+        "notificationId": "n-7",
+        "notificationType": "invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nLibrary: Home <books>\n\nOpen your library: https://library.example.com/claim?t=a&b\n\n-- \nSent by your library at https://library.example.com/ with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>Pat invited you.</p>\n<p>Use the link below.<br>  second line</p>\n<table cellpadding=\"4\">\n<tr><th align=\"left\">Library</th><td>Home &lt;books&gt;</td></tr>\n</table>\n<p><a href=\"https://library.example.com/claim?t=a&amp;b\">Open your library</a></p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Home <books>"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": "https://library.example.com/",
+        "link": "https://library.example.com/claim?t=a&b",
+        "notificationId": "n-7",
+        "notificationType": "invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library at https://library.example.com/ with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Home <books>"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": "https://library.example.com/",
+        "link": "https://library.example.com/claim?t=a&b",
+        "notificationId": "n-7",
+        "notificationType": "invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nLibrary: Home <books>\n\nOpen your library: https://library.example.com/claim?t=a&b\n\n-- \nSent by your library at https://library.example.com/ with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "  bookCLERK ",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>Pat invited you.</p>\n<p>Use the link below.<br>  second line</p>\n<table cellpadding=\"4\">\n<tr><th align=\"left\">Library</th><td>Home &lt;books&gt;</td></tr>\n</table>\n<p><a href=\"https://library.example.com/claim?t=a&amp;b\">Open your library</a></p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Home <books>"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": "https://library.example.com/",
+        "link": "https://library.example.com/claim?t=a&b",
+        "notificationId": "n-7",
+        "notificationType": "invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Invited by",
+            "value": " Alex "
+          },
+          {
+            "name": "Library",
+            "value": "Riverside"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": null,
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nLibrary: Riverside\n\nOpen your library: https://l.example/claim\n\nNew to Bookclerk?\nBookclerk is a home for audiobooks. It gathers the books bought from multiple audiobook storefronts into one library that runs on its owner's own computer. With your sign-in you can browse the shelves, listen in your browser and keep your own wishlist. It's free and open source.\nLearn more at bookclerk.app: https://bookclerk.app\n\n-- \nSent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "Bookclerk",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>Pat invited you.</p>\n<p>Use the link below.<br>  second line</p>\n<table cellpadding=\"4\">\n<tr><th align=\"left\">Library</th><td>Riverside</td></tr>\n</table>\n<p><a href=\"https://l.example/claim\">Open your library</a></p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Riverside"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": null,
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open Riverside Library",
+      "message": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Invited by",
+            "value": " Alex "
+          },
+          {
+            "name": "Library",
+            "value": "Riverside"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": null,
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nLibrary: Riverside\n\nOpen Riverside Library: https://l.example/claim\n\nNew to Bookclerk?\nBookclerk is a home for audiobooks. It gathers the books bought from multiple audiobook storefronts into one library that runs on its owner's own computer. With your sign-in you can browse the shelves, listen in your browser and keep your own wishlist. It's free and open source.\nLearn more at bookclerk.app: https://bookclerk.app\n\n-- \nSent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "Riverside Library",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Alex has invited you to Riverside Library</title></head>\n<body>\n<p>Pat invited you.</p>\n<p>Use the link below.<br>  second line</p>\n<table cellpadding=\"4\">\n<tr><th align=\"left\">Library</th><td>Riverside</td></tr>\n</table>\n<p><a href=\"https://l.example/claim\">Open Riverside Library</a></p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Riverside"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": null,
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "Alex has invited you to Riverside Library"
+      }
+    },
+    {
+      "footer": "Sent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Invited by",
+            "value": " Alex "
+          },
+          {
+            "name": "Library",
+            "value": "Riverside"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": null,
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nLibrary: Riverside\n\nOpen your library: https://l.example/claim\n\nNew to Bookclerk?\nBookclerk is a home for audiobooks. It gathers the books bought from multiple audiobook storefronts into one library that runs on its owner's own computer. With your sign-in you can browse the shelves, listen in your browser and keep your own wishlist. It's free and open source.\nLearn more at bookclerk.app: https://bookclerk.app\n\n-- \nSent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>Pat invited you.</p>\n<p>Use the link below.<br>  second line</p>\n<table cellpadding=\"4\">\n<tr><th align=\"left\">Library</th><td>Riverside</td></tr>\n</table>\n<p><a href=\"https://l.example/claim\">Open your library</a></p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Riverside"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": null,
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Invited by",
+            "value": " Alex "
+          },
+          {
+            "name": "Library",
+            "value": "Riverside"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": null,
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nLibrary: Riverside\n\nOpen your library: https://l.example/claim\n\nNew to Bookclerk?\nBookclerk is a home for audiobooks. It gathers the books bought from multiple audiobook storefronts into one library that runs on its owner's own computer. With your sign-in you can browse the shelves, listen in your browser and keep your own wishlist. It's free and open source.\nLearn more at bookclerk.app: https://bookclerk.app\n\n-- \nSent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "  bookCLERK ",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>Pat invited you.</p>\n<p>Use the link below.<br>  second line</p>\n<table cellpadding=\"4\">\n<tr><th align=\"left\">Library</th><td>Riverside</td></tr>\n</table>\n<p><a href=\"https://l.example/claim\">Open your library</a></p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [
+          {
+            "name": "Library",
+            "value": "Riverside"
+          }
+        ],
+        "html": null,
+        "libraryOrigin": null,
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<p>see https://l.example/claim</p>",
+        "libraryOrigin": "not a url",
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nOpen your library: https://l.example/claim\n\nNew to Bookclerk?\nBookclerk is a home for audiobooks. It gathers the books bought from multiple audiobook storefronts into one library that runs on its owner's own computer. With your sign-in you can browse the shelves, listen in your browser and keep your own wishlist. It's free and open source.\nLearn more at bookclerk.app: https://bookclerk.app\n\n-- \nSent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "Bookclerk",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>see https://l.example/claim</p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<p>see https://l.example/claim</p>",
+        "libraryOrigin": "not a url",
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open Riverside Library",
+      "message": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<p>see https://l.example/claim</p>",
+        "libraryOrigin": "not a url",
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nOpen Riverside Library: https://l.example/claim\n\nNew to Bookclerk?\nBookclerk is a home for audiobooks. It gathers the books bought from multiple audiobook storefronts into one library that runs on its owner's own computer. With your sign-in you can browse the shelves, listen in your browser and keep your own wishlist. It's free and open source.\nLearn more at bookclerk.app: https://bookclerk.app\n\n-- \nSent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "Riverside Library",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited to Riverside Library</title></head>\n<body>\n<p>see https://l.example/claim</p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<p>see https://l.example/claim</p>",
+        "libraryOrigin": "not a url",
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited to Riverside Library"
+      }
+    },
+    {
+      "footer": "Sent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<p>see https://l.example/claim</p>",
+        "libraryOrigin": "not a url",
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nOpen your library: https://l.example/claim\n\nNew to Bookclerk?\nBookclerk is a home for audiobooks. It gathers the books bought from multiple audiobook storefronts into one library that runs on its owner's own computer. With your sign-in you can browse the shelves, listen in your browser and keep your own wishlist. It's free and open source.\nLearn more at bookclerk.app: https://bookclerk.app\n\n-- \nSent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>see https://l.example/claim</p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<p>see https://l.example/claim</p>",
+        "libraryOrigin": "not a url",
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<p>see https://l.example/claim</p>",
+        "libraryOrigin": "not a url",
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\nOpen your library: https://l.example/claim\n\nNew to Bookclerk?\nBookclerk is a home for audiobooks. It gathers the books bought from multiple audiobook storefronts into one library that runs on its owner's own computer. With your sign-in you can browse the shelves, listen in your browser and keep your own wishlist. It's free and open source.\nLearn more at bookclerk.app: https://bookclerk.app\n\n-- \nSent by your library with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "  bookCLERK ",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<p>see https://l.example/claim</p>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<p>see https://l.example/claim</p>",
+        "libraryOrigin": "not a url",
+        "link": "https://l.example/claim",
+        "notificationId": "n-7",
+        "notificationType": "account_invite",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library at https://user@lib.example:8443/path with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<b>x</b>",
+        "libraryOrigin": " https://user@lib.example:8443/path ",
+        "link": null,
+        "notificationId": "n-7",
+        "notificationType": "test",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\n-- \nSent by your library at https://user@lib.example:8443/path with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "Bookclerk",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<b>x</b>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<b>x</b>",
+        "libraryOrigin": " https://user@lib.example:8443/path ",
+        "link": null,
+        "notificationId": "n-7",
+        "notificationType": "test",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library at https://user@lib.example:8443/path with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open Riverside Library",
+      "message": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<b>x</b>",
+        "libraryOrigin": " https://user@lib.example:8443/path ",
+        "link": null,
+        "notificationId": "n-7",
+        "notificationType": "test",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\n-- \nSent by your library at https://user@lib.example:8443/path with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "Riverside Library",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<b>x</b>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<b>x</b>",
+        "libraryOrigin": " https://user@lib.example:8443/path ",
+        "link": null,
+        "notificationId": "n-7",
+        "notificationType": "test",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library at https://user@lib.example:8443/path with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<b>x</b>",
+        "libraryOrigin": " https://user@lib.example:8443/path ",
+        "link": null,
+        "notificationId": "n-7",
+        "notificationType": "test",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\n-- \nSent by your library at https://user@lib.example:8443/path with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<b>x</b>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<b>x</b>",
+        "libraryOrigin": " https://user@lib.example:8443/path ",
+        "link": null,
+        "notificationId": "n-7",
+        "notificationType": "test",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    },
+    {
+      "footer": "Sent by your library at https://user@lib.example:8443/path with Bookclerk (https://bookclerk.app). This is an automatic message.",
+      "label": "Open your library",
+      "message": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<b>x</b>",
+        "libraryOrigin": " https://user@lib.example:8443/path ",
+        "link": null,
+        "notificationId": "n-7",
+        "notificationType": "test",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      },
+      "plain": "Pat invited you.\n\nUse the link below.\r\n  second line\n\n-- \nSent by your library at https://user@lib.example:8443/path with Bookclerk (https://bookclerk.app). This is an automatic message.\n",
+      "sender": "  bookCLERK ",
+      "simple": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>You&#39;re invited</title></head>\n<body>\n<b>x</b>\n</body></html>\n",
+      "worded": {
+        "alertAction": "none",
+        "fields": [],
+        "html": "<b>x</b>",
+        "libraryOrigin": " https://user@lib.example:8443/path ",
+        "link": null,
+        "notificationId": "n-7",
+        "notificationType": "test",
+        "sensitive": false,
+        "severity": "info",
+        "text": "Pat invited you.\n\nUse the link below.\r\n  second line  \n\n\n",
+        "title": "You're invited"
+      }
+    }
+  ],
+  "dates": [
+    {
+      "out": "Thu, 01 Jan 1970 00:00:00 +0000",
+      "secs": 0
+    },
+    {
+      "out": "Wed, 18 Nov 2026 11:06:40 +0000",
+      "secs": 1795000000
+    },
+    {
+      "out": "Wed, 31 Dec 1969 23:59:59 +0000",
+      "secs": -1
+    },
+    {
+      "out": "Tue, 29 Feb 2000 00:00:00 +0000",
+      "secs": 951782400
+    },
+    {
+      "out": "Fri, 01 Jan 2100 00:00:00 +0000",
+      "secs": 4102444800
+    },
+    {
+      "out": "Fri, 13 Feb 2009 23:31:30 +0000",
+      "secs": 1234567890
+    }
+  ],
+  "dotStuff": [
+    {
+      "in": "a\r\n.b\r\n",
+      "out": "a\r\n..b\r\n.\r\n"
+    },
+    {
+      "in": "no end",
+      "out": "no end\r\n.\r\n"
+    },
+    {
+      "in": ".x",
+      "out": "..x\r\n.\r\n"
+    },
+    {
+      "in": "",
+      "out": "\r\n.\r\n"
+    },
+    {
+      "in": "a\r\n..\r\n",
+      "out": "a\r\n...\r\n.\r\n"
+    }
+  ],
+  "emails": [
+    {
+      "raw": "a@example.com",
+      "result": {
+        "ok": "a@example.com"
+      }
+    },
+    {
+      "raw": " Pat.Lee@Example.COM ",
+      "result": {
+        "ok": "Pat.Lee@example.com"
+      }
+    },
+    {
+      "raw": "a@b",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "a@b.123",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "a..b@x.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "raw": ".a@x.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "raw": "\"q\"@x.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "raw": "a@[1.2.3.4]",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "é@x.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "raw": "a@exämple.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "a@-x.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "a@x-.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "a@x.com\r\nBcc: y",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is empty"
+        }
+      }
+    },
+    {
+      "raw": "   ",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is empty"
+        }
+      }
+    },
+    {
+      "raw": "@x.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "raw": "a@",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "a@x..com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "user+tag@sub.example.co.uk",
+      "result": {
+        "ok": "user+tag@sub.example.co.uk"
+      }
+    },
+    {
+      "raw": "a@b.c1",
+      "result": {
+        "ok": "a@b.c1"
+      }
+    },
+    {
+      "raw": "a@1.2",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address does not end in a host name"
+        }
+      }
+    },
+    {
+      "raw": "﻿a@x.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "raw": "a@x.com　",
+      "result": {
+        "ok": "a@x.com"
+      }
+    },
+    {
+      "raw": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@x.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is not an email address this notifier can send to"
+        }
+      }
+    },
+    {
+      "raw": "a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the address is longer than 254 characters"
+        }
+      }
+    }
+  ],
+  "headers": [
+    {
+      "in": "Hello",
+      "out": "Hello"
+    },
+    {
+      "in": "Café crème",
+      "out": "=?UTF-8?B?Q2Fmw6kgY3LDqG1l?="
+    },
+    {
+      "in": "éééééééééééééééééééééééééééééééééééééééé",
+      "out": "=?UTF-8?B?w6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6k=?=\r\n =?UTF-8?B?w6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOp?="
+    },
+    {
+      "in": "📚 Books ready",
+      "out": "=?UTF-8?B?8J+TmiBCb29rcyByZWFkeQ==?="
+    },
+    {
+      "in": "tab\there",
+      "out": "=?UTF-8?B?dGFiCWhlcmU=?="
+    }
+  ],
+  "hostports": [
+    {
+      "raw": "smtp.example.com:587",
+      "result": {
+        "ok": {
+          "hostname": "smtp.example.com",
+          "port": 587
+        }
+      }
+    },
+    {
+      "raw": "[::1]:25",
+      "result": {
+        "ok": {
+          "hostname": "::1",
+          "port": 25
+        }
+      }
+    },
+    {
+      "raw": "[]:25",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    },
+    {
+      "raw": "[g::1]:25",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    },
+    {
+      "raw": "host:0",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    },
+    {
+      "raw": "host:65536",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    },
+    {
+      "raw": "host:",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    },
+    {
+      "raw": ":25",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    },
+    {
+      "raw": "a:b:25",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    },
+    {
+      "raw": "host:00025",
+      "result": {
+        "ok": {
+          "hostname": "host",
+          "port": 25
+        }
+      }
+    },
+    {
+      "raw": "host:123456",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    },
+    {
+      "raw": "host",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    },
+    {
+      "raw": "[::1]x:25",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server destination has no usable host and port"
+        }
+      }
+    }
+  ],
+  "linkHosts": [
+    {
+      "in": "https://a.example/x",
+      "out": "a.example"
+    },
+    {
+      "in": "https://u:p@h.example:1/x?y#z",
+      "out": "h.example:1"
+    },
+    {
+      "in": "nope",
+      "out": null
+    },
+    {
+      "in": "https://",
+      "out": null
+    },
+    {
+      "in": "x://h?q",
+      "out": "h"
+    }
+  ],
+  "mailboxes": [
+    {
+      "address": "a@x.com",
+      "name": "Bookclerk",
+      "out": "\"Bookclerk\" <a@x.com>"
+    },
+    {
+      "address": "a@x.com",
+      "name": "",
+      "out": "a@x.com"
+    },
+    {
+      "address": "a@x.com",
+      "name": "Pat \"P\" \\ Lee",
+      "out": "\"Pat \\\"P\\\" \\\\ Lee\" <a@x.com>"
+    },
+    {
+      "address": "a@x.com",
+      "name": "Café",
+      "out": "=?UTF-8?B?Q2Fmw6k=?= <a@x.com>"
+    },
+    {
+      "address": "a@x.com",
+      "name": "line\r\nbreak",
+      "out": "\"line break\" <a@x.com>"
+    },
+    {
+      "address": "a@x.com",
+      "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "out": "\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\" <a@x.com>"
+    },
+    {
+      "address": "a@x.com",
+      "name": "    ",
+      "out": "a@x.com"
+    }
+  ],
+  "merged": [
+    {
+      "detail": "f",
+      "outcome": "failed",
+      "sources": [
+        "A",
+        "B"
+      ],
+      "title": "Same"
+    },
+    {
+      "detail": "o",
+      "outcome": "warning",
+      "sources": [
+        "C"
+      ],
+      "title": "Other"
+    },
+    {
+      "detail": "p",
+      "outcome": "passed",
+      "sources": [
+        "A"
+      ],
+      "title": "Pass"
+    }
+  ],
+  "messageIds": [
+    {
+      "d": "d/9",
+      "from": "a@x.com",
+      "n": "n-7",
+      "out": "n-7.d9@x.com"
+    },
+    {
+      "d": "",
+      "from": "nodomain",
+      "n": "",
+      "out": "x.x@nodomain"
+    },
+    {
+      "d": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "from": "a@b.c",
+      "n": "ü<>",
+      "out": "x.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@b.c"
+    }
+  ],
+  "messages": [
+    {
+      "html": null,
+      "images": false,
+      "out": "From: =?UTF-8?B?Q2Fmw6kgTGli?= <a@x.com>\r\nTo: a@x.com, b@x.com\r\nSubject: =?UTF-8?B?U3ViamVjdCBJbmplY3RlZDogeWVzIOKckw==?=\r\nDate: Mon, 23 Nov 2026 05:00:00 +0000\r\nMessage-ID: <n.d@x.com>\r\nMIME-Version: 1.0\r\nAuto-Submitted: auto-generated\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nBody\r\n.line\r\n"
+    },
+    {
+      "html": "<p>Hi</p>",
+      "images": false,
+      "out": "From: =?UTF-8?B?Q2Fmw6kgTGli?= <a@x.com>\r\nTo: a@x.com, b@x.com\r\nSubject: =?UTF-8?B?U3ViamVjdCBJbmplY3RlZDogeWVzIOKckw==?=\r\nDate: Mon, 23 Nov 2026 05:00:00 +0000\r\nMessage-ID: <n.d@x.com>\r\nMIME-Version: 1.0\r\nAuto-Submitted: auto-generated\r\nContent-Type: multipart/alternative; boundary=\"=_b\"\r\n\r\n--=_b\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nBody\r\n.line\r\n--=_b\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>Hi</p>\r\n--=_b--\r\n"
+    },
+    {
+      "html": "<p>Hi</p>",
+      "images": true,
+      "out": "From: =?UTF-8?B?Q2Fmw6kgTGli?= <a@x.com>\r\nTo: a@x.com, b@x.com\r\nSubject: =?UTF-8?B?U3ViamVjdCBJbmplY3RlZDogeWVzIOKckw==?=\r\nDate: Mon, 23 Nov 2026 05:00:00 +0000\r\nMessage-ID: <n.d@x.com>\r\nMIME-Version: 1.0\r\nAuto-Submitted: auto-generated\r\nContent-Type: multipart/alternative; boundary=\"=_b\"\r\n\r\n--=_b\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nBody\r\n.line\r\n--=_b\r\nContent-Type: multipart/related; boundary=\"=_b_r\"; type=\"text/html\"\r\n\r\n--=_b_r\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>Hi</p>\r\n--=_b_r\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <mark@bookclerk>\r\nContent-Disposition: inline; filename=\"bookclerk.png\"\r\n\r\niVBORwECA/r7/A==\r\n--=_b_r--\r\n--=_b--\r\n"
+    }
+  ],
+  "noAccount": {
+    "advice": [],
+    "check": {
+      "outcome": "skipped",
+      "reportUrl": null,
+      "service": "mail-tester.com",
+      "summary": "Not run: set your mail-tester.com account name in the plugin's settings to also test a delivered message (DKIM, reverse DNS, blocklists)."
+    }
+  },
+  "notRun": {
+    "advice": [],
+    "check": {
+      "outcome": "skipped",
+      "reportUrl": null,
+      "service": "mail-tester.com",
+      "summary": "Not run: why."
+    }
+  },
+  "oneLine": [
+    {
+      "in": "a\r\nb",
+      "out": "a b"
+    },
+    {
+      "in": "  x\u0000\u0001y  ",
+      "out": "x y"
+    },
+    {
+      "in": "  ",
+      "out": ""
+    },
+    {
+      "in": "z",
+      "out": "z"
+    }
+  ],
+  "qp": [
+    {
+      "in": "plain ascii",
+      "out": "plain ascii"
+    },
+    {
+      "in": "From the start\nFrom here",
+      "out": "=46rom the start\r\n=46rom here"
+    },
+    {
+      "in": "trailing space \nand tab\t",
+      "out": "trailing space=20\r\nand tab=09"
+    },
+    {
+      "in": "= equals",
+      "out": "=3D equals"
+    },
+    {
+      "in": "naïve café 📚",
+      "out": "na=C3=AFve caf=C3=A9 =F0=9F=93=9A"
+    },
+    {
+      "in": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "out": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "in": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyézzzzzzzzzz",
+      "out": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy=\r\n=C3=A9zzzzzzzzzz"
+    },
+    {
+      "in": "a\r\nb\rc\n",
+      "out": "a\r\nb\r\nc\r\n"
+    },
+    {
+      "in": "",
+      "out": ""
+    },
+    {
+      "in": ".dot\n.again",
+      "out": ".dot\r\n.again"
+    }
+  ],
+  "recipients": [
+    {
+      "raw": "a@x.com, b@x.com;c@x.com\td@x.com",
+      "result": {
+        "ok": [
+          "a@x.com",
+          "b@x.com",
+          "c@x.com",
+          "d@x.com"
+        ]
+      }
+    },
+    {
+      "raw": "a@x.com,A@X.COM",
+      "result": {
+        "ok": [
+          "a@x.com",
+          "A@x.com"
+        ]
+      }
+    },
+    {
+      "raw": "",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the to setting names no address"
+        }
+      }
+    },
+    {
+      "raw": " , ; ",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the to setting names no address"
+        }
+      }
+    },
+    {
+      "raw": "a@x.com bad",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "address 2 of the to setting is not an email address"
+        }
+      }
+    },
+    {
+      "raw": "1@x.com,2@x.com,3@x.com,4@x.com,5@x.com,6@x.com,7@x.com,8@x.com,9@x.com,10@x.com,11@x.com",
+      "result": {
+        "error": {
+          "code": "InvalidParams",
+          "message": "the to setting names more than 10 addresses"
+        }
+      }
+    },
+    {
+      "raw": "a@x.com b@x.com",
+      "result": {
+        "ok": [
+          "a@x.com",
+          "b@x.com"
+        ]
+      }
+    }
+  ],
+  "replies": [
+    {
+      "input": "323230206f6b0d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "ok"
+        ],
+        "used": 8
+      }
+    },
+    {
+      "input": "323230206f6b0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "ok"
+        ],
+        "used": 7
+      }
+    },
+    {
+      "input": "3232300d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          ""
+        ],
+        "used": 5
+      }
+    },
+    {
+      "input": "3232302d610d0a32323020620d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "a",
+          "b"
+        ],
+        "used": 14
+      }
+    },
+    {
+      "input": "3232302d610d0a32353020620d0a",
+      "result": {
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply with mixed codes"
+        }
+      }
+    },
+    {
+      "input": "323230310d0a",
+      "result": {
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent something that is not an SMTP reply"
+        }
+      }
+    },
+    {
+      "input": "31393920780d0a",
+      "result": {
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent something that is not an SMTP reply"
+        }
+      }
+    },
+    {
+      "input": "36303020780d0a",
+      "result": {
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent something that is not an SMTP reply"
+        }
+      }
+    },
+    {
+      "input": "3232302d610d0a",
+      "result": {
+        "incomplete": true
+      }
+    },
+    {
+      "input": "3232",
+      "result": {
+        "incomplete": true
+      }
+    },
+    {
+      "input": "",
+      "result": {
+        "incomplete": true
+      }
+    },
+    {
+      "input": "32323020fffe2062616420757466380d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "�� bad utf8"
+        ],
+        "used": 17
+      }
+    },
+    {
+      "input": "3235302d780d0a3235302d790d0a3235300d0a",
+      "result": {
+        "code": 250,
+        "lines": [
+          "x",
+          "y",
+          ""
+        ],
+        "used": 19
+      }
+    },
+    {
+      "input": "32323020616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610d0a",
+      "result": {
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply line that is too long"
+        }
+      }
+    },
+    {
+      "input": "616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "result": {
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply line that is too long"
+        }
+      }
+    },
+    {
+      "input": "3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a3235302d780d0a32353020790d0a",
+      "result": {
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply with too many lines"
+        }
+      }
+    },
+    {
+      "input": "34323120342e332e32207368757474696e6720646f776e0d0a",
+      "result": {
+        "code": 421,
+        "lines": [
+          "4.3.2 shutting down"
+        ],
+        "used": 25
+      }
+    },
+    {
+      "input": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a35333520352e372e38206261640d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "mx"
+        ],
+        "used": 8
+      }
+    },
+    {
+      "input": "3232300d0a3235300d0a3235300d0a3235300d0a3235300d0a3335340d0a3235300d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          ""
+        ],
+        "used": 5
+      }
+    },
+    {
+      "input": "323230206d780d0a3235302d6d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d6d780d0a323530204155544820504c41494e0d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "mx"
+        ],
+        "used": 8
+      }
+    },
+    {
+      "input": "3232302d6d780d0a323231206d780d0a",
+      "result": {
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply with mixed codes"
+        }
+      }
+    },
+    {
+      "input": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "mx"
+        ],
+        "used": 8
+      }
+    },
+    {
+      "input": "3232302072656c61790a3235302072656c61790a323530206f6b0a323530206f6b0a323530206f6b0a33353420676f0a323530206f6b0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "relay"
+        ],
+        "used": 10
+      }
+    },
+    {
+      "input": "323230206d780d0a323530206d780d0a323530206f6b0d0a35353020352e312e31206e6f207375636820757365720d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "mx"
+        ],
+        "used": 8
+      }
+    },
+    {
+      "input": "323230206d780d0a3235302d6d780d0a3235302053495a452031300d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "mx"
+        ],
+        "used": 8
+      }
+    },
+    {
+      "input": "323230206d782e6578616d706c652045534d54500d0a3235302d6d782e6578616d706c650d0a3235302d5354415254544c530d0a3235302053495a4520313030300d0a32323020676f2061686561640d0a3235302d6d782e6578616d706c650d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a32353120666f727761726465640d0a33353420676f0d0a32353020717565756564206173204142430d0a323231206279650d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "mx.example ESMTP"
+        ],
+        "used": 22
+      }
+    },
+    {
+      "input": "323230206d780d0a3235302d6d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530206f6b0d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "mx"
+        ],
+        "used": 8
+      }
+    },
+    {
+      "input": "323230206d78206772c3bcc39f740d0a3235302d6d780d0a32353020384249544d494d450d0a32353020fffe0d0a",
+      "result": {
+        "code": 220,
+        "lines": [
+          "mx grüßt"
+        ],
+        "used": 16
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "mode": 0,
+      "name": "seed_421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "34323120342e332e32207368757474696e6720646f776e0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "34323120342e332e32207368757474696e6720646f776e0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "34323120342e332e32207368757474696e6720646f776e0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "34323120342e332e32207368757474696e6720646f776e0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "34323120342e332e32207368757474696e6720646f776e0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "34323120342e332e32207368757474696e6720646f776e0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_auth_refused",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a35333520352e372e38206261640d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_auth_refused",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server refused the sender (535)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a35333520352e372e38206261640d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_auth_refused",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server refused the sender (535)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a35333520352e372e38206261640d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_auth_refused",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server refused the sender (535)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a35333520352e372e38206261640d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_auth_refused",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a35333520352e372e38206261640d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_auth_refused",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Forbidden",
+          "message": "the server refused the user name or password (535)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "AUTH PLAIN AHVzZXIAczNjcmV0LXBhc3M=\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a35333520352e372e38206261640d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_bare_code",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232300d0a3235300d0a3235300d0a3235300d0a3235300d0a3335340d0a3235300d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_bare_code",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232300d0a3235300d0a3235300d0a3235300d0a3235300d0a3335340d0a3235300d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_bare_code",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232300d0a3235300d0a3235300d0a3235300d0a3235300d0a3335340d0a3235300d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_bare_code",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232300d0a3235300d0a3235300d0a3235300d0a3235300d0a3335340d0a3235300d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_bare_code",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232300d0a3235300d0a3235300d0a3235300d0a3235300d0a3335340d0a3235300d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_bare_code",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232300d0a3235300d0a3235300d0a3235300d0a3235300d0a3335340d0a3235300d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_injection",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_injection",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_injection",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_injection",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_injection",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "AUTH PLAIN AHVzZXIAczNjcmV0LXBhc3M=\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_injection",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_mixed_codes",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply with mixed codes"
+        },
+        "steps": []
+      },
+      "stream": "3232302d6d780d0a323231206d780d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_mixed_codes",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply with mixed codes"
+        },
+        "steps": []
+      },
+      "stream": "3232302d6d780d0a323231206d780d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_mixed_codes",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply with mixed codes"
+        },
+        "steps": []
+      },
+      "stream": "3232302d6d780d0a323231206d780d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_mixed_codes",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply with mixed codes"
+        },
+        "steps": []
+      },
+      "stream": "3232302d6d780d0a323231206d780d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_mixed_codes",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply with mixed codes"
+        },
+        "steps": []
+      },
+      "stream": "3232302d6d780d0a323231206d780d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_mixed_codes",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server sent a reply with mixed codes"
+        },
+        "steps": []
+      },
+      "stream": "3232302d6d780d0a323231206d780d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_no_starttls",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_no_starttls",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_no_starttls",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_no_starttls",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_no_starttls",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_no_starttls",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "AUTH PLAIN AHVzZXIAczNjcmV0LXBhc3M=\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_none_open",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302072656c61790a3235302072656c61790a323530206f6b0a323530206f6b0a323530206f6b0a33353420676f0a323530206f6b0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_none_open",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232302072656c61790a3235302072656c61790a323530206f6b0a323530206f6b0a323530206f6b0a33353420676f0a323530206f6b0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_none_open",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232302072656c61790a3235302072656c61790a323530206f6b0a323530206f6b0a323530206f6b0a33353420676f0a323530206f6b0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_none_open",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232302072656c61790a3235302072656c61790a323530206f6b0a323530206f6b0a323530206f6b0a33353420676f0a323530206f6b0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_none_open",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302072656c61790a3235302072656c61790a323530206f6b0a323530206f6b0a323530206f6b0a33353420676f0a323530206f6b0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_none_open",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302072656c61790a3235302072656c61790a323530206f6b0a323530206f6b0a323530206f6b0a33353420676f0a323530206f6b0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_refusals",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a323530206d780d0a323530206f6b0d0a35353020352e312e31206e6f207375636820757365720d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_refusals",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "NotFound",
+          "message": "the server refused the recipient (550)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a323530206d780d0a323530206f6b0d0a35353020352e312e31206e6f207375636820757365720d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_refusals",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "NotFound",
+          "message": "the server refused the recipient (550)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a323530206d780d0a323530206f6b0d0a35353020352e312e31206e6f207375636820757365720d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_refusals",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "NotFound",
+          "message": "the server refused the recipient (550)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a323530206d780d0a323530206f6b0d0a35353020352e312e31206e6f207375636820757365720d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_refusals",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a323530206d780d0a323530206f6b0d0a35353020352e312e31206e6f207375636820757365720d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_refusals",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a323530206d780d0a323530206f6b0d0a35353020352e312e31206e6f207375636820757365720d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_size_limit",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a3235302053495a452031300d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_size_limit",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the message is larger than the server's 10-byte limit"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a3235302053495a452031300d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_size_limit",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the message is larger than the server's 10-byte limit"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a3235302053495a452031300d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_size_limit",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the message is larger than the server's 10-byte limit"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a3235302053495a452031300d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_size_limit",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a3235302053495a452031300d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_size_limit",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a3235302053495a452031300d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_starttls_plain",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (235)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com> SIZE=28\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d782e6578616d706c652045534d54500d0a3235302d6d782e6578616d706c650d0a3235302d5354415254544c530d0a3235302053495a4520313030300d0a32323020676f2061686561640d0a3235302d6d782e6578616d706c650d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a32353120666f727761726465640d0a33353420676f0d0a32353020717565756564206173204142430d0a323231206279650d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_starttls_plain",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com> SIZE=28\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d782e6578616d706c652045534d54500d0a3235302d6d782e6578616d706c650d0a3235302d5354415254544c530d0a3235302053495a4520313030300d0a32323020676f2061686561640d0a3235302d6d782e6578616d706c650d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a32353120666f727761726465640d0a33353420676f0d0a32353020717565756564206173204142430d0a323231206279650d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_starttls_plain",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com> SIZE=28\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d782e6578616d706c652045534d54500d0a3235302d6d782e6578616d706c650d0a3235302d5354415254544c530d0a3235302053495a4520313030300d0a32323020676f2061686561640d0a3235302d6d782e6578616d706c650d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a32353120666f727761726465640d0a33353420676f0d0a32353020717565756564206173204142430d0a323231206279650d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_starttls_plain",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com> SIZE=28\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d782e6578616d706c652045534d54500d0a3235302d6d782e6578616d706c650d0a3235302d5354415254544c530d0a3235302053495a4520313030300d0a32323020676f2061686561640d0a3235302d6d782e6578616d706c650d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a32353120666f727761726465640d0a33353420676f0d0a32353020717565756564206173204142430d0a323231206279650d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_starttls_plain",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "AUTH PLAIN AHVzZXIAczNjcmV0LXBhc3M=\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com> SIZE=28\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d782e6578616d706c652045534d54500d0a3235302d6d782e6578616d706c650d0a3235302d5354415254544c530d0a3235302053495a4520313030300d0a32323020676f2061686561640d0a3235302d6d782e6578616d706c650d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a32353120666f727761726465640d0a33353420676f0d0a32353020717565756564206173204142430d0a323231206279650d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_starttls_plain",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d782e6578616d706c652045534d54500d0a3235302d6d782e6578616d706c650d0a3235302d5354415254544c530d0a3235302053495a4520313030300d0a32323020676f2061686561640d0a3235302d6d782e6578616d706c650d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a32353120666f727761726465640d0a33353420676f0d0a32353020717565756564206173204142430d0a323231206279650d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_tls_login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530206f6b0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_tls_login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (334)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530206f6b0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_tls_login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (334)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530206f6b0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_tls_login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (334)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530206f6b0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_tls_login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530206f6b0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_tls_login",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "AUTH LOGIN\r\n"
+          },
+          {
+            "write": "dXNlcg==\r\n"
+          },
+          {
+            "write": "czNjcmV0LXBhc3M=\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d780d0a3235302d6d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530206f6b0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "seed_utf8",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d78206772c3bcc39f740d0a3235302d6d780d0a32353020384249544d494d450d0a32353020fffe0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "seed_utf8",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d78206772c3bcc39f740d0a3235302d6d780d0a32353020384249544d494d450d0a32353020fffe0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "seed_utf8",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d78206772c3bcc39f740d0a3235302d6d780d0a32353020384249544d494d450d0a32353020fffe0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "seed_utf8",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d78206772c3bcc39f740d0a3235302d6d780d0a32353020384249544d494d450d0a32353020fffe0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "seed_utf8",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d78206772c3bcc39f740d0a3235302d6d780d0a32353020384249544d494d450d0a32353020fffe0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "seed_utf8",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "323230206d78206772c3bcc39f740d0a3235302d6d780d0a32353020384249544d494d450d0a32353020fffe0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "full-plain",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323530206f6b0d0a323530206f6b0d0a323531206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 1,
+      "name": "full-plain",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com> SIZE=28\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323530206f6b0d0a323530206f6b0d0a323531206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 2,
+      "name": "full-plain",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com> SIZE=28\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323530206f6b0d0a323530206f6b0d0a323531206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 128,
+      "name": "full-plain",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com> SIZE=28\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323530206f6b0d0a323530206f6b0d0a323531206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 129,
+      "name": "full-plain",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323530206f6b0d0a323530206f6b0d0a323531206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 130,
+      "name": "full-plain",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered AUTH unexpectedly (250)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "AUTH PLAIN AHVzZXIAczNjcmV0LXBhc3M=\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d4155544820504c41494e204c4f47494e0d0a3235302053495a4520313030300d0a323530206f6b0d0a323530206f6b0d0a323531206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 0,
+      "name": "starttls-login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (334)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 1,
+      "name": "starttls-login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 2,
+      "name": "starttls-login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 128,
+      "name": "starttls-login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 129,
+      "name": "starttls-login",
+      "result": {
+        "end": "done",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "AUTH LOGIN\r\n"
+          },
+          {
+            "write": "dXNlcg==\r\n"
+          },
+          {
+            "write": "czNjcmV0LXBhc3M=\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          },
+          {
+            "done": "QUIT\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 130,
+      "name": "starttls-login",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302d780d0a32353020415554483d4c4f47494e0d0a3333342056584e6c636d3568625755360d0a333334205547467a63336476636d51360d0a323335206f6b0d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a323530207175657565640d0a"
+    },
+    {
+      "mode": 0,
+      "name": "no-starttls",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "no-starttls",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "no-starttls",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "no-starttls",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "no-starttls",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server does not offer STARTTLS; set security to tls or none"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "no-starttls",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "AUTH PLAIN AHVzZXIAczNjcmV0LXBhc3M=\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530204155544820504c41494e0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "size-too-small",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the message is larger than the server's 5-byte limit"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d5354415254544c530d0a3235302053495a4520350d0a32323020676f0d0a3235302d780d0a3235302d53495a4520350d0a323530204155544820504c41494e0d0a323335206f6b0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "size-too-small",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the message is larger than the server's 5-byte limit"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d5354415254544c530d0a3235302053495a4520350d0a32323020676f0d0a3235302d780d0a3235302d53495a4520350d0a323530204155544820504c41494e0d0a323335206f6b0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "size-too-small",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the message is larger than the server's 5-byte limit"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d5354415254544c530d0a3235302053495a4520350d0a32323020676f0d0a3235302d780d0a3235302d53495a4520350d0a323530204155544820504c41494e0d0a323335206f6b0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "size-too-small",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the message is larger than the server's 5-byte limit"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d5354415254544c530d0a3235302053495a4520350d0a32323020676f0d0a3235302d780d0a3235302d53495a4520350d0a323530204155544820504c41494e0d0a323335206f6b0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "size-too-small",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the message is larger than the server's 5-byte limit"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "AUTH PLAIN AHVzZXIAczNjcmV0LXBhc3M=\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d5354415254544c530d0a3235302053495a4520350d0a32323020676f0d0a3235302d780d0a3235302d53495a4520350d0a323530204155544820504c41494e0d0a323335206f6b0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "size-too-small",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a3235302d5354415254544c530d0a3235302053495a4520350d0a32323020676f0d0a3235302d780d0a3235302d53495a4520350d0a323530204155544820504c41494e0d0a323335206f6b0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "rcpt-550",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (235)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a323335206f6b0d0a323530206f6b0d0a353530206e6f0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "rcpt-550",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a323335206f6b0d0a323530206f6b0d0a353530206e6f0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "rcpt-550",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a323335206f6b0d0a323530206f6b0d0a353530206e6f0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "rcpt-550",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a323335206f6b0d0a323530206f6b0d0a353530206e6f0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "rcpt-550",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a323335206f6b0d0a323530206f6b0d0a353530206e6f0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "rcpt-550",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a323335206f6b0d0a323530206f6b0d0a353530206e6f0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "auth-535",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server refused the sender (535)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a353335206e6f0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "auth-535",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a353335206e6f0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "auth-535",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a353335206e6f0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "auth-535",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a353335206e6f0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "auth-535",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a353335206e6f0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "auth-535",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a323530204155544820504c41494e0d0a353335206e6f0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "auth-none",
+      "result": {
+        "end": "incomplete",
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302041555448204352414d2d4d44350d0a"
+    },
+    {
+      "mode": 1,
+      "name": "auth-none",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302041555448204352414d2d4d44350d0a"
+    },
+    {
+      "mode": 2,
+      "name": "auth-none",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302041555448204352414d2d4d44350d0a"
+    },
+    {
+      "mode": 128,
+      "name": "auth-none",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302041555448204352414d2d4d44350d0a"
+    },
+    {
+      "mode": 129,
+      "name": "auth-none",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302041555448204352414d2d4d44350d0a"
+    },
+    {
+      "mode": 130,
+      "name": "auth-none",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a3235302041555448204352414d2d4d44350d0a"
+    },
+    {
+      "mode": 0,
+      "name": "421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "343231206279650d0a"
+    },
+    {
+      "mode": 1,
+      "name": "421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "343231206279650d0a"
+    },
+    {
+      "mode": 2,
+      "name": "421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "343231206279650d0a"
+    },
+    {
+      "mode": 128,
+      "name": "421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "343231206279650d0a"
+    },
+    {
+      "mode": 129,
+      "name": "421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "343231206279650d0a"
+    },
+    {
+      "mode": 130,
+      "name": "421",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server closed the session at the greeting (421)"
+        },
+        "steps": []
+      },
+      "stream": "343231206279650d0a"
+    },
+    {
+      "mode": 0,
+      "name": "452-rcpt",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server deferred the recipient (452)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a343532206c617465720d0a"
+    },
+    {
+      "mode": 1,
+      "name": "452-rcpt",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a343532206c617465720d0a"
+    },
+    {
+      "mode": 2,
+      "name": "452-rcpt",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a343532206c617465720d0a"
+    },
+    {
+      "mode": 128,
+      "name": "452-rcpt",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a343532206c617465720d0a"
+    },
+    {
+      "mode": 129,
+      "name": "452-rcpt",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a343532206c617465720d0a"
+    },
+    {
+      "mode": 130,
+      "name": "452-rcpt",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a343532206c617465720d0a"
+    },
+    {
+      "mode": 0,
+      "name": "554-msg",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server refused the message (554)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a353534207370616d0d0a"
+    },
+    {
+      "mode": 1,
+      "name": "554-msg",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a353534207370616d0d0a"
+    },
+    {
+      "mode": 2,
+      "name": "554-msg",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a353534207370616d0d0a"
+    },
+    {
+      "mode": 128,
+      "name": "554-msg",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a353534207370616d0d0a"
+    },
+    {
+      "mode": 129,
+      "name": "554-msg",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a353534207370616d0d0a"
+    },
+    {
+      "mode": 130,
+      "name": "554-msg",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a353534207370616d0d0a"
+    },
+    {
+      "mode": 0,
+      "name": "100-weird",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the message unexpectedly (300)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<a@example.com>\r\n"
+          },
+          {
+            "write": "RCPT TO:<b@example.com>\r\n"
+          },
+          {
+            "write": "DATA\r\n"
+          },
+          {
+            "write": "Subject: x\r\n\r\n..first\r\nbody\r\n.\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a33303020776861740d0a"
+    },
+    {
+      "mode": 1,
+      "name": "100-weird",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a33303020776861740d0a"
+    },
+    {
+      "mode": 2,
+      "name": "100-weird",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a33303020776861740d0a"
+    },
+    {
+      "mode": 128,
+      "name": "100-weird",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "Unavailable",
+          "message": "the server answered the sender unexpectedly (220)"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "MAIL FROM:<from@example.com>\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a33303020776861740d0a"
+    },
+    {
+      "mode": 129,
+      "name": "100-weird",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          },
+          {
+            "write": "STARTTLS\r\n"
+          },
+          "starttls",
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a33303020776861740d0a"
+    },
+    {
+      "mode": 130,
+      "name": "100-weird",
+      "result": {
+        "end": "error",
+        "error": {
+          "code": "InvalidParams",
+          "message": "the server offers neither AUTH PLAIN nor AUTH LOGIN"
+        },
+        "steps": [
+          {
+            "write": "EHLO example.com\r\n"
+          }
+        ]
+      },
+      "stream": "3232302068690d0a3235302d780d0a323530205354415254544c530d0a32323020676f0d0a32353020780d0a323530206f6b0d0a323530206f6b0d0a323530206f6b0d0a33353420676f0d0a33303020776861740d0a"
+    }
+  ],
+  "waiting": {
+    "advice": [],
+    "check": {
+      "outcome": "skipped",
+      "reportUrl": "https://r",
+      "service": "mail-tester.com",
+      "summary": "The test message had not reached mail-tester.com in time. Open the report later, or check that the server delivers to outside addresses."
+    }
+  }
+}

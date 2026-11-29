@@ -1,10 +1,24 @@
 api_version = 3
 id = "email"
 name = "Email (SMTP)"
-version = "0.1.0"
-runtime = "native"
-command = "./bookclerk-plugin-notifier-email"
+version = "0.2.0"
+runtime = "workerd"
 entrypoints = ["notifier"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+subrequests = 20
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
 
 [vars]
 
@@ -93,15 +107,8 @@ secret = false
 
 [capabilities.network]
 mode = "outbound"
-
-[[capabilities.network.tcp]]
-host = "spamcheck.postmarkapp.com"
-ports = [443]
-
-[[capabilities.network.tcp]]
-host = "cloudflare-dns.com"
-ports = [443]
-
-[[capabilities.network.tcp]]
-host = "www.mail-tester.com"
-ports = [443]
+domains = [
+    "spamcheck.postmarkapp.com",
+    "cloudflare-dns.com",
+    "www.mail-tester.com",
+]

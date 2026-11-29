@@ -264,7 +264,12 @@ if (res.headers.get("x-bookclerk-error") === "network_not_granted") {
 ## TCP sockets
 
 `connect()` from `@bookclerk/plugin-sdk/workerd` opens a socket to a host
-the `tcp` grant names, with Workers' `connect()` signature. Use it instead
+the `tcp` grant names (or an approved setting destination, such as the
+email notifier's `server`), with Workers' `connect()` signature. It is a
+raw stream for a protocol the plugin speaks itself during one call, such
+as SMTP; for a long-lived WebSocket or TLS feed that stays open while the
+plugin sleeps, use the `SOCKETS` binding above instead (see
+[Workerd egress matching](../../capabilities.md#workerd-egress-matching)). Use it instead
 of `cloudflare:sockets`: its `startTls()` works under Bookclerk, where the
 pinned workerd's doesn't (the launcher starts TLS and checks the
 certificate; see
