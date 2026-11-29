@@ -846,6 +846,13 @@ near the science fiction one.
 **A taste's own works.** A library work that is on an axis is measured
 against that axis without itself, so its fit says how well it goes with
 the person's other works there.
+The work is recognised by its work id, whichever edition or listing
+it is reached through. Each work on a profile records a stamp of the
+vector it was built with (`built_with`), and its share is taken out of
+the axis only when the vector being measured has that stamp. A work
+embedded again since the build is measured as any other book until the
+profile is built again, which its changed vector causes at the next
+store (the input digest below).
 
 **Evidence.** Each work on a profile records why it is there: the person
 finished it, rated it three stars or more, listened to some of it, holds

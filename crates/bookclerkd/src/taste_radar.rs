@@ -1200,6 +1200,7 @@ pub(crate) mod tests {
                                 weight: 1.0,
                                 evidence: vec![Evidence::Household],
                                 also: Vec::new(),
+                                built_with: None,
                             },
                             vector.as_slice(),
                         )

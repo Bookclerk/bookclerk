@@ -2430,6 +2430,7 @@ mod tests {
                     weight: 1.0,
                     evidence: vec![Evidence::Held],
                     also: Vec::new(),
+                    built_with: None,
                 })
                 .collect()
         };

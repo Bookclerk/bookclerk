@@ -178,6 +178,25 @@ pub struct ProfileMember {
     /// toward where its own axis points only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<usize>,
+    /// The stamp ([`vector_stamp`]) of the vector the work had when the
+    /// profile was built: the one that is part of where its axis points.
+    /// `None` in a profile stored before members recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_with: Option<String>,
+}
+
+/// A short stamp of one vector: 12 hex characters of the SHA-256 of its
+/// components' bytes. Two vectors with the same stamp are the same
+/// vector; a work embedded again from changed text has another.
+#[must_use]
+pub fn vector_stamp(vector: &[f32]) -> String {
+    let mut digest = Sha256::new();
+    for x in vector {
+        digest.update(x.to_le_bytes());
+    }
+    let mut stamp = hex::encode(digest.finalize());
+    stamp.truncate(12);
+    stamp
 }
 
 /// How a set of cosines to one axis is spread.
@@ -1123,6 +1142,15 @@ impl SemanticProfile {
     /// against the axis without itself instead: the fit says how well
     /// the work goes with the person's other works on that axis.
     ///
+    /// The work is found by its work id, the library's identity for it
+    /// whatever edition or store listing it is reached through. Its share
+    /// is taken out only when `vector` is the one the profile was built
+    /// with ([`ProfileMember::built_with`]): what is in the axis is that
+    /// vector, and taking another one out would move the axis somewhere
+    /// no work put it. A work embedded again since the build is measured
+    /// as any other book until the profile is built again, which its
+    /// changed vector asks for (the builder's input digest).
+    ///
     /// # Errors
     ///
     /// Returns [`FitUnavailable`] when the vector cannot be compared with
@@ -1155,6 +1183,7 @@ impl SemanticProfile {
             return Err(FitUnavailable::OtherLength);
         }
         let book = unit(vector);
+        let stamp = known.map(|_| vector_stamp(vector));
         let axes: Vec<AxisFit> = self
             .axes
             .iter()
@@ -1163,6 +1192,7 @@ impl SemanticProfile {
                     axis.members
                         .iter()
                         .find(|member| member.work_id == id)
+                        .filter(|member| member.built_with.is_none() || member.built_with == stamp)
                         .map(|member| member.weight.max(0.0))
                 });
                 let closeness = match (weight, &book) {
@@ -1487,6 +1517,7 @@ pub(crate) fn profile_of(
         weight: seed.weight,
         evidence: evidence(&seed.work_id),
         also: Vec::new(),
+        built_with: Some(vector_stamp(&seed.vector)),
     };
     // A work nothing is known of is embedded from its title and author
     // alone. Such works sit together whatever they are about, so they
@@ -1625,6 +1656,7 @@ mod tests {
             weight,
             evidence: vec![Evidence::Held],
             also: Vec::new(),
+            built_with: None,
         }
     }
 
@@ -2010,6 +2042,24 @@ mod tests {
         assert_eq!(
             profile.fit_known(&space(), &vector, "unknown").unwrap(),
             as_stranger
+        );
+        // The work embedded again since the profile was built: what is
+        // in the axis is not this vector, so nothing is taken out.
+        let mut stamped = profile.clone();
+        for member in &mut stamped.axes[1].members {
+            if member.work_id == id {
+                member.built_with = Some(vector_stamp(&vector));
+            }
+        }
+        assert_eq!(stamped.fit_known(&space(), &vector, id).unwrap(), as_itself);
+        let moved = [vector[0] + 0.05, vector[1], vector[2] - 0.02];
+        assert_eq!(
+            stamped.fit_known(&space(), &moved, id).unwrap(),
+            stamped.fit(&space(), &moved).unwrap()
+        );
+        assert_ne!(
+            profile.fit_known(&space(), &moved, id).unwrap(),
+            profile.fit(&space(), &moved).unwrap()
         );
         // The scale's upper end is where the works sit with themselves
         // counted, so a held-out work of a small axis is short of a full

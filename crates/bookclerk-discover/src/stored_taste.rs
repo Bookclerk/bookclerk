@@ -297,6 +297,7 @@ mod tests {
                             weight: 1.0,
                             evidence: Vec::new(),
                             also: Vec::new(),
+                            built_with: None,
                         },
                         vector.as_slice(),
                     )

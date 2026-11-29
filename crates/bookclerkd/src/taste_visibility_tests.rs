@@ -151,6 +151,7 @@ fn profile(space: &VectorSpace, axes: &[(&str, &[(&str, Evidence)])]) -> Semanti
                             weight: 1.0,
                             evidence: vec![*evidence],
                             also: Vec::new(),
+                            built_with: None,
                         },
                         vector.as_slice(),
                     )
