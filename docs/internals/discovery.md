@@ -626,6 +626,13 @@ with a weight:
 
 The weights add up: a finished book in the library counts 3.5.
 
+A work's listening counts once. When several listening rows are about
+the same work (the same listen reported by two integrations, or two
+editions of the work), the row with the most engagement counts and the
+others add nothing, to the seed weight and to the liked authors alike.
+A row is a position in a book, not a count of listens, so listening to
+a finished book again adds nothing either.
+
 **A book rated low is no seed.** A book the person rated under three
 stars is taken out of the taste before anything is counted
 (`drop_disliked` in `precompute.rs`), with its listening: holding it,

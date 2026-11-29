@@ -1034,7 +1034,9 @@ fn book_taste_weight(book: &TasteTitle, weights: &TasteWeights) -> f64 {
 ///
 /// * `books` - Books whose finishes and ratings shape the taste.
 /// * `weights` - How much each book counts (see [`TasteWeights`]).
-/// * `listening` - Listening rows; each adds its engagement to its work.
+/// * `listening` - Listening rows; a work's strongest row adds its
+///   engagement to the work. Rows are a position, not a count of
+///   listens, so a second listen adds nothing either.
 pub(crate) fn seed_weights(
     books: &[TasteTitle],
     weights: &TasteWeights,
@@ -1047,13 +1049,48 @@ pub(crate) fn seed_weights(
             *seeds.entry(book.work_id.clone()).or_default() += weight;
         }
     }
-    for row in listening {
-        let weight = listening_engagement(row) * listening_multiplier(weights, row);
-        if let Some(work) = row.work_id.as_ref().filter(|_| weight > 0.0) {
+    for (row, weight) in strongest_listens(listening, weights) {
+        if let Some(work) = &row.work_id {
             *seeds.entry(work.clone()).or_default() += weight;
         }
     }
     seeds
+}
+
+/// The listening rows that count in a taste, each with what it counts:
+/// its engagement times its multiplier in `weights`.
+///
+/// One work may have several rows: the same listen reported by two
+/// integrations, or by two editions of the work. They are one listen, so
+/// only a work's strongest row is kept (the first of equals). A row is a
+/// position in a book and not a count of listens, so a second listen of
+/// a finished book adds nothing either. Rows that count nothing are left
+/// out; a row with no work is kept as it is.
+fn strongest_listens<'a>(
+    listening: &'a [ListeningSignal],
+    weights: &TasteWeights,
+) -> Vec<(&'a ListeningSignal, f64)> {
+    let mut kept: Vec<(&ListeningSignal, f64)> = Vec::new();
+    let mut at_work: HashMap<&str, usize> = HashMap::new();
+    for row in listening {
+        let weight = listening_engagement(row) * listening_multiplier(weights, row);
+        if weight <= 0.0 {
+            continue;
+        }
+        match row.work_id.as_deref().map(|work| at_work.entry(work)) {
+            Some(std::collections::hash_map::Entry::Occupied(at)) => {
+                if let Some(earlier) = kept.get_mut(*at.get()).filter(|kept| kept.1 < weight) {
+                    *earlier = (row, weight);
+                }
+            }
+            Some(std::collections::hash_map::Entry::Vacant(free)) => {
+                free.insert(kept.len());
+                kept.push((row, weight));
+            }
+            None => kept.push((row, weight)),
+        }
+    }
+    kept
 }
 
 /// Accumulates liked people/categories, series affinity, and a seed embedding centroid.
@@ -1115,19 +1152,10 @@ pub(crate) fn build_taste_scores(
         }
     }
 
-    for row in listening {
-        let weight = listening_engagement(row) * listening_multiplier(weights, row);
-        if weight <= 0.0 {
-            continue;
-        }
+    for (row, weight) in strongest_listens(listening, weights) {
         if let Some(wid) = &row.work_id {
             seed_work_ids.insert(wid.clone());
-        }
-        if let Some(uuid) = &row.work_id {
-            listening_engagement_by_uuid
-                .entry(uuid.clone())
-                .and_modify(|e| *e = (*e).max(weight))
-                .or_insert(weight);
+            listening_engagement_by_uuid.insert(wid.clone(), weight);
         }
         if let Some(authors) = &row.authors {
             for a in split_tokens_display(authors) {
@@ -3071,6 +3099,53 @@ mod tests {
         let taste = shelf_taste(&[], &weights, &[row("mine"), row("household")]);
         let weight = taste.authors.get("ann author").map(|(_, w)| *w);
         assert_eq!(weight, Some(full * 1.5));
+    }
+
+    #[test]
+    fn one_listen_reported_twice_counts_once() {
+        let row = |provider: &str, seconds: f64, finished: bool| ListeningSignal {
+            identity_id: None,
+            provider: provider.to_owned(),
+            external_user_id: String::from("u1"),
+            work_id: Some(String::from("w1")),
+            authors: Some(String::from("Ann Author")),
+            progress: None,
+            current_time_seconds: Some(seconds),
+            duration_seconds: Some(36_000.0),
+            is_finished: finished,
+            last_listened_at: None,
+        };
+        let weights = TasteWeights::new();
+        // The same listen from two integrations, one a little behind,
+        // and a row of another work's.
+        let ahead = row("abs", 18_000.0, false);
+        let behind = row("audible", 17_000.0, false);
+        let mut other = row("abs", 3_600.0, false);
+        other.work_id = Some(String::from("w2"));
+        let once = listening_engagement(&ahead);
+        let rows = [behind.clone(), ahead.clone(), other.clone()];
+        let seeds = seed_weights(&[], &weights, &rows);
+        assert_eq!(seeds.get("w1"), Some(&once));
+        assert_eq!(seeds.get("w2"), Some(&listening_engagement(&other)));
+        let scores = build_taste_scores(&[], &weights, &rows);
+        assert_eq!(
+            scores.liked_authors.get("ann author"),
+            Some(&(once + listening_engagement(&other)))
+        );
+        // Finished on both: a finish is one finish, and a listen through
+        // it again leaves the same row.
+        let done = [row("abs", 36_000.0, true), row("audible", 36_000.0, true)];
+        assert_eq!(
+            seed_weights(&[], &weights, &done).get("w1"),
+            Some(&listening_engagement(&done[0]))
+        );
+        // Rows with no work are each their own.
+        let mut loose = ahead.clone();
+        loose.work_id = None;
+        assert_eq!(
+            strongest_listens(&[loose.clone(), loose], &weights).len(),
+            2
+        );
     }
 
     #[tokio::test]
