@@ -2099,6 +2099,7 @@ mod tests {
                     work_id: (*id).into(),
                     weight: 1.0,
                     evidence: vec![Evidence::Held],
+                    also: Vec::new(),
                 })
                 .collect()
         };

@@ -1049,6 +1049,7 @@ mod tests {
                                 work_id: (*work).to_string(),
                                 weight: 1.0,
                                 evidence: vec![Evidence::Household],
+                                also: Vec::new(),
                             },
                             vector.as_slice(),
                         )

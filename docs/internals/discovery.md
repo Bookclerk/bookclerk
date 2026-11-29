@@ -794,6 +794,14 @@ An axis also reports its **support** (how many works are on it) and a
 does not rank: lowering the fit of axes with few works was measured and
 ranked no better.
 
+**Works between two interests.** A work is on one axis, the one it is
+nearest, and counts toward where that axis points only. When it also
+fits another axis at 0.4 or more it is recorded as near that one too
+(`also` on the work), so a reader can show it under both. With few
+works of a kind this is common: a member with three hard science
+fiction novels and five epic fantasies has Dune on the fantasy axis and
+near the science fiction one.
+
 **A taste's own works.** A library work that is on an axis is measured
 against that axis without itself, so its fit says how well it goes with
 the person's other works there.

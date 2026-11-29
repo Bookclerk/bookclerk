@@ -70,6 +70,10 @@ const REFERENCE_FAR_SHARE: (usize, usize) = (9, 10);
 /// measured and gave up more of the ranking for the same variety.
 const VARIETY_SHARE: f32 = 0.85;
 
+/// The fit on another axis from which a work is told as also near it
+/// ([`ProfileMember::also`]).
+const ALSO_NEAR_FIT: f32 = 0.4;
+
 /// The share of two axes' works, by weight, that they must have in common
 /// for the later one to continue the earlier one and keep its id.
 const SAME_AXIS_SHARE: f64 = 0.5;
@@ -259,6 +263,12 @@ pub struct ProfileMember {
     /// What it is evidence of.
     #[serde(default)]
     pub evidence: Vec<Evidence>,
+    /// The positions, in the profile's axes, of other axes the work also
+    /// fits (a fit of 0.4 or more): a work between two interests is on
+    /// the axis it is nearest and is told as near the other. It counts
+    /// toward where its own axis points only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<usize>,
 }
 
 /// How a set of cosines to one axis is spread.
@@ -846,7 +856,24 @@ impl SemanticProfile {
             .map(|(group, ..)| group.mean_weight())
             .fold(0.0_f64, f64::max);
         let mut taken: Vec<String> = Vec::new();
-        let axes = kept
+        // Each kept group's works with their directions, to see which
+        // other axes a work is near once the axes are measured.
+        let directions: Vec<Vec<(String, Vec<f32>)>> = kept
+            .iter()
+            .map(|(group, ..)| {
+                group
+                    .members
+                    .iter()
+                    .map(|(member, unit)| {
+                        (
+                            member.work_id.clone(),
+                            unit.iter().map(|x| narrow(*x)).collect(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut axes: Vec<ProfileAxis> = kept
             .into_iter()
             .map(|(group, calibration, far)| {
                 // The member nearest where the group points names the id.
@@ -895,6 +922,28 @@ impl SemanticProfile {
                 }
             })
             .collect();
+        let scales: Vec<AxisScale> = axes.iter().map(ProfileAxis::scale).collect();
+        for (at, axis) in axes.iter_mut().enumerate() {
+            for member in &mut axis.members {
+                let Some((_, direction)) = directions[at]
+                    .iter()
+                    .find(|(work, _)| *work == member.work_id)
+                else {
+                    continue;
+                };
+                member.also = scales
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, scale)| {
+                        *other != at
+                            && scale
+                                .closeness(direction)
+                                .is_some_and(|closeness| scale.fit(closeness) >= ALSO_NEAR_FIT)
+                    })
+                    .map(|(other, _)| other)
+                    .collect();
+            }
+        }
         unplaced.sort_by(|a, b| {
             b.weight
                 .total_cmp(&a.weight)
@@ -1374,6 +1423,7 @@ pub(crate) fn profile_of(
         work_id: seed.work_id.clone(),
         weight: seed.weight,
         evidence: evidence(&seed.work_id),
+        also: Vec::new(),
     };
     // A work nothing is known of is embedded from its title and author
     // alone. Such works sit together whatever they are about, so they
@@ -1511,6 +1561,7 @@ mod tests {
             work_id: work_id.into(),
             weight,
             evidence: vec![Evidence::Held],
+            also: Vec::new(),
         }
     }
 
@@ -1645,6 +1696,46 @@ mod tests {
         // Every book is placed once, and an empty row is empty.
         assert_eq!(varied_order(&ranked, 0, 0.25).len(), ranked.len());
         assert!(varied_order(&[], 4, 0.25).is_empty());
+    }
+
+    #[test]
+    fn a_work_between_two_interests_is_told_as_near_the_other() {
+        // One work of X leans toward Y; the rest sit on their own axis.
+        let vectors = vec![
+            ("x1", [1.0_f32, 0.05, 0.0]),
+            ("x2", [1.0, -0.05, 0.05]),
+            ("x3", [0.95, 0.0, -0.1]),
+            ("x-between", [0.5, 0.86, 0.0]),
+            ("y1", [0.0, 1.0, 0.05]),
+            ("y2", [0.05, 1.0, -0.05]),
+        ];
+        let profile = SemanticProfile::assemble(
+            &space(),
+            drafts(&vectors),
+            Vec::new(),
+            Some(&reference()),
+            SeedCoverage {
+                wanted: 6,
+                with_vector: 6,
+            },
+        );
+        let also = |work: &str| {
+            profile
+                .axes
+                .iter()
+                .flat_map(|axis| &axis.members)
+                .find(|member| member.work_id == work)
+                .map(|member| member.also.clone())
+                .unwrap()
+        };
+        assert_eq!(also("x-between"), [1], "{:?}", profile.axes[1]);
+        assert!(also("x1").is_empty());
+        assert!(also("y1").is_empty());
+        // It reads back, and a member that is near no other axis is
+        // stored without the field.
+        let read = SemanticProfile::decode(&profile.encode().unwrap()).unwrap();
+        assert_eq!(read, profile);
+        assert_eq!(profile.encode().unwrap().matches("\"also\"").count(), 1);
     }
 
     #[test]

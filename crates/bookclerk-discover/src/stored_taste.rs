@@ -303,6 +303,7 @@ mod tests {
                             work_id: format!("axis-work-{i:04}"),
                             weight: 1.0,
                             evidence: Vec::new(),
+                            also: Vec::new(),
                         },
                         vector.as_slice(),
                     )
