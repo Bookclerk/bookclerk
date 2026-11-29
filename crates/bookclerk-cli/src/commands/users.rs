@@ -1,12 +1,15 @@
 //! `bookclerk users`: the library's people. Today it reads and sets patron
 //! scopes, which part of the library a Member sees, member controls,
 //! what a Member may do, and Administrator switches, what an
-//! Administrator may do.
+//! Administrator may do, and approves or refuses recoveries without a
+//! second factor and sets how long they wait.
 //!
 //! Reads and writes the library database directly, like `nodes`. The web
 //! app's Settings → Users, `GET`/`PUT /api/users/{id}/scope` and
 //! `GET`/`PATCH /api/users/{id}/controls` and
-//! `GET`/`PATCH /api/users/{id}/admin-controls` change the same records.
+//! `GET`/`PATCH /api/users/{id}/admin-controls` change the same records,
+//! as do `GET /api/users/recoveries`, `POST /api/users/{id}/recovery/approve`,
+//! `DELETE /api/users/{id}/recovery` and `GET`/`PUT /api/auth/recovery-policy`.
 
 use bookclerk_config::Config;
 use bookclerk_library::control_plane::{
@@ -22,7 +25,8 @@ use bookclerk_library::control_plane::{
     ControlOverrides, ExplicitContent, MemberControl, MemberControls, PatronScope, RuleEffect,
     ScopeField, ScopeRule,
 };
-use bookclerk_library::{UserRecord, UserRole};
+use bookclerk_library::notifications::{RecoveryCancel, RecoveryPolicy};
+use bookclerk_library::{RecoveryCompletion, UserRecord, UserRole};
 use clap::Subcommand;
 use serde_json::json;
 
@@ -51,6 +55,42 @@ pub enum UsersCommand {
         #[command(subcommand)]
         /// Administrator switches verb.
         command: AdminControlsCommand,
+    },
+    /// List, approve or refuse recoveries of patrons who lost their second
+    /// factor and recovery codes, or set how long they wait.
+    Recovery {
+        #[command(subcommand)]
+        /// Recovery verb.
+        command: RecoveryCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+/// `bookclerk users recovery` verbs.
+pub enum RecoveryCommand {
+    /// Print the pending recoveries.
+    List,
+    /// Complete a user's pending recovery now: set the password they
+    /// chose and remove their authenticator app, passkeys and recovery
+    /// codes. No notice is mailed from the command line.
+    Approve {
+        /// Login name or user id.
+        user: String,
+    },
+    /// Refuse a user's pending recovery; nothing about the account changes.
+    Refuse {
+        /// Login name or user id.
+        user: String,
+    },
+    /// Print the delayed self-recovery waits, or change them.
+    Policy {
+        /// Days a Member's recovery waits before it completes on its own,
+        /// 0 to 90; 0 means only an approval completes it.
+        #[arg(long, value_name = "DAYS")]
+        member_days: Option<u32>,
+        /// Days an Administrator's or Owner's recovery waits, 0 to 90.
+        #[arg(long, value_name = "DAYS")]
+        administrator_days: Option<u32>,
     },
 }
 
@@ -190,6 +230,7 @@ pub async fn run(
         UsersCommand::AdminControls { command } => {
             return run_admin_controls(store, command, format).await
         }
+        UsersCommand::Recovery { command } => return run_recovery(store, command, format).await,
     };
     match command {
         ScopeCommand::Get { user, default } => match (user, default) {
@@ -382,6 +423,125 @@ fn print_user_controls(
             }
         },
     )
+}
+
+/// Runs a `bookclerk users recovery` verb, as the operator.
+///
+/// # Errors
+///
+/// Returns an error when the user is unknown, has no pending recovery, the
+/// recovery can no longer complete, a wait is out of range, or the library
+/// cannot be read or written.
+async fn run_recovery(
+    store: &bookclerk_library::LibraryStore,
+    command: RecoveryCommand,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
+    match command {
+        RecoveryCommand::List => {
+            let mut all = Vec::new();
+            let mut after = None;
+            loop {
+                let page = store.pending_recoveries(after, 200).await?;
+                let Some(last) = page.last() else { break };
+                after = Some(last.user_id);
+                all.extend(page);
+            }
+            let rows: Vec<_> = all
+                .iter()
+                .map(|r| {
+                    json!({
+                        "user_id": r.user_id,
+                        "email": r.email,
+                        "started_at": r.started_at,
+                        "completes_at": r.completes_at,
+                    })
+                })
+                .collect();
+            emit(format, &rows, || {
+                if all.is_empty() {
+                    println!("No recovery is pending.");
+                }
+                for r in &all {
+                    let completes = r.completes_at.map_or_else(
+                        || "waits for an approval".to_string(),
+                        |at| format!("completes {}", at.to_rfc3339()),
+                    );
+                    println!(
+                        "user {} <{}>: started {}, {completes}",
+                        r.user_id,
+                        r.email,
+                        r.started_at.to_rfc3339()
+                    );
+                }
+            })
+        }
+        RecoveryCommand::Approve { user } => {
+            let user = resolve_user(store, &user).await?;
+            if store.recovery_request(user.id).await?.is_none() {
+                anyhow::bail!("user {} has no pending recovery", user.id);
+            }
+            let Some(done) = store
+                .complete_recovery(
+                    user.id,
+                    &RecoveryCompletion::Approved("operator".into()),
+                    chrono::Utc::now(),
+                )
+                .await?
+            else {
+                anyhow::bail!(
+                    "the recovery of user {} can no longer complete: the account is disabled \
+                     or no longer has the address it started from; refuse it instead",
+                    user.id
+                );
+            };
+            emit(
+                format,
+                &json!({ "user_id": user.id, "revoked_sessions": done.revoked_sessions }),
+                || println!("Recovered user {}.", user.id),
+            )
+        }
+        RecoveryCommand::Refuse { user } => {
+            let user = resolve_user(store, &user).await?;
+            if !store
+                .cancel_recovery(user.id, "operator", RecoveryCancel::Denied)
+                .await?
+            {
+                anyhow::bail!("user {} has no pending recovery", user.id);
+            }
+            emit(format, &json!({ "user_id": user.id }), || {
+                println!("Refused the recovery of user {}.", user.id);
+            })
+        }
+        RecoveryCommand::Policy {
+            member_days,
+            administrator_days,
+        } => {
+            let mut policy = store.recovery_policy().await?;
+            if member_days.is_some() || administrator_days.is_some() {
+                policy = RecoveryPolicy {
+                    member_delay_days: member_days.unwrap_or(policy.member_delay_days),
+                    administrator_delay_days: administrator_days
+                        .unwrap_or(policy.administrator_delay_days),
+                };
+                store.set_recovery_policy(policy, "operator").await?;
+            }
+            emit(
+                format,
+                &json!({
+                    "member_delay_days": policy.member_delay_days,
+                    "administrator_delay_days": policy.administrator_delay_days,
+                }),
+                || {
+                    println!(
+                        "Members wait {} days, Administrators and Owners {} (0 means an \
+                         approval is needed).",
+                        policy.member_delay_days, policy.administrator_delay_days
+                    );
+                },
+            )
+        }
+    }
 }
 
 /// Runs a `users admin-controls` command. The CLI writes as the operator.

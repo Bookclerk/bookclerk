@@ -180,16 +180,30 @@ pub enum AccountMailKind {
     /// A notice, with no link, that the password was changed through a
     /// reset link.
     PasswordChanged,
+    /// A notice that a recovery of the account started, with a link that
+    /// cancels it without signing in; sent when it starts and daily until
+    /// it ends, only to the verified address the reset link went to.
+    RecoveryStarted,
+    /// A notice, with no link, that a recovery completed: the password was
+    /// set and the account's second factors removed.
+    RecoveryCompleted,
+    /// A notice, with no link, to another Owner that an Administrator or
+    /// Owner started a recovery; `requested_by` names the account
+    /// recovering.
+    RecoveryAlert,
 }
 
 impl AccountMailKind {
     /// Every kind, in the order of the `kind` column's CHECK list.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Test,
         Self::Invite,
         Self::VerifyEmail,
         Self::PasswordReset,
         Self::PasswordChanged,
+        Self::RecoveryStarted,
+        Self::RecoveryCompleted,
+        Self::RecoveryAlert,
     ];
 
     /// The stored spelling.
@@ -201,6 +215,9 @@ impl AccountMailKind {
             Self::VerifyEmail => "verify_email",
             Self::PasswordReset => "password_reset",
             Self::PasswordChanged => "password_changed",
+            Self::RecoveryStarted => "recovery_started",
+            Self::RecoveryCompleted => "recovery_completed",
+            Self::RecoveryAlert => "recovery_alert",
         }
     }
 
@@ -213,6 +230,9 @@ impl AccountMailKind {
             "verify_email" => Some(Self::VerifyEmail),
             "password_reset" => Some(Self::PasswordReset),
             "password_changed" => Some(Self::PasswordChanged),
+            "recovery_started" => Some(Self::RecoveryStarted),
+            "recovery_completed" => Some(Self::RecoveryCompleted),
+            "recovery_alert" => Some(Self::RecoveryAlert),
             _ => None,
         }
     }
@@ -238,7 +258,8 @@ pub struct AccountMailRequest<'a> {
     /// The address it goes to.
     pub address: &'a str,
     /// The Administrator who asked for it, recorded so an invite can name
-    /// them; `None` when the library sends it on its own.
+    /// them, or for a [`AccountMailKind::RecoveryAlert`] the account
+    /// recovering; `None` when the library sends it on its own.
     pub requested_by: Option<i64>,
 }
 
@@ -259,8 +280,9 @@ pub struct AccountMail {
     pub state: DeliveryState,
     /// Send attempts made.
     pub attempts: i64,
-    /// The Administrator who asked for an invite, named in its subject;
-    /// `None` when the library sent it on its own or that user is gone.
+    /// The Administrator who asked for an invite, named in its subject, or
+    /// the account a recovery alert is about; `None` when the library sent
+    /// it on its own or that user is gone.
     pub requested_by: Option<i64>,
 }
 
@@ -785,6 +807,255 @@ pub fn parse_password_reset_link(body: &[u8]) -> crate::Result<PasswordResetToke
 /// [`crate::LibraryError::Invalid`] naming the first rule the body breaks.
 pub fn parse_password_reset_finish(body: &[u8]) -> crate::Result<ResetFinish> {
     read_body::<PasswordResetFinish>(body, "password reset")?.validate()
+}
+
+/// A checked [`PasswordResetRecovery`]: the reset link and the password
+/// the recovery sets when it completes.
+pub struct ResetRecovery {
+    /// The link's token.
+    pub token: PasswordResetToken,
+    /// The new password, trimmed; 1 to [`MAX_PASSWORD_BYTES`] bytes.
+    pub password: zeroize::Zeroizing<String>,
+}
+
+impl std::fmt::Debug for ResetRecovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResetRecovery")
+            .field("token", &self.token)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The body of `POST /api/auth/password-reset/recovery`, read from a JSON
+/// object only: a reset link and a new password, for a patron who lost
+/// every second factor and recovery code.
+pub struct PasswordResetRecovery(RecoveryBody);
+
+/// The fields of [`PasswordResetRecovery`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryBody {
+    /// The token from the link.
+    token: String,
+    /// The new password.
+    password: String,
+}
+
+impl std::fmt::Debug for PasswordResetRecovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordResetRecovery(<redacted>)")
+    }
+}
+
+impl<'de> Deserialize<'de> for PasswordResetRecovery {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        crate::control_plane::from_object(d, "a JSON object").map(Self)
+    }
+}
+
+impl PasswordResetRecovery {
+    /// Checks the body.
+    ///
+    /// # Returns
+    ///
+    /// The token and the trimmed password.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::LibraryError::Invalid`] when the token is not a link token
+    /// or the password is empty or longer than [`MAX_PASSWORD_BYTES`].
+    pub fn validate(self) -> crate::Result<ResetRecovery> {
+        let body = self.0;
+        let token = PasswordResetToken::checked(body.token)?;
+        let raw = zeroize::Zeroizing::new(body.password);
+        let password = raw.trim();
+        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+            return Err(crate::LibraryError::Invalid(format!(
+                "password reset: password must be 1 to {MAX_PASSWORD_BYTES} bytes"
+            )));
+        }
+        Ok(ResetRecovery {
+            token,
+            password: zeroize::Zeroizing::new(password.to_string()),
+        })
+    }
+}
+
+/// The token of a recovery's cancel link, as the browser sends it back:
+/// exactly [`VERIFY_TOKEN_CHARS`] lowercase hex characters.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RecoveryCancelToken(String);
+
+impl RecoveryCancelToken {
+    /// The raw token, to hash and look up. Never logged.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RecoveryCancelToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RecoveryCancelToken(<redacted>)")
+    }
+}
+
+/// The body of `POST /api/auth/recovery/cancel`: a cancel link's token,
+/// read from a JSON object only.
+pub struct RecoveryCancelLink(LinkBody);
+
+impl std::fmt::Debug for RecoveryCancelLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RecoveryCancelLink(<redacted>)")
+    }
+}
+
+impl<'de> Deserialize<'de> for RecoveryCancelLink {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        crate::control_plane::from_object(d, "a JSON object").map(Self)
+    }
+}
+
+impl RecoveryCancelLink {
+    /// Checks the token.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::LibraryError::Invalid`] when it is not a link token.
+    pub fn validate(self) -> crate::Result<RecoveryCancelToken> {
+        if is_link_token(&self.0.token) {
+            Ok(RecoveryCancelToken(self.0.token))
+        } else {
+            Err(crate::LibraryError::Invalid(format!(
+                "recovery cancel: token must be {VERIFY_TOKEN_CHARS} lowercase hex characters"
+            )))
+        }
+    }
+}
+
+/// Parses the body of `POST /api/auth/password-reset/recovery` from bytes
+/// (sans-IO), for the fuzz target and tests; the route reads the same
+/// [`PasswordResetRecovery`] with the JSON extractor.
+///
+/// # Errors
+///
+/// [`crate::LibraryError::Invalid`] naming the first rule the body breaks.
+pub fn parse_password_reset_recovery(body: &[u8]) -> crate::Result<ResetRecovery> {
+    read_body::<PasswordResetRecovery>(body, "password reset")?.validate()
+}
+
+/// Parses the body of `POST /api/auth/recovery/cancel` from bytes
+/// (sans-IO), for the fuzz target and tests; the route reads the same
+/// [`RecoveryCancelLink`] with the JSON extractor.
+///
+/// # Errors
+///
+/// [`crate::LibraryError::Invalid`] naming the first rule the body breaks.
+pub fn parse_recovery_cancel(body: &[u8]) -> crate::Result<RecoveryCancelToken> {
+    read_body::<RecoveryCancelLink>(body, "recovery cancel")?.validate()
+}
+
+/// Longest delayed-recovery wait an Owner may set, in days.
+pub const MAX_RECOVERY_DELAY_DAYS: u32 = 90;
+
+/// The library's delayed self-recovery policy (ADR decision 8): how many
+/// days a recovery without a second factor waits before it completes on
+/// its own. 0 turns delayed recovery off for those roles, so only an
+/// administrator's approval (or the operator) completes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryPolicy {
+    /// Days for Members; 0 to [`MAX_RECOVERY_DELAY_DAYS`].
+    pub member_delay_days: u32,
+    /// Days for Administrators and Owners; 0 to
+    /// [`MAX_RECOVERY_DELAY_DAYS`].
+    pub administrator_delay_days: u32,
+}
+
+impl Default for RecoveryPolicy {
+    /// The ADR's defaults: 3 days for Members, 7 for Administrators and
+    /// Owners.
+    fn default() -> Self {
+        Self {
+            member_delay_days: 3,
+            administrator_delay_days: 7,
+        }
+    }
+}
+
+impl RecoveryPolicy {
+    /// The wait for a user of `role`; `None` when delayed recovery is off
+    /// for that role.
+    #[must_use]
+    pub fn delay_for(self, role: crate::UserRole) -> Option<chrono::Duration> {
+        let days = match role {
+            crate::UserRole::Member => self.member_delay_days,
+            crate::UserRole::Administrator | crate::UserRole::Owner => {
+                self.administrator_delay_days
+            }
+        };
+        (days > 0).then(|| chrono::Duration::days(i64::from(days)))
+    }
+
+    /// Checks both waits.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::LibraryError::Invalid`] when either is above
+    /// [`MAX_RECOVERY_DELAY_DAYS`].
+    pub fn validate(self) -> crate::Result<Self> {
+        if self.member_delay_days > MAX_RECOVERY_DELAY_DAYS
+            || self.administrator_delay_days > MAX_RECOVERY_DELAY_DAYS
+        {
+            return Err(crate::LibraryError::Invalid(format!(
+                "recovery policy: delays must be 0 to {MAX_RECOVERY_DELAY_DAYS} days"
+            )));
+        }
+        Ok(self)
+    }
+}
+
+/// A user's pending recovery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryRequest {
+    /// The user recovering.
+    pub user_id: i64,
+    /// The verified address the reset link went to, where its notices go.
+    pub email: String,
+    /// When it started.
+    pub started_at: DateTime<Utc>,
+    /// When delayed recovery completes it; `None` while only an
+    /// administrator's approval can.
+    pub completes_at: Option<DateTime<Utc>>,
+}
+
+/// Who ended a pending recovery without completing it, as the audit row
+/// records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryCancel {
+    /// The patron opened a cancel link from a recovery notice
+    /// (`recovery_cancelled_link`).
+    Link,
+    /// The patron signed in (`recovery_cancelled_sign_in`).
+    SignIn,
+    /// The patron reset their password with a second factor or recovery
+    /// code (`recovery_cancelled_reset`).
+    Reset,
+    /// An administrator or the operator refused it (`recovery_denied`).
+    Denied,
+}
+
+impl RecoveryCancel {
+    /// The audit action.
+    #[must_use]
+    pub fn audit_action(self) -> &'static str {
+        match self {
+            Self::Link => "recovery_cancelled_link",
+            Self::SignIn => "recovery_cancelled_sign_in",
+            Self::Reset => "recovery_cancelled_reset",
+            Self::Denied => "recovery_denied",
+        }
+    }
 }
 
 /// Reads a body as `T` from bytes, for the fuzz target and tests (the

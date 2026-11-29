@@ -330,6 +330,47 @@ const PAGES: AppPage[] = [
       await expect(page.getByLabel("Recovery code")).toBeVisible();
     },
   },
+  {
+    name: "reset-password-recovery",
+    viewer: "signed-out",
+    path: `/reset-password?token=${"0123456789abcdef".repeat(4)}`,
+    prepare: async (page) => {
+      await page
+        .getByRole("button", { name: "Lost your authenticator? Use a recovery code" })
+        .click();
+      await page.getByRole("button", { name: "Lost your recovery codes too?" }).click();
+      await expect(page.getByText("Recover without a second factor")).toBeVisible();
+    },
+  },
+  {
+    name: "recovery-started",
+    viewer: "signed-out",
+    path: `/reset-password?token=${"0123456789abcdef".repeat(4)}`,
+    prepare: async (page) => {
+      await page
+        .getByRole("button", { name: "Lost your authenticator? Use a recovery code" })
+        .click();
+      await page.getByRole("button", { name: "Lost your recovery codes too?" }).click();
+      await page.getByLabel("New password", { exact: true }).fill("new horse battery");
+      await page.getByLabel("Confirm new password").fill("new horse battery");
+      await page.getByRole("button", { name: "Start the recovery" }).click();
+      await expect(page.getByRole("heading", { name: "Recovery started" })).toBeVisible();
+    },
+  },
+  {
+    name: "cancel-recovery",
+    viewer: "signed-out",
+    path: `/cancel-recovery?token=${"0123456789abcdef".repeat(4)}`,
+  },
+  {
+    name: "cancel-recovery-done",
+    viewer: "signed-out",
+    path: `/cancel-recovery?token=${"0123456789abcdef".repeat(4)}`,
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Cancel the recovery" }).click();
+      await expect(page.getByRole("heading", { name: "Recovery cancelled" })).toBeVisible();
+    },
+  },
 ];
 
 /**

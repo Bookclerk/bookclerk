@@ -45,7 +45,7 @@ use crate::entities::{
     playback_progress, playback_sessions, player_card_tokens, player_cards, player_passwords,
     plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs, plugin_instances,
     plugin_kv, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
-    portal_identities, portal_sessions, recovery_codes, remote_plugin_consents,
+    portal_identities, portal_sessions, recovery_codes, recovery_policy, remote_plugin_consents,
     resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
     series_entries, store_listings, title_request_sources, title_requests, user_invites,
     user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
@@ -72,6 +72,14 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
     (
         "password_resets",
         "transient: password-reset links, which patrons can ask for again",
+    ),
+    (
+        "recovery_requests",
+        "transient: pending recoveries, which patrons start again from a new reset link",
+    ),
+    (
+        "recovery_cancels",
+        "transient: cancel links of pending recoveries, which are left behind with them",
     ),
     (
         "plugin_webhook_chunks",
@@ -289,6 +297,7 @@ macro_rules! copied_entities {
         $each!(oidc_rp_states);
         $each!(webauthn_credentials);
         $each!(recovery_codes);
+        $each!(recovery_policy);
         $each!(webauthn_challenges);
         $each!(plugin_schemas);
         $each!(plugin_versions);

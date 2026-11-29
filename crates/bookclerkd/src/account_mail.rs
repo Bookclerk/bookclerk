@@ -72,6 +72,19 @@ const MAX_INVITER_BYTES: usize = 128;
 /// The invite title's wording around the inviter's name.
 const INVITE_TITLE_SUFFIX: &str = " has invited you to a Bookclerk library";
 
+/// The body of a recovery notice, which carries the link that cancels it.
+const RECOVERY_STARTED_TEXT: &str = "Someone opened a password-reset link for your Bookclerk \
+     library account and said they can no longer use its authenticator app, passkeys or \
+     recovery codes. When the recovery completes, the account's password is replaced and \
+     those are removed. If this was you, there is nothing more to do. If it was not, open \
+     this link to cancel it; signing in also cancels it.";
+
+/// The body of the notice other Owners get when an Administrator or Owner
+/// starts a recovery.
+const RECOVERY_ALERT_TEXT: &str = "This account in your Bookclerk library started a recovery \
+     without its second factor. An Owner or the operator can approve or refuse it under \
+     Settings, Users. If you did not expect it, refuse it and check with them.";
+
 // The longest inviter name plus the wording must fit a notification title.
 const _: () = assert!(
     MAX_INVITER_BYTES + INVITE_TITLE_SUFFIX.len()
@@ -252,7 +265,7 @@ async fn status(state: &AppState, library: &LibraryStore) -> Result<AccountMailS
 /// # Errors
 ///
 /// An error answer when the library cannot be read or written.
-async fn queue(
+pub(crate) async fn queue(
     state: &AppState,
     kind: AccountMailKind,
     user_id: i64,
@@ -300,7 +313,10 @@ async fn queue_unless_since(
         (None, _)
         | (
             Some(NotReady::NoPublicOrigin),
-            AccountMailKind::Test | AccountMailKind::PasswordChanged,
+            AccountMailKind::Test
+            | AccountMailKind::PasswordChanged
+            | AccountMailKind::RecoveryCompleted
+            | AccountMailKind::RecoveryAlert,
         ) => true,
         (
             Some(NotReady::NotConfigured | NotReady::NotifierMissing | NotReady::NoPublicOrigin),
@@ -839,6 +855,15 @@ async fn inviter_name(
         .map(|name| cut_to_bytes(&name, MAX_INVITER_BYTES).to_owned()))
 }
 
+/// When a recovery completes, as a recovery notice says it: the time in
+/// UTC, or that it waits for an administrator.
+fn recovery_completes_text(completes_at: Option<DateTime<Utc>>) -> String {
+    match completes_at {
+        Some(at) => at.format("%A %-d %B %Y, %H:%M UTC").to_string(),
+        None => "When an administrator approves it".into(),
+    }
+}
+
 /// The longest prefix of `text` within `max` UTF-8 bytes that ends on a
 /// character boundary.
 fn cut_to_bytes(text: &str, max: usize) -> &str {
@@ -972,7 +997,11 @@ pub async fn run_account_mail_send(
     }
     if matches!(
         mail.kind,
-        AccountMailKind::PasswordReset | AccountMailKind::PasswordChanged
+        AccountMailKind::PasswordReset
+            | AccountMailKind::PasswordChanged
+            | AccountMailKind::RecoveryStarted
+            | AccountMailKind::RecoveryCompleted
+            | AccountMailKind::RecoveryAlert
     ) && !user.email_verified
     {
         return dropped(&library, mail_id, "the address is not verified", fence).await;
@@ -1101,12 +1130,76 @@ pub async fn run_account_mail_send(
             fields: Vec::new(),
             link: None,
         },
+        AccountMailKind::RecoveryStarted => {
+            if link_for(origin.as_deref(), Some("/")).is_none() {
+                return dropped(
+                    &library,
+                    mail_id,
+                    "the library's public address is not set",
+                    fence,
+                )
+                .await;
+            }
+            let Some(recovery) = library
+                .recovery_request(user.id)
+                .await?
+                .filter(|recovery| recovery.email == mail.address)
+            else {
+                return dropped(&library, mail_id, "the recovery already ended", fence).await;
+            };
+            let Some(token) = library
+                .mint_recovery_cancel(user.id, &mail.address, fence)
+                .await?
+            else {
+                return unminted(&library, &mail, fence).await;
+            };
+            Composed {
+                title: "A recovery of your account started".into(),
+                text: RECOVERY_STARTED_TEXT.into(),
+                fields: vec![NotificationField {
+                    name: "Completes".into(),
+                    value: recovery_completes_text(recovery.completes_at),
+                }],
+                link: link_for(
+                    origin.as_deref(),
+                    Some(&format!("/cancel-recovery?token={}", token.expose())),
+                ),
+            }
+        }
+        AccountMailKind::RecoveryCompleted => Composed {
+            title: "Your account was recovered".into(),
+            text: "A recovery of your Bookclerk library account completed: its password was \
+                   replaced, its authenticator app, passkeys and recovery codes were removed, \
+                   and every device was signed out. If this was not you, contact your \
+                   library's administrator right away."
+                .into(),
+            fields: Vec::new(),
+            link: None,
+        },
+        AccountMailKind::RecoveryAlert => {
+            let name = inviter_name(&library, mail.requested_by)
+                .await?
+                .unwrap_or_else(|| "An administrator".into());
+            Composed {
+                title: "An administrator account is being recovered".into(),
+                text: RECOVERY_ALERT_TEXT.into(),
+                fields: vec![NotificationField {
+                    name: "Account".into(),
+                    value: name,
+                }],
+                link: link_for(origin.as_deref(), Some("/settings")),
+            }
+        }
     };
     let needs_link = match mail.kind {
-        AccountMailKind::Invite | AccountMailKind::VerifyEmail | AccountMailKind::PasswordReset => {
-            true
-        }
-        AccountMailKind::Test | AccountMailKind::PasswordChanged => false,
+        AccountMailKind::Invite
+        | AccountMailKind::VerifyEmail
+        | AccountMailKind::PasswordReset
+        | AccountMailKind::RecoveryStarted => true,
+        AccountMailKind::Test
+        | AccountMailKind::PasswordChanged
+        | AccountMailKind::RecoveryCompleted
+        | AccountMailKind::RecoveryAlert => false,
     };
     if needs_link && composed.link.is_none() {
         return dropped(
@@ -1133,7 +1226,10 @@ pub async fn run_account_mail_send(
                 AccountMailKind::Test
                 | AccountMailKind::VerifyEmail
                 | AccountMailKind::PasswordReset
-                | AccountMailKind::PasswordChanged => ACCOUNT_MAIL_TYPE,
+                | AccountMailKind::PasswordChanged
+                | AccountMailKind::RecoveryStarted
+                | AccountMailKind::RecoveryCompleted
+                | AccountMailKind::RecoveryAlert => ACCOUNT_MAIL_TYPE,
             }
             .into(),
             severity: NotificationSeverity::Info,

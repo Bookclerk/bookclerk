@@ -45779,6 +45779,154 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
+    "/api/auth/password-reset/recovery": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Starts a recovery for an account whose second factor and recovery\ncodes are lost: uses the link up and keeps the new password until the\nrecovery completes, when an administrator approves it or, unless the\nlibrary turned it off for the account's role, once its wait is over.\nNothing about the account changes until then. A notice with a link\nthat cancels it goes to the verified address now and daily, and\nsigning in also cancels it. Other Owners hear when an Administrator or\nOwner starts one.",
+        "description": "Access: anyone holding the link; a link that does not work counts\ntoward the client's sign-in throttle.",
+        "operationId": "post_password_reset_recovery",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetRecoveryBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The recovery started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordResetRecoveryStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or the account has no second factor to recover (finish the reset instead); `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "invalid_link",
+                  "message": "This reset link is invalid or has expired. Ask for a new one.",
+                  "status": 400
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "403": {
+            "description": "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as `application/json`. As `text/plain`, when the request did not declare a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "unsupported_media_type",
+                  "message": "Send JSON with Content-Type: application/json.",
+                  "status": 415
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `token` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts from this client; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginThrottled"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The password could not be hashed, or the library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "message": "Something went wrong on the Bookclerk daemon.",
+                  "status": 500
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
     "/api/auth/recovery-codes": {
       "get": {
         "tags": [
@@ -46061,6 +46209,836 @@
           }
         ],
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/auth/recovery/cancel": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Cancels a recovery from the link in one of its notices, without\nsigning in. The answer is the same whether or not the link cancelled\nanything.",
+        "description": "Access: anyone holding the link; a link that cancels nothing counts\ntoward a per-client limit.",
+        "operationId": "post_recovery_cancel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoveryCancelBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done; any recovery the link names is cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCancelDone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not one object whose only key is a 64-character lowercase hex `token` (`bad_request`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "bad_request",
+                  "message": "The request could not be understood.",
+                  "status": 400
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "403": {
+            "description": "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as `application/json`. As `text/plain`, when the request did not declare a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "unsupported_media_type",
+                  "message": "Send JSON with Content-Type: application/json.",
+                  "status": 415
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `token` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many links from this client cancelled nothing; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginThrottled"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "message": "Something went wrong on the Bookclerk daemon.",
+                  "status": 500
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/users/recoveries": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Pending recoveries, by user id, with whether the caller may approve or\nrefuse each.",
+        "description": "Access: the operator, an Owner or an Administrator.",
+        "operationId": "get_recoveries",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The `next_after` of the previous page; omit for the first.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most recoveries to return, 1 to 100 (default 100); the database\nmay return fewer.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of pending recoveries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingRecoveryPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is a Member.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "message": "Something went wrong on the Bookclerk daemon.",
+                  "status": 500
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/users/{id}/recovery/approve": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Approves a user's pending recovery: sets the password it was started\nwith, removes the account's authenticator, passkeys and recovery\ncodes, signs every device out and mails the patron.",
+        "description": "Access: the operator or an Owner for anyone else; an Administrator\n(with `manage_members` on) for a Member. Nobody approves their own.",
+        "operationId": "post_recovery_approve",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The recovery completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryApproved"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not approve this user's recovery. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user (`not_found`), or the user has no pending recovery (`no_recovery`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "not_found",
+                  "message": "That page or resource was not found.",
+                  "status": 404
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The recovery can no longer complete: the account was disabled or no longer has the address it started from, verified (`recovery_stale`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "conflict",
+                  "message": "Conflict",
+                  "status": 409
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "message": "Something went wrong on the Bookclerk daemon.",
+                  "status": 500
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/users/{id}/recovery": {
+      "delete": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Refuses a user's pending recovery; nothing about the account changes.",
+        "description": "Access: as for approving.",
+        "operationId": "delete_recovery",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The recovery was refused."
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not refuse this user's recovery. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user (`not_found`), or the user has no pending recovery (`no_recovery`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "not_found",
+                  "message": "That page or resource was not found.",
+                  "status": 404
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "message": "Something went wrong on the Bookclerk daemon.",
+                  "status": 500
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/auth/recovery-policy": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "The library's delayed self-recovery policy.",
+        "description": "Access: the operator or an Owner.",
+        "operationId": "get_recovery_policy",
+        "responses": {
+          "200": {
+            "description": "The waits, in days; 0 means off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryPolicyJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is neither the operator nor an Owner. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "message": "Something went wrong on the Bookclerk daemon.",
+                  "status": 500
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Owner."
+      },
+      "put": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Sets the library's delayed self-recovery policy. Recoveries already\nstarted keep the wait they started with.",
+        "description": "Access: the operator or an Owner.",
+        "operationId": "put_recovery_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoveryPolicyJson"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The policy after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryPolicyJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A wait is above 90 days, or the body is malformed (`bad_request`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "bad_request",
+                  "message": "The request could not be understood.",
+                  "status": 400
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is neither the operator nor an Owner. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not sent as `application/json`. As `text/plain`, when the request did not declare a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "unsupported_media_type",
+                  "message": "Send JSON with Content-Type: application/json.",
+                  "status": 415
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `member_delay_days` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "message": "Something went wrong on the Bookclerk daemon.",
+                  "status": 500
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Owner."
       }
     },
     "/player/status": {
@@ -68698,6 +69676,14 @@
             "type": "boolean",
             "description": "Whether the account has an unused recovery code, which the finish\nstep takes (`recovery_code`) in place of `second_factor`.",
             "example": true
+          },
+          "recovery_delay_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "For an account with a second factor, the days a recovery started\nfrom this link (`POST /api/auth/password-reset/recovery`) waits\nbefore it completes on its own; `null` when only an\nadministrator's approval completes it, or when the account has no\nsecond factor.",
+            "example": 3,
+            "minimum": 0,
+            "nullable": true
           }
         }
       },
@@ -68731,6 +69717,47 @@
           }
         },
         "additionalProperties": false
+      },
+      "PasswordResetRecoveryBody": {
+        "type": "object",
+        "description": "The body of `POST /api/auth/password-reset/recovery`.",
+        "required": [
+          "token",
+          "password"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The token from the link: 64 lowercase hex characters.",
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "password": {
+            "type": "string",
+            "description": "The password the recovery sets when it completes: 1 to 1024 bytes\nafter trimming.",
+            "example": "new horse battery staple"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasswordResetRecoveryStarted": {
+        "type": "object",
+        "description": "The answer to a started recovery.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Always true.",
+            "example": true
+          },
+          "completes_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the recovery completes on its own unless it is cancelled;\n`null` when it waits for an administrator's approval.",
+            "nullable": true
+          }
+        }
       },
       "PasswordSet": {
         "type": "object",
@@ -69107,6 +70134,80 @@
             },
             "description": "The destinations the patron saved for it, when chosen. These are\nsaved choices, not live targets: routing skips one whose notifier is\nno longer offered for the type, so check `offers` before showing one\nas eligible or sending the list back.",
             "example": []
+          }
+        }
+      },
+      "PendingRecovery": {
+        "type": "object",
+        "description": "One pending recovery in the administrators' list.",
+        "required": [
+          "user_id",
+          "role",
+          "email",
+          "started_at",
+          "actionable"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The user recovering (`users.id`).",
+            "example": 7
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Their display name, when they have one.",
+            "example": "Dana",
+            "nullable": true
+          },
+          "role": {
+            "type": "string",
+            "description": "Their role: `owner`, `administrator` or `member`.",
+            "example": "member"
+          },
+          "email": {
+            "type": "string",
+            "description": "The verified address the reset link went to.",
+            "example": "dana@example.com"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it started."
+          },
+          "completes_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it completes on its own; `null` while only an approval\ncompletes it.",
+            "nullable": true
+          },
+          "actionable": {
+            "type": "boolean",
+            "description": "Whether the caller may approve or refuse it (an Administrator only\na Member's, and nobody their own).",
+            "example": true
+          }
+        }
+      },
+      "PendingRecoveryPage": {
+        "type": "object",
+        "description": "One page of pending recoveries.",
+        "required": [
+          "recoveries"
+        ],
+        "properties": {
+          "recoveries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingRecovery"
+            },
+            "description": "The page, by user id."
+          },
+          "next_after": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The `after` of the next page; `null` when this page was the last.",
+            "example": 7,
+            "nullable": true
           }
         }
       },
@@ -74796,6 +75897,57 @@
           }
         }
       },
+      "RecoveryApproved": {
+        "type": "object",
+        "description": "The answer to an approved recovery.",
+        "required": [
+          "ok",
+          "revoked_sessions"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Always true.",
+            "example": true
+          },
+          "revoked_sessions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sessions of the account that were signed out.",
+            "example": 2,
+            "minimum": 0
+          }
+        }
+      },
+      "RecoveryCancelBody": {
+        "type": "object",
+        "description": "The body of `POST /api/auth/recovery/cancel`.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The token from the notice's link: 64 lowercase hex characters.",
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RecoveryCancelDone": {
+        "type": "object",
+        "description": "The answer to a cancel link, the same whether or not it cancelled\nanything.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Always true.",
+            "example": true
+          }
+        }
+      },
       "RecoveryCodeSet": {
         "type": "object",
         "description": "A new set of recovery codes, shown this once.",
@@ -74891,6 +76043,33 @@
             "description": "What the operator did."
           }
         }
+      },
+      "RecoveryPolicyJson": {
+        "type": "object",
+        "description": "The library's delayed self-recovery policy.",
+        "required": [
+          "member_delay_days",
+          "administrator_delay_days"
+        ],
+        "properties": {
+          "member_delay_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days a Member's recovery waits before it completes on its own, 0\nto 90; 0 turns delayed recovery off for Members, so only an\nadministrator's approval completes theirs.",
+            "example": 3,
+            "maximum": 90,
+            "minimum": 0
+          },
+          "administrator_delay_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days an Administrator's or Owner's recovery waits, 0 to 90; 0\nturns it off for them.",
+            "example": 7,
+            "maximum": 90,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "RedeemBody": {
         "type": "object",

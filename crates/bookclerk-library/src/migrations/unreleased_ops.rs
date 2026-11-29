@@ -2428,12 +2428,13 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // is minted by the send job when it sends and only its hash is kept
     // (in `claim_tickets` or `email_verifications`), so no link is stored
     // here or anywhere else. `requested_by` is the Administrator who asked
-    // for an invite, named in its subject; empty when the library sent it
-    // on its own or that account is gone.
+    // for an invite, named in its subject, or the account a recovery alert
+    // is about; empty when the library sent it on its own or that account
+    // is gone.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS account_mail (
         id TEXT PRIMARY KEY NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('test', 'invite', 'verify_email', 'password_reset', 'password_changed')),
+        kind TEXT NOT NULL CHECK (kind IN ('test', 'invite', 'verify_email', 'password_reset', 'password_changed', 'recovery_started', 'recovery_completed', 'recovery_alert')),
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         address TEXT NOT NULL,
         plugin_instance_id TEXT NOT NULL,
@@ -2486,6 +2487,52 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         created_at TEXT NOT NULL,
         PRIMARY KEY (user_id, selector)
     )",
+    ),
+    // The library's delayed self-recovery policy (ADR decision 8): how
+    // many days a recovery without a second factor waits before it
+    // completes, for Members and for Administrators and Owners; 0 turns
+    // delayed recovery off for those roles, so only an administrator's
+    // approval completes it. No row means the defaults, 3 and 7 days.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS recovery_policy (
+        id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+        member_delay_days INTEGER NOT NULL CHECK (member_delay_days >= 0),
+        administrator_delay_days INTEGER NOT NULL CHECK (administrator_delay_days >= 0),
+        updated_at TEXT NOT NULL
+    )",
+    ),
+    // A user's pending recovery (ADR decision 8), started from a reset
+    // link by a patron who lost every second factor and recovery code:
+    // the new password's Argon2id hash, applied when an administrator
+    // approves or, for delayed recovery, at `completes_at` (empty while
+    // only an administrator can complete it). `email` is the verified
+    // address the reset link went to; the recovery's notices go there and
+    // it completes only while the user still has it, verified.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS recovery_requests (
+        user_id INTEGER PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        password_hash TEXT NOT NULL,
+        email TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        completes_at TEXT,
+        last_notice_at TEXT
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_recovery_requests_completes ON recovery_requests(completes_at)",
+    ),
+    // The cancel links of a user's pending recovery, one per notice, as
+    // hashes: any of them cancels it without signing in, and they all go
+    // when the recovery ends.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS recovery_cancels (
+        token_hash TEXT PRIMARY KEY NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_recovery_cancels_user ON recovery_cancels(user_id)",
     ),
     // A chapter list, stored once and named by the SHA-256 of its
     // canonical encoding (`store::chapters`). The row is written in the

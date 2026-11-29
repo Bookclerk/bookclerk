@@ -3059,6 +3059,9 @@ pub(crate) async fn issue_portal_session(
     let _ = library
         .insert_security_audit_event(&format!("user:{}", user.id), audit_action, None)
         .await;
+    // A successful sign-in shows the patron still has the account, so it
+    // cancels a recovery someone started for it.
+    crate::recovery::cancel_on_sign_in(library, user.id).await;
     let flags = {
         let cfg = state.config.read().await;
         session_cookie_flags(cfg.integrations.effective_public_origin())
@@ -4423,7 +4426,7 @@ impl Provisioner {
     }
 
     /// Provisioning another account: never a self-service shortcut.
-    fn can_provision_target(self, target_role: UserRole, target_user_id: i64) -> bool {
+    pub(crate) fn can_provision_target(self, target_role: UserRole, target_user_id: i64) -> bool {
         self.user_id() != Some(target_user_id) && self.can_assign_role(target_role)
     }
 }

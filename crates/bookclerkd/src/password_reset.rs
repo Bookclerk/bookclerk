@@ -23,10 +23,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_library::notifications::{
-    PasswordResetAsk, PasswordResetFinish, PasswordResetLink, PasswordResetToken, ResetSecondFactor,
+    PasswordResetAsk, PasswordResetFinish, PasswordResetLink, PasswordResetRecovery,
+    PasswordResetToken, ResetSecondFactor,
 };
 use bookclerk_library::{hash_password, LibraryStore, UserRecord, UserStatus};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -52,7 +53,8 @@ pub(crate) fn route_groups() -> Vec<RouteGroup> {
         .routes(routes!(get_password_reset, post_password_reset))
         .routes(routes!(post_password_reset_check))
         .routes(routes!(post_password_reset_passkey))
-        .routes(routes!(post_password_reset_finish));
+        .routes(routes!(post_password_reset_finish))
+        .routes(routes!(post_password_reset_recovery));
     vec![RouteGroup::new(public, Access::Public)]
 }
 
@@ -106,6 +108,38 @@ pub(crate) struct PasswordResetLinkState {
     /// step takes (`recovery_code`) in place of `second_factor`.
     #[schema(example = true)]
     recovery_code: bool,
+    /// For an account with a second factor, the days a recovery started
+    /// from this link (`POST /api/auth/password-reset/recovery`) waits
+    /// before it completes on its own; `null` when only an
+    /// administrator's approval completes it, or when the account has no
+    /// second factor.
+    #[schema(example = 3)]
+    recovery_delay_days: Option<u32>,
+}
+
+/// The answer to a started recovery.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct PasswordResetRecoveryStarted {
+    /// Always true.
+    #[schema(example = true)]
+    ok: bool,
+    /// When the recovery completes on its own unless it is cancelled;
+    /// `null` when it waits for an administrator's approval.
+    completes_at: Option<DateTime<Utc>>,
+}
+
+/// The body of `POST /api/auth/password-reset/recovery`.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // Documents the body; the route reads `PasswordResetRecovery`.
+pub(crate) struct PasswordResetRecoveryBody {
+    /// The token from the link: 64 lowercase hex characters.
+    #[schema(example = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")]
+    token: String,
+    /// The password the recovery sets when it completes: 1 to 1024 bytes
+    /// after trimming.
+    #[schema(example = "new horse battery staple")]
+    password: String,
 }
 
 /// The answer to a finished reset.
@@ -403,18 +437,27 @@ pub(crate) async fn post_password_reset_check(
         Ok(second_factor) => second_factor,
         Err(_) => return unavailable(),
     };
-    let recovery_code = match second_factor {
-        ResetFactor::None => false,
+    let (recovery_code, recovery_delay_days) = match second_factor {
+        ResetFactor::None => (false, None),
         ResetFactor::Totp | ResetFactor::Passkey => {
-            match library.count_recovery_codes(user.id).await {
-                Ok(remaining) => remaining > 0,
+            let remaining = match library.count_recovery_codes(user.id).await {
+                Ok(remaining) => remaining,
                 Err(_) => return unavailable(),
-            }
+            };
+            let policy = match library.recovery_policy().await {
+                Ok(policy) => policy,
+                Err(_) => return unavailable(),
+            };
+            let days = policy
+                .delay_for(user.role)
+                .and_then(|delay| u32::try_from(delay.num_days()).ok());
+            (remaining > 0, days)
         }
     };
     Json(PasswordResetLinkState {
         second_factor,
         recovery_code,
+        recovery_delay_days,
     })
     .into_response()
 }
@@ -665,6 +708,106 @@ pub(crate) async fn post_password_reset_finish(
         revoked_sessions: revoked,
     })
     .into_response()
+}
+
+/// Starts a recovery for an account whose second factor and recovery
+/// codes are lost: uses the link up and keeps the new password until the
+/// recovery completes, when an administrator approves it or, unless the
+/// library turned it off for the account's role, once its wait is over.
+/// Nothing about the account changes until then. A notice with a link
+/// that cancels it goes to the verified address now and daily, and
+/// signing in also cancels it. Other Owners hear when an Administrator or
+/// Owner starts one.
+///
+/// Access: anyone holding the link; a link that does not work counts
+/// toward the client's sign-in throttle.
+#[utoipa::path(
+    post,
+    path = "/api/auth/password-reset/recovery",
+    request_body = PasswordResetRecoveryBody,
+    responses(
+        (status = 202, description = "The recovery started.", body = PasswordResetRecoveryStarted),
+        (status = 400, description = "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or the account has no second factor to recover (finish the reset instead); `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.", body = crate::http_error::ErrorJson, example = json!({"error": "invalid_link", "message": "This reset link is invalid or has expired. Ask for a new one.", "status": 400})),
+        (status = 415, description = "The body is not sent as `application/json`.", body = crate::http_error::ErrorJson),
+        (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying."))),
+        (status = 500, description = "The password could not be hashed, or the library could not be read or written.", body = crate::http_error::ErrorJson),
+    ),
+)]
+pub(crate) async fn post_password_reset_recovery(
+    State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
+    body: Result<Json<PasswordResetRecovery>, JsonRejection>,
+) -> Response {
+    let auth = state.auth_snapshot().await;
+    let key = throttle_key(&client);
+    if let Some(retry_after) = auth.login_throttle_check(&key).await {
+        return too_many_requests(retry_after);
+    }
+    let recovery = match body {
+        Ok(Json(body)) => match body.validate() {
+            Ok(recovery) => recovery,
+            Err(bookclerk_library::LibraryError::Invalid(message)) => {
+                return json_auth_error(StatusCode::BAD_REQUEST, "bad_request", message)
+            }
+            Err(_) => return invalid_link(),
+        },
+        Err(rejection) => return refused(&rejection),
+    };
+    let library = state.library_snapshot().await;
+    let user = match link_user(&library, &recovery.token).await {
+        Ok(Some(user)) => user,
+        Ok(None) => {
+            let _ = auth.record_login_failure(&key).await;
+            return invalid_link();
+        }
+        Err(_) => return unavailable(),
+    };
+    match factor_for(&library, &user).await {
+        Ok(ResetFactor::Totp | ResetFactor::Passkey) => {}
+        Ok(ResetFactor::None) => {
+            return json_auth_error(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "This account has no second factor to recover; finish the reset instead.",
+            )
+        }
+        Err(_) => return unavailable(),
+    }
+    let policy = match library.recovery_policy().await {
+        Ok(policy) => policy,
+        Err(_) => return unavailable(),
+    };
+    let Ok(hash) = hash_password(&recovery.password) else {
+        return unavailable();
+    };
+    let now = Utc::now();
+    let completes_at = policy.delay_for(user.role).map(|delay| now + delay);
+    match library
+        .start_recovery(&recovery.token, user.id, &hash, completes_at, now)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = auth.record_login_failure(&key).await;
+            return invalid_link();
+        }
+        Err(_) => return unavailable(),
+    }
+    match library.recovery_request(user.id).await {
+        Ok(Some(request)) => crate::recovery::send_notices(&state, &library, &request, true).await,
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(user_id = user.id, error = %err, "could not read a new recovery")
+        }
+    }
+    (
+        StatusCode::ACCEPTED,
+        Json(PasswordResetRecoveryStarted {
+            ok: true,
+            completes_at,
+        }),
+    )
+        .into_response()
 }
 
 #[cfg(test)]

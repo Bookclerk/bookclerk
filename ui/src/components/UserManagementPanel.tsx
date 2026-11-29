@@ -43,6 +43,7 @@ import { useLiveRefresh } from "@/lib/live";
 import { cn } from "@/lib/utils";
 import { isOptionalEmailValid } from "@/lib/email";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
+import { PendingRecoveriesCard, RecoveryPolicyCard } from "@/components/RecoveryCards";
 
 const EMPTY_USER_FORM = {
   role: "member",
@@ -797,6 +798,9 @@ export function UserManagementPanel({
           {mailed}
         </p>
       ) : null}
+
+      <PendingRecoveriesCard onChanged={onUsersChanged} />
+      {canSetAdminSwitches ? <RecoveryPolicyCard /> : null}
 
       {claimTicket ? (
         <div

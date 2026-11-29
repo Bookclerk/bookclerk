@@ -128,6 +128,58 @@ passkeys back into their account.
   code to check, so a check costs one hash. Issuing a set is recorded in
   the security audit log as `recovery_codes_issued`.
 
+### Recovery without a second factor
+
+A patron who lost their authenticator app, passkeys **and** recovery
+codes can still get back in, from a
+[password-reset link](notifications.md#password-reset):
+
+1. On the reset page they select **Lost your recovery codes too?** (or
+   **Lost your second factor?**), choose a new password and select
+   **Start the recovery**. Nothing about the account changes yet.
+2. The library mails a notice to the account's verified address saying a
+   recovery started and when it completes, with a link that cancels it.
+   The same notice, with a new link, goes out once a day while it waits.
+   When the account is an Administrator's or Owner's, every other Owner
+   with a verified address is told too.
+3. The recovery completes when an administrator approves it, or on its
+   own once the library's wait for the patron's role is over: 3 days for
+   Members and 7 for Administrators and Owners by default.
+4. Completing sets the chosen password, removes the account's
+   authenticator app, passkeys and recovery codes, signs every device
+   out and mails a notice. The patron signs in and sets up a new second
+   factor.
+
+A recovery is cancelled, and the account left as it was, when:
+
+- someone opens a cancel link and selects **Cancel the recovery** (the
+  link needs no sign-in, works once, and the page asks for a click so a
+  mail scanner that opens it cancels nothing);
+- the account signs in successfully;
+- the password is reset with the second factor or a recovery code; or
+- an administrator refuses it.
+
+Starting a new recovery replaces the last one. Each start, approval,
+refusal, cancellation and completion is recorded in the security audit
+log (`recovery_started`, `recovery_approved`, `recovery_denied`,
+`recovery_cancelled_link`, `recovery_cancelled_sign_in`,
+`recovery_cancelled_reset`, `recovery_completed`), without tokens.
+
+**Approving.** Pending recoveries show at the top of
+**Settings → User Management** for whoever may decide them: the operator
+or an Owner for anyone, an Administrator (with member management on)
+for Members. Nobody approves their own. Approve only once you have
+confirmed it is them, for example in person or by phone.
+
+**The wait.** The operator or an Owner sets the two waits in
+**Settings → User Management → Recovery without a second factor**, from
+0 to 90 days. A wait of 0 turns delayed self-recovery off for that role,
+so a recovery then waits for an approval.
+
+**From the command line.** The operator can list, approve and refuse
+recoveries and set the waits with `bookclerk users recovery` (see the
+[CLI reference](cli-reference.md)). The command line mails no notices.
+
 ### Passkeys
 
 - Passkeys can have a name of up to 80 characters. An empty name shows as
@@ -470,6 +522,7 @@ A branch in Settings → Library has **Use a library card instead**. See
 | Passkeys | `GET`/`POST`/`DELETE /api/auth/passkeys…` (sign-in, register, elevate) |
 | TOTP | `POST /api/auth/totp/enroll/begin` and `/finish`, `GET`/`DELETE /api/auth/totp`, `POST /api/auth/totp/login` |
 | Recovery codes | `GET /api/auth/recovery-codes` (`{ remaining }`), `POST /api/auth/recovery-codes` `{ current_password? }` (a new set, `{ codes }`); TOTP enrollment and passkey registration answer `recovery_codes` for a first second factor |
+| Recovery | `POST /api/auth/password-reset/recovery` `{ token, password }` (starts one; `{ completes_at }`), `POST /api/auth/recovery/cancel` `{ token }` (no sign-in), `GET /api/users/recoveries?after&limit`, `POST /api/users/{id}/recovery/approve`, `DELETE /api/users/{id}/recovery` (operator, Owner or Administrator), `GET`/`PUT /api/auth/recovery-policy` `{ member_delay_days, administrator_delay_days }` (operator or Owner) |
 | Second-factor policy | `GET`/`PUT /api/auth/mfa-policy` `{ require_second_factor }` (Owner or operator reads, operator changes) |
 | Preferences | `GET`/`PATCH /api/preferences`: `default_view`, `disabled_shelves`, `theme` (subject `user:{id}`, `portal:{identity_id}` or `operator`) |
 | Portal | `/api/portal/*` (Accounts, invite claims) |
@@ -517,6 +570,7 @@ The web app keeps the address bar in step with the screen:
 | `/invite` | Claim an invite (`?ticket=`) |
 | `/verify-email` | Verify an email address from a mailed link (`?token=`; see [Account mail](notifications.md#account-mail)) |
 | `/reset-password` | Choose a new password from a mailed reset link (`?token=`; see [Password reset](notifications.md#password-reset)) |
+| `/cancel-recovery` | Cancel a pending recovery from the link in its notice (`?token=`; see [Recovery without a second factor](#recovery-without-a-second-factor)) |
 | `/clerk/approve` | Give a clerk a library card (see [Library cards](#library-cards)) |
 | `/clerk/callback` | Finish this install's library card sign-in (see [Signing in with a library card](#signing-in-with-a-library-card)) |
 
@@ -654,7 +708,10 @@ a link, **Email invite** mails a new one, **Email the link** after
 **Reset password** mails the user a new link instead of copying it, and
 each row shows whether the user's address is verified. Patrons with a
 verified address can also reset a forgotten password themselves (see
-[Password reset](notifications.md#password-reset)).
+[Password reset](notifications.md#password-reset)). Pending
+[recoveries without a second factor](#recovery-without-a-second-factor)
+show at the top with **Approve** and **Refuse**, and the operator and
+Owners set the recovery waits below the list.
 
 Who can grant which role:
 

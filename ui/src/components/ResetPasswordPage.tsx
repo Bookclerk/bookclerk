@@ -7,16 +7,23 @@ import {
   finishPasswordReset,
   isApiError,
   passwordResetPasskeyBegin,
+  startRecovery,
   type ResetFactor,
 } from "@/lib/api";
 import { assertPasskey, passkeysSupported } from "@/lib/webauthn";
 
 type Phase =
   | { kind: "checking" }
-  /** `recovery`: a recovery code may stand in for `factor`. */
-  | { kind: "form"; factor: ResetFactor; recovery: boolean }
+  /**
+   * `recovery`: a recovery code may stand in for `factor`. `delayDays`: the
+   * days a recovery without a second factor waits, or `null` when only an
+   * administrator completes it.
+   */
+  | { kind: "form"; factor: ResetFactor; recovery: boolean; delayDays: number | null }
   /** `recovered`: a recovery code was used, so the second factors are gone. */
   | { kind: "done"; recovered: boolean }
+  /** A recovery started; `completesAt` is when it completes on its own, if it does. */
+  | { kind: "recovery"; completesAt: string | null }
   /** `retry`: the check got no answer, so the same link may be tried again. */
   | { kind: "failed"; message: string; retry: boolean };
 
@@ -35,19 +42,40 @@ const NO_ANSWER = "The library did not answer. Check your connection and try aga
  * The page checks the link, asks for the account's second factor when it
  * has one (an authenticator code or a passkey) or one of its recovery codes
  * in its place, then sets the new password. Every device is signed out
- * afterwards, so the page ends at sign-in.
+ * afterwards, so the page ends at sign-in. A patron who lost every second
+ * factor and code can start a recovery instead, which an administrator
+ * approves or which completes after the library's wait.
  */
 
 /** A recovery code's letters and digits once spaces and hyphens are dropped. */
 function recoverySymbols(typed: string): string {
   return typed.replace(/[\s-]/g, "");
 }
+
+/**
+ * How the patron proves the account: its second factor, one of its
+ * recovery codes, or neither (a recovery that waits or needs approval).
+ */
+type Proof = "factor" | "code" | "lost";
+
+/**
+ * A recovery's completion time as the page shows it.
+ *
+ * @param iso - RFC 3339 time.
+ * @returns The date and time in the browser's locale.
+ */
+function whenText(iso: string): string {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime())
+    ? iso
+    : at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" });
+}
 export function ResetPasswordPage() {
   const [phase, setPhase] = useState<Phase>({ kind: "checking" });
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [code, setCode] = useState("");
-  const [useRecovery, setUseRecovery] = useState(false);
+  const [proof, setProof] = useState<Proof>("factor");
   const [recoveryCode, setRecoveryCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +88,12 @@ export function ResetPasswordPage() {
     setPhase({ kind: "checking" });
     void checkPasswordReset(value)
       .then((state) =>
-        setPhase({ kind: "form", factor: state.second_factor, recovery: state.recovery_code }),
+        setPhase({
+          kind: "form",
+          factor: state.second_factor,
+          recovery: state.recovery_code,
+          delayDays: state.recovery_delay_days,
+        }),
       )
       .catch((err: unknown) => {
         setPhase(
@@ -95,7 +128,8 @@ export function ResetPasswordPage() {
     check(value);
   }, []);
 
-  async function onSubmit(e: FormEvent, factor: ResetFactor, recovering: boolean) {
+  async function onSubmit(e: FormEvent, factor: ResetFactor, chosen: Proof) {
+    const recovering = chosen === "code";
     e.preventDefault();
     const value = token.current;
     if (!value) return;
@@ -106,6 +140,11 @@ export function ResetPasswordPage() {
     setBusy(true);
     setError(null);
     try {
+      if (chosen === "lost") {
+        const started = await startRecovery(value, password);
+        setPhase({ kind: "recovery", completesAt: started.completes_at });
+        return;
+      }
       if (recovering) {
         await finishPasswordReset({ token: value, password, recovery_code: recoveryCode.trim() });
       } else if (factor === "passkey") {
@@ -183,6 +222,29 @@ export function ResetPasswordPage() {
     );
   }
 
+  if (phase.kind === "recovery") {
+    return (
+      <JoinShell
+        title="Recovery started"
+        lead={
+          phase.completesAt
+            ? `Your new password and the removal of your second factor take effect on ${whenText(phase.completesAt)}, unless the recovery is cancelled. An administrator can approve it sooner.`
+            : "An administrator must approve the recovery. When they do, your new password takes effect and your second factor is removed."
+        }
+      >
+        <p className="text-sm text-ink/70">
+          A notice with a link that cancels it was sent to your email, and another follows each day
+          until it completes. Signing in to your account also cancels it.
+        </p>
+        <div className="flex gap-2">
+          <Button type="button" variant="secondary" onClick={() => window.location.assign("/")}>
+            Open Bookclerk
+          </Button>
+        </div>
+      </JoinShell>
+    );
+  }
+
   if (phase.kind === "done") {
     return (
       <JoinShell
@@ -198,27 +260,44 @@ export function ResetPasswordPage() {
     );
   }
 
-  const { factor } = phase;
-  const recovering = phase.recovery && useRecovery;
-  const passkeyBlocked = !recovering && factor === "passkey" && !passkeysSupported();
+  const { factor, delayDays } = phase;
+  const chosen: Proof =
+    factor === "none" ? "factor" : proof === "code" && !phase.recovery ? "factor" : proof;
+  const recovering = chosen === "code";
+  const lost = chosen === "lost";
+  const passkeyBlocked = chosen === "factor" && factor === "passkey" && !passkeysSupported();
   const ready =
     password.trim().length > 0 &&
     confirm.trim().length > 0 &&
-    (recovering
-      ? recoverySymbols(recoveryCode).length === 16
-      : factor !== "totp" || code.trim().length === 6) &&
+    (lost ||
+      (recovering
+        ? recoverySymbols(recoveryCode).length === 16
+        : factor !== "totp" || code.trim().length === 6)) &&
     !passkeyBlocked;
   const switchFactor = (on: boolean) => {
-    setUseRecovery(on);
+    setProof(on ? "code" : "factor");
     setError(null);
   };
+  const lostLink =
+    factor === "none" ? null : (
+      <button
+        type="button"
+        className="block text-sm font-semibold text-ink underline underline-offset-2"
+        onClick={() => {
+          setProof("lost");
+          setError(null);
+        }}
+      >
+        {phase.recovery ? "Lost your recovery codes too?" : "Lost your second factor?"}
+      </button>
+    );
 
   return (
     <JoinShell
       title="Choose a new password"
       lead="After it is set, every device signed in to your account is signed out."
     >
-      <form onSubmit={(e) => void onSubmit(e, factor, recovering)} className="space-y-4">
+      <form onSubmit={(e) => void onSubmit(e, factor, chosen)} className="space-y-4">
         {error ? (
           <p className="text-sm font-medium text-brick-text" role="alert">
             {error}
@@ -252,6 +331,26 @@ export function ResetPasswordPage() {
             required
           />
         </div>
+        {lost ? (
+          <div className="space-y-1.5 rounded-md border border-ink/10 bg-card-mid p-3 text-sm text-ink/70">
+            <p className="font-semibold text-ink">Recover without a second factor</p>
+            <p>
+              {delayDays === null
+                ? "An administrator of your library must approve the recovery."
+                : `The recovery completes in ${delayDays} ${delayDays === 1 ? "day" : "days"}, unless it is cancelled; an administrator can approve it sooner.`}{" "}
+              When it completes, this password takes effect and your authenticator app, passkeys and
+              recovery codes are removed. Until then nothing changes, a notice with a link that
+              cancels it goes to your email each day, and signing in cancels it.
+            </p>
+            <button
+              type="button"
+              className="font-semibold text-ink underline underline-offset-2"
+              onClick={() => switchFactor(false)}
+            >
+              {factor === "passkey" ? "Use my passkey instead" : "Use my authenticator app instead"}
+            </button>
+          </div>
+        ) : null}
         {recovering ? (
           <div className="space-y-1.5 rounded-md border border-ink/10 bg-card-mid p-3">
             <label className="block text-sm font-semibold" htmlFor="reset-recovery">
@@ -279,9 +378,10 @@ export function ResetPasswordPage() {
             >
               {factor === "passkey" ? "Use my passkey instead" : "Use my authenticator app instead"}
             </button>
+            {lostLink}
           </div>
         ) : null}
-        {!recovering && factor === "totp" ? (
+        {chosen === "factor" && factor === "totp" ? (
           <div className="space-y-1.5 rounded-md border border-ink/10 bg-card-mid p-3">
             <label className="block text-sm font-semibold" htmlFor="reset-totp">
               Authenticator code
@@ -305,10 +405,12 @@ export function ResetPasswordPage() {
               >
                 Lost your authenticator? Use a recovery code
               </button>
-            ) : null}
+            ) : (
+              lostLink
+            )}
           </div>
         ) : null}
-        {!recovering && factor === "passkey" ? (
+        {chosen === "factor" && factor === "passkey" ? (
           <div className="space-y-1.5 rounded-md border border-ink/10 bg-card-mid p-3 text-sm text-ink/70">
             <p>
               {passkeyBlocked
@@ -323,17 +425,21 @@ export function ResetPasswordPage() {
               >
                 Lost your passkey? Use a recovery code
               </button>
-            ) : null}
+            ) : (
+              lostLink
+            )}
           </div>
         ) : null}
         <Button type="submit" className="w-full" disabled={busy || !ready}>
           {busy
-            ? !recovering && factor === "passkey"
+            ? chosen === "factor" && factor === "passkey"
               ? "Waiting for passkey…"
               : "Saving…"
-            : !recovering && factor === "passkey"
-              ? "Confirm with passkey and save"
-              : "Save new password"}
+            : lost
+              ? "Start the recovery"
+              : chosen === "factor" && factor === "passkey"
+                ? "Confirm with passkey and save"
+                : "Save new password"}
         </Button>
       </form>
     </JoinShell>

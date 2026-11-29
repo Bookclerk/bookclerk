@@ -1,0 +1,524 @@
+//! Recovery without a second factor: starting from a reset link, the
+//! policy, cancel links, cancelling and completing, under every database
+//! profile.
+
+use chrono::{Duration, Utc};
+use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+
+use super::{LibraryStore, RecoveryCodeIssue, RecoveryCompletion};
+use crate::entities::{encrypted_secrets, security_audit_events};
+use crate::models::UserRole;
+use crate::notifications::{
+    PasswordResetFactor, PasswordResetToken, RecoveryCancel, RecoveryCancelToken, RecoveryPolicy,
+};
+use crate::recovery_code::RecoveryCode;
+use crate::test_support::{sqlite::memory, Profile};
+
+/// A user of `role` with a verified `email`; answers their id.
+async fn verified_user(store: &LibraryStore, role: UserRole, email: &str) -> i64 {
+    let id = store
+        .create_user_with_profile(role, Some("Ash"), None, Some(email), None)
+        .await
+        .unwrap()
+        .id;
+    assert!(store.verify_user_email_if(id, email).await.unwrap());
+    id
+}
+
+/// How many audit rows have `action`, counted in the database so the
+/// strictest result cap still allows it.
+async fn audited(store: &LibraryStore, action: &str) -> u64 {
+    security_audit_events::Entity::find()
+        .filter(security_audit_events::Column::Action.eq(action))
+        .count(store.db())
+        .await
+        .unwrap()
+}
+
+/// The password a recovery sets, assembled at runtime so scanners do not
+/// treat a string literal as a shipped secret.
+fn fresh_password() -> String {
+    ["recovered", " ", "secret"].concat()
+}
+
+/// A base32 authenticator secret for tests.
+fn sample_totp_secret() -> String {
+    ["JBSW", "Y3DP", "EHPK", "3PXP"].concat()
+}
+
+/// A fresh reset link for `user` at `email`.
+async fn reset_link(store: &LibraryStore, user: i64, email: &str) -> PasswordResetToken {
+    let token = store
+        .mint_password_reset(user, email, None)
+        .await
+        .unwrap()
+        .expect("minted");
+    crate::notifications::parse_password_reset_link(
+        format!(r#"{{"token":"{}"}}"#, token.expose()).as_bytes(),
+    )
+    .unwrap()
+}
+
+/// A cancel link for `user`'s recovery at `email`.
+async fn cancel_link(store: &LibraryStore, user: i64, email: &str) -> RecoveryCancelToken {
+    let token = store
+        .mint_recovery_cancel(user, email, None)
+        .await
+        .unwrap()
+        .expect("minted");
+    crate::notifications::parse_recovery_cancel(
+        format!(r#"{{"token":"{}"}}"#, token.expose()).as_bytes(),
+    )
+    .unwrap()
+}
+
+/// Gives `user` an authenticator, a passkey and a set of recovery codes.
+async fn every_factor(store: &LibraryStore, user: i64) {
+    let pending = crate::build_sealed_record(
+        sample_totp_secret().as_bytes(),
+        crate::secret_kind::TOTP,
+        "local",
+        crate::secret_account_type::USER,
+        &user.to_string(),
+        "pending",
+    )
+    .unwrap();
+    crate::upsert_secret(store.db(), &pending).await.unwrap();
+    store
+        .confirm_totp_enrollment(user, &sample_totp_secret())
+        .await
+        .unwrap();
+    store
+        .insert_webauthn_credential(user, &format!("cred-{user}"), "{}", None)
+        .await
+        .unwrap();
+    assert!(store
+        .issue_recovery_codes(
+            user,
+            &RecoveryCode::generate_set(),
+            RecoveryCodeIssue::First,
+            Utc::now()
+        )
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn the_policy_defaults_changes_and_refuses_long_waits_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let policy = store.recovery_policy().await.unwrap();
+        assert_eq!(policy, RecoveryPolicy::default(), "{name}");
+        assert_eq!(
+            policy.delay_for(UserRole::Member),
+            Some(Duration::days(3)),
+            "{name}"
+        );
+        assert_eq!(
+            policy.delay_for(UserRole::Owner),
+            Some(Duration::days(7)),
+            "{name}"
+        );
+
+        let off = RecoveryPolicy {
+            member_delay_days: 1,
+            administrator_delay_days: 0,
+        };
+        store.set_recovery_policy(off, "operator").await.unwrap();
+        // A second write updates the one row.
+        store.set_recovery_policy(off, "operator").await.unwrap();
+        let stored = store.recovery_policy().await.unwrap();
+        assert_eq!(stored, off, "{name}");
+        assert_eq!(stored.delay_for(UserRole::Administrator), None, "{name}");
+        assert_eq!(audited(&store, "recovery_policy_changed").await, 2);
+
+        let long = RecoveryPolicy {
+            member_delay_days: 91,
+            administrator_delay_days: 7,
+        };
+        assert!(
+            store.set_recovery_policy(long, "operator").await.is_err(),
+            "{name}: a wait over 90 days was stored"
+        );
+        assert_eq!(store.recovery_policy().await.unwrap(), off, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_recovery_starts_only_from_a_working_link_and_completes_when_due_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = verified_user(&store, UserRole::Member, "lee@example.com").await;
+        let plain = verified_user(&store, UserRole::Member, "kim@example.com").await;
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+
+        // An account without a second factor finishes a plain reset
+        // instead: its link starts nothing and stays usable.
+        let plain_link = reset_link(&store, plain, "kim@example.com").await;
+        assert!(
+            !store
+                .start_recovery(&plain_link, plain, &hash, None, now)
+                .await
+                .unwrap(),
+            "{name}: a recovery started without a second factor"
+        );
+        assert!(store
+            .password_reset_user(&plain_link, now)
+            .await
+            .unwrap()
+            .is_some());
+
+        every_factor(&store, user).await;
+        let link = reset_link(&store, user, "lee@example.com").await;
+        // The link is checked for its own account.
+        assert!(!store
+            .start_recovery(&link, plain, &hash, None, now)
+            .await
+            .unwrap());
+        let due = now + Duration::days(3);
+        assert!(
+            store
+                .start_recovery(&link, user, &hash, Some(due), now)
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        assert_eq!(audited(&store, "recovery_started").await, 1);
+        // Starting spends the link and changes nothing else yet.
+        assert!(store
+            .password_reset_user(&link, now)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!store
+            .start_recovery(&link, user, &hash, Some(due), now)
+            .await
+            .unwrap());
+        assert!(store.get_user_password_hash(user).await.unwrap().is_none());
+        assert!(store.get_user(user).await.unwrap().unwrap().totp_enabled);
+        let pending = store
+            .recovery_request(user)
+            .await
+            .unwrap()
+            .expect("pending");
+        assert_eq!(pending.email, "lee@example.com", "{name}");
+        assert_eq!(
+            pending.completes_at.map(|at| at.timestamp()),
+            Some(due.timestamp()),
+            "{name}"
+        );
+        assert_eq!(
+            store.pending_recoveries(None, 10).await.unwrap()[0].user_id,
+            user,
+            "{name}"
+        );
+        assert!(store
+            .pending_recoveries(Some(user), 10)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Before its wait is over, nothing is due and completing does
+        // nothing.
+        assert!(store.due_recoveries(now, 10).await.unwrap().is_empty());
+        assert_eq!(
+            store
+                .complete_recovery(user, &RecoveryCompletion::Delay, now)
+                .await
+                .unwrap(),
+            None,
+            "{name}: a recovery completed early"
+        );
+        let later = due + Duration::minutes(1);
+        assert_eq!(
+            store.due_recoveries(later, 10).await.unwrap(),
+            vec![user],
+            "{name}"
+        );
+        assert!(store
+            .complete_recovery(user, &RecoveryCompletion::Delay, later)
+            .await
+            .unwrap()
+            .is_some());
+        let installed = store
+            .get_user_password_hash(user)
+            .await
+            .unwrap()
+            .expect("the new password is set");
+        assert!(crate::verify_password(&fresh_password(), &installed).unwrap());
+        let lee = store.get_user(user).await.unwrap().unwrap();
+        assert!(!lee.totp_enabled, "{name}: the authenticator stayed on");
+        assert_eq!(store.count_webauthn_credentials(user).await.unwrap(), 0);
+        assert_eq!(store.count_recovery_codes(user).await.unwrap(), 0);
+        let secrets = encrypted_secrets::Entity::find()
+            .filter(encrypted_secrets::Column::Kind.eq(crate::secret_kind::TOTP))
+            .filter(encrypted_secrets::Column::AccountId.eq(user.to_string()))
+            .count(store.db())
+            .await
+            .unwrap();
+        assert_eq!(secrets, 0, "{name}: the authenticator secret stayed");
+        assert_eq!(audited(&store, "recovery_completed").await, 1);
+        assert!(store.recovery_request(user).await.unwrap().is_none());
+        // It completes once.
+        assert_eq!(
+            store
+                .complete_recovery(user, &RecoveryCompletion::Delay, later)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn approval_completes_at_once_and_waits_for_nothing_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = verified_user(&store, UserRole::Administrator, "ada@example.com").await;
+        every_factor(&store, user).await;
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+        let link = reset_link(&store, user, "ada@example.com").await;
+        // Delayed recovery off: only an approval completes it.
+        assert!(store
+            .start_recovery(&link, user, &hash, None, now)
+            .await
+            .unwrap());
+        let far = now + Duration::days(365);
+        assert!(store.due_recoveries(far, 10).await.unwrap().is_empty());
+        assert_eq!(
+            store
+                .complete_recovery(user, &RecoveryCompletion::Delay, far)
+                .await
+                .unwrap(),
+            None,
+            "{name}: a recovery without a wait completed on its own"
+        );
+        // A user who lost the verified address cannot be recovered to it.
+        store
+            .set_user_email(user, Some("new@example.com"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .complete_recovery(user, &RecoveryCompletion::Approved("operator".into()), now)
+                .await
+                .unwrap(),
+            None,
+            "{name}: a recovery completed for an address the user no longer has"
+        );
+        store
+            .set_user_email(user, Some("ada@example.com"))
+            .await
+            .unwrap();
+        assert!(store
+            .verify_user_email_if(user, "ada@example.com")
+            .await
+            .unwrap());
+        assert!(store
+            .complete_recovery(user, &RecoveryCompletion::Approved("user:1".into()), now)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(audited(&store, "recovery_approved").await, 1, "{name}");
+        assert!(!store.get_user(user).await.unwrap().unwrap().totp_enabled);
+    }
+}
+
+#[tokio::test]
+async fn cancel_links_sign_in_resets_and_denials_end_a_recovery_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = verified_user(&store, UserRole::Member, "lee@example.com").await;
+        let other = verified_user(&store, UserRole::Member, "kim@example.com").await;
+        every_factor(&store, user).await;
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+        let start = || async {
+            let link = reset_link(&store, user, "lee@example.com").await;
+            assert!(store
+                .start_recovery(&link, user, &hash, Some(now + Duration::days(3)), now)
+                .await
+                .unwrap());
+        };
+
+        // No cancel link without a recovery, or for another address.
+        assert!(store
+            .mint_recovery_cancel(user, "lee@example.com", None)
+            .await
+            .unwrap()
+            .is_none());
+        start().await;
+        assert!(store
+            .mint_recovery_cancel(user, "kim@example.com", None)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .mint_recovery_cancel(other, "kim@example.com", None)
+            .await
+            .unwrap()
+            .is_none());
+
+        // Every notice's link works until the recovery ends.
+        let first = cancel_link(&store, user, "lee@example.com").await;
+        let second = cancel_link(&store, user, "lee@example.com").await;
+        assert_eq!(
+            store.cancel_recovery_by_link(&first).await.unwrap(),
+            Some(user),
+            "{name}"
+        );
+        assert!(store.recovery_request(user).await.unwrap().is_none());
+        assert_eq!(audited(&store, "recovery_cancelled_link").await, 1);
+        assert_eq!(
+            store.cancel_recovery_by_link(&second).await.unwrap(),
+            None,
+            "{name}: a link outlived its recovery"
+        );
+
+        // A restart voids the last recovery's links.
+        start().await;
+        let stale = cancel_link(&store, user, "lee@example.com").await;
+        start().await;
+        assert_eq!(store.cancel_recovery_by_link(&stale).await.unwrap(), None);
+        assert!(store.recovery_request(user).await.unwrap().is_some());
+
+        // A sign-in cancels it, once.
+        assert!(store
+            .cancel_recovery(user, &format!("user:{user}"), RecoveryCancel::SignIn)
+            .await
+            .unwrap());
+        assert!(!store
+            .cancel_recovery(user, &format!("user:{user}"), RecoveryCancel::SignIn)
+            .await
+            .unwrap());
+        assert_eq!(audited(&store, "recovery_cancelled_sign_in").await, 1);
+
+        // So does a reset with a second factor (here a recovery code is
+        // gone, so the authenticator).
+        start().await;
+        let link = reset_link(&store, user, "lee@example.com").await;
+        assert!(store
+            .redeem_password_reset(&link, user, PasswordResetFactor::Totp, &hash, now)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(store.recovery_request(user).await.unwrap().is_none());
+        assert_eq!(
+            audited(&store, "recovery_cancelled_reset").await,
+            1,
+            "{name}"
+        );
+        // A reset without a pending recovery records no cancellation.
+        let link = reset_link(&store, user, "lee@example.com").await;
+        assert!(store
+            .redeem_password_reset(&link, user, PasswordResetFactor::Totp, &hash, now)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            audited(&store, "recovery_cancelled_reset").await,
+            1,
+            "{name}"
+        );
+
+        // And an administrator's denial.
+        start().await;
+        assert!(store
+            .cancel_recovery(user, "operator", RecoveryCancel::Denied)
+            .await
+            .unwrap());
+        assert_eq!(audited(&store, "recovery_denied").await, 1);
+    }
+}
+
+#[tokio::test]
+async fn one_sweeper_takes_each_daily_notice_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = verified_user(&store, UserRole::Member, "lee@example.com").await;
+        store
+            .insert_webauthn_credential(user, "cred-lee", "{}", None)
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+        let link = reset_link(&store, user, "lee@example.com").await;
+        assert!(store
+            .start_recovery(&link, user, &hash, Some(now + Duration::days(3)), now)
+            .await
+            .unwrap());
+        let pending = store.recoveries_due_a_notice(now, 10).await.unwrap();
+        assert_eq!(pending.len(), 1, "{name}");
+        let started = pending[0].started_at;
+        assert!(store
+            .take_recovery_notice(user, started, now)
+            .await
+            .unwrap());
+        assert!(
+            !store
+                .take_recovery_notice(user, started, now)
+                .await
+                .unwrap(),
+            "{name}: a notice was taken twice"
+        );
+        assert!(store
+            .recoveries_due_a_notice(now, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        let tomorrow = now + Duration::hours(25);
+        assert_eq!(
+            store
+                .recoveries_due_a_notice(tomorrow, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(store
+            .take_recovery_notice(user, started, tomorrow)
+            .await
+            .unwrap());
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_user_drops_their_recovery_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = verified_user(&store, UserRole::Member, "lee@example.com").await;
+        store
+            .insert_webauthn_credential(user, "cred-lee", "{}", None)
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+        let link = reset_link(&store, user, "lee@example.com").await;
+        assert!(store
+            .start_recovery(&link, user, &hash, Some(now), now)
+            .await
+            .unwrap());
+        let cancel = cancel_link(&store, user, "lee@example.com").await;
+        store.delete_user(user).await.unwrap();
+        assert!(
+            store.recovery_request(user).await.unwrap().is_none(),
+            "{name}: a deleted user's recovery stayed"
+        );
+        assert!(store.due_recoveries(now, 10).await.unwrap().is_empty());
+        assert_eq!(store.cancel_recovery_by_link(&cancel).await.unwrap(), None);
+    }
+}

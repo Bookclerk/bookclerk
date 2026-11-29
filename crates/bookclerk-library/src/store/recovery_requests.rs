@@ -1,0 +1,781 @@
+//! Recovery without a second factor (`docs/adr/notifications.md` decision
+//! 8): a patron who lost their authenticator, passkeys and recovery codes
+//! starts a recovery from a password-reset link. It completes when an
+//! administrator approves it or, for delayed self-recovery, once its wait
+//! ([`RecoveryPolicy`]) is over, and until then a link in each recovery
+//! notice, any successful sign-in, a reset with a second factor or an
+//! administrator cancels it.
+//!
+//! Starting spends the reset link and stores only the new password's
+//! hash; nothing about the account changes until the recovery completes.
+//! Completing sets that password, removes the account's authenticator,
+//! passkeys and recovery codes and signs every device out, in one atomic
+//! write with its audit row. The cancel links' tokens are minted by the
+//! notice's send job, so only their hashes are stored.
+
+use chrono::{DateTime, Duration, Utc};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+
+use super::notifications::fenced;
+use super::recovery_codes::HAS_SECOND_FACTOR;
+use super::LibraryStore;
+use crate::control_plane::batch;
+use crate::entities::{recovery_cancels, recovery_policy, recovery_requests, users};
+use crate::error::{LibraryError, Result};
+use crate::models::{JobFence, UserRecord, UserRole, UserStatus};
+use crate::notifications::{
+    MintedToken, PasswordResetToken, RecoveryCancel, RecoveryCancelToken, RecoveryPolicy,
+    RecoveryRequest,
+};
+use crate::token_hash::hash_token;
+
+/// The `completes_at` a recovery holds while one completion batch has
+/// claimed it. No real time is this early, so the marker names only a
+/// claim made inside the running batch (the same batch deletes the row
+/// before it commits).
+const COMPLETE_CLAIM: &str = "1970-01-01T00:00:00+00:00";
+
+/// The `expires_at` a reset link holds while a batch that starts a
+/// recovery has claimed it; the same marker the reset's redemption uses,
+/// for the same reason.
+const RESET_CLAIM: &str = "1970-01-01T00:00:00+00:00";
+
+/// How long a recovery notice waits before the next one.
+pub const RECOVERY_NOTICE_INTERVAL: Duration = Duration::hours(24);
+
+/// A pending recovery from its row.
+fn request(row: recovery_requests::Model) -> RecoveryRequest {
+    let parse = |value: &str| {
+        DateTime::parse_from_rfc3339(value)
+            .ok()
+            .map(|t| t.with_timezone(&Utc))
+    };
+    RecoveryRequest {
+        user_id: row.user_id,
+        started_at: parse(&row.started_at).unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+        completes_at: row.completes_at.as_deref().and_then(parse),
+        email: row.email,
+    }
+}
+
+/// A day count read from the policy row; a stored value out of range
+/// reads as off.
+fn days(value: i64) -> u32 {
+    u32::try_from(value).unwrap_or(0)
+}
+
+/// What became of completing a recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompletedRecovery {
+    /// How many portal sessions were signed out.
+    pub revoked_sessions: u64,
+}
+
+/// Who completes a recovery, as the audit row records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryCompletion {
+    /// Its wait is over (`recovery_completed`, by the user).
+    Delay,
+    /// An administrator or the operator approved it (`recovery_approved`);
+    /// the actor as the security audit log writes it.
+    Approved(String),
+}
+
+impl LibraryStore {
+    /// The library's delayed self-recovery policy; the defaults (3 and 7
+    /// days) until an Owner changes it.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read fails.
+    pub async fn recovery_policy(&self) -> Result<RecoveryPolicy> {
+        Ok(recovery_policy::Entity::find_by_id(1)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map_or_else(RecoveryPolicy::default, |row| RecoveryPolicy {
+                member_delay_days: days(row.member_delay_days),
+                administrator_delay_days: days(row.administrator_delay_days),
+            }))
+    }
+
+    /// Stores the delayed self-recovery policy, with an audit row
+    /// (`recovery_policy_changed`) in the same write. Recoveries already
+    /// started keep the wait they started with.
+    ///
+    /// # Arguments
+    ///
+    /// * `policy` - The new policy, already validated.
+    /// * `actor` - Who changed it, as the security audit log writes it.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Invalid`] for a wait above the maximum, or an error
+    /// when the batch fails.
+    pub async fn set_recovery_policy(&self, policy: RecoveryPolicy, actor: &str) -> Result<()> {
+        let policy = policy.validate()?;
+        let now = super::now_str();
+        let member = i64::from(policy.member_delay_days);
+        let administrator = i64::from(policy.administrator_delay_days);
+        let detail = serde_json::json!({
+            "member_delay_days": member,
+            "administrator_delay_days": administrator,
+        })
+        .to_string();
+        self.execute_host_batch(batch::request(
+            &format!("recovery-policy-{}", uuid::Uuid::new_v4()),
+            vec![
+                batch::exec(
+                    "UPDATE recovery_policy SET member_delay_days = ?, \
+                     administrator_delay_days = ?, updated_at = ? WHERE id = 1",
+                    vec![
+                        batch::int(member),
+                        batch::int(administrator),
+                        batch::text(&now),
+                    ],
+                ),
+                batch::exec(
+                    "INSERT INTO recovery_policy (id, member_delay_days, \
+                     administrator_delay_days, updated_at) SELECT 1, ?, ?, ? \
+                     WHERE NOT EXISTS (SELECT 1 FROM recovery_policy WHERE id = 1)",
+                    vec![
+                        batch::int(member),
+                        batch::int(administrator),
+                        batch::text(&now),
+                    ],
+                ),
+                batch::exec(
+                    "INSERT INTO security_audit_events (at, actor, action, detail_json) \
+                     VALUES (?, ?, 'recovery_policy_changed', ?)",
+                    vec![batch::text(&now), batch::text(actor), batch::text(&detail)],
+                ),
+            ],
+        ))
+        .await?;
+        Ok(())
+    }
+
+    /// Starts a recovery from a reset link, for an account that has a
+    /// second factor the patron can no longer use: stores the new
+    /// password's hash, records `recovery_started` in the security audit
+    /// log and spends the link, all in one atomic batch. A recovery the
+    /// user already had is replaced, and its cancel links stop working.
+    ///
+    /// The first statement claims the link as
+    /// [`Self::redeem_password_reset`] does: only while it is unexpired,
+    /// for `user_id`, still names the account's verified address, the
+    /// account is not disabled and it still has a second factor. When the
+    /// claim matches nothing, nothing changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `token` - The link's token.
+    /// * `user_id` - The account the link was checked for.
+    /// * `password_hash` - The new password's Argon2id hash, applied when
+    ///   the recovery completes.
+    /// * `completes_at` - When delayed recovery completes it; `None` when
+    ///   only an administrator's approval can.
+    /// * `now` - The current time.
+    ///
+    /// # Returns
+    ///
+    /// Whether the recovery started; `false` when the link no longer works
+    /// for this account (nothing was changed).
+    ///
+    /// # Errors
+    ///
+    /// An error when the batch fails.
+    pub async fn start_recovery(
+        &self,
+        token: &PasswordResetToken,
+        user_id: i64,
+        password_hash: &str,
+        completes_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let token_hash = hash_token(token.expose());
+        let claimed = || {
+            (
+                "EXISTS (SELECT 1 FROM password_resets \
+                 WHERE password_resets.token_hash = ? AND password_resets.expires_at = ?)",
+                [batch::text(&token_hash), batch::text(RESET_CLAIM)],
+            )
+        };
+        let guarded = |sql: &str, mut leading: Vec<bookclerk_plugin_abi::DbValue>| {
+            let (claim_sql, claim_params) = claimed();
+            leading.extend(claim_params);
+            batch::exec(&format!("{sql} AND {claim_sql}"), leading)
+        };
+        let now_text = now.to_rfc3339();
+        let completes = completes_at.map(|at| at.to_rfc3339());
+        let detail = serde_json::json!({ "completes_at": completes }).to_string();
+        let statements = vec![
+            batch::exec(
+                &format!(
+                    "UPDATE password_resets SET expires_at = ? \
+                     WHERE token_hash = ? AND user_id = ? AND expires_at > ? \
+                     AND EXISTS (SELECT 1 FROM users WHERE users.id = password_resets.user_id \
+                     AND users.email = password_resets.email \
+                     AND users.email_verified_at IS NOT NULL AND users.status <> 'disabled') \
+                     AND {HAS_SECOND_FACTOR}"
+                ),
+                vec![
+                    batch::text(RESET_CLAIM),
+                    batch::text(&token_hash),
+                    batch::int(user_id),
+                    batch::text(&now_text),
+                    batch::int(user_id),
+                ],
+            ),
+            guarded(
+                "DELETE FROM recovery_cancels WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            guarded(
+                "DELETE FROM recovery_requests WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            batch::exec(
+                "INSERT INTO recovery_requests (user_id, password_hash, email, started_at, \
+                 completes_at, last_notice_at) \
+                 SELECT ?, ?, email, ?, ?, NULL FROM password_resets \
+                 WHERE token_hash = ? AND expires_at = ?",
+                vec![
+                    batch::int(user_id),
+                    batch::text(password_hash),
+                    batch::text(&now_text),
+                    batch::text_opt(completes.as_deref()),
+                    batch::text(&token_hash),
+                    batch::text(RESET_CLAIM),
+                ],
+            ),
+            batch::exec(
+                &format!(
+                    "INSERT INTO security_audit_events (at, actor, action, detail_json) \
+                     SELECT ?, ?, 'recovery_started', ? WHERE {}",
+                    claimed().0
+                ),
+                {
+                    let mut params = vec![
+                        batch::text(&now_text),
+                        batch::text(&format!("user:{user_id}")),
+                        batch::text(&detail),
+                    ];
+                    params.extend(claimed().1);
+                    params
+                },
+            ),
+            batch::exec(
+                "DELETE FROM password_resets WHERE token_hash = ? AND expires_at = ?",
+                vec![batch::text(&token_hash), batch::text(RESET_CLAIM)],
+            ),
+        ];
+        let spent_index = statements.len() - 1;
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-start-{}", uuid::Uuid::new_v4()),
+                statements,
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, spent_index) == 1)
+    }
+
+    /// The user's pending recovery; `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read fails.
+    pub async fn recovery_request(&self, user_id: i64) -> Result<Option<RecoveryRequest>> {
+        Ok(recovery_requests::Entity::find_by_id(user_id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(request))
+    }
+
+    /// Pending recoveries after `after_user_id`, by user id, for the
+    /// administrators' list.
+    ///
+    /// # Arguments
+    ///
+    /// * `after_user_id` - The last user id of the previous page; `None`
+    ///   for the first.
+    /// * `limit` - Most rows to return; the database's result cap may make
+    ///   it fewer.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read fails.
+    pub async fn pending_recoveries(
+        &self,
+        after_user_id: Option<i64>,
+        limit: u64,
+    ) -> Result<Vec<RecoveryRequest>> {
+        let mut query = recovery_requests::Entity::find();
+        if let Some(after) = after_user_id {
+            query = query.filter(recovery_requests::Column::UserId.gt(after));
+        }
+        Ok(query
+            .order_by_asc(recovery_requests::Column::UserId)
+            .limit(limit.clamp(1, 200).min(self.result_row_cap()))
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .into_iter()
+            .map(request)
+            .collect())
+    }
+
+    /// Active Owners with a verified address after `after_user_id`, by user
+    /// id: who hears of an Administrator's or Owner's recovery.
+    ///
+    /// # Arguments
+    ///
+    /// * `after_user_id` - The last user id of the previous page; `None`
+    ///   for the first.
+    /// * `limit` - Most rows to return; the database's result cap may make
+    ///   it fewer.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read fails.
+    pub async fn verified_owners_after(
+        &self,
+        after_user_id: Option<i64>,
+        limit: u64,
+    ) -> Result<Vec<UserRecord>> {
+        let mut query = users::Entity::find()
+            .filter(users::Column::Role.eq(UserRole::Owner.as_str()))
+            .filter(users::Column::Status.eq(UserStatus::Active.as_str()))
+            .filter(users::Column::EmailVerifiedAt.is_not_null());
+        if let Some(after) = after_user_id {
+            query = query.filter(users::Column::Id.gt(after));
+        }
+        Ok(query
+            .order_by_asc(users::Column::Id)
+            .limit(limit.clamp(1, 200).min(self.result_row_cap()))
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .into_iter()
+            .map(super::map_user)
+            .collect())
+    }
+
+    /// Recoveries whose wait is over, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read fails.
+    pub async fn due_recoveries(&self, now: DateTime<Utc>, limit: u64) -> Result<Vec<i64>> {
+        Ok(recovery_requests::Entity::find()
+            .filter(recovery_requests::Column::CompletesAt.is_not_null())
+            .filter(recovery_requests::Column::CompletesAt.lte(now.to_rfc3339()))
+            .order_by_asc(recovery_requests::Column::CompletesAt)
+            .order_by_asc(recovery_requests::Column::UserId)
+            .limit(limit.clamp(1, 1000).min(self.result_row_cap()))
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .into_iter()
+            .map(|row| row.user_id)
+            .collect())
+    }
+
+    /// Recoveries whose patron has had no notice for
+    /// [`RECOVERY_NOTICE_INTERVAL`], or none yet.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read fails.
+    pub async fn recoveries_due_a_notice(
+        &self,
+        now: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<Vec<RecoveryRequest>> {
+        let cutoff = (now - RECOVERY_NOTICE_INTERVAL).to_rfc3339();
+        Ok(recovery_requests::Entity::find()
+            .filter(
+                sea_orm::Condition::any()
+                    .add(recovery_requests::Column::LastNoticeAt.is_null())
+                    .add(recovery_requests::Column::LastNoticeAt.lte(cutoff)),
+            )
+            .order_by_asc(recovery_requests::Column::UserId)
+            .limit(limit.clamp(1, 1000).min(self.result_row_cap()))
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .into_iter()
+            .map(request)
+            .collect())
+    }
+
+    /// Takes the next notice of a recovery: records `now` as its last
+    /// notice, only while it has had none for [`RECOVERY_NOTICE_INTERVAL`]
+    /// and still started at `started_at`, so of several daemons sweeping
+    /// at once only one queues the notice.
+    ///
+    /// # Returns
+    ///
+    /// Whether the caller should queue the notice.
+    ///
+    /// # Errors
+    ///
+    /// An error when the batch fails.
+    pub async fn take_recovery_notice(
+        &self,
+        user_id: i64,
+        started_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let cutoff = (now - RECOVERY_NOTICE_INTERVAL).to_rfc3339();
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-notice-{}", uuid::Uuid::new_v4()),
+                vec![batch::exec(
+                    "UPDATE recovery_requests SET last_notice_at = ? \
+                     WHERE user_id = ? AND started_at = ? \
+                     AND (last_notice_at IS NULL OR last_notice_at <= ?)",
+                    vec![
+                        batch::text(&now.to_rfc3339()),
+                        batch::int(user_id),
+                        batch::text(&started_at.to_rfc3339()),
+                        batch::text(&cutoff),
+                    ],
+                )],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) == 1)
+    }
+
+    /// Mints the cancel link a recovery notice carries. Earlier links keep
+    /// working until the recovery ends.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The user recovering.
+    /// * `email` - The address the notice goes to; nothing is minted
+    ///   unless the recovery was started from it and the user still has
+    ///   it, verified.
+    /// * `fence` - The send job's claim; nothing is minted once it lost the
+    ///   job.
+    ///
+    /// # Returns
+    ///
+    /// The raw token, for the link; `None` when there is no such pending
+    /// recovery or the fence no longer holds.
+    ///
+    /// # Errors
+    ///
+    /// An error when the batch fails.
+    pub async fn mint_recovery_cancel(
+        &self,
+        user_id: i64,
+        email: &str,
+        fence: Option<&JobFence>,
+    ) -> Result<Option<MintedToken>> {
+        let raw = super::account_mail::random_link_token();
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-cancel-mint-{}", uuid::Uuid::new_v4()),
+                vec![fenced(
+                    "INSERT INTO recovery_cancels (token_hash, user_id, created_at) \
+                     SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM recovery_requests \
+                     WHERE user_id = ? AND email = ?) \
+                     AND EXISTS (SELECT 1 FROM users WHERE id = ? AND email = ? \
+                     AND email_verified_at IS NOT NULL)",
+                    vec![
+                        batch::text(&hash_token(&raw)),
+                        batch::int(user_id),
+                        batch::text(&super::now_str()),
+                        batch::int(user_id),
+                        batch::text(email),
+                        batch::int(user_id),
+                        batch::text(email),
+                    ],
+                    fence,
+                )],
+            ))
+            .await?;
+        Ok((batch::rows_affected(&reply, 0) == 1).then(|| MintedToken::new(raw)))
+    }
+
+    /// Cancels a pending recovery from one of its cancel links, recording
+    /// `recovery_cancelled_link` in the same write.
+    ///
+    /// # Returns
+    ///
+    /// The user whose recovery was cancelled; `None` for a link that is
+    /// unknown or whose recovery already ended.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read or the batch fails.
+    pub async fn cancel_recovery_by_link(
+        &self,
+        token: &RecoveryCancelToken,
+    ) -> Result<Option<i64>> {
+        let token_hash = hash_token(token.expose());
+        let Some(row) = recovery_cancels::Entity::find_by_id(token_hash.clone())
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+        else {
+            return Ok(None);
+        };
+        let ended = self
+            .end_recovery(
+                row.user_id,
+                &format!("user:{}", row.user_id),
+                RecoveryCancel::Link,
+                Some(&token_hash),
+            )
+            .await?;
+        Ok(ended.then_some(row.user_id))
+    }
+
+    /// Cancels the user's pending recovery, if any, recording why in the
+    /// same write.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The user.
+    /// * `actor` - Who cancelled it, as the security audit log writes it.
+    /// * `why` - Why, which names the audit action.
+    ///
+    /// # Returns
+    ///
+    /// Whether a recovery was cancelled.
+    ///
+    /// # Errors
+    ///
+    /// An error when the batch fails.
+    pub async fn cancel_recovery(
+        &self,
+        user_id: i64,
+        actor: &str,
+        why: RecoveryCancel,
+    ) -> Result<bool> {
+        self.end_recovery(user_id, actor, why, None).await
+    }
+
+    /// Deletes a pending recovery and its cancel links with an audit row,
+    /// optionally only while the cancel link `token_hash` is one of them.
+    async fn end_recovery(
+        &self,
+        user_id: i64,
+        actor: &str,
+        why: RecoveryCancel,
+        token_hash: Option<&str>,
+    ) -> Result<bool> {
+        let (link_sql, link_params) = match token_hash {
+            Some(hash) => (
+                " AND EXISTS (SELECT 1 FROM recovery_cancels WHERE token_hash = ? AND user_id = ?)",
+                vec![batch::text(hash), batch::int(user_id)],
+            ),
+            None => ("", Vec::new()),
+        };
+        let now = super::now_str();
+        let mut audit_params = vec![
+            batch::text(&now),
+            batch::text(actor),
+            batch::text(why.audit_action()),
+            batch::text(&format!(r#"{{"user_id":{user_id}}}"#)),
+            batch::int(user_id),
+        ];
+        audit_params.extend(link_params.clone());
+        let mut request_params = vec![batch::int(user_id)];
+        request_params.extend(link_params.clone());
+        let mut cancel_params = vec![batch::int(user_id)];
+        cancel_params.extend(link_params);
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-end-{}", uuid::Uuid::new_v4()),
+                vec![
+                    batch::exec(
+                        &format!(
+                            "INSERT INTO security_audit_events (at, actor, action, detail_json) \
+                             SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM recovery_requests \
+                             WHERE user_id = ?){link_sql}"
+                        ),
+                        audit_params,
+                    ),
+                    batch::exec(
+                        &format!("DELETE FROM recovery_requests WHERE user_id = ?{link_sql}"),
+                        request_params,
+                    ),
+                    batch::exec(
+                        &format!("DELETE FROM recovery_cancels WHERE user_id = ?{link_sql}"),
+                        cancel_params,
+                    ),
+                ],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 1) == 1)
+    }
+
+    /// Completes a pending recovery: sets the password it was started
+    /// with, removes the account's authenticator, passkeys and recovery
+    /// codes, spends any live reset link, signs every device out (portal
+    /// and elevated sessions, and OpenID refresh tokens) and records
+    /// `recovery_completed` or `recovery_approved`, all in one atomic
+    /// batch.
+    ///
+    /// The first statement claims the recovery, only while it still holds
+    /// the password hash read for it, the user still has its address
+    /// verified and is not disabled, and either its wait is over or it was
+    /// `approved`. Every later write is guarded by that claim, and the
+    /// claimed row is deleted last. When the claim matches nothing, nothing
+    /// changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The user recovering.
+    /// * `how` - Whether its wait is over or who approved it.
+    /// * `now` - The current time.
+    ///
+    /// # Returns
+    ///
+    /// The completed recovery; `None` when there is none to complete.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read or the batch fails.
+    pub async fn complete_recovery(
+        &self,
+        user_id: i64,
+        how: &RecoveryCompletion,
+        now: DateTime<Utc>,
+    ) -> Result<Option<CompletedRecovery>> {
+        let Some(row) = recovery_requests::Entity::find_by_id(user_id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+        else {
+            return Ok(None);
+        };
+        let now_text = now.to_rfc3339();
+        let (when_sql, mut claim_params) = match how {
+            RecoveryCompletion::Delay => (
+                " AND completes_at IS NOT NULL AND completes_at <= ?",
+                vec![batch::text(&now_text)],
+            ),
+            RecoveryCompletion::Approved(_) => ("", Vec::new()),
+        };
+        let mut params = vec![
+            batch::text(COMPLETE_CLAIM),
+            batch::int(user_id),
+            batch::text(&row.password_hash),
+        ];
+        params.append(&mut claim_params);
+        let claimed = || {
+            (
+                "EXISTS (SELECT 1 FROM recovery_requests \
+                 WHERE recovery_requests.user_id = ? AND recovery_requests.completes_at = ?)",
+                [batch::int(user_id), batch::text(COMPLETE_CLAIM)],
+            )
+        };
+        let guarded = |sql: &str, mut leading: Vec<bookclerk_plugin_abi::DbValue>| {
+            let (claim_sql, claim_params) = claimed();
+            leading.extend(claim_params);
+            batch::exec(&format!("{sql} AND {claim_sql}"), leading)
+        };
+        let (actor, action) = match how {
+            RecoveryCompletion::Delay => (format!("user:{user_id}"), "recovery_completed"),
+            RecoveryCompletion::Approved(actor) => (actor.clone(), "recovery_approved"),
+        };
+        let statements = vec![
+            batch::exec(
+                &format!(
+                    "UPDATE recovery_requests SET completes_at = ? \
+                     WHERE user_id = ? AND password_hash = ?{when_sql} \
+                     AND EXISTS (SELECT 1 FROM users WHERE users.id = recovery_requests.user_id \
+                     AND users.email = recovery_requests.email \
+                     AND users.email_verified_at IS NOT NULL AND users.status <> 'disabled')"
+                ),
+                params,
+            ),
+            guarded(
+                "UPDATE users SET password_hash = ?, totp_enabled = 0, \
+                 security_version = security_version + 1, updated_at = ? WHERE id = ?",
+                vec![
+                    batch::text(&row.password_hash),
+                    batch::text(&now_text),
+                    batch::int(user_id),
+                ],
+            ),
+            guarded(
+                "DELETE FROM operator_sessions WHERE elevated_from_user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            guarded(
+                "DELETE FROM portal_sessions WHERE identity_id IN \
+                 (SELECT id FROM portal_identities WHERE user_id = ?)",
+                vec![batch::int(user_id)],
+            ),
+            guarded(
+                "UPDATE oidc_refresh_tokens SET revoked_at = ? \
+                 WHERE user_id = ? AND revoked_at IS NULL",
+                vec![batch::text(&now_text), batch::int(user_id)],
+            ),
+            guarded(
+                "DELETE FROM encrypted_secrets WHERE kind = 'totp' AND account_type = 'user' \
+                 AND account_id = ?",
+                vec![batch::text(&user_id.to_string())],
+            ),
+            guarded(
+                "DELETE FROM webauthn_credentials WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            guarded(
+                "DELETE FROM recovery_codes WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            guarded(
+                "DELETE FROM password_resets WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            batch::exec(
+                &format!(
+                    "INSERT INTO security_audit_events (at, actor, action, detail_json) \
+                     SELECT ?, ?, ?, ? WHERE {}",
+                    claimed().0
+                ),
+                {
+                    let mut params = vec![
+                        batch::text(&now_text),
+                        batch::text(&actor),
+                        batch::text(action),
+                        batch::text(&format!(r#"{{"user_id":{user_id}}}"#)),
+                    ];
+                    params.extend(claimed().1);
+                    params
+                },
+            ),
+            guarded(
+                "DELETE FROM recovery_cancels WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            batch::exec(
+                "DELETE FROM recovery_requests WHERE user_id = ? AND completes_at = ?",
+                vec![batch::int(user_id), batch::text(COMPLETE_CLAIM)],
+            ),
+        ];
+        let spent_index = statements.len() - 1;
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-complete-{}", uuid::Uuid::new_v4()),
+                statements,
+            ))
+            .await?;
+        if batch::rows_affected(&reply, spent_index) != 1 {
+            return Ok(None);
+        }
+        // The batch deleted the sealed authenticator secret, so drop any
+        // plaintext the process still caches for it.
+        crate::secrets::cache_invalidate_account(&user_id.to_string());
+        Ok(Some(CompletedRecovery {
+            revoked_sessions: batch::rows_affected(&reply, 3),
+        }))
+    }
+}
