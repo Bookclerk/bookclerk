@@ -321,26 +321,26 @@ pub fn spawn_notify_sweep(state: Arc<AppState>) {
 ///
 /// An error when a library read or write fails.
 pub async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
-    sweep_deliveries(state).await?;
-    // The recovery pass queues account mail, which takes an admission
-    // permit of its own for each message, so it runs once this pass's
-    // permit is released: a database swap waiting between the two would
-    // otherwise make every one of those enqueues time out.
+    // Hold off a database swap while this pass works on its snapshot, so
+    // nothing it writes or enqueues lands on a superseded store. Account
+    // mail the recovery pass sends goes into the same snapshot under this
+    // permit rather than asking for another.
+    let _permit = crate::jobs::admission_permit(state).await?;
     let library = state.library_snapshot().await;
+    sweep_deliveries(state, &library).await?;
     crate::recovery::sweep_once(state, &library, NOTIFY_SWEEP_BATCH).await
 }
 
-/// The deliveries and account-mail part of a sweep pass, under one
-/// admission permit.
+/// The deliveries and account-mail part of a sweep pass; the caller holds
+/// an admission permit and took `library` under it.
 ///
 /// # Errors
 ///
 /// An error when a library read or write fails.
-async fn sweep_deliveries(state: &AppState) -> anyhow::Result<()> {
-    // Hold off a database swap while this pass works on its snapshot, so
-    // nothing it enqueues lands on a superseded store.
-    let _permit = crate::jobs::admission_permit(state).await?;
-    let library = state.library.read().await.clone();
+async fn sweep_deliveries(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+) -> anyhow::Result<()> {
     let dropped = library.drop_orphaned_notify_deliveries().await?;
     if dropped > 0 {
         info!(
@@ -351,7 +351,7 @@ async fn sweep_deliveries(state: &AppState) -> anyhow::Result<()> {
     // A failed stall check is logged and the pass goes on, so unscheduled
     // deliveries are still enqueued.
     let stall = chrono::Duration::from_std(NOTIFY_STALL_AFTER)?;
-    if let Err(err) = fail_stalled_sends(&library, chrono::Utc::now(), stall).await {
+    if let Err(err) = fail_stalled_sends(library, chrono::Utc::now(), stall).await {
         warn!(error = %err, "could not check for stalled notification sends");
     }
     let limits = notify_queue_limits(state).await;
@@ -383,7 +383,7 @@ async fn sweep_deliveries(state: &AppState) -> anyhow::Result<()> {
             }
         }
     }
-    crate::account_mail::sweep_once(state, &library, NOTIFY_SWEEP_BATCH).await
+    crate::account_mail::sweep_once(state, library, NOTIFY_SWEEP_BATCH).await
 }
 
 /// Fails the deliveries whose send job has been ready to run for longer

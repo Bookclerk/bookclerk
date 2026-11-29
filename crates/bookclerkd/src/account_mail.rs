@@ -308,7 +308,62 @@ async fn queue_unless_since(
         .await
         .map_err(|err| store_error("account_mail_queue", LibraryError::Other(err)))?;
     let library = state.library_snapshot().await;
-    let status = status(state, &library).await?;
+    queue_unless_since_into(state, &library, kind, user_id, address, since, requested_by).await
+}
+
+/// [`queue`] into `library`, for a caller that already holds an
+/// admission permit and took `library` under it, so the message lands on
+/// the same store as the caller's own writes and no second permit is
+/// asked for while a database swap may be waiting.
+///
+/// # Returns
+///
+/// The message id, or why account mail is not ready.
+///
+/// # Errors
+///
+/// An error answer when the library cannot be read or written.
+pub(crate) async fn queue_into(
+    state: &AppState,
+    library: &LibraryStore,
+    kind: AccountMailKind,
+    user_id: i64,
+    address: &str,
+    requested_by: Option<i64>,
+) -> Result<Result<String, NotReady>, ApiError> {
+    match queue_unless_since_into(state, library, kind, user_id, address, None, requested_by)
+        .await?
+    {
+        Ok(Some(id)) => Ok(Ok(id)),
+        Ok(None) => Err(store_error(
+            "account_mail_queue",
+            LibraryError::Other(anyhow::anyhow!("account mail was not recorded")),
+        )),
+        Err(why) => Ok(Err(why)),
+    }
+}
+
+/// [`queue_unless_since`] into `library`; the caller holds an admission
+/// permit and took `library` under it.
+///
+/// # Returns
+///
+/// The message id, `None` when a recent message refused it, or why
+/// account mail is not ready.
+///
+/// # Errors
+///
+/// An error answer when the library cannot be read or written.
+async fn queue_unless_since_into(
+    state: &AppState,
+    library: &LibraryStore,
+    kind: AccountMailKind,
+    user_id: i64,
+    address: &str,
+    since: Option<DateTime<Utc>>,
+    requested_by: Option<i64>,
+) -> Result<Result<Option<String>, NotReady>, ApiError> {
+    let status = status(state, library).await?;
     let usable = match (status.not_ready, kind) {
         (None, _)
         | (

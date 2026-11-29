@@ -247,7 +247,8 @@ fn cancel_throttle_key(client: &str) -> String {
 /// # Arguments
 ///
 /// * `state` - Daemon state.
-/// * `library` - The library.
+/// * `library` - The library, taken under an admission permit the caller
+///   holds.
 /// * `request` - The pending recovery.
 pub(crate) async fn send_notices(
     state: &AppState,
@@ -259,8 +260,9 @@ pub(crate) async fn send_notices(
         .await
     {
         Ok(true) => {
-            if let Err(_) | Ok(Err(_)) = crate::account_mail::queue(
+            if let Err(_) | Ok(Err(_)) = crate::account_mail::queue_into(
                 state,
+                library,
                 AccountMailKind::RecoveryStarted,
                 request.user_id,
                 &request.email,
@@ -290,7 +292,8 @@ pub(crate) async fn send_notices(
 /// # Arguments
 ///
 /// * `state` - Daemon state.
-/// * `library` - The library.
+/// * `library` - The library, taken under an admission permit the caller
+///   holds.
 /// * `request` - The pending recovery.
 pub(crate) async fn alert_owners(
     state: &AppState,
@@ -359,8 +362,9 @@ async fn queue_owner_alerts(
             let Some(address) = owner.email.as_deref() else {
                 continue;
             };
-            match crate::account_mail::queue(
+            match crate::account_mail::queue_into(
                 state,
+                library,
                 AccountMailKind::RecoveryAlert,
                 owner.id,
                 address,
@@ -382,15 +386,18 @@ async fn queue_owner_alerts(
 }
 
 /// After a recovery completed: clears the account's password lockout and
-/// mails the patron that it completed.
-async fn completed(state: &AppState, user_id: i64, address: &str) {
+/// mails the patron that it completed. The caller holds an admission
+/// permit and completed the recovery in `library`, taken under it, so the
+/// notice lands on the store that changed.
+async fn completed(state: &AppState, library: &LibraryStore, user_id: i64, address: &str) {
     state
         .auth_snapshot()
         .await
         .clear_login_failures(&password_throttle_key(user_id))
         .await;
-    if let Err(_) | Ok(Err(_)) = crate::account_mail::queue(
+    if let Err(_) | Ok(Err(_)) = crate::account_mail::queue_into(
         state,
+        library,
         AccountMailKind::RecoveryCompleted,
         user_id,
         address,
@@ -423,7 +430,9 @@ pub(crate) async fn cancel_on_sign_in(library: &LibraryStore, user_id: i64) {
 
 /// One pass of the recovery sweep, run with the notification sweep:
 /// completes the recoveries whose wait is over and mails the daily
-/// notices of the others.
+/// notices of the others. The caller holds an admission permit and took
+/// `library` under it, so the writes and the mail they send land on one
+/// store.
 ///
 /// # Errors
 ///
@@ -442,7 +451,7 @@ pub(crate) async fn sweep_once(
             .complete_recovery(user_id, &RecoveryCompletion::Delay, now)
             .await
         {
-            Ok(Some(_)) => completed(state, user_id, &request.email).await,
+            Ok(Some(_)) => completed(state, library, user_id, &request.email).await,
             Ok(None) => {}
             Err(err) => warn!(user_id, error = %err, "could not complete a recovery"),
         }
@@ -655,6 +664,11 @@ pub(crate) async fn post_recovery_approve(
     Path(user_id): Path<i64>,
     Query(review): Query<RecoveryReviewQuery>,
 ) -> Response {
+    // Hold off a database swap from the snapshot through the completed
+    // notice, so the notice lands on the store the recovery changed.
+    let Ok(_permit) = crate::jobs::admission_permit(&state).await else {
+        return unavailable();
+    };
     let (actor, user, library) = match target(&state, &headers, user_id).await {
         Ok(found) => found,
         Err(response) => return response,
@@ -680,7 +694,7 @@ pub(crate) async fn post_recovery_approve(
         .await
     {
         Ok(Some(done)) => {
-            completed(&state, user_id, &request.email).await;
+            completed(&state, &library, user_id, &request.email).await;
             Json(RecoveryApproved {
                 ok: true,
                 revoked_sessions: done.revoked_sessions,

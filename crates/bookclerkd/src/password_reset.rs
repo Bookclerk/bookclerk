@@ -764,6 +764,11 @@ pub(crate) async fn post_password_reset_recovery(
         },
         Err(rejection) => return refused(&rejection),
     };
+    // Hold off a database swap from the snapshot through the notices, so
+    // the recovery and the mail it sends land on one store.
+    let Ok(_permit) = crate::jobs::admission_permit(&state).await else {
+        return unavailable();
+    };
     let library = state.library_snapshot().await;
     let user = match link_user(&library, &recovery.token).await {
         Ok(Some(user)) => user,
