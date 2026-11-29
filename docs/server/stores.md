@@ -245,6 +245,12 @@ A purchase link points at the matching ISBN on Libro.fm, or else at the
 best title-and-author match. A book that the details call reports as not
 for sale never gets a link, even through the title match.
 
+The plugin runs as a workerd guest that reaches only `libro.fm` and its
+subdomains. Downloads stream to the host, which resumes an interrupted
+file where it stopped. With `container = "zip"`, or when Libro.fm offers
+no M4B, the title arrives as the store's MP3 ZIP parts; the host expands
+them in the confined media worker and keeps their audio files in order.
+
 ## Chirp
 
 Connect Chirp from **Accounts** with your email and password. Then:

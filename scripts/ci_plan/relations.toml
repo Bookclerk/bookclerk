@@ -422,11 +422,6 @@ package = "bookclerk-resolve"
 paths = ["fuzz/corpus/library_resolve/**"]
 
 [[test_input]]
-package = "bookclerk-plugin-source-libro"
-# The catalog oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/libro_catalog/**", "fuzz/oracles/libro_catalog.rs"]
-
-[[test_input]]
 package = "bookclerk-audible-catalog"
 # The catalog oracle is shared with the replay test through `#[path]`.
 paths = ["fuzz/corpus/audible_catalog/**", "fuzz/oracles/audible_catalog.rs"]

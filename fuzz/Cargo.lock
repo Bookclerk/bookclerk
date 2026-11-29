@@ -592,7 +592,6 @@ dependencies = [
  "bookclerk-plugin-manifest",
  "bookclerk-plugin-sdk",
  "bookclerk-plugin-source-graphicaudio",
- "bookclerk-plugin-source-libro",
  "bookclerk-resolve",
  "bookclerk-storage",
  "bookclerk-storefront",
@@ -923,26 +922,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "zip",
-]
-
-[[package]]
-name = "bookclerk-plugin-source-libro"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bookclerk-plugin-sdk",
- "bookclerk-scan-delta",
- "bookclerk-storefront",
- "bytes",
- "chrono",
- "futures",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
  "zip",
 ]
 

@@ -138,6 +138,7 @@ updates:
       - "/crates/bookclerk-plugins/optional/notifier-email"
       - "/crates/bookclerk-plugins/optional/notifier-webhook"
       - "/crates/bookclerk-plugins/optional/source-chirp"
+      - "/crates/bookclerk-plugins/optional/source-libro"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

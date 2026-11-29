@@ -700,13 +700,6 @@ input_from = "web page"
 side = "host"
 artifacts = ["bookclerk"]
 
-[targets.libro_catalog]
-crate = "bookclerk-plugin-source-libro"
-boundary = "Libro.fm catalog search pages and audiobook details from the store's app API"
-input_from = "store"
-side = "guest"
-artifacts = ["bookclerk"]
-
 [targets.audible_catalog]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible public catalog answers: search results and a title's similar titles"

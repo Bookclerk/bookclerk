@@ -91,7 +91,6 @@ boundary extends it.
 | `relayed_log_line` | A jailed helper's or guest's stderr line, which the host relays into its own log at the level the line names (never above WARN) | `bookclerk-config::parse_relayed_line` |
 | `diagnostics_submit_reply` | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history | `bookclerk-config::parse_submit_reply` |
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
-| `libro_catalog` | Libro.fm catalog search pages and audiobook details, which the `libro` guest turns into Discover records, purchase links, prices and audio samples | `bookclerk-plugin-source-libro` |
 | `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `throttle_reason` | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal | `bookclerk-storefront::is_throttle_reason` |
@@ -2143,14 +2142,13 @@ run.
 
 ### Storefront guests
 
-The `chirp` guest reads Chirp's answers to a title detail query inside the
-jailed isolate; the record it builds reaches title dialogs and names the
-audio sample the host downloads. `test/fuzz.test.ts` in
-`crates/bookclerk-plugins/optional/source-chirp` replays the corpus under
-`fuzz/` and runs seeded mutation fuzzing, on the bytes and on the parsed
-JSON tree, against an independent oracle, in `npm test` (the
-`workerd_guests` check). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
-run.
+The `chirp` and `libro` guests read their store's catalog answers inside
+the jailed isolate; the records they build reach Discover, purchase links,
+prices and title dialogs, and name the audio samples the host downloads.
+Each guest's `test/fuzz.test.ts` replays the corpus under its `fuzz/` and
+runs seeded mutation fuzzing, on the bytes and on the parsed JSON tree,
+against an independent oracle, in `npm test` (the `workerd_guests` check).
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
 
 - **`chirp_catalog_detail`**: the input is the whole answer, as JSON text.
   An answer whose `data.audiobook` is missing or null names no record; any
@@ -2161,7 +2159,26 @@ run.
   (Unicode white space, by the oracle's own table): an absolute `https`
   link with a host and no white space or control characters, and such a
   string is always kept. Reader `audiobookDetailRecord` in
-  `src/catalog.ts`; corpus `fuzz/chirp_catalog_detail/`.
+  `source-chirp/src/catalog.ts`; corpus `fuzz/chirp_catalog_detail/`.
+- **`libro_catalog`**: one Libro.fm catalog answer from the app API. The
+  first byte picks the reader: an even byte is an `explore/search` page
+  (the second byte is the row limit), an odd byte an
+  `explore/audiobook_details` body; the rest is the body, read as text the
+  way `Response.text()` reads it. Text that is not JSON is refused, and an
+  answer is accepted exactly when its envelope has the documented shape
+  (objects where the API sends objects, a list or nothing where it sends
+  rows); every refusal is `unavailable`. An accepted page keeps exactly the
+  first `limit` rows with an ISBN (a string, or a safe integer, not blank)
+  and a title (`title`, or `name` when there is no `title`), in order, each
+  with its trimmed ISBN and title, a non-blank product id, a storefront URL
+  and never a scheme-relative cover. A details body's audiobook, related
+  titles and sale flag follow the same rows and `purchase_info.for_sale`
+  (missing means for sale); a price appears only when
+  `purchase_info.price` does, always in USD and, for the API's
+  `digits.dd` form, exactly that many cents; the sample is
+  `data.sample_url` trimmed when it is a usable `https` link, and nothing
+  otherwise. Readers `parseSearchPage` and `parseDetails` in
+  `source-libro/src/catalog.ts`; corpus `fuzz/libro_catalog/`.
 
 ### Metadata provider guests
 

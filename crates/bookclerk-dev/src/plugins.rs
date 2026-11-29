@@ -1391,16 +1391,18 @@ mode = "deny"
         assert!(!ids.contains("sqlite"));
         // A storefront ported to TypeScript keeps the key it had as a crate,
         // so accounts keyed by it survive the port.
-        let chirp = guests.iter().find(|g| g.id == "chirp").unwrap();
-        assert_eq!(
-            chirp.package.as_deref(),
-            Some("bookclerk-plugin-source-chirp")
-        );
-        assert_eq!(chirp.bin_name, None);
-        assert_eq!(
-            guest_plugin_key(chirp).unwrap().to_string(),
-            "cargo:https://crates.io#bookclerk-plugin-source-chirp"
-        );
+        for (id, package) in [
+            ("chirp", "bookclerk-plugin-source-chirp"),
+            ("libro", "bookclerk-plugin-source-libro"),
+        ] {
+            let guest = guests.iter().find(|g| g.id == id).unwrap();
+            assert_eq!(guest.package.as_deref(), Some(package));
+            assert_eq!(guest.bin_name, None);
+            assert_eq!(
+                guest_plugin_key(guest).unwrap().to_string(),
+                format!("cargo:https://crates.io#{package}")
+            );
+        }
     }
 
     #[test]
@@ -1503,14 +1505,14 @@ mode = "deny"
     #[test]
     fn guests_by_id_resolves_across_tiers_in_request_order() {
         let root = workspace_root();
-        let ids = ["libro", "echo_workerd_ts", "sqlite", "libro"].map(String::from);
+        let ids = ["audible", "echo_workerd_ts", "sqlite", "audible"].map(String::from);
         let guests = guests_by_id(&root, &ids).expect("resolve");
         let got: Vec<_> = guests.iter().map(|g| g.id.as_str()).collect();
-        assert_eq!(got, ["libro", "echo_workerd_ts", "sqlite"]);
+        assert_eq!(got, ["audible", "echo_workerd_ts", "sqlite"]);
         assert_eq!(
             packages_for_guests(&guests),
             [
-                "bookclerk-plugin-source-libro",
+                "bookclerk-plugin-source-audible",
                 "bookclerk-plugin-database-sqlite"
             ],
             "workerd guests contribute no Cargo package"

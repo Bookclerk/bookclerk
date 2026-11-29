@@ -79,7 +79,6 @@ RUN set -eu; \
     cargo build --release $platform -p bookclerk-demo-seed; \
     cargo build --release \
       -p bookclerk-plugin-source-audible \
-      -p bookclerk-plugin-source-libro \
       -p bookclerk-plugin-source-graphicaudio; \
     cargo stage-plugins --release --skip-build --plugin audible --plugin libro --plugin chirp --plugin graphicaudio --plugin media_download \
     && mkdir -p /out \

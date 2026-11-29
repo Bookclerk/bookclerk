@@ -1,38 +1,49 @@
 api_version = 3
 id = "libro"
 name = "Libro.fm"
-version = "0.1.0"
+version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=libro.fm&sz=128"
-runtime = "native"
-command = "./bookclerk-plugin-source-libro"
+runtime = "workerd"
 entrypoints = ["storefront"]
-# The Libro.fm sign-in token is not refreshed or rotated, so every instance
-# the person connects may hold a copy.
 credentials = "shareable"
 
-[media]
-works = ["book"]
-lists = ["audio"]
-fetches = ["audio"]
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
 
-# Pace for downloads Bookclerk starts itself (auto-acquire, requests).
-[acquire]
-downloads_per_day = 100
-min_gap_seconds = 10
-cooldown_seconds = 3600
+[workerd.limits]
+cpu_ms = 30000
+subrequests = 200
 
-[capabilities.network]
-mode = "outbound"
-tcp = [
-    { host = "*.libro.fm", ports = [443] },
-]
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
 
-[capabilities.network.own_user_agent]
-hosts = ["*.libro.fm"]
-reason = "Libro.fm's sign-in, library and download API answers the HTTP client of the Libro.fm Android app."
-# Native TCP via the SDK HTTP client. Covers, API, and other libro.fm
-# hosts match the wildcard. Off-site CDN CONNECT destinations still need
-# a TCP grant (operator additions). Fetch `domains` are workerd-only.
+[[modules]]
+name = "catalog.js"
+path = "catalog.js"
+type = "js"
+
+[[modules]]
+name = "library.js"
+path = "library.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "parse.js"
+path = "parse.js"
+type = "js"
+
+[[databases]]
+binding = "SCAN_STATE"
 
 [vars]
 
@@ -40,8 +51,15 @@ reason = "Libro.fm's sign-in, library and download API answers the HTTP client o
 key = "container"
 label = "Container"
 type = "enum"
-values = [{ id = "m4b", label = "M4B" }, { id = "zip", label = "ZIP (MP3 parts)" }]
 default = "m4b"
+
+[[settings.values]]
+id = "m4b"
+label = "M4B"
+
+[[settings.values]]
+id = "zip"
+label = "ZIP (MP3 parts)"
 
 [[settings]]
 key = "base_url"
@@ -51,9 +69,26 @@ description = "Override the Libro.fm API origin (testing only)."
 
 [secrets]
 
-[work_fs]
+[media]
+works = ["book"]
+lists = ["audio"]
+fetches = ["audio"]
 
-# Fingerprints of the titles the last scan listed, so a scan sends the host
-# only what changed (see the `bookclerk-scan-delta` crate).
-[[databases]]
-binding = "SCAN_STATE"
+[acquire]
+downloads_per_day = 100
+min_gap_seconds = 10
+cooldown_seconds = 3600
+
+[capabilities.network]
+mode = "outbound"
+domains = [
+    "libro.fm",
+    "*.libro.fm",
+]
+
+[capabilities.network.own_user_agent]
+hosts = [
+    "libro.fm",
+    "*.libro.fm",
+]
+reason = "Libro.fm's sign-in, library and download API answers the HTTP client of the Libro.fm Android app."
