@@ -517,6 +517,28 @@ pub async fn load_subject_taste(
     // seed, though it is still held.
     let choices = library.taste_choices(subject).await?;
     household.retain(|book| !choices.excluded.contains(&book.work_id));
+    // What the subject may not see is no part of their taste: a hidden
+    // work would otherwise shape where an axis points, what it is called
+    // and how a book scores, whatever a page then leaves out. A read
+    // that fails builds nothing.
+    let scope = bookclerk_library::control_plane::work_scope_for_subject(library, subject).await?;
+    let hidden = match &scope {
+        Some(scope) => {
+            let ids = household.iter().map(|book| book.work_id.clone()).collect();
+            library.works_hidden_by(scope, ids).await?
+        }
+        None => HashSet::new(),
+    };
+    household.retain(|book| !hidden.contains(&book.work_id));
+    // The works still in the taste; a scoped subject's listening counts
+    // only for these.
+    let seen: Option<HashSet<String>> = scope
+        .as_ref()
+        .map(|_| household.iter().map(|book| book.work_id.clone()).collect());
+    // The household's wishes are everyone's only for the operator, whose
+    // taste the household's is. Anyone else's taste takes their own
+    // wishes alone: another patron's wish is theirs.
+    let operator = matches!(subject, DiscoverSubject::Operator);
     let work_ids: Vec<String> = household.iter().map(|t| t.work_id.clone()).collect();
     let states = library.user_title_states_for_works(&work_ids).await?;
     let open_wishes = library
@@ -546,9 +568,11 @@ pub async fn load_subject_taste(
         }
         let mut signals = ListeningSignal::load(library, rows).await?;
         signals.retain(|r| {
-            r.work_id
-                .as_ref()
-                .is_none_or(|work| !choices.excluded.contains(work))
+            // A row tied to no work cannot be shown to be visible.
+            r.work_id.as_ref().map_or(seen.is_none(), |work| {
+                !choices.excluded.contains(work)
+                    && seen.as_ref().is_none_or(|seen| seen.contains(work))
+            })
         });
         signals
     } else {
@@ -605,10 +629,15 @@ pub async fn load_subject_taste(
             .into_iter()
             .map(|a| a.source.to_ascii_lowercase())
             .collect();
+        let wishes = if operator {
+            wished_works(&mut open_wishes.iter())
+        } else {
+            Vec::new()
+        };
         return Ok(SubjectTaste::household(
             household,
             all_listening,
-            wished_works(&mut open_wishes.iter()),
+            wishes,
             linked,
             owned,
         ));
@@ -669,7 +698,6 @@ pub async fn load_subject_taste(
     // Every wish of theirs shapes the taste; only the newest few are also
     // asked of the stores.
     let wish_work_ids = wished_works(&mut open_wishes.iter().filter(|r| own_wish(r)));
-    let everyones_wishes = wished_works(&mut open_wishes.iter());
     let wishes: Vec<_> = open_wishes
         .into_iter()
         .filter(own_wish)
@@ -703,7 +731,9 @@ pub async fn load_subject_taste(
         return Ok(SubjectTaste::household(
             household,
             all_listening,
-            everyones_wishes,
+            // They have no wish of their own, and another patron's is
+            // not theirs.
+            Vec::new(),
             linked_sources,
             owned,
         ));
@@ -2348,6 +2378,101 @@ mod tests {
         let later = household_book_weight(3, 400);
         assert!((later * 400.0 - HOUSEHOLD_PRIOR_MASS / 2.0).abs() < 1e-9);
         assert_eq!(household_book_weight(5, 400), 0.0);
+    }
+
+    /// A work a patron's scope hides is no part of their taste, on the
+    /// library's fallback and when it blends in, and another patron's wish
+    /// is never theirs.
+    #[tokio::test]
+    async fn hidden_works_and_other_patrons_wishes_shape_no_taste() {
+        use bookclerk_library::control_plane::{
+            set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+        };
+        let (library, alice) = two_member_library().await;
+        let opts = RecommendOptions::default();
+        // A third book, of a kind one patron may not see.
+        library
+            .upsert_account("libro", "cy@example.com", "us", None, true, "libro")
+            .await
+            .unwrap();
+        let mut book =
+            bookclerk_library::NewBook::minimal("c1", "cy@example.com", "us", "Grim Book");
+        book.source = "libro".into();
+        book.plugin_key = "libro".into();
+        book.asin = None;
+        book.isbn = Some("9780000000003".into());
+        book.categories = Some("Horror".into());
+        library.upsert_book(&book).await.unwrap();
+        // Carol wishes for a work.
+        let carol = library
+            .upsert_portal_identity("oidc", "carol", Some("Carol"))
+            .await
+            .unwrap();
+        library
+            .create_title_request(&bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: Some(carol.id),
+                title: "Hail Mary".into(),
+                authors: Some("Andy Weir".into()),
+                asin: None,
+                isbn: None,
+                notes: None,
+                status: RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        let no_horror = || {
+            Some(PatronScope {
+                rules: vec![ScopeRule {
+                    field: ScopeField::Genre,
+                    value: "Horror".into(),
+                    effect: RuleEffect::Exclude,
+                }],
+                explicit: Default::default(),
+            })
+        };
+
+        // The operator's taste is the library's: every book, every wish.
+        let operator = load_subject_taste(&library, &DiscoverSubject::Operator, &opts)
+            .await
+            .unwrap();
+        assert_eq!(operator.books.len(), 3);
+        assert_eq!(operator.wish_work_ids.len(), 1);
+        // A scope is read against the library's page index.
+        let works: Vec<String> = operator.books.iter().map(|b| b.work_id.clone()).collect();
+        library.refresh_library_works(&works).await.unwrap();
+
+        // A local patron with nothing of their own stands on the library's
+        // books: not the hidden one, and not Carol's wish.
+        let kid = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Kit"), None)
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(kid.id);
+        let open = load_subject_taste(&library, &subject, &opts).await.unwrap();
+        assert_eq!(open.books.len(), 3, "nothing is hidden yet");
+        assert!(open.wish_work_ids.is_empty(), "Carol's wish is hers");
+        set_patron_scope(&library, kid.id, no_horror())
+            .await
+            .unwrap();
+        let scoped = load_subject_taste(&library, &subject, &opts).await.unwrap();
+        let titles: Vec<&str> = scoped.books.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Alice Book", "Bob Book"]);
+        assert_eq!(scoped.owned, operator.owned, "a hidden work is still held");
+
+        // The same for a member with a book of her own, whose taste the
+        // rest of the library blends into.
+        let ana = alice.user_id.unwrap();
+        set_patron_scope(&library, ana, no_horror()).await.unwrap();
+        let hers = load_subject_taste(&library, &DiscoverSubject::User(ana), &opts)
+            .await
+            .unwrap();
+        assert_eq!(hers.scope, SeedScope::Own);
+        let titles: Vec<&str> = hers.books.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Alice Book", "Bob Book"]);
+        assert!(hers.wish_work_ids.is_empty());
     }
 
     /// A patron who signs in locally, with no linked identity and nothing

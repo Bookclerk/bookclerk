@@ -619,8 +619,19 @@ work stays a seed: it is the newer and more direct thing they said.
 A household book blended into a member's taste counts at half or less,
 as it does everywhere. So a wish outweighs a book that is only in the house
 library and weighs less than a book the person finished or rated well.
-A member's taste takes their own wishes; the household's taste takes
-everyone's.
+A patron's taste takes their own wishes alone, also while the library's
+books stand in for theirs; only the operator's taste, which is the
+library's, takes everyone's.
+
+**What a patron may not see is no seed.** A work the patron's scope
+hides (`work_scope_for_subject`, `works_hidden_by`) is taken out of the
+books a taste is loaded from, with its listening, before anything is
+counted, on every path: their own books, the library's books that blend
+in and the library's taste as a whole. A hidden work so shapes no
+centroid, name, count or score. The scope is read against the library's
+page index; until that is built a scoped patron's taste has no library
+books (nothing is assumed visible), and a scope that cannot be read
+builds no taste. The operator has no scope.
 
 **Grouping.** The 400 heaviest seed works with a vector are grouped, with
 nothing left to chance, so the same taste gives the same axes:
