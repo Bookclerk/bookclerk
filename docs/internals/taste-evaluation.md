@@ -179,17 +179,17 @@ books stands in for a long series):
 | Seed authors in top 10 | The share of the ten by an author of the seeds, ranked by the semantic score alone |
 | Author-pure axes | The share of the profile's axes where one author holds more than half of the weight |
 | Seed authors in top 10, ranked with author points | The same share once the ranking's points are added: 6 per unit of semantic score above 0.25, and 0.9 per unit of a seed author's weight |
-| Top 10 kept when author points are added | The overlap (Jaccard) of the ten with and without the author points |
+| Share of top 10 kept when author points are added | The books of the ten still there once the author points are added, over ten, per taste |
 
 Authors are compared as lowercase letters and digits, so "J.R.R.
 Tolkien" and "J. R. R. Tolkien" are one author.
 
 On the committed fixture (book text format 2), all 83 tastes:
 
-| Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors, with author points | Top 10 kept |
+| Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors, with author points | Share of top 10 kept |
 | --- | --- | --- | --- | --- | --- | --- |
-| One centroid | 0.938 | 0.886 | 0.46 | n/a | 0.88 | 0.41 |
-| Profile | 0.971 | 0.952 | 0.60 | 0.27 | 0.83 | 0.59 |
+| One centroid | 0.938 | 0.886 | 0.46 | n/a | 0.88 | 0.51 |
+| Profile | 0.971 | 0.952 | 0.60 | 0.27 | 0.83 | 0.70 |
 
 What these say:
 
@@ -197,9 +197,9 @@ What these say:
   the taste already has. Books by one author are often of one kind and
   one series, so this alone does not show that the names in the text
   decide it; comparing text formats on the same books does.
-- The author points then replace about four of the ten, and make five
-  of the remaining six books by known authors too. An author counts
-  twice: in the vector and in the points.
+- The author points then replace three of the profile's ten (0.70
+  kept), and afterwards 0.83 of the ten are by known authors. An author
+  counts twice: in the vector and in the points.
 - In the one-author's-run family, 0.73 of the profile's axes are made of
   that author.
 

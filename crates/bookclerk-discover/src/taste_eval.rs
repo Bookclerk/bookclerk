@@ -1024,9 +1024,10 @@ struct EntityMeasures {
     /// The share of the ten best by an author of the seeds once the
     /// ranking's liked-author points are added to the semantic points.
     ranked_name_share: f64,
-    /// How much of the ten best stays when the liked-author points are
-    /// added (Jaccard overlap): low means names decide the row.
-    ranked_overlap: f64,
+    /// The share of the ten best that stays when the liked-author points
+    /// are added (books kept over ten, per case): low means names decide
+    /// the row.
+    ranked_kept: f64,
 }
 
 /// The authors of a case's seed works, with the weight each carries.
@@ -1154,8 +1155,7 @@ fn measure_entities(fixture: &Fixture, case: &Case, method: Method) -> EntityMea
         name_share: name_share(fixture, &top, &authors),
         author_pure_axes,
         ranked_name_share: name_share(fixture, &ranked_top, &authors),
-        ranked_overlap: float(top_set.intersection(&ranked_set).count())
-            / float(top_set.union(&ranked_set).count().max(1)),
+        ranked_kept: float(top_set.intersection(&ranked_set).count()) / float(top_set.len().max(1)),
     }
 }
 
@@ -1279,20 +1279,46 @@ fn variant_fixtures() -> Vec<(String, Fixture)> {
         let (variant, row) = line.split_once('\t').expect("a variant leads each row");
         rows.entry(variant).or_default().push(row);
     }
-    rows.into_iter()
+    let mut fixtures: Vec<(String, Fixture)> = rows
+        .into_iter()
         .map(|(variant, lines)| {
             (
                 variant.to_string(),
                 parse_fixture(lines.into_iter(), variant),
             )
         })
-        .collect()
+        .collect();
+    // Cases draw books by position, so every format must list its books
+    // in one order: the first format's.
+    let order: Vec<String> = fixtures
+        .first()
+        .map(|(_, first)| first.items.iter().map(|item| item.id.clone()).collect())
+        .unwrap_or_default();
+    for (variant, fixture) in &mut fixtures {
+        let mut by_id: BTreeMap<String, Item> = std::mem::take(&mut fixture.items)
+            .into_iter()
+            .map(|item| (item.id.clone(), item))
+            .collect();
+        fixture.items = order
+            .iter()
+            .map(|id| {
+                by_id
+                    .remove(id)
+                    .unwrap_or_else(|| panic!("{variant} lacks book {id}"))
+            })
+            .collect();
+        assert!(
+            by_id.is_empty(),
+            "{variant} has books the first format lacks"
+        );
+    }
+    fixtures
 }
 
 #[test]
 fn content_and_entity_affinity_is_measured() {
     let mut report = String::from(
-        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors in top 10, ranked with author points | Top 10 kept when author points are added |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors in top 10, ranked with author points | Share of top 10 kept when author points are added |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for (variant, fixture) in variant_fixtures() {
         let mut groups: BTreeMap<(&'static str, Method), Vec<EntityMeasures>> = BTreeMap::new();
@@ -1337,7 +1363,7 @@ fn content_and_entity_affinity_is_measured() {
                 mean(|m| m.new_author_recall),
                 mean(|m| m.name_share),
                 mean(|m| m.ranked_name_share),
-                mean(|m| m.ranked_overlap),
+                mean(|m| m.ranked_kept),
             )
             .unwrap();
         }
@@ -1348,7 +1374,7 @@ fn content_and_entity_affinity_is_measured() {
                 measures.new_author_recall,
                 measures.name_share,
                 measures.ranked_name_share,
-                measures.ranked_overlap,
+                measures.ranked_kept,
             ] {
                 assert!((0.0..=1.0).contains(&share), "{share}");
             }
