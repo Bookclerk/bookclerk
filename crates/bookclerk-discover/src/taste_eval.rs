@@ -382,17 +382,37 @@ enum Method {
     /// The shared profile as shipped, the row then varied so one interest
     /// takes at most half of it ([`varied_order`]).
     ProfileVaried,
+    /// Axes with no background at all, a book scored by its plain cosine
+    /// to its nearest axis times the axis's pull: an order, with no point
+    /// on it that means "similar".
+    RawAxes,
+    /// The profile measured from the seed works alone: an axis's scale
+    /// ends where the works of the taste's other axes sit, or a fixed
+    /// band below its own works when it is the only one.
+    SeedsOnly,
+    /// The profile measured against real books in place of the corpus:
+    /// [`BACKGROUND`] of the fixture's books that are no seed, at most
+    /// [`BACKGROUND_PER_AUTHOR`] by one author, picked by a hash of
+    /// their ids.
+    RealBooks,
+    /// As [`Method::RealBooks`], the books all of the seed works' own
+    /// kinds: the library of a household with one taste.
+    RealBooksOfTheTaste,
 }
 
 impl Method {
     /// Every method, in report order.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 10] = [
         Self::Centroid,
         Self::Previous,
         Self::Profile,
         Self::ProfileShares,
         Self::ProfileBonus,
         Self::ProfileVaried,
+        Self::RawAxes,
+        Self::SeedsOnly,
+        Self::RealBooks,
+        Self::RealBooksOfTheTaste,
     ];
 
     /// What the report calls it.
@@ -404,6 +424,10 @@ impl Method {
             Self::ProfileShares => "profile, fits added (1, 0.5, 0.25)",
             Self::ProfileBonus => "profile, best + 0.15 of second",
             Self::ProfileVaried => "profile, row varied by interest",
+            Self::RawAxes => "no background: plain cosine to the nearest axis",
+            Self::SeedsOnly => "no background: scale from the seed works",
+            Self::RealBooks => "background of real books, every kind",
+            Self::RealBooksOfTheTaste => "background of real books, the taste's kinds",
         }
     }
 }
@@ -431,6 +455,74 @@ enum Rule {
     Bonus,
     /// The best axis, and the row varied by interest afterwards.
     Varied,
+    /// The plain cosine to an axis times its pull, the largest of them.
+    Raw,
+}
+
+/// How many real books stand in for the reference corpus: as many as the
+/// corpus has.
+const BACKGROUND: usize = 192;
+
+/// The most books by one author among them.
+const BACKGROUND_PER_AUTHOR: usize = 2;
+
+/// A number from a book's id that is the same on every run: FNV-1a.
+fn id_hash(id: &str) -> u64 {
+    id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Real books to measure a profile against in place of the corpus.
+///
+/// # Arguments
+///
+/// * `seeds` - The taste's seed works, which are never among them.
+/// * `of_the_taste` - Whether only books that share a kind with a seed
+///   work are taken.
+fn background(fixture: &Fixture, seeds: &[(usize, f64)], of_the_taste: bool) -> Reference {
+    let seeded: HashSet<usize> = seeds.iter().map(|(book, _)| *book).collect();
+    let kinds: BTreeSet<&str> = seeds
+        .iter()
+        .flat_map(|(book, _)| fixture.items[*book].kinds.iter().copied())
+        .collect();
+    let mut books: Vec<usize> = (0..fixture.items.len())
+        .filter(|book| !seeded.contains(book))
+        .filter(|book| {
+            !of_the_taste
+                || fixture.items[*book]
+                    .kinds
+                    .iter()
+                    .any(|kind| kinds.contains(kind))
+        })
+        .collect();
+    books.sort_by_key(|book| (id_hash(&fixture.items[*book].id), *book));
+    let mut by_author: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut vectors = Vec::new();
+    for book in books {
+        let author = fixture.items[book]
+            .authors
+            .first()
+            .map_or("", String::as_str);
+        let taken = by_author.entry(author).or_default();
+        if !author.is_empty() && *taken >= BACKGROUND_PER_AUTHOR {
+            continue;
+        }
+        *taken += 1;
+        vectors.push(fixture.items[book].vector.clone());
+        if vectors.len() == BACKGROUND {
+            break;
+        }
+    }
+    Reference {
+        id: if of_the_taste {
+            "books-of-the-taste"
+        } else {
+            "books"
+        }
+        .to_string(),
+        vectors,
+    }
 }
 
 impl Scorer {
@@ -505,12 +597,44 @@ impl Scorer {
             Method::Profile
             | Method::ProfileShares
             | Method::ProfileBonus
-            | Method::ProfileVaried => {
+            | Method::ProfileVaried
+            | Method::RawAxes
+            | Method::SeedsOnly
+            | Method::RealBooks
+            | Method::RealBooksOfTheTaste => {
                 let rule = match method {
                     Method::ProfileShares => Rule::Shares,
                     Method::ProfileBonus => Rule::Bonus,
                     Method::ProfileVaried => Rule::Varied,
-                    Method::Centroid | Method::Previous | Method::Profile => Rule::Best,
+                    Method::RawAxes => Rule::Raw,
+                    Method::Centroid
+                    | Method::Previous
+                    | Method::Profile
+                    | Method::SeedsOnly
+                    | Method::RealBooks
+                    | Method::RealBooksOfTheTaste => Rule::Best,
+                };
+                let real_books = match method {
+                    Method::RealBooks => Some(background(fixture, seeds, false)),
+                    Method::RealBooksOfTheTaste => Some(background(fixture, seeds, true)),
+                    Method::Centroid
+                    | Method::Previous
+                    | Method::Profile
+                    | Method::ProfileShares
+                    | Method::ProfileBonus
+                    | Method::ProfileVaried
+                    | Method::RawAxes
+                    | Method::SeedsOnly => None,
+                };
+                let reference = match method {
+                    Method::RawAxes | Method::SeedsOnly => None,
+                    Method::RealBooks | Method::RealBooksOfTheTaste => real_books.as_ref(),
+                    Method::Centroid
+                    | Method::Previous
+                    | Method::Profile
+                    | Method::ProfileShares
+                    | Method::ProfileBonus
+                    | Method::ProfileVaried => Some(&fixture.reference),
                 };
                 let books: Vec<AxisBook> = seeds
                     .iter()
@@ -533,7 +657,7 @@ impl Scorer {
                         axis_seeds,
                         books,
                         &|_| vec![Evidence::Held],
-                        Some(&fixture.reference),
+                        reference,
                         wanted,
                     )),
                     rule,
@@ -582,6 +706,12 @@ impl Scorer {
                         Rule::Best | Rule::Varied => fit.aggregate,
                         Rule::Shares => part(0) + 0.5 * part(1) + 0.25 * part(2),
                         Rule::Bonus => part(0) + 0.15 * part(1),
+                        Rule::Raw => fit
+                            .axes
+                            .iter()
+                            .zip(&profile.axes)
+                            .map(|(placed, axis)| placed.closeness * axis.pull())
+                            .fold(-1.0, f32::max),
                     };
                     (
                         score,
@@ -653,6 +783,10 @@ struct Measures {
     false_similar: f64,
     /// The share of books of the taste's kinds that read as similar.
     true_similar: f64,
+    /// Whether the taste was given an axis at all: without one a ranking
+    /// falls back to the one centroid. Always 1 for a method with no
+    /// profile.
+    placed: f64,
 }
 
 /// A number of books as a float.
@@ -761,6 +895,10 @@ fn measure(fixture: &Fixture, case: &Case, method: Method) -> Measures {
         pool_shift,
         false_similar: share_similar(false),
         true_similar: share_similar(true),
+        placed: match &scorer {
+            Scorer::Profile(profile, ..) if profile.axes.is_empty() => 0.0,
+            Scorer::Profile(..) | Scorer::Centroid(_) | Scorer::Previous(_) => 1.0,
+        },
     }
 }
 
@@ -779,12 +917,13 @@ fn mean(all: &[Measures]) -> Measures {
         pool_shift: all.iter().map(|m| m.pool_shift).fold(0.0, f64::max),
         false_similar: sum(|m| m.false_similar),
         true_similar: sum(|m| m.true_similar),
+        placed: sum(|m| m.placed),
     }
 }
 
 /// One row of the report.
 fn row(report: &mut String, label: &str, method: Method, cases: usize, m: &Measures) {
-    let similar = if method == Method::Centroid {
+    let similar = if matches!(method, Method::Centroid | Method::RawAxes) {
         // A plain cosine has no threshold that means "similar".
         "n/a | n/a".to_string()
     } else {
@@ -792,7 +931,7 @@ fn row(report: &mut String, label: &str, method: Method, cases: usize, m: &Measu
     };
     writeln!(
         report,
-        "| {label} | {cases} | {} | {:.3} | {:.3} | {:.2} | {} | {:.2} | {:.3} | {similar} |",
+        "| {label} | {cases} | {} | {:.3} | {:.3} | {:.2} | {} | {:.2} | {:.3} | {similar} | {:.2} |",
         method.name(),
         m.recall,
         m.ndcg,
@@ -801,6 +940,7 @@ fn row(report: &mut String, label: &str, method: Method, cases: usize, m: &Measu
             .map_or_else(|| "n/a".to_string(), |share| format!("{share:.2}")),
         m.stability,
         m.pool_shift,
+        m.placed,
     )
     .unwrap();
 }
@@ -825,7 +965,7 @@ fn the_profile_is_evaluated_on_real_vectors() {
     assert_eq!(fixture.reference.vectors.len(), 192);
     let by_family = evaluate(&fixture);
     let mut report = String::from(
-        "| Taste | Cases | Method | Recall@10 | NDCG@10 | Interests in top 10 | Small interest in top 10 | Stability | Score shift with half the candidates | Similar: own kind | Similar: other kind |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        "| Taste | Cases | Method | Recall@10 | NDCG@10 | Interests in top 10 | Small interest in top 10 | Stability | Score shift with half the candidates | Similar: own kind | Similar: other kind | Given an axis |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     let mut overall: BTreeMap<Method, Vec<Measures>> = BTreeMap::new();
     for ((family, method), measures) in &by_family {

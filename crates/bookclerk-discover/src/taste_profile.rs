@@ -98,10 +98,13 @@ const REFERENCE_EMBED_BUDGET: Duration = Duration::from_secs(30);
 /// not fit it that a fit is measured across.
 const AXIS_MIN_BAND: f32 = 0.02;
 
-/// The band of a taste's only axis while no reference corpus is embedded:
-/// a book fits it in full as close as its own works and not at all this
-/// much further off.
-const SOLO_AXIS_BAND: f32 = 0.15;
+/// The widest band of an axis measured from the seed works alone: a book
+/// fits it in full as close as its own works and not at all this much
+/// further off, or nearer than that where the works of the taste's other
+/// interests already sit nearer. Measured on three exports of two models
+/// (`docs/internals/taste-evaluation.md`): wider, and books of other
+/// kinds read as similar; narrower, and few books of the taste's own do.
+const SEED_AXIS_BAND: f32 = 0.20;
 
 /// The fixed texts a taste's axes are calibrated against.
 #[derive(Debug)]
@@ -795,22 +798,6 @@ impl Measured {
         }
     }
 
-    /// The weighted mean cosine of `others`' members to this group's
-    /// point; `None` for none.
-    fn others(&self, others: &[&Self]) -> Option<f32> {
-        let mut sum = 0.0_f64;
-        let mut mass = 0.0_f64;
-        for (member, unit) in others.iter().flat_map(|other| &other.members) {
-            if unit.len() != self.sum.len() {
-                continue;
-            }
-            let weight = member.weight.max(0.0);
-            sum += weight * cosine(&self.sum, unit);
-            mass += weight;
-        }
-        (mass > 0.0).then(|| narrow(sum / mass))
-    }
-
     /// The mean weight of the group's members.
     fn mean_weight(&self) -> f64 {
         // A count of works, far below 2^52.
@@ -887,13 +874,20 @@ impl SemanticProfile {
                     far
                 }
                 None => {
-                    let others: Vec<&Measured> = measured
+                    // Where the works of the taste's other interests sit
+                    // on this axis, at their upper end: books of another
+                    // kind that the person is known to like.
+                    let mut cosines: Vec<f32> = measured
                         .iter()
                         .enumerate()
                         .filter(|(other, _)| *other != at)
-                        .map(|(_, other)| other)
+                        .flat_map(|(_, other)| &other.members)
+                        .filter(|(_, unit)| unit.len() == group.sum.len())
+                        .map(|(_, unit)| narrow(cosine(&group.sum, unit)))
                         .collect();
-                    group.others(&others).unwrap_or(near - SOLO_AXIS_BAND)
+                    cosines.sort_by(f32::total_cmp);
+                    let widest = near - SEED_AXIS_BAND;
+                    share_point(&cosines, REFERENCE_FAR_SHARE).map_or(widest, |far| far.max(widest))
                 }
             };
             kept.push((

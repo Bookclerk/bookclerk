@@ -2458,7 +2458,8 @@ mod tests {
             .await
             .unwrap();
         let scoped = load_subject_taste(&library, &subject, &opts).await.unwrap();
-        let titles: Vec<&str> = scoped.books.iter().map(|b| b.title.as_str()).collect();
+        let mut titles: Vec<&str> = scoped.books.iter().map(|b| b.title.as_str()).collect();
+        titles.sort_unstable();
         assert_eq!(titles, ["Alice Book", "Bob Book"]);
         assert_eq!(scoped.owned, operator.owned, "a hidden work is still held");
 
@@ -2470,7 +2471,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(hers.scope, SeedScope::Own);
-        let titles: Vec<&str> = hers.books.iter().map(|b| b.title.as_str()).collect();
+        let mut titles: Vec<&str> = hers.books.iter().map(|b| b.title.as_str()).collect();
+        titles.sort_unstable();
         assert_eq!(titles, ["Alice Book", "Bob Book"]);
         assert!(hers.wish_work_ids.is_empty());
     }
