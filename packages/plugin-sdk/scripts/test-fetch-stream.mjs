@@ -465,7 +465,82 @@ const separately = (files) =>
   await fs.releaseFetchStream(first.files[0].body.id);
   assert.deepEqual(released, []);
   await fs.releaseFetchStream(second.files[0].body.id);
+  assert.deepEqual(released, [["s1", "s2"]]);
+  fs.clearFetchStreams();
+}
+
+// A failed storefront release is retried by the host releasing the same id
+// again, and by other registry calls, without a new remote release.
+{
+  fs.clearFetchStreams();
+  const released = [];
+  let failures = 2;
+  const marked = (ids) => ({
+    ...base,
+    files: ids.map((id, i) => ({
+      key: `part-000${i + 1}`,
+      role: "part",
+      startOffset: 0,
+      body: { fetchStream: id },
+    })),
+  });
+  const release = async (ids) => {
+    if (failures > 0) {
+      failures -= 1;
+      throw new Error("storefront busy");
+    }
+    released.push(ids);
+  };
+  const first = fs.adoptFetchReply(marked(["s1"]), async () => new Response("").body, release);
+  // The host's DELETE fails twice; its retry of the same id sends it again.
+  await fs.releaseFetchStream(first.files[0].body.id);
+  await fs.releaseFetchStream(first.files[0].body.id);
+  assert.deepEqual(released, []);
+  await fs.releaseFetchStream(first.files[0].body.id);
+  assert.deepEqual(released, [["s1"]]);
+  // Once confirmed, the id is unknown and nothing more is sent.
+  await fs.releaseFetchStream(first.files[0].body.id);
+  assert.deepEqual(released, [["s1"]]);
+
+  // A release that failed is retried by the next registration or open.
+  failures = 1;
+  const second = fs.adoptFetchReply(marked(["s2"]), async () => new Response("x").body, release);
+  await fs.releaseFetchStream(second.files[0].body.id);
+  assert.deepEqual(released, [["s1"]]);
+  const third = fs.adoptFetchReply(marked(["s3"]), async () => new Response("x").body, release);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(released, [["s1"], ["s2"]]);
+  assert.equal(await new Response(await fs.openFetchStream(third.files[0].body.id)).text(), "x");
+  fs.clearFetchStreams();
+}
+
+// Unconfirmed releases are never given up: past the limit, new replies are
+// refused until the storefront confirms them.
+{
+  fs.clearFetchStreams();
+  const released = [];
+  let down = true;
+  const release = async (ids) => {
+    if (down) throw new Error("storefront busy");
+    released.push(...ids);
+  };
+  const marked = (id) => ({
+    ...base,
+    files: [{ key: "part-0001", role: "part", startOffset: 0, body: { fetchStream: id } }],
+  });
+  for (let i = 0; i < fs.MAX_PENDING_FETCH_STREAMS; i += 1) {
+    const wire = fs.adoptFetchReply(marked(`s${i}`), async () => new Response("").body, release);
+    await fs.releaseFetchStream(wire.files[0].body.id);
+  }
+  assert.throws(
+    () => fs.adoptFetchReply(marked("late"), async () => new Response("").body, release),
+    /has not confirmed releasing/,
+  );
+  down = false;
+  await fs.releaseFetchStream("unknown");
+  assert.equal(released.length, fs.MAX_PENDING_FETCH_STREAMS);
+  assert.equal(new Set(released).size, fs.MAX_PENDING_FETCH_STREAMS);
+  fs.adoptFetchReply(marked("late"), async () => new Response("").body, release);
   fs.clearFetchStreams();
 }
 

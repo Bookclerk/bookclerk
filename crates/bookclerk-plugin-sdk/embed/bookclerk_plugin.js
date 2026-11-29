@@ -725,35 +725,47 @@ function forget(id, entry) {
     replies.delete(entry.reply);
 }
 function forgetReply(reply) {
-  const remote = [];
   for (const id of [...reply.ids]) {
     const entry = pending.get(id);
     if (!entry)
       continue;
     forget(id, entry);
-    if (entry.remoteId)
-      remote.push(entry.remoteId);
+    queueRelease(id, entry);
   }
   replies.delete(reply);
-  return remote;
 }
 var MAX_UNCONFIRMED_RELEASES = MAX_PENDING_FETCH_STREAMS;
-var unconfirmed = [];
-async function releaseRemote(release, ids) {
-  const tries = unconfirmed.splice(0, unconfirmed.length);
-  if (release && ids.length > 0)
-    tries.push({ release, ids });
-  for (const attempt of tries) {
+var unconfirmed = /* @__PURE__ */ new Map();
+function queueRelease(id, entry) {
+  const release = entry.reply.releaseRemote;
+  if (entry.remoteId && release) {
+    unconfirmed.set(id, { release, remoteId: entry.remoteId });
+  }
+}
+async function flushReleases() {
+  const groups = /* @__PURE__ */ new Map();
+  for (const [id, queued] of unconfirmed) {
+    const group = groups.get(queued.release);
+    if (group)
+      group.push([id, queued]);
+    else
+      groups.set(queued.release, [[id, queued]]);
+  }
+  for (const [release, group] of groups) {
     try {
-      await attempt.release(attempt.ids);
+      await release(group.map(([, queued]) => queued.remoteId));
     } catch {
-      unconfirmed.push(attempt);
+      continue;
+    }
+    for (const [id, queued] of group) {
+      if (unconfirmed.get(id) === queued)
+        unconfirmed.delete(id);
     }
   }
-  let held = unconfirmed.reduce((total, attempt) => total + attempt.ids.length, 0);
-  while (held > MAX_UNCONFIRMED_RELEASES && unconfirmed.length > 0) {
-    held -= unconfirmed.shift()?.ids.length ?? 0;
-  }
+}
+function flushReleasesLater() {
+  if (unconfirmed.size > 0)
+    void flushReleases();
 }
 function sweep(now) {
   for (const [id, entry] of pending) {
@@ -764,6 +776,10 @@ function sweep(now) {
 function registerFetchReply(entries, release, keep) {
   const now = Date.now();
   sweep(now);
+  flushReleasesLater();
+  if (release && unconfirmed.size >= MAX_UNCONFIRMED_RELEASES) {
+    throw PluginError.fromWire("unavailable", `the storefront has not confirmed releasing ${unconfirmed.size} fetched files`);
+  }
   const droppableReply = (old) => !old.reading && !(keep && [...old.ids].some((id) => keep.has(id)));
   if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
     let droppable = 0;
@@ -779,6 +795,7 @@ function registerFetchReply(entries, release, keep) {
       if (droppableReply(old))
         forgetReply(old);
     }
+    flushReleasesLater();
   }
   const reply = { reading: false, ids: /* @__PURE__ */ new Set() };
   if (release)
@@ -795,6 +812,7 @@ function registerFetchReply(entries, release, keep) {
 }
 async function openFetchStream(id) {
   sweep(Date.now());
+  flushReleasesLater();
   const entry = pending.get(id);
   if (!entry) {
     throw PluginError.fromWire("not_found", "no such fetched file stream");
@@ -813,17 +831,19 @@ async function openFetchStream(id) {
     const value = await entry.open();
     return bodyStream(value, entry.startOffset, entry.validator);
   } catch (err) {
-    await releaseRemote(reply.releaseRemote, forgetReply(reply));
+    forgetReply(reply);
+    await flushReleases();
     throw err;
   }
 }
 async function releaseFetchStream(id) {
   const entry = pending.get(id);
-  if (!entry)
-    return;
-  forget(id, entry);
-  if (entry.remoteId)
-    await releaseRemote(entry.reply.releaseRemote, [entry.remoteId]);
+  if (entry) {
+    forget(id, entry);
+    queueRelease(id, entry);
+  }
+  if (unconfirmed.size > 0)
+    await flushReleases();
 }
 function bodyStream(value, startOffset, validator) {
   if (value instanceof Uint8Array) {

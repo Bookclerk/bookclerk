@@ -128,52 +128,86 @@ function forget(id: string, entry: PendingStream): void {
 }
 
 /**
- * Forgets every pending body of a reply.
+ * Forgets every pending body of a reply and queues the release of their
+ * storefront-isolate halves.
  *
  * @param reply - The reply.
- * @returns The storefront-isolate ids of the forgotten bodies.
  */
-function forgetReply(reply: PendingReply): string[] {
-  const remote: string[] = [];
+function forgetReply(reply: PendingReply): void {
   for (const id of [...reply.ids]) {
     const entry = pending.get(id);
     if (!entry) continue;
     forget(id, entry);
-    if (entry.remoteId) remote.push(entry.remoteId);
+    queueRelease(id, entry);
   }
   replies.delete(reply);
-  return remote;
 }
 
-/** Most storefront-side ids kept for a release to try again. */
+/**
+ * Most bodies whose storefront-isolate release may wait unconfirmed. Past
+ * it, new replies are refused until the storefront confirms some, so no
+ * release is ever given up.
+ */
 const MAX_UNCONFIRMED_RELEASES = MAX_PENDING_FETCH_STREAMS;
 
-/** Releases the storefront isolate has not confirmed yet, oldest first. */
-const unconfirmed: Array<{ release: ReleaseRemote; ids: string[] }> = [];
+/** A storefront-isolate release not confirmed yet. */
+interface UnconfirmedRelease {
+  /** The reply's remote release. */
+  release: ReleaseRemote;
+  /** The body's id in the storefront isolate. */
+  remoteId: string;
+}
 
 /**
- * Asks the storefront isolate to forget bodies. A release that fails is
- * kept and tried again with the next one, so a body the host let go of is
- * not held there for good (up to {@link MAX_UNCONFIRMED_RELEASES} ids; the
- * oldest beyond that are given up).
- *
- * @param release - The reply's remote release, if any.
- * @param ids - Storefront-isolate ids.
+ * Releases the storefront isolate has not confirmed yet, by the body's id
+ * here, oldest first. An entry stays until a release carrying it succeeds,
+ * so the host releasing the same id again sends it again.
  */
-async function releaseRemote(release: ReleaseRemote | undefined, ids: string[]): Promise<void> {
-  const tries = unconfirmed.splice(0, unconfirmed.length);
-  if (release && ids.length > 0) tries.push({ release, ids });
-  for (const attempt of tries) {
+const unconfirmed = new Map<string, UnconfirmedRelease>();
+
+/**
+ * Queues the release of a forgotten body's storefront-isolate half, when it
+ * has one.
+ *
+ * @param id - The body's id here.
+ * @param entry - Its entry.
+ */
+function queueRelease(id: string, entry: PendingStream): void {
+  const release = entry.reply.releaseRemote;
+  if (entry.remoteId && release) {
+    unconfirmed.set(id, { release, remoteId: entry.remoteId });
+  }
+}
+
+/**
+ * Asks the storefront isolate to forget every queued body, one call per
+ * remote release. A call that fails leaves its bodies queued for the next
+ * registry call (a registration, an open or a release) to try again; one
+ * that succeeds removes them. The storefront ignores ids it no longer
+ * holds, so sending one twice is harmless. Never throws.
+ */
+async function flushReleases(): Promise<void> {
+  const groups = new Map<ReleaseRemote, Array<[string, UnconfirmedRelease]>>();
+  for (const [id, queued] of unconfirmed) {
+    const group = groups.get(queued.release);
+    if (group) group.push([id, queued]);
+    else groups.set(queued.release, [[id, queued]]);
+  }
+  for (const [release, group] of groups) {
     try {
-      await attempt.release(attempt.ids);
+      await release(group.map(([, queued]) => queued.remoteId));
     } catch {
-      unconfirmed.push(attempt);
+      continue;
+    }
+    for (const [id, queued] of group) {
+      if (unconfirmed.get(id) === queued) unconfirmed.delete(id);
     }
   }
-  let held = unconfirmed.reduce((total, attempt) => total + attempt.ids.length, 0);
-  while (held > MAX_UNCONFIRMED_RELEASES && unconfirmed.length > 0) {
-    held -= unconfirmed.shift()?.ids.length ?? 0;
-  }
+}
+
+/** Retries queued releases without waiting for them (synchronous callers). */
+function flushReleasesLater(): void {
+  if (unconfirmed.size > 0) void flushReleases();
 }
 
 /**
@@ -211,6 +245,13 @@ export function registerFetchReply(
 ): FetchStreamRef[] {
   const now = Date.now();
   sweep(now);
+  flushReleasesLater();
+  if (release && unconfirmed.size >= MAX_UNCONFIRMED_RELEASES) {
+    throw PluginError.fromWire(
+      "unavailable",
+      `the storefront has not confirmed releasing ${unconfirmed.size} fetched files`,
+    );
+  }
   // A reply this one is adopted from (in the same isolate, as in the test
   // kit) is about to be read: never dropped to make room for it.
   const droppableReply = (old: PendingReply): boolean =>
@@ -228,6 +269,7 @@ export function registerFetchReply(
       if (pending.size + entries.length <= MAX_PENDING_FETCH_STREAMS) break;
       if (droppableReply(old)) forgetReply(old);
     }
+    flushReleasesLater();
   }
   const reply: PendingReply = { reading: false, ids: new Set() };
   if (release) reply.releaseRemote = release;
@@ -275,6 +317,7 @@ export function registerFetchStream(
  */
 export async function openFetchStream(id: string): Promise<ReadableStream<Uint8Array>> {
   sweep(Date.now());
+  flushReleasesLater();
   const entry = pending.get(id);
   if (!entry) {
     throw PluginError.fromWire("not_found", "no such fetched file stream");
@@ -292,24 +335,28 @@ export async function openFetchStream(id: string): Promise<ReadableStream<Uint8A
     const value = await entry.open();
     return bodyStream(value, entry.startOffset, entry.validator);
   } catch (err) {
-    await releaseRemote(reply.releaseRemote, forgetReply(reply));
+    forgetReply(reply);
+    await flushReleases();
     throw err;
   }
 }
 
 /**
  * Releases one body the host let go of without opening it (the bridge's
- * `DELETE /fetch/stream`), here and in the storefront isolate. An unknown
- * id is ignored.
+ * `DELETE /fetch/stream`), here and in the storefront isolate. Releasing an
+ * id whose storefront release is still unconfirmed sends it again; any
+ * other unknown id is ignored.
  *
  * @param id - The handle's id.
  * @internal
  */
 export async function releaseFetchStream(id: string): Promise<void> {
   const entry = pending.get(id);
-  if (!entry) return;
-  forget(id, entry);
-  if (entry.remoteId) await releaseRemote(entry.reply.releaseRemote, [entry.remoteId]);
+  if (entry) {
+    forget(id, entry);
+    queueRelease(id, entry);
+  }
+  if (unconfirmed.size > 0) await flushReleases();
 }
 
 /**
@@ -815,5 +862,5 @@ export function releaseFetchStreams(ids: readonly string[]): void {
 export function clearFetchStreams(): void {
   pending.clear();
   replies.clear();
-  unconfirmed.length = 0;
+  unconfirmed.clear();
 }
