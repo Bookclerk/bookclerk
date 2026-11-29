@@ -397,6 +397,28 @@ enum RefreshTarget<'a> {
     SingleKeeper(&'a SourceScope),
 }
 
+/// [`RefreshTarget`] holding its parts, for a task that outlives the call
+/// that made it.
+enum OwnedRefreshTarget {
+    /// As [`RefreshTarget::Handed`].
+    Handed(Option<Arc<dyn RefreshedCredentialSink>>),
+    /// As [`RefreshTarget::Local`].
+    Local(Option<SourceScope>),
+    /// As [`RefreshTarget::SingleKeeper`].
+    SingleKeeper(SourceScope),
+}
+
+impl OwnedRefreshTarget {
+    /// The target, borrowed.
+    fn borrowed(&self) -> RefreshTarget<'_> {
+        match self {
+            Self::Handed(sink) => RefreshTarget::Handed(sink.as_deref()),
+            Self::Local(scope) => RefreshTarget::Local(scope.as_ref()),
+            Self::SingleKeeper(scope) => RefreshTarget::SingleKeeper(scope),
+        }
+    }
+}
+
 /// Keeps credentials a guest of `plugin` handed back after refreshing those
 /// of `account_id`, which it was sent as `sent`.
 ///
@@ -653,15 +675,29 @@ impl ExternalSource {
         sent: &[u8],
         refreshed: Vec<u8>,
     ) -> bookclerk_source::Result<bool> {
-        let target = if self.handed.is_some() {
-            RefreshTarget::Handed(self.refresh_sink.as_deref())
+        keep_refreshed_credentials(
+            self.id(),
+            self.refresh_target(scope).borrowed(),
+            account_id,
+            sent,
+            refreshed,
+        )
+        .await
+    }
+
+    /// Where credentials the guest refreshed go for an account of `scope`
+    /// (see [`RefreshTarget`]), in a form a task may keep.
+    fn refresh_target(&self, scope: Option<&SourceScope>) -> OwnedRefreshTarget {
+        if self.handed.is_some() {
+            OwnedRefreshTarget::Handed(self.refresh_sink.clone())
         } else {
             match scope {
-                Some(scope) if self.single_keeper => RefreshTarget::SingleKeeper(scope),
-                scope => RefreshTarget::Local(scope),
+                Some(scope) if self.single_keeper => {
+                    OwnedRefreshTarget::SingleKeeper(scope.clone())
+                }
+                scope => OwnedRefreshTarget::Local(scope.cloned()),
             }
-        };
-        keep_refreshed_credentials(self.id(), target, account_id, sent, refreshed).await
+        }
     }
 
     /// Credentials the guest refreshed for `account_id` earlier in this job,
@@ -1362,39 +1398,84 @@ impl ContentSource for ExternalSource {
         // call at a time: the next attempt at this title cannot read the
         // resume folder while an earlier drain still writes it, and a stop
         // drops the guest's request and the body being pulled together.
-        let fetched = match self
-            .session
-            .storefront(move |src| async move {
-                params.resume = drain.prepare().map_err(|err| {
-                    bookclerk_plugin_sdk::PluginError::internal(format!(
-                        "fetch folder cannot be prepared: {err}"
-                    ))
-                })?;
-                let resume = params.resume.clone();
-                // The guest's call is raced alone, against the cancel and
-                // the budget on its own scratch. The drain is raced
-                // separately, after the refreshed credentials are out of the
-                // reply, so a cancel during the drain cannot lose a token
-                // the store rotated during the fetch.
-                let mut plain = stop.clone().race(src.fetch_title(params)).await?;
-                let refreshed = plain.refreshed_credentials.take();
-                let outcome = match stop
-                    .race_cancel(async {
-                        Ok::<_, bookclerk_plugin_sdk::PluginError>(
-                            drain_reply(&drain, plain, &resume, &media).await,
-                        )
-                    })
-                    .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(cancelled) => {
-                        Err(bookclerk_source::SourceError::api(cancelled.to_string()))
+        // The call, the drain and keeping the refreshed credentials run in
+        // a task of their own: an acquire that stops waiting (its quota
+        // watchdog drops this future) does not drop the task, so a token
+        // the store rotated during the fetch is still kept once the call
+        // and the drain end (the acquire's cancel flag ends them soon).
+        let session = Arc::clone(&self.session);
+        let target = self.refresh_target(Some(scope));
+        let plugin = self.id().to_string();
+        let keep_account = account_id.to_string();
+        let task = tokio::spawn(async move {
+            let fetched = session
+                .storefront(move |src| async move {
+                    params.resume = drain.prepare().map_err(|err| {
+                        bookclerk_plugin_sdk::PluginError::internal(format!(
+                            "fetch folder cannot be prepared: {err}"
+                        ))
+                    })?;
+                    let resume = params.resume.clone();
+                    // The guest's call is raced alone, against the cancel and
+                    // the budget on its own scratch. The drain is raced
+                    // separately, after the refreshed credentials are out of the
+                    // reply, so a cancel during the drain cannot lose a token
+                    // the store rotated during the fetch.
+                    let mut plain = stop.clone().race(src.fetch_title(params)).await?;
+                    let refreshed = plain.refreshed_credentials.take();
+                    let outcome = match stop
+                        .race_cancel(async {
+                            Ok::<_, bookclerk_plugin_sdk::PluginError>(
+                                drain_reply(&drain, plain, &resume, &media).await,
+                            )
+                        })
+                        .await
+                    {
+                        Ok(outcome) => outcome,
+                        Err(cancelled) => {
+                            Err(bookclerk_source::SourceError::api(cancelled.to_string()))
+                        }
+                    };
+                    Ok(Fetched { refreshed, outcome })
+                })
+                .await;
+            if let Ok(Fetched {
+                refreshed: Some(refreshed),
+                ..
+            }) = &fetched
+            {
+                // The fetch's own outcome decides the result: credentials
+                // that cannot be kept are logged, not the fetch's failure.
+                if !sent.is_empty() {
+                    let kept = keep_refreshed_credentials(
+                        &plugin,
+                        target.borrowed(),
+                        &keep_account,
+                        &sent,
+                        refreshed.clone(),
+                    )
+                    .await;
+                    if let Err(err) = kept {
+                        tracing::warn!(
+                            plugin,
+                            account_id = keep_account,
+                            error = %err,
+                            "could not keep the guest's refreshed credentials"
+                        );
                     }
-                };
-                Ok(Fetched { refreshed, outcome })
-            })
-            .await
-        {
+                }
+            }
+            fetched
+        });
+        let fetched = match task.await {
+            Ok(fetched) => fetched,
+            Err(err) => {
+                return Err(bookclerk_source::SourceError::api(format!(
+                    "fetch task failed: {err}"
+                )))
+            }
+        };
+        let fetched = match fetched {
             Ok(fetched) => fetched,
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
                 return Err(bookclerk_source::SourceError::RateLimited(retry_after));
@@ -1404,23 +1485,6 @@ impl ContentSource for ExternalSource {
             }
             Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
         };
-        if let Some(refreshed) = fetched.refreshed {
-            // The fetch's own outcome decides the result: credentials that
-            // cannot be kept are logged, not the fetch's failure.
-            if !sent.is_empty() {
-                if let Err(err) = self
-                    .keep_refreshed(Some(scope), account_id, &sent, refreshed)
-                    .await
-                {
-                    tracing::warn!(
-                        plugin = %self.id(),
-                        account_id,
-                        error = %err,
-                        "could not keep the guest's refreshed credentials"
-                    );
-                }
-            }
-        }
         fetched.outcome
     }
 
@@ -2327,12 +2391,19 @@ async fn drain_reply(
 ) -> bookclerk_source::Result<SourceFetch> {
     bookclerk_plugin_abi::validate_plain_fetch(&plain, media)
         .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
-    drain
+    let paths = drain
         .drain(&mut plain.files, resume)
         .await
         .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
-    SourceFetch::from_drained(plain, |file| drain.path_of(&file.key))
-        .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))
+    // Every file was drained, so each key has a path; the fallback is the
+    // name the file would have without a known format.
+    SourceFetch::from_drained(plain, |file| {
+        paths
+            .get(&file.key)
+            .cloned()
+            .unwrap_or_else(|| drain.path_of(&file.key, None))
+    })
+    .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))
 }
 
 #[cfg(test)]

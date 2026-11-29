@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bookclerk_plugin_abi::{
-    valid_fetch_key, FetchResume, FetchedStream, LimitExceeded, PluginError,
+    valid_fetch_key, FetchResume, FetchedFileRole, FetchedStream, LimitExceeded, PluginError,
 };
 use bookclerk_source::FetchOptions;
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,18 @@ struct Held {
     /// The guest's declared total `size` of the file then, in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     size: Option<u64>,
+    /// The extension the host named the file with, from [`extension_for`]
+    /// or [`sniff_extension`]; `None` when the file has none yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ext: Option<String>,
+}
+
+impl Held {
+    /// The held file's extension, when it is one the host gives out (a
+    /// manifest edited by hand cannot name another file).
+    fn ext(&self) -> Option<&'static str> {
+        self.ext.as_deref().and_then(known_extension)
+    }
 }
 
 /// The resume folder's manifest: what each held file is, by key.
@@ -71,7 +83,8 @@ pub(crate) struct FetchDrain {
     resumable: bool,
     /// The acquire's cancel flag, when it has one.
     cancel: Option<Arc<AtomicBool>>,
-    /// Most bytes this attempt may write, when bounded.
+    /// Most bytes the folder may hold at once, when bounded: the files an
+    /// earlier attempt left plus what this one writes.
     max_bytes: Option<u64>,
 }
 
@@ -136,7 +149,7 @@ impl FetchDrain {
             if !valid_fetch_key(&key) || (held.validator.is_none() && held.size.is_none()) {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(self.dir.join(&key)) else {
+            let Ok(meta) = std::fs::symlink_metadata(self.path_of(&key, held.ext())) else {
                 continue;
             };
             if !meta.is_file() || meta.len() == 0 {
@@ -157,12 +170,17 @@ impl FetchDrain {
     ///
     /// * `key` - A key [`bookclerk_plugin_abi::validate_plain_fetch`] has
     ///   accepted.
+    /// * `ext` - The file's extension, when the host has named its format.
     ///
     /// # Returns
     ///
-    /// The file's path in the drain folder.
-    pub(crate) fn path_of(&self, key: &str) -> PathBuf {
-        self.dir.join(key)
+    /// The file's path in the drain folder: `<key>` or `<key>.<ext>`. Keys
+    /// hold no `.`, so no two keys share a name.
+    pub(crate) fn path_of(&self, key: &str, ext: Option<&str>) -> PathBuf {
+        match ext {
+            Some(ext) => self.dir.join(format!("{key}.{ext}")),
+            None => self.dir.join(key),
+        }
     }
 
     /// Pulls every file's body into the folder, one at a time, in list
@@ -177,9 +195,9 @@ impl FetchDrain {
     /// # Errors
     ///
     /// * `cancelled` when the acquire's cancel flag is set.
-    /// * `limit_exceeded` when the files would pass the budget, judged from
-    ///   a declared size before the body is opened, or from the bytes that
-    ///   arrive.
+    /// * `limit_exceeded` when the folder would hold more than the budget
+    ///   (held files plus new bytes), judged from a declared size before the
+    ///   body is opened, or from the bytes that arrive.
     /// * `invalid_params` when a body starts at an offset the host did not
     ///   offer, resumes a file whose validator or size changed, or runs past
     ///   its declared size. That file's held bytes are discarded, so the
@@ -190,17 +208,18 @@ impl FetchDrain {
         &self,
         files: &mut [FetchedStream],
         resume: &[FetchResume],
-    ) -> std::result::Result<(), PluginError> {
+    ) -> std::result::Result<BTreeMap<String, PathBuf>, PluginError> {
+        let mut paths = BTreeMap::new();
         let mut manifest = if self.resumable {
             self.read_manifest()
         } else {
             Manifest::default()
         };
-        let mut written = 0u64;
-        // The budget grows by every held byte a body overwrites: held bytes
-        // already count as used scratch, so a file the guest starts over is
-        // not charged twice.
-        let mut max = self.max_bytes;
+        // The budget covers what the folder holds plus what arrives: held
+        // files count from the start, and a file the guest starts over gives
+        // its held bytes back as it goes.
+        let mut written = self.held_bytes();
+        let max = self.max_bytes;
         for file in files.iter_mut() {
             self.check_cancel()?;
             let offered = resume.iter().find(|entry| entry.key == file.key);
@@ -208,20 +227,22 @@ impl FetchDrain {
                 self.discard(&mut manifest, &file.key);
                 return Err(err);
             }
-            let held = std::fs::symlink_metadata(self.path_of(&file.key))
-                .ok()
-                .filter(std::fs::Metadata::is_file)
-                .map_or(0, |meta| meta.len());
-            let freed = held.saturating_sub(file.start_offset);
-            max = max.map(|max| max.saturating_add(freed));
+            // A resumed file keeps the name it was given. A file started
+            // over is removed first, before the manifest records what the
+            // guest sends now: no new validator ever sits beside old bytes,
+            // and the new bytes go to a new file, never through a link the
+            // old one may have to a stored copy. It is named from what the
+            // guest says it is now.
+            let ext = if file.start_offset > 0 {
+                manifest.files.get(&file.key).and_then(Held::ext)
+            } else {
+                written = written.saturating_sub(self.held_len(&manifest, &file.key));
+                self.discard(&mut manifest, &file.key);
+                extension_for(file.content_type.as_deref(), file.role)
+            };
             if let (Some(size), Some(max)) = (file.size, max) {
                 let incoming = size.saturating_sub(file.start_offset);
                 if written.saturating_add(incoming) > max {
-                    // Too big for this attempt: whatever is held of it goes,
-                    // so the scratch it took is free for the next one.
-                    if file.start_offset == 0 {
-                        self.discard(&mut manifest, &file.key);
-                    }
                     return Err(over_budget(max, written.saturating_add(incoming)));
                 }
             }
@@ -231,12 +252,16 @@ impl FetchDrain {
                     Held {
                         validator: file.validator.clone(),
                         size: file.size,
+                        ext: ext.map(str::to_string),
                     },
                 );
                 self.write_manifest(&manifest)?;
             }
-            match self.drain_one(file, &mut written, max).await {
-                Ok(()) => {}
+            match self.drain_one(file, ext, &mut written, max).await {
+                Ok(()) => {
+                    let path = self.name_sniffed(&mut manifest, &file.key, ext)?;
+                    paths.insert(file.key.clone(), path);
+                }
                 Err(DrainFailure::Refused(err)) => {
                     self.discard(&mut manifest, &file.key);
                     return Err(err);
@@ -244,7 +269,40 @@ impl FetchDrain {
                 Err(DrainFailure::Kept(err)) => return Err(err),
             }
         }
-        Ok(())
+        Ok(paths)
+    }
+
+    /// The final path of a fully drained file: as named, or, when no
+    /// content type named its format, renamed to the extension its first
+    /// bytes show (left as it is when they show none).
+    ///
+    /// # Errors
+    ///
+    /// Returns `internal` when the file cannot be read or renamed.
+    fn name_sniffed(
+        &self,
+        manifest: &mut Manifest,
+        key: &str,
+        ext: Option<&'static str>,
+    ) -> std::result::Result<PathBuf, PluginError> {
+        let path = self.path_of(key, ext);
+        if ext.is_some() {
+            return Ok(path);
+        }
+        let mut head = [0u8; 40];
+        let read = std::fs::File::open(&path)
+            .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+            .map_err(|err| io_failure(key, &err))?;
+        let Some(sniffed) = sniff_extension(&head[..read]) else {
+            return Ok(path);
+        };
+        let named = self.path_of(key, Some(sniffed));
+        std::fs::rename(&path, &named).map_err(|err| io_failure(key, &err))?;
+        if let Some(held) = manifest.files.get_mut(key) {
+            held.ext = Some(sniffed.to_string());
+            self.write_manifest(manifest)?;
+        }
+        Ok(named)
     }
 
     /// Writes one file's body from its start offset to its end.
@@ -252,16 +310,18 @@ impl FetchDrain {
     /// # Arguments
     ///
     /// * `file` - The file; its body is taken.
+    /// * `ext` - The extension the file is named with.
     /// * `written` - Bytes this attempt has written so far, across files;
     ///   grows with every chunk.
     /// * `max` - Most bytes `written` may reach, when bounded.
     async fn drain_one(
         &self,
         file: &mut FetchedStream,
+        ext: Option<&str>,
         written: &mut u64,
         max: Option<u64>,
     ) -> std::result::Result<(), DrainFailure> {
-        let path = self.path_of(&file.key);
+        let path = self.path_of(&file.key, ext);
         let mut out = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -319,6 +379,29 @@ impl FetchDrain {
         Ok(())
     }
 
+    /// Bytes the files in the folder take together (the manifest left
+    /// out).
+    fn held_bytes(&self) -> u64 {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with(MANIFEST))
+            .filter_map(|entry| entry.metadata().ok())
+            .filter(std::fs::Metadata::is_file)
+            .fold(0u64, |total, meta| total.saturating_add(meta.len()))
+    }
+
+    /// Bytes held of the file `key`, under the name the manifest gives it.
+    fn held_len(&self, manifest: &Manifest, key: &str) -> u64 {
+        let ext = manifest.files.get(key).and_then(Held::ext);
+        std::fs::symlink_metadata(self.path_of(key, ext))
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .map_or(0, |meta| meta.len())
+    }
+
     /// Fails when the acquire was cancelled.
     fn check_cancel(&self) -> std::result::Result<(), PluginError> {
         if self
@@ -334,7 +417,8 @@ impl FetchDrain {
     /// Forgets the held file `key` (its bytes and its manifest entry), so
     /// the next attempt starts it over.
     fn discard(&self, manifest: &mut Manifest, key: &str) {
-        if let Err(err) = std::fs::remove_file(self.path_of(key)) {
+        let ext = manifest.files.get(key).and_then(Held::ext);
+        if let Err(err) = std::fs::remove_file(self.path_of(key, ext)) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 tracing::debug!(key, error = %err, "could not discard a fetched file");
             }
@@ -425,6 +509,93 @@ fn check_start(
         return Err(refused("the file changed since the earlier attempt"));
     }
     Ok(())
+}
+
+/// Every extension the host names drained files with: what acquire reads
+/// a fetched file's format from.
+const EXTENSIONS: &[&str] = &[
+    "mp3", "m4b", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma", "jpg", "png", "webp", "json",
+];
+
+/// `ext` as one of [`EXTENSIONS`], when it is one.
+fn known_extension(ext: &str) -> Option<&'static str> {
+    EXTENSIONS.iter().copied().find(|known| *known == ext)
+}
+
+/// The extension for a file the guest says is `content_type`, from a fixed
+/// list; `None` for a type the list does not hold, or none.
+///
+/// # Arguments
+///
+/// * `content_type` - The guest's `contentType` (untrusted); parameters
+///   after `;` and letter case are ignored.
+/// * `role` - The file's role: MP4 audio is an `.m4b` as the whole edition
+///   and an `.m4a` as a part.
+fn extension_for(content_type: Option<&str>, role: FetchedFileRole) -> Option<&'static str> {
+    let essence = content_type?.split(';').next()?.trim().to_ascii_lowercase();
+    let mp4 = if role == FetchedFileRole::Whole {
+        "m4b"
+    } else {
+        "m4a"
+    };
+    Some(match essence.as_str() {
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" | "audio/x-m4b" | "audio/m4b" => mp4,
+        "audio/aac" | "audio/aacp" => "aac",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/ogg" => "ogg",
+        "audio/opus" => "opus",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/x-ms-wma" => "wma",
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "application/json" => "json",
+        _ => return None,
+    })
+}
+
+/// The extension a file's first bytes show, for a file the guest gave no
+/// known content type; `None` when they match no format on the list.
+///
+/// # Arguments
+///
+/// * `head` - Up to the first 40 bytes of the file.
+fn sniff_extension(head: &[u8]) -> Option<&'static str> {
+    let at = |offset: usize, magic: &[u8]| head.get(offset..offset + magic.len()) == Some(magic);
+    if at(4, b"ftyp") {
+        return Some(if at(8, b"M4B ") { "m4b" } else { "m4a" });
+    }
+    if at(0, b"RIFF") && at(8, b"WAVE") {
+        return Some("wav");
+    }
+    if at(0, b"RIFF") && at(8, b"WEBP") {
+        return Some("webp");
+    }
+    if at(0, b"ID3") {
+        return Some("mp3");
+    }
+    if at(0, b"fLaC") {
+        return Some("flac");
+    }
+    if at(0, b"OggS") {
+        return Some(if at(28, b"OpusHead") { "opus" } else { "ogg" });
+    }
+    if at(0, &[0x30, 0x26, 0xB2, 0x75]) {
+        return Some("wma");
+    }
+    if at(0, &[0xFF, 0xD8, 0xFF]) {
+        return Some("jpg");
+    }
+    if at(0, &[0x89, b'P', b'N', b'G']) {
+        return Some("png");
+    }
+    match head {
+        // ADTS AAC (layer bits 00) before MPEG audio frames (layer bits set).
+        [0xFF, second, ..] if second & 0xF6 == 0xF0 => Some("aac"),
+        [0xFF, second, ..] if second & 0xE0 == 0xE0 => Some("mp3"),
+        _ => None,
+    }
 }
 
 /// The budget error for `used` bytes against `max`.
