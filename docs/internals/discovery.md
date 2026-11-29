@@ -435,7 +435,7 @@ every row of `embeddings` is stamped with:
 | `model` | `@<plugin>/<model>`, or `local-hash-v1` |
 | `revision` | The digest the model listed when it made the vector (empty for the stand-in) |
 | `packs` | The language packs loaded then; recorded, not part of the space |
-| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`2:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one |
+| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`3:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one |
 
 A row is one of two kinds:
 
@@ -445,11 +445,19 @@ A row is one of two kinds:
   meets the same text reads the same row, so a candidate is embedded
   once for the whole library.
 
-The text of a work and of a candidate is built the same way: title,
-authors, series, genres and the first 1,200 characters of the
+The text of a work and of a candidate is built the same way (text
+format 3): title, genres and the first 1,200 characters of the
 description, with its markup removed first (tags dropped, common
-entities decoded) so tags do not use up the 1,200. Narrators are left
-out: a narrator reads books of every kind.
+entities decoded) so tags do not use up the 1,200. Authors and series
+are left out of a book that has genres or a description: the ranking
+already adds points for a liked author on its own, and a name in the
+vector counted the author a second time. Measured on two models, taking
+names out cost no quality and put fewer of the ten best by authors the
+taste already has (see
+[Names and kinds of book](taste-evaluation.md#names-and-kinds-of-book)).
+A book with neither keeps its authors and series, the only text it has
+beside the title. Narrators are always left out: a narrator reads books
+of every kind.
 
 A book with genres gets its vector from two texts. The model reads a
 synopsis for what happens in it and tells kinds of book apart poorly:
@@ -973,7 +981,8 @@ node's index of work vectors; a work outside the caller's
 `404`. A work that is one of the taste's own is measured against its
 axis without itself. A store title is sent as its title, authors,
 series, genres and description (at most 16 KiB together). Its text is
-the one a candidate is embedded from, and the vector is looked for in
+the one a candidate is embedded from (authors and series only when it
+has neither genres nor a description), and the vector is looked for in
 this order:
 
 1. The vectors kept in memory beside the
@@ -1134,7 +1143,13 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    up by the seed's ASIN; a seed with no ASIN or no genres gets none.
    Narrators also record children's books, so the narrator of *The Silent
    Patient* brought *Panda Panic*.
-3. Overlap with liked authors
+3. Liked **authors and narrators**. A candidate gets points for the
+   strongest of its liked authors only, rising with that author's weight
+   and saturating at 3 (narrators at 2): `most × (1 − e^(−weight / 3))`
+   (`liked_person_points` in `bookclerk-discover`). A second liked
+   author on the same book adds a reason but no points, and an author the
+   person has read many books of cannot push every other book off the
+   shelf.
 4. **Genres** the person likes, read from the candidate's own genres
    (`genre_match` in `bookclerk-discover`). The genres of the seed the
    store was asked about count only for a candidate whose store gave none,
@@ -1457,8 +1472,8 @@ meaning (`crates/bookclerkd/src/search_rerank.rs`):
    stores' order decides between the rest. The taste never passes a better
    match of the query. A result's fit is the one its shelf card and its
    radar show: it is read from the vector stored or kept for the text a
-   candidate is embedded from (title, authors, series, genres and
-   synopsis), with each axis's strength. The model is not asked for it. A
+   candidate is embedded from (see [Vector spaces](#vector-spaces)), with
+   each axis's strength. The model is not asked for it. A
    result with no such vector, or a profile of another space, has no
    known fit and keeps the stores' order. A result must do well in
    both to lead, so an exact title match the stores put first stays near

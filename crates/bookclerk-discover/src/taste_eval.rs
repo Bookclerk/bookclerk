@@ -994,9 +994,11 @@ fn the_exported_tastes_are_profiled_and_costed() {
 // They read the fixture's author column; the fixture has no series, so an
 // author's run of books stands in for a long series.
 
-/// Points the ranking adds per unit of a liked author's weight
-/// (`score_candidate` in `recommend.rs`).
-const AUTHOR_POINTS: f64 = 0.9;
+/// Points the ranking added per unit of a liked author's weight, summed
+/// over a book's liked authors, before the points were capped. Kept to
+/// show the change; the ranking now uses
+/// [`crate::recommend::liked_person_points`].
+const UNCAPPED_AUTHOR_POINTS: f64 = 0.9;
 
 /// Points the ranking adds per unit of semantic score above
 /// [`SIMILAR`] (`docs/internals/discovery.md`, *Scoring similarity*).
@@ -1028,6 +1030,60 @@ struct EntityMeasures {
     /// are added (books kept over ten, per case): low means names decide
     /// the row.
     ranked_kept: f64,
+    /// [`EntityMeasures::ranked_name_share`] with the uncapped points the
+    /// ranking used before ([`UNCAPPED_AUTHOR_POINTS`]).
+    uncapped_name_share: f64,
+    /// [`EntityMeasures::ranked_kept`] with the uncapped points the ranking
+    /// used before.
+    uncapped_kept: f64,
+}
+
+/// The ten best once liked-author points are added to the semantic points.
+///
+/// # Arguments
+///
+/// * `ranked` - books with their semantic scores, best first.
+/// * `named` - the liked-author points for the weights of a book's seed
+///   authors.
+fn ranked_with_names(
+    fixture: &Fixture,
+    ranked: &[(usize, f32)],
+    authors: &BTreeMap<String, f64>,
+    named: fn(&[f64]) -> f64,
+) -> Vec<usize> {
+    let mut with_names: Vec<(usize, f64)> = ranked
+        .iter()
+        .map(|(book, score)| {
+            let semantic = if *score > SIMILAR {
+                f64::from(*score) * SIMILARITY_POINTS
+            } else {
+                0.0
+            };
+            let weights: Vec<f64> = fixture.items[*book]
+                .authors
+                .iter()
+                .filter_map(|author| authors.get(author).copied())
+                .collect();
+            (*book, semantic + named(&weights))
+        })
+        .collect();
+    // A stable sort keeps the semantic order among equal points.
+    with_names.sort_by(|a, b| b.1.total_cmp(&a.1));
+    with_names.iter().take(TOP).map(|(book, _)| *book).collect()
+}
+
+/// Today's liked-author points: the strongest author's weight, saturating.
+fn capped_points(weights: &[f64]) -> f64 {
+    let strongest = weights.iter().copied().fold(0.0, f64::max);
+    crate::recommend::liked_person_points(strongest, crate::recommend::AUTHOR_POINTS_MAX)
+}
+
+/// The points before the cap: every liked author's weight, linear.
+fn uncapped_points(weights: &[f64]) -> f64 {
+    weights
+        .iter()
+        .map(|weight| weight * UNCAPPED_AUTHOR_POINTS)
+        .sum()
 }
 
 /// The authors of a case's seed works, with the weight each carries.
@@ -1094,29 +1150,14 @@ fn measure_entities(fixture: &Fixture, case: &Case, method: Method) -> EntityMea
     let hits = unread_top.iter().filter(|book| relevant(**book)).count();
 
     // The ranking's points: semantic score above the threshold, and the
-    // liked-author points on top.
-    let mut with_names: Vec<(usize, f64)> = ranked
-        .iter()
-        .map(|(book, score)| {
-            let semantic = if *score > SIMILAR {
-                f64::from(*score) * SIMILARITY_POINTS
-            } else {
-                0.0
-            };
-            let named: f64 = fixture.items[*book]
-                .authors
-                .iter()
-                .filter_map(|author| authors.get(author))
-                .map(|weight| weight * AUTHOR_POINTS)
-                .sum();
-            (*book, semantic + named)
-        })
-        .collect();
-    // A stable sort keeps the semantic order among equal points.
-    with_names.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let ranked_top: Vec<usize> = with_names.iter().take(TOP).map(|(book, _)| *book).collect();
+    // liked-author points on top, today's and the uncapped ones before.
+    let ranked_top = ranked_with_names(fixture, &ranked, &authors, capped_points);
+    let uncapped_top = ranked_with_names(fixture, &ranked, &authors, uncapped_points);
     let top_set: BTreeSet<usize> = top.iter().copied().collect();
-    let ranked_set: BTreeSet<usize> = ranked_top.iter().copied().collect();
+    let kept = |books: &[usize]| {
+        let set: BTreeSet<usize> = books.iter().copied().collect();
+        float(top_set.intersection(&set).count()) / float(top_set.len().max(1))
+    };
 
     let author_pure_axes = match &scorer {
         Scorer::Profile(profile, ..) if !profile.axes.is_empty() => {
@@ -1155,7 +1196,9 @@ fn measure_entities(fixture: &Fixture, case: &Case, method: Method) -> EntityMea
         name_share: name_share(fixture, &top, &authors),
         author_pure_axes,
         ranked_name_share: name_share(fixture, &ranked_top, &authors),
-        ranked_kept: float(top_set.intersection(&ranked_set).count()) / float(top_set.len().max(1)),
+        ranked_kept: kept(&ranked_top),
+        uncapped_name_share: name_share(fixture, &uncapped_top, &authors),
+        uncapped_kept: kept(&uncapped_top),
     }
 }
 
@@ -1328,7 +1371,7 @@ fn parse_variants(text: &str) -> Vec<(String, Fixture)> {
 #[test]
 fn content_and_entity_affinity_is_measured() {
     let mut report = String::from(
-        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors in top 10, ranked with author points | Share of top 10 kept when author points are added |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors in top 10, ranked with author points | Share of top 10 kept when author points are added | Seed authors in top 10, uncapped points (before) | Share kept, uncapped points (before) |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for (variant, fixture) in variant_fixtures() {
         let mut groups: BTreeMap<(&'static str, Method), Vec<EntityMeasures>> = BTreeMap::new();
@@ -1366,7 +1409,7 @@ fn content_and_entity_affinity_is_measured() {
             };
             writeln!(
                 report,
-                "| {variant} | {family} | {} | {} | {:.3} | {:.3} | {:.2} | {pure} | {:.2} | {:.2} |",
+                "| {variant} | {family} | {} | {} | {:.3} | {:.3} | {:.2} | {pure} | {:.2} | {:.2} | {:.2} | {:.2} |",
                 measures.len(),
                 method.name(),
                 mean(|m| m.ndcg),
@@ -1374,6 +1417,8 @@ fn content_and_entity_affinity_is_measured() {
                 mean(|m| m.name_share),
                 mean(|m| m.ranked_name_share),
                 mean(|m| m.ranked_kept),
+                mean(|m| m.uncapped_name_share),
+                mean(|m| m.uncapped_kept),
             )
             .unwrap();
         }
@@ -1385,10 +1430,13 @@ fn content_and_entity_affinity_is_measured() {
                 measures.name_share,
                 measures.ranked_name_share,
                 measures.ranked_kept,
+                measures.uncapped_name_share,
+                measures.uncapped_kept,
             ] {
                 assert!((0.0..=1.0).contains(&share), "{share}");
             }
             assert!(measures.ranked_name_share + 1e-9 >= measures.name_share);
+            assert!(measures.uncapped_name_share + 1e-9 >= measures.name_share);
         }
     }
     println!("{report}");

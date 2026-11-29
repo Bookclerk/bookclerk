@@ -1157,24 +1157,28 @@ fn score_work_against_taste(
     let mut categories = Vec::new();
 
     if let Some(authors) = authors {
+        let mut strongest = 0.0_f64;
         for a in split_tokens_display(authors) {
             let key = a.to_lowercase();
             if let Some(w) = profile.liked_authors.get(&key) {
-                score += w * 0.9;
+                strongest = strongest.max(*w);
                 reasons.push(format!("matches liked author ({a})"));
                 push_shelf_category(&mut categories, "author");
             }
         }
+        score += liked_person_points(strongest, AUTHOR_POINTS_MAX);
     }
     if let Some(narrators) = narrators {
+        let mut strongest = 0.0_f64;
         for n in split_tokens_display(narrators) {
             let key = n.to_lowercase();
             if let Some(w) = profile.liked_narrators.get(&key) {
-                score += w * 0.7;
+                strongest = strongest.max(*w);
                 reasons.push(format!("matches liked narrator ({n})"));
                 push_shelf_category(&mut categories, "narrator");
             }
         }
+        score += liked_person_points(strongest, NARRATOR_POINTS_MAX);
     }
 
     apply_series_completion_score(
@@ -1193,6 +1197,37 @@ fn score_work_against_taste(
     }
 
     (score, reasons, categories)
+}
+
+/// Most points a liked author adds to a candidate, however many of the
+/// author's books the taste holds. A book's closeness to the taste adds
+/// up to 6, so a liked name helps a candidate without deciding the row.
+pub(crate) const AUTHOR_POINTS_MAX: f64 = 3.0;
+
+/// Most points a liked narrator adds to a candidate.
+pub(crate) const NARRATOR_POINTS_MAX: f64 = 2.0;
+
+/// The taste weight at which a liked person's points reach 63% of their
+/// most: about one finished book (3).
+const LIKED_PERSON_SCALE: f64 = 3.0;
+
+/// The points a liked person of taste weight `weight` adds, up to `most`.
+///
+/// The points saturate: a person's first books count most and a long run
+/// of one author's books adds little more, so one author cannot fill a
+/// shelf. Only the strongest liked author (or narrator) of a candidate
+/// counts, so co-authors do not add up.
+///
+/// # Arguments
+///
+/// * `weight` - The person's summed taste weight; 0 or less adds nothing.
+/// * `most` - The points the person can add at most.
+#[must_use]
+pub(crate) fn liked_person_points(weight: f64, most: f64) -> f64 {
+    if weight <= 0.0 {
+        return 0.0;
+    }
+    most * (1.0 - (-weight / LIKED_PERSON_SCALE).exp())
 }
 
 /// What a text's closeness to a taste's seed works adds to its score.
@@ -2269,6 +2304,36 @@ mod tests {
     /// A person who likes fantasy, and epic fantasy more.
     fn likes_fantasy() -> HashMap<String, f64> {
         HashMap::from([("fantasy".to_string(), 2.0), ("epic".to_string(), 1.0)])
+    }
+
+    #[test]
+    fn a_liked_person_adds_points_that_saturate() {
+        assert!(liked_person_points(0.0, AUTHOR_POINTS_MAX).abs() < f64::EPSILON);
+        assert!(liked_person_points(-1.0, AUTHOR_POINTS_MAX).abs() < f64::EPSILON);
+        let one_book = liked_person_points(3.0, AUTHOR_POINTS_MAX);
+        let twenty_books = liked_person_points(70.0, AUTHOR_POINTS_MAX);
+        assert!((one_book - 3.0 * (1.0 - (-1.0_f64).exp())).abs() < 1e-9);
+        assert!(twenty_books > one_book && twenty_books <= AUTHOR_POINTS_MAX);
+        // A long run of one author's books adds little over a few.
+        assert!(twenty_books - liked_person_points(10.0, AUTHOR_POINTS_MAX) < 0.2);
+    }
+
+    #[test]
+    fn only_the_strongest_liked_author_of_a_candidate_counts() {
+        let profile = TasteProfile {
+            liked_authors: HashMap::from([("ann".to_string(), 3.0), ("bob".to_string(), 30.0)]),
+            liked_narrators: HashMap::new(),
+            liked_categories: HashMap::new(),
+            series_affinity: HashMap::new(),
+            seed_centroid: None,
+            semantic: None,
+        };
+        let (both, reasons, _) =
+            score_work_against_taste(Some("Ann, Bob"), None, None, None, &profile, None);
+        let (bob, _, _) = score_work_against_taste(Some("Bob"), None, None, None, &profile, None);
+        assert!((both - bob).abs() < 1e-9, "{both} {bob}");
+        assert_eq!(reasons.len(), 2, "each liked author is still named");
+        assert!(bob <= 1.0 + AUTHOR_POINTS_MAX);
     }
 
     #[test]
