@@ -131,6 +131,9 @@ def test_bad_keys_and_failures_are_refused() -> None:
             fs.prepare_fetch_reply({**BASE, "files": files})
     assert fs.is_valid_fetch_key("x" * 64)
     assert not fs.is_valid_fetch_key("x" * 65)
+    for device in ("con", "nul", "com1", "lpt9"):
+        assert not fs.is_valid_fetch_key(device)
+    assert fs.is_valid_fetch_key("com10")
 
 
 def test_a_file_already_held_whole_reads_empty() -> None:

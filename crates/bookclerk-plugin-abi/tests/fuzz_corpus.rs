@@ -1507,6 +1507,13 @@ fn plain_fetch_seeds_are_current() {
             ]),
         ),
         (
+            "device_key.bin",
+            audio(vec![
+                file("book-m4b", FetchedFileRole::Whole),
+                file("con", FetchedFileRole::Cover),
+            ]),
+        ),
+        (
             "duplicate_key.bin",
             audio(vec![
                 file("part-1", FetchedFileRole::Part),

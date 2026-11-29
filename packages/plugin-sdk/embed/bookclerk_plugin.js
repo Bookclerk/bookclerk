@@ -1008,7 +1008,7 @@ function responseValidator(response) {
   return new TextEncoder().encode(candidate).length <= MAX_FETCH_VALIDATOR_BYTES ? candidate : void 0;
 }
 function isValidFetchKey(key) {
-  return key.length >= 1 && key.length <= MAX_FETCH_KEY_BYTES && /^[a-z0-9-]+$/.test(key);
+  return key.length >= 1 && key.length <= MAX_FETCH_KEY_BYTES && /^[a-z0-9-]+$/.test(key) && !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(key);
 }
 function fetchResume(params, key) {
   return (params.resume ?? []).find((entry) => entry.key === key);

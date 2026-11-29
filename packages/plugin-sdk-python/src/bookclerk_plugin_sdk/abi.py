@@ -7873,8 +7873,9 @@ class FetchedStream(TypedDict):
     Attributes:
         key: Stable name of the file across attempts at the same title (`part-003`,
             `cover`): 1 to `maxFetchKeyBytes` of `[a-z0-9-]`, unique in the list, never
-            a path. The host names its own files and refuses the whole reply on a bad or
-            repeated key.
+            a path, and not a name Windows keeps for a device (`con`, `prn`, `aux`,
+            `nul`, `com0`-`com9`, `lpt0`-`lpt9`). The host names its own files and
+            refuses the whole reply on a bad or repeated key.
         role: What the file is to the edition.
         contentType: MIME type when the guest knows it (`audio/mp4`,
             `application/epub+zip`, `image/jpeg`); the host sniffs the file either way.

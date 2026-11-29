@@ -330,7 +330,12 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
 }
 
 /// Whether `key` is a well-formed fetched-file key: 1 to
-/// `maxFetchKeyBytes` bytes of `[a-z0-9-]`.
+/// `maxFetchKeyBytes` bytes of `[a-z0-9-]`, and not a name Windows keeps
+/// for a device (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`).
+///
+/// The host names a drained file after its key, with or without an
+/// extension, and Windows opens a device for those names whatever
+/// extension follows, so they are refused on every platform.
 ///
 /// # Arguments
 ///
@@ -346,6 +351,20 @@ pub fn valid_fetch_key(key: &str) -> bool {
         && key
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !is_windows_device_name(key)
+}
+
+/// Whether `key` (already lowercase) is a name Windows keeps for a device.
+///
+/// # Arguments
+///
+/// * `key` - A candidate fetched-file key.
+fn is_windows_device_name(key: &str) -> bool {
+    match key.as_bytes() {
+        b"con" | b"prn" | b"aux" | b"nul" => true,
+        [b'c', b'o', b'm', digit] | [b'l', b'p', b't', digit] => digit.is_ascii_digit(),
+        _ => false,
+    }
 }
 
 /// Decodes an unpacked single-segment Cap'n Proto message whose root is a
@@ -615,5 +634,15 @@ mod tests {
         // Companions alone are no edition.
         fetch.files = vec![file("book-json", FetchedFileRole::CatalogRecord)];
         assert_eq!(validate_plain_fetch(&fetch, &m), Err(FetchError::NoContent));
+    }
+
+    #[test]
+    fn windows_device_names_are_no_fetch_keys() {
+        for device in ["con", "prn", "aux", "nul", "com0", "com9", "lpt1", "lpt9"] {
+            assert!(!valid_fetch_key(device), "{device}");
+        }
+        for fine in ["com10", "lpt", "con-1", "nul0", "cover", "part-0001"] {
+            assert!(valid_fetch_key(fine), "{fine}");
+        }
     }
 }

@@ -81,7 +81,8 @@ server that way.
 ### Returning fetched files
 
 `fetchTitle` returns files, not paths. Each `FetchedStream` has a stable
-`key` (`[a-z0-9-]`, 1 to 64 bytes, unique: `part-0001`, `whole`, `cover`),
+`key` (`[a-z0-9-]`, 1 to 64 bytes, unique, never a Windows device name such
+as `con` or `com1`: `part-0001`, `whole`, `cover`),
 a `role`, and a lazy `FetchBody` the host drains into its own cache, one
 file at a time, in list order. `FetchBody::lazy` takes a function that
 opens an `AsyncRead` on the host's first read, so a body can stream

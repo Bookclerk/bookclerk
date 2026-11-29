@@ -265,6 +265,10 @@ const separately = (files) =>
   }
   assert.equal(fs.isValidFetchKey("x".repeat(64)), true);
   assert.equal(fs.isValidFetchKey("x".repeat(65)), false);
+  for (const device of ["con", "nul", "com1", "lpt9"]) {
+    assert.equal(fs.isValidFetchKey(device), false);
+  }
+  assert.equal(fs.isValidFetchKey("com10"), true);
 }
 
 // The testkit drain cuts a file; the resume list then restarts it at the cut.

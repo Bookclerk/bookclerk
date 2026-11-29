@@ -41,6 +41,7 @@ MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES
 """Most bodies one isolate holds waiting for the host."""
 
 _KEY = re.compile(r"[a-z0-9-]+")
+_WINDOWS_DEVICE = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]")
 _CONTENT_RANGE = re.compile(
     r"bytes ([0-9]{1,15})-([0-9]{1,15})/([0-9]{1,15}|\*)", re.IGNORECASE | re.ASCII
 )
@@ -231,6 +232,9 @@ def clear_fetch_streams() -> None:
 def is_valid_fetch_key(key: str) -> bool:
     """Whether ``key`` is 1 to ``MAX_FETCH_KEY_BYTES`` of ``[a-z0-9-]``.
 
+    A name Windows keeps for a device (``con``, ``prn``, ``aux``, ``nul``,
+    ``com0``-``com9``, ``lpt0``-``lpt9``) is refused on every platform.
+
     Args:
         key: Candidate key.
 
@@ -238,7 +242,10 @@ def is_valid_fetch_key(key: str) -> bool:
         ``True`` when the host accepts it.
     """
     return (
-        isinstance(key, str) and 1 <= len(key) <= MAX_FETCH_KEY_BYTES and bool(_KEY.fullmatch(key))
+        isinstance(key, str)
+        and 1 <= len(key) <= MAX_FETCH_KEY_BYTES
+        and bool(_KEY.fullmatch(key))
+        and not _WINDOWS_DEVICE.fullmatch(key)
     )
 
 

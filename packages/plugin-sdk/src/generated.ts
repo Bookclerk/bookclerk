@@ -5125,8 +5125,9 @@ export interface FetchedStream {
   /**
    * Stable name of the file across attempts at the same title (`part-003`,
    * `cover`): 1 to `maxFetchKeyBytes` of `[a-z0-9-]`, unique in the list,
-   * never a path. The host names its own files and refuses the whole reply
-   * on a bad or repeated key.
+   * never a path, and not a name Windows keeps for a device (`con`, `prn`,
+   * `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`). The host names its own
+   * files and refuses the whole reply on a bad or repeated key.
    */
   key: string;
   /** What the file is to the edition. */

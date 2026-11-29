@@ -34,14 +34,21 @@ fn declaration() -> MediaSupport {
     }
 }
 
+/// Names Windows keeps for devices, listed out in full.
+const WINDOWS_DEVICES: [&str; 24] = [
+    "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+    "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
 /// Whether `key` is 1 to 64 bytes, each a lowercase ASCII letter, a digit
-/// or `-`, restated byte by byte.
+/// or `-`, restated byte by byte, and names no Windows device.
 fn key_is_well_formed(key: &str) -> bool {
     let bytes = key.as_bytes();
     (1..=64).contains(&bytes.len())
         && bytes
             .iter()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        && !WINDOWS_DEVICES.contains(&key)
 }
 
 /// The reply rules restated directly: true when the reply keeps them all.

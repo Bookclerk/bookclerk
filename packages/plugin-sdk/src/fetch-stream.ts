@@ -707,13 +707,20 @@ export function responseValidator(response: Response): string | undefined {
 }
 
 /**
- * Whether `key` is a valid fetched-file key: 1 to `MAX_FETCH_KEY_BYTES` of `[a-z0-9-]`.
+ * Whether `key` is a valid fetched-file key: 1 to `MAX_FETCH_KEY_BYTES` of `[a-z0-9-]`,
+ * and not a name Windows keeps for a device (`con`, `prn`, `aux`, `nul`,
+ * `com0`-`com9`, `lpt0`-`lpt9`), which the host refuses on every platform.
  *
  * @param key - Candidate key.
  * @returns `true` when the host accepts it.
  */
 export function isValidFetchKey(key: string): boolean {
-  return key.length >= 1 && key.length <= MAX_FETCH_KEY_BYTES && /^[a-z0-9-]+$/.test(key);
+  return (
+    key.length >= 1 &&
+    key.length <= MAX_FETCH_KEY_BYTES &&
+    /^[a-z0-9-]+$/.test(key) &&
+    !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(key)
+  );
 }
 
 /**
