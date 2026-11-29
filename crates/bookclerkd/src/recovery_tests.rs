@@ -146,7 +146,8 @@ async fn start(app: &axum::Router, library: &LibraryStore, user_id: i64, email: 
         "POST",
         "/api/auth/password-reset/recovery",
         Some(&format!(
-            r#"{{"token":"{token}","password":"recovered pw"}}"#
+            r#"{{"token":"{token}","password":"{}"}}"#,
+            recovered_password()
         )),
         None,
     )
@@ -189,7 +190,8 @@ async fn a_member_starts_a_delayed_recovery_from_a_reset_link() {
         "POST",
         "/api/auth/password-reset/recovery",
         Some(&format!(
-            r#"{{"token":"{token}","password":"recovered pw"}}"#
+            r#"{{"token":"{token}","password":"{}"}}"#,
+            recovered_password()
         )),
         None,
     )
@@ -398,7 +400,9 @@ async fn administrators_approve_and_refuse_under_the_provisioning_rules() {
         .get_user_password_hash(member)
         .await
         .unwrap()
-        .is_some_and(|hash| bookclerk_library::verify_password("recovered pw", &hash).unwrap()));
+        .is_some_and(
+            |hash| bookclerk_library::verify_password(&recovered_password(), &hash).unwrap()
+        ));
     assert!(mailed(&library, member, AccountMailKind::RecoveryCompleted).await);
 
     // An Owner refuses the Administrator's; nothing about it changes.
@@ -527,7 +531,7 @@ async fn the_sweep_completes_due_recoveries_and_a_sign_in_cancels_one() {
             format!(r#"{{"token":"{token}"}}"#).as_bytes(),
         )
         .unwrap();
-        let hash = bookclerk_library::hash_password("recovered pw").unwrap();
+        let hash = bookclerk_library::hash_password(&recovered_password()).unwrap();
         assert!(library
             .start_recovery(&token, user, &hash, Some(past), past)
             .await
@@ -600,4 +604,13 @@ async fn the_sweep_mails_a_notice_a_day() {
         .unwrap()
         .iter()
         .any(|request| request.user_id == user));
+}
+
+/// The password every recovery in this file sets: random per test run and
+/// fixed within it, so the tests carry no fixed credential.
+fn recovered_password() -> String {
+    static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PASSWORD
+        .get_or_init(|| uuid::Uuid::new_v4().to_string())
+        .clone()
 }
