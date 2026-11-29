@@ -387,7 +387,7 @@ test("a title streams each track as a part, then the cover", async () => {
       };
     },
     (seen) => {
-      if (!seen.url.startsWith(mediaBase)) return undefined;
+      if (new URL(seen.url).origin !== mediaBase) return undefined;
       assert.equal(seen.headers["user-agent"], "okhttp/4.12.0 Chirp/Bookclerk");
       return new Response(
         `bytes of ${seen.url.slice(mediaBase.length)} from ${seen.headers["range"] ?? "0"}`,

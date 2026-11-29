@@ -462,7 +462,7 @@ test("ZIP parts reach the host as archives, other parts as audio", async () => {
         tracks: TRACKS,
       };
     }
-    if (seen.url.startsWith(cdn)) {
+    if (new URL(seen.url).origin === cdn) {
       // Another CDN never sees the token.
       assert.equal(seen.headers["authorization"], undefined);
       return new Response(seen.path);
