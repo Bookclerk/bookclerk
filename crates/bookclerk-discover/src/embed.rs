@@ -50,7 +50,10 @@ const KIND_WEIGHT: f32 = 1.0;
 /// records this beside its model and revision
 /// (`ProfileSpace`). Raise it with any change to
 /// [`embed_text`], [`KindPlan`] or the kind's weight.
-pub const EMBED_TEXT_FORMAT: u32 = 2;
+///
+/// Format 3 leaves authors and series out of a book that has genres or a
+/// description.
+pub const EMBED_TEXT_FORMAT: u32 = 3;
 
 /// Most characters of a description that go into an embedded text. A
 /// model reads a bounded number of tokens, and the start of a description
@@ -192,8 +195,18 @@ pub struct EmbedFields<'a> {
 
 /// The text embedded for a book: each known field on its own line.
 ///
-/// Narrators are left out: who reads a book says little about what it is,
-/// and Discover scores a liked narrator on its own.
+/// A book's vector says what kind of book it is, not who made it: names
+/// are scored on their own (liked authors and narrators, series
+/// completion), so they are left out of the text and do not count twice.
+/// Authors and series are left out whenever the book has genres or a
+/// description. A book with neither keeps them, so it is not embedded
+/// from its title alone. Measured on two models, taking names
+/// out changed ranking quality by under 0.005 of NDCG and put fewer books
+/// by the seeds' authors among the ten best
+/// (`docs/internals/taste-evaluation.md`).
+///
+/// Narrators are always left out: who reads a book says little about what
+/// it is.
 #[must_use]
 pub fn embed_text(fields: &EmbedFields<'_>) -> String {
     let present = |field: Option<&str>| {
@@ -202,15 +215,17 @@ pub fn embed_text(fields: &EmbedFields<'_>) -> String {
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
-    let mut parts = vec![fields.title.trim().to_string()];
-    parts.extend(present(fields.authors));
-    parts.extend(present(fields.series));
-    parts.extend(present(fields.genres));
-    if let Some(description) = fields
+    let description = fields
         .description
         .map(plain_description)
-        .filter(|text| !text.is_empty())
-    {
+        .filter(|text| !text.is_empty());
+    let mut parts = vec![fields.title.trim().to_string()];
+    if present(fields.genres).is_none() && description.is_none() {
+        parts.extend(present(fields.authors));
+        parts.extend(present(fields.series));
+    }
+    parts.extend(present(fields.genres));
+    if let Some(description) = description {
         parts.push(description.chars().take(EMBED_DESCRIPTION_CHARS).collect());
     }
     let text = parts.join("\n");
@@ -1002,9 +1017,10 @@ mod tests {
         full.categories = Some("Fantasy".into());
         full.subjects = Some("Dragons".into());
         full.description = Some("x".repeat(1300));
-        // The narrator is not part of the text.
+        // Neither the narrator nor, with genres and a description, the
+        // authors and series are part of the text.
         let expected = format!(
-            "The Hobbit\nJ. R. R. Tolkien, Christopher Tolkien\nMiddle-earth\nFantasy, Dragons\n{}\u{1e}Fantasy, Dragons",
+            "The Hobbit\nFantasy, Dragons\n{}\u{1e}Fantasy, Dragons",
             "x".repeat(1200)
         );
         assert_eq!(text_for_work(&full), expected);
@@ -1099,7 +1115,7 @@ mod tests {
         };
         assert_eq!(
             text_for_wished_work(&wished, Some(&wish)),
-            "D-Day\nStephen E. Ambrose\nHistory, Military\nThe Normandy landings.\u{1e}History, Military"
+            "D-Day\nHistory, Military\nThe Normandy landings.\u{1e}History, Military"
         );
         assert_eq!(text_for_wished_work(&wished, None), text_for_work(&wished));
         // What the work carries itself wins, field by field.
@@ -1112,7 +1128,7 @@ mod tests {
         };
         assert_eq!(
             text_for_wished_work(&wished, Some(&other)),
-            "D-Day\nStephen E. Ambrose\nAmbrose\nWorld War II\nThe Normandy landings.\u{1e}World War II"
+            "D-Day\nWorld War II\nThe Normandy landings.\u{1e}World War II"
         );
     }
 
@@ -1203,6 +1219,11 @@ mod tests {
         assert_eq!(text_for_work(&work(&["A"], &[], &[])), "The Hobbit\nA");
         assert_eq!(text_for_work(&work(&[], &["N"], &[])), "The Hobbit");
         assert_eq!(text_for_work(&work(&[], &[], &["S"])), "The Hobbit\nS");
+        // With anything said of what it is about, a book is embedded
+        // without its names.
+        let mut described = work(&["A"], &[], &["S"]);
+        described.description = Some("A quest.".into());
+        assert_eq!(text_for_work(&described), "The Hobbit\nA quest.");
     }
 
     #[test]
