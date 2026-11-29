@@ -105,6 +105,8 @@ paths = [
     "fuzz/oracles/scan_page.rs",
     "fuzz/corpus/quality_offers/**",
     "fuzz/oracles/quality_offers.rs",
+    "fuzz/corpus/fetch_format/**",
+    "fuzz/oracles/fetch_format.rs",
     "fuzz/corpus/fetch_resume/**",
     "fuzz/oracles/fetch_resume.rs",
     "fuzz/corpus/plain_fetch/**",

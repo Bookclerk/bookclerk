@@ -24,8 +24,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bookclerk_plugin_abi::{
-    check_resume_start, valid_fetch_key, BodyLength, BodyStart, FetchResume, FetchedFileRole,
-    FetchedStream, HeldFile, LengthBroken, LimitExceeded, PluginError,
+    check_resume_start, extension_for, sniff_extension, valid_fetch_key, BodyLength, BodyStart,
+    FetchResume, FetchedFileRole, FetchedStream, HeldFile, LengthBroken, LimitExceeded,
+    PluginError, FETCHED_EXTENSIONS, SNIFF_HEAD_BYTES,
 };
 use bookclerk_source::FetchOptions;
 use serde::{Deserialize, Serialize};
@@ -318,19 +319,12 @@ impl FetchDrain {
         if ext.is_some() {
             return Ok(path);
         }
-        let mut head = [0u8; 40];
+        let mut head = [0u8; SNIFF_HEAD_BYTES];
         let read = std::fs::File::open(&path)
             .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
             .map_err(|err| io_failure(key, &err))?;
-        let Some(sniffed) = sniff_extension(&head[..read]) else {
+        let Some(sniffed) = sniff_extension(&head[..read], role) else {
             return Ok(path);
-        };
-        // MP4 audio is named by its role, whatever brand it carries: the
-        // whole edition is an `.m4b`, a part an `.m4a`.
-        let sniffed = match (role, sniffed) {
-            (FetchedFileRole::Whole, "m4a" | "m4b") => "m4b",
-            (FetchedFileRole::Part, "m4a" | "m4b") => "m4a",
-            (_, other) => other,
         };
         let named = self.path_of(key, Some(sniffed));
         std::fs::rename(&path, &named).map_err(|err| io_failure(key, &err))?;
@@ -527,96 +521,12 @@ fn check_start(
     })
 }
 
-/// Every extension the host names drained files with: what acquire reads
-/// a fetched file's format from.
-const EXTENSIONS: &[&str] = &[
-    "mp3", "m4b", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma", "jpg", "png", "webp", "json",
-];
-
-/// `ext` as one of [`EXTENSIONS`], when it is one.
+/// `ext` as one of [`FETCHED_EXTENSIONS`], when it is one.
 fn known_extension(ext: &str) -> Option<&'static str> {
-    EXTENSIONS.iter().copied().find(|known| *known == ext)
-}
-
-/// The extension for a file the guest says is `content_type`, from a fixed
-/// list; `None` for a type the list does not hold, or none.
-///
-/// # Arguments
-///
-/// * `content_type` - The guest's `contentType` (untrusted); parameters
-///   after `;` and letter case are ignored.
-/// * `role` - The file's role: MP4 audio is an `.m4b` as the whole edition
-///   and an `.m4a` as a part.
-fn extension_for(content_type: Option<&str>, role: FetchedFileRole) -> Option<&'static str> {
-    let raw = content_type?;
-    let essence = raw
-        .split_once(';')
-        .map_or(raw, |(head, _)| head)
-        .trim()
-        .to_ascii_lowercase();
-    let mp4 = if role == FetchedFileRole::Whole {
-        "m4b"
-    } else {
-        "m4a"
-    };
-    Some(match essence.as_str() {
-        "audio/mpeg" | "audio/mp3" => "mp3",
-        "audio/mp4" | "audio/x-m4a" | "audio/m4a" | "audio/x-m4b" | "audio/m4b" => mp4,
-        "audio/aac" | "audio/aacp" => "aac",
-        "audio/flac" | "audio/x-flac" => "flac",
-        "audio/ogg" => "ogg",
-        "audio/opus" => "opus",
-        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
-        "audio/x-ms-wma" => "wma",
-        "image/jpeg" => "jpg",
-        "image/png" => "png",
-        "image/webp" => "webp",
-        "application/json" => "json",
-        _ => return None,
-    })
-}
-
-/// The extension a file's first bytes show, for a file the guest gave no
-/// known content type; `None` when they match no format on the list.
-///
-/// # Arguments
-///
-/// * `head` - Up to the first 40 bytes of the file.
-fn sniff_extension(head: &[u8]) -> Option<&'static str> {
-    let at = |offset: usize, magic: &[u8]| head.get(offset..offset + magic.len()) == Some(magic);
-    if at(4, b"ftyp") {
-        return Some(if at(8, b"M4B ") { "m4b" } else { "m4a" });
-    }
-    if at(0, b"RIFF") && at(8, b"WAVE") {
-        return Some("wav");
-    }
-    if at(0, b"RIFF") && at(8, b"WEBP") {
-        return Some("webp");
-    }
-    if at(0, b"ID3") {
-        return Some("mp3");
-    }
-    if at(0, b"fLaC") {
-        return Some("flac");
-    }
-    if at(0, b"OggS") {
-        return Some(if at(28, b"OpusHead") { "opus" } else { "ogg" });
-    }
-    if at(0, &[0x30, 0x26, 0xB2, 0x75]) {
-        return Some("wma");
-    }
-    if at(0, &[0xFF, 0xD8, 0xFF]) {
-        return Some("jpg");
-    }
-    if at(0, &[0x89, b'P', b'N', b'G']) {
-        return Some("png");
-    }
-    match head {
-        // ADTS AAC (layer bits 00) before MPEG audio frames (layer bits set).
-        [0xFF, second, ..] if second & 0xF6 == 0xF0 => Some("aac"),
-        [0xFF, second, ..] if second & 0xE0 == 0xE0 => Some("mp3"),
-        _ => None,
-    }
+    FETCHED_EXTENSIONS
+        .iter()
+        .copied()
+        .find(|known| *known == ext)
 }
 
 /// The error for a body read that failed: the guest's own error when the

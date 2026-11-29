@@ -793,55 +793,10 @@ async fn drained_files_are_named_for_their_format() {
 }
 
 #[test]
-fn content_types_and_magic_bytes_map_to_extensions() {
-    use super::{extension_for, known_extension, sniff_extension};
-    let part = FetchedFileRole::Part;
-    for (content_type, ext) in [
-        ("audio/mpeg", "mp3"),
-        ("audio/aac", "aac"),
-        ("audio/flac", "flac"),
-        ("audio/ogg", "ogg"),
-        ("audio/opus", "opus"),
-        ("audio/wav", "wav"),
-        ("audio/x-ms-wma", "wma"),
-        ("image/png", "png"),
-        ("image/webp", "webp"),
-        ("application/json", "json"),
-    ] {
-        assert_eq!(
-            extension_for(Some(content_type), part),
-            Some(ext),
-            "{content_type}"
-        );
-        assert_eq!(known_extension(ext), Some(ext));
+fn every_named_extension_is_a_known_one() {
+    use super::known_extension;
+    for ext in bookclerk_plugin_abi::FETCHED_EXTENSIONS {
+        assert_eq!(known_extension(ext), Some(*ext));
     }
-    assert_eq!(
-        extension_for(Some("audio/mp4"), FetchedFileRole::Whole),
-        Some("m4b")
-    );
-    assert_eq!(extension_for(Some("application/x-sh"), part), None);
-    assert_eq!(extension_for(None, part), None);
     assert_eq!(known_extension("exe"), None);
-
-    let mut opus = b"OggS".to_vec();
-    opus.resize(28, 0);
-    opus.extend_from_slice(b"OpusHead");
-    for (head, ext) in [
-        (&b"\0\0\0\x20ftypM4B "[..], Some("m4b")),
-        (b"\0\0\0\x20ftypM4A ", Some("m4a")),
-        (b"RIFF\0\0\0\0WAVE", Some("wav")),
-        (b"RIFF\0\0\0\0WEBP", Some("webp")),
-        (b"fLaC", Some("flac")),
-        (b"OggS\0", Some("ogg")),
-        (&opus, Some("opus")),
-        (&[0x30, 0x26, 0xB2, 0x75], Some("wma")),
-        (&[0xFF, 0xD8, 0xFF, 0xE0], Some("jpg")),
-        (b"\x89PNG", Some("png")),
-        (&[0xFF, 0xF1], Some("aac")),
-        (&[0xFF, 0xFB], Some("mp3")),
-        (b"plain text", None),
-        (b"", None),
-    ] {
-        assert_eq!(sniff_extension(head), ext, "{head:?}");
-    }
 }

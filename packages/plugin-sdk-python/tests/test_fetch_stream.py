@@ -352,6 +352,16 @@ def test_cut_drains_check_the_declared_size_like_the_host() -> None:
     assert drain({"size": 3, "body": b"abc"}, ("whole", 1)).files[0].data == b"a"
     # A zero cut reads nothing, so checks nothing about the body.
     assert drain({"size": 2, "body": b"abc"}, ("whole", 0)).cut_at == "whole"
+
+    # Not even a response the body check would refuse (a short 206) is read.
+    async def short() -> FakeResponse:
+        return FakeResponse(b"4", 206, {"content-range": "bytes 4-9/10"})
+
+    zero = drain({"startOffset": 4, "body": short}, ("whole", 0))
+    assert zero.cut_at == "whole"
+    assert zero.files[0].data == b""
+    with pytest.raises(PluginError, match="1 of the 6 bytes it promised"):
+        drain({"startOffset": 4, "body": short}, ("whole", 1))
     # A body cannot start past the size it declares, cut or not.
     with pytest.raises(PluginError, match="past its declared size 2"):
         drain({"size": 2, "startOffset": 3, "body": b""}, ("whole", 0))

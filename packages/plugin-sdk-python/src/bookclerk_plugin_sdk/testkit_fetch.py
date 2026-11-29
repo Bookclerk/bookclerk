@@ -150,12 +150,13 @@ async def _drain_marked(marked: dict[str, Any], cut: tuple[str, int] | None) -> 
                 f"fetched file {file['key']} starts at byte {start}, past its declared size {size}",
             )
         opened = await open_fetch_stream(file["body"]["fetchStream"])
-        data = _bytes_of(opened, start, file.get("validator"))
         cut_here = cut is not None and cut[0] == file["key"]
-        # A zero cut ends the drain before the body is read, so it checks
-        # nothing; any other read is checked against the declared size
-        # before it is cut, as the host checks each chunk before writing it.
+        # A zero cut ends the drain before the body is read, so it reads and
+        # checks nothing; any other read is checked against the declared
+        # size before it is cut, as the host checks each chunk before
+        # writing it.
         zero_cut = cut_here and cut is not None and cut[1] <= 0
+        data = b"" if zero_cut else _bytes_of(opened, start, file.get("validator"))
         if not zero_cut and size is not None and start + len(data) > int(size):
             # Like the host: a body past its declared size is the guest's error.
             raise PluginError(

@@ -78,6 +78,7 @@ pub mod db_value;
 pub mod error;
 pub mod event_read;
 mod features;
+pub mod fetch_format;
 pub mod fetch_resume;
 pub mod fetch_stream;
 pub mod generated;
@@ -184,6 +185,7 @@ pub use event_read::{
     EventReadPage, EventReadQuery, EventReadRequest, EventReadStart, MAX_CURSOR_CREATED_AT_BYTES,
     MAX_CURSOR_EVENT_ID_BYTES,
 };
+pub use fetch_format::{extension_for, sniff_extension, FETCHED_EXTENSIONS, SNIFF_HEAD_BYTES};
 pub use fetch_resume::{
     check_resume_start, BodyLength, BodyStart, HeldFile, LengthBroken, StartRefused,
 };

@@ -54,6 +54,7 @@ boundary extends it.
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
 | `quality_offers` | A storefront's `qualityOffers` reply: how many titles it answers, the stream bounds of each offer and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_quality_offers` |
 | `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
+| `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
@@ -509,7 +510,18 @@ only that. The others check:
   round-trips through the codec and is accepted again. The shared oracle is
   `fuzz/oracles/plain_fetch.rs`, replayed from `bookclerk-plugin-abi`. The
   file bodies are bytes the host copies without parsing; where a body may
-  start and how long it may run is `fetch_resume`.
+  start and how long it may run is `fetch_resume`, and the format its first
+  bytes name is `fetch_format`.
+- **`fetch_format`**: the input is a file's role, the guest's `contentType`
+  (or none) and the file's first bytes. The extension the host names the
+  file with is exactly what an independent table gives the content type's
+  essence (the text before any `;`, trimmed, compared ignoring ASCII case),
+  or, for an unknown type, what an independent list of magic numbers gives
+  the first 40 bytes; bytes past them never change it. MP4 audio is `m4b`
+  exactly for the whole edition, and every answer is one of the host's
+  fixed extensions, so acquire never reads a guest-chosen one. The shared
+  oracle is `fuzz/oracles/fetch_format.rs`, replayed from
+  `bookclerk-plugin-abi`; the host drain calls the same functions.
 - **`fetch_resume`**: the input describes one streamed body (its start
   offset, validator and declared size), what the host offered and held for
   the file, and the lengths of the chunks the body sends. A body may

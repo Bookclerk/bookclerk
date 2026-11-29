@@ -189,6 +189,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fetch_format"
+path = "fuzz_targets/fetch_format.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "fetch_resume"
 path = "fuzz_targets/fetch_resume.rs"
 test = false

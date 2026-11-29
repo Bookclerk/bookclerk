@@ -1,5 +1,5 @@
 //! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `plain_fetch`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request` and `provision_reply` fuzz corpora in PR CI
+//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request` and `provision_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -1367,6 +1367,20 @@ fn event_read_seeds_are_current() {
             path.display()
         );
     }
+}
+
+#[path = "../../../fuzz/oracles/fetch_format.rs"]
+mod fetch_format_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/fetch_format.rs` with the shared oracle.
+#[test]
+fn fuzz_corpus_fetch_format_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("fetch_format") {
+        fetch_format_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no fetch_format seed");
 }
 
 #[path = "../../../fuzz/oracles/fetch_resume.rs"]
