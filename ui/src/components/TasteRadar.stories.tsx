@@ -23,6 +23,8 @@ function axis(
     id: `ax_${name}`,
     name,
     score,
+    importance_factor: 1,
+    contribution: score * (0.5 + 0.5 * strength),
     strength,
     confidence: books / (books + 2),
     books,

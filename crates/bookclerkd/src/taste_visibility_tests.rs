@@ -149,7 +149,7 @@ fn profile(space: &VectorSpace, axes: &[(&str, &[(&str, Evidence)])]) -> Semanti
                         ProfileMember {
                             work_id: (*work).to_string(),
                             weight: 1.0,
-                            evidence: vec![evidence.clone()],
+                            evidence: vec![*evidence],
                             also: Vec::new(),
                         },
                         vector.as_slice(),

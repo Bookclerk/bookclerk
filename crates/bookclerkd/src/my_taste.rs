@@ -95,6 +95,16 @@ pub(crate) struct MyTasteAxis {
     renamed: bool,
     /// How much the caller wants the axis to count.
     importance: TasteImportance,
+    /// [`Self::importance`] as the factor a ranking applies: 0.5 for
+    /// less, 1 for usual, 1.5 for more.
+    #[schema(example = 1.5)]
+    importance_factor: f32,
+    /// What a ranking multiplies a book's fit on this axis by: half, and
+    /// half of [`Self::strength`], times [`Self::importance_factor`], so
+    /// from above 0.25 to 1.5. A book ranks by the axis where its fit
+    /// times this is largest.
+    #[schema(example = 1.35)]
+    pull: f32,
     /// How much the axis weighs in the caller's taste when shelves are
     /// ranked, 0 to 1: 1 for the axis whose works weigh most. It says how
     /// strong the interest is, not how well any book fits it.
@@ -383,11 +393,14 @@ async fn my_taste(
             .flat_map(|axis| axis.members.iter())
             .chain(profile.unplaced.iter())
             .any(|member| member.evidence.contains(&Evidence::Household));
+        // The profile as the caller's shelves read it.
+        let weighed = profile.clone().weighing_choices(&choices);
         taste.axes = profile
             .axes
             .iter()
             .zip(&listed)
-            .map(|(axis, listed)| {
+            .zip(&weighed.axes)
+            .map(|((axis, listed), weighed)| {
                 let named_after_hidden = axis.named_after.as_ref().is_some_and(|work| {
                     axis.members
                         .iter()
@@ -407,6 +420,8 @@ async fn my_taste(
                     name: own_name.unwrap_or_else(|| profile_name.clone()),
                     profile_name,
                     importance: choice.map_or(TasteImportance::Usual, |choice| choice.importance),
+                    importance_factor: weighed.importance,
+                    pull: weighed.pull(),
                     strength: axis.strength,
                     confidence: axis.confidence(),
                     books: axis.support(),
