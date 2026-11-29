@@ -16,6 +16,8 @@ libfuzzer-sys = "0.4"
 # JavaScript engine, against the Rust EgressPolicy.
 rquickjs = "0.14"
 httparse = "1"
+# The genre_labels oracle restates how stored genre text decodes entities.
+html-escape = "0.3"
 serde_json = "1"
 # Determinism checks in the libro_catalog oracle serialize the records;
 # the clerk_socket_frame oracle reads a page's works with a derived struct.

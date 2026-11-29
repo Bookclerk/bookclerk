@@ -98,7 +98,10 @@ said and an administrator can fix a match.
   every store feeds the same filters.
 - Until the library stores matched concepts, the host keeps each record's
   labels as text, each path's pieces joined with `" > "` and paths with
-  `"; "`, so ladders survive and can be read back.
+  `"; "`, so ladders survive and can be read back. Piece names are
+  HTML-entity decoded before separators inside them are neutralized, and
+  the text keeps its leading paths within the listing's 4,096-byte text
+  limit.
 - Adding a store needs no vocabulary work; improving matches is a
   vocabulary pull request or an administrator override.
 - The matcher reads text from plugins and stores, so it is fuzzed like

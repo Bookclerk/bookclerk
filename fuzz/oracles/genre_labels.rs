@@ -9,10 +9,11 @@
 //! - bounding (`bounded_genre_labels`) keeps at most `MAX_GENRE_LABELS`
 //!   distinct, non-empty paths of at most `MAX_GENRE_LABEL_PIECES` trimmed,
 //!   non-empty pieces, none longer than `MAX_GENRE_LABEL_PIECE_BYTES`;
-//! - the stored text (`genre_labels_text`) reads back
-//!   (`genre_labels_from_text`) to exactly the bounded paths with their
-//!   separators neutralized and source ids dropped, the independent oracle
-//!   being a restatement of that rule here;
+//! - the stored text (`genre_labels_text`) is at most
+//!   `MAX_GENRE_TEXT_BYTES` long and reads back (`genre_labels_from_text`)
+//!   to exactly the leading bounded paths that fit, with entities decoded,
+//!   separators neutralized, pieces trimmed and source ids dropped, the
+//!   independent oracle being a restatement of that rule here;
 //! - matching each bounded path against the bundled vocabulary gives one
 //!   outcome per piece, names only concepts the vocabulary defines, never
 //!   names a concept together with one of its ancestors, attributes each
@@ -20,7 +21,7 @@
 
 use bookclerk_genres::{ConceptId, LabelPiece, PieceOutcome, Vocabulary};
 use bookclerk_plugin_abi::genre_labels::{
-    bounded_genre_labels, genre_labels_from_text, genre_labels_text,
+    bounded_genre_labels, genre_labels_from_text, genre_labels_text, MAX_GENRE_TEXT_BYTES,
 };
 use bookclerk_plugin_abi::{
     GenreLabel, GenreLabelPiece, MAX_GENRE_LABELS, MAX_GENRE_LABEL_PIECES,
@@ -57,9 +58,15 @@ fn labels(data: &[u8]) -> Vec<GenreLabel> {
         .collect()
 }
 
-/// Restates how the stored text spells a piece name.
+/// Restates how the stored text spells a piece name: entities decoded,
+/// separators neutralized, trimmed.
 fn neutralized(name: &str) -> String {
-    name.replace(';', ",").replace('|', "/").replace('>', "-")
+    html_escape::decode_html_entities(name)
+        .replace(';', ",")
+        .replace('|', "/")
+        .replace('>', "-")
+        .trim()
+        .to_owned()
 }
 
 /// Checks every invariant for one input.
@@ -97,8 +104,10 @@ pub fn check(data: &[u8]) {
         "bounding is not idempotent"
     );
 
-    // The text keeps names only, neutralized, each distinct path once.
+    // The text keeps names only, spelled as stored, each distinct path once,
+    // while the rendered paths (plus room for a closing `;`) fit the limit.
     let mut expected: Vec<GenreLabel> = Vec::new();
+    let mut rendered_len = 0usize;
     for label in &bounded {
         let path: Vec<GenreLabelPiece> = label
             .path
@@ -107,15 +116,24 @@ pub fn check(data: &[u8]) {
                 name: neutralized(&piece.name),
                 source_id: None,
             })
+            .filter(|piece| !piece.name.is_empty())
             .collect();
-        if !expected.iter().any(|seen| seen.path == path) {
-            expected.push(GenreLabel { path });
+        if path.is_empty() || expected.iter().any(|seen| seen.path == path) {
+            continue;
         }
+        let names: Vec<&str> = path.iter().map(|piece| piece.name.as_str()).collect();
+        let len = names.join(" > ").len() + if expected.is_empty() { 0 } else { 2 };
+        if rendered_len + len > MAX_GENRE_TEXT_BYTES - 1 {
+            break;
+        }
+        rendered_len += len;
+        expected.push(GenreLabel { path });
     }
     match genre_labels_text(&input) {
-        None => assert!(bounded.is_empty(), "labels survived but no text"),
+        None => assert!(expected.is_empty(), "labels survived but no text"),
         Some(text) => {
-            assert!(!bounded.is_empty(), "text without labels");
+            assert!(!expected.is_empty(), "text without labels");
+            assert!(text.len() <= MAX_GENRE_TEXT_BYTES, "text too long");
             assert_eq!(
                 genre_labels_from_text(&text),
                 expected,

@@ -1904,6 +1904,7 @@ name = "bookclerk-genres"
 version = "0.1.0"
 dependencies = [
  "bookclerk-plugin-abi",
+ "html-escape",
  "serde",
  "thiserror 2.0.21",
  "toml 1.2.2+spec-1.1.0",
@@ -2216,6 +2217,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
+ "html-escape",
  "proptest",
  "sea-query",
  "semver",

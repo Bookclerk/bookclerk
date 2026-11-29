@@ -125,14 +125,50 @@ pub fn bounded_genre_labels(labels: &[GenreLabel]) -> Vec<GenreLabel> {
     out
 }
 
+/// Longest stored genre text, in bytes: the listing resolver's text limit,
+/// so a record with many long ladders keeps its first paths rather than
+/// being refused whole.
+pub const MAX_GENRE_TEXT_BYTES: usize = 4096;
+
+/// Spells one piece name the way the stored text holds it.
+///
+/// HTML entities are decoded first (stores such as Libro.fm send
+/// `Children&#39;s`), so an entity's closing `;` is never mistaken for a
+/// separator; then a `;`, `|` or `>` becomes `,`, `/` or `-` and the result
+/// is trimmed.
+///
+/// # Arguments
+///
+/// * `name` - A bounded piece name.
+///
+/// # Returns
+///
+/// The stored spelling; empty when nothing but whitespace is left.
+fn stored_piece(name: &str) -> String {
+    let decoded = if name.contains('&') {
+        html_escape::decode_html_entities(name).into_owned()
+    } else {
+        name.to_owned()
+    };
+    decoded
+        .replace(';', ",")
+        .replace('|', "/")
+        .replace('>', "-")
+        .trim()
+        .to_owned()
+}
+
 /// Renders a record's genre labels as the text the library stores.
 ///
-/// The labels are bounded first (see [`bounded_genre_labels`]). Each path's
-/// piece names are joined with `" > "` and paths with `"; "`; a `;`, `|` or
-/// `>` inside a name becomes `,`, `/` or `-` so the text reads back the
-/// same. A single one-piece label holding a comma ("Mystery, Thriller &
-/// Suspense") gets a trailing `;`, so readers that split comma lists keep
-/// it whole. Source ids are not part of the text.
+/// The labels are bounded first (see [`bounded_genre_labels`]). Each piece
+/// name is spelled as [`stored_piece`] describes (entities decoded,
+/// separators neutralized, trimmed; a piece left empty is dropped), each
+/// path's pieces are joined with `" > "` and paths with `"; "`, and a path
+/// spelled like an earlier one is dropped. Paths are kept in order while
+/// the text, with room for one closing `;`, fits in
+/// [`MAX_GENRE_TEXT_BYTES`]. A single one-piece label holding a comma
+/// ("Mystery, Thriller & Suspense") gets a trailing `;`, so readers that
+/// split comma lists keep it whole. Source ids are not part of the text.
 ///
 /// # Arguments
 ///
@@ -140,30 +176,36 @@ pub fn bounded_genre_labels(labels: &[GenreLabel]) -> Vec<GenreLabel> {
 ///
 /// # Returns
 ///
-/// The text, or `None` when no label survives bounding.
+/// The text, or `None` when no label survives.
 pub fn genre_labels_text(labels: &[GenreLabel]) -> Option<String> {
-    let paths: Vec<String> = bounded_genre_labels(labels)
-        .iter()
-        .map(|label| {
-            label
-                .path
-                .iter()
-                .map(|piece| {
-                    piece
-                        .name
-                        .replace(';', ",")
-                        .replace('|', "/")
-                        .replace('>', "-")
-                })
-                .collect::<Vec<_>>()
-                .join(PIECE_SEPARATOR)
-        })
-        .fold(Vec::new(), |mut seen, path| {
-            if !seen.contains(&path) {
-                seen.push(path);
-            }
-            seen
-        });
+    let budget = MAX_GENRE_TEXT_BYTES.saturating_sub(1);
+    let mut paths: Vec<String> = Vec::new();
+    let mut len = 0usize;
+    for label in bounded_genre_labels(labels) {
+        let pieces: Vec<String> = label
+            .path
+            .iter()
+            .map(|piece| stored_piece(&piece.name))
+            .filter(|name| !name.is_empty())
+            .collect();
+        if pieces.is_empty() {
+            continue;
+        }
+        let path = pieces.join(PIECE_SEPARATOR);
+        if paths.contains(&path) {
+            continue;
+        }
+        let added = if paths.is_empty() {
+            path.len()
+        } else {
+            LABEL_SEPARATOR.len() + path.len()
+        };
+        if len + added > budget {
+            break;
+        }
+        len += added;
+        paths.push(path);
+    }
     if paths.is_empty() {
         return None;
     }
@@ -176,8 +218,8 @@ pub fn genre_labels_text(labels: &[GenreLabel]) -> Option<String> {
 
 /// Reads stored genre text back into label paths.
 ///
-/// Text written by [`genre_labels_text`] reads back to the same paths
-/// (without source ids). Older text, written before stores sent paths, is
+/// Text written by [`genre_labels_text`] reads back to the paths it kept,
+/// spelled as stored and without source ids. Older text, written before stores sent paths, is
 /// read with the library's splitting rule: split on `;` or `|` when either
 /// appears, otherwise on commas, each part a one-piece path.
 ///
@@ -242,6 +284,32 @@ mod tests {
             genre_labels_text(&[GenreLabel::flat("Fantasy")]).as_deref(),
             Some("Fantasy")
         );
+    }
+
+    #[test]
+    fn entities_are_decoded_before_separators_are_neutralized() {
+        let text = genre_labels_text(&[GenreLabel::ladder([
+            "Children&#39;s Audiobooks",
+            "Fairy Tales &amp; Folklore",
+        ])])
+        .expect("text");
+        assert_eq!(text, "Children's Audiobooks > Fairy Tales & Folklore");
+        let text = genre_labels_text(&[GenreLabel::flat("A&#59;B &gt; C")]).expect("text");
+        assert_eq!(text, "A,B - C;");
+        assert_eq!(genre_labels_text(&[GenreLabel::flat("&nbsp;")]), None);
+    }
+
+    #[test]
+    fn text_stops_before_the_listing_limit() {
+        let piece = "y".repeat(200);
+        let labels: Vec<GenreLabel> = (0..64)
+            .map(|i| GenreLabel::ladder([format!("g{i}"), piece.clone()]))
+            .collect();
+        let text = genre_labels_text(&labels).expect("text");
+        assert!(text.len() < MAX_GENRE_TEXT_BYTES);
+        let kept = genre_labels_from_text(&text);
+        assert!(kept.len() < labels.len());
+        assert_eq!(kept, labels[..kept.len()].to_vec());
     }
 
     #[test]
