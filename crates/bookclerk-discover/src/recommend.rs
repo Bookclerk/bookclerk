@@ -546,6 +546,7 @@ pub async fn rank_request_queue_taste(
                 None,
                 &profile,
                 similarity.boost(text),
+                similarity.person_share(text),
             )
         };
         ranks.push(bookclerk_library::QueueRank {
@@ -732,6 +733,7 @@ pub(crate) async fn rank_candidates(
             c.series_index.as_deref(),
             &profile,
             similar,
+            similarity.person_share(text),
         );
         // Origin / category / deals are candidate-specific (not on wishlist rows).
         reasons.insert(0, c.origin.clone());
@@ -848,6 +850,7 @@ pub(crate) async fn rank_candidates(
             None,
             &profile,
             similar,
+            similarity.person_share(text),
         );
         if entry.wish_count > 1 {
             reasons.push(format!("wishlisted by {} people", entry.wish_count));
@@ -1144,6 +1147,10 @@ pub(crate) fn build_taste_scores(
 }
 
 /// Scores a candidate against liked people, series completion, and embedding similarity.
+///
+/// `person_share` scales the liked author and narrator points by the
+/// candidate's fit ([`TasteSimilarity::person_share`]); `None` gives them
+/// in full.
 fn score_work_against_taste(
     authors: Option<&str>,
     narrators: Option<&str>,
@@ -1151,7 +1158,10 @@ fn score_work_against_taste(
     series_index: Option<&str>,
     profile: &TasteProfile,
     similar: Option<SimilarityBoost>,
+    person_share: Option<f64>,
 ) -> (f64, Vec<String>, Vec<String>) {
+    // Unknown fit (no axes, or no vector) is neutral: full points.
+    let person_share = person_share.unwrap_or(1.0);
     let mut score = 1.0;
     let mut reasons = Vec::new();
     let mut categories = Vec::new();
@@ -1166,7 +1176,7 @@ fn score_work_against_taste(
                 push_shelf_category(&mut categories, "author");
             }
         }
-        score += liked_person_points(strongest, AUTHOR_POINTS_MAX);
+        score += liked_person_points(strongest, AUTHOR_POINTS_MAX) * person_share;
     }
     if let Some(narrators) = narrators {
         let mut strongest = 0.0_f64;
@@ -1178,7 +1188,7 @@ fn score_work_against_taste(
                 push_shelf_category(&mut categories, "narrator");
             }
         }
-        score += liked_person_points(strongest, NARRATOR_POINTS_MAX);
+        score += liked_person_points(strongest, NARRATOR_POINTS_MAX) * person_share;
     }
 
     apply_series_completion_score(
@@ -1228,6 +1238,24 @@ pub(crate) fn liked_person_points(weight: f64, most: f64) -> f64 {
         return 0.0;
     }
     most * (1.0 - (-weight / LIKED_PERSON_SCALE).exp())
+}
+
+/// Fit to a taste's axes at which a liked person's points are given in
+/// full: a book as close to an axis as the axis's own books.
+const AXIS_FULL_FIT: f32 = 1.0;
+
+/// The share of a liked person's points a candidate of axis fit `fit`
+/// gets: none at or below [`AXIS_MIN_FIT`], rising evenly to all at
+/// [`AXIS_FULL_FIT`].
+///
+/// A liked author's book of a kind the taste does not hold still fits a
+/// little, and full points lifted it past better fits by other authors.
+/// Tying the points to the fit keeps a liked name a help for the kinds
+/// the taste holds. A next book of a liked series keeps its own series
+/// points, which this does not touch.
+#[must_use]
+pub(crate) fn liked_person_share(fit: f32) -> f64 {
+    f64::from(((fit - AXIS_MIN_FIT) / (AXIS_FULL_FIT - AXIS_MIN_FIT)).clamp(0.0, 1.0))
 }
 
 /// What a text's closeness to a taste's seed works adds to its score.
@@ -1391,6 +1419,15 @@ impl TasteSimilarity {
             spread,
             stand_in,
         })
+    }
+
+    /// The share of liked-person points `text` gets from its fit to the
+    /// taste's axes ([`liked_person_share`]); `None` when the taste has no
+    /// axes or the text no vector, which gives them in full.
+    fn person_share(&self, text: &str) -> Option<f64> {
+        self.fits
+            .get(&text_hash(text))
+            .map(|(fit, ..)| liked_person_share(*fit))
     }
 
     /// What `text`'s similarity adds to its score, when it counts as
@@ -2329,11 +2366,66 @@ mod tests {
             semantic: None,
         };
         let (both, reasons, _) =
-            score_work_against_taste(Some("Ann, Bob"), None, None, None, &profile, None);
-        let (bob, _, _) = score_work_against_taste(Some("Bob"), None, None, None, &profile, None);
+            score_work_against_taste(Some("Ann, Bob"), None, None, None, &profile, None, None);
+        let (bob, _, _) =
+            score_work_against_taste(Some("Bob"), None, None, None, &profile, None, None);
         assert!((both - bob).abs() < 1e-9, "{both} {bob}");
         assert_eq!(reasons.len(), 2, "each liked author is still named");
         assert!(bob <= 1.0 + AUTHOR_POINTS_MAX);
+    }
+
+    #[test]
+    fn liked_person_points_follow_the_fit_to_the_taste() {
+        assert!(liked_person_share(AXIS_MIN_FIT).abs() < f64::EPSILON);
+        assert!(liked_person_share(0.0).abs() < f64::EPSILON);
+        assert!((liked_person_share(AXIS_FULL_FIT) - 1.0).abs() < f64::EPSILON);
+        assert!((liked_person_share(1.4) - 1.0).abs() < f64::EPSILON);
+        let half = (AXIS_MIN_FIT + AXIS_FULL_FIT) / 2.0;
+        assert!((liked_person_share(half) - 0.5).abs() < 1e-6);
+
+        let profile = TasteProfile {
+            liked_authors: HashMap::from([("ann".to_string(), 30.0)]),
+            liked_narrators: HashMap::from([("nat".to_string(), 30.0)]),
+            liked_categories: HashMap::new(),
+            series_affinity: HashMap::from([(
+                "the long saga".to_string(),
+                SeriesAffinity {
+                    owned_count: 3,
+                    finished_count: 3,
+                    max_owned_index: Some(3.0),
+                    ..SeriesAffinity::default()
+                },
+            )]),
+            seed_centroid: None,
+            semantic: None,
+        };
+        let score = |series: Option<&str>, index: Option<&str>, share: Option<f64>| {
+            score_work_against_taste(
+                Some("Ann"),
+                Some("Nat"),
+                series,
+                index,
+                &profile,
+                None,
+                share,
+            )
+        };
+        // A liked author's book of a kind the taste does not hold: no
+        // liked-person points, but the reasons still name the author.
+        let (off_kind, reasons, _) = score(None, None, Some(0.0));
+        assert!((off_kind - 1.0).abs() < 1e-9, "{off_kind}");
+        assert!(reasons.iter().any(|reason| reason.contains("liked author")));
+        // Unknown fit gives the points in full.
+        let (unknown, _, _) = score(None, None, None);
+        let full = 1.0
+            + liked_person_points(30.0, AUTHOR_POINTS_MAX)
+            + liked_person_points(30.0, NARRATOR_POINTS_MAX);
+        assert!((unknown - full).abs() < 1e-9, "{unknown}");
+        // The next book of a liked series still ranks at a modest fit,
+        // above a fully fitting book by the same author outside it.
+        let (next, _, _) = score(Some("The Long Saga"), Some("4"), Some(0.0));
+        let (fits, _, _) = score(None, None, Some(1.0));
+        assert!(next > fits, "{next} {fits}");
     }
 
     #[test]

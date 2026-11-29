@@ -267,9 +267,10 @@ books stands in for a long series):
 | New-author recall@10 | Recall@10 once every book by an author of the seeds is taken out of the pool |
 | Seed authors in top 10 | The share of the ten by an author of the seeds, ranked by the semantic score alone |
 | Author-pure axes | The share of the profile's axes where one author holds more than half of the weight |
-| Seed authors in top 10, ranked with author points | The same share once the ranking's points are added: 6 per unit of semantic score above 0.25, and the liked-author points of the strongest seed author (saturating at 3) |
+| Seed authors in top 10, ranked with author points | The same share once the ranking's points are added: 6 per unit of semantic score above 0.25, and the liked-author points of the strongest seed author (saturating at 3), scaled by the book's fit to the profile's axes |
 | Share of top 10 kept when author points are added | The books of the ten still there once the author points are added, over ten, per taste |
 | The same two, uncapped points (before) | With the points the ranking used before: 0.9 per unit of weight, summed over a book's seed authors |
+| Wanted kinds in top 10 with points | The share of the ten, ranked with the points, of a kind the taste is interested in |
 
 Authors are compared as lowercase letters and digits, so "J.R.R.
 Tolkien" and "J. R. R. Tolkien" are one author.
@@ -279,21 +280,21 @@ On the committed fixture (book text format 2), all 83 tastes:
 | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 | Author-pure axes | Seed authors, with author points (before) | Share of top 10 kept (before) |
 | --- | --- | --- | --- | --- | --- | --- |
 | One centroid | 0.938 | 0.886 | 0.46 | n/a | 0.88 (0.88) | 0.53 (0.51) |
-| Profile | 0.971 | 0.952 | 0.60 | 0.27 | 0.82 (0.83) | 0.73 (0.70) |
+| Profile | 0.970 | 0.945 | 0.58 | 0.26 | 0.71 (0.76) | 0.86 (0.78) |
 
 What these say:
 
-- On the semantic score alone, six of a profile's ten are by an author
+- On the semantic score alone, about six of a profile's ten are by an author
   the taste already has. Books by one author are often of one kind and
   one series, so this alone does not show that the names in the text
   decide it; comparing text formats on the same books does.
-- The author points then replace about three of the profile's ten
-  (0.73 kept), and afterwards 0.82 of the ten are by known authors.
-  The cap changes little here because the fixture's seed weights are
-  small: at weight 1 the capped points are 0.85 against 0.9 before. It
-  matters for a much-read author, where weight 6 gives 2.6 points
-  instead of 5.4; the largest change in the table is a profile with two
-  interests, 0.69 kept before and 0.75 now.
+- The author points then replace about one of the profile's ten (0.86
+  kept, against 0.78 with the uncapped points), and afterwards 0.71 of
+  the ten are by known authors. Two changes did this: the points
+  saturate (weight 6 gives at most 2.6 points instead of 5.4), and they
+  follow the book's fit, so a liked author's book that fits the taste
+  poorly gets few. The centroid has no axes and gets the points in
+  full, as in the ranking.
 - In the one-author's-run family, 0.73 of the profile's axes are made of
   that author.
 
@@ -349,31 +350,41 @@ other kinds of book, reached by the name alone. The fixture's kinds are
 broad, so "another kind" is often a neighbor (fantasy and science
 fiction, war and memoir) rather than an unrelated genre.
 
-Profile, run 9 exports, format 2 (A0) and format 3 (A1-sparse), each
-share given as semantic score alone / with today's points / with the
-uncapped points before:
+Profile, run 9 exports, format 3 (A1-sparse). The author's other kinds
+in the top 10 are given with the semantic score alone, then with three
+kinds of liked-author points: uncapped (0.9 per unit of weight, summed),
+capped but given in full whatever the fit, and capped and scaled by fit
+(today's):
 
-| Model | Taste | Format | NDCG@10 | Seed authors in top 10 | Their other kinds in top 10 |
-| --- | --- | --- | --- | --- | --- |
-| bekko-a8m | Long run | A0 | 0.946 | 0.78 / 1.00 / 1.00 | 0.07 / 0.21 / 0.22 |
-| bekko-a8m | Long run | A1-sparse | 0.957 | 0.68 / 0.99 / 1.00 | 0.05 / 0.19 / 0.22 |
-| bekko-a8m | Other kinds | A0 | 0.899 | 0.58 / 0.85 / 0.90 | 0.08 / 0.19 / 0.25 |
-| bekko-a8m | Other kinds | A1-sparse | 0.910 | 0.50 / 0.86 / 0.91 | 0.06 / 0.16 / 0.21 |
-| Harrier 270m | Long run | A0 | 0.976 | 0.76 / 0.96 / 0.96 | 0.03 / 0.16 / 0.17 |
-| Harrier 270m | Long run | A1-sparse | 0.982 | 0.71 / 0.96 / 0.96 | 0.02 / 0.17 / 0.17 |
-| Harrier 270m | Other kinds | A0 | 0.857 | 0.70 / 0.90 / 0.95 | 0.15 / 0.22 / 0.26 |
-| Harrier 270m | Other kinds | A1-sparse | 0.879 | 0.58 / 0.80 / 0.85 | 0.12 / 0.18 / 0.21 |
+| Model | Taste | NDCG@10 | Other kinds: semantic | Uncapped | Capped | Scaled by fit | Wanted kinds in top 10: uncapped / capped / scaled |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| bekko-a8m | Long run | 0.949 | 0.07 | 0.22 | 0.19 | 0.07 | 0.78 / 0.81 / 0.93 |
+| bekko-a8m | Other kinds | 0.903 | 0.06 | 0.18 | 0.12 | 0.06 | 0.80 / 0.86 / 0.90 |
+| Harrier 270m | Long run | 0.986 | 0.02 | 0.18 | 0.16 | 0.03 | 0.82 / 0.84 / 0.97 |
+| Harrier 270m | Other kinds | 0.904 | 0.11 | 0.17 | 0.15 | 0.12 | 0.82 / 0.84 / 0.87 |
+
+Over all the other tastes, the wanted kinds in the top 10 are 0.92 /
+0.93 / 0.95 on bekko-a8m and 0.95 / 0.95 / 0.97 on Harrier 270m. In a
+long run, the share of the ten that are the author's own books of the
+wanted kind (the next books of a series, here) is 0.72 on bekko-a8m and
+0.74 on Harrier 270m with the points scaled, against 0.77 and 0.79
+capped in full: about what the semantic score alone gives, since the
+fixture has no series points. New-author recall reads the semantic score
+alone, so the points cannot change it.
 
 What these say:
 
-- Format 3 helps on held-out tastes too: NDCG@10 rises and fewer of the
-  ten are by seed authors on the semantic score alone.
-- The cap helps a little, but not enough: with liked-author points, a
-  long run still fills nearly the whole raw ranking with its author, and
-  about a fifth of the ten are that author's other kinds. Such a book
-  still clears the similarity threshold, so the author's points lift it
-  past better fits by other authors. The similar-taste shelf's limit of two
-  by one author applies after this ranking and is not measured here.
+- Format 3 helps on held-out tastes too: NDCG@10 rises against format 2
+  (0.939 and 0.900 on bekko-a8m, 0.980 and 0.879 on Harrier 270m) and
+  fewer of the ten are by seed authors on the semantic score alone.
+- Capping the points helps a little; scaling them by fit takes the
+  author's other kinds back to the semantic score's own share, and more
+  of the ten are of the kinds the taste wants on every model and family.
+  It costs the author's own books of the wanted kind a few places in a
+  long run. In the ranking, the next book of a liked series keeps its
+  own series points (at least 6, and 8 more for the next number), which the
+  scaling does not touch. The similar-taste shelf's limit of two by one author
+  applies after this ranking and is not measured here.
 
 ## Cost
 

@@ -1277,7 +1277,13 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    (`liked_person_points` in `bookclerk-discover`). A second liked
    author on the same book adds a reason but no points, and an author the
    person has read many books of cannot push every other book off the
-   shelf.
+   shelf. With a taste profile, the points also follow the candidate's
+   fit to the taste's axes: none at a fit of 0.25 or less, rising evenly
+   to all at 1 (a book as close as an axis's own; `liked_person_share`).
+   A liked author's book of another kind still names the author as a
+   reason but no longer outranks better fits by others. Without axes, or
+   for a candidate with no vector, the points are given in full. Series
+   completion keeps its own points.
 4. **Genres** the person likes, read from the candidate's own genres
    (`genre_match` in `bookclerk-discover`). The genres of the seed the
    store was asked about count only for a candidate whose store gave none,
