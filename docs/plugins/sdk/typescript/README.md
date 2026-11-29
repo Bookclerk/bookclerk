@@ -145,6 +145,14 @@ it changes language. The record helpers (`creditsFromDisplay`,
 `normalizeIdentifier`, `seriesEntries`, `sampleUrl`, `normalizeLanguage`,
 `languageRank`, `abridgementFromFlag`) build listings the way the
 first-party storefronts do.
+A storefront that scrapes HTML reads the page with `parseHtml(text)`, which
+gives a tree of `HtmlElement`s (`attr`, `classes`, `text`, `elements`,
+`ancestors`) and never throws, and finds things in it with
+`select(selector)` / `selectFirst(selector)`. Selectors cover tags, `*`,
+`.class`, `#id`, `[attr]`, `[attr=v]`, `[attr*=v]`, `[attr^=v]`,
+`[attr$=v]` and `[attr~=v]`, the descendant and `>` combinators and comma
+lists; `parseSelector` parses one once for reuse and throws a `SyntaxError`
+outside that subset.
 A storage plugin can build its entrypoint from `ObjectStoreDestination`
 over a small backend, follow bucket notifications with `QueueFeed` and
 `webhookQueue(env.WEBHOOKS, name)`, and answer the `stream_copy` job with

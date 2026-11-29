@@ -18279,6 +18279,670 @@ function abridgementFromFlag(isAbridged) {
   return isAbridged ? "abridged" : "unabridged";
 }
 
+// dist/html.js
+var VOID = /* @__PURE__ */ new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "keygen",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr"
+]);
+var RAW_TEXT = /* @__PURE__ */ new Set([
+  "iframe",
+  "noembed",
+  "noframes",
+  "noscript",
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "xmp"
+]);
+var RCDATA = /* @__PURE__ */ new Set(["textarea", "title"]);
+var CLOSES_P = /* @__PURE__ */ new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "details",
+  "div",
+  "dl",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "hr",
+  "main",
+  "menu",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "section",
+  "table",
+  "ul"
+]);
+var SCOPE = /* @__PURE__ */ new Set(["#document", "html", "body", "table", "td", "th", "caption", "button"]);
+var MAX_OPEN = 512;
+var SPACE = /* @__PURE__ */ new Set(["	", "\n", "\f", "\r", " "]);
+var HtmlElement = class {
+  /** Always `"element"`. */
+  type = "element";
+  /** The lower-cased tag name; the root of a parsed page is `#document`. */
+  name;
+  /** The parent element; `null` only for the root. */
+  parent;
+  /** Attributes by lower-cased name, values decoded. */
+  attributes;
+  /** Child elements and text, in order. */
+  children = [];
+  /**
+   * Makes an element.
+   *
+   * @param name - The lower-cased tag name.
+   * @param attributes - Its attributes.
+   * @param parent - The parent element, or `null` for a root.
+   */
+  constructor(name, attributes, parent) {
+    this.name = name;
+    this.attributes = attributes;
+    this.parent = parent;
+  }
+  /**
+   * One attribute's value.
+   *
+   * @param name - The attribute name, any case.
+   * @returns The decoded value, or `undefined` when absent.
+   */
+  attr(name) {
+    return this.attributes.get(asciiLower2(name));
+  }
+  /**
+   * The element's class names.
+   *
+   * @returns The `class` attribute split on white space.
+   */
+  classes() {
+    return splitSpace(this.attr("class") ?? "");
+  }
+  /**
+   * All the text under the element, in order, as written (raw text such as
+   * a script's included).
+   *
+   * @returns The text.
+   */
+  text() {
+    let out = "";
+    const stack = [this];
+    for (let node = stack.pop(); node !== void 0; node = stack.pop()) {
+      if (node.type === "text")
+        out += node.text;
+      else
+        for (const child of [...node.children].reverse())
+          stack.push(child);
+    }
+    return out;
+  }
+  /**
+   * The child elements, without text.
+   *
+   * @returns The elements, in order.
+   */
+  elements() {
+    return this.children.filter((c) => c.type === "element");
+  }
+  /**
+   * The ancestors, nearest first, ending with the root.
+   *
+   * @returns The ancestors.
+   */
+  ancestors() {
+    const out = [];
+    for (let at = this.parent; at !== null; at = at.parent)
+      out.push(at);
+    return out;
+  }
+  /**
+   * Every descendant element matching `selector`, in document order, each
+   * once. Ancestors above this element count for descendant combinators,
+   * as in a browser's `querySelectorAll`.
+   *
+   * @param selector - A selector in the supported subset (see {@link parseSelector}).
+   * @returns The matching elements.
+   * @throws `SyntaxError` when the selector is outside the subset.
+   */
+  select(selector) {
+    const parsed = typeof selector === "string" ? parseSelector(selector) : selector;
+    const out = [];
+    const stack = this.elements().reverse();
+    for (let el = stack.pop(); el !== void 0; el = stack.pop()) {
+      if (parsed.matches(el))
+        out.push(el);
+      for (const child of el.elements().reverse())
+        stack.push(child);
+    }
+    return out;
+  }
+  /**
+   * The first descendant element matching `selector`.
+   *
+   * @param selector - A selector in the supported subset.
+   * @returns The element, or `undefined`.
+   * @throws `SyntaxError` when the selector is outside the subset.
+   */
+  selectFirst(selector) {
+    return this.select(selector)[0];
+  }
+};
+function splitSpace(text2) {
+  const out = [];
+  let piece = "";
+  for (const ch of text2) {
+    if (SPACE.has(ch)) {
+      if (piece !== "")
+        out.push(piece);
+      piece = "";
+    } else
+      piece += ch;
+  }
+  if (piece !== "")
+    out.push(piece);
+  return out;
+}
+function asciiLower2(text2) {
+  return text2.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+function isAsciiLetter(ch) {
+  return ch !== void 0 && (ch >= "a" && ch <= "z" || ch >= "A" && ch <= "Z");
+}
+var TreeBuilder = class {
+  /** The root. */
+  root = new HtmlElement("#document", /* @__PURE__ */ new Map(), null);
+  /** Open elements, root first; never longer than {@link MAX_OPEN}. */
+  open = [this.root];
+  /** Text read since the last tag that changed the tree, not yet added. */
+  pending = [];
+  /**
+   * The innermost open element.
+   *
+   * @returns It.
+   */
+  current() {
+    return this.open[this.open.length - 1] ?? this.root;
+  }
+  /**
+   * Queues text for the innermost open element. Runs between tags are
+   * joined once, when the next tag changes the tree, so a page cut into
+   * many runs costs linear time.
+   *
+   * @param text - The decoded text.
+   */
+  text(text2) {
+    if (text2 !== "")
+      this.pending.push(text2);
+  }
+  /** Adds the queued text to the innermost open element. */
+  settle() {
+    if (this.pending.length === 0)
+      return;
+    const text2 = this.pending.join("");
+    this.pending = [];
+    const parent = this.current();
+    const last = parent.children[parent.children.length - 1];
+    if (last !== void 0 && last.type === "text") {
+      parent.children[parent.children.length - 1] = {
+        type: "text",
+        text: last.text + text2,
+        parent
+      };
+    } else
+      parent.children.push({ type: "text", text: text2, parent });
+  }
+  /**
+   * Index of the nearest open element named in `names`, not looking past an
+   * element named in `stop`.
+   *
+   * @param names - Names to find.
+   * @param stop - Names that end the search.
+   * @returns The index in the open list, or `-1`.
+   */
+  find(names, stop) {
+    for (let i = this.open.length - 1; i > 0; i--) {
+      const name = this.open[i]?.name ?? "";
+      if (names.has(name))
+        return i;
+      if (stop.has(name))
+        return -1;
+    }
+    return -1;
+  }
+  /**
+   * Closes the open elements from index `at` inwards.
+   *
+   * @param at - The outermost element to close.
+   */
+  closeFrom(at) {
+    if (at > 0)
+      this.open.length = at;
+  }
+  /**
+   * Closes what a new `name` element implies.
+   *
+   * @param name - The new element's name.
+   */
+  implyEnds(name) {
+    if (CLOSES_P.has(name))
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["p"]), SCOPE));
+    if (name === "li") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["li"]), /* @__PURE__ */ new Set([...SCOPE, "ul", "ol", "menu"])));
+    } else if (name === "dt" || name === "dd") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["dt", "dd"]), /* @__PURE__ */ new Set([...SCOPE, "dl"])));
+    } else if (name === "option" || name === "optgroup") {
+      if (this.current().name === "option")
+        this.open.pop();
+      if (name === "optgroup" && this.current().name === "optgroup")
+        this.open.pop();
+    } else if (name === "tr") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["tr"]), /* @__PURE__ */ new Set(["#document", "table"])));
+    } else if (name === "td" || name === "th") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["td", "th"]), /* @__PURE__ */ new Set(["#document", "table", "tr"])));
+    } else if (name === "thead" || name === "tbody" || name === "tfoot") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["thead", "tbody", "tfoot"]), /* @__PURE__ */ new Set(["#document", "table"])));
+    }
+  }
+  /**
+   * Opens an element (or adds a void one).
+   *
+   * @param name - The lower-cased name.
+   * @param attributes - Its attributes.
+   * @returns The element.
+   */
+  start(name, attributes) {
+    this.settle();
+    this.implyEnds(name);
+    if (!VOID.has(name) && this.open.length >= MAX_OPEN)
+      this.open.pop();
+    const parent = this.current();
+    const el = new HtmlElement(name, attributes, parent);
+    parent.children.push(el);
+    if (!VOID.has(name))
+      this.open.push(el);
+    return el;
+  }
+  /**
+   * Closes the nearest open element named `name`; ignored when none is open.
+   *
+   * @param name - The lower-cased name.
+   */
+  end(name) {
+    for (let i = this.open.length - 1; i > 0; i--) {
+      if (this.open[i]?.name === name) {
+        this.settle();
+        this.open.length = i;
+        return;
+      }
+    }
+  }
+};
+function parseHtml(html) {
+  const tree = new TreeBuilder();
+  const n = html.length;
+  let i = 0;
+  let textStart = 0;
+  const flush = (end) => {
+    if (end > textStart)
+      tree.text(decodeHtmlEntities(html.slice(textStart, end)));
+  };
+  const pastGt = (from) => {
+    const gt = html.indexOf(">", from);
+    return gt < 0 ? n : gt + 1;
+  };
+  while (i < n) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0)
+      break;
+    i = lt;
+    const next = html[i + 1];
+    if (html.startsWith("<!--", i)) {
+      flush(i);
+      const close = html.indexOf("-->", i + 4);
+      i = close < 0 ? n : close + 3;
+      textStart = i;
+    } else if (next === "!" || next === "?") {
+      flush(i);
+      i = pastGt(i + 2);
+      textStart = i;
+    } else if (next === "/") {
+      flush(i);
+      if (isAsciiLetter(html[i + 2])) {
+        let j = i + 2;
+        while (j < n && !SPACE.has(html[j] ?? "") && html[j] !== "/" && html[j] !== ">")
+          j++;
+        const name = asciiLower2(html.slice(i + 2, j));
+        const end = html.indexOf(">", j);
+        if (end < 0) {
+          i = n;
+        } else {
+          tree.end(name);
+          i = end + 1;
+        }
+      } else {
+        i = pastGt(i + 2);
+      }
+      textStart = i;
+    } else if (isAsciiLetter(next)) {
+      const tag = readStartTag(html, i + 1);
+      if (tag === void 0) {
+        flush(i);
+        i = n;
+        textStart = n;
+        break;
+      }
+      flush(i);
+      tree.start(tag.name, tag.attributes);
+      i = tag.end;
+      textStart = i;
+      if (RAW_TEXT.has(tag.name) && !VOID.has(tag.name)) {
+        const close = rawTextEnd(html, i, tag.name);
+        const raw = html.slice(i, close);
+        tree.text(RCDATA.has(tag.name) ? decodeHtmlEntities(raw) : raw);
+        tree.end(tag.name);
+        i = close < n ? pastGt(close) : n;
+        textStart = i;
+      }
+    } else {
+      i++;
+    }
+  }
+  flush(n);
+  tree.settle();
+  return tree.root;
+}
+function rawTextEnd(html, from, name) {
+  let at = html.indexOf("</", from);
+  while (at >= 0) {
+    const after = html[at + 2 + name.length];
+    if (asciiLower2(html.slice(at + 2, at + 2 + name.length)) === name && (after === void 0 || after === ">" || after === "/" || SPACE.has(after))) {
+      return at;
+    }
+    at = html.indexOf("</", at + 2);
+  }
+  return html.length;
+}
+function readStartTag(html, from) {
+  const n = html.length;
+  let i = from;
+  while (i < n && !SPACE.has(html[i] ?? "") && html[i] !== "/" && html[i] !== ">")
+    i++;
+  const name = asciiLower2(html.slice(from, i));
+  const attributes = /* @__PURE__ */ new Map();
+  for (; ; ) {
+    while (i < n && (SPACE.has(html[i] ?? "") || html[i] === "/"))
+      i++;
+    if (i >= n)
+      return void 0;
+    if (html[i] === ">")
+      return { name, attributes, end: i + 1 };
+    const nameStart = i;
+    i++;
+    while (i < n && !SPACE.has(html[i] ?? "") && html[i] !== "/" && html[i] !== ">" && html[i] !== "=") {
+      i++;
+    }
+    const attr = asciiLower2(html.slice(nameStart, i));
+    let j = i;
+    while (j < n && SPACE.has(html[j] ?? ""))
+      j++;
+    let value = "";
+    if (html[j] === "=") {
+      j++;
+      while (j < n && SPACE.has(html[j] ?? ""))
+        j++;
+      const quote = html[j];
+      if (quote === '"' || quote === "'") {
+        const close = html.indexOf(quote, j + 1);
+        if (close < 0)
+          return void 0;
+        value = html.slice(j + 1, close);
+        i = close + 1;
+      } else {
+        const start = j;
+        while (j < n && !SPACE.has(html[j] ?? "") && html[j] !== ">")
+          j++;
+        value = html.slice(start, j);
+        i = j;
+      }
+    }
+    if (!attributes.has(attr))
+      attributes.set(attr, decodeHtmlEntities(value));
+  }
+}
+var Selector = class {
+  /** Each comma-separated alternative's steps, left to right. */
+  alternatives;
+  /**
+   * Wraps parsed alternatives.
+   *
+   * @param alternatives - The steps of each alternative.
+   */
+  constructor(alternatives) {
+    this.alternatives = alternatives;
+  }
+  /**
+   * Whether `el` matches any alternative.
+   *
+   * @param el - The element.
+   * @returns Whether it matches.
+   */
+  matches(el) {
+    return this.alternatives.some((steps) => matchesFrom(el, steps, steps.length - 1));
+  }
+};
+function matchesFrom(el, steps, at) {
+  const step = steps[at];
+  if (step === void 0 || !matchesCompound(el, step.compound))
+    return false;
+  if (at === 0)
+    return true;
+  if (step.combinator === "child") {
+    const parent = el.parent;
+    return parent !== null && parent.name !== "#document" && matchesFrom(parent, steps, at - 1);
+  }
+  for (let up = el.parent; up !== null && up.name !== "#document"; up = up.parent) {
+    if (matchesFrom(up, steps, at - 1))
+      return true;
+  }
+  return false;
+}
+function matchesCompound(el, c) {
+  if (c.tag !== void 0 && el.name !== c.tag)
+    return false;
+  if (c.classes.length > 0) {
+    const have = el.classes();
+    if (!c.classes.every((cls) => have.includes(cls)))
+      return false;
+  }
+  if (c.ids.some((id) => el.attr("id") !== id))
+    return false;
+  return c.attrs.every((test) => {
+    const value = el.attributes.get(test.name);
+    if (value === void 0)
+      return false;
+    switch (test.op) {
+      case "exists":
+        return true;
+      case "=":
+        return value === test.value;
+      case "*=":
+        return test.value !== "" && value.includes(test.value);
+      case "^=":
+        return test.value !== "" && value.startsWith(test.value);
+      case "$=":
+        return test.value !== "" && value.endsWith(test.value);
+      case "~=":
+        return splitSpace(value).includes(test.value);
+    }
+  });
+}
+function isNameChar(ch) {
+  return /^[A-Za-z0-9_-]$/.test(ch) || ch.charCodeAt(0) >= 128;
+}
+function parseSelector(text2) {
+  const chars = [...text2];
+  let i = 0;
+  const fail = (why) => {
+    throw new SyntaxError(`selector ${JSON.stringify(text2)}: ${why}`);
+  };
+  const skipSpace = () => {
+    const start = i;
+    while (i < chars.length && SPACE.has(chars[i] ?? ""))
+      i++;
+    return i > start;
+  };
+  const name = () => {
+    let out = "";
+    while (i < chars.length) {
+      const ch = chars[i] ?? "";
+      if (ch === "\\") {
+        const escaped = chars[i + 1];
+        if (escaped === void 0)
+          fail("a trailing backslash");
+        out += escaped;
+        i += 2;
+      } else if (isNameChar(ch)) {
+        out += ch;
+        i++;
+      } else
+        break;
+    }
+    if (out === "")
+      fail(`a name expected at ${i}`);
+    return out;
+  };
+  const attrTest = () => {
+    i++;
+    skipSpace();
+    const attr = asciiLower2(name());
+    skipSpace();
+    if (chars[i] === "]") {
+      i++;
+      return { name: attr, op: "exists", value: "" };
+    }
+    let op;
+    const two = (chars[i] ?? "") + (chars[i + 1] ?? "");
+    if (["*=", "^=", "$=", "~="].includes(two)) {
+      op = two;
+      i += 2;
+    } else if (chars[i] === "=") {
+      op = "=";
+      i++;
+    } else {
+      return fail(`an attribute operator expected at ${i}`);
+    }
+    skipSpace();
+    let value;
+    const quote = chars[i];
+    if (quote === '"' || quote === "'") {
+      i++;
+      value = "";
+      while (i < chars.length && chars[i] !== quote) {
+        if (chars[i] === "\\" && i + 1 < chars.length)
+          i++;
+        value += chars[i] ?? "";
+        i++;
+      }
+      if (i >= chars.length)
+        fail("an unterminated string");
+      i++;
+    } else {
+      value = name();
+    }
+    skipSpace();
+    if (chars[i] !== "]")
+      fail(`\`]\` expected at ${i}`);
+    i++;
+    return { name: attr, op, value };
+  };
+  const compound = () => {
+    let tag;
+    const classes = [];
+    const ids = [];
+    const attrs = [];
+    let any = false;
+    if (chars[i] === "*") {
+      i++;
+      any = true;
+    } else if (i < chars.length && isNameChar(chars[i] ?? "")) {
+      tag = asciiLower2(name());
+      any = true;
+    }
+    for (; ; ) {
+      const ch = chars[i];
+      if (ch === ".") {
+        i++;
+        classes.push(name());
+      } else if (ch === "#") {
+        i++;
+        ids.push(name());
+      } else if (ch === "[") {
+        attrs.push(attrTest());
+      } else
+        break;
+      any = true;
+    }
+    if (!any)
+      fail(`a selector expected at ${i}`);
+    return { tag, classes, ids, attrs };
+  };
+  const alternatives = [];
+  let steps = [];
+  let combinator;
+  skipSpace();
+  for (; ; ) {
+    steps.push({ compound: compound(), combinator });
+    const spaced = skipSpace();
+    const ch = chars[i];
+    if (ch === void 0)
+      break;
+    if (ch === ",") {
+      i++;
+      alternatives.push(steps);
+      steps = [];
+      combinator = void 0;
+      skipSpace();
+      continue;
+    }
+    if (ch === ">") {
+      i++;
+      skipSpace();
+      combinator = "child";
+    } else if (spaced) {
+      combinator = "descendant";
+    } else {
+      fail(`unexpected ${JSON.stringify(ch)} at ${i}`);
+    }
+  }
+  alternatives.push(steps);
+  return new Selector(alternatives);
+}
+
 // dist/stream-copy.js
 var STREAM_COPY_COMMAND = "stream_copy";
 var HEX_DIGITS = "0123456789abcdef";
@@ -19337,6 +20001,7 @@ export {
   GUEST_RECEIPT_STUB_SUFFIX,
   GUEST_RECEIPT_WRAP_PREFIX,
   GUEST_REPLAY_PAYLOAD_MAX_BYTES,
+  HtmlElement,
   IngressEntrypoint,
   InvokeError,
   JobController,
@@ -19383,6 +20048,7 @@ export {
   STREAM_COPY_COMMAND,
   STREAM_FRAME_TARGET_BYTES,
   ScanDelta,
+  Selector,
   Source,
   StorageEntrypoint,
   StorefrontEntrypoint,
@@ -19438,7 +20104,9 @@ export {
   packEmbeddingVectors,
   parseDbValue,
   parseHostKey,
+  parseHtml,
   parseQueueCursor,
+  parseSelector,
   parseTcpAddress,
   provisioned,
   queueBatchResults,

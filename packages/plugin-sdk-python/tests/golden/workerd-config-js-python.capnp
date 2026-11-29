@@ -44,6 +44,7 @@ const pluginWorker :Workerd.Worker = (
     (name = "bookclerk_plugin_sdk/tcp.py", pythonModule = embed ".bookclerk/sdk-tcp.py"),
     (name = "bookclerk_plugin_sdk/fetch_stream.py", pythonModule = embed ".bookclerk/sdk-fetch-stream.py"),
     (name = "bookclerk_plugin_sdk/storefront.py", pythonModule = embed ".bookclerk/sdk-storefront.py"),
+    (name = "bookclerk_plugin_sdk/html_tree.py", pythonModule = embed ".bookclerk/sdk-html-tree.py"),
     (name = "bookclerk_plugin_sdk/__init__.py", pythonModule = embed ".bookclerk/sdk-init.py"),
     (name = "bookclerk_plugin_sdk/workerd.py", pythonModule = embed ".bookclerk/sdk-workerd.py")
   ],

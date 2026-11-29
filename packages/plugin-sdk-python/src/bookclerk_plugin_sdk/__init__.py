@@ -18,6 +18,7 @@ from ``crates/bookclerk-plugin-abi/schema/plugin.capnp`` — the single ABI
 source of truth.
 """
 
+from . import storefront
 from ._abi import PLUGIN_ERROR_CODES, PRODUCT_API_VERSION
 from .abi import (
     Brand,
@@ -65,7 +66,6 @@ from .db_value import (
     write_chunks_operation_id,
 )
 from .limits import LimitExceeded, limit_exceeded_message, parse_limit_exceeded
-from . import storefront
 from .scan_page import (
     SCAN_DELTA_RETENTION_SECONDS,
     SCAN_STATE_BINDING,

@@ -24,6 +24,7 @@ paths = [
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/plugin_migration.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/scan_page.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/storefront.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/html_tree.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/object_store.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/tcp.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/fetch_stream.py",
@@ -580,6 +581,12 @@ checks = ["plugin_sdk_abi", "python_sdk"]
 # `test:fetch-stream` and the Python SDK's `test_fetch_stream.py`; no crate
 # reads them.
 paths = ["fuzz/corpus/fetch_answer/**"]
+checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
+# The store-page seeds (`html_parse`) are replayed and mutated by the TS
+# SDK's `test:html` and the Python SDK's `test_html.py`; no crate reads them.
+paths = ["fuzz/corpus/html_parse/**"]
 checks = ["plugin_sdk_abi", "python_sdk"]
 
 [[check_input]]

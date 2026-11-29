@@ -409,6 +409,8 @@ export {
   seriesEntries,
   splitDisplayNames,
 } from "./storefront.js";
+export { HtmlElement, Selector, parseHtml, parseSelector } from "./html.js";
+export type { HtmlNode, HtmlText } from "./html.js";
 export { STREAM_COPY_COMMAND, streamCopy, streamCopyCommitToken } from "./stream-copy.js";
 export type { StreamCopySpec } from "./stream-copy.js";
 export {

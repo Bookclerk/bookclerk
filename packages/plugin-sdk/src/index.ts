@@ -113,6 +113,8 @@ export {
   seriesEntries,
   splitDisplayNames,
 } from "./storefront.js";
+export { HtmlElement, Selector, parseHtml, parseSelector } from "./html.js";
+export type { HtmlNode, HtmlText } from "./html.js";
 export {
   MAX_TCP_FRAME_PAYLOAD,
   MAX_TLS_FAILURE_REASON_BYTES,

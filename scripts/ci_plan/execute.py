@@ -1161,6 +1161,7 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             "test:db-stream",
             "test:scan-page",
             "test:storefront",
+            "test:html",
             "test:stream-copy",
             "test:fetch-stream",
             "test:object-store",

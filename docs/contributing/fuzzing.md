@@ -2587,6 +2587,31 @@ offsets and validators; `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
   file name names the step it must take (`body-*`, `skip-*`, `empty-*`,
   `fail-*`), and the random runs must reach all four.
 
+### Plugin SDK store pages
+
+Guests that scrape a store's HTML read it with the SDKs' HTML reader:
+`parseHtml` and `parseSelector` in `packages/plugin-sdk/src/html.ts`, and
+their line-by-line port `parse_html` and `parse_selector` in the Python
+SDK's `html_tree.py`. Both read the page sans-IO and never throw on it.
+`packages/plugin-sdk/scripts/test-html.mjs` (`npm run test:html`, in the
+`plugin_sdk_abi` check) and `packages/plugin-sdk-python/tests/test_html_tree.py`
+check the shared vectors in
+`packages/plugin-sdk/scripts/fixtures/html-select-vectors.json`, then replay
+`fuzz/corpus/html_parse/` and run seeded mutations of it (inserted tags,
+comments, references and quotes, deleted runs and replaced bytes);
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+- Oracle: every node's parent is the element that lists it, void elements
+  hold nothing, text runs are never empty or adjacent, and tag and
+  attribute names hold no ASCII capitals. Writing the tree back out (text
+  escaped, attributes quoted, every element closed) and reading it again
+  gives the same tree. A single-compound selector built from the page
+  selects exactly the elements an independent check of tag, class and
+  attribute picks, in document order, and a selector list selects each
+  element once, in document order. Pages nested 200,000 deep, and patterns
+  that would rescan the open elements or re-copy a text run on every tag,
+  parse in linear time.
+
 ## Still to add
 
 These are tracked in the fuzzing ADR's follow-ups:
