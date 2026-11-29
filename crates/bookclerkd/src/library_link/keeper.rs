@@ -198,6 +198,81 @@ fn account_refresh_lock(key: &(String, String)) -> Arc<tokio::sync::Mutex<()>> {
     }
 }
 
+/// How waiting for one refresh ended.
+enum RefreshWait {
+    /// The storefront answered within the wait (or just as it ended).
+    Answered(Result<Option<bookclerk_source::CredentialRefresh>, bookclerk_source::SourceError>),
+    /// The wait gave up and the refresh is still running; it records its
+    /// own outcome when it ends.
+    StillRunning,
+}
+
+/// Works out when to look at a kept account again after a refresh, and
+/// what to record in its backoff, logging the result.
+///
+/// # Arguments
+///
+/// * `library_id` - the joined library, for the log lines.
+/// * `key` - the account as `(plugin_key, account_id)`.
+/// * `wanted` - whether the library asked for this refresh.
+/// * `now` - when the refresh was started.
+/// * `now_unix_ms` - the same moment as UTC Unix milliseconds.
+/// * `waited` - how waiting for the refresh ended.
+///
+/// # Returns
+///
+/// The next check, and the backoff outcome to record: `Some(Some(until))`
+/// after a failure, `Some(None)` after an answer, `None` while the refresh
+/// is still running (it records its own outcome).
+fn settle(
+    library_id: &str,
+    key: &(String, String),
+    wanted: bool,
+    now: Instant,
+    now_unix_ms: u64,
+    waited: RefreshWait,
+) -> (Instant, Option<Option<Instant>>) {
+    let (plugin_key, account_id) = (key.0.as_str(), key.1.as_str());
+    match waited {
+        RefreshWait::Answered(Ok(Some(done))) => {
+            if done.refreshed {
+                tracing::info!(
+                    library_id,
+                    plugin_key,
+                    account_id,
+                    asked = wanted,
+                    "refreshed a kept store sign-in ahead of the library"
+                );
+            }
+            (
+                next_check(now, now_unix_ms, done.valid_until_unix_ms),
+                Some(None),
+            )
+        }
+        RefreshWait::Answered(Ok(None)) => (now + REFRESH_RECHECK, Some(None)),
+        RefreshWait::Answered(Err(err)) => {
+            tracing::warn!(
+                library_id,
+                plugin_key,
+                account_id,
+                error = %err,
+                "could not refresh a kept store sign-in; trying again later"
+            );
+            let until = now + REFRESH_RECHECK;
+            (until, Some(Some(until)))
+        }
+        RefreshWait::StillRunning => {
+            tracing::warn!(
+                library_id,
+                plugin_key,
+                account_id,
+                "refreshing a kept store sign-in is taking long; its result is stored when it finishes"
+            );
+            (now + REFRESH_RECHECK, None)
+        }
+    }
+}
+
 /// When a kept account refreshed (or found fresh) at `now` is next due a
 /// check: [`REFRESH_AHEAD`] before its token expires at `valid_until`
 /// (UTC Unix ms), or [`REFRESH_RECHECK`] from now when the store did not
@@ -545,61 +620,22 @@ impl SignInPusher {
             }
         });
         let mut answer = answer;
-        let refreshed = match tokio::time::timeout(REFRESH_TIMEOUT, &mut answer).await {
-            Ok(Ok(refreshed)) => Ok(refreshed),
+        let waited = match tokio::time::timeout(REFRESH_TIMEOUT, &mut answer).await {
+            Ok(Ok(refreshed)) => RefreshWait::Answered(refreshed),
             // The task ended without answering: it panicked.
-            Ok(Err(_)) => Ok(Err(bookclerk_source::SourceError::Other(anyhow::anyhow!(
-                "the refresh task ended without an answer"
-            )))),
-            Err(elapsed) => match last_answer(&mut answer) {
-                Some(refreshed) => Ok(refreshed),
+            Ok(Err(_)) => RefreshWait::Answered(Err(bookclerk_source::SourceError::Other(
+                anyhow::anyhow!("the refresh task ended without an answer"),
+            ))),
+            Err(_) => match last_answer(&mut answer) {
+                Some(refreshed) => RefreshWait::Answered(refreshed),
                 None => {
                     self.schedule.left_running(key.clone(), task);
-                    Err(elapsed)
+                    RefreshWait::StillRunning
                 }
             },
         };
         let now_unix_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
-        // A refresh left running records its own outcome when it ends.
-        let outcome = match &refreshed {
-            Ok(Err(_)) => Some(Some(now + REFRESH_RECHECK)),
-            Ok(Ok(_)) => Some(None),
-            Err(_) => None,
-        };
-        let next = match refreshed {
-            Ok(Ok(Some(done))) => {
-                if done.refreshed {
-                    tracing::info!(
-                        library_id = %self.library_id,
-                        %plugin_key,
-                        account_id,
-                        asked = wanted,
-                        "refreshed a kept store sign-in ahead of the library"
-                    );
-                }
-                next_check(now, now_unix_ms, done.valid_until_unix_ms)
-            }
-            Ok(Ok(None)) => now + REFRESH_RECHECK,
-            Ok(Err(err)) => {
-                tracing::warn!(
-                    library_id = %self.library_id,
-                    %plugin_key,
-                    account_id,
-                    error = %err,
-                    "could not refresh a kept store sign-in; trying again later"
-                );
-                now + REFRESH_RECHECK
-            }
-            Err(_) => {
-                tracing::warn!(
-                    library_id = %self.library_id,
-                    %plugin_key,
-                    account_id,
-                    "refreshing a kept store sign-in is taking long; its result is stored when it finishes"
-                );
-                now + REFRESH_RECHECK
-            }
-        };
+        let (next, outcome) = settle(&self.library_id, key, wanted, now, now_unix_ms, waited);
         self.schedule.set(key.clone(), next);
         if let Some(failed_until) = outcome {
             self.schedule.record_outcome(key, failed_until);
@@ -697,6 +733,45 @@ mod tests {
         assert!(!schedule.backing_off(&key, now + REFRESH_RECHECK));
         record_failure(&shared, &key, None);
         assert!(!schedule.backing_off(&key, now));
+    }
+
+    #[test]
+    fn a_settled_refresh_sets_the_next_check_and_the_backoff() {
+        let key = ("audible".to_owned(), "a1".to_owned());
+        let now = Instant::now();
+        let now_ms = 1_000_000;
+        let refreshed = |valid| {
+            RefreshWait::Answered(Ok(Some(bookclerk_source::CredentialRefresh {
+                refreshed: true,
+                valid_until_unix_ms: valid,
+            })))
+        };
+        let (next, outcome) = settle("lib", &key, true, now, now_ms, refreshed(None));
+        assert_eq!((next, outcome), (next_check(now, now_ms, None), Some(None)));
+        let (next, outcome) = settle("lib", &key, false, now, now_ms, refreshed(Some(0)));
+        assert_eq!(
+            (next, outcome),
+            (next_check(now, now_ms, Some(0)), Some(None))
+        );
+        let (next, outcome) = settle(
+            "lib",
+            &key,
+            false,
+            now,
+            now_ms,
+            RefreshWait::Answered(Ok(None)),
+        );
+        assert_eq!((next, outcome), (now + REFRESH_RECHECK, Some(None)));
+        let failed = RefreshWait::Answered(Err(bookclerk_source::SourceError::Other(
+            anyhow::anyhow!("no"),
+        )));
+        let (next, outcome) = settle("lib", &key, false, now, now_ms, failed);
+        assert_eq!(
+            (next, outcome),
+            (now + REFRESH_RECHECK, Some(Some(now + REFRESH_RECHECK)))
+        );
+        let (next, outcome) = settle("lib", &key, false, now, now_ms, RefreshWait::StillRunning);
+        assert_eq!((next, outcome), (now + REFRESH_RECHECK, None));
     }
 
     #[test]
