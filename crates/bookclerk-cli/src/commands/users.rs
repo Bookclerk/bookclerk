@@ -446,6 +446,12 @@ async fn run_recovery(
                 after = Some(last.user_id);
                 all.extend(page);
             }
+            // A recovery whose account changed role since it started waits
+            // for an approval: its wait was computed for the old role.
+            for r in &mut all {
+                let role = store.get_user(r.user_id).await?.map(|user| user.role);
+                r.completes_at = role.and_then(|role| r.completes_at_for(role));
+            }
             let rows: Vec<_> = all
                 .iter()
                 .map(|r| {

@@ -144,7 +144,10 @@ codes can still get back in, from a
    with a verified address is told too.
 3. The recovery completes when an administrator approves it, or on its
    own once the library's wait for the patron's role is over: 3 days for
-   Members and 7 for Administrators and Owners by default.
+   Members and 7 for Administrators and Owners by default. The wait is
+   the one for the role the account had when the recovery started: if
+   the account changes role meanwhile, the wait no longer completes it,
+   and it waits for an approval instead.
 4. Completing sets the chosen password, removes the account's
    authenticator app, passkeys and recovery codes, signs every device
    out and mails a notice. The patron signs in and sets up a new second
@@ -174,7 +177,9 @@ the rules for granting roles: the operator or an elevated Owner for an
 Owner, an Owner for Administrators and Members, and an Administrator
 (with member management on) for Members. Nobody approves their own. An
 approval or refusal applies only to the recovery you reviewed: if the
-patron started a new one meanwhile, the list asks you to look again. Approve only once you have
+patron started a new one meanwhile, the list asks you to look again.
+Whether you may act is checked against the account's role when you
+approve or refuse, not when you loaded the list. Approve only once you have
 confirmed it is them, for example in person or by phone.
 
 **The wait.** The operator or an Owner sets the two waits in

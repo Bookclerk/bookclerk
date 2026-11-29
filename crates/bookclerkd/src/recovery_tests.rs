@@ -533,7 +533,7 @@ async fn the_sweep_completes_due_recoveries_and_a_sign_in_cancels_one() {
         .unwrap();
         let hash = bookclerk_library::hash_password(&recovered_password()).unwrap();
         assert!(library
-            .start_recovery(&token, user, &hash, Some(past), past)
+            .start_recovery(&token, user, UserRole::Member, &hash, Some(past), past)
             .await
             .unwrap());
     }
@@ -575,7 +575,14 @@ async fn the_sweep_mails_a_notice_a_day() {
     .unwrap();
     let now = Utc::now();
     assert!(library
-        .start_recovery(&token, user, "hash", Some(now + Duration::days(3)), now)
+        .start_recovery(
+            &token,
+            user,
+            UserRole::Member,
+            "hash",
+            Some(now + Duration::days(3)),
+            now
+        )
         .await
         .unwrap());
     // Started outside the route, so no notice went yet: the sweep sends

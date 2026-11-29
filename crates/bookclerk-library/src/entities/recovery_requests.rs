@@ -16,6 +16,11 @@ pub struct Model {
     /// The verified address the reset link went to; notices go there and
     /// the recovery completes only while the user still has it, verified.
     pub email: String,
+    /// The account's role when the recovery started (`owner`,
+    /// `administrator` or `member`), which `completes_at` was computed
+    /// for; the wait completes the recovery only while the account still
+    /// has it.
+    pub role: String,
     /// RFC 3339 time the recovery started.
     pub started_at: String,
     /// RFC 3339 time delayed recovery completes it; `None` while only an

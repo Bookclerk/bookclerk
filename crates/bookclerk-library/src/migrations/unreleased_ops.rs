@@ -2507,8 +2507,10 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // approves or, for delayed recovery, at `completes_at` (empty while
     // only an administrator can complete it). `email` is the verified
     // address the reset link went to; the recovery's notices go there and
-    // it completes only while the user still has it, verified.
-    // `owners_alerted_at` records that the other Owners were told (empty
+    // it completes only while the user still has it, verified. `role` is
+    // the role `completes_at` was computed for: the wait completes it only
+    // while the account still has that role, so a role change since leaves
+    // it to an administrator's approval. `owners_alerted_at` records that the other Owners were told (empty
     // until then, so a failed alert is sent again), and `alert_claimed_at`
     // the sweep that is telling them.
     MigrationOp::Schema(
@@ -2516,6 +2518,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         user_id INTEGER PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         password_hash TEXT NOT NULL,
         email TEXT NOT NULL,
+        role TEXT NOT NULL,
         started_at TEXT NOT NULL,
         completes_at TEXT,
         last_notice_at TEXT,

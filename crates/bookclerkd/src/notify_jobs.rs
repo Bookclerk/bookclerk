@@ -1286,6 +1286,7 @@ mod tests {
             .start_recovery(
                 &reset,
                 user_id,
+                bookclerk_library::UserRole::Member,
                 "hash",
                 Some(now + chrono::Duration::days(3)),
                 now

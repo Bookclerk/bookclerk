@@ -69484,7 +69484,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When it becomes due to complete on its own. From then on a sweep\n(they run every minute, up to 100 due recoveries each) may\ncomplete it, while the account is enabled and still has the\nverified address the recovery started from; it may stay pending\nafter this time. `null` while only an approval completes it.",
+            "description": "When it becomes due to complete on its own. From then on a sweep\n(they run every minute, up to 100 due recoveries each) may\ncomplete it, while the account is enabled and still has the\nverified address the recovery started from; it may stay pending\nafter this time. `null` while only an approval completes it,\nincluding when the account changed role since the recovery\nstarted: its wait was computed for the old role, so it then waits\nfor an approval.",
             "example": "2026-11-29T09:30:00Z"
           },
           "actionable": {

@@ -133,7 +133,10 @@ pub(crate) struct PendingRecovery {
     /// (they run every minute, up to 100 due recoveries each) may
     /// complete it, while the account is enabled and still has the
     /// verified address the recovery started from; it may stay pending
-    /// after this time. `null` while only an approval completes it.
+    /// after this time. `null` while only an approval completes it,
+    /// including when the account changed role since the recovery
+    /// started: its wait was computed for the old role, so it then waits
+    /// for an approval.
     #[schema(example = "2026-11-29T09:30:00Z")]
     completes_at: Option<DateTime<Utc>>,
     /// Whether the caller may approve or refuse it: the provisioning rules
@@ -241,8 +244,8 @@ fn cancel_throttle_key(client: &str) -> String {
 }
 
 /// Mails the notice a recovery sends when it starts or a day passes, with
-/// its cancel link, to the patron, taken by one sweeper only. A failure is
-/// logged; the next day's sweep sends the next notice.
+/// its cancel link, to the patron, taken by one sweeper only. A notice
+/// that could not be queued is given back, so the next sweep sends it.
 ///
 /// # Arguments
 ///
@@ -255,8 +258,9 @@ pub(crate) async fn send_notices(
     library: &LibraryStore,
     request: &RecoveryRequest,
 ) {
+    let now = Utc::now();
     match library
-        .take_recovery_notice(request.user_id, request.started_at, Utc::now())
+        .take_recovery_notice(request.user_id, request.started_at, now)
         .await
     {
         Ok(true) => {
@@ -274,6 +278,12 @@ pub(crate) async fn send_notices(
                     user_id = request.user_id,
                     "could not queue a recovery notice"
                 );
+                if let Err(err) = library
+                    .release_recovery_notice(request.user_id, request.started_at, now)
+                    .await
+                {
+                    warn!(user_id = request.user_id, error = %err, "could not give back a recovery notice");
+                }
             }
         }
         Ok(false) => {}
@@ -629,13 +639,14 @@ pub(crate) async fn get_recoveries(
         let Ok(Some(user)) = library.get_user(request.user_id).await else {
             continue;
         };
+        let completes_at = request.completes_at_for(user.role);
         recoveries.push(PendingRecovery {
             user_id: request.user_id,
             display_name: user.display_name.clone(),
             role: user.role.as_str().to_owned(),
             email: request.email,
             started_at: request.started_at,
-            completes_at: request.completes_at,
+            completes_at,
             actionable: may_manage && actor.can_provision_target(user.role, user.id),
         });
     }

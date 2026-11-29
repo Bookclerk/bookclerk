@@ -162,7 +162,7 @@ async fn a_recovery_starts_only_from_a_working_link_and_completes_when_due_under
         let plain_link = reset_link(&store, plain, "kim@example.com").await;
         assert!(
             !store
-                .start_recovery(&plain_link, plain, &hash, None, now)
+                .start_recovery(&plain_link, plain, UserRole::Member, &hash, None, now)
                 .await
                 .unwrap(),
             "{name}: a recovery started without a second factor"
@@ -177,13 +177,22 @@ async fn a_recovery_starts_only_from_a_working_link_and_completes_when_due_under
         let link = reset_link(&store, user, "lee@example.com").await;
         // The link is checked for its own account.
         assert!(!store
-            .start_recovery(&link, plain, &hash, None, now)
+            .start_recovery(&link, plain, UserRole::Member, &hash, None, now)
             .await
             .unwrap());
+        // A role changed since the delay was computed starts nothing, and
+        // the link stays usable.
+        assert!(
+            !store
+                .start_recovery(&link, user, UserRole::Owner, &hash, None, now)
+                .await
+                .unwrap(),
+            "{name}: a recovery started for a role the account no longer has"
+        );
         let due = now + Duration::days(3);
         assert!(
             store
-                .start_recovery(&link, user, &hash, Some(due), now)
+                .start_recovery(&link, user, UserRole::Member, &hash, Some(due), now)
                 .await
                 .unwrap(),
             "{name}"
@@ -196,7 +205,7 @@ async fn a_recovery_starts_only_from_a_working_link_and_completes_when_due_under
             .unwrap()
             .is_none());
         assert!(!store
-            .start_recovery(&link, user, &hash, Some(due), now)
+            .start_recovery(&link, user, UserRole::Member, &hash, Some(due), now)
             .await
             .unwrap());
         assert!(store.get_user_password_hash(user).await.unwrap().is_none());
@@ -289,7 +298,7 @@ async fn approval_completes_at_once_and_waits_for_nothing_under_every_profile() 
         let link = reset_link(&store, user, "ada@example.com").await;
         // Delayed recovery off: only an approval completes it.
         assert!(store
-            .start_recovery(&link, user, &hash, None, now)
+            .start_recovery(&link, user, UserRole::Administrator, &hash, None, now)
             .await
             .unwrap());
         let far = now + Duration::days(365);
@@ -393,7 +402,14 @@ async fn cancel_links_sign_in_resets_and_denials_end_a_recovery_under_every_prof
         let start = || async {
             let link = reset_link(&store, user, "lee@example.com").await;
             assert!(store
-                .start_recovery(&link, user, &hash, Some(now + Duration::days(3)), now)
+                .start_recovery(
+                    &link,
+                    user,
+                    UserRole::Member,
+                    &hash,
+                    Some(now + Duration::days(3)),
+                    now
+                )
                 .await
                 .unwrap());
         };
@@ -502,7 +518,14 @@ async fn one_sweeper_takes_each_daily_notice_under_every_profile() {
         let hash = crate::hash_password(&fresh_password()).expect("hash");
         let link = reset_link(&store, user, "lee@example.com").await;
         assert!(store
-            .start_recovery(&link, user, &hash, Some(now + Duration::days(3)), now)
+            .start_recovery(
+                &link,
+                user,
+                UserRole::Member,
+                &hash,
+                Some(now + Duration::days(3)),
+                now
+            )
             .await
             .unwrap());
         let pending = store.recoveries_due_a_notice(now, 10).await.unwrap();
@@ -524,6 +547,25 @@ async fn one_sweeper_takes_each_daily_notice_under_every_profile() {
             .await
             .unwrap()
             .is_empty());
+        // A notice that could not be queued is given back and due again;
+        // a stale claim gives nothing back.
+        assert!(!store
+            .release_recovery_notice(user, started, now - Duration::seconds(1))
+            .await
+            .unwrap());
+        assert!(store
+            .release_recovery_notice(user, started, now)
+            .await
+            .unwrap());
+        assert_eq!(
+            store.recoveries_due_a_notice(now, 10).await.unwrap().len(),
+            1,
+            "{name}: a given-back notice is not due"
+        );
+        assert!(store
+            .take_recovery_notice(user, started, now)
+            .await
+            .unwrap());
         let tomorrow = now + Duration::hours(25);
         assert_eq!(
             store
@@ -554,7 +596,7 @@ async fn deleting_a_user_drops_their_recovery_under_every_profile() {
         let hash = crate::hash_password(&fresh_password()).expect("hash");
         let link = reset_link(&store, user, "lee@example.com").await;
         assert!(store
-            .start_recovery(&link, user, &hash, Some(now), now)
+            .start_recovery(&link, user, UserRole::Member, &hash, Some(now), now)
             .await
             .unwrap());
         let cancel = cancel_link(&store, user, "lee@example.com").await;
@@ -577,8 +619,9 @@ async fn recoveries_that_can_no_longer_complete_never_fill_the_due_batch_under_e
         let hash = crate::hash_password(&fresh_password()).expect("hash");
         let mut started = Vec::new();
         for (email, minutes) in [
-            ("off@example.com", 30),
-            ("moved@example.com", 20),
+            ("off@example.com", 40),
+            ("moved@example.com", 30),
+            ("promoted@example.com", 20),
             ("ok@example.com", 10),
         ] {
             let user = verified_user(&store, UserRole::Member, email).await;
@@ -589,12 +632,12 @@ async fn recoveries_that_can_no_longer_complete_never_fill_the_due_batch_under_e
             let link = reset_link(&store, user, email).await;
             let due = now - Duration::minutes(minutes);
             assert!(store
-                .start_recovery(&link, user, &hash, Some(due), now)
+                .start_recovery(&link, user, UserRole::Member, &hash, Some(due), now)
                 .await
                 .unwrap());
             started.push(user);
         }
-        let [off, moved, ok] = started[..] else {
+        let [off, moved, promoted, ok] = started[..] else {
             unreachable!()
         };
         store
@@ -605,8 +648,13 @@ async fn recoveries_that_can_no_longer_complete_never_fill_the_due_batch_under_e
             .set_user_email(moved, Some("elsewhere@example.com"))
             .await
             .unwrap();
-        // The two oldest can no longer complete; a batch of one still
-        // reaches the recovery that can.
+        // A Member's wait does not complete an account promoted since.
+        store
+            .set_user_role(promoted, UserRole::Owner)
+            .await
+            .unwrap();
+        // The three oldest can no longer complete on their own; a batch of
+        // one still reaches the recovery that can.
         assert_eq!(
             store.due_recoveries(now, 1).await.unwrap(),
             vec![ok],
@@ -615,6 +663,19 @@ async fn recoveries_that_can_no_longer_complete_never_fill_the_due_batch_under_e
         // The stale ones stay for an administrator to refuse.
         assert!(store.recovery_request(off).await.unwrap().is_some());
         assert!(store.recovery_request(moved).await.unwrap().is_some());
+        // The promoted account's recovery waits for an approval instead.
+        assert!(
+            store
+                .complete_recovery(promoted, &RecoveryCompletion::Delay, now)
+                .await
+                .unwrap()
+                .is_none(),
+            "{name}: a Member's wait completed an Owner's recovery"
+        );
+        let pending = store.recovery_request(promoted).await.unwrap().unwrap();
+        assert_eq!(pending.started_as, UserRole::Member);
+        assert!(pending.completes_at.is_some());
+        assert_eq!(pending.completes_at_for(UserRole::Owner), None);
     }
 }
 
@@ -632,7 +693,7 @@ async fn refusals_apply_only_to_the_reviewed_recovery_under_every_profile() {
         let hash = crate::hash_password(&fresh_password()).expect("hash");
         let link = reset_link(&store, user, "lee@example.com").await;
         assert!(store
-            .start_recovery(&link, user, &hash, None, now)
+            .start_recovery(&link, user, UserRole::Member, &hash, None, now)
             .await
             .unwrap());
         let started = store
@@ -762,7 +823,7 @@ async fn owner_alerts_are_claimed_once_and_retried_until_sent_under_every_profil
         let hash = crate::hash_password(&fresh_password()).expect("hash");
         let link = reset_link(&store, user, "ada@example.com").await;
         assert!(store
-            .start_recovery(&link, user, &hash, None, now)
+            .start_recovery(&link, user, UserRole::Administrator, &hash, None, now)
             .await
             .unwrap());
         let started = store

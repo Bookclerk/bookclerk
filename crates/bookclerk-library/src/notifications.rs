@@ -1081,11 +1081,31 @@ pub struct RecoveryRequest {
     pub user_id: i64,
     /// The verified address the reset link went to, where its notices go.
     pub email: String,
+    /// The account's role when it started, which `completes_at` was
+    /// computed for.
+    pub started_as: crate::UserRole,
     /// When it started.
     pub started_at: DateTime<Utc>,
-    /// When delayed recovery completes it; `None` while only an
-    /// administrator's approval can.
+    /// When delayed recovery completes it, while the account still has
+    /// the role it started as; `None` while only an administrator's
+    /// approval can. [`Self::completes_at_for`] gives the time that holds
+    /// for the account's current role.
     pub completes_at: Option<DateTime<Utc>>,
+}
+
+impl RecoveryRequest {
+    /// When delayed recovery completes it for an account that now has
+    /// `role`: [`Self::completes_at`] while that is the role it started
+    /// as, otherwise `None`, because a recovery whose account changed
+    /// role waits for an administrator's approval.
+    #[must_use]
+    pub fn completes_at_for(&self, role: crate::UserRole) -> Option<DateTime<Utc>> {
+        if role == self.started_as {
+            self.completes_at
+        } else {
+            None
+        }
+    }
 }
 
 /// Who ended a pending recovery without completing it, as the audit row

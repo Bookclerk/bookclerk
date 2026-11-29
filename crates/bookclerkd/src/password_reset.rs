@@ -799,7 +799,14 @@ pub(crate) async fn post_password_reset_recovery(
     let now = Utc::now();
     let completes_at = policy.delay_for(user.role).map(|delay| now + delay);
     match library
-        .start_recovery(&recovery.token, user.id, &hash, completes_at, now)
+        .start_recovery(
+            &recovery.token,
+            user.id,
+            user.role,
+            &hash,
+            completes_at,
+            now,
+        )
         .await
     {
         Ok(true) => {}

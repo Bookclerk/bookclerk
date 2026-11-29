@@ -53,6 +53,9 @@ fn request(row: recovery_requests::Model) -> RecoveryRequest {
     };
     RecoveryRequest {
         user_id: row.user_id,
+        // An unknown stored role reads as the strictest, so it never
+        // matches a Member's shorter wait.
+        started_as: UserRole::parse(&row.role).unwrap_or(UserRole::Owner),
         started_at: parse(&row.started_at).unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
         completes_at: row.completes_at.as_deref().and_then(parse),
         email: row.email,
@@ -274,13 +277,15 @@ impl LibraryStore {
     /// The first statement claims the link as
     /// [`Self::redeem_password_reset`] does: only while it is unexpired,
     /// for `user_id`, still names the account's verified address, the
-    /// account is not disabled and it still has a second factor. When the
-    /// claim matches nothing, nothing changes.
+    /// account is not disabled, still has `role` and still has a second
+    /// factor. When the claim matches nothing, nothing changes.
     ///
     /// # Arguments
     ///
     /// * `token` - The link's token.
     /// * `user_id` - The account the link was checked for.
+    /// * `role` - The account's role that `completes_at` was computed
+    ///   from; a recovery does not start when the role changed since.
     /// * `password_hash` - The new password's Argon2id hash, applied when
     ///   the recovery completes.
     /// * `completes_at` - When delayed recovery completes it; `None` when
@@ -299,6 +304,7 @@ impl LibraryStore {
         &self,
         token: &PasswordResetToken,
         user_id: i64,
+        role: crate::UserRole,
         password_hash: &str,
         completes_at: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
@@ -326,7 +332,8 @@ impl LibraryStore {
                      WHERE token_hash = ? AND user_id = ? AND expires_at > ? \
                      AND EXISTS (SELECT 1 FROM users WHERE users.id = password_resets.user_id \
                      AND users.email = password_resets.email \
-                     AND users.email_verified_at IS NOT NULL AND users.status <> 'disabled') \
+                     AND users.email_verified_at IS NOT NULL AND users.status <> 'disabled' \
+                     AND users.role = ?) \
                      AND {HAS_SECOND_FACTOR}"
                 ),
                 vec![
@@ -334,6 +341,7 @@ impl LibraryStore {
                     batch::text(&token_hash),
                     batch::int(user_id),
                     batch::text(&now_text),
+                    batch::text(role.as_str()),
                     batch::int(user_id),
                 ],
             ),
@@ -346,13 +354,14 @@ impl LibraryStore {
                 vec![batch::int(user_id)],
             ),
             batch::exec(
-                "INSERT INTO recovery_requests (user_id, password_hash, email, started_at, \
-                 completes_at, last_notice_at) \
-                 SELECT ?, ?, email, ?, ?, NULL FROM password_resets \
+                "INSERT INTO recovery_requests (user_id, password_hash, email, role, \
+                 started_at, completes_at, last_notice_at) \
+                 SELECT ?, ?, email, ?, ?, ?, NULL FROM password_resets \
                  WHERE token_hash = ? AND expires_at = ?",
                 vec![
                     batch::int(user_id),
                     batch::text(password_hash),
+                    batch::text(role.as_str()),
                     batch::text(&now_text),
                     batch::text_opt(completes.as_deref()),
                     batch::text(&token_hash),
@@ -473,9 +482,10 @@ impl LibraryStore {
     }
 
     /// Recoveries whose wait is over and that can still complete, oldest
-    /// first: the account is enabled and still has, verified, the address
-    /// the recovery started from. One that can no longer complete stays
-    /// for an administrator to refuse, and is left out here so it never
+    /// first: the account is enabled, still has, verified, the address
+    /// the recovery started from, and still has the role it started as.
+    /// One that can no longer complete this way stays for an administrator
+    /// to approve or refuse, and is left out here so it never
     /// fills the batch ahead of the ones that can.
     ///
     /// # Errors
@@ -500,6 +510,10 @@ impl LibraryStore {
                 .and_where(
                     Expr::col((users::Entity, users::Column::Status))
                         .ne(UserStatus::Disabled.as_str()),
+                )
+                .and_where(
+                    Expr::col((users::Entity, users::Column::Role))
+                        .equals((recovery_requests::Entity, recovery_requests::Column::Role)),
                 )
                 .to_owned()
         };
@@ -577,6 +591,50 @@ impl LibraryStore {
                         batch::int(user_id),
                         batch::text(&started_at.to_rfc3339()),
                         batch::text(&cutoff),
+                    ],
+                )],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) == 1)
+    }
+
+    /// Gives back a notice taken with [`Self::take_recovery_notice`] that
+    /// could not be queued, so the next sweep sends it rather than waiting
+    /// a day: moves the last notice back one [`RECOVERY_NOTICE_INTERVAL`]
+    /// from `claimed_at`, only while the recovery still started at
+    /// `started_at` and the claim is still `claimed_at`.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The user recovering.
+    /// * `started_at` - When the recovery the notice was taken for started.
+    /// * `claimed_at` - The `now` the notice was taken with.
+    ///
+    /// # Returns
+    ///
+    /// Whether the claim was given back; `false` when the recovery ended,
+    /// restarted or a later sweep took the notice since.
+    ///
+    /// # Errors
+    ///
+    /// An error when the write fails.
+    pub async fn release_recovery_notice(
+        &self,
+        user_id: i64,
+        started_at: DateTime<Utc>,
+        claimed_at: DateTime<Utc>,
+    ) -> Result<bool> {
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-notice-release-{}", uuid::Uuid::new_v4()),
+                vec![batch::exec(
+                    "UPDATE recovery_requests SET last_notice_at = ? \
+                     WHERE user_id = ? AND started_at = ? AND last_notice_at = ?",
+                    vec![
+                        batch::text(&(claimed_at - RECOVERY_NOTICE_INTERVAL).to_rfc3339()),
+                        batch::int(user_id),
+                        batch::text(&started_at.to_rfc3339()),
+                        batch::text(&claimed_at.to_rfc3339()),
                     ],
                 )],
             ))
@@ -952,7 +1010,8 @@ impl LibraryStore {
     ///
     /// The first statement claims the recovery, only while it still holds
     /// the password hash read for it, the user still has its address
-    /// verified and is not disabled, and either its wait is over or it was
+    /// verified and is not disabled, and either its wait is over and the
+    /// account still has the role it started as, or it was
     /// approved: then only while it is the recovery the approver reviewed
     /// (the same `started_at`) and the account still has the role the
     /// approval was checked against. Every later write is guarded by that claim, and the
@@ -988,7 +1047,9 @@ impl LibraryStore {
         let now_text = now.to_rfc3339();
         let (when_sql, mut claim_params) = match how {
             RecoveryCompletion::Delay => (
-                " AND completes_at IS NOT NULL AND completes_at <= ?",
+                " AND completes_at IS NOT NULL AND completes_at <= ? \
+                 AND EXISTS (SELECT 1 FROM users WHERE users.id = recovery_requests.user_id \
+                 AND users.role = recovery_requests.role)",
                 vec![batch::text(&now_text)],
             ),
             RecoveryCompletion::Approved {
