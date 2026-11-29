@@ -109,9 +109,7 @@ jobs:
 
       - name: Install capnproto
         if: steps.diff.outputs.rust == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       # Its own cache: mutant builds cap lints and build incrementally, so
       # CI's `debug` cache would not match.

@@ -42,6 +42,7 @@ LANES_OUTPUT = "lanes"
 FAIL_FAST_JOB = "merge-queue-fail-fast"
 # Checks out the OSV remediation workflow's sealed lockfile bump.
 PRIVATE_HEAD_ACTION = "./.github/actions/osv-remediation-head"
+CAPNPROTO_ACTION = "./.github/actions/install-capnproto"
 # The gate of a step that compiles another job's check on a build-only push.
 HOSTED_BUILD_IF = "env.CI_BUILD_ONLY == 'true' && runner.os == 'Windows' && needs.plan.outputs.check_%s == 'true'"
 # Picks a pull request run's slot for CodeQL's short languages by its run
@@ -325,7 +326,11 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIs(job["strategy"]["fail-fast"], False)
         self.assertEqual(job["strategy"]["matrix"], {"os": "${{ fromJSON(needs.plan.outputs.os_matrix) }}"})
         steps = job["steps"]
-        capnp = {s.get("if") for s in steps if "capnp" in s.get("run", "") and "ci-exec.py" not in s.get("run", "")}
+        capnp = {
+            s.get("if")
+            for s in steps
+            if s.get("uses") == CAPNPROTO_ACTION or ("capnp" in s.get("run", "") and "ci-exec.py" not in s.get("run", ""))
+        }
         self.assertEqual(
             capnp,
             {f"runner.os == '{os}' && env.CI_SAVED_CACHE_CURRENT != 'true'" for os in ("Linux", "Windows")},
@@ -819,17 +824,36 @@ class WorkflowContractTests(unittest.TestCase):
                     )
 
     def test_actions_are_pinned(self) -> None:
+        local = (PRIVATE_HEAD_ACTION, CAPNPROTO_ACTION)
         for name, job in self.jobs.items():
             for step in job.get("steps", []):
                 uses = step.get("uses")
-                if uses == PRIVATE_HEAD_ACTION:
+                if uses in local:
                     continue
                 if uses:
                     self.assertRegex(uses, r"@[0-9a-f]{40}$", f"{name}: {uses}")
-        action = yaml.safe_load((REPO / PRIVATE_HEAD_ACTION / "action.yml").read_text(encoding="utf-8"))
-        for step in action["runs"]["steps"]:
-            if "uses" in step:
-                self.assertRegex(step["uses"], r"@[0-9a-f]{40}$", PRIVATE_HEAD_ACTION)
+        for path in local:
+            action = yaml.safe_load((REPO / path / "action.yml").read_text(encoding="utf-8"))
+            for step in action["runs"]["steps"]:
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"@[0-9a-f]{40}$", path)
+
+    def test_linux_capnproto_comes_from_the_shared_action(self) -> None:
+        """An Ubuntu archive outage must not fail a job that main's cached packages can serve."""
+        for workflow in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+            text = workflow.read_text(encoding="utf-8")
+            self.assertNotRegex(
+                text,
+                r"apt-get install -y --no-install-recommends capnproto\n",
+                f"{workflow.name}: install capnproto alone through {CAPNPROTO_ACTION}",
+            )
+        action = yaml.safe_load((REPO / CAPNPROTO_ACTION / "action.yml").read_text(encoding="utf-8"))
+        steps = {step["name"]: step for step in action["runs"]["steps"]}
+        save = steps["Save the packages for this week"]
+        self.assertIn("github.ref == 'refs/heads/main'", save["if"])
+        self.assertIn("github.event_name != 'pull_request'", save["if"])
+        self.assertIn("github.event_name != 'pull_request_target'", save["if"])
+        self.assertIn("Acquire::Retries=", steps["Install capnproto"]["run"])
 
     # --- OSV remediation runs (workflow_call with private-head) -------------
 

@@ -459,9 +459,7 @@ jobs:
 
       - name: Install capnproto
         if: needs.plan.outputs.check_needs_cargo == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       # Build-only main push: the dependency cache key covers Cargo.lock, the
       # manifests, the toolchain and the CI env, not this repository's
@@ -648,9 +646,7 @@ jobs:
           tool: cargo-llvm-cov@0.9.1
 
       - name: Install capnproto
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       # A full-suite coverage build plus a partial cache restore once ran
       # merge groups out of space on runners with about 20 GiB free. Drop the
@@ -962,9 +958,7 @@ jobs:
         run: python3 scripts/tool_versions.py prune-rust
 
       - name: Install capnproto
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -1057,9 +1051,7 @@ jobs:
           cache-dependency-path: ui/package-lock.json
 
       - name: Install capnproto
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       # Build-only main push: the dependency cache key covers Cargo.lock, the
       # manifests, the toolchain and the CI env, not this repository's
@@ -1292,9 +1284,7 @@ jobs:
 
       - name: Install capnproto (Linux)
         if: runner.os == 'Linux' && env.CI_SAVED_CACHE_CURRENT != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       # FFmpeg's `configure` for the media worker's decoders runs under the
       # runner's MSYS2, which has no `make` until it is added
@@ -1668,9 +1658,7 @@ jobs:
         run: python3 scripts/tool_versions.py prune-rust
 
       - name: Install capnproto
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
