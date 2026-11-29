@@ -32,7 +32,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A pending recovery for `id`. */
+/**
+ * A pending recovery as the library lists it.
+ *
+ * @param id - The recovering user's id.
+ * @returns The list entry.
+ */
 function pending(id: number) {
   return {
     user_id: id,
