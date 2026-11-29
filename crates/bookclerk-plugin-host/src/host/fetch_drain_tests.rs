@@ -454,3 +454,42 @@ async fn a_dropped_drain_leaves_a_prefix_and_writes_nothing_after() {
     let offered = drain.prepare().unwrap();
     assert_eq!(offered[0].offset, u64::try_from(held.len()).unwrap());
 }
+
+/// A file the guest starts over frees the bytes held of it, so they are not
+/// charged twice; one still too big for the budget is discarded, so the
+/// next attempt does not hold its stale bytes.
+#[tokio::test]
+async fn restarted_files_are_credited_and_refused_ones_go() {
+    let cache = tempfile::tempdir().unwrap();
+    let resume = cache.path().join("resume");
+    let unbounded = FetchDrain::new(&options(cache.path(), Some(&resume), None, None));
+    unbounded.prepare().unwrap();
+    assert!(
+        resume.join(MANIFEST).exists(),
+        "prepare marks the folder in use"
+    );
+    let (reader, _) = Chunks::new(&[b"123456"], true);
+    let mut held = streamed("whole", 0, reader);
+    held.size = Some(10);
+    unbounded.drain(&mut [held], &[]).await.unwrap_err();
+
+    // 6 held bytes plus a 4-byte budget: a 9-byte restart fits.
+    let bounded = FetchDrain::new(&options(cache.path(), Some(&resume), Some(4), None));
+    let offered = bounded.prepare().unwrap();
+    let mut again = stream("whole", 0, b"abcdefghi");
+    again.size = Some(9);
+    bounded.drain(&mut [again], &offered).await.unwrap();
+    assert_eq!(
+        std::fs::read(bounded.path_of("whole")).unwrap(),
+        b"abcdefghi"
+    );
+
+    // 9 held bytes plus 4: a 14-byte restart does not, and the file goes.
+    let offered = bounded.prepare().unwrap();
+    let mut big = stream("whole", 0, b"");
+    big.size = Some(14);
+    let err = bounded.drain(&mut [big], &offered).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
+    assert!(!bounded.path_of("whole").exists());
+    assert!(bounded.prepare().unwrap().is_empty());
+}

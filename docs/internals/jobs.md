@@ -592,15 +592,24 @@ libraries scan` ([Libraries and branch nodes](../server/branches.md)).
   and the host writes them into the title's resume folder
   (`{cache}/acquire-resume/<title>`), charging each byte against the
   remaining quota as it arrives. What an earlier attempt left there counts
-  as used, and the next attempt offers it back to the guest so the files
-  resume instead of starting over. The folder goes once the title is
-  stored, and any folder no attempt has touched for a day goes at the next
-  fetch (see [the guest jail](guest-jail.md#why-fetched-files-stream-back-instead-of-being-shared-on-disk)).
+  as used, counted for every job whatever its reservations, and the next
+  attempt offers it back to the guest so the files resume instead of
+  starting over; a file the guest starts over frees what was held of it.
+  The folder goes once the title is stored, and any folder no attempt has
+  touched for a day goes at the next fetch (see
+  [the guest jail](guest-jail.md#why-fetched-files-stream-back-instead-of-being-shared-on-disk)).
+  While the guest's `fetchTitle` runs, before it streams anything, the host
+  also measures the guest's own scratch (its `TMPDIR`), where a storefront
+  may download and unpack the title first: what it gains during the call
+  counts against the same remaining quota, and a stopped call has what it
+  added there removed.
 - Cancelling an acquire job, or losing its fence, stops the store fetch in
   flight, not only the work between titles. The job's cancel flag reaches
-  the guest's `fetchTitle` call and the drain of its files, which the host
-  drops together on the plugin's own thread; the job then fails or is
-  cancelled as usual, and no write to the resume folder is still in flight.
+  the guest's `fetchTitle` call and then the drain of its files, each
+  dropped on the plugin's own thread; the job then fails or is cancelled as
+  usual, and no write to the resume folder is still in flight. Credentials
+  the guest refreshed during the call are kept even when the drain is
+  cancelled.
   A branch running a library's acquire passes the job's cancel flag the
   same way.
 
