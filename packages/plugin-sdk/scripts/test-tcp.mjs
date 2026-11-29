@@ -277,6 +277,7 @@ function scriptedRelay(source) {
 }
 
 const READY = [1, 0, 0];
+const CLOSED = [3, 0, 0];
 const frame = (s) => [...encodeDataFrames(text(s))];
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -375,6 +376,41 @@ await test("an upgrade with a plain read still waiting settles", async () => {
   assert.equal((await pending).done, true);
 });
 
+await test("TLS closed ends secure reads cleanly; a cut session fails them", async () => {
+  for (const [ending, clean] of [
+    [CLOSED, true],
+    [[], false],
+  ]) {
+    const { plain, state } = await toGoAhead();
+    const secure = plain.startTls();
+    await tick();
+    state.send([...READY, ...frame("250 reply\r\n"), ...ending]);
+    state.end();
+    const reader = secure.readable.getReader();
+    assert.equal(decode((await reader.read()).value), "250 reply\r\n");
+    if (clean) assert.equal((await reader.read()).done, true);
+    else await assert.rejects(reader.read(), /without close_notify; the reply may be truncated/);
+  }
+});
+
+await test("the testkit server ends TLS cleanly on close and can cut instead", async () => {
+  for (const cut of [false, true]) {
+    const connect = createTestConnect({
+      async serve(conn) {
+        await conn.waitForTls();
+        await conn.write("bye\n");
+        if (cut) await conn.cut();
+      },
+    });
+    const socket = connect("db.example.com:5432", { secureTransport: "on" });
+    await socket.opened;
+    const reader = socket.readable.getReader();
+    assert.equal(decode((await reader.read()).value), "bye\n");
+    if (cut) await assert.rejects(reader.read(), /truncated/);
+    else assert.equal((await reader.read()).done, true);
+  }
+});
+
 await test("the end of the connection before TLS ready fails the upgrade", async () => {
   const { plain, state } = await toGoAhead();
   const secure = plain.startTls();
@@ -427,11 +463,11 @@ await test("closing the writable half-closes, and a stale socket's close does no
   await sw.close();
   assert.ok(state.writerClosed, "the relay sees the plugin's EOF");
   assert.ok(!state.rawClosed);
-  state.send(frame("221 bye\r\n"));
+  state.send([...frame("221 bye\r\n"), ...CLOSED]);
   const sr = secure.readable.getReader();
   assert.equal(decode((await sr.read()).value), "221 bye\r\n");
   state.end();
-  assert.equal((await sr.read()).done, true);
+  assert.equal((await sr.read()).done, true, "TLS closed is a clean end");
   await secure.close();
   assert.ok(state.rawClosed);
 });
@@ -450,21 +486,30 @@ await test("random relay answers to an upgrade match the state machine's rules",
     return seed % n;
   };
   for (let round = 0; round < 300; round++) {
-    const events = Array.from({ length: rand(5) }, () => ["data", "ready", "failed"][rand(3)]);
+    const kinds = ["data", "ready", "failed", "closed"];
+    const events = Array.from({ length: rand(6) }, () => kinds[rand(4)]);
     const bytes = events.flatMap((kind, i) =>
-      kind === "data" ? frame(`d${i}`) : kind === "ready" ? READY : [2, 0, 1, 120],
+      kind === "data"
+        ? frame(`d${i}`)
+        : kind === "ready"
+          ? READY
+          : kind === "closed"
+            ? CLOSED
+            : [2, 0, 1, 120],
     );
     // Oracle: the first answer decides the upgrade; after ready, data
-    // frames are the secure stream until another answer (unasked) or the end.
+    // frames are the secure stream. TLS closed ends it cleanly; another
+    // answer (unasked) or the transport ending first is an error.
     const first = events[0];
     const want = [];
-    let tail = "end";
+    let tail = "error";
     if (first === "ready") {
       for (let i = 1; i < events.length; i++) {
-        if (events[i] !== "data") {
-          tail = "error";
+        if (events[i] === "closed") {
+          tail = "end";
           break;
         }
+        if (events[i] !== "data") break;
         want.push(`d${i}`);
       }
     }
@@ -503,6 +548,8 @@ await test("random relay answers to an upgrade match the state machine's rules",
       assert.match(outcome, /sent data while TLS was starting/, label);
     } else if (first === "failed") {
       assert.match(outcome, /TLS handshake failed/, label);
+    } else if (first === "closed") {
+      assert.match(outcome, /TLS closed unasked/, label);
     } else {
       assert.match(outcome, /closed before TLS was ready/, label);
     }
@@ -516,17 +563,28 @@ await test("the frame codec matches the relay's layout", async () => {
   const d = new RelayFrameDecoder();
   d.push(Uint8Array.of(0, 0, 2, 104));
   assert.equal(d.next(), null);
-  d.push(Uint8Array.of(105, 1, 0, 0, 2, 0, 2, 110, 111));
+  d.push(Uint8Array.of(105, 1, 0, 0, 2, 0, 2, 110, 111, 3, 0, 0));
   assert.deepEqual(d.next(), { kind: "data", bytes: Uint8Array.of(104, 105) });
   assert.deepEqual(d.next(), { kind: "tlsReady" });
   assert.deepEqual(d.next(), { kind: "tlsFailed", reason: "no" });
+  assert.deepEqual(d.next(), { kind: "tlsClosed" });
   assert.equal(d.next(), null);
+  // A frame delivered a byte at a time arrives whole.
+  const big = encodeDataFrames(new Uint8Array(MAX_TCP_FRAME_PAYLOAD).fill(7));
+  const slow = new RelayFrameDecoder();
+  for (let i = 0; i < big.length; i++) {
+    slow.push(big.subarray(i, i + 1));
+    if (i < big.length - 1) assert.equal(slow.next(), null);
+  }
+  assert.equal(slow.next().bytes.length, MAX_TCP_FRAME_PAYLOAD);
+  assert.equal(slow.buffered, 0);
   for (const bad of [
     [0, 0, 0],
     [0, 0x40, 0x01],
     [1, 0, 1],
     [2, 0x02, 0x01],
-    [3, 0, 0],
+    [3, 0, 1],
+    [4, 0, 0],
   ]) {
     const decoder = new RelayFrameDecoder();
     decoder.push(Uint8Array.from(bad));
@@ -542,7 +600,7 @@ await test("random frame streams decode like an independent reading", async () =
   };
   for (let round = 0; round < 3000; round++) {
     const bytes = Uint8Array.from({ length: rand(40) }, () =>
-      rand(4) === 0 ? rand(256) : [0, 1, 2, 0, 0, 3][rand(6)],
+      rand(4) === 0 ? rand(256) : [0, 1, 2, 0, 0, 3, 4][rand(7)],
     );
     // Reference: whole-buffer reading of the documented layout.
     const expected = [];
@@ -554,7 +612,8 @@ await test("random frame streams decode like an independent reading", async () =
       const ok =
         (kind === 0 && len >= 1 && len <= 16384) ||
         (kind === 1 && len === 0) ||
-        (kind === 2 && len <= 512);
+        (kind === 2 && len <= 512) ||
+        (kind === 3 && len === 0);
       if (!ok) {
         error = true;
         break;
@@ -580,6 +639,7 @@ await test("random frame streams decode like an independent reading", async () =
         if (!frame) break;
         if (frame.kind === "data") got.push([0, [...frame.bytes]]);
         else if (frame.kind === "tlsReady") got.push([1, []]);
+        else if (frame.kind === "tlsClosed") got.push([3, []]);
         else got.push([2, [...text(frame.reason)]]);
       }
     }

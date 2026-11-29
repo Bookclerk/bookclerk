@@ -9,9 +9,10 @@
 //! - granted destinations work (an HTTP fetch and a raw TCP socket), and an
 //!   ungranted port is refused for either;
 //! - the SDK's `connect()` reaches a server-first protocol on a framed
-//!   tunnel and `startTls()` makes the launcher's relay start a TLS handshake
-//!   with the server, whose self-signed certificate it then refuses (the
-//!   relay trusts Mozilla's roots only);
+//!   tunnel and `startTls()` makes the launcher's relay run a TLS handshake
+//!   with the server, whose self-signed certificate (valid for the dialed
+//!   address) it refuses as an unknown issuer, since the relay trusts
+//!   Mozilla's roots only;
 //! - on Linux, neither process holds an IP socket and both run under the
 //!   seccomp filter that refuses to create one.
 
@@ -250,11 +251,26 @@ async fn a_jailed_isolate_reaches_granted_hosts_only_through_the_host() {
     });
 
     // A server-first protocol that upgrades: greets, answers STARTTLS, then
-    // reports the first byte of the client's next flight (0x16 is a TLS
-    // handshake record, the relay's ClientHello).
+    // runs a real TLS handshake with a self-signed certificate valid for the
+    // address the plugin dialed, so the only thing wrong is its issuer. The
+    // handshake's outcome on the server side goes back to the test.
     let tls = TcpListener::bind("127.0.0.1:0").await.expect("tls bind");
     let tls_port = tls.local_addr().expect("addr").port();
-    let (hello_tx, hello_rx) = tokio::sync::oneshot::channel::<u8>();
+    let (handshake_tx, handshake_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    let issued = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).expect("cert");
+    let server_tls =
+        tokio_rustls::rustls::ServerConfig::builder_with_provider(bookclerk_tls::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![issued.cert.der().clone()],
+                tokio_rustls::rustls::pki_types::PrivateKeyDer::Pkcs8(
+                    issued.signing_key.serialize_der().into(),
+                ),
+            )
+            .expect("server config");
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_tls));
     tokio::spawn(async move {
         let Ok((mut stream, _)) = tls.accept().await else {
             return;
@@ -265,10 +281,8 @@ async fn a_jailed_isolate_reaches_granted_hosts_only_through_the_host() {
             return;
         }
         let _ = stream.write_all(b"220 go ahead\r\n").await;
-        let mut first = [0_u8; 1];
-        if stream.read_exact(&mut first).await.is_ok() {
-            let _ = hello_tx.send(first[0]);
-        }
+        let outcome = acceptor.accept(stream).await;
+        let _ = handshake_tx.send(outcome.map(drop).map_err(|err| err.to_string()));
     });
 
     let install = Install::new(http_port, echo_port, tls_port);
@@ -307,17 +321,22 @@ async fn a_jailed_isolate_reaches_granted_hosts_only_through_the_host() {
     assert_eq!((code, text.as_str()), (0, "ping then eof"), "half-close");
 
     // STARTTLS through the SDK: the plain exchange works, then the relay
-    // starts TLS with the server and refuses its certificate.
+    // runs the handshake and refuses the certificate because no trusted
+    // root issued it (the name matches the dialed address).
     let (code, text) = invoke(&session, "starttls", "port", &tls_port.to_string()).await;
     assert_ne!(code, 0, "a self-signed server must not verify: {text}");
     assert!(text.contains("TLS handshake failed"), "{text}");
-    let first = tokio::time::timeout(Duration::from_secs(10), hello_rx)
+    assert!(
+        text.contains("UnknownIssuer"),
+        "the refusal is certificate validation: {text}"
+    );
+    let server_side = tokio::time::timeout(Duration::from_secs(10), handshake_rx)
         .await
-        .expect("the relay started a handshake")
-        .expect("server saw the client's flight");
-    assert_eq!(
-        first, 0x16,
-        "the relay's first upgraded byte is a TLS handshake record"
+        .expect("the relay ran a handshake")
+        .expect("the server reported its outcome");
+    assert!(
+        server_side.is_err(),
+        "the relay must abort the handshake, not complete it"
     );
 
     // A port the grant does not name: the host refuses the tunnel.

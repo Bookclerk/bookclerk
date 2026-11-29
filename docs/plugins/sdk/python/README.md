@@ -226,12 +226,17 @@ sock = await connect(("smtp.example.com", 587), secure_transport="starttls")
 sock = await sock.start_tls()  # raises ConnectionError when the certificate doesn't verify
 ```
 
-`secure_transport="on"` starts in TLS.
+`secure_transport="on"` starts in TLS. After an upgrade, `read()` returns
+`None` only when the server ends TLS with `close_notify`; a connection that
+is cut instead raises `ConnectionError`, because the reply may be truncated.
+`close_write()` half-closes, and `start_tls()` refuses while another task's
+`read()` is still waiting for the server.
 
 In tests, `TestConnect` from `bookclerk_plugin_sdk.testkit` is a scripted
 server behind a fake relay that speaks the same frames: pass `fake.dial` as
 `connect(..., dial=fake.dial)` or call `fake.connect(...)`. `allows` refuses
-a grant, `tls_failure` fails a handshake, and `fake.dials` lists what the
+a grant, `tls_failure` fails a handshake, the server's `close()` ends TLS
+cleanly and `cut()` drops the connection, and `fake.dials` lists what the
 plugin opened. The TypeScript testkit's `createTestConnect` behaves the same
 way.
 

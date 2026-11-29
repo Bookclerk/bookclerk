@@ -33,7 +33,15 @@ bookclerk-plugin-host.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-sentencepiece.workspace = true
 bookclerk-workerd.workspace = true
+# The STARTTLS case's server: a self-signed certificate for the dialed
+# address, so the relay's refusal is certificate validation.
+bookclerk-tls.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 tempfile.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = [
+  "aws_lc_rs",
+  "tls12",
+] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = [

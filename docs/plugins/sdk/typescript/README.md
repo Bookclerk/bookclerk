@@ -280,12 +280,15 @@ await secure.opened; // rejects when the certificate doesn't verify
 ```
 
 `secureTransport: "on"` starts in TLS. A refused grant rejects `opened`
-with `network_not_granted`.
+with `network_not_granted`. After an upgrade, the readable ends cleanly only
+when the server ends TLS with `close_notify`; a connection that is cut
+instead errors the read, because the reply may be truncated.
 
 In tests, `createTestConnect` from `@bookclerk/plugin-sdk/testkit` stands in
 for `connect()`: a scripted server behind a fake relay that speaks the same
 frames, with `allows` to refuse a grant and `tlsFailure` to fail a
-handshake. `connect.dials` lists what the plugin opened.
+handshake. The server's `close()` ends TLS cleanly and `cut()` drops the
+connection instead. `connect.dials` lists what the plugin opened.
 
 ## Testing database code
 

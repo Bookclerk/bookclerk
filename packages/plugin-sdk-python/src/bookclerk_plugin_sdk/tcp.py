@@ -61,6 +61,7 @@ MAX_TLS_FAILURE_REASON_BYTES = 512
 _KIND_DATA = 0
 _KIND_TLS = 1
 _KIND_TLS_FAILED = 2
+_KIND_TLS_CLOSED = 3
 _HEADER_BYTES = 3
 
 SecureTransport = Literal["off", "on", "starttls"]
@@ -95,14 +96,19 @@ Dial = Callable[[str, int], Awaitable[RawSocket]]
 class RelayFrame:
     """One frame the relay sent."""
 
-    kind: Literal["data", "tls_ready", "tls_failed"]
+    kind: Literal["data", "tls_ready", "tls_failed", "tls_closed"]
     """What the frame is."""
     payload: bytes = b""
     """Server bytes for ``data``; the UTF-8 reason for ``tls_failed``."""
 
 
 class RelayFrameDecoder:
-    """Splits the relay's byte stream into :class:`RelayFrame`s (sans-IO)."""
+    """Splits the relay's byte stream into :class:`RelayFrame`s (sans-IO).
+
+    Appending and dropping consumed bytes from the front of a ``bytearray``
+    are both amortized constant time per byte in CPython, so delivery split
+    into small reads stays linear.
+    """
 
     def __init__(self) -> None:
         """A decoder with nothing buffered."""
@@ -143,6 +149,9 @@ class RelayFrameDecoder:
         elif kind == _KIND_TLS_FAILED:
             if length > MAX_TLS_FAILURE_REASON_BYTES:
                 raise ValueError(f"relay sent a TLS-failed reason of {length} bytes")
+        elif kind == _KIND_TLS_CLOSED:
+            if length != 0:
+                raise ValueError(f"relay sent a TLS-closed frame with {length} bytes")
         else:
             raise ValueError(f"relay sent unknown frame kind {kind}")
         if len(self._buf) < _HEADER_BYTES + length:
@@ -153,6 +162,8 @@ class RelayFrameDecoder:
             return RelayFrame("data", payload)
         if kind == _KIND_TLS:
             return RelayFrame("tls_ready")
+        if kind == _KIND_TLS_CLOSED:
+            return RelayFrame("tls_closed")
         return RelayFrame("tls_failed", payload)
 
 
@@ -223,6 +234,8 @@ class _Link:
         self.eof = False
         self.closed = False
         self.write_closed = False
+        self.tls_closed = False
+        """Whether the relay reported the server's authenticated end of TLS."""
         self.reads = asyncio.Lock()
         """Held by whoever reads ``raw``, so frames are taken in order."""
         self.generation = 0
@@ -321,22 +334,37 @@ class TcpSocket:
         """The next bytes from the server.
 
         Returns:
-            Plaintext bytes, or ``None`` once the server closed.
+            Plaintext bytes, or ``None`` once the server closed (after an
+            upgrade: once it ended TLS with ``close_notify``).
 
         Raises:
             RuntimeError: The socket upgraded or closed.
             ValueError: The relay sent a malformed or unexpected frame.
+            ConnectionError: After an upgrade, the connection ended without
+                ``close_notify``, so the reply may be truncated.
         """
         self._check_usable()
         if not self._framed:
             return await self._link.raw.read()
-        async with self._link.reads:
+        link = self._link
+        async with link.reads:
             self._check_usable()
+            if link.tls_closed:
+                return None
             frame = await self._next_frame()
+            if frame is not None and frame.kind == "tls_closed" and self.tls:
+                link.tls_closed = True
+                return None
         if frame is None:
+            if self.tls:
+                # Inside TLS only the relay's TLS-closed frame is a clean end.
+                await link.close()
+                raise ConnectionError(
+                    "the TLS session ended without close_notify; the reply may be truncated"
+                )
             return None
         if frame.kind != "data":
-            await self._link.close()
+            await link.close()
             raise ValueError(f"relay sent {frame.kind} unasked")
         return frame.payload
 
@@ -412,6 +440,8 @@ class TcpSocket:
                     if frame.kind == "tls_failed":
                         reason = frame.payload.decode("utf-8", "replace")
                         raise ConnectionError(f"TLS handshake failed: {reason}")
+                    if frame.kind == "tls_closed":
+                        raise ValueError("relay sent tls_closed unasked")
                     raise ValueError("the server sent data while TLS was starting")
         except BaseException:
             # A failed or cancelled upgrade leaves nothing to use.

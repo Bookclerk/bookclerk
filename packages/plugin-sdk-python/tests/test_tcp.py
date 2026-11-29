@@ -216,6 +216,7 @@ class ScriptedRaw:
 
 
 READY = bytes([1, 0, 0])
+CLOSED = bytes([3, 0, 0])
 
 
 async def scripted_go_ahead(greeting: bytes | None = None) -> tuple[ScriptedRaw, object]:
@@ -257,6 +258,37 @@ class TlsBoundaryTest(unittest.IsolatedAsyncioTestCase):
         secure = await sock.start_tls()
         self.assertEqual(await secure.read(), b"250 secure\r\n")
         self.assertEqual(bytes(raw.sent), encode_start_tls_frame())
+
+    async def test_tls_closed_ends_reads_and_a_cut_session_fails_them(self) -> None:
+        for ending, clean in ((CLOSED, True), (b"", False)):
+            raw, sock = await scripted_go_ahead()
+            raw.send(READY + encode_data_frames(b"250 reply\r\n") + ending)
+            raw.end()
+            secure = await sock.start_tls()
+            self.assertEqual(await secure.read(), b"250 reply\r\n")
+            if clean:
+                self.assertIsNone(await secure.read())
+            else:
+                with self.assertRaisesRegex(ConnectionError, "truncated"):
+                    await secure.read()
+
+    async def test_the_testkit_server_ends_tls_cleanly_or_cuts(self) -> None:
+        for cut in (False, True):
+
+            async def serve(conn: TestTcpConnection, cut: bool = cut) -> None:
+                await conn.wait_for_tls()
+                await conn.write("bye\n")
+                if cut:
+                    await conn.cut()
+
+            fake = TestConnect(serve)
+            sock = await fake.connect("db.example.com:5432", secure_transport="on")
+            self.assertEqual(await sock.read(), b"bye\n")
+            if cut:
+                with self.assertRaisesRegex(ConnectionError, "truncated"):
+                    await sock.read()
+            else:
+                self.assertIsNone(await sock.read())
 
     async def test_the_end_before_tls_ready_fails_the_upgrade(self) -> None:
         raw, sock = await scripted_go_ahead()
@@ -311,9 +343,10 @@ class TlsBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(raw.write_closed)
         with self.assertRaises(RuntimeError):
             await secure.write(b"more")
-        raw.send(encode_data_frames(b"221 bye\r\n"))
+        raw.send(encode_data_frames(b"221 bye\r\n") + CLOSED)
         self.assertEqual(await secure.read(), b"221 bye\r\n")
         raw.end()
+        self.assertIsNone(await secure.read())
         self.assertIsNone(await secure.read())
         await secure.close()
         self.assertTrue(raw.closed)
@@ -331,13 +364,11 @@ class TlsBoundaryTest(unittest.IsolatedAsyncioTestCase):
     async def test_random_relay_answers_follow_the_state_machine(self) -> None:
         rng = random.Random(11)
         for _ in range(300):
-            events = [rng.choice(["data", "ready", "failed"]) for _ in range(rng.randrange(5))]
+            kinds = ["data", "ready", "failed", "closed"]
+            events = [rng.choice(kinds) for _ in range(rng.randrange(6))]
+            encoded = {"ready": READY, "closed": CLOSED, "failed": bytes([2, 0, 1, 120])}
             stream = b"".join(
-                encode_data_frames(f"d{i}".encode())
-                if kind == "data"
-                else READY
-                if kind == "ready"
-                else bytes([2, 0, 1, 120])
+                encode_data_frames(f"d{i}".encode()) if kind == "data" else encoded[kind]
                 for i, kind in enumerate(events)
             )
             raw, sock = await scripted_go_ahead()
@@ -352,23 +383,28 @@ class TlsBoundaryTest(unittest.IsolatedAsyncioTestCase):
                 expected = {
                     "data": (ValueError, "sent data while TLS"),
                     "failed": (ConnectionError, "TLS handshake failed"),
+                    "closed": (ValueError, "tls_closed unasked"),
                     None: (ConnectionError, "closed before TLS"),
                 }[first]
                 with self.assertRaisesRegex(*expected, msg=repr(events)):
                     await sock.start_tls()
                 continue
             secure = await sock.start_tls()
-            want, tail_error = [], False
+            # After ready: data until TLS closed (a clean end); anything
+            # else, or the transport ending first, is an error.
+            want, tail_error = [], True
             for i, kind in enumerate(events[1:], start=1):
+                if kind == "closed":
+                    tail_error = False
+                    break
                 if kind != "data":
-                    tail_error = True
                     break
                 want.append(f"d{i}".encode())
             got, errored = [], False
             while True:
                 try:
                     chunk = await secure.read()
-                except ValueError:
+                except (ValueError, ConnectionError):
                     errored = True
                     break
                 if chunk is None:
@@ -386,12 +422,13 @@ class FrameCodecTest(unittest.TestCase):
         d = RelayFrameDecoder()
         d.push(bytes([0, 0, 2, 104]))
         self.assertIsNone(d.next())
-        d.push(bytes([105, 1, 0, 0, 2, 0, 2, 110, 111]))
+        d.push(bytes([105, 1, 0, 0, 2, 0, 2, 110, 111, 3, 0, 0]))
         self.assertEqual(d.next(), RelayFrame("data", b"hi"))
         self.assertEqual(d.next(), RelayFrame("tls_ready"))
         self.assertEqual(d.next(), RelayFrame("tls_failed", b"no"))
+        self.assertEqual(d.next(), RelayFrame("tls_closed"))
         self.assertIsNone(d.next())
-        for bad in ([0, 0, 0], [0, 0x40, 0x01], [1, 0, 1], [2, 0x02, 0x01], [3, 0, 0]):
+        for bad in ([0, 0, 0], [0, 0x40, 0x01], [1, 0, 1], [2, 0x02, 0x01], [3, 0, 1], [4, 0, 0]):
             decoder = RelayFrameDecoder()
             decoder.push(bytes(bad))
             with self.assertRaises(ValueError, msg=repr(bad)):
@@ -401,7 +438,7 @@ class FrameCodecTest(unittest.TestCase):
         rng = random.Random(7)
         for _ in range(3000):
             data = bytes(
-                rng.randrange(256) if rng.randrange(4) == 0 else rng.choice([0, 1, 2, 0, 0, 3])
+                rng.randrange(256) if rng.randrange(4) == 0 else rng.choice([0, 1, 2, 0, 0, 3, 4])
                 for _ in range(rng.randrange(40))
             )
             expected: list[tuple[int, bytes]] = []
@@ -414,6 +451,7 @@ class FrameCodecTest(unittest.TestCase):
                     (kind == 0 and 1 <= length <= 16384)
                     or (kind == 1 and length == 0)
                     or (kind == 2 and length <= 512)
+                    or (kind == 3 and length == 0)
                 )
                 if not ok:
                     error = True
@@ -426,7 +464,7 @@ class FrameCodecTest(unittest.TestCase):
             got: list[tuple[int, bytes]] = []
             threw = False
             step = 1 + rng.randrange(5)
-            kinds = {"data": 0, "tls_ready": 1, "tls_failed": 2}
+            kinds = {"data": 0, "tls_ready": 1, "tls_failed": 2, "tls_closed": 3}
             for i in range(0, len(data), step):
                 decoder.push(data[i : i + step])
                 try:

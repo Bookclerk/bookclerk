@@ -21,12 +21,16 @@
 //! | relay to plugin | `0` data | 1 to [`MAX_FRAME_PAYLOAD`] bytes from the server |
 //! | relay to plugin | `1` TLS ready | empty |
 //! | relay to plugin | `2` TLS failed | UTF-8 reason, at most [`MAX_FAILURE_REASON_BYTES`] |
+//! | relay to plugin | `3` TLS closed | empty |
 //!
 //! Data frames carry plaintext: before the upgrade the bytes on the wire, and
 //! after it the bytes inside the TLS session, which the relay originates with
 //! the server name the plugin dialed and Mozilla's roots. A tunnel upgrades at
 //! most once. Anything else (an unknown kind, a bad length, a second start)
-//! ends the tunnel.
+//! ends the tunnel. TLS closed means the server ended the session with an
+//! authenticated `close_notify`; a TLS tunnel that ends without it was cut
+//! short, and the SDKs fail the plugin's read instead of reporting a clean
+//! end of stream.
 //!
 //! The decoder is sans-IO ([`FrameDecoder`]) so the `egress_starttls_frames`
 //! fuzz target and the unit tests drive the same code the relay runs.
@@ -54,6 +58,9 @@ const KIND_DATA: u8 = 0;
 const KIND_TLS: u8 = 1;
 /// Frame kind byte for TLS failed (relay to plugin).
 const KIND_TLS_FAILED: u8 = 2;
+/// Frame kind byte for TLS closed (relay to plugin): the server ended the
+/// TLS session with an authenticated `close_notify`.
+const KIND_TLS_CLOSED: u8 = 3;
 
 /// One frame the plugin sent the relay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,13 +101,17 @@ impl std::error::Error for FrameError {}
 
 /// Splits the plugin's byte stream into [`ClientFrame`]s.
 ///
-/// Holds at most one partial frame: [`FrameDecoder::next_frame`] consumes
-/// each complete frame as soon as it is pushed, so the buffer never grows
-/// past one frame plus the bytes of one read.
+/// Holds at most one partial frame plus the bytes of one read:
+/// [`FrameDecoder::next_frame`] consumes each complete frame by moving a
+/// read cursor, and [`FrameDecoder::push`] drops the consumed prefix once
+/// before appending, so each byte is copied a bounded number of times
+/// however the frames are split.
 #[derive(Debug, Default)]
 pub struct FrameDecoder {
-    /// Bytes received and not yet consumed as a frame.
+    /// Bytes received; those before `start` are consumed.
     buf: Vec<u8>,
+    /// Offset of the first unconsumed byte in `buf`.
+    start: usize,
 }
 
 impl FrameDecoder {
@@ -116,13 +127,17 @@ impl FrameDecoder {
     ///
     /// * `bytes` - The next bytes, in order.
     pub fn push(&mut self, bytes: &[u8]) {
+        if self.start > 0 {
+            self.buf.drain(..self.start);
+            self.start = 0;
+        }
         self.buf.extend_from_slice(bytes);
     }
 
     /// Bytes buffered that do not yet make a whole frame.
     #[must_use]
     pub fn buffered(&self) -> usize {
-        self.buf.len()
+        self.buf.len() - self.start
     }
 
     /// Takes the next complete frame, if one is buffered.
@@ -137,7 +152,8 @@ impl FrameDecoder {
     /// [`FrameError`] as soon as the header shows the frame is malformed,
     /// before its payload arrives; the tunnel must then end.
     pub fn next_frame(&mut self) -> Result<Option<ClientFrame>, FrameError> {
-        let Some(header) = self.buf.get(..FRAME_HEADER_BYTES) else {
+        let rest = &self.buf[self.start..];
+        let Some(header) = rest.get(..FRAME_HEADER_BYTES) else {
             return Ok(None);
         };
         let kind = header[0];
@@ -152,16 +168,20 @@ impl FrameDecoder {
             other => return Err(FrameError::UnknownKind(other)),
         }
         let end = FRAME_HEADER_BYTES + len;
-        if self.buf.len() < end {
+        let Some(payload) = rest.get(FRAME_HEADER_BYTES..end) else {
             return Ok(None);
-        }
-        let mut frame: Vec<u8> = self.buf.drain(..end).collect();
-        Ok(Some(if kind == KIND_DATA {
-            frame.drain(..FRAME_HEADER_BYTES);
-            ClientFrame::Data(frame)
+        };
+        let frame = if kind == KIND_DATA {
+            ClientFrame::Data(payload.to_vec())
         } else {
             ClientFrame::StartTls
-        }))
+        };
+        self.start += end;
+        if self.start == self.buf.len() {
+            self.buf.clear();
+            self.start = 0;
+        }
+        Ok(Some(frame))
     }
 }
 
@@ -200,6 +220,17 @@ pub fn encode_data(bytes: &[u8]) -> Vec<u8> {
 pub fn encode_tls_ready() -> Vec<u8> {
     let mut out = Vec::with_capacity(FRAME_HEADER_BYTES);
     push_header(&mut out, KIND_TLS, 0);
+    out
+}
+
+/// The TLS-closed frame: the server ended the TLS session with an
+/// authenticated `close_notify`, so the plugin's reads end cleanly. A tunnel
+/// that ends after TLS ready without this frame was cut short, and the SDKs
+/// fail the read rather than report a clean end.
+#[must_use]
+pub fn encode_tls_closed() -> Vec<u8> {
+    let mut out = Vec::with_capacity(FRAME_HEADER_BYTES);
+    push_header(&mut out, KIND_TLS_CLOSED, 0);
     out
 }
 

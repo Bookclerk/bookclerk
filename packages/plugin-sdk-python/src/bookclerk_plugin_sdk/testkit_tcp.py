@@ -123,8 +123,15 @@ class TestTcpConnection:
         await self._pair.tls_settled.wait()
 
     async def close(self) -> None:
-        """Ends the connection."""
+        """Ends the connection; after an upgrade, TLS ends cleanly."""
         self._pair.end()
+
+    async def cut(self) -> None:
+        """Cuts the connection without ending TLS, as a dropped one would.
+
+        After an upgrade the plugin's next read fails as possibly truncated.
+        """
+        self._pair.end(clean=False)
 
 
 class _Inbox:
@@ -174,11 +181,18 @@ class _Pair:
         self.ended = False
         self._pending = bytearray()
 
-    def end(self) -> None:
-        """Closes both directions, once."""
+    def end(self, *, clean: bool = True) -> None:
+        """Closes both directions, once.
+
+        Args:
+            clean: After an upgrade, end TLS with ``close_notify`` (the relay's
+                TLS-closed frame); ``False`` cuts the connection instead.
+        """
         if self.ended:
             return
         self.ended = True
+        if clean and self.tls:
+            self.to_plugin.put_nowait(bytes((3, 0, 0)))
         self.to_plugin.put_nowait(None)
         self.inbox.put(None)
 
@@ -218,7 +232,7 @@ class _Pair:
                 kind == 1 and length == 0
             )
             if not valid or (kind == 1 and self.tls):
-                self.end()
+                self.end(clean=False)
                 raise ValueError(f"test relay: malformed frame kind {kind} length {length}")
             if len(self._pending) - at - 3 < length:
                 break
@@ -279,7 +293,7 @@ class _FakeRaw:
 
     async def close(self) -> None:
         """Ends the connection."""
-        self._pair.end()
+        self._pair.end(clean=False)
 
 
 class TestConnect:

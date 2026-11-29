@@ -124,12 +124,19 @@ kind byte, a big-endian 16-bit payload length, then the payload
 | 1 | plugin | empty | Start TLS now |
 | 1 | relay | empty | TLS is ready |
 | 2 | relay | UTF-8, up to 512 bytes | The handshake failed, and why |
+| 3 | relay | empty | The server ended TLS with `close_notify` |
 
 On a start frame the relay runs a rustls client handshake over the host
 tunnel with SNI set to the real host and Mozilla's roots, then answers
 ready or failed. A tunnel upgrades at most once; a second start frame or a
 malformed frame ends it, and so does workerd's side ending inside a frame.
-When the session ends the relay sends TLS `close_notify`. The
+When the session ends the relay sends TLS `close_notify`. When the server
+ends it with `close_notify`, the relay sends the TLS-closed frame before
+closing workerd's side; when the server just drops the connection, rustls
+reports it as an error and no such frame is sent. After TLS ready, the SDKs
+treat only the TLS-closed frame as the end of the stream: a tunnel that
+ends without it fails the read, since an attacker who cuts the connection
+could otherwise pass off a truncated reply as complete. The
 `egress_starttls_frames` fuzz target checks the decoder against an
 independent reading of the layout.
 

@@ -18,25 +18,42 @@ var MAX_TLS_FAILURE_REASON_BYTES = 512;
 var KIND_DATA = 0;
 var KIND_TLS = 1;
 var KIND_TLS_FAILED = 2;
+var KIND_TLS_CLOSED = 3;
 var HEADER_BYTES = 3;
 var RelayFrameDecoder = class {
-  /** Bytes received; those before {@link RelayFrameDecoder.#at} are consumed. */
-  #buf = new Uint8Array(0);
-  /** Offset of the first unconsumed byte in {@link RelayFrameDecoder.#buf}. */
-  #at = 0;
   /**
-   * Appends bytes read from the relay. Consumed bytes are dropped here, so
-   * each byte is copied a bounded number of times.
+   * Backing store; bytes in `[#start, #end)` are buffered and not yet
+   * consumed. It grows geometrically, so delivery split into small reads
+   * stays linear.
+   */
+  #buf = new Uint8Array(0);
+  /** Offset of the first unconsumed byte. */
+  #start = 0;
+  /** Offset just past the last buffered byte. */
+  #end = 0;
+  /**
+   * Appends bytes read from the relay. Consumed bytes are dropped only when
+   * room is needed, and the store at least doubles when it grows, so each
+   * byte is copied a bounded number of times however the stream is split.
    *
    * @param bytes - The next bytes, in order.
    */
   push(bytes) {
-    const rest = this.#buf.subarray(this.#at);
-    const next = new Uint8Array(rest.length + bytes.length);
-    next.set(rest, 0);
-    next.set(bytes, rest.length);
-    this.#buf = next;
-    this.#at = 0;
+    if (this.#end + bytes.length > this.#buf.length) {
+      const held = this.#end - this.#start;
+      const need = held + bytes.length;
+      if (need <= this.#buf.length && held <= this.#buf.length / 2) {
+        this.#buf.copyWithin(0, this.#start, this.#end);
+      } else {
+        const next = new Uint8Array(Math.max(need, this.#buf.length * 2, 64));
+        next.set(this.#buf.subarray(this.#start, this.#end), 0);
+        this.#buf = next;
+      }
+      this.#start = 0;
+      this.#end = held;
+    }
+    this.#buf.set(bytes, this.#end);
+    this.#end += bytes.length;
   }
   /**
    * Bytes buffered that do not yet make a whole frame.
@@ -44,7 +61,7 @@ var RelayFrameDecoder = class {
    * @returns The byte count.
    */
   get buffered() {
-    return this.#buf.length - this.#at;
+    return this.#end - this.#start;
   }
   /**
    * Takes the next complete frame, if one is buffered.
@@ -54,8 +71,8 @@ var RelayFrameDecoder = class {
    */
   next() {
     const buf = this.#buf;
-    const at = this.#at;
-    if (buf.length - at < HEADER_BYTES)
+    const at = this.#start;
+    if (this.#end - at < HEADER_BYTES)
       return null;
     const kind = buf[at];
     const len = buf[at + 1] << 8 | buf[at + 2];
@@ -70,17 +87,26 @@ var RelayFrameDecoder = class {
       if (len > MAX_TLS_FAILURE_REASON_BYTES) {
         throw new TypeError(`relay sent a TLS-failed reason of ${len} bytes`);
       }
+    } else if (kind === KIND_TLS_CLOSED) {
+      if (len !== 0)
+        throw new TypeError(`relay sent a TLS-closed frame with ${len} bytes`);
     } else {
       throw new TypeError(`relay sent unknown frame kind ${kind}`);
     }
-    if (buf.length - at < HEADER_BYTES + len)
+    if (this.#end - at < HEADER_BYTES + len)
       return null;
     const payload = buf.slice(at + HEADER_BYTES, at + HEADER_BYTES + len);
-    this.#at = at + HEADER_BYTES + len;
+    this.#start = at + HEADER_BYTES + len;
+    if (this.#start === this.#end) {
+      this.#start = 0;
+      this.#end = 0;
+    }
     if (kind === KIND_DATA)
       return { kind: "data", bytes: payload };
     if (kind === KIND_TLS)
       return { kind: "tlsReady" };
+    if (kind === KIND_TLS_CLOSED)
+      return { kind: "tlsClosed" };
     return { kind: "tlsFailed", reason: new TextDecoder().decode(payload) };
   }
 };
@@ -167,6 +193,8 @@ var FramedTunnel = class {
   #failure = null;
   /** Whether the raw writer has been closed (a half-close). */
   #writerClosed = false;
+  /** Whether the relay reported the server's authenticated end of TLS. */
+  #tlsClosed = false;
   /** Resolves when the raw socket closes. */
   closed;
   /**
@@ -239,6 +267,12 @@ var FramedTunnel = class {
         if (this.#state !== "upgrading")
           throw new TypeError("relay sent TLS failed unasked");
         throw new Error(`TLS handshake failed: ${frame2.reason}`);
+      case "tlsClosed":
+        if (this.#state !== "secure" || this.#tlsClosed) {
+          throw new TypeError("relay sent TLS closed unasked");
+        }
+        this.#tlsClosed = true;
+        return;
     }
   }
   /**
@@ -254,8 +288,13 @@ var FramedTunnel = class {
           throw this.#failure;
         if (generation !== this.#generation || this.#state === "closed")
           return null;
+        if (this.#tlsClosed)
+          return null;
         const frame2 = await this.#nextFrame();
         if (frame2 === null) {
+          if (this.#state === "secure") {
+            throw new Error("the TLS session ended without close_notify; the reply may be truncated");
+          }
           this.#ended();
           return null;
         }

@@ -61,8 +61,16 @@ export interface TestTcpConnection {
   write(data: Uint8Array | string): Promise<void>;
   /** Waits until the plugin asks to upgrade and the upgrade is answered. */
   waitForTls(): Promise<void>;
-  /** Ends the connection. */
+  /**
+   * Ends the connection. After an upgrade the server ends TLS cleanly
+   * (`close_notify`), so the plugin's reads end normally.
+   */
   close(): Promise<void>;
+  /**
+   * Cuts the connection without ending TLS, as a dropped connection would:
+   * after an upgrade the plugin's next read fails as possibly truncated.
+   */
+  cut(): Promise<void>;
 }
 
 /** Options for {@link createTestConnect}. */
@@ -160,10 +168,12 @@ function openPair(
     closedResolve = resolve;
   });
   let ended = false;
-  const end = (): void => {
+  const end = (clean = true): void => {
     if (ended) return;
     ended = true;
     try {
+      // The relay reports a clean end of the TLS session with TLS closed.
+      if (clean && tls) toPlugin.enqueue(Uint8Array.of(3, 0, 0));
       toPlugin.close();
     } catch {
       /* already closed */
@@ -192,7 +202,7 @@ function openPair(
       const valid =
         (kind === 0 && len >= 1 && len <= MAX_TCP_FRAME_PAYLOAD) || (kind === 1 && len === 0);
       if (!valid || (kind === 1 && tls)) {
-        end();
+        end(false);
         throw new TypeError(`test relay: malformed frame kind ${kind} length ${len}`);
       }
       if (joined.length - at - 3 < len) break;
@@ -238,7 +248,7 @@ function openPair(
     writable,
     opened: Promise.resolve({ remoteAddress: `${dial.hostname}:${dial.port}` }),
     closed,
-    close: async () => end(),
+    close: async () => end(false),
     startTls: () => {
       throw new TypeError("the test relay's raw socket does not upgrade");
     },
@@ -269,6 +279,7 @@ function openPair(
     write: async (data) => send(typeof data === "string" ? ENCODER.encode(data) : data),
     waitForTls: () => tlsSettled,
     close: async () => end(),
+    cut: async () => end(false),
   };
   return { raw, conn };
 }

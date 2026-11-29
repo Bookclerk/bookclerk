@@ -234,8 +234,10 @@ Workerd egress is matched by the shared `EgressPolicy` and
   [The egress relay](../internals/workerd-bridge.md#the-egress-relay)).
   Call `startTls()` only after reading everything the server sent before
   its go-ahead: unread plaintext, or data the server sends before TLS is
-  ready, fails the upgrade, since it could only be injected bytes. A spent
-  plain socket's `close()` does nothing; close the secure one.
+  ready, fails the upgrade, since it could only be injected bytes. After
+  the upgrade, reads end cleanly only when the server ends TLS with
+  `close_notify`; a cut connection fails the read as possibly truncated. A
+  spent plain socket's `close()` does nothing; close the secure one.
 - **SDK `connect()` or `[sockets]`.** The SDK's `connect()` is a raw TCP
   stream inside the isolate, shaped like Workers `connect()`: the plugin
   speaks the protocol (SMTP, Postgres) and the relay only adds TLS. The

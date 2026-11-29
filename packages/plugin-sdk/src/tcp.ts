@@ -43,6 +43,8 @@ const KIND_DATA = 0;
 const KIND_TLS = 1;
 /** Frame kind for TLS failed (from the relay). */
 const KIND_TLS_FAILED = 2;
+/** Frame kind for TLS closed (from the relay): an authenticated end. */
+const KIND_TLS_CLOSED = 3;
 /** Bytes in a frame header. */
 const HEADER_BYTES = 3;
 
@@ -118,31 +120,48 @@ export type TcpConnect = (
 export type RelayFrame =
   | { kind: "data"; bytes: Uint8Array }
   | { kind: "tlsReady" }
-  | { kind: "tlsFailed"; reason: string };
+  | { kind: "tlsFailed"; reason: string }
+  | { kind: "tlsClosed" };
 
 /**
  * Splits the relay's byte stream into {@link RelayFrame}s. Sans-IO, so the
  * tests and fuzzing drive the same code the socket runs.
  */
 export class RelayFrameDecoder {
-  /** Bytes received; those before {@link RelayFrameDecoder.#at} are consumed. */
+  /**
+   * Backing store; bytes in `[#start, #end)` are buffered and not yet
+   * consumed. It grows geometrically, so delivery split into small reads
+   * stays linear.
+   */
   #buf: Uint8Array = new Uint8Array(0);
-  /** Offset of the first unconsumed byte in {@link RelayFrameDecoder.#buf}. */
-  #at = 0;
+  /** Offset of the first unconsumed byte. */
+  #start = 0;
+  /** Offset just past the last buffered byte. */
+  #end = 0;
 
   /**
-   * Appends bytes read from the relay. Consumed bytes are dropped here, so
-   * each byte is copied a bounded number of times.
+   * Appends bytes read from the relay. Consumed bytes are dropped only when
+   * room is needed, and the store at least doubles when it grows, so each
+   * byte is copied a bounded number of times however the stream is split.
    *
    * @param bytes - The next bytes, in order.
    */
   push(bytes: Uint8Array): void {
-    const rest = this.#buf.subarray(this.#at);
-    const next = new Uint8Array(rest.length + bytes.length);
-    next.set(rest, 0);
-    next.set(bytes, rest.length);
-    this.#buf = next;
-    this.#at = 0;
+    if (this.#end + bytes.length > this.#buf.length) {
+      const held = this.#end - this.#start;
+      const need = held + bytes.length;
+      if (need <= this.#buf.length && held <= this.#buf.length / 2) {
+        this.#buf.copyWithin(0, this.#start, this.#end);
+      } else {
+        const next = new Uint8Array(Math.max(need, this.#buf.length * 2, 64));
+        next.set(this.#buf.subarray(this.#start, this.#end), 0);
+        this.#buf = next;
+      }
+      this.#start = 0;
+      this.#end = held;
+    }
+    this.#buf.set(bytes, this.#end);
+    this.#end += bytes.length;
   }
 
   /**
@@ -151,7 +170,7 @@ export class RelayFrameDecoder {
    * @returns The byte count.
    */
   get buffered(): number {
-    return this.#buf.length - this.#at;
+    return this.#end - this.#start;
   }
 
   /**
@@ -162,8 +181,8 @@ export class RelayFrameDecoder {
    */
   next(): RelayFrame | null {
     const buf = this.#buf;
-    const at = this.#at;
-    if (buf.length - at < HEADER_BYTES) return null;
+    const at = this.#start;
+    if (this.#end - at < HEADER_BYTES) return null;
     const kind = buf[at];
     const len = (buf[at + 1] << 8) | buf[at + 2];
     if (kind === KIND_DATA) {
@@ -176,14 +195,21 @@ export class RelayFrameDecoder {
       if (len > MAX_TLS_FAILURE_REASON_BYTES) {
         throw new TypeError(`relay sent a TLS-failed reason of ${len} bytes`);
       }
+    } else if (kind === KIND_TLS_CLOSED) {
+      if (len !== 0) throw new TypeError(`relay sent a TLS-closed frame with ${len} bytes`);
     } else {
       throw new TypeError(`relay sent unknown frame kind ${kind}`);
     }
-    if (buf.length - at < HEADER_BYTES + len) return null;
+    if (this.#end - at < HEADER_BYTES + len) return null;
     const payload = buf.slice(at + HEADER_BYTES, at + HEADER_BYTES + len);
-    this.#at = at + HEADER_BYTES + len;
+    this.#start = at + HEADER_BYTES + len;
+    if (this.#start === this.#end) {
+      this.#start = 0;
+      this.#end = 0;
+    }
     if (kind === KIND_DATA) return { kind: "data", bytes: payload };
     if (kind === KIND_TLS) return { kind: "tlsReady" };
+    if (kind === KIND_TLS_CLOSED) return { kind: "tlsClosed" };
     return { kind: "tlsFailed", reason: new TextDecoder().decode(payload) };
   }
 }
@@ -302,7 +328,10 @@ type TunnelState = "plain" | "upgrading" | "secure" | "closed" | "failed";
  * plain view has not read (bytes buffered in the decoder) or any data frame
  * that arrives before the relay's TLS-ready answer fails the tunnel, since
  * it could only be bytes an attacker injected before the handshake. The
- * secure view reads and writes only after TLS is ready.
+ * secure view reads and writes only after TLS is ready, and its readable
+ * ends cleanly only when the relay reports the server's `close_notify` (a
+ * TLS-closed frame); a tunnel that stops without one errors the read, since
+ * the reply may be truncated.
  */
 class FramedTunnel {
   /** The raw socket to the relay. */
@@ -331,6 +360,8 @@ class FramedTunnel {
   #failure: unknown = null;
   /** Whether the raw writer has been closed (a half-close). */
   #writerClosed = false;
+  /** Whether the relay reported the server's authenticated end of TLS. */
+  #tlsClosed = false;
   /** Resolves when the raw socket closes. */
   readonly closed: Promise<void>;
 
@@ -406,6 +437,12 @@ class FramedTunnel {
       case "tlsFailed":
         if (this.#state !== "upgrading") throw new TypeError("relay sent TLS failed unasked");
         throw new Error(`TLS handshake failed: ${frame.reason}`);
+      case "tlsClosed":
+        if (this.#state !== "secure" || this.#tlsClosed) {
+          throw new TypeError("relay sent TLS closed unasked");
+        }
+        this.#tlsClosed = true;
+        return;
     }
   }
 
@@ -420,8 +457,16 @@ class FramedTunnel {
       for (;;) {
         if (this.#failure !== null) throw this.#failure;
         if (generation !== this.#generation || this.#state === "closed") return null;
+        if (this.#tlsClosed) return null;
         const frame = await this.#nextFrame();
         if (frame === null) {
+          // Inside TLS only the relay's TLS-closed frame is a clean end; a
+          // tunnel that just stops may have lost the rest of the reply.
+          if (this.#state === "secure") {
+            throw new Error(
+              "the TLS session ended without close_notify; the reply may be truncated",
+            );
+          }
           this.#ended();
           return null;
         }

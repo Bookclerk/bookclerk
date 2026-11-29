@@ -775,6 +775,9 @@ enum Framing<'a> {
         frames: &'a mut crate::egress_starttls::FrameDecoder,
         /// Whether a start-TLS frame is allowed in this phase.
         may_upgrade: bool,
+        /// Whether `upstream` is the TLS session: its clean end (a
+        /// `close_notify`) is reported to the plugin with a TLS-closed frame.
+        inside_tls: bool,
     },
 }
 
@@ -848,12 +851,15 @@ where
     C: AsyncRead + AsyncWrite + Unpin,
     U: AsyncRead + AsyncWrite + Unpin,
 {
-    let framed = matches!(framing, Framing::Framed { .. });
+    let (framed, inside_tls) = match framing {
+        Framing::Raw => (false, false),
+        Framing::Framed { inside_tls, .. } => (true, inside_tls),
+    };
     let (mut client_read, mut client_write) = tokio::io::split(&mut *client);
     let (mut up_read, mut up_write) = tokio::io::split(&mut *upstream);
     let (pace_tx, pace_rx) = tokio::sync::watch::channel(Pace::Open);
     let to_server = plugin_to_server(&mut client_read, &mut up_write, framing);
-    let to_plugin = server_to_plugin(&mut up_read, &mut client_write, framed, pace_rx);
+    let to_plugin = server_to_plugin(&mut up_read, &mut client_write, framed, inside_tls, pace_rx);
     tokio::pin!(to_server, to_plugin);
     let mut client_open = true;
     loop {
@@ -910,6 +916,7 @@ where
         Framing::Framed {
             frames,
             may_upgrade,
+            ..
         } => loop {
             while let Some(frame) = frames.next_frame()? {
                 match frame {
@@ -939,14 +946,25 @@ where
 /// A stop only interrupts a read, never a write, so workerd never sees half
 /// a frame.
 ///
+/// # Arguments
+///
+/// * `upstream` - The server's side, plain or the TLS session.
+/// * `client` - workerd's side.
+/// * `framed` - Whether workerd's side speaks frames.
+/// * `inside_tls` - Whether `upstream` is the TLS session, so a clean end
+///   is reported with a TLS-closed frame.
+/// * `pace` - What the phase tells this direction.
+///
 /// # Errors
 ///
-/// A read or write failure, or [`HALF_CLOSE_GRACE`] of upstream silence after
-/// the plugin closed its side.
+/// A read or write failure (including a TLS session cut without
+/// `close_notify`), or [`HALF_CLOSE_GRACE`] of upstream silence after the
+/// plugin closed its side.
 async fn server_to_plugin<R, W>(
     upstream: &mut R,
     client: &mut W,
     framed: bool,
+    inside_tls: bool,
     mut pace: tokio::sync::watch::Receiver<Pace>,
 ) -> Result<ServerEnd>
 where
@@ -971,6 +989,15 @@ where
             n = read_upstream(upstream, &mut buf, client_open) => n?,
         };
         if n == 0 {
+            // Inside TLS a zero read means the server sent `close_notify`
+            // (a cut connection is an error from rustls instead), so the
+            // plugin may treat the end as complete.
+            if inside_tls {
+                client
+                    .write_all(&crate::egress_starttls::encode_tls_closed())
+                    .await?;
+                client.flush().await?;
+            }
             let _ = client.shutdown().await;
             return Ok(ServerEnd::Eof);
         }
@@ -1020,6 +1047,7 @@ where
     let first = Framing::Framed {
         frames: &mut frames,
         may_upgrade: true,
+        inside_tls: false,
     };
     if relay_phase(&mut client, &mut upstream, first).await? == FramedEnd::Closed {
         return Ok(());
@@ -1046,6 +1074,7 @@ where
     let second = Framing::Framed {
         frames: &mut frames,
         may_upgrade: false,
+        inside_tls: true,
     };
     let result = relay_phase(&mut client, &mut session, second).await;
     // Tell the server the session ended on purpose; a peer already gone
@@ -1583,6 +1612,9 @@ mod tests {
         server: Arc<tokio_rustls::rustls::ServerConfig>,
         /// `CONNECT` lines the host saw.
         seen: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        /// Whether the server cuts the connection after its reply instead of
+        /// ending TLS with `close_notify`.
+        abrupt: bool,
     }
 
     #[async_trait::async_trait]
@@ -1592,6 +1624,7 @@ mod tests {
         async fn open(&self) -> Result<Self::Stream> {
             let (ours, mut theirs) = tokio::io::duplex(64 * 1024);
             let (server, seen) = (Arc::clone(&self.server), Arc::clone(&self.seen));
+            let abrupt = self.abrupt;
             tokio::spawn(async move {
                 let Ok((connect, _)) = read_head(&mut theirs, Vec::new()).await else {
                     return;
@@ -1612,7 +1645,13 @@ mod tests {
                 let mut ehlo = [0_u8; 6];
                 if tls.read_exact(&mut ehlo).await.is_ok() && &ehlo == b"EHLO\r\n" {
                     let _ = tls.write_all(b"250 ok\r\n").await;
-                    let _ = tls.shutdown().await;
+                    let _ = tls.flush().await;
+                    if abrupt {
+                        // Cut the transport with no close_notify.
+                        drop(tls.into_inner());
+                    } else {
+                        let _ = tls.shutdown().await;
+                    }
                 }
             });
             Ok(ours)
@@ -1685,6 +1724,7 @@ mod tests {
         let opener = StartTlsHost {
             server,
             seen: Arc::clone(&seen),
+            abrupt: false,
         };
         let (mut workerd, task) = framed_connect(opener, client_tls, "mail.example.com").await;
         assert_eq!(read_data(&mut workerd, 8).await, b"220 hi\r\n");
@@ -1706,14 +1746,51 @@ mod tests {
         workerd.read_exact(&mut ready).await.unwrap();
         assert_eq!(ready, [1, 0, 0]);
         assert_eq!(read_data(&mut workerd, 8).await, b"250 ok\r\n");
+        // The server's close_notify reaches the plugin as TLS closed.
         let mut rest = Vec::new();
         let _ = workerd.read_to_end(&mut rest).await;
-        assert!(rest.is_empty(), "{rest:?}");
+        assert_eq!(rest, [3, 0, 0], "expected TLS closed, got {rest:?}");
         let _ = task.await;
         assert_eq!(
             seen.lock().unwrap()[0],
             b"CONNECT mail.example.com:587 HTTP/1.1\r\nhost: mail.example.com:587\r\n\r\n".to_vec()
         );
+    }
+
+    #[tokio::test]
+    async fn a_tls_session_cut_without_close_notify_sends_no_tls_closed() {
+        use crate::egress_starttls::{encode_client_frame, ClientFrame};
+
+        let (server, client_tls) = tls_pair("mail.example.com");
+        let opener = StartTlsHost {
+            server,
+            seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            abrupt: true,
+        };
+        let (mut workerd, task) = framed_connect(opener, client_tls, "mail.example.com").await;
+        assert_eq!(read_data(&mut workerd, 8).await, b"220 hi\r\n");
+        workerd
+            .write_all(&encode_client_frame(&ClientFrame::Data(
+                b"STARTTLS\r\n".to_vec(),
+            )))
+            .await
+            .unwrap();
+        assert_eq!(read_data(&mut workerd, 8).await, b"220 go\r\n");
+        let mut both = encode_client_frame(&ClientFrame::StartTls);
+        both.extend(encode_client_frame(&ClientFrame::Data(
+            b"EHLO\r\n".to_vec(),
+        )));
+        workerd.write_all(&both).await.unwrap();
+        let mut ready = [0_u8; 3];
+        workerd.read_exact(&mut ready).await.unwrap();
+        assert_eq!(ready, [1, 0, 0]);
+        assert_eq!(read_data(&mut workerd, 8).await, b"250 ok\r\n");
+        // The truncated session ends the tunnel with no TLS-closed frame, so
+        // the SDK cannot mistake it for a complete reply.
+        let mut rest = Vec::new();
+        let _ = workerd.read_to_end(&mut rest).await;
+        assert!(rest.is_empty(), "{rest:?}");
+        assert!(task.await.unwrap().is_err());
     }
 
     #[tokio::test]
@@ -1724,6 +1801,7 @@ mod tests {
         let opener = StartTlsHost {
             server,
             seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            abrupt: false,
         };
         let (mut workerd, task) = framed_connect(opener, client_tls, "mail.example.com").await;
         assert_eq!(read_data(&mut workerd, 8).await, b"220 hi\r\n");
@@ -1790,6 +1868,7 @@ mod tests {
                     Framing::Framed {
                         frames: &mut frames,
                         may_upgrade: true,
+                        inside_tls: false,
                     }
                 } else {
                     Framing::Raw
@@ -1847,6 +1926,7 @@ mod tests {
             let framing = Framing::Framed {
                 frames: &mut frames,
                 may_upgrade: true,
+                inside_tls: false,
             };
             relay_phase(&mut relay_client, &mut relay_up, framing).await
         });
@@ -1904,6 +1984,7 @@ mod tests {
             let framing = Framing::Framed {
                 frames: &mut frames,
                 may_upgrade: true,
+                inside_tls: false,
             };
             relay_phase(&mut relay_client, &mut relay_up, framing).await
         });
@@ -1924,6 +2005,7 @@ mod tests {
             let framing = Framing::Framed {
                 frames: &mut frames,
                 may_upgrade: true,
+                inside_tls: false,
             };
             let end = relay_phase(&mut relay_client, &mut relay_up, framing).await;
             (end, frames.next_frame().unwrap())
@@ -1956,6 +2038,7 @@ mod tests {
             let framing = Framing::Framed {
                 frames: &mut frames,
                 may_upgrade: true,
+                inside_tls: false,
             };
             relay_phase(&mut relay_client, &mut relay_up, framing).await
         });
