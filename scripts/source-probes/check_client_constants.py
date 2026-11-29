@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assert reverse-engineered client constants still match probe expectations.
 
-Reads path/URL string literals from the Rust clients and fails if the probe
+Reads path/URL string literals from the store clients and fails if the probe
 contract drifts (catch rename/typo before CI live smoke).
 """
 
@@ -32,7 +32,9 @@ CONTRACTS = {
         ],
     },
     "chirp": {
-        "client": ROOT / "crates/bookclerk-plugins/optional/source-chirp/src/client.rs",
+        "client": ROOT / "crates/bookclerk-plugins/optional/source-chirp/src/client.ts",
+        # The guest's GraphQL operation documents.
+        "also": [ROOT / "crates/bookclerk-plugins/optional/source-chirp/src/queries.ts"],
         "must_contain": [
             "https://api.chirpbooks.com/api/graphql",
             "mutation signIn",
@@ -48,17 +50,19 @@ def check_source(name: str) -> list[str]:
     cfg = CONTRACTS[name]
     errors: list[str] = []
     text = cfg["client"].read_text(encoding="utf-8")
+    searched = "\n".join([text, *(p.read_text(encoding="utf-8") for p in cfg.get("also", []))])
     for needle in cfg["must_contain"]:
-        if needle not in text:
+        if needle not in searched:
             errors.append(f"{name}: missing in {cfg['client'].name}: {needle!r}")
     if "magento" in cfg:
         mtext = cfg["magento"].read_text(encoding="utf-8")
         for needle in cfg["magento_must_contain"]:
             if needle not in mtext:
                 errors.append(f"{name}: missing in magento.rs: {needle!r}")
-    # Pub const sanity: LOGIN_PATH style assignments should be string literals.
+    # Const sanity: LOGIN_PATH style assignments (Rust `pub const` or
+    # TypeScript `export const`) should be non-empty string literals.
     for match in re.finditer(
-        r'pub const ([A-Z0-9_]+):\s*&str\s*=\s*"([^"]*)"', text
+        r'(?:pub|export) const ([A-Z0-9_]+)\s*(?::\s*&str\s*)?=\s*"([^"]*)"', text
     ):
         ident, value = match.group(1), match.group(2)
         if not value:

@@ -364,14 +364,14 @@ Audible, Libro.fm, Chirp, GraphicAudio and Audiobookshelf ship as
 The Audiobookshelf integration, the Open Library and Audnexus metadata
 providers, the `media_download` downloader, the `metadata_files` reader, the
 `cloudflare_relay`, `ngrok`, `cloudflare_tunnel` and `cloudflare_dns`
-ingresses, the `b2` destination and the
-`webhook` and `email` notifiers are
+ingresses, the `b2` destination, the
+`webhook` and `email` notifiers and the `chirp` storefront are
 first-party **workerd TypeScript** guests in the same tree
 (`crates/bookclerk-plugins/optional/integration-audiobookshelf`,
 `metadata-openlibrary`, `metadata-audnexus`, `media-download`, `metadata-files`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
-`ingress-cloudflare-dns`, `destination-b2`, `notifier-webhook` and
-`notifier-email`). The workerd guests have no Cargo package:
+`ingress-cloudflare-dns`, `destination-b2`, `notifier-webhook`,
+`notifier-email` and `source-chirp`). The workerd guests have no Cargo package:
 
 - Their source is in `src/`. `npm run build` compiles it with TypeScript
   into the `modules/` that ships, and both are committed. The `email`
@@ -385,7 +385,8 @@ first-party **workerd TypeScript** guests in the same tree
   unit tests (`npm test`, Node's test runner) drive the same code the
   guest runs. The entrypoint module is tested with the SDK's isolate module
   replaced, because the real one only loads inside `workerd`.
-- A guest with a plugin database (Audiobookshelf's `LISTENING_STATE`)
+- A guest with a plugin database (Audiobookshelf's `LISTENING_STATE`,
+  Chirp's `SCAN_STATE`)
   tests it under every `bookclerk-db-testkit` profile through the SDK's
   `createTestDatabase`, so its tests need `BOOKCLERK_DB_TESTKIT` set to
   the built kit (or the kit on `PATH`).

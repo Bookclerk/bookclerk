@@ -96,7 +96,6 @@ boundary extends it.
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `throttle_reason` | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal | `bookclerk-storefront::is_throttle_reason` |
 | `graphicaudio_catalog` | GraphicAudio product pages, which the `graphicaudio` guest turns into catalog records (credits, synopsis, ISBN, running time, price, audio sample) for title dialogs, the listing pool and the demo seed | `bookclerk-plugin-source-graphicaudio::parse_product_detail` |
-| `chirp_catalog_detail` | Chirp's answers to a title detail query, which the `chirp` guest turns into a catalog record whose audio sample the host downloads for title dialogs | `bookclerk-plugin-source-chirp::audiobook_detail_record` |
 | `plan_authz` | Scan and acquire requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them | `bookclerk-library::control_plane::plan_scan` / `plan_acquire` |
 | `clerk_authorization` | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person | `bookclerk-node-proto::parse_clerk_authorization` |
 | `clerk_authorize` | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem` |
@@ -2141,6 +2140,28 @@ run.
   sending back the rules that are not the destination's own keeps each one
   as listed without B2's computed fields.
   Readers in `src/b2-events.ts`; corpus `fuzz/b2_event/`.
+
+### Storefront guests
+
+The `chirp` guest reads Chirp's answers to a title detail query inside the
+jailed isolate; the record it builds reaches title dialogs and names the
+audio sample the host downloads. `test/fuzz.test.ts` in
+`crates/bookclerk-plugins/optional/source-chirp` replays the corpus under
+`fuzz/` and runs seeded mutation fuzzing, on the bytes and on the parsed
+JSON tree, against an independent oracle, in `npm test` (the
+`workerd_guests` check). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
+run.
+
+- **`chirp_catalog_detail`**: the input is the whole answer, as JSON text.
+  An answer whose `data.audiobook` is missing or null names no record; any
+  other answer that does not read is refused as `unavailable`, and reading
+  answers the same twice. A record keeps the audiobook's string `id` as
+  its product id, which is not blank, and has a non-blank title. It has a
+  sample only when `sampleUrl` is a string, and then that string trimmed
+  (Unicode white space, by the oracle's own table): an absolute `https`
+  link with a host and no white space or control characters, and such a
+  string is always kept. Reader `audiobookDetailRecord` in
+  `src/catalog.ts`; corpus `fuzz/chirp_catalog_detail/`.
 
 ### Metadata provider guests
 

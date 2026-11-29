@@ -2565,26 +2565,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bookclerk-plugin-source-chirp"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bookclerk-plugin-sdk",
- "bookclerk-scan-delta",
- "bookclerk-storefront",
- "bytes",
- "chrono",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "wiremock",
-]
-
-[[package]]
 name = "bookclerk-plugin-source-graphicaudio"
 version = "0.1.0"
 dependencies = [

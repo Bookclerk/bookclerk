@@ -258,7 +258,10 @@ bookclerk library scan --source chirp
 | `graphql_url` | the store's | Overrides the GraphQL address for sign-in, scans, downloads and the catalog, for testing |
 
 The plugin signs in with Chirp's GraphQL `signIn` mutation, not a browser
-cookie session.
+cookie session. It runs as a workerd guest that reaches only
+`*.chirpbooks.com`; cover or audio links Chirp hands out on another host
+need that host added to the plugin's network grant. Downloads stream to
+the host, which resumes an interrupted track where it stopped.
 
 > [!TIP]
 > Some networks get Cloudflare challenges from Chirp. If probes fail, try

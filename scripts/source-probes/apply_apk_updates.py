@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Write APK-probe suggestions back into a source's Rust client.
+"""Write APK-probe suggestions back into a source's client.
 
 Reads the `suggested` map from `extract_apk_api.py`'s report and rewrites the
-matching `const NAME: &str = "...";` lines in the source's `client.rs`. The
+matching string constants in the source's client: `const NAME: &str = "...";`
+in a Rust `client.rs`, `export const NAME = "...";` in a TypeScript `client.ts`. The
 probe contract in `check_client_constants.py` names the same values as
 literal needles, so each replaced value is also replaced there wherever it
 appears as a whole quoted string, and in backticks in the client's doc
 comments. `probe_all.py` reads the constants from
-`client.rs`, so it follows without edits.
+the client, so it follows without edits.
 
 Exit codes:
   0 — applied (or nothing to change)
@@ -30,15 +31,15 @@ CONTRACT_PY = ROOT / "scripts" / "source-probes" / "check_client_constants.py"
 
 
 def rewrite_const(text: str, name: str, value: str) -> tuple[str, str | None]:
-    """Replace the value of one `&str` const declaration.
+    """Replace the value of one string const declaration (Rust or TypeScript).
 
     # Returns
     The new text and the old value, or `(text, None)` when the const is absent.
     """
     pattern = re.compile(
-        r'^(?P<head>\s*(?:pub(?:\([^)]*\))?\s+)?const\s+'
+        r'^(?P<head>\s*(?:pub(?:\([^)]*\))?\s+|export\s+)?const\s+'
         + re.escape(name)
-        + r'\s*:\s*&str\s*=\s*)"(?P<value>[^"]*)"(?P<tail>\s*;)',
+        + r'\s*(?::\s*&str\s*)?=\s*)"(?P<value>[^"]*)"(?P<tail>\s*;)',
         re.MULTILINE,
     )
     match = pattern.search(text)
@@ -47,6 +48,22 @@ def rewrite_const(text: str, name: str, value: str) -> tuple[str, str | None]:
     old = match.group("value")
     new_line = f'{match.group("head")}"{value}"{match.group("tail")}'
     return text[: match.start()] + new_line + text[match.end() :], old
+
+
+def emitted_module(client_file: Path) -> Path | None:
+    """The module a TypeScript client compiles to, when the guest commits one.
+
+    A workerd guest ships `modules/<name>.js`, emitted from `src/<name>.ts`;
+    CI fails when the two drift, so a rewritten constant is written to both.
+
+    # Returns
+    The emitted module's path, or `None` for a Rust client or a guest with
+    no emitted module.
+    """
+    if client_file.suffix != ".ts":
+        return None
+    module = client_file.parent.parent / "modules" / f"{client_file.stem}.js"
+    return module if module.exists() else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,7 +84,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: report suggests untracked constants: {unknown}", file=sys.stderr)
         return 2
 
-    client_text = spec.client_rs.read_text(encoding="utf-8")
+    client_text = spec.client_file.read_text(encoding="utf-8")
+    module = emitted_module(spec.client_file)
+    module_text = module.read_text(encoding="utf-8") if module is not None else None
     contract_text = CONTRACT_PY.read_text(encoding="utf-8")
     changed: list[str] = []
     for name, value in sorted(suggested.items()):
@@ -76,21 +95,30 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         client_text, old = rewrite_const(client_text, name, value)
         if old is None:
-            print(f"error: const {name} not found in {spec.client_rs}", file=sys.stderr)
+            print(f"error: const {name} not found in {spec.client_file}", file=sys.stderr)
             return 2
+        if module_text is not None:
+            module_text, module_old = rewrite_const(module_text, name, value)
+            if module_old != old:
+                print(f"error: const {name} in {module} differs from the client; rebuild the guest", file=sys.stderr)
+                return 2
         if old == value:
             continue
         changed.append(f"{name}: {old!r} -> {value!r}")
         # Doc comments quote some values (`okhttp/4.12.0 ...`); keep them true.
         client_text = client_text.replace(f"`{old}`", f"`{value}`")
+        if module_text is not None:
+            module_text = module_text.replace(f"`{old}`", f"`{value}`")
         contract_text = contract_text.replace(json.dumps(old), json.dumps(value))
 
     if not changed:
-        print("No client.rs changes needed.")
+        print("No client changes needed.")
         return 0
-    spec.client_rs.write_text(client_text, encoding="utf-8")
+    spec.client_file.write_text(client_text, encoding="utf-8")
+    if module is not None and module_text is not None:
+        module.write_text(module_text, encoding="utf-8")
     CONTRACT_PY.write_text(contract_text, encoding="utf-8")
-    print(f"Updated {spec.client_rs.relative_to(ROOT).as_posix()}:")
+    print(f"Updated {spec.client_file.relative_to(ROOT).as_posix()}:")
     for line in changed:
         print(f"  - {line}")
     return 0

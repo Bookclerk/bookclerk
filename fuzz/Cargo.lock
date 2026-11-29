@@ -591,7 +591,6 @@ dependencies = [
  "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-manifest",
  "bookclerk-plugin-sdk",
- "bookclerk-plugin-source-chirp",
  "bookclerk-plugin-source-graphicaudio",
  "bookclerk-plugin-source-libro",
  "bookclerk-resolve",
@@ -902,24 +901,6 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
-]
-
-[[package]]
-name = "bookclerk-plugin-source-chirp"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bookclerk-plugin-sdk",
- "bookclerk-scan-delta",
- "bookclerk-storefront",
- "bytes",
- "chrono",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
 ]
 
 [[package]]

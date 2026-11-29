@@ -3,7 +3,7 @@ name: Chirp API probe
 # Reverse-engineered Chirp API: constant contract, live smoke (public always;
 # auth only when TEST_CHIRP_* secrets are set, missing secrets do not fail the
 # job), and an Android APK extract (`com.chirpbooks.chirp`) diffed against
-# `source-chirp/src/client.rs`.
+# `source-chirp/src/client.ts` and `queries.ts`.
 #
 # On scheduled/manual runs, APK drift or a failed probe files or updates an
 # `api-drift` issue. When the APK pins down replacement constants, they are
@@ -21,14 +21,16 @@ on:
       - "scripts/librofm-apk-probe/extract_libro_api.py"
       - ".github/actions/api-drift-report/**"
       - ".github/workflows/chirp-api-probe.yml"
-      - "crates/bookclerk-plugins/optional/source-chirp/src/client.rs"
+      - "crates/bookclerk-plugins/optional/source-chirp/src/client.ts"
+      - "crates/bookclerk-plugins/optional/source-chirp/src/queries.ts"
   pull_request:
     paths:
       - "scripts/source-probes/**"
       - "scripts/librofm-apk-probe/extract_libro_api.py"
       - ".github/actions/api-drift-report/**"
       - ".github/workflows/chirp-api-probe.yml"
-      - "crates/bookclerk-plugins/optional/source-chirp/src/client.rs"
+      - "crates/bookclerk-plugins/optional/source-chirp/src/client.ts"
+      - "crates/bookclerk-plugins/optional/source-chirp/src/queries.ts"
 
 # Issues, branches and pull requests are written with the automation App
 # token, not GITHUB_TOKEN.
@@ -99,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/source-probes/apply_apk_updates.py --source chirp
-          if git diff --quiet -- crates/bookclerk-plugins/optional/source-chirp/src/client.rs scripts/source-probes/check_client_constants.py; then
+          if git diff --quiet -- crates/bookclerk-plugins/optional/source-chirp/src/client.ts crates/bookclerk-plugins/optional/source-chirp/modules/client.js scripts/source-probes/check_client_constants.py; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -188,12 +190,12 @@ jobs:
             found="$found the Android APK could not be downloaded, decompiled or parsed (see the run log);"
           fi
           if [[ "$DRIFT" == "true" ]]; then
-            found="$found the Android APK no longer matches \`source-chirp/src/client.rs\`;"
+            found="$found the Android APK no longer matches \`source-chirp/src/client.ts\`;"
           fi
           fix_paths=""
           if [[ "$CHANGED" == "true" && "$POST_FAILED" == "false" && "$POST_AUTH_FAILED" == "false" && "$POST_AUTH_RAN" == "true" ]]; then
             outcome="The APK constants were applied and the live probe, including auth, passed against them, so a fix pull request was opened."
-            fix_paths="crates/bookclerk-plugins/optional/source-chirp/src/client.rs\nscripts/source-probes/check_client_constants.py"
+            fix_paths="crates/bookclerk-plugins/optional/source-chirp/src/client.ts\ncrates/bookclerk-plugins/optional/source-chirp/modules/client.js\nscripts/source-probes/check_client_constants.py"
           elif [[ "$CHANGED" == "true" && ( "$POST_FAILED" != "false" || "$POST_AUTH_FAILED" != "false" ) ]]; then
             outcome="The APK constants were applied, but the contract check or live probe failed against them, so no fix pull request was opened; see the post-fix report in the run artifacts."
           elif [[ "$CHANGED" == "true" && "$POST_AUTH_RAN" != "true" ]]; then

@@ -423,7 +423,14 @@ export async function scanDeltaKey(raw: Uint8Array): Promise<string> {
  */
 export async function scanBookFingerprint(book: ScanBook): Promise<bigint> {
   const digest = await sha256(
-    concat(UTF8.encode(FINGERPRINT_DOMAIN), UTF8.encode(JSON.stringify(book, (_key, value: unknown) => (typeof value === "bigint" ? value.toString() : value)))),
+    concat(
+      UTF8.encode(FINGERPRINT_DOMAIN),
+      UTF8.encode(
+        JSON.stringify(book, (_key, value: unknown) =>
+          typeof value === "bigint" ? value.toString() : value,
+        ),
+      ),
+    ),
   );
   return new DataView(digest.buffer, digest.byteOffset, 8).getBigInt64(0, false);
 }

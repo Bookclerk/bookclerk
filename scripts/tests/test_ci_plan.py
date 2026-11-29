@@ -601,7 +601,7 @@ class ScenarioTests(unittest.TestCase):
     def test_e2e_subsets_union(self) -> None:
         p = plan(
             "crates/bookclerk-plugins/optional/source-libro/src/client.rs",
-            "crates/bookclerk-plugins/optional/source-chirp/src/main.rs",
+            "crates/bookclerk-plugins/optional/source-chirp/src/index.ts",
         )
         self.assertEqual(p.params("e2e")["scope"], ["chirp", "libro"])
 

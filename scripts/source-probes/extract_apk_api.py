@@ -58,8 +58,10 @@ from extract_libro_api import (  # noqa: E402
 )
 
 # `pub const NAME: &str = "value";` and private `const NAME: &str = "value";`.
+# A string constant in a Rust client (`pub const NAME: &str = "...";`) or a
+# TypeScript one (`export const NAME = "...";`).
 CONST_RE = re.compile(
-    r'^\s*(?:pub(?:\([^)]*\))?\s+)?const\s+(?P<name>[A-Z0-9_]+)\s*:\s*&str\s*=\s*"(?P<value>[^"]*)"\s*;',
+    r'^\s*(?:pub(?:\([^)]*\))?\s+|export\s+)?const\s+(?P<name>[A-Z0-9_]+)\s*(?::\s*&str\s*)?=\s*"(?P<value>[^"]*)"\s*;',
     re.MULTILINE,
 )
 # `query Name(` / `mutation Name(` inside the Rust raw-string documents.
@@ -107,7 +109,7 @@ class SourceSpec:
     """How to probe one source's APK and where its client constants live."""
 
     package: str
-    client_rs: Path
+    client_file: Path
     tracked: tuple[str, ...]
     extract: Callable[[Path, dict[str, str]], Extraction]
 
@@ -137,9 +139,9 @@ def host_in(host: str, domain: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
-def parse_client_consts(client_rs: Path) -> dict[str, str]:
-    """Return every `&str` constant declared in a Rust client file."""
-    text = client_rs.read_text(encoding="utf-8")
+def parse_client_consts(client_file: Path) -> dict[str, str]:
+    """Return every string constant declared in a Rust or TypeScript client file."""
+    text = client_file.read_text(encoding="utf-8")
     return {m.group("name"): m.group("value") for m in CONST_RE.finditer(text)}
 
 
@@ -260,7 +262,7 @@ def extract_graphicaudio(sources: Path, client: dict[str, str]) -> Extraction:
     for name in ("LOGIN_PATH", "REMOVE_PATH", "PRODUCTS_PATH", "LINKS_PATH"):
         current = client.get(name)
         if current is None:
-            ex.unresolved[name] = "constant missing from client.rs"
+            ex.unresolved[name] = "constant missing from the client"
             continue
         value, why = match_endpoint(current, rel_paths)
         if value is not None:
@@ -319,8 +321,10 @@ def extract_chirp(sources: Path, client: dict[str, str]) -> Extraction:
     apk_ops: set[str] = set()
     for _, text in files:
         apk_ops.update(APOLLO_OP_NAME_RE.findall(text))
-    rust_text = SPECS["chirp"].client_rs.read_text(encoding="utf-8")
-    rust_ops = sorted({name for _, name in GRAPHQL_OP_RE.findall(rust_text)})
+    # The guest's operation documents live beside its client (`queries.ts`).
+    client_dir = SPECS["chirp"].client_file.parent
+    guest_text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(client_dir.glob("*.ts")))
+    rust_ops = sorted({name for _, name in GRAPHQL_OP_RE.findall(guest_text)})
     ex.facts["apk_operations"] = sorted(apk_ops)
     ex.facts["client_operations"] = rust_ops
     if apk_ops:
@@ -341,7 +345,7 @@ def extract_chirp(sources: Path, client: dict[str, str]) -> Extraction:
 SPECS: dict[str, SourceSpec] = {
     "graphicaudio": SourceSpec(
         package="com.efsharp.graphicaudio",
-        client_rs=ROOT / "crates/bookclerk-plugins/optional/source-graphicaudio/src/client.rs",
+        client_file=ROOT / "crates/bookclerk-plugins/optional/source-graphicaudio/src/client.rs",
         tracked=(
             "DEFAULT_BASE_URL",
             "LOGIN_PATH",
@@ -354,7 +358,7 @@ SPECS: dict[str, SourceSpec] = {
     ),
     "chirp": SourceSpec(
         package="com.chirpbooks.chirp",
-        client_rs=ROOT / "crates/bookclerk-plugins/optional/source-chirp/src/client.rs",
+        client_file=ROOT / "crates/bookclerk-plugins/optional/source-chirp/src/client.ts",
         tracked=("DEFAULT_GRAPHQL_URL", "USER_AGENT_VALUE"),
         extract=extract_chirp,
     ),
@@ -386,7 +390,7 @@ def render_markdown(source: str, spec: SourceSpec, meta: dict[str, Any], client:
     version = meta.get("version_name")
     if version:
         lines.append(f"- APK version: `{version}`")
-    lines.append(f"- Client: `{spec.client_rs.relative_to(ROOT).as_posix()}`")
+    lines.append(f"- Client: `{spec.client_file.relative_to(ROOT).as_posix()}`")
     lines.append("")
     lines.append("## Drift")
     lines.append("")
@@ -435,13 +439,13 @@ def main(argv: list[str] | None = None) -> int:
         "--fail-on-drift",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Exit 1 when tracked client.rs constants differ from the APK",
+        help="Exit 1 when tracked client constants differ from the APK",
     )
     args = parser.parse_args(argv)
 
     spec = SPECS[args.source]
-    if not spec.client_rs.exists():
-        log(f"error: missing {spec.client_rs}")
+    if not spec.client_file.exists():
+        log(f"error: missing {spec.client_file}")
         return 2
     out_dir = (args.out_dir or ROOT / "artifacts" / f"{args.source}-apk-probe").resolve()
     keep_work = args.workdir is not None
@@ -463,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
         jadx = ensure_jadx(tools, args.jadx_version)
         sources = decompile(jadx, base_apk, work / "jadx-out")
 
-        client = parse_client_consts(spec.client_rs)
+        client = parse_client_consts(spec.client_file)
         ex = spec.extract(sources, client)
         drifts = compare(spec, client, ex)
         blocking = [d for d in drifts if d.severity == "error"]

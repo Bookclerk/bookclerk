@@ -23,6 +23,7 @@ paths = [
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_wire.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/plugin_migration.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/scan_page.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/storefront.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/object_store.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/tcp.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/fetch_stream.py",
@@ -439,11 +440,6 @@ paths = ["fuzz/corpus/throttle_reason/**", "fuzz/oracles/throttle_reason.rs"]
 package = "bookclerk-plugin-source-graphicaudio"
 # The product page oracle is shared with the replay test through `#[path]`.
 paths = ["fuzz/corpus/graphicaudio_catalog/**", "fuzz/oracles/graphicaudio_catalog.rs"]
-
-[[test_input]]
-package = "bookclerk-plugin-source-chirp"
-# The title detail oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/chirp_catalog_detail/**", "fuzz/oracles/chirp_catalog_detail.rs"]
 
 [[test_input]]
 package = "bookclerk-node-proto"

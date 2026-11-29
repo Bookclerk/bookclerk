@@ -89,6 +89,7 @@ exclude = [
     "crates/bookclerk-plugins/optional/metadata-openlibrary",
     "crates/bookclerk-plugins/optional/notifier-email",
     "crates/bookclerk-plugins/optional/notifier-webhook",
+    "crates/bookclerk-plugins/optional/source-chirp",
 ]
 
 [workspace.package]
