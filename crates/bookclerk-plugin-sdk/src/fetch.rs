@@ -93,7 +93,7 @@ impl FetchScratch {
         // temp folder) is still recognised as inside the folder.
         let dir = dir.canonicalize()?;
         // Touch the folder so a long fetch is not swept by a parallel one.
-        let _ = std::fs::File::open(&dir).and_then(|f| f.set_modified(SystemTime::now()));
+        let _ = set_dir_modified(&dir, SystemTime::now());
         let resume = params
             .resume
             .iter()
@@ -383,6 +383,33 @@ fn sweep_abandoned(root: &Path, keep: &str) {
     }
 }
 
+/// Sets a folder's modification time.
+///
+/// Windows opens a folder only with backup semantics, and setting its time
+/// needs attribute-write access, so a plain read-only open would fail there.
+///
+/// # Arguments
+///
+/// * `dir` - The folder.
+/// * `when` - Its new modification time.
+///
+/// # Errors
+///
+/// Returns the I/O error opening the folder or setting its time.
+fn set_dir_modified(dir: &Path, when: SystemTime) -> std::io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS, which
+        // opening a folder requires.
+        opts.access_mode(0x0100).custom_flags(0x0200_0000);
+    }
+    #[cfg(not(windows))]
+    opts.read(true);
+    opts.open(dir)?.set_modified(when)
+}
+
 #[cfg(test)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
@@ -562,7 +589,6 @@ mod tests {
             .is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_same_title_reopens_the_same_folder_and_old_siblings_are_swept() {
         let tmp = tempfile::tempdir().expect("tmp");
@@ -572,9 +598,7 @@ mod tests {
         let stale = tmp.path().join(SCRATCH_ROOT_NAME).join("stale");
         std::fs::create_dir_all(&stale).expect("mkdir");
         let old = SystemTime::now() - SCRATCH_MAX_AGE - Duration::from_secs(60);
-        std::fs::File::open(&stale)
-            .and_then(|f| f.set_modified(old))
-            .expect("age");
+        set_dir_modified(&stale, old).expect("age");
         let _ = FetchScratch::open_in(tmp.path(), &params("other", vec![])).expect("open");
         assert!(!stale.exists());
         assert!(a.dir().exists());

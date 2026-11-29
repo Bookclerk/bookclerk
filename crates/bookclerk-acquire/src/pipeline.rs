@@ -5814,6 +5814,22 @@ mod tests {
         prune_stale_resume_dirs(&cache.join("missing"), &resume, Duration::ZERO).await;
     }
 
+    /// Sets a directory's modification time, which Windows only allows
+    /// through a handle with attribute-write access and backup semantics.
+    fn set_dir_modified(dir: &Path, when: std::time::SystemTime) {
+        let mut opts = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS, which
+            // opening a directory requires.
+            opts.access_mode(0x0100).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        opts.read(true);
+        opts.open(dir).unwrap().set_modified(when).unwrap();
+    }
+
     #[tokio::test]
     async fn stale_resume_folders_never_block_a_new_acquire() {
         let store = test_store().await;
@@ -5831,10 +5847,7 @@ mod tests {
         let fresh = prepare_work_dir(&store, &req, &work_dir).await;
         assert!(fresh.is_err(), "a folder tried within the day still counts");
         let day_ago = std::time::SystemTime::now() - RESUME_MAX_AGE - Duration::from_secs(60);
-        std::fs::File::open(&old)
-            .unwrap()
-            .set_modified(day_ago)
-            .unwrap();
+        set_dir_modified(&old, day_ago);
         // A drain still filling its file after a day keeps the folder.
         let still = prepare_work_dir(&store, &req, &work_dir).await;
         assert!(
