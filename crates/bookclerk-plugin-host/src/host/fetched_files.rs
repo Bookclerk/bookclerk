@@ -16,11 +16,16 @@
 //!   folder handle. The moved entry is then checked, without following it,
 //!   to be a regular file. When the work directory is on another file
 //!   system, the file is opened with `O_NOFOLLOW` instead, checked through
-//!   that handle and copied from it.
+//!   that handle and copied from it, and its entry is then unlinked.
 //! - Windows: every folder and then the file is opened without following
 //!   reparse points (`FILE_FLAG_OPEN_REPARSE_POINT`) and without
 //!   `FILE_SHARE_DELETE`, so none of them can be renamed or replaced while
-//!   the host holds them, then the file is copied from its handle.
+//!   the host holds them, then the file is copied from its handle and its
+//!   entry removed while the folders are still held.
+//!
+//! A copy runs on a blocking thread that outlives a dropped fetch, so it
+//! reads in chunks and stops as soon as the acquire is cancelled or the
+//! copies outgrow the acquire's remaining scratch ([`CopyLimits`]).
 //!
 //! When every storefront answers with streams instead of paths, the host
 //! drains the bodies into its own folder and this module goes away; the
@@ -28,7 +33,85 @@
 //! for the names those streams carry.
 
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// Bytes read and written per step of a copy, between checks of the
+/// cancel flag and the budget.
+const COPY_CHUNK: usize = 1 << 20;
+
+/// What stops a copy of fetched files early: the acquire's cancel flag and
+/// the scratch it has left. A move within one file system costs no space
+/// and is only stopped by the flag.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CopyLimits {
+    /// Set by the acquire's watchdog when it is cancelled or over quota;
+    /// `None` when nothing watches the fetch.
+    pub(crate) cancel: Option<Arc<AtomicBool>>,
+    /// Bytes the copies of one reply may write in total, the acquire's
+    /// remaining scratch; `None` for no limit.
+    pub(crate) max_bytes: Option<u64>,
+}
+
+impl CopyLimits {
+    /// Fails when the acquire was cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message (to follow "fetched file N") when the flag is set.
+    fn check(&self) -> Result<(), String> {
+        match &self.cancel {
+            Some(flag) if flag.load(Ordering::SeqCst) => {
+                Err("was not taken: the acquire was cancelled or ran out of scratch".into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Copies `source` into `target` in chunks, checking `limits` before each
+/// one and charging what it writes to `left`.
+///
+/// # Arguments
+///
+/// * `source` - The guest's file, read from its handle.
+/// * `target` - The host copy.
+/// * `limits` - The cancel flag to honour.
+/// * `left` - Bytes the copies may still write; lowered by this copy.
+///
+/// # Errors
+///
+/// Returns a message (to follow "fetched file N") when the acquire is
+/// cancelled, the file is larger than `left` allows, or a read or write
+/// fails.
+fn bounded_copy<R: Read, W: Write>(
+    source: &mut R,
+    target: &mut W,
+    limits: &CopyLimits,
+    left: &mut Option<u64>,
+) -> Result<(), String> {
+    let mut chunk = vec![0_u8; COPY_CHUNK];
+    loop {
+        limits.check()?;
+        let read = source
+            .read(&mut chunk)
+            .map_err(|e| format!("cannot be copied: {e}"))?;
+        if read == 0 {
+            return Ok(());
+        }
+        if let Some(left) = left {
+            let size = u64::try_from(read).unwrap_or(u64::MAX);
+            *left = left
+                .checked_sub(size)
+                .ok_or("is larger than the acquire's remaining scratch")?;
+        }
+        target
+            .write_all(chunk.get(..read).unwrap_or_default())
+            .map_err(|e| format!("cannot be copied: {e}"))?;
+    }
+}
 
 /// Moves every file a validated `fetchTitle` reply names into a new folder
 /// under `into` and rewrites each path to its host copy.
@@ -47,17 +130,20 @@ use std::path::{Path, PathBuf};
 /// * `root` - Where `cache_dir` resolved before the guest was asked
 ///   ([`super::source::prepare_fetch_dir`]).
 /// * `into` - A host folder no guest is granted; created when missing.
+/// * `limits` - The acquire's cancel flag and remaining scratch, which stop
+///   a copy that is still running after the fetch was dropped.
 ///
 /// # Errors
 ///
 /// Returns a message naming the first file that is outside the cache
 /// directory, is reached through a link, is not a regular file, or cannot be
-/// moved.
+/// moved, or saying the acquire was cancelled or ran out of scratch.
 pub(crate) async fn take_fetched_files(
     plain: &mut bookclerk_plugin_abi::PlainFetch,
     cache_dir: &Path,
     root: &Path,
     into: &Path,
+    limits: CopyLimits,
 ) -> Result<(), String> {
     bookclerk_plugin_abi::validate_fetched_paths(plain, &[cache_dir, root])
         .map_err(|e| e.to_string())?;
@@ -88,9 +174,10 @@ pub(crate) async fn take_fetched_files(
     let root = root.to_path_buf();
     let taken = tokio::task::spawn_blocking(move || {
         let mut taken = BTreeMap::new();
+        let mut left = limits.max_bytes;
         for (slot, name) in order.iter().enumerate() {
             let index = names.get(name).copied().unwrap_or(slot);
-            let copy = take_one(&root, name, &dest, slot)
+            let copy = take_one(&root, name, &dest, slot, &limits, &mut left)
                 .map_err(|e| format!("fetched file {index} {e}"))?;
             taken.insert(name.clone(), copy);
         }
@@ -115,6 +202,8 @@ pub(crate) async fn take_fetched_files(
 /// * `dest` - The host folder for this fetch's files.
 /// * `slot` - A number unique within this fetch, naming the file's own
 ///   subfolder so two files with the same base name never collide.
+/// * `limits` - The acquire's cancel flag.
+/// * `left` - Bytes a copy may still write; lowered by this file's copy.
 ///
 /// # Returns
 ///
@@ -123,15 +212,24 @@ pub(crate) async fn take_fetched_files(
 /// # Errors
 ///
 /// Returns a message (to follow "fetched file N") when a folder or the file
-/// is a link, the file is not a regular file, or it cannot be moved.
-fn take_one(root: &Path, name: &Path, dest: &Path, slot: usize) -> Result<PathBuf, String> {
+/// is a link, the file is not a regular file, it cannot be moved, or the
+/// limits stop it.
+fn take_one(
+    root: &Path,
+    name: &Path,
+    dest: &Path,
+    slot: usize,
+    limits: &CopyLimits,
+    left: &mut Option<u64>,
+) -> Result<PathBuf, String> {
+    limits.check()?;
     let mut parts: Vec<&std::ffi::OsStr> = name.iter().collect();
     let Some(base) = parts.pop() else {
         return Err("has no name".into());
     };
     let folder = dest.join(slot.to_string());
     std::fs::create_dir(&folder).map_err(|e| format!("cannot be given a folder: {e}"))?;
-    platform::take(root, &parts, base, &folder)?;
+    platform::take(root, &parts, base, &folder, limits, left)?;
     Ok(folder.join(base))
 }
 
@@ -139,6 +237,7 @@ fn take_one(root: &Path, name: &Path, dest: &Path, slot: usize) -> Result<PathBu
 mod platform {
     //! `openat` / `renameat` from folder handles, never following a link.
 
+    use super::{bounded_copy, CopyLimits};
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, CWD};
     use std::ffi::OsStr;
     use std::os::fd::OwnedFd;
@@ -168,16 +267,20 @@ mod platform {
     /// * `parts` - The folders between `root` and the file.
     /// * `base` - The file's name.
     /// * `folder` - The host folder to move it into.
+    /// * `limits` - The acquire's cancel flag, for a copy.
+    /// * `left` - Bytes a copy may still write.
     ///
     /// # Errors
     ///
     /// Returns a message when any step meets a link, the file is not a
-    /// regular file, or the move fails.
+    /// regular file, the move fails, or the limits stop a copy.
     pub(super) fn take(
         root: &Path,
         parts: &[&OsStr],
         base: &OsStr,
         folder: &Path,
+        limits: &CopyLimits,
+        left: &mut Option<u64>,
     ) -> Result<(), String> {
         let mut parent =
             open_folder(CWD, root.as_os_str()).map_err(|e| format!("cannot be reached: {e}"))?;
@@ -207,22 +310,28 @@ mod platform {
                 }
                 Ok(())
             }
-            Err(rustix::io::Errno::XDEV) => copy_across(&parent, base, &into),
+            Err(rustix::io::Errno::XDEV) => copy_across(&parent, base, &into, limits, left),
             Err(err) => Err(format!("cannot be moved: {err}")),
         }
     }
 
     /// Copies the file from its own handle when the work directory is on
-    /// another file system.
+    /// another file system, then unlinks the guest's entry.
+    ///
+    /// The unlink removes whatever the name holds by then: if the guest
+    /// swapped in a link, only the link goes.
     ///
     /// # Errors
     ///
-    /// Returns a message when the file is a link or not a regular file, or
-    /// the copy fails.
+    /// Returns a message when the file is a link or not a regular file, the
+    /// copy fails or is stopped by the limits, or the entry cannot be
+    /// unlinked.
     pub(super) fn copy_across(
         parent: &OwnedFd,
         base: &OsStr,
         into: &OwnedFd,
+        limits: &CopyLimits,
+        left: &mut Option<u64>,
     ) -> Result<(), String> {
         // `NONBLOCK` so a FIFO the guest left there cannot stall the open.
         let source = rustix::fs::openat(
@@ -245,10 +354,12 @@ mod platform {
         .map_err(|e| format!("cannot be copied: {e}"))?;
         let mut source = std::fs::File::from(source);
         let mut target = std::fs::File::from(target);
-        std::io::copy(&mut source, &mut target).map_err(|e| format!("cannot be copied: {e}"))?;
+        bounded_copy(&mut source, &mut target, limits, left)?;
         target
             .sync_all()
-            .map_err(|e| format!("cannot be copied: {e}"))
+            .map_err(|e| format!("cannot be copied: {e}"))?;
+        rustix::fs::unlinkat(parent, base, AtFlags::empty())
+            .map_err(|e| format!("cannot be removed from the guest's scratch: {e}"))
     }
 }
 
@@ -256,6 +367,7 @@ mod platform {
 mod platform {
     //! Held handles that never follow a reparse point and cannot be renamed.
 
+    use super::{bounded_copy, CopyLimits};
     use std::ffi::OsStr;
     use std::fs::{File, OpenOptions};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -303,7 +415,8 @@ mod platform {
         Ok(file)
     }
 
-    /// Copies `root/parts.../base` into `folder/base` from a held handle.
+    /// Copies `root/parts.../base` into `folder/base` from a held handle,
+    /// then removes the guest's entry.
     ///
     /// # Arguments
     ///
@@ -311,16 +424,21 @@ mod platform {
     /// * `parts` - The folders between `root` and the file.
     /// * `base` - The file's name.
     /// * `folder` - The host folder to copy it into.
+    /// * `limits` - The acquire's cancel flag.
+    /// * `left` - Bytes the copy may still write.
     ///
     /// # Errors
     ///
     /// Returns a message when any step is a reparse point, the file is not
-    /// a regular file, or the copy fails.
+    /// a regular file, the copy fails or is stopped by the limits, or the
+    /// entry cannot be removed.
     pub(super) fn take(
         root: &Path,
         parts: &[&OsStr],
         base: &OsStr,
         folder: &Path,
+        limits: &CopyLimits,
+        left: &mut Option<u64>,
     ) -> Result<(), String> {
         // Every folder stays held until the copy is done, so none of them
         // can be swapped for a junction in between.
@@ -338,10 +456,16 @@ mod platform {
             .create_new(true)
             .open(folder.join(base))
             .map_err(|e| format!("cannot be copied: {e}"))?;
-        std::io::copy(&mut source, &mut target).map_err(|e| format!("cannot be copied: {e}"))?;
+        bounded_copy(&mut source, &mut target, limits, left)?;
         target
             .sync_all()
             .map_err(|e| format!("cannot be copied: {e}"))?;
+        // The file handle shares no delete, so it is let go first. The
+        // folders stay held, so the name still sits in the folder that was
+        // checked; a link swapped in meanwhile is removed, not followed.
+        drop(source);
+        std::fs::remove_file(&path)
+            .map_err(|e| format!("cannot be removed from the guest's scratch: {e}"))?;
         drop(held);
         Ok(())
     }
@@ -350,6 +474,7 @@ mod platform {
 #[cfg(all(test, unix))]
 mod tests {
     use super::platform::copy_across;
+    use super::CopyLimits;
     use rustix::fs::{Mode, OFlags, CWD};
     use std::ffi::OsStr;
 
@@ -371,19 +496,25 @@ mod tests {
         std::fs::write(from.path().join("book.m4b"), b"audio").unwrap();
         let (parent, target) = (folder(from.path()), folder(into.path()));
 
-        copy_across(&parent, OsStr::new("book.m4b"), &target).unwrap();
+        let limits = CopyLimits::default();
+        copy_across(&parent, OsStr::new("book.m4b"), &target, &limits, &mut None).unwrap();
         assert_eq!(
             std::fs::read(into.path().join("book.m4b")).unwrap(),
             b"audio"
         );
+        // The guest's entry is gone once copied.
+        assert!(!from.path().join("book.m4b").exists());
         // The host copy is never overwritten.
-        let err = copy_across(&parent, OsStr::new("book.m4b"), &target).unwrap_err();
+        std::fs::write(from.path().join("book.m4b"), b"again").unwrap();
+        let err =
+            copy_across(&parent, OsStr::new("book.m4b"), &target, &limits, &mut None).unwrap_err();
         assert!(err.contains("cannot be copied"), "{err}");
 
         let secret = into.path().join("secret");
         std::fs::write(&secret, b"host only").unwrap();
         std::os::unix::fs::symlink(&secret, from.path().join("link")).unwrap();
-        let err = copy_across(&parent, OsStr::new("link"), &target).unwrap_err();
+        let err =
+            copy_across(&parent, OsStr::new("link"), &target, &limits, &mut None).unwrap_err();
         assert!(err.contains("link"), "{err}");
 
         // A FIFO neither stalls the open nor passes as a file.
@@ -397,12 +528,48 @@ mod tests {
                 0,
             )
             .unwrap();
-            let err = copy_across(&parent, OsStr::new("pipe"), &target).unwrap_err();
+            let err =
+                copy_across(&parent, OsStr::new("pipe"), &target, &limits, &mut None).unwrap_err();
             assert!(err.contains("regular file"), "{err}");
         }
 
         std::fs::create_dir(from.path().join("dir")).unwrap();
-        let err = copy_across(&parent, OsStr::new("dir"), &target).unwrap_err();
+        let err = copy_across(&parent, OsStr::new("dir"), &target, &limits, &mut None).unwrap_err();
         assert!(err.contains("regular file"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::{bounded_copy, CopyLimits, COPY_CHUNK};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_copy_charges_its_bytes_and_stops_at_the_budget_or_on_cancel() {
+        let limits = CopyLimits::default();
+        let body = vec![7_u8; COPY_CHUNK + 5];
+        let mut out = Vec::new();
+        let mut left = Some(u64::try_from(body.len()).unwrap() + 1);
+        bounded_copy(&mut body.as_slice(), &mut out, &limits, &mut left).unwrap();
+        assert_eq!((out, left), (body.clone(), Some(1)));
+
+        let mut left = Some(4);
+        let err =
+            bounded_copy(&mut body.as_slice(), &mut Vec::new(), &limits, &mut left).unwrap_err();
+        assert!(err.contains("remaining scratch"), "{err}");
+
+        let mut out = Vec::new();
+        bounded_copy(&mut body.as_slice(), &mut out, &limits, &mut None).unwrap();
+        assert_eq!(out.len(), body.len());
+
+        let cancelled = CopyLimits {
+            cancel: Some(Arc::new(AtomicBool::new(true))),
+            max_bytes: None,
+        };
+        let mut out = Vec::new();
+        let err = bounded_copy(&mut body.as_slice(), &mut out, &cancelled, &mut None).unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(out.is_empty());
     }
 }

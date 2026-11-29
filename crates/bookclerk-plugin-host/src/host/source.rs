@@ -1363,6 +1363,10 @@ impl ContentSource for ExternalSource {
             &cache_dir,
             &fetch_root,
             &opts.cache_dir,
+            super::fetched_files::CopyLimits {
+                cancel: opts.cancel.clone(),
+                max_bytes: opts.max_cache_bytes,
+            },
         )
         .await
         .map_err(bookclerk_source::SourceError::api)?;
@@ -2345,7 +2349,7 @@ mod tests {
         let whole = write("B0/book.m4b", b"audio");
         let cover = write("B0/cover.jpg", b"jpg");
         let mut ok = reply(&whole, &cover.display().to_string());
-        take_fetched_files(&mut ok, &cache, &root, work.path())
+        take_fetched_files(&mut ok, &cache, &root, work.path(), Default::default())
             .await
             .unwrap();
         for (file, (name, bytes)) in ok
@@ -2363,7 +2367,7 @@ mod tests {
         // Two entries naming one file share one host copy.
         let whole = write("B0/book.m4b", b"audio");
         let mut twice = reply(&whole, &whole.display().to_string());
-        take_fetched_files(&mut twice, &cache, &root, work.path())
+        take_fetched_files(&mut twice, &cache, &root, work.path(), Default::default())
             .await
             .unwrap();
         assert_eq!(twice.files[0].path, twice.files[1].path);
@@ -2374,7 +2378,7 @@ mod tests {
         let mut spelled = reply(&whole, &resolved.display().to_string());
         spelled.files.truncate(1);
         spelled.files[0].path = resolved.display().to_string();
-        take_fetched_files(&mut spelled, &cache, &root, work.path())
+        take_fetched_files(&mut spelled, &cache, &root, work.path(), Default::default())
             .await
             .unwrap();
         assert!(std::path::Path::new(&spelled.files[0].path).starts_with(work.path()));
@@ -2382,21 +2386,27 @@ mod tests {
         // A path outside the folder is refused by its spelling.
         let whole = write("B0/book.m4b", b"audio");
         let mut named = reply(&whole, &secret.display().to_string());
-        let err = take_fetched_files(&mut named, &cache, &root, work.path())
+        let err = take_fetched_files(&mut named, &cache, &root, work.path(), Default::default())
             .await
             .unwrap_err();
         assert!(err.contains("fetched file 1"), "{err}");
 
         let whole = write("B0/book.m4b", b"audio");
         let mut directory = reply(&whole, &cache.join("B0").display().to_string());
-        let err = take_fetched_files(&mut directory, &cache, &root, work.path())
-            .await
-            .unwrap_err();
+        let err = take_fetched_files(
+            &mut directory,
+            &cache,
+            &root,
+            work.path(),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("regular file"), "{err}");
 
         let whole = write("B0/book.m4b", b"audio");
         let mut missing = reply(&whole, &cache.join("B0/none.jpg").display().to_string());
-        let err = take_fetched_files(&mut missing, &cache, &root, work.path())
+        let err = take_fetched_files(&mut missing, &cache, &root, work.path(), Default::default())
             .await
             .unwrap_err();
         assert!(err.contains("fetched file 1"), "{err}");
@@ -2408,9 +2418,10 @@ mod tests {
             let link = cache.join("B0/link.jpg");
             std::os::unix::fs::symlink(&secret, &link).unwrap();
             let mut linked = reply(&whole, &link.display().to_string());
-            let err = take_fetched_files(&mut linked, &cache, &root, work.path())
-                .await
-                .unwrap_err();
+            let err =
+                take_fetched_files(&mut linked, &cache, &root, work.path(), Default::default())
+                    .await
+                    .unwrap_err();
             assert!(err.contains("regular file"), "{err}");
             assert_eq!(std::fs::read(&secret).unwrap(), b"host only");
 
@@ -2421,9 +2432,10 @@ mod tests {
             let through = cache.join("L/book.m4b");
             let mut through = reply(&through, &through.display().to_string());
             through.files.truncate(1);
-            let err = take_fetched_files(&mut through, &cache, &root, work.path())
-                .await
-                .unwrap_err();
+            let err =
+                take_fetched_files(&mut through, &cache, &root, work.path(), Default::default())
+                    .await
+                    .unwrap_err();
             assert!(err.contains("link"), "{err}");
             assert!(outside.path().join("book.m4b").exists());
 
@@ -2434,9 +2446,10 @@ mod tests {
             let swapped = cache.join("book.m4b");
             let mut swapped = reply(&swapped, &swapped.display().to_string());
             swapped.files.truncate(1);
-            let err = take_fetched_files(&mut swapped, &cache, &root, work.path())
-                .await
-                .unwrap_err();
+            let err =
+                take_fetched_files(&mut swapped, &cache, &root, work.path(), Default::default())
+                    .await
+                    .unwrap_err();
             assert!(err.contains("cannot be reached"), "{err}");
             assert!(outside.path().join("book.m4b").exists());
             // And the next fetch refuses to start in a folder that is a link.

@@ -56,7 +56,10 @@ following any link (`openat` with `O_NOFOLLOW` per folder on Unix, handles
 that open reparse points and refuse deletion on Windows). It moves each file
 from there into the acquire's work folder, which no guest is granted, and
 everything after reads only that copy. A guest still running after its reply
-cannot swap a checked file, or a folder above it, for a link to a host file. Catalog methods are on the
+cannot swap a checked file, or a folder above it, for a link to a host file.
+Where the move has to copy (another file system, or Windows), the host
+removes the guest's entry afterwards and stops the copy as soon as the
+acquire is cancelled or the copies outgrow its remaining scratch. Catalog methods are on the
 Workers RPC wire for external guests. When an account is removed (Accounts
 page or `bookclerk library revoke-account`), the host first calls the guest's
 `revokeAccount` with the account's stored credentials so it can sign out at
