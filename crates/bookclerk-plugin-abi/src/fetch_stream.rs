@@ -278,11 +278,19 @@ pub struct PlainFetch {
 }
 
 /// Converts a list length to a Cap'n Proto list size.
+///
+/// # Errors
+///
+/// Fails when `len` does not fit in a `u32`.
 fn list_len(len: usize) -> capnp::Result<u32> {
     u32::try_from(len).map_err(|_| capnp::Error::failed("list too long".into()))
 }
 
 /// Reads an `$optional` text field: empty means absent.
+///
+/// # Errors
+///
+/// Fails when the text is not valid UTF-8.
 fn opt_text(t: capnp::text::Reader<'_>) -> capnp::Result<Option<String>> {
     let s = t.to_string()?;
     Ok((!s.is_empty()).then_some(s))
