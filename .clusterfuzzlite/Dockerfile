@@ -1,6 +1,6 @@
 # ClusterFuzzLite build image for the cargo-fuzz targets under fuzz/.
 # base-builder-rust provides nightly Rust, cargo-fuzz and the sanitizers.
-FROM gcr.io/oss-fuzz-base/base-builder-rust:v1@sha256:d345218878c78feed410f0ad57268617a368912b224f844bbdb71c54c0b9955a
+FROM gcr.io/oss-fuzz-base/base-builder-rust:v1@sha256:b151284342b98f862087b1194de5d2cd9971cb2885d3cec8e58d8e1c51d5c29f
 # bookclerk-plugin-abi compiles plugin.capnp in its build script;
 # bookclerk-libav's build script downloads (curl) and unpacks (xz) the pinned
 # FFmpeg release and builds it with make.
