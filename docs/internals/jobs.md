@@ -589,14 +589,17 @@ libraries scan` ([Libraries and branch nodes](../server/branches.md)).
   can call `FetchOptions::enforce_cache_budget`, the pipeline watchdog cancels
   a stage that crosses the budget, and PDF bodies are streamed with an
   explicit remaining-byte cap. An external guest streams its files back
-  and the host writes them into the title's resume folder
-  (`{cache}/acquire-resume/<title>`), charging each byte against the
-  remaining quota as it arrives. What an earlier attempt left there counts
-  as used, counted for every job whatever its reservations, and the next
-  attempt offers it back to the guest so the files resume instead of
+  and the host writes them into a resume folder for the job and title
+  (`{cache}/acquire-resume/<title>-<job>`), charging each byte against the
+  remaining quota as it arrives. Resume folders count as used for every
+  acquire, job or not, until their title is stored, so streamed input
+  still counts while it is packaged; a fetch gets its own folder's bytes
+  back to spend, since its drain charges them. The job's next attempt
+  offers what is held back to the guest so the files resume instead of
   starting over; a file the guest starts over frees what was held of it.
-  The folder goes once the title is stored, and any folder no attempt has
-  touched for a day goes at the next fetch (see
+  The folder goes once the title is stored or a PDF-only acquire is done,
+  and any folder no attempt has touched for a day goes at the next fetch
+  (see
   [the guest jail](guest-jail.md#why-fetched-files-stream-back-instead-of-being-shared-on-disk)).
   While the guest's `fetchTitle` runs, before it streams anything, the host
   also measures the guest's own scratch (its `TMPDIR`), where a storefront

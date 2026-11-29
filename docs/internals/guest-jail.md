@@ -208,8 +208,11 @@ scratch.
 The host therefore never grants the cache root, and a guest never names a file
 for the host to read. `fetchTitle` answers with each file's metadata and a
 stream of its bytes; the host pulls the streams one at a time and writes them
-under names it picks, in the title's resume folder under the download cache
-(`acquire-resume/<title>`). Nothing a guest does in its own `TMPDIR`, such as
+under names it picks, in a resume folder under the download cache, one per
+job and title (`acquire-resume/<title>-<job>`). Each name is the file's key
+plus an extension from a fixed list, taken from the guest's `contentType`
+or, when that is missing or unknown, from the file's first bytes, so
+packaging reads the format it expects. Nothing a guest does in its own `TMPDIR`, such as
 swapping a folder for a link, can change which host file is read afterwards.
 A guest that must post-process a download (unzip, decrypt, remux) does that in
 its own `TMPDIR`; the Rust SDK's `FetchScratch` keeps one folder per title
@@ -222,10 +225,13 @@ The drain runs on the plugin's call thread, inside the same call as
 1. A cancelled acquire drops the call, or the stream being pulled, on that
    thread, and no write of the drain is still in flight once the stop
    returns. Credentials the guest refreshed are taken from its reply before
-   the drain starts, so a cancel during the drain keeps them.
-2. Every byte that arrives is charged against the acquire's scratch budget;
-   a file whose declared `size` would pass the budget is refused before its
-   transfer starts. A storefront that downloads the title into its own
+   the drain starts and kept in a task of their own, so neither a cancel
+   during the drain nor an acquire that stops waiting loses them.
+2. The resume folder is held to the acquire's scratch budget: what it holds
+   plus every byte that arrives. A file the guest starts over is removed
+   first (a new file, never a truncated one that a stored copy may share),
+   which gives its bytes back. A file whose declared `size` would pass the
+   budget is refused before its transfer starts. A storefront that downloads the title into its own
    `TMPDIR` before answering is held to the same budget while the call
    runs, and a stopped call has what it added there removed.
 3. The next attempt at the title cannot read the resume folder while an

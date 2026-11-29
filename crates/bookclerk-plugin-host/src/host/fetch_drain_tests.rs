@@ -124,11 +124,14 @@ async fn files_drain_in_order_into_a_fresh_host_folder() {
     drain.drain(&mut files, &[]).await.unwrap();
 
     assert_eq!(
-        drain.path_of("part-0001"),
+        drain.path_of("part-0001", None),
         cache.path().join("fetched/part-0001")
     );
-    assert_eq!(std::fs::read(drain.path_of("part-0001")).unwrap(), b"first");
-    assert_eq!(std::fs::read(drain.path_of("cover")).unwrap(), b"jpg");
+    assert_eq!(
+        std::fs::read(drain.path_of("part-0001", None)).unwrap(),
+        b"first"
+    );
+    assert_eq!(std::fs::read(drain.path_of("cover", None)).unwrap(), b"jpg");
     assert!(!cache.path().join("fetched").join(MANIFEST).exists());
 }
 
@@ -162,7 +165,7 @@ async fn a_resumed_file_continues_where_the_last_attempt_stopped() {
     rest.validator = Some("etag-1".into());
     drain.drain(&mut [rest], &offered).await.unwrap();
     assert_eq!(
-        std::fs::read(drain.path_of("whole")).unwrap(),
+        std::fs::read(drain.path_of("whole", None)).unwrap(),
         b"hello world"
     );
 }
@@ -183,7 +186,7 @@ async fn a_guest_may_start_a_resumed_file_over() {
     let mut again = stream("whole", 0, b"new");
     again.size = Some(3);
     drain.drain(&mut [again], &offered).await.unwrap();
-    assert_eq!(std::fs::read(drain.path_of("whole")).unwrap(), b"new");
+    assert_eq!(std::fs::read(drain.path_of("whole", None)).unwrap(), b"new");
 }
 
 #[tokio::test]
@@ -280,7 +283,7 @@ async fn a_start_the_host_did_not_offer_is_refused_and_the_file_starts_over() {
         assert_eq!(err.code, PluginErrorCode::InvalidParams, "{case}: {err}");
         assert!(err.message.contains(why), "{case}: {err}");
         assert!(
-            !drain.path_of("whole").exists(),
+            !drain.path_of("whole", None).exists(),
             "{case}: the held bytes go"
         );
         assert!(
@@ -316,7 +319,7 @@ async fn a_body_must_match_its_declared_size() {
     let err = drain.drain(&mut [long], &[]).await.unwrap_err();
     assert_eq!(err.code, PluginErrorCode::InvalidParams, "{err}");
     assert!(
-        !drain.path_of("whole").exists(),
+        !drain.path_of("whole", None).exists(),
         "a file that lied about its size goes"
     );
 
@@ -365,15 +368,19 @@ async fn the_budget_counts_this_attempts_bytes_across_files() {
     ];
     let err = drain.drain(&mut files, &[]).await.unwrap_err();
     assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
-    assert_eq!(std::fs::read(drain.path_of("part-0001")).unwrap(), b"12345");
+    assert_eq!(
+        std::fs::read(drain.path_of("part-0001", None)).unwrap(),
+        b"12345"
+    );
     assert!(
-        std::fs::read(drain.path_of("part-0002"))
+        std::fs::read(drain.path_of("part-0002", None))
             .unwrap()
             .is_empty(),
         "the chunk that passed the budget is not written"
     );
 
-    // A resumed file is charged only for what this attempt adds.
+    // The budget covers held bytes plus new ones: 6 held and 4 new fit 10,
+    // not 9.
     let cache = tempfile::tempdir().unwrap();
     let resume = cache.path().join("resume");
     let unbounded = FetchDrain::new(&options(cache.path(), Some(&resume), None, None));
@@ -382,13 +389,19 @@ async fn the_budget_counts_this_attempts_bytes_across_files() {
     let mut held = streamed("whole", 0, reader);
     held.size = Some(10);
     unbounded.drain(&mut [held], &[]).await.unwrap_err();
-    let bounded = FetchDrain::new(&options(cache.path(), Some(&resume), Some(4), None));
+    let tight = FetchDrain::new(&options(cache.path(), Some(&resume), Some(9), None));
+    let offered = tight.prepare().unwrap();
+    let mut rest = stream("whole", 6, b"7890");
+    rest.size = Some(10);
+    let err = tight.drain(&mut [rest], &offered).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
+    let bounded = FetchDrain::new(&options(cache.path(), Some(&resume), Some(10), None));
     let offered = bounded.prepare().unwrap();
     let mut rest = stream("whole", 6, b"7890");
     rest.size = Some(10);
     bounded.drain(&mut [rest], &offered).await.unwrap();
     assert_eq!(
-        std::fs::read(bounded.path_of("whole")).unwrap(),
+        std::fs::read(bounded.path_of("whole", None)).unwrap(),
         b"1234567890"
     );
 }
@@ -405,9 +418,43 @@ async fn a_cancel_stops_the_drain_between_chunks() {
     ));
     drain.prepare().unwrap();
 
-    cancel.store(true, Ordering::SeqCst);
+    /// Yields one chunk per read and sets the cancel flag after the first.
+    struct CancelsAfterFirst(Chunks, Arc<AtomicBool>);
+    impl AsyncRead for CancelsAfterFirst {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let polled = Pin::new(&mut self.0).poll_read(cx, buf);
+            if polled.is_ready() {
+                self.1.store(true, Ordering::SeqCst);
+            }
+            polled
+        }
+    }
+    let (chunks, reads) = Chunks::new(&[b"aaaa", b"bbbb", b"cccc"], false);
+    let mut file = FetchedStream {
+        key: "whole".into(),
+        role: FetchedFileRole::Whole,
+        body: FetchBody::reader(Box::pin(CancelsAfterFirst(chunks, Arc::clone(&cancel)))),
+        ..FetchedStream::default()
+    };
     let err = drain
-        .drain(&mut [stream("whole", 0, b"x")], &[])
+        .drain(std::slice::from_mut(&mut file), &[])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Cancelled, "{err}");
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "no read after the cancel");
+    assert_eq!(
+        std::fs::read(drain.path_of("whole", None)).unwrap(),
+        b"aaaa",
+        "the chunk read before the cancel is kept"
+    );
+
+    // A drain that starts cancelled pulls nothing.
+    let err = drain
+        .drain(&mut [stream("cover", 0, b"x")], &[])
         .await
         .unwrap_err();
     assert_eq!(err.code, PluginErrorCode::Cancelled, "{err}");
@@ -443,10 +490,10 @@ async fn a_dropped_drain_leaves_a_prefix_and_writes_nothing_after() {
             }
         }
     }
-    let held = std::fs::read(drain.path_of("whole")).unwrap();
+    let held = std::fs::read(drain.path_of("whole", None)).unwrap();
     tokio::task::yield_now().await;
     assert_eq!(
-        std::fs::read(drain.path_of("whole")).unwrap(),
+        std::fs::read(drain.path_of("whole", None)).unwrap(),
         held,
         "nothing lands later"
     );
@@ -473,23 +520,176 @@ async fn restarted_files_are_credited_and_refused_ones_go() {
     held.size = Some(10);
     unbounded.drain(&mut [held], &[]).await.unwrap_err();
 
-    // 6 held bytes plus a 4-byte budget: a 9-byte restart fits.
-    let bounded = FetchDrain::new(&options(cache.path(), Some(&resume), Some(4), None));
+    // 6 held bytes and a 9-byte budget: a 9-byte restart fits, since the
+    // held bytes go first.
+    let bounded = FetchDrain::new(&options(cache.path(), Some(&resume), Some(9), None));
     let offered = bounded.prepare().unwrap();
     let mut again = stream("whole", 0, b"abcdefghi");
     again.size = Some(9);
     bounded.drain(&mut [again], &offered).await.unwrap();
     assert_eq!(
-        std::fs::read(bounded.path_of("whole")).unwrap(),
+        std::fs::read(bounded.path_of("whole", None)).unwrap(),
         b"abcdefghi"
     );
 
-    // 9 held bytes plus 4: a 14-byte restart does not, and the file goes.
+    // A 14-byte restart does not fit, and the held file goes either way.
     let offered = bounded.prepare().unwrap();
     let mut big = stream("whole", 0, b"");
     big.size = Some(14);
     let err = bounded.drain(&mut [big], &offered).await.unwrap_err();
     assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
-    assert!(!bounded.path_of("whole").exists());
+    assert!(!bounded.path_of("whole", None).exists());
     assert!(bounded.prepare().unwrap().is_empty());
+}
+
+/// Drained files carry the extension acquire reads their format from: from
+/// the guest's content type when it is on the list, else from their first
+/// bytes; a resumed file keeps its name, and a file started over under
+/// another format leaves no stale copy.
+#[tokio::test]
+async fn drained_files_are_named_for_their_format() {
+    let cache = tempfile::tempdir().unwrap();
+    let resume = cache.path().join("resume");
+    let drain = FetchDrain::new(&options(cache.path(), Some(&resume), None, None));
+    drain.prepare().unwrap();
+
+    let typed = |key: &str, role, content_type: Option<&str>, bytes: &[u8]| FetchedStream {
+        key: key.into(),
+        role,
+        content_type: content_type.map(str::to_string),
+        body: FetchBody::bytes(bytes.to_vec()),
+        ..FetchedStream::default()
+    };
+    let mut files = vec![
+        typed(
+            "whole",
+            FetchedFileRole::Whole,
+            Some("audio/mp4; codecs=mp4a"),
+            b"m4b",
+        ),
+        typed("cover", FetchedFileRole::Cover, Some("IMAGE/JPEG"), b"jpg"),
+        typed(
+            "catalog-record",
+            FetchedFileRole::CatalogRecord,
+            None,
+            b"{}",
+        ),
+        typed(
+            "annotations",
+            FetchedFileRole::Annotations,
+            Some("text/x-unknown"),
+            b"[]",
+        ),
+    ];
+    let paths = drain.drain(&mut files, &[]).await.unwrap();
+    assert_eq!(paths["whole"], resume.join("whole.m4b"));
+    assert_eq!(paths["cover"], resume.join("cover.jpg"));
+    assert_eq!(paths["catalog-record"], resume.join("catalog-record"));
+    assert_eq!(paths["annotations"], resume.join("annotations"));
+
+    let mut parts = vec![
+        typed("part-0001", FetchedFileRole::Part, Some("audio/mp4"), b"a"),
+        typed("part-0002", FetchedFileRole::Part, None, b"ID3\x04rest"),
+    ];
+    let paths = drain.drain(&mut parts, &[]).await.unwrap();
+    assert_eq!(paths["part-0001"], resume.join("part-0001.m4a"));
+    assert_eq!(paths["part-0002"], resume.join("part-0002.mp3"));
+
+    // A sniffed name sticks for a resume; a restart as another format
+    // removes the old copy.
+    let (reader, _) = Chunks::new(&[b"\xFF\xFB\x90\x00half"], true);
+    let mut held = streamed("part-0003", 0, reader);
+    held.size = Some(20);
+    held.validator = Some("v".into());
+    drain.drain(&mut [held], &[]).await.unwrap_err();
+    assert!(
+        resume.join("part-0003").exists(),
+        "unnamed until it is whole"
+    );
+    let offered = drain.prepare().unwrap();
+    let mut rest = stream("part-0003", 8, b"rest of the file");
+    rest.size = Some(24);
+    rest.validator = Some("w".into());
+    let err = drain.drain(&mut [rest], &offered).await.unwrap_err();
+    assert!(err.message.contains("changed"), "{err}");
+    let mut again = typed(
+        "part-0003",
+        FetchedFileRole::Part,
+        None,
+        b"\xFF\xFB\x90\x00whole file",
+    );
+    again.size = Some(14);
+    let paths = drain.drain(&mut [again], &[]).await.unwrap();
+    assert_eq!(paths["part-0003"], resume.join("part-0003.mp3"));
+    let offered = drain.prepare().unwrap();
+    assert!(offered
+        .iter()
+        .any(|entry| entry.key == "part-0003" && entry.offset == 14));
+    let mut whole = typed(
+        "part-0003",
+        FetchedFileRole::Part,
+        Some("audio/flac"),
+        b"fLaC",
+    );
+    whole.size = Some(4);
+    drain.drain(&mut [whole], &offered).await.unwrap();
+    assert!(
+        !resume.join("part-0003.mp3").exists(),
+        "the old format's copy goes"
+    );
+    assert!(resume.join("part-0003.flac").exists());
+}
+
+#[test]
+fn content_types_and_magic_bytes_map_to_extensions() {
+    use super::{extension_for, known_extension, sniff_extension};
+    let part = FetchedFileRole::Part;
+    for (content_type, ext) in [
+        ("audio/mpeg", "mp3"),
+        ("audio/aac", "aac"),
+        ("audio/flac", "flac"),
+        ("audio/ogg", "ogg"),
+        ("audio/opus", "opus"),
+        ("audio/wav", "wav"),
+        ("audio/x-ms-wma", "wma"),
+        ("image/png", "png"),
+        ("image/webp", "webp"),
+        ("application/json", "json"),
+    ] {
+        assert_eq!(
+            extension_for(Some(content_type), part),
+            Some(ext),
+            "{content_type}"
+        );
+        assert_eq!(known_extension(ext), Some(ext));
+    }
+    assert_eq!(
+        extension_for(Some("audio/mp4"), FetchedFileRole::Whole),
+        Some("m4b")
+    );
+    assert_eq!(extension_for(Some("application/x-sh"), part), None);
+    assert_eq!(extension_for(None, part), None);
+    assert_eq!(known_extension("exe"), None);
+
+    let mut opus = b"OggS".to_vec();
+    opus.resize(28, 0);
+    opus.extend_from_slice(b"OpusHead");
+    for (head, ext) in [
+        (&b"\0\0\0\x20ftypM4B "[..], Some("m4b")),
+        (b"\0\0\0\x20ftypM4A ", Some("m4a")),
+        (b"RIFF\0\0\0\0WAVE", Some("wav")),
+        (b"RIFF\0\0\0\0WEBP", Some("webp")),
+        (b"fLaC", Some("flac")),
+        (b"OggS\0", Some("ogg")),
+        (&opus, Some("opus")),
+        (&[0x30, 0x26, 0xB2, 0x75], Some("wma")),
+        (&[0xFF, 0xD8, 0xFF, 0xE0], Some("jpg")),
+        (b"\x89PNG", Some("png")),
+        (&[0xFF, 0xF1], Some("aac")),
+        (&[0xFF, 0xFB], Some("mp3")),
+        (b"plain text", None),
+        (b"", None),
+    ] {
+        assert_eq!(sniff_extension(head), ext, "{head:?}");
+    }
 }

@@ -29,7 +29,8 @@ pub struct FetchOptions {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Folder kept between attempts at this title where the host drains the
     /// files a guest streams back, so a retry resumes each file at the bytes
-    /// already held. `None` drains into a fresh folder under `cache_dir`
+    /// already held. [`Self::max_cache_bytes`] covers what it holds plus
+    /// what the fetch adds. `None` drains into a fresh folder under `cache_dir`
     /// with nothing to resume. The acquire removes it once the title is
     /// stored.
     pub resume_dir: Option<PathBuf>,
