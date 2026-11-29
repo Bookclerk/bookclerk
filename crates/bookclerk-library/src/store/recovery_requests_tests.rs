@@ -522,3 +522,53 @@ async fn deleting_a_user_drops_their_recovery_under_every_profile() {
         assert_eq!(store.cancel_recovery_by_link(&cancel).await.unwrap(), None);
     }
 }
+
+#[tokio::test]
+async fn recoveries_that_can_no_longer_complete_never_fill_the_due_batch_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+        let mut started = Vec::new();
+        for (email, minutes) in [
+            ("off@example.com", 30),
+            ("moved@example.com", 20),
+            ("ok@example.com", 10),
+        ] {
+            let user = verified_user(&store, UserRole::Member, email).await;
+            store
+                .insert_webauthn_credential(user, &format!("cred-{email}"), "{}", None)
+                .await
+                .unwrap();
+            let link = reset_link(&store, user, email).await;
+            let due = now - Duration::minutes(minutes);
+            assert!(store
+                .start_recovery(&link, user, &hash, Some(due), now)
+                .await
+                .unwrap());
+            started.push(user);
+        }
+        let [off, moved, ok] = started[..] else {
+            unreachable!()
+        };
+        store
+            .set_user_status(off, crate::models::UserStatus::Disabled)
+            .await
+            .unwrap();
+        store
+            .set_user_email(moved, Some("elsewhere@example.com"))
+            .await
+            .unwrap();
+        // The two oldest can no longer complete; a batch of one still
+        // reaches the recovery that can.
+        assert_eq!(
+            store.due_recoveries(now, 1).await.unwrap(),
+            vec![ok],
+            "{name}: a stale recovery filled the due batch"
+        );
+        // The stale ones stay for an administrator to refuse.
+        assert!(store.recovery_request(off).await.unwrap().is_some());
+        assert!(store.recovery_request(moved).await.unwrap().is_some());
+    }
+}

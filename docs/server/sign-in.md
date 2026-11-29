@@ -159,7 +159,9 @@ A recovery is cancelled, and the account left as it was, when:
 - the password is reset with the second factor or a recovery code; or
 - an administrator refuses it.
 
-Starting a new recovery replaces the last one. Each start, approval,
+Starting a new recovery replaces the last one. A recovery whose account
+was disabled, or no longer has the address it started from, verified,
+cannot complete; it stays in the list until an administrator refuses it. Each start, approval,
 refusal, cancellation and completion is recorded in the security audit
 log (`recovery_started`, `recovery_approved`, `recovery_denied`,
 `recovery_cancelled_link`, `recovery_cancelled_sign_in`,

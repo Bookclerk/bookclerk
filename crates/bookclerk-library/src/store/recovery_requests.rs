@@ -14,6 +14,7 @@
 //! notice's send job, so only their hashes are stored.
 
 use chrono::{DateTime, Duration, Utc};
+use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::notifications::fenced;
@@ -362,15 +363,41 @@ impl LibraryStore {
             .collect())
     }
 
-    /// Recoveries whose wait is over, oldest first.
+    /// Recoveries whose wait is over and that can still complete, oldest
+    /// first: the account is enabled and still has, verified, the address
+    /// the recovery started from. One that can no longer complete stays
+    /// for an administrator to refuse, and is left out here so it never
+    /// fills the batch ahead of the ones that can.
     ///
     /// # Errors
     ///
     /// An error when the read fails.
     pub async fn due_recoveries(&self, now: DateTime<Utc>, limit: u64) -> Result<Vec<i64>> {
+        let still_eligible = {
+            // In scope here only: its `min` would shadow `Ord::min` below.
+            use sea_orm::sea_query::ExprTrait;
+            Query::select()
+                .expr(Expr::val(1))
+                .from(users::Entity)
+                .and_where(
+                    Expr::col((users::Entity, users::Column::Id))
+                        .equals((recovery_requests::Entity, recovery_requests::Column::UserId)),
+                )
+                .and_where(
+                    Expr::col((users::Entity, users::Column::Email))
+                        .equals((recovery_requests::Entity, recovery_requests::Column::Email)),
+                )
+                .and_where(Expr::col((users::Entity, users::Column::EmailVerifiedAt)).is_not_null())
+                .and_where(
+                    Expr::col((users::Entity, users::Column::Status))
+                        .ne(UserStatus::Disabled.as_str()),
+                )
+                .to_owned()
+        };
         Ok(recovery_requests::Entity::find()
             .filter(recovery_requests::Column::CompletesAt.is_not_null())
             .filter(recovery_requests::Column::CompletesAt.lte(now.to_rfc3339()))
+            .filter(Expr::exists(still_eligible))
             .order_by_asc(recovery_requests::Column::CompletesAt)
             .order_by_asc(recovery_requests::Column::UserId)
             .limit(limit.clamp(1, 1000).min(self.result_row_cap()))

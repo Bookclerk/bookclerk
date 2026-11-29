@@ -329,7 +329,8 @@ Once it is ready:
 
 Each message's link is made by its send job at the moment it is sent.
 Only a hash of the token is stored, the link is written nowhere but the
-message, and the message is marked sensitive so notifiers never log it.
+message, the token is registered with log redaction, and the message is
+marked sensitive so notifiers never log it.
 A send that is retried makes a new link and voids the last.
 
 Account mail retries like any other send (see below). A message whose
