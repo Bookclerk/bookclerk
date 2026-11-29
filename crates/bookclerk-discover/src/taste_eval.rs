@@ -27,9 +27,13 @@
 //!
 //! The methods are the one centroid of all seed works, the calibration
 //! used before the shared profile (an axis's own works with themselves
-//! in it, against the upper quartile of the candidates on offer), and the
-//! profile ([`crate::taste_profile`]). No model is called: the harness
-//! reads vectors only.
+//! in it, against the upper quartile of the candidates on offer), the
+//! profile as an install builds it, its scales measured from the seed
+//! works alone ([`crate::taste_profile`]), and the same profile measured
+//! against a background instead: the corpus of invented books installs
+//! once embedded, real books of every kind, and real books of the
+//! taste's own kinds. No model is called: the harness reads vectors
+//! only.
 //!
 //! A second test measures how much of a ranking follows the names of the
 //! seeds' authors rather than kinds of book, on extra tastes shaped by
@@ -372,7 +376,8 @@ enum Method {
     /// with themselves in it, against the upper quartile of the
     /// candidates on offer.
     Previous,
-    /// The shared profile, a book scored by its best axis: what a
+    /// The shared profile as an install builds it, its scales measured
+    /// from the seed works alone, a book scored by its best axis: what a
     /// ranking uses.
     Profile,
     /// The shared profile, a book's fits added up at 1, 0.5 and 0.25.
@@ -382,14 +387,13 @@ enum Method {
     /// The shared profile as shipped, the row then varied so one interest
     /// takes at most half of it ([`varied_order`]).
     ProfileVaried,
-    /// Axes with no background at all, a book scored by its plain cosine
-    /// to its nearest axis times the axis's pull: an order, with no point
-    /// on it that means "similar".
+    /// The profile's axes, a book scored by its plain cosine to its
+    /// nearest axis times the axis's pull: an order, with no point on it
+    /// that means "similar".
     RawAxes,
-    /// The profile measured from the seed works alone: an axis's scale
-    /// ends where the works of the taste's other axes sit, or a fixed
-    /// band below its own works when it is the only one.
-    SeedsOnly,
+    /// The profile measured against the corpus of 192 invented books
+    /// that installs embedded before scales came from the seed works.
+    InventedCorpus,
     /// The profile measured against real books in place of the corpus:
     /// [`BACKGROUND`] of the fixture's books that are no seed, at most
     /// [`BACKGROUND_PER_AUTHOR`] by one author, picked by a hash of
@@ -410,7 +414,7 @@ impl Method {
         Self::ProfileBonus,
         Self::ProfileVaried,
         Self::RawAxes,
-        Self::SeedsOnly,
+        Self::InventedCorpus,
         Self::RealBooks,
         Self::RealBooksOfTheTaste,
     ];
@@ -424,8 +428,8 @@ impl Method {
             Self::ProfileShares => "profile, fits added (1, 0.5, 0.25)",
             Self::ProfileBonus => "profile, best + 0.15 of second",
             Self::ProfileVaried => "profile, row varied by interest",
-            Self::RawAxes => "no background: plain cosine to the nearest axis",
-            Self::SeedsOnly => "no background: scale from the seed works",
+            Self::RawAxes => "profile, plain cosine to the nearest axis",
+            Self::InventedCorpus => "background of the invented corpus",
             Self::RealBooks => "background of real books, every kind",
             Self::RealBooksOfTheTaste => "background of real books, the taste's kinds",
         }
@@ -599,7 +603,7 @@ impl Scorer {
             | Method::ProfileBonus
             | Method::ProfileVaried
             | Method::RawAxes
-            | Method::SeedsOnly
+            | Method::InventedCorpus
             | Method::RealBooks
             | Method::RealBooksOfTheTaste => {
                 let rule = match method {
@@ -610,7 +614,7 @@ impl Scorer {
                     Method::Centroid
                     | Method::Previous
                     | Method::Profile
-                    | Method::SeedsOnly
+                    | Method::InventedCorpus
                     | Method::RealBooks
                     | Method::RealBooksOfTheTaste => Rule::Best,
                 };
@@ -624,17 +628,18 @@ impl Scorer {
                     | Method::ProfileBonus
                     | Method::ProfileVaried
                     | Method::RawAxes
-                    | Method::SeedsOnly => None,
+                    | Method::InventedCorpus => None,
                 };
                 let reference = match method {
-                    Method::RawAxes | Method::SeedsOnly => None,
+                    Method::InventedCorpus => Some(&fixture.reference),
                     Method::RealBooks | Method::RealBooksOfTheTaste => real_books.as_ref(),
                     Method::Centroid
                     | Method::Previous
                     | Method::Profile
                     | Method::ProfileShares
                     | Method::ProfileBonus
-                    | Method::ProfileVaried => Some(&fixture.reference),
+                    | Method::ProfileVaried
+                    | Method::RawAxes => None,
                 };
                 let books: Vec<AxisBook> = seeds
                     .iter()
@@ -1019,7 +1024,31 @@ fn the_profile_is_evaluated_on_real_vectors() {
     );
     assert!(profile.ndcg > 0.94, "{}", profile.ndcg);
     assert!(profile.false_similar < 0.10, "{}", profile.false_similar);
-    assert!(profile.true_similar > previous.true_similar);
+    // A scale from the seed works alone is a strict one: fewer books of
+    // the taste's own kinds read as similar than against a background,
+    // and hardly any of another kind do.
+    assert!(profile.true_similar > 0.30, "{}", profile.true_similar);
+    // Nothing is lost in the order by measuring without a background,
+    // and less of another kind reads as similar.
+    let invented = all(Method::InventedCorpus);
+    assert!(
+        profile.ndcg > invented.ndcg - 0.01,
+        "{} {}",
+        profile.ndcg,
+        invented.ndcg
+    );
+    assert!(profile.false_similar <= invented.false_similar);
+    assert!(profile.minority >= invented.minority);
+    // A background of real books follows what the books happen to be:
+    // drawn from the taste's own kinds, as a library of one taste is,
+    // it drops axes and orders worse than the one centroid.
+    let of_the_taste = all(Method::RealBooksOfTheTaste);
+    assert!(of_the_taste.placed < 0.9, "{}", of_the_taste.placed);
+    assert!(
+        of_the_taste.ndcg < profile.ndcg - 0.02,
+        "{}",
+        of_the_taste.ndcg
+    );
     // Scoring by the best axis is what shows a small interest.
     assert!(profile.minority > shares.minority && profile.minority > previous.minority);
     // Sharing the row shows more of a taste for little of the ranking.
@@ -1115,7 +1144,7 @@ fn the_exported_tastes_are_profiled_and_costed() {
         // Every seed work is on an axis or unplaced, once.
         let placed: usize = profile.axes.iter().map(|axis| axis.members.len()).sum();
         assert_eq!(placed + profile.unplaced.len(), seeds.len(), "{subject}");
-        assert!(profile.is_calibrated());
+        assert!(!profile.has_background());
         // A stored profile reads back as it was written.
         assert_eq!(
             SemanticProfile::decode(&profile.encode().unwrap()).as_ref(),

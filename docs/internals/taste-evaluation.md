@@ -26,8 +26,11 @@ measuring run with the default model on a seeded library:
 
 - 441 books (library works and store candidates), each with its title,
   authors and genre line. No descriptions are stored.
-- The 192 books of the
-  [reference corpus](discovery.md#the-scale-of-an-axis).
+- 192 invented books, eight for each of 24 kinds, as the model reads
+  them (`crates/bookclerk-discover/src/testdata/reference_corpus.tsv`).
+  Installs once embedded these to measure scales against. They are a
+  baseline here and nothing an install uses
+  ([Scales without a background](#scales-without-a-background)).
 - The two tastes of that run, as seed works with their weights.
 
 To keep the file small the vectors are reduced from 384 to 128
@@ -70,6 +73,7 @@ measured.
 | Score shift | The most a book's score moves when half of the other candidates are taken away |
 | Similar: own kind | The share of books of the taste's kinds that read as similar (a score above 0.25) |
 | Similar: other kind | The share of books of other kinds that do |
+| Given an axis | The share of tastes whose profile has an axis at all. Without one a ranking falls back to the one centroid |
 
 ## The methods
 
@@ -79,14 +83,24 @@ measured.
   that three quarters of the candidates on offer stay under, and the
   fits add up (the best in full, the second at half, the third at a
   quarter).
-- **Profile**: the stored profile as shipped. A book scores as its best
-  axis: its fit times the axis's pull.
+- **Profile**: the stored profile as shipped, its scales measured from
+  the seed works alone. A book scores as its best axis: its fit times
+  the axis's pull.
 - **Profile, fits added** and **profile, best + 0.15 of second**: the
   same profile with two other ways to make one score, for comparison.
 - **Profile, row varied by interest**: the profile's order with the ten
   shared between interests as the "Similar to your books and wishes"
   shelf shares its row: one axis takes at most half while books of
   another axis fit at least 85% as well.
+- **Profile, plain cosine to the nearest axis**: the profile's axes with
+  no scale at all. It gives an order and no point that means "similar".
+- **Background of the invented corpus**, **of real books of every kind**
+  and **of real books of the taste's kinds**: the same profile with a
+  fit of 0 set where 90% of a background of 192 books stays under,
+  instead of from the seed works. The real books are drawn from the
+  fixture by a hash of their ids, never a seed work and at most two by
+  one author. Those of the taste's kinds stand for the library of a
+  household with one taste.
 
 ## Results
 
@@ -96,16 +110,18 @@ All 71 tastes, reduced vectors (what the test prints):
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | One centroid | 0.917 | 0.933 | 0.89 | 0.58 | 0.76 | 0.000 | n/a | n/a |
 | Previous axes | 0.942 | 0.954 | 0.81 | 0.54 | 0.80 | 0.192 | 0.70 | 0.04 |
-| Profile | 0.959 | 0.967 | 0.85 | 0.75 | 0.77 | 0.000 | 0.76 | 0.07 |
-| Profile, fits added | 0.949 | 0.960 | 0.84 | 0.50 | 0.76 | 0.000 | 0.78 | 0.07 |
-| Profile, best + 0.15 of second | 0.955 | 0.965 | 0.84 | 0.67 | 0.78 | 0.000 | 0.77 | 0.07 |
-| Profile, row varied by interest | 0.951 | 0.961 | 0.91 | 0.83 | 0.78 | 0.000 | 0.76 | 0.07 |
+| Profile | 0.959 | 0.967 | 0.90 | 0.88 | 0.75 | 0.000 | 0.41 | 0.01 |
+| Profile, fits added | 0.959 | 0.968 | 0.89 | 0.83 | 0.75 | 0.000 | 0.42 | 0.01 |
+| Profile, best + 0.15 of second | 0.959 | 0.968 | 0.90 | 0.88 | 0.75 | 0.000 | 0.42 | 0.01 |
+| Profile, row varied by interest | 0.955 | 0.965 | 0.95 | 0.92 | 0.77 | 0.000 | 0.41 | 0.01 |
+| Profile, plain cosine to the nearest axis | 0.945 | 0.957 | 0.82 | 0.75 | 0.84 | 0.000 | n/a | n/a |
+| Background of the invented corpus | 0.959 | 0.967 | 0.85 | 0.75 | 0.77 | 0.000 | 0.76 | 0.07 |
+| Background of real books, every kind | 0.955 | 0.964 | 0.80 | 0.58 | 0.80 | 0.000 | 0.44 | 0.10 |
+| Background of real books, the taste's kinds | 0.914 | 0.928 | 0.75 | 0.46 | 0.79 | 0.000 | 0.31 | 0.17 |
 
-With the model's full vectors the profile reaches NDCG 0.975 against
+With the model's full vectors the profile reaches NDCG 0.971 against
 0.966 for the previous axes and 0.948 for one centroid, with the small
-interest in the ten for 0.71 of the cases against 0.54 and 0.58. Varied
-by interest it is 0.968, with 0.91 of a taste's interests in the ten
-against 0.85.
+interest in the ten for 0.83 of the cases against 0.54 and 0.58.
 
 What the numbers say:
 
@@ -121,12 +137,85 @@ What the numbers say:
   by fit times strength, the axis of three wishes took the whole row
   (NDCG 0.940 for this family). With the pull, half and half of the
   strength, it is 0.994, and the wishes are still in the ten every time.
-- **Variety costs little.** Sharing the row between interests shows 0.91
-  of a taste's interests against 0.85 for 0.006 of NDCG. It is used on
+- **Variety costs little.** Sharing the row between interests shows 0.95
+  of a taste's interests against 0.90 for 0.002 of NDCG. It is used on
   the shelf that is about the taste as a whole, not in the score.
 - **A taste with no leaning has no good answer.** With one work of each
-  kind every method is poor, and books of other kinds read as similar as
-  often as books of the taste's own.
+  kind every method is poor (NDCG 0.72 to 0.80).
+
+## Scales without a background
+
+Until November 2026 an install embedded the 192 invented books once for
+each model and measured every axis against them. That cost a model call
+at startup, stored vectors nobody ranks, and a second build of every
+taste once they were embedded. The harness measured what is lost
+without them, on three exports: the committed fixture, the same run
+with the model's full 384 dimensions, and the same books embedded by a
+second model (Harrier 270M, 4-bit).
+
+| Export | Scale | NDCG@10 | Small interest in top 10 | Similar: own kind | Similar: other kind | Given an axis |
+| --- | --- | --- | --- | --- | --- | --- |
+| Committed (128 dimensions) | Seed works alone | 0.967 | 0.88 | 0.41 | 0.01 | 1.00 |
+| | Invented corpus | 0.967 | 0.75 | 0.76 | 0.07 | 0.97 |
+| | Real books, every kind | 0.964 | 0.58 | 0.44 | 0.10 | 0.90 |
+| | Real books, the taste's kinds | 0.928 | 0.46 | 0.31 | 0.17 | 0.80 |
+| | No scale (plain cosine) | 0.957 | 0.75 | n/a | n/a | 1.00 |
+| Full vectors (384 dimensions) | Seed works alone | 0.971 | 0.83 | 0.32 | 0.01 | 1.00 |
+| | Invented corpus | 0.975 | 0.71 | 0.74 | 0.06 | 0.97 |
+| | Real books, every kind | 0.973 | 0.54 | 0.42 | 0.09 | 0.90 |
+| | Real books, the taste's kinds | 0.939 | 0.50 | 0.28 | 0.14 | 0.83 |
+| | No scale (plain cosine) | 0.963 | 0.71 | n/a | n/a | 1.00 |
+| Second model | Seed works alone | 0.981 | 0.83 | 0.62 | 0.13 | 1.00 |
+| | Invented corpus | 0.977 | 0.78 | 0.80 | 0.10 | 0.99 |
+| | Real books, every kind | 0.978 | 0.61 | 0.42 | 0.10 | 0.91 |
+| | Real books, the taste's kinds | 0.950 | 0.39 | 0.33 | 0.25 | 0.75 |
+| | No scale (plain cosine) | 0.980 | 0.83 | n/a | n/a | 1.00 |
+
+What the numbers say:
+
+- **The order needs no background.** Measured from the seed works
+  alone, NDCG is within 0.004 of the invented corpus on every export,
+  and the small interest is seen more often.
+- **"Similar" becomes stricter.** Fewer books of the taste's own kinds
+  pass 0.25 (0.41 against 0.76 on the committed fixture), and hardly
+  any of another kind do (0.01 against 0.07). A reason line is shown
+  less often and is wrong less often.
+- **The band is a number in cosines, so it follows the model.** On the
+  second model, whose cosines sit closer together, 0.13 of books of
+  other kinds read as similar against 0.10 with the corpus. Neither
+  passes the 0.10 guard rail there.
+- **A background of real books follows what the books happen to be.**
+  Drawn from every kind it orders as well and shows the small interest
+  less often. Drawn from the taste's own kinds, as the library of a
+  household with one taste is, it drops axes (0.80 of tastes keep one)
+  and orders worse than the one centroid. A library's own books are
+  therefore not used as a background.
+
+The scale that ships sets a fit of 0 at the upper end (the 90% point)
+of where the works of the taste's other interests sit, and at most 0.20
+below the axis's own works. Other widths, on the committed fixture:
+
+| A fit of 0 | NDCG@10 | Similar: own kind | Similar: other kind |
+| --- | --- | --- | --- |
+| The mean of the other interests' works, no limit | 0.960 | 0.72 | 0.18 |
+| Their 90% point, no limit | 0.963 | 0.59 | 0.09 |
+| Their 90% point, at most 0.15 below | 0.964 | 0.33 | 0.01 |
+| At most 0.20 below (shipped) | 0.967 | 0.41 | 0.01 |
+| At most 0.25 below | 0.965 | 0.49 | 0.03 |
+| At most 0.30 below | 0.965 | 0.56 | 0.03 |
+| At most half of what the axis's works lack to a cosine of 1 | 0.959 | 0.17 | 0.00 |
+
+With no limit, three interests far apart made 0.43 of books of other
+kinds read as similar. A width taken from the axis's own closeness,
+which would follow the model, was too narrow and ordered worse.
+
+> [!NOTE]
+> Without a background every group of seed works is an axis. The corpus
+> also dropped groups whose works were no more alike than unrelated
+> books, which left 0.03 of tastes on the committed fixture with no
+> axis. A rule from the
+> works' own held-out closeness dropped nothing on real vectors and was
+> left out.
 
 ## Choices the harness decided
 
@@ -136,9 +225,9 @@ Each was measured on the full vectors over the same 71 tastes.
 | --- | --- | --- | --- |
 | A fit of 1 | Where a further book of the kind would sit (each work measured with itself left out), fits added | 0.904 | Rejected: two or three works set the bar so low that much of the catalog was a full fit, and 0.17 of books of other kinds read as similar |
 | A fit of 1 | Where the axis's works sit with themselves counted | 0.963 to 0.971 | Kept |
-| A fit of 0 | The cosine 85% of the reference corpus stays under | 0.960 | Rejected for 90% |
-| A fit of 0 | 90% | 0.971 | Kept: 0.04 of other kinds read as similar |
-| A fit of 0 | 93% | 0.973 | Rejected: fewer of the taste's own kinds read as similar (0.65 against 0.73) |
+| A fit of 0 | The cosine 85% of the invented corpus stays under | 0.960 | Rejected for 90% |
+| A fit of 0 | 90% of it | 0.971 | Superseded: measured from the seed works since ([Scales without a background](#scales-without-a-background)) |
+| A fit of 0 | 93% of it | 0.973 | Rejected: fewer of the taste's own kinds read as similar (0.65 against 0.73) |
 | One score | Fits added (1, 0.5, 0.25) | 0.970 | Rejected: the small interest in the ten for 0.58 of cases |
 | One score | Best axis | 0.971 | Kept: 0.75 to 0.83 |
 | One score | Best + 0.15 of the second | 0.971 | Rejected: 0.67 to 0.75, nothing gained |
@@ -304,7 +393,14 @@ The test fails when, over all 71 tastes on the committed fixture:
 - a book's score moves at all with the candidates on offer;
 - the profile's NDCG@10 falls to that of one centroid, to 0.94, or more
   than 0.01 under the previous axes;
-- more than 0.10 of books of other kinds read as similar;
+- more than 0.10 of books of other kinds read as similar, or fewer than
+  0.30 of the taste's own kinds do;
+- the profile's NDCG@10 is more than 0.01 under the same profile
+  measured against the invented corpus, more of other kinds read as
+  similar, or the small interest is seen less often;
+- a background of real books of the taste's kinds stops dropping axes
+  or comes within 0.02 of the profile's NDCG@10 (the reason a library's
+  own books are no background);
 - the small interest is seen no more often than with the fits added or
   with the previous axes;
 - the varied row shows fewer of a taste's interests than the plain

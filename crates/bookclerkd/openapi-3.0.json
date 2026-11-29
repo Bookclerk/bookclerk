@@ -66706,7 +66706,6 @@
         "required": [
           "state",
           "up_to_date",
-          "calibrated",
           "library_prior",
           "uses_library",
           "axes",
@@ -66737,11 +66736,6 @@
           "up_to_date": {
             "type": "boolean",
             "description": "`false` while a change to what the taste is built from (a work\nleft out or taken back, the library setting, a reset) is newer\nthan the taste shown: the next fetch builds it again.",
-            "example": true
-          },
-          "calibrated": {
-            "type": "boolean",
-            "description": "Whether the profile's scales were measured against the reference\nbooks every library shares.",
             "example": true
           },
           "library_prior": {
@@ -79280,7 +79274,6 @@
         "description": "Answer of `POST /api/discover/taste/radar`.",
         "required": [
           "state",
-          "calibrated",
           "axes"
         ],
         "properties": {
@@ -79297,11 +79290,6 @@
             "description": "The revision of the caller's taste profile the book was measured\nagainst. A book's scores are the same wherever they are shown\nwhile this stays; absent unless `state` is `ready`.",
             "example": "9f2c4e6a8b0d1f35",
             "nullable": true
-          },
-          "calibrated": {
-            "type": "boolean",
-            "description": "Whether the profile's scales were measured against the reference\nbooks every library shares. While `false` they are measured\nagainst the caller's other works only and settle at the next\nranking.",
-            "example": true
           },
           "axes": {
             "type": "array",

@@ -4269,8 +4269,6 @@ export interface TasteRadar {
    * stays. Absent unless `state` is `ready`.
    */
   profile_revision: string | null;
-  /** Whether the profile's scales are measured against the shared reference books. */
-  calibrated: boolean;
   /** One to six axes; empty unless `state` is `ready`. */
   axes: TasteRadarAxis[];
   /** The id of the axis the book ranks by on the viewer's shelves, if it fits one. */
@@ -4372,8 +4370,6 @@ export interface MyTaste {
   built_at: string | null;
   /** `false` while a change to what the taste is built from waits for the next build. */
   up_to_date: boolean;
-  /** Whether the profile's scales are measured against the shared reference books. */
-  calibrated: boolean;
   /** Whether the library's shelves may stand in. */
   library_prior: TasteLibraryPrior;
   /** Whether any of the taste shown comes from the library's shelves. */

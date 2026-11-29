@@ -823,33 +823,13 @@ pub async fn text_vectors(
     texts: &[String],
     deadline: Option<Instant>,
 ) -> Result<HashMap<String, Vec<f32>>> {
-    kind_vectors(library, VECTOR_KIND_TEXT, space, embedder, texts, deadline).await
-}
-
-/// [`text_vectors`] for vectors stored under `kind`:
-/// [`VECTOR_KIND_TEXT`] for candidate texts, whose use is recorded so the
-/// ones no ranking reads any more are pruned, or
-/// [`bookclerk_library::VECTOR_KIND_REFERENCE`] for the reference corpus,
-/// which is kept.
-///
-/// # Errors
-///
-/// Returns a library error. An embedder failure is not an error.
-pub(crate) async fn kind_vectors(
-    library: &LibraryStore,
-    kind: &str,
-    space: &VectorSpace,
-    embedder: Option<&mut dyn Embedder>,
-    texts: &[String],
-    deadline: Option<Instant>,
-) -> Result<HashMap<String, Vec<f32>>> {
     let mut by_hash: HashMap<String, &String> = HashMap::with_capacity(texts.len());
     for text in texts {
         by_hash.entry(text_hash(text)).or_insert(text);
     }
     let mut hashes: Vec<String> = by_hash.keys().cloned().collect();
     hashes.sort();
-    let stored = library.vectors(kind, space, &hashes).await?;
+    let stored = library.vectors(VECTOR_KIND_TEXT, space, &hashes).await?;
     let mut vectors: HashMap<String, Vec<f32>> = stored
         .iter()
         .map(|(hash, bytes)| (hash.clone(), bytes_to_vector(bytes)))
@@ -859,11 +839,9 @@ pub(crate) async fn kind_vectors(
         .filter(|hash| vectors.contains_key(*hash))
         .cloned()
         .collect();
-    if kind == VECTOR_KIND_TEXT {
-        library
-            .touch_text_vectors(space, &known, chrono::Utc::now() - TEXT_VECTOR_TOUCH_AFTER)
-            .await?;
-    }
+    library
+        .touch_text_vectors(space, &known, chrono::Utc::now() - TEXT_VECTOR_TOUCH_AFTER)
+        .await?;
     let Some(embedder) = embedder.filter(|embedder| embedder.space().same_as(space)) else {
         return Ok(vectors);
     };
@@ -877,7 +855,7 @@ pub(crate) async fn kind_vectors(
             tracing::info!(
                 model = %space.model,
                 left = missing.len().saturating_sub(vectors.len().saturating_sub(known.len())),
-                kind,
+                VECTOR_KIND_TEXT,
                 "ran out of time embedding texts; the rest have no vector yet"
             );
             break;
@@ -892,7 +870,7 @@ pub(crate) async fn kind_vectors(
                 tracing::warn!(
                     model = %space.model,
                     error = %err,
-                    kind,
+                    VECTOR_KIND_TEXT,
                     "could not embed texts; they have no vector yet"
                 );
                 break;
@@ -908,7 +886,9 @@ pub(crate) async fn kind_vectors(
                 text_hash: hash,
             })
             .collect();
-        library.put_vectors(kind, space, dims, &rows).await?;
+        library
+            .put_vectors(VECTOR_KIND_TEXT, space, dims, &rows)
+            .await?;
         for (hash, vector) in batch.iter().zip(made) {
             vectors.insert((*hash).clone(), vector);
         }

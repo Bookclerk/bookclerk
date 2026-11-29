@@ -7339,10 +7339,7 @@ pub use taste_choices::{
     TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
 };
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
-pub use vectors::{
-    NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_REFERENCE, VECTOR_KIND_TEXT,
-    VECTOR_KIND_WORK,
-};
+pub use vectors::{NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_TEXT, VECTOR_KIND_WORK};
 pub(crate) mod job_queue;
 
 mod lock_retry;

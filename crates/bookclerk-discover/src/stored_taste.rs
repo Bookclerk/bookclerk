@@ -114,22 +114,15 @@ impl StoredTaste {
     /// Whether a ranking in `space` can use this taste as it is.
     ///
     /// Always for the stand-in, whose vectors are not grouped. For a
-    /// model's space: when the profile is of that space, was built once
-    /// most seed works had a vector, and is calibrated against the
-    /// reference corpus (or `can_calibrate` is false: this node has no
-    /// model to embed the corpus with, so waiting would not help).
-    /// Otherwise the taste is built again.
-    pub(crate) fn serves(
-        &self,
-        space: &bookclerk_library::VectorSpace,
-        can_calibrate: bool,
-    ) -> bool {
+    /// model's space: when the profile is of that space and was built
+    /// once most seed works had a vector. Otherwise the taste is built
+    /// again.
+    pub(crate) fn serves(&self, space: &bookclerk_library::VectorSpace) -> bool {
         crate::embed::is_stand_in(space)
-            || self.profile.as_ref().is_some_and(|profile| {
-                profile.serves(space)
-                    && profile.is_settled()
-                    && (profile.is_calibrated() || !can_calibrate)
-            })
+            || self
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.serves(space) && profile.is_settled())
     }
 
     /// The stored taste of `row`: its cell with its profile joined.
@@ -354,15 +347,14 @@ mod tests {
         };
         let without = StoredTaste::read(&torn).unwrap();
         assert_eq!(without.profile, None);
-        assert!(!without.serves(&space, true));
-        assert!(back.serves(&space, false));
-        assert!(!back.serves(&space, true), "not calibrated yet");
-        assert!(without.serves(&crate::embed::stand_in_space(), true));
+        assert!(!without.serves(&space));
+        assert!(back.serves(&space));
+        assert!(without.serves(&crate::embed::stand_in_space()));
         let other = bookclerk_library::VectorSpace {
             revision: "r2".into(),
             ..space
         };
-        assert!(!back.serves(&other, false));
+        assert!(!back.serves(&other));
     }
 
     #[test]

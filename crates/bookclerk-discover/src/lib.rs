@@ -104,10 +104,10 @@ pub use taste_axes::{
     MAX_AXIS_SEEDS, MAX_TASTE_AXES, MIN_TASTE_AXES, RADAR_MIN_AXES, WISH_SEED_WEIGHT,
 };
 pub use taste_profile::{
-    reference_corpus, stored_profile, AxisCalibration, AxisDraft, AxisFit, BookFit, Evidence,
-    FitUnavailable, ProfileAxis, ProfileMember, ProfileSeed, ProfileSpace, Reference,
-    ReferenceCorpus, SeedCoverage, SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION,
-    IMPORTANCE_LEAST, IMPORTANCE_MOST, SEMANTIC_PROFILE_FORMAT,
+    stored_profile, AxisCalibration, AxisDraft, AxisFit, BookFit, Evidence, FitUnavailable,
+    ProfileAxis, ProfileMember, ProfileSeed, ProfileSpace, Reference, SeedCoverage,
+    SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION, IMPORTANCE_LEAST, IMPORTANCE_MOST,
+    SEMANTIC_PROFILE_FORMAT,
 };
 pub use title_meta::{
     check_title_meta_query, plan_title_meta_fill, resolve_title_meta, resolve_title_meta_answer,

@@ -140,10 +140,6 @@ pub(crate) struct MyTaste {
     /// than the taste shown: the next fetch builds it again.
     #[schema(example = true)]
     up_to_date: bool,
-    /// Whether the profile's scales were measured against the reference
-    /// books every library shares.
-    #[schema(example = true)]
-    calibrated: bool,
     /// Whether the library's shelves may stand in while the caller has
     /// few books of their own.
     library_prior: LibraryPrior,
@@ -315,7 +311,6 @@ async fn my_taste(
         profile_revision: None,
         built_at: built.map(|at| at.to_rfc3339()),
         up_to_date,
-        calibrated: false,
         library_prior: choices.library_prior,
         uses_library: false,
         axes: Vec::new(),
@@ -385,7 +380,6 @@ async fn my_taste(
     };
     if let Some(profile) = &profile {
         taste.profile_revision = Some(profile.revision.clone());
-        taste.calibrated = profile.is_calibrated();
         taste.unplaced = profile.unplaced.len();
         taste.uses_library = profile
             .axes

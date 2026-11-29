@@ -12,10 +12,13 @@
 //! they are evidence of ([`Evidence`]), where it points (the centroid
 //! itself, so a work embedded again later does not move it), and its
 //! calibration ([`AxisCalibration`]): how close the axis's own works sit
-//! to it, each measured against the axis without that work, and how close
-//! the books of a fixed reference corpus sit ([`reference_corpus`]). The
-//! corpus is the same for every subject and every library, so a scale
-//! does not move with the candidates a store happened to return.
+//! to it, each measured against the axis without that work. A scale is
+//! measured from the taste's own works alone: an axis ends where the
+//! works of the taste's other interests sit, at most a fixed band below
+//! its own. So a scale does not move with the candidates a store happened
+//! to return, and nothing but the library's own vectors is needed to
+//! build it. The evaluation harness can measure against a background of
+//! books instead ([`Reference`]), which no install does.
 //!
 //! The profile names the space it was built in ([`ProfileSpace`]) and
 //! carries a revision: a digest of all of the above. A reader in another
@@ -23,16 +26,12 @@
 //! See `docs/internals/discovery.md`, *The taste profile*.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 
-use bookclerk_library::{
-    DiscoverSubject, LibraryStore, VectorSpace, VECTOR_KIND_REFERENCE, VECTOR_KIND_WORK,
-};
+use bookclerk_library::{DiscoverSubject, LibraryStore, VectorSpace, VECTOR_KIND_WORK};
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
-use crate::embed::{bytes_to_vector, embed_text, EmbedFields, VectorSource, EMBED_TEXT_FORMAT};
+use crate::embed::{bytes_to_vector, EMBED_TEXT_FORMAT};
 use crate::error::Result;
 use crate::taste_axes::{
     cluster, name_axes, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS, MAX_AXIS_SEEDS,
@@ -43,20 +42,14 @@ use crate::taste_axes::{
 /// of another format does not decode and the taste is built again.
 pub const SEMANTIC_PROFILE_FORMAT: u32 = 1;
 
-/// Version of how an axis is calibrated: which statistics of its own
-/// works and of the reference corpus make its scale. Part of a profile's
-/// identity, so a release that calibrates another way builds profiles
-/// again instead of reading old scales as its own.
-pub const CALIBRATION_VERSION: u32 = 1;
+/// Version of how an axis is calibrated: which statistics of the taste's
+/// works make its scale. Part of a profile's identity, so a release that
+/// calibrates another way builds profiles again instead of reading old
+/// scales as its own. 2: from the seed works alone, where 1 measured
+/// against a corpus of invented books.
+pub const CALIBRATION_VERSION: u32 = 2;
 
-/// The reference corpus: one invented book a line, as genre line, title
-/// and synopsis separated by tabs. Eight books of each of twenty-four
-/// kinds a store files audiobooks under, written for this purpose, so
-/// the file carries no one else's text and reads the same on every
-/// install.
-const REFERENCE_CORPUS: &str = include_str!("reference_corpus.tsv");
-
-/// The share of the reference corpus (numerator, denominator) that sits
+/// The share of a background (numerator, denominator) that sits
 /// no closer to an axis than the cosine at which a book does not fit it
 /// at all: nine in ten. Measured on the evaluation's tastes
 /// (`taste_eval`): with a quarter left over, books of a neighbouring kind
@@ -89,11 +82,6 @@ const GROWN_AXIS_SHARE: f64 = 0.6;
 /// shrank is taken as the same interest.
 const SAME_AXIS_DIRECTION: f32 = 0.9;
 
-/// Longest one store of a taste spends embedding reference texts that
-/// have no vector yet. What is left is embedded by the next store; until
-/// the corpus is whole, axes are calibrated from the taste's own works.
-const REFERENCE_EMBED_BUDGET: Duration = Duration::from_secs(30);
-
 /// The narrowest band between an axis's own works and the books that do
 /// not fit it that a fit is measured across.
 const AXIS_MIN_BAND: f32 = 0.02;
@@ -106,112 +94,19 @@ const AXIS_MIN_BAND: f32 = 0.02;
 /// kinds read as similar; narrower, and few books of the taste's own do.
 const SEED_AXIS_BAND: f32 = 0.20;
 
-/// The fixed texts a taste's axes are calibrated against.
-#[derive(Debug)]
-pub struct ReferenceCorpus {
-    /// What names this corpus: the first 16 hex digits of the SHA-256 of
-    /// its texts. Another corpus, or another way of writing a book's
-    /// text, is another id.
-    pub id: String,
-    /// The texts, each as a book is embedded ([`embed_text`]).
-    pub texts: Vec<String>,
-}
-
-/// The reference corpus of this release.
-pub fn reference_corpus() -> &'static ReferenceCorpus {
-    /// The corpus, parsed once.
-    static CORPUS: OnceLock<ReferenceCorpus> = OnceLock::new();
-    CORPUS.get_or_init(|| {
-        let texts: Vec<String> = REFERENCE_CORPUS
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split('\t');
-                let (genres, title, description) = (fields.next()?, fields.next()?, fields.next()?);
-                Some(embed_text(&EmbedFields {
-                    title,
-                    authors: None,
-                    series: None,
-                    genres: Some(genres),
-                    description: Some(description),
-                }))
-            })
-            .collect();
-        let mut digest = Sha256::new();
-        for text in &texts {
-            digest.update(text.as_bytes());
-            digest.update([0]);
-        }
-        let mut id = hex::encode(digest.finalize());
-        id.truncate(16);
-        ReferenceCorpus { id, texts }
-    })
-}
-
-/// The reference corpus embedded in one space.
+/// A background of books to measure a taste's axes against, in one
+/// space: an axis then ends where nine tenths of them are left behind.
+///
+/// No install builds one. The evaluation harness does, to compare scales
+/// measured from the seed works alone with scales measured against a
+/// corpus of invented books or against real ones
+/// (`docs/internals/taste-evaluation.md`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reference {
-    /// The corpus's id ([`ReferenceCorpus::id`]).
+    /// What names the background.
     pub id: String,
-    /// One vector for each text of the corpus.
+    /// One vector for each of its books.
     pub vectors: Vec<Vec<f32>>,
-}
-
-/// The reference corpus in `source`'s space, embedding the texts that
-/// have no vector there yet when `source` can.
-///
-/// # Returns
-///
-/// `None` for the stand-in's space, and while any text is still without a
-/// vector: axes are calibrated against the whole corpus or not against it
-/// at all, so two tastes are never measured against different parts.
-///
-/// # Errors
-///
-/// Returns the library error.
-pub(crate) async fn reference_vectors(
-    library: &LibraryStore,
-    source: &VectorSource,
-) -> Result<Option<Reference>> {
-    if crate::embed::is_stand_in(&source.space) {
-        return Ok(None);
-    }
-    let corpus = reference_corpus();
-    let deadline = Some(Instant::now() + REFERENCE_EMBED_BUDGET);
-    let vectors = match &source.embedder {
-        Some(shared) => {
-            let mut embedder = shared.lock().await;
-            crate::embed::kind_vectors(
-                library,
-                VECTOR_KIND_REFERENCE,
-                &source.space,
-                Some(embedder.as_mut()),
-                &corpus.texts,
-                deadline,
-            )
-            .await?
-        }
-        None => {
-            crate::embed::kind_vectors(
-                library,
-                VECTOR_KIND_REFERENCE,
-                &source.space,
-                None,
-                &corpus.texts,
-                None,
-            )
-            .await?
-        }
-    };
-    let ordered: Vec<Vec<f32>> = corpus
-        .texts
-        .iter()
-        .filter_map(|text| vectors.get(&crate::embed::text_hash(text)).cloned())
-        .collect();
-    let whole = ordered.len() == corpus.texts.len() && !ordered.is_empty();
-    Ok(whole.then(|| Reference {
-        id: corpus.id.clone(),
-        vectors: ordered,
-    }))
 }
 
 /// What a work on a taste is evidence of. Kept on every member so a
@@ -344,8 +239,8 @@ pub struct AxisCalibration {
     pub own_expected: f32,
     /// The lowest held-out cosine among the axis's works.
     pub own_lowest: f32,
-    /// How the reference corpus's books sit to the axis; `None` while the
-    /// corpus is not embedded in the profile's space.
+    /// How a background's books sit to the axis; `None` when the scale
+    /// was measured from the taste's works alone, as every install's is.
     pub reference: Option<Spread>,
 }
 
@@ -374,9 +269,9 @@ pub struct ProfileAxis {
     /// The cosine at which a book fits the axis in full
     /// ([`AxisCalibration::own_inside`]).
     pub near: f32,
-    /// The cosine at which a book does not fit the axis at all: where
-    /// nine tenths of the reference corpus are left behind, or,
-    /// without the corpus, where the taste's other works sit.
+    /// The cosine at which a book does not fit the axis at all: the upper
+    /// end of where the works of the taste's other interests sit, at most
+    /// a fixed band below `near`.
     pub far: f32,
     /// How strong the evidence for the axis is beside the profile's other
     /// axes, above 0 and at most 1: the square root of its works' mean
@@ -545,16 +440,16 @@ pub struct SemanticProfile {
     /// [`SEMANTIC_PROFILE_FORMAT`] when written.
     format: u32,
     /// What names this profile: a digest of everything below. The same
-    /// seeds, vectors, reference corpus and release give the same
-    /// revision on any database.
+    /// seeds, vectors and release give the same revision on any
+    /// database.
     pub revision: String,
     /// The space its vectors and scales belong to.
     pub space: ProfileSpace,
     /// [`CALIBRATION_VERSION`] when written.
     pub calibration_version: u32,
-    /// The reference corpus the axes were calibrated against
-    /// ([`ReferenceCorpus::id`]); `None` when it was not embedded yet and
-    /// the scales come from the taste's own works alone.
+    /// The background the axes were measured against
+    /// ([`Reference::id`]); `None` when the scales come from the taste's
+    /// own works alone, as every install's do.
     pub reference: Option<String>,
     /// The axes, the one with the most weight first; empty when fewer
     /// than two seed works sit together.
@@ -810,19 +705,20 @@ impl Measured {
 impl SemanticProfile {
     /// A profile of `drafts` in `space`.
     ///
-    /// Each draft becomes an axis with its scale. With a `reference`, an
-    /// axis whose own works, held out, sit no closer to it than the
-    /// books of the corpus that do not fit is no axis: works that are no
-    /// more alike than unrelated books are not a leaning, and they go to
-    /// the unplaced works. Without one every draft is kept and measured
-    /// against the taste's other works.
+    /// Each draft becomes an axis with its scale. Without a `reference`,
+    /// as on every install, every draft is kept and its scale ends at the
+    /// upper end of where the works of the taste's other interests sit,
+    /// at most [`SEED_AXIS_BAND`] below its own works. With one, an axis
+    /// whose own works, held out, sit no closer to it than the books of
+    /// the background that do not fit is no axis, and its works go to the
+    /// unplaced works.
     ///
     /// # Arguments
     ///
     /// * `space` - The space the vectors belong to.
     /// * `drafts` - The groups, the one with the most weight first.
     /// * `unplaced` - Seed works with a vector that are in no group.
-    /// * `reference` - The reference corpus in `space`, when embedded.
+    /// * `reference` - A background to measure against; `None` on an install.
     /// * `seeds` - How many seed works had a vector.
     #[must_use]
     pub fn assemble(
@@ -1159,9 +1055,10 @@ impl SemanticProfile {
         self
     }
 
-    /// Whether the axes were calibrated against the reference corpus.
+    /// Whether the axes were measured against a background of books, as
+    /// only the evaluation harness does.
     #[must_use]
-    pub fn is_calibrated(&self) -> bool {
+    pub fn has_background(&self) -> bool {
         self.reference.is_some()
     }
 
@@ -1481,7 +1378,7 @@ fn axis_id(work_id: &str, salt: u32) -> String {
 /// * `space` - The model's space whose stored work vectors are grouped.
 /// * `seeds` - Each seed work, how much it counts and what it is evidence
 ///   of.
-/// * `reference` - The reference corpus in `space`, when embedded.
+/// * `reference` - A background to measure against; `None` on an install.
 ///
 /// # Returns
 ///
@@ -1495,7 +1392,6 @@ pub(crate) async fn build_profile(
     library: &LibraryStore,
     space: &VectorSpace,
     seeds: &BTreeMap<String, ProfileSeed>,
-    reference: Option<&Reference>,
 ) -> Result<SemanticProfile> {
     let mut heaviest: Vec<(&String, &ProfileSeed)> =
         seeds.iter().filter(|(_, seed)| seed.weight > 0.0).collect();
@@ -1558,7 +1454,7 @@ pub(crate) async fn build_profile(
             .unwrap_or_default()
     };
     Ok(profile_of(
-        space, axis_seeds, books, &evidence, reference, wanted,
+        space, axis_seeds, books, &evidence, None, wanted,
     ))
 }
 
@@ -1571,7 +1467,7 @@ pub(crate) async fn build_profile(
 /// * `books` - What is known of each seed work, in the order of
 ///   `axis_seeds`.
 /// * `evidence` - What a work is evidence of.
-/// * `reference` - The reference corpus in `space`, when embedded.
+/// * `reference` - A background to measure against; `None` on an install.
 /// * `wanted` - How many seed works the taste has, with or without a
 ///   vector.
 pub(crate) fn profile_of(
@@ -2016,21 +1912,6 @@ mod tests {
     }
 
     #[test]
-    fn the_reference_corpus_is_whole_and_named_by_its_texts() {
-        let corpus = reference_corpus();
-        assert_eq!(corpus.texts.len(), 192);
-        assert_eq!(corpus.id.len(), 16);
-        // Every text carries its kind, and no two are the same.
-        assert!(corpus
-            .texts
-            .iter()
-            .all(|text| crate::embed::text_and_kind(text).1.is_some()));
-        let distinct: std::collections::HashSet<&String> = corpus.texts.iter().collect();
-        assert_eq!(distinct.len(), corpus.texts.len());
-        assert!(std::ptr::eq(corpus, reference_corpus()));
-    }
-
-    #[test]
     fn a_fit_is_the_same_whoever_asks_and_whatever_else_is_asked() {
         let profile = profile();
         assert_eq!(profile.axes.len(), 2);
@@ -2168,8 +2049,8 @@ mod tests {
             .map(|m| m.work_id.as_str())
             .collect();
         assert_eq!(unplaced, ["y1", "y2"]);
-        // Without the corpus there is nothing to say they are apart: both
-        // drafts are axes, measured against each other.
+        // Without a background, as on an install, both drafts are axes,
+        // measured against each other.
         let provisional = SemanticProfile::assemble(
             &space(),
             drafts(&vectors),
@@ -2178,12 +2059,12 @@ mod tests {
             SeedCoverage::default(),
         );
         assert_eq!(provisional.axes.len(), 2);
-        assert!(!provisional.is_calibrated());
+        assert!(!provisional.has_background());
         assert!(provisional
             .axes
             .iter()
             .all(|a| a.calibration.reference.is_none()));
-        assert!(profile.is_calibrated());
+        assert!(profile.has_background());
     }
 
     #[test]

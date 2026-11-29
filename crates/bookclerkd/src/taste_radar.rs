@@ -211,12 +211,6 @@ pub(crate) struct TasteRadar {
     /// while this stays; absent unless `state` is `ready`.
     #[schema(example = "9f2c4e6a8b0d1f35")]
     profile_revision: Option<String>,
-    /// Whether the profile's scales were measured against the reference
-    /// books every library shares. While `false` they are measured
-    /// against the caller's other works only and settle at the next
-    /// ranking.
-    #[schema(example = true)]
-    calibrated: bool,
     /// One to six axes, the one that weighs most in the caller's taste
     /// first. Empty unless `state` is `ready`.
     pub(crate) axes: Vec<RadarAxis>,
@@ -233,7 +227,6 @@ impl TasteRadar {
         Json(Self {
             state,
             profile_revision: None,
-            calibrated: false,
             axes: Vec::new(),
             ranked_by: None,
         })
@@ -920,7 +913,6 @@ pub(crate) async fn taste_radar(
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
-        calibrated: kept.profile.is_calibrated(),
         ranked_by: ranked_by(&axes),
         axes,
     }))
@@ -1125,13 +1117,10 @@ pub(crate) mod tests {
         names.sort_unstable();
         assert_eq!(
             names,
-            ["Fantasy", "Science Fiction"],
+            ["Cooking", "Fantasy", "Science Fiction"],
             "the books grouped by meaning, each group named by the genre \
-             the others lack. The fake model reads the cooking books as it \
-             reads every unrelated book of the reference corpus, so they \
-             are no leaning and make no axis"
+             the others lack"
         );
-        assert!(answer.calibrated);
         let revision = answer.profile_revision.clone().unwrap();
         assert_eq!(revision.len(), 16);
         // The song lands where the dragon books do, and no closer to the
@@ -1160,13 +1149,18 @@ pub(crate) mod tests {
             Some(revision.as_str()),
             "one profile, whichever book is asked about"
         );
-        // A cooking book is one of the taste's works, but on no axis: it
-        // scores nothing, and that is said as no fit, not as an error.
+        // A cooking book fits the cooking books and nothing else, and
+        // that is said as no fit on the other axes, not as an error.
         let bread = radar(&state, work(&library, "Bread at Home").await)
             .await
             .unwrap();
         assert_eq!(bread.state, RadarState::Ready);
-        assert!(bread.axes.iter().all(|axis| axis.score.abs() < 1e-3));
+        assert!((axis(&bread, "Cooking").score - 1.0).abs() < 1e-3);
+        assert!(bread
+            .axes
+            .iter()
+            .filter(|axis| axis.name != "Cooking")
+            .all(|axis| axis.score.abs() < 1e-3));
     }
 
     /// The operator's stored taste with `profile` in place of its own.
@@ -1429,7 +1423,7 @@ pub(crate) mod tests {
         );
         embed(&state, &library).await;
         let kept = caller_profile(&state, &library, &headers).await.unwrap();
-        assert_eq!(kept.profile.axes.len(), 2);
+        assert_eq!(kept.profile.axes.len(), 3);
         // A taste for dragons alone, in the model's space.
         let space = kept.space();
         let dragons = Arc::new(KeptProfile {

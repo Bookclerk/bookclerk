@@ -2,11 +2,10 @@
 //!
 //! A vector belongs to a [`VectorSpace`]: the model that made it and that
 //! model's revision. Vectors are compared only inside one space, so every
-//! read here names the space it wants. Three kinds of target are stored:
-//! works ([`VECTOR_KIND_WORK`], keyed by `works.id`), plain texts
+//! read here names the space it wants. Two kinds of target are stored:
+//! works ([`VECTOR_KIND_WORK`], keyed by `works.id`) and plain texts
 //! ([`VECTOR_KIND_TEXT`], keyed by the SHA-256 of the text, so every
-//! candidate with the same text shares one vector) and the texts of the
-//! reference corpus ([`VECTOR_KIND_REFERENCE`], keyed the same way).
+//! candidate with the same text shares one vector).
 //!
 //! See `docs/adr/ai-models.md`, *Vectors are stored once and searched in
 //! memory*, and `docs/internals/discovery.md`, *Embeddings*.
@@ -28,12 +27,6 @@ pub const VECTOR_KIND_WORK: &str = "work";
 /// `embeddings.target_kind` of a plain text's vector; the target id is the
 /// SHA-256 hex of the text.
 pub const VECTOR_KIND_TEXT: &str = "text";
-
-/// `embeddings.target_kind` of a reference text's vector: one text of the
-/// corpus a taste's axes are calibrated against. The target id is the
-/// SHA-256 hex of the text. Kept apart from [`VECTOR_KIND_TEXT`] so the
-/// pruning of texts no ranking used lately leaves them alone.
-pub const VECTOR_KIND_REFERENCE: &str = "reference";
 
 /// What made a set of vectors. Vectors of two different spaces are never
 /// compared.
@@ -94,8 +87,7 @@ impl LibraryStore {
     ///
     /// # Arguments
     ///
-    /// * `target_kind` - [`VECTOR_KIND_WORK`], [`VECTOR_KIND_TEXT`] or
-    ///   [`VECTOR_KIND_REFERENCE`].
+    /// * `target_kind` - [`VECTOR_KIND_WORK`] or [`VECTOR_KIND_TEXT`].
     /// * `space` - The space the vectors belong to.
     /// * `dims` - Numbers in each vector.
     /// * `vectors` - The vectors, one statement each.

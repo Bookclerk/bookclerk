@@ -745,7 +745,7 @@ profile, wherever it is shown and whatever else is shown beside it.
 | `revision` | The first 16 hex digits of the SHA-256 of the profile's content. A profile that was cut or changed after it was written does not read |
 | `space` | The model, its revision and language packs, and the format of the text books are embedded from. Vectors are only compared within one space |
 | `calibration_version` | The rules the scales were measured by. A profile of another version is built again |
-| `reference` | The reference corpus the scales were measured against; absent while it is not embedded |
+| `reference` | Absent on every install. The evaluation harness names a background it measured against here |
 | `axes` | Each axis: an id, its name, its works with their weight and evidence, where it points, its scale and its strength |
 | `unplaced` | Seed works with a vector that are on no axis |
 | `seeds` | How many seed works were wanted and how many had a vector |
@@ -769,8 +769,7 @@ a book's fit is where it lands on it.
 | End | Value |
 | --- | --- |
 | A fit of 1 | The weighted mean cosine of the axis's own works to the axis, each counted in where the axis points |
-| A fit of 0 | The cosine that 90% of the reference corpus stays under |
-| No reference corpus in the space yet | A fit of 0 is the weighted mean cosine of the other axes' works; for a taste's only axis, 0.15 below its own works |
+| A fit of 0 | The cosine that 90% of the works on the taste's other axes stay under, and at most 0.20 below a fit of 1. For a taste's only axis, 0.20 below |
 | Narrowest scale | 0.02 |
 
 A work is part of where its axis points, so the upper end is a high bar
@@ -787,25 +786,26 @@ and `own_expected` in an axis's `calibration`).
 A low fit says little similarity was found. It does not say the person
 would dislike the book.
 
-**The reference corpus** is 192 short invented book texts, eight for
-each of 24 kinds of book, shipped with the code
-(`crates/bookclerk-discover/src/reference_corpus.tsv`). It is embedded
-once for each space and stored with the other vectors (kind
-`reference`). Every person and every install measures against the same
-books, so a scale does not move with the stores a person has, the
-candidates fetched for them or the order they came in. Embedding it
-takes about 7 seconds on one core with the default model; a store of
-the taste waits at most 30 seconds for it and otherwise stores a
-provisional profile.
+**A scale comes from the taste's own works.** The lower end is set by
+books the person is known to like for another reason: the works on
+their other axes. Nothing else is read, so a scale does not move with
+the stores a person has, the candidates fetched for them or the order
+they came in, and building a profile calls no model. The 0.20 limit
+keeps interests that are far apart from making every book between them
+a part fit.
 
-**Works that are no leaning.** With the corpus, an axis is kept only
-when a further book of its kind could fit it at all: the expected cosine
-of such a book, worked out from the held-out cosines and the number of
-works, must pass the axis's fit of 0. Works that are no more alike than
-unrelated books show no leaning yet. They go to `unplaced` and score
-nothing on an axis; a profile left with no axis ranks by the one seed
-centroid. With the default model this removes the demo member's group of
-three unrelated nonfiction books.
+An earlier version measured against 192 invented book texts that every
+install embedded. Ranking is as good without them
+([Scales without a background](taste-evaluation.md#scales-without-a-background)),
+so installs no longer embed or store them. What changed for a reader:
+
+- Fewer books pass the 0.25 that reads as "similar", and fewer of them
+  are of another kind.
+- The limit is a number in cosines, so it suits some models better than
+  others. It was measured on two.
+- Every group of seed works is an axis. Seed works in no group go to
+  `unplaced` and score nothing on an axis; a profile with no axis ranks
+  by the one seed centroid.
 
 **Strength.** An axis also has a strength, used when ranking: the square
 root of its works' mean weight over that of the taste's heaviest axis.
@@ -907,9 +907,7 @@ one:
 - belongs to another space than the ranking reads, or was measured by
   another calibration version;
 - was built while fewer than half of the seed works had a vector (a
-  fresh library whose first taste is stored before it is embedded);
-- is provisional (no reference corpus), on a node that has the model to
-  embed the corpus with.
+  fresh library whose first taste is stored before it is embedded).
 
 A book whose vector is of another space or length than the profile has
 no fit. That is reported as such and never as a fit of 0: the radar
@@ -1119,8 +1117,6 @@ asked of each axis as their shelves do. The radar writes nothing to the database
 | `no_model` | No model serves the library (for a store title never embedded: none on this node) |
 | `embedding` | The library, or this work, is not embedded with the model yet |
 | `rebuilding` | A taste is stored, but its profile cannot place this book: it is of another model or is being built. The next ranking replaces it |
-
-`calibrated` is `false` while the profile is provisional.
 
 ### My Taste
 

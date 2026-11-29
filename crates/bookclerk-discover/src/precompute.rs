@@ -1744,10 +1744,9 @@ pub(crate) fn profile_seeds(
 ///
 /// With a model's vectors (`opts` names the space), the taste's seed works
 /// and wishes are grouped into the axes of a profile first
-/// ([`crate::taste_profile`]), calibrated against the reference corpus
-/// once that is embedded in the space. Works the model has not embedded
-/// yet join at the next store; while most of them have no vector, or the
-/// corpus is not whole, the next ranking stores the taste again
+/// ([`crate::taste_profile`]), each measured from the taste's own works.
+/// Works the model has not embedded yet join at the next store; while
+/// most of them have no vector, the next ranking stores the taste again
 /// ([`StoredTaste::serves`]). The cell and the profile are activated by
 /// one write, so a reader sees both of the earlier store or both of this
 /// one.
@@ -1764,14 +1763,8 @@ async fn store_taste(
     let mut stored = StoredTaste::of(taste);
     if opts.embeddings_enabled && !crate::embed::is_stand_in(&opts.vectors.space) {
         let seeds = profile_seeds(subject, taste);
-        let reference = crate::taste_profile::reference_vectors(library, &opts.vectors).await?;
-        let built = crate::taste_profile::build_profile(
-            library,
-            &opts.vectors.space,
-            &seeds,
-            reference.as_ref(),
-        )
-        .await?;
+        let built =
+            crate::taste_profile::build_profile(library, &opts.vectors.space, &seeds).await?;
         // An axis that continues one of the stored profile keeps its id.
         let earlier = library
             .get_discover_taste(subject)
@@ -1828,14 +1821,11 @@ async fn ranking_taste(
     let choices = library.taste_choices(subject).await?;
     if let Some(row) = library.get_discover_taste(subject).await? {
         if is_fresh(row.computed_at, Utc::now()) {
-            // A taste stored before the model served, in another space,
-            // while the library was still being embedded or before the
-            // reference corpus was, has no profile to rank by: build it
-            // again, as when it is old.
-            let serves = |taste: &StoredTaste| {
-                !opts.embeddings_enabled
-                    || taste.serves(&opts.vectors.space, opts.vectors.embedder.is_some())
-            };
+            // A taste stored before the model served, in another space
+            // or while the library was still being embedded, has no
+            // profile to rank by: build it again, as when it is old.
+            let serves =
+                |taste: &StoredTaste| !opts.embeddings_enabled || taste.serves(&opts.vectors.space);
             // A taste stored before the person last left a work out or
             // changed the library setting is built again too.
             let current = choices.changed_at.is_none_or(|at| at <= row.computed_at);
@@ -3277,7 +3267,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_profile_is_calibrated_against_the_reference_corpus_not_the_candidates() {
+    async fn a_profile_is_measured_from_the_taste_not_the_candidates() {
         let library = bookclerk_plugin_database_sqlite::open_store_memory()
             .await
             .unwrap();
@@ -3314,18 +3304,18 @@ mod tests {
             .await
             .unwrap();
 
-        // Nobody has embedded the reference corpus: the axes keep the
-        // scale of the person's own books. A node that cannot embed it
-        // does not build the taste again on every ranking.
+        // The axes are measured from the person's own books: each ends
+        // where the other interest's books sit, and no node embeds
+        // anything to build them.
         let (_, first) = ranking_taste(&library, &subject, &reading).await.unwrap();
-        let provisional = first.profile.unwrap();
-        assert_eq!(provisional.axes.len(), 2);
-        assert!(!provisional.is_calibrated());
-        let (_, again) = ranking_taste(&library, &subject, &reading).await.unwrap();
-        assert_eq!(again.profile.unwrap().revision, provisional.revision);
-
-        // A node with the model finds the fresh taste uncalibrated, embeds
-        // the corpus and builds the profile once more: a new revision.
+        let calibrated = first.profile.unwrap();
+        assert_eq!(calibrated.axes.len(), 2);
+        assert!(!calibrated.has_background());
+        for axis in &calibrated.axes {
+            assert!(axis.calibration.reference.is_none());
+            assert!(axis.far < axis.near - 0.02, "{axis:?}");
+        }
+        // A node with the model reads the same taste as it is.
         let embedding = RecommendOptions {
             vectors: crate::embed::VectorSource::new(
                 space.clone(),
@@ -3334,42 +3324,13 @@ mod tests {
             ..RecommendOptions::default()
         };
         let (_, second) = ranking_taste(&library, &subject, &embedding).await.unwrap();
-        let calibrated = second.profile.unwrap();
-        assert_eq!(
-            calibrated.reference.as_deref(),
-            Some(crate::taste_profile::reference_corpus().id.as_str())
-        );
-        assert_ne!(calibrated.revision, provisional.revision);
-        assert_eq!(calibrated.axes.len(), 2);
-        for axis in &calibrated.axes {
-            let reference = axis.calibration.reference.unwrap();
-            assert_eq!(reference.count, 192);
-            // Few books of the corpus are about dragons or ledgers, so
-            // the books that do not fit sit well short of the axis's own.
-            assert!(axis.far < axis.near - 0.02, "{axis:?}");
-            assert!(reference.max > axis.far);
-        }
-        // The corpus is stored apart from candidate texts, which are
-        // pruned when no ranking reads them.
-        let corpus = crate::taste_profile::reference_corpus();
-        let hashes: Vec<String> = corpus
-            .texts
-            .iter()
-            .map(|text| crate::embed::text_hash(text))
-            .collect();
-        let stored = |kind: &'static str| {
-            let library = &library;
-            let space = &space;
-            let hashes = &hashes;
-            async move { library.vectors(kind, space, hashes).await.unwrap().len() }
-        };
-        assert_eq!(stored(bookclerk_library::VECTOR_KIND_REFERENCE).await, 192);
-        assert_eq!(stored(bookclerk_library::VECTOR_KIND_TEXT).await, 0);
-        library
+        assert_eq!(second.profile.unwrap(), calibrated);
+        // And building it stored no text's vector.
+        let texts = library
             .prune_text_vectors(Utc::now() + chrono::Duration::days(1))
             .await
             .unwrap();
-        assert_eq!(stored(bookclerk_library::VECTOR_KIND_REFERENCE).await, 192);
+        assert_eq!(texts, 0);
 
         // Now it serves both nodes as it is, and candidates coming, being
         // embedded and going do not touch it.
