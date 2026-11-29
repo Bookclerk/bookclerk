@@ -2557,7 +2557,7 @@ export class StorefrontEntrypoint<
    * into its own cache, one file at a time, in list order; a body given as a
    * function is called only when the host reads that file. On a retry,
    * `params.resume` says how much of each file the host already holds (see
-   * {@link resumableBody}).
+   * `resumableBody`).
    *
    * @param _params - Title identifiers, credentials, fetch options, resume offsets.
    * @returns The files plus chapters and other metadata.
