@@ -789,7 +789,7 @@ impl LibraryStore {
     ///    one whole, never a mix.
     /// 4. Generations of the subject retired longer than the reader grace,
     ///    or staged and never activated for longer than the abandon age,
-    ///    are deleted ([`Self::sweep_taste_generations`]).
+    ///    are deleted.
     ///
     /// A write that stops part way changes nothing a reader sees; the
     /// previous generation stays active and the partial one is abandoned.
