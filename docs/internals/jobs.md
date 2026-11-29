@@ -596,7 +596,9 @@ libraries scan` ([Libraries and branch nodes](../server/branches.md)).
   still counts while it is packaged; a fetch gets its own folder's bytes
   back to spend, since its drain charges them. The job's next attempt
   offers what is held back to the guest so the files resume instead of
-  starting over; a file the guest starts over frees what was held of it.
+  starting over; a file the guest starts over frees what was held of it,
+  and a held file the new reply no longer lists is dropped before the
+  budget is judged.
   The folder goes once the title is stored or a PDF-only acquire is done,
   and any folder no attempt has touched for a day goes when the next
   acquire starts, before its scratch quota is checked, so abandoned

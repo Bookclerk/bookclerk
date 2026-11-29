@@ -542,6 +542,35 @@ async fn restarted_files_are_credited_and_refused_ones_go() {
     assert!(bounded.prepare().unwrap().is_empty());
 }
 
+/// A held file the next reply no longer lists is dropped before the budget
+/// is judged, so a retry that sends another set of files is not refused for
+/// bytes it will never resume.
+#[tokio::test]
+async fn held_files_the_reply_drops_do_not_count() {
+    let cache = tempfile::tempdir().unwrap();
+    let resume = cache.path().join("resume");
+    let first = FetchDrain::new(&options(cache.path(), Some(&resume), None, None));
+    first.prepare().unwrap();
+    let (reader, _) = Chunks::new(&[b"12345678"], true);
+    let mut part = streamed("part-0001", 0, reader);
+    part.size = Some(10);
+    first.drain(&mut [part], &[]).await.unwrap_err();
+    assert!(first.path_of("part-0001", None).exists());
+
+    // 8 held bytes of a part and a 10-byte budget: a 10-byte whole file fits
+    // once the part it replaces is gone.
+    let bounded = FetchDrain::new(&options(cache.path(), Some(&resume), Some(10), None));
+    let offered = bounded.prepare().unwrap();
+    let mut whole = stream("whole", 0, b"abcdefghij");
+    whole.size = Some(10);
+    bounded.drain(&mut [whole], &offered).await.unwrap();
+    assert!(!bounded.path_of("part-0001", None).exists());
+    assert_eq!(
+        std::fs::read(bounded.path_of("whole", None)).unwrap(),
+        b"abcdefghij"
+    );
+}
+
 /// Drained files carry the extension acquire reads their format from: from
 /// the guest's content type when it is on the list, else from their first
 /// bytes; a resumed file keeps its name, and a file started over under

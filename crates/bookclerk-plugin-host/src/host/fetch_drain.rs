@@ -215,6 +215,18 @@ impl FetchDrain {
         } else {
             Manifest::default()
         };
+        // Files an earlier attempt held that this reply no longer lists
+        // (the guest now sends another set, say a `whole` file instead of
+        // parts) are never resumed: drop them before they count.
+        let stale: Vec<String> = manifest
+            .files
+            .keys()
+            .filter(|key| !files.iter().any(|file| &file.key == *key))
+            .cloned()
+            .collect();
+        for key in stale {
+            self.discard(&mut manifest, &key);
+        }
         // The budget covers what the folder holds plus what arrives: held
         // files count from the start, and a file the guest starts over gives
         // its held bytes back as it goes.
