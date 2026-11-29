@@ -572,9 +572,14 @@ impl InvokeClient {
                 .get_stream_headers(&path, &extra)
                 .await
                 .map_err(|err| {
-                    bookclerk_plugin_abi::PluginError::unavailable(format!(
-                        "fetched file stream: {err}"
-                    ))
+                    // The isolate's own error keeps its code and details (a
+                    // store's throttle, a refresh kept elsewhere).
+                    err.downcast::<bookclerk_plugin_abi::PluginError>()
+                        .unwrap_or_else(|err| {
+                            bookclerk_plugin_abi::PluginError::unavailable(format!(
+                                "fetched file stream: {err}"
+                            ))
+                        })
                 })?;
             // The guest's request has the body now; nothing to release. A
             // GET that failed above leaves the guard armed, so the body is

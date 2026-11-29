@@ -50,11 +50,18 @@ function authorize(request, env) {
   return timingSafeEqual(provided, expected);
 }
 
-function errJson(id, code, message, status) {
-  return Response.json(
-    { id: id ?? null, error: { code, message } },
-    { status: status ?? 200 },
-  );
+function errJson(id, code, message, status, details) {
+  const error = details ? { code, message, details } : { code, message };
+  return Response.json({ id: id ?? null, error }, { status: status ?? 200 });
+}
+
+// The thrown value's `details` object (read structurally, so an error from
+// another copy of the SDK keeps it), or undefined.
+function errDetails(err) {
+  const details = err && typeof err === "object" ? err.details : undefined;
+  return details !== null && typeof details === "object" && !Array.isArray(details)
+    ? details
+    : undefined;
 }
 
 function catchErr(err) {
@@ -345,8 +352,9 @@ async function handleRoute(request, env, url) {
       return new Response(result.body);
     } catch (err) {
       // Never 200: the launcher would store an error envelope as file bytes.
+      // `details` travels too, so a store's throttle keeps its retry delay.
       const { code, message } = catchErr(err);
-      return errJson(null, code, message, code === "not_found" ? 404 : 502);
+      return errJson(null, code, message, code === "not_found" ? 404 : 502, errDetails(err));
     }
   }
 

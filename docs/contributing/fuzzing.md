@@ -24,6 +24,7 @@ boundary extends it.
 | `sql_lower` | Adapter lowering of canonical SQL | `bookclerk-db-exec` |
 | `mp4_parse` | ISO-BMFF parse and remux of store downloads | `bookclerk-mp4` |
 | `granted_http` | The granted reverse channel | `bookclerk-workerd::granted_http` |
+| `bridge_error` | The isolate's error body when a fetched file fails to open on the bridge (`GET /fetch/stream`), which keeps its code and details on the host | `bookclerk-workerd::bridge_http` |
 | `workerd_control` | Lines on workerd's stdout, shared with plugin isolates, that report the bridge RPC port on Windows (`--control-fd`) | `bookclerk-workerd::control` |
 | `egress_policy` | The guest egress allowlist | `bookclerk-plugin-manifest::EgressPolicy` |
 | `egress_relay_head` | Request heads workerd sends the launcher's egress relay (plugin code) and response heads from the servers a plugin reached | `bookclerk-workerd::egress_relay` |
@@ -170,6 +171,12 @@ only that. The others check:
   `packages/plugin-sdk-python/tests/test_tcp.py` feed random streams to
   the decoders against a whole-buffer reading, and random relay answers to
   an upgrade against an oracle of the TLS-boundary rules.
+- **`bridge_error`**: an error the parser takes from a bridge body agrees
+  with an independent `serde_json::Value` reading (an `error` object with a
+  string `code` and `message` and an object, `null` or absent `details`),
+  and every envelope that reading accepts is accepted once re-encoded
+  canonically. The shared oracle is `fuzz/oracles/bridge_error.rs`,
+  replayed from `bookclerk-workerd`.
 - **`workerd_control`**: a port the parser accepts agrees with an
   independent `serde_json::Value` reading, every listen object that reading
   accepts is accepted once re-encoded canonically, and no structured log

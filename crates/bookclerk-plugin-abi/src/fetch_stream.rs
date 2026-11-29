@@ -162,6 +162,24 @@ enum LazyState {
     Finished,
 }
 
+/// The error a failed body read sends the host: the guest's own
+/// [`PluginError`] when the reader failed with one (so a store's
+/// `rate_limited` keeps its code and retry delay), else `unavailable`.
+///
+/// # Arguments
+///
+/// * `err` - The read's error.
+fn read_error(err: std::io::Error) -> PluginError {
+    let message = err.to_string();
+    match err
+        .into_inner()
+        .and_then(|inner| inner.downcast::<PluginError>().ok())
+    {
+        Some(guest) => *guest,
+        None => PluginError::unavailable(format!("fetched file read: {message}")),
+    }
+}
+
 /// Serves a [`FetchBody`] as a `ByteSource`, opening it on the first pull.
 struct LazyByteSource {
     /// The opener, the open reader, or the end.
@@ -211,10 +229,7 @@ impl byte_source::Server for LazyByteSource {
                     }
                     Err(err) => {
                         *state = LazyState::Finished;
-                        crate::rpc::write_error(
-                            result.init_err(),
-                            &PluginError::unavailable(format!("fetched file read: {err}")),
-                        );
+                        crate::rpc::write_error(result.init_err(), &read_error(err));
                     }
                 }
             }
@@ -585,6 +600,62 @@ mod tests {
                     dropped.load(std::sync::atomic::Ordering::SeqCst),
                     "the pull and its body went with the reader"
                 );
+            })
+            .await;
+    }
+
+    /// A reader that fails at once with the guest's error.
+    struct GuestFailure(Option<PluginError>);
+
+    impl tokio::io::AsyncRead for GuestFailure {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(match self.0.take() {
+                Some(err) => Err(std::io::Error::other(err)),
+                None => Ok(()),
+            })
+        }
+    }
+
+    /// The guest error a host read of `body` (served over RPC) fails with.
+    async fn host_read_error(body: FetchBody) -> PluginError {
+        let remote = FetchBody(BodyInner::Remote(body.into_byte_source()));
+        let mut reader = remote.open().await.unwrap();
+        let mut out = Vec::new();
+        let err = reader.read_to_end(&mut out).await.unwrap_err();
+        *err.into_inner()
+            .expect("an error with a source")
+            .downcast::<PluginError>()
+            .expect("the guest's error")
+    }
+
+    /// The guest's own error, from the opener or from the reader, reaches
+    /// the host with its code and details, so a throttle keeps its retry
+    /// delay and a refresh kept elsewhere still names the keeper.
+    #[tokio::test]
+    async fn guest_errors_reach_the_host_with_their_code() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let wait = std::time::Duration::from_secs(30);
+                let err = host_read_error(FetchBody::lazy(move || async move {
+                    Ok(Box::pin(GuestFailure(Some(PluginError::rate_limited(
+                        "store throttled",
+                        Some(wait),
+                    )))) as FetchReader)
+                }))
+                .await;
+                assert_eq!(err.code, crate::PluginErrorCode::RateLimited, "{err}");
+                assert_eq!(err.retry_after(), Some(wait));
+
+                let err = host_read_error(FetchBody::lazy(|| async {
+                    Err::<FetchReader, _>(PluginError::refresh_kept_elsewhere("expired"))
+                }))
+                .await;
+                assert!(err.is_refresh_kept_elsewhere(), "{err}");
             })
             .await;
     }

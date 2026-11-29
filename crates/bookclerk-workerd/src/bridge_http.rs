@@ -141,7 +141,10 @@ impl BridgeHttp {
     ///
     /// # Errors
     ///
-    /// Returns transport or HTTP failures.
+    /// Returns transport or HTTP failures. A non-2xx reply that carries the
+    /// isolate's `{ error: { code, message, details? } }` envelope fails
+    /// with that [`bookclerk_plugin_abi::PluginError`] (downcast it to keep
+    /// its code and details), any other as `bridge HTTP <status>`.
     pub async fn get_stream_headers(
         &self,
         path: &str,
@@ -154,6 +157,9 @@ impl BridgeHttp {
         if !(200..300).contains(&status) {
             let mut stream = stream;
             let body = read_body(&mut stream, &headers, rest).await?;
+            if let Some(err) = envelope_error(&body) {
+                return Err(anyhow::Error::new(err));
+            }
             bail!("bridge HTTP {status}: {}", String::from_utf8_lossy(&body));
         }
         let meta = ObjectMetadata {
@@ -387,6 +393,26 @@ impl CapnpResponse {
     pub fn header(&self, name: &str) -> Option<String> {
         header(&self.headers, name)
     }
+}
+
+/// The isolate's error from a bridge error envelope
+/// (`{ "error": { "code", "message", "details"? } }`), or `None` when the
+/// body is not one.
+///
+/// # Arguments
+///
+/// * `body` - The reply body (guest-produced, untrusted; the
+///   `bridge_error` fuzz target covers it).
+#[must_use]
+pub fn envelope_error(body: &[u8]) -> Option<bookclerk_plugin_abi::PluginError> {
+    // Read as a value first, so only the object form counts (a struct also
+    // deserializes from a JSON array) and a repeated key keeps its last value.
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let error = value.as_object()?.get("error")?;
+    if !error.is_object() {
+        return None;
+    }
+    serde_json::from_value(error.clone()).ok()
 }
 
 fn header(headers: &[(String, String)], name: &str) -> Option<String> {
@@ -752,6 +778,21 @@ impl<S: AsyncRead + Unpin> AsyncRead for ChunkedBody<S> {
 
 #[cfg(test)]
 mod tests {
+
+    /// An isolate error envelope keeps its code and details; anything else
+    /// is not one.
+    #[test]
+    fn error_envelopes_keep_the_isolates_error() {
+        let err = super::envelope_error(
+            br#"{"id":null,"error":{"code":"rate_limited","message":"slow down","details":{"retryAfterMs":30000}}}"#,
+        )
+        .unwrap();
+        assert_eq!(err.code, bookclerk_plugin_abi::PluginErrorCode::RateLimited);
+        assert_eq!(err.retry_after(), Some(std::time::Duration::from_secs(30)));
+        assert!(super::envelope_error(b"not json").is_none());
+        assert!(super::envelope_error(br#"{"error":"text"}"#).is_none());
+    }
+
     use super::*;
     use std::io::Cursor;
     use tokio::io::AsyncReadExt;

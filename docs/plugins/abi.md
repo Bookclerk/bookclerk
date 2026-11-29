@@ -1554,7 +1554,10 @@ other offset is refused. `validator` (an ETag, a Last-Modified value or a
 guest token, at most 256 bytes) is echoed back; a guest whose current
 validator differs starts over, and without one the host resumes only when
 `size` matches the earlier attempt's. A body that ends short of a known
-`size` is a retryable failure.
+`size` is a retryable failure. A body that fails with the guest's own error
+keeps its code and details on the host, so throw `rate_limited` from a body
+when the store throttles mid-download and the host pauses the account, just
+as when `fetchTitle` itself fails that way.
 
 Each SDK builds the body for you:
 

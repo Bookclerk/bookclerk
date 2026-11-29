@@ -1432,9 +1432,9 @@ impl ContentSource for ExternalSource {
                         .await
                     {
                         Ok(outcome) => outcome,
-                        Err(cancelled) => {
-                            Err(bookclerk_source::SourceError::api(cancelled.to_string()))
-                        }
+                        Err(cancelled) => Err(DrainError::Source(
+                            bookclerk_source::SourceError::api(cancelled.to_string()),
+                        )),
                     };
                     Ok(Fetched { refreshed, outcome })
                 })
@@ -1485,7 +1485,13 @@ impl ContentSource for ExternalSource {
             }
             Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
         };
-        fetched.outcome
+        match fetched.outcome {
+            Ok(fetch) => Ok(fetch),
+            Err(DrainError::Source(err)) => Err(err),
+            Err(DrainError::RefreshKeptElsewhere) => {
+                Err(self.ask_keeper_to_refresh(scope, account_id).await)
+            }
+        }
     }
 
     /// Asks the guest to sign the account out at the store, then deletes the
@@ -2366,7 +2372,17 @@ struct Fetched {
     /// when it refreshed them.
     refreshed: Option<Vec<u8>>,
     /// The host fetch over the drained files, or the error that stopped it.
-    outcome: bookclerk_source::Result<SourceFetch>,
+    outcome: std::result::Result<SourceFetch, DrainError>,
+}
+
+/// Why a drained `fetchTitle` reply did not become a host fetch.
+enum DrainError {
+    /// The fetch failed with this error.
+    Source(bookclerk_source::SourceError),
+    /// A file body failed because another node keeps the account's
+    /// refresh: that keeper is asked to refresh, as when `fetchTitle`
+    /// itself answers so.
+    RefreshKeptElsewhere,
 }
 
 /// Checks a guest's `fetchTitle` reply, drains its files into `drain`'s
@@ -2388,16 +2404,21 @@ async fn drain_reply(
     mut plain: bookclerk_plugin_abi::PlainFetch,
     resume: &[bookclerk_plugin_abi::FetchResume],
     media: &bookclerk_plugin_abi::MediaSupport,
-) -> bookclerk_source::Result<SourceFetch> {
+) -> std::result::Result<SourceFetch, DrainError> {
     bookclerk_plugin_abi::validate_plain_fetch(&plain, media)
-        .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))?;
     // A body that failed with the store's "slow down" reaches the acquire
-    // as `RateLimited`, as it does when `fetchTitle` itself answers so.
+    // as `RateLimited`, and one whose refresh another node keeps asks that
+    // keeper, as when `fetchTitle` itself answers so.
     let paths = drain.drain(&mut plain.files, resume).await.map_err(|err| {
         if err.code == bookclerk_plugin_abi::PluginErrorCode::RateLimited {
-            bookclerk_source::SourceError::RateLimited(err.retry_after())
+            DrainError::Source(bookclerk_source::SourceError::RateLimited(
+                err.retry_after(),
+            ))
+        } else if err.is_refresh_kept_elsewhere() {
+            DrainError::RefreshKeptElsewhere
         } else {
-            bookclerk_source::SourceError::api(err.to_string())
+            DrainError::Source(bookclerk_source::SourceError::api(err.to_string()))
         }
     })?;
     // Every file was drained, so each key has a path; the fallback is the
@@ -2408,7 +2429,7 @@ async fn drain_reply(
             .cloned()
             .unwrap_or_else(|| drain.path_of(&file.key, None))
     })
-    .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))
+    .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))
 }
 
 #[cfg(test)]
@@ -2456,6 +2477,82 @@ mod tests {
     /// The ledger writes pages, removes what a delta reports, and a
     /// complete full pass removes what it did not list; a partial pass
     /// removes nothing.
+    /// A reader that fails at once with the guest's error.
+    struct GuestFailure(Option<bookclerk_plugin_abi::PluginError>);
+
+    impl tokio::io::AsyncRead for GuestFailure {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(match self.0.take() {
+                Some(err) => Err(std::io::Error::other(err)),
+                None => Ok(()),
+            })
+        }
+    }
+
+    /// What `drain_reply` makes of a one-part reply whose body fails with
+    /// `err`.
+    async fn drained_failure(err: bookclerk_plugin_abi::PluginError) -> DrainError {
+        let cache = tempfile::tempdir().unwrap();
+        let drain = FetchDrain::new(&bookclerk_source::FetchOptions {
+            download: bookclerk_source::DownloadOptions::default(),
+            cache_dir: cache.path().to_path_buf(),
+            files_dir: cache.path().to_path_buf(),
+            max_cache_bytes: None,
+            cancel: None,
+            resume_dir: None,
+        });
+        drain.prepare().unwrap();
+        let plain = bookclerk_plugin_abi::PlainFetch {
+            media_kind: bookclerk_plugin_abi::MediaKind::Audio,
+            files: vec![bookclerk_plugin_abi::FetchedStream {
+                key: "part-0001".into(),
+                role: bookclerk_plugin_abi::FetchedFileRole::Part,
+                body: bookclerk_plugin_abi::FetchBody::reader(Box::pin(GuestFailure(Some(err)))),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let media = bookclerk_plugin_abi::MediaSupport {
+            work_kinds: vec![bookclerk_plugin_abi::WorkKind::Book],
+            lists: vec![bookclerk_plugin_abi::MediaKind::Audio],
+            fetches: vec![bookclerk_plugin_abi::MediaKind::Audio],
+        };
+        match drain_reply(&drain, plain, &[], &media).await {
+            Ok(_) => panic!("the failing body fails the fetch"),
+            Err(err) => err,
+        }
+    }
+
+    /// A body that fails with the store's throttle or with a refresh kept
+    /// elsewhere is handled as when `fetchTitle` itself answers so.
+    #[tokio::test]
+    async fn drained_body_failures_keep_their_meaning() {
+        let wait = std::time::Duration::from_secs(30);
+        let throttled = drained_failure(bookclerk_plugin_abi::PluginError::rate_limited(
+            "slow down",
+            Some(wait),
+        ))
+        .await;
+        assert!(matches!(
+            throttled,
+            DrainError::Source(bookclerk_source::SourceError::RateLimited(Some(w))) if w == wait
+        ));
+        let kept = drained_failure(bookclerk_plugin_abi::PluginError::refresh_kept_elsewhere(
+            "expired",
+        ))
+        .await;
+        assert!(matches!(kept, DrainError::RefreshKeptElsewhere));
+        let other = drained_failure(bookclerk_plugin_abi::PluginError::unavailable("reset")).await;
+        assert!(matches!(
+            other,
+            DrainError::Source(bookclerk_source::SourceError::Api(_))
+        ));
+    }
+
     #[tokio::test]
     async fn the_pass_ledger_keeps_holdings_in_step_with_the_account() {
         let store = bookclerk_plugin_database_sqlite::open_store_memory()

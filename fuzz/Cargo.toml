@@ -105,6 +105,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bridge_error"
+path = "fuzz_targets/bridge_error.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "workerd_control"
 path = "fuzz_targets/workerd_control.rs"
 test = false
