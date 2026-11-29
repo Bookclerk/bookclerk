@@ -1395,25 +1395,16 @@ pub async fn rank_subject_feed(
     rank_opts.disabled_shelves = Vec::new();
     let candidates: Vec<StorefrontCandidate> = map.into_values().collect();
     let languages = taste.language_set();
-    // Axes stored before the candidates had vectors have no stored scale
-    // yet ([`store_taste`]).
-    let unmeasured = opts.fetch_storefront_candidates
-        && taste.scores.axes.iter().any(|axis| axis.ordinary.is_none());
     let recs = rank_candidates(
         library,
         registry,
         &languages,
         taste.scores,
+        taste.profile,
         candidates,
         &rank_opts,
     )
     .await?;
-    if unmeasured {
-        // This ranking embedded the candidates: store the taste again
-        // now, measured, so the radar and the search need not wait for
-        // the next ranking, which only another event brings.
-        refresh_subject_taste(library, subject, opts).await?;
-    }
     let shelf = taste.shelf;
     let mut feed = feed_from_recommendations(&recs, &shelf, &rank_opts);
     // Cards keep only what is personal to the subject; catalog metadata the
@@ -1453,50 +1444,85 @@ pub async fn refresh_subject_taste(
     Ok(())
 }
 
-/// The stored vectors, in `space`, of the texts of `subject`'s stored
-/// candidates: the books on offer a taste's axes are measured against.
-/// Nothing is embedded here; a candidate no ranking has embedded yet has
-/// none.
+/// The seed works of `taste` as a profile is built from them: how much
+/// each counts and what it is evidence of.
 ///
-/// # Errors
-///
-/// Returns the library read error.
-async fn offered_vectors(
-    library: &LibraryStore,
+/// A book counts as [`crate::recommend::seed_weights`] says; an open wish
+/// counts at least [`crate::taste_axes::WISH_SEED_WEIGHT`] (a wish for a
+/// book they already finished adds nothing to it). A book that is the
+/// household's and not the subject's own (blended in while they have few
+/// of their own, or all of them for a member with nothing of their own
+/// yet) is marked so, and a reader can keep it from being called theirs.
+pub(crate) fn profile_seeds(
     subject: &DiscoverSubject,
-    space: &bookclerk_library::VectorSpace,
-) -> Result<Vec<Vec<f32>>> {
-    let now = Utc::now();
-    let hashes: Vec<String> = library
-        .list_discover_candidates(subject)
-        .await?
-        .iter()
-        .map(|row| {
-            crate::embed::text_hash(&crate::recommend::candidate_text(&candidate_from_stored(
-                row, now,
-            )))
-        })
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let stored = library
-        .vectors(bookclerk_library::VECTOR_KIND_TEXT, space, &hashes)
-        .await?;
-    // In hash order, so the same candidates give the same measure.
-    Ok(hashes
-        .iter()
-        .filter_map(|hash| stored.get(hash))
-        .map(|bytes| crate::embed::bytes_to_vector(bytes))
-        .collect())
+    taste: &SubjectTaste,
+) -> std::collections::BTreeMap<String, crate::taste_profile::ProfileSeed> {
+    use crate::taste_profile::{Evidence, ProfileSeed};
+    let mut seeds: std::collections::BTreeMap<String, ProfileSeed> =
+        crate::recommend::seed_weights(&taste.books, &taste.weights, &taste.listening)
+            .into_iter()
+            .map(|(work, weight)| {
+                (
+                    work,
+                    ProfileSeed {
+                        weight,
+                        evidence: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+    // The household's own taste is the operator's; anyone else reading
+    // the household's has it on loan.
+    let borrowed =
+        taste.scope == SeedScope::Household && !matches!(subject, DiscoverSubject::Operator);
+    for book in &taste.books {
+        let Some(seed) = seeds.get_mut(&book.work_id) else {
+            continue;
+        };
+        if borrowed || taste.weights.contains_key(&book.work_id) {
+            seed.note(Evidence::Household);
+            continue;
+        }
+        seed.note(Evidence::Held);
+        if book.is_finished {
+            seed.note(Evidence::Finished);
+        }
+        if book.rating_overall.is_some_and(|rating| rating >= 3.0) {
+            seed.note(Evidence::Rated);
+        }
+    }
+    for row in &taste.listening {
+        let Some(seed) = row.work_id.as_ref().and_then(|work| seeds.get_mut(work)) else {
+            continue;
+        };
+        if !seed.evidence.contains(&Evidence::Household) {
+            seed.note(Evidence::Listened);
+        }
+    }
+    for work in &taste.wish_work_ids {
+        let seed = seeds.entry(work.clone()).or_default();
+        seed.weight = seed.weight.max(crate::taste_axes::WISH_SEED_WEIGHT);
+        seed.note(if borrowed {
+            Evidence::Household
+        } else {
+            Evidence::Wished
+        });
+    }
+    seeds
 }
 
-/// Stores the ranking's part of `taste` as `subject`'s taste.
+/// Stores the ranking's part of `taste` as `subject`'s taste, with its
+/// profile.
 ///
 /// With a model's vectors (`opts` names the space), the taste's seed works
-/// and wishes are grouped into its axes first ([`crate::taste_axes`]);
-/// works the model has not embedded yet join at the next store, and while
-/// most of them have no vector, or the subject's candidates have none to
-/// measure the axes against, the next ranking stores the taste again.
+/// and wishes are grouped into the axes of a profile first
+/// ([`crate::taste_profile`]), calibrated against the reference corpus
+/// once that is embedded in the space. Works the model has not embedded
+/// yet join at the next store; while most of them have no vector, or the
+/// corpus is not whole, the next ranking stores the taste again
+/// ([`StoredTaste::serves`]). The cell and the profile are activated by
+/// one write, so a reader sees both of the earlier store or both of this
+/// one.
 ///
 /// # Errors
 ///
@@ -1509,33 +1535,34 @@ async fn store_taste(
 ) -> Result<StoredTaste> {
     let mut stored = StoredTaste::of(taste);
     if opts.embeddings_enabled && !crate::embed::is_stand_in(&opts.vectors.space) {
-        let mut seeds =
-            crate::recommend::seed_weights(&taste.books, &taste.weights, &taste.listening);
-        for work in &taste.wish_work_ids {
-            // A wish for a book they already finished adds nothing to it.
-            let weight = seeds.entry(work.clone()).or_default();
-            *weight = weight.max(crate::taste_axes::WISH_SEED_WEIGHT);
-        }
-        let offered = offered_vectors(library, subject, &opts.vectors.space).await?;
-        let (axes, settled) =
-            crate::taste_axes::build_axes(library, &opts.vectors.space, &seeds, &offered).await?;
-        // Axes built while most seed works had no vector yet, or before
-        // the candidates had vectors to measure them against, are not
-        // recorded as this space's: the next ranking builds them again.
-        let measured =
-            !opts.fetch_storefront_candidates || axes.iter().all(|axis| axis.ordinary.is_some());
-        stored.scores.axes = axes;
-        stored.axes_space =
-            (settled && measured).then(|| crate::stored_taste::space_key(&opts.vectors.space));
+        let seeds = profile_seeds(subject, taste);
+        let reference = crate::taste_profile::reference_vectors(library, &opts.vectors).await?;
+        stored.profile = Some(
+            crate::taste_profile::build_profile(
+                library,
+                &opts.vectors.space,
+                &seeds,
+                reference.as_ref(),
+            )
+            .await?,
+        );
     }
-    // One bind of one statement: sized to what the database's statements
-    // carry, so a database with small statements keeps the heaviest part.
+    // The cell is one bind of one statement: sized to what the database's
+    // statements carry, so a database with small statements keeps the
+    // heaviest part of it. The profile is never cut.
     let budget = taste_budget(library.db_capabilities().max_payload_bytes);
-    let json = stored.encode(budget).map_err(|e| {
+    let encoding = |e: serde_json::Error| {
         crate::error::DiscoverError::message(format!("encode the discover taste: {e}"))
-    })?;
+    };
+    let json = stored.encode(budget).map_err(encoding)?;
+    let profile_json = stored
+        .profile
+        .as_ref()
+        .map(crate::taste_profile::SemanticProfile::encode)
+        .transpose()
+        .map_err(encoding)?;
     library
-        .put_discover_taste(subject, &json, taste.scope)
+        .put_discover_taste(subject, &json, profile_json.as_deref(), taste.scope)
         .await?;
     Ok(stored)
 }
@@ -1553,12 +1580,15 @@ async fn ranking_taste(
 ) -> Result<(SeedScope, StoredTaste)> {
     if let Some(row) = library.get_discover_taste(subject).await? {
         if is_fresh(row.computed_at, Utc::now()) {
-            // A taste stored before the model served has no axes in its
-            // space: load it again, as when it is old.
+            // A taste stored before the model served, in another space,
+            // while the library was still being embedded or before the
+            // reference corpus was, has no profile to rank by: build it
+            // again, as when it is old.
             let serves = |taste: &StoredTaste| {
-                !opts.embeddings_enabled || taste.axes_serve(&opts.vectors.space)
+                !opts.embeddings_enabled
+                    || taste.serves(&opts.vectors.space, opts.vectors.embedder.is_some())
             };
-            if let Some(taste) = StoredTaste::decode(&row.taste_json).filter(serves) {
+            if let Some(taste) = StoredTaste::read(&row).filter(serves) {
                 return Ok((row.seed_scope, taste));
             }
         }
@@ -2410,7 +2440,7 @@ mod tests {
         let opts = RecommendOptions::default();
         // A fresh but outdated taste, as a ranking stored it before an event.
         library
-            .put_discover_taste(&subject, "{}", SeedScope::Household)
+            .put_discover_taste(&subject, "{}", None, SeedScope::Household)
             .await
             .unwrap();
         refresh_subject_taste(&library, &subject, &opts)
@@ -2503,15 +2533,18 @@ mod tests {
             assert!(taste.scores.seed_work_ids.contains(work), "{work}");
         }
         // Four works make two axes, not none.
-        let mut names: Vec<&str> = taste.scores.axes.iter().map(|a| a.name.as_str()).collect();
+        let profile = taste.profile.unwrap();
+        let mut names: Vec<&str> = profile.axes.iter().map(|a| a.name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(names, ["Business", "Fantasy"]);
-        assert!(taste
-            .scores
+        // Each is evidence of a book held and nothing more.
+        assert!(profile
             .axes
             .iter()
             .flat_map(|axis| &axis.members)
-            .all(|member| (member.weight - 0.5).abs() < 1e-9));
+            .all(|member| (member.weight - 0.5).abs() < 1e-9
+                && member.evidence == [crate::taste_profile::Evidence::Held]));
+        assert!(profile.unplaced.is_empty());
     }
 
     #[tokio::test]
@@ -2546,14 +2579,14 @@ mod tests {
             .await
             .unwrap();
         let (_, taste) = ranking_taste(&library, &subject, &opts).await.unwrap();
-        let members: Vec<&str> = taste
-            .scores
+        let profile = taste.profile.unwrap();
+        let members: Vec<&str> = profile
             .axes
             .iter()
             .flat_map(|axis| &axis.members)
             .map(|member| member.work_id.as_str())
             .collect();
-        assert_eq!(members.len(), 2, "{:?}", taste.scores.axes);
+        assert_eq!(members.len(), 2, "{:?}", profile.axes);
 
         // Among four books with a genre they are the lesser part: seeds
         // of the taste still, members of no axis.
@@ -2578,22 +2611,28 @@ mod tests {
             .await
             .unwrap();
         let (_, taste) = ranking_taste(&library, &subject, &opts).await.unwrap();
-        let members: Vec<&str> = taste
-            .scores
+        let profile = taste.profile.unwrap();
+        let members: Vec<&str> = profile
             .axes
             .iter()
             .flat_map(|axis| &axis.members)
             .map(|member| member.work_id.as_str())
             .collect();
-        assert_eq!(members.len(), 4, "{:?}", taste.scores.axes);
+        assert_eq!(members.len(), 4, "{:?}", profile.axes);
+        let unplaced: Vec<&str> = profile
+            .unplaced
+            .iter()
+            .map(|member| member.work_id.as_str())
+            .collect();
         for work in &bare {
             assert!(taste.scores.seed_work_ids.contains(work));
             assert!(!members.contains(&work.as_str()));
+            assert!(unplaced.contains(&work.as_str()), "kept as unplaced");
         }
     }
 
     #[tokio::test]
-    async fn axes_are_measured_against_the_candidates_once_those_have_vectors() {
+    async fn a_profile_is_calibrated_against_the_reference_corpus_not_the_candidates() {
         let library = bookclerk_plugin_database_sqlite::open_store_memory()
             .await
             .unwrap();
@@ -2621,16 +2660,75 @@ mod tests {
             packs: String::new(),
         };
         let subject = DiscoverSubject::Operator;
-        let opts = RecommendOptions {
+        // A node that reads the space and has no model of its own.
+        let reading = RecommendOptions {
             vectors: crate::embed::VectorSource::new(space.clone(), None),
             ..RecommendOptions::default()
         };
         crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
             .await
             .unwrap();
-        let products: Vec<String> = (0..crate::taste_axes::ORDINARY_MIN_BOOKS)
-            .map(|at| format!("p{at}"))
+
+        // Nobody has embedded the reference corpus: the axes keep the
+        // scale of the person's own books. A node that cannot embed it
+        // does not build the taste again on every ranking.
+        let (_, first) = ranking_taste(&library, &subject, &reading).await.unwrap();
+        let provisional = first.profile.unwrap();
+        assert_eq!(provisional.axes.len(), 2);
+        assert!(!provisional.is_calibrated());
+        let (_, again) = ranking_taste(&library, &subject, &reading).await.unwrap();
+        assert_eq!(again.profile.unwrap().revision, provisional.revision);
+
+        // A node with the model finds the fresh taste uncalibrated, embeds
+        // the corpus and builds the profile once more: a new revision.
+        let embedding = RecommendOptions {
+            vectors: crate::embed::VectorSource::new(
+                space.clone(),
+                Some(Box::new(ThreeTopics(space.clone()))),
+            ),
+            ..RecommendOptions::default()
+        };
+        let (_, second) = ranking_taste(&library, &subject, &embedding).await.unwrap();
+        let calibrated = second.profile.unwrap();
+        assert_eq!(
+            calibrated.reference.as_deref(),
+            Some(crate::taste_profile::reference_corpus().id.as_str())
+        );
+        assert_ne!(calibrated.revision, provisional.revision);
+        assert_eq!(calibrated.axes.len(), 2);
+        for axis in &calibrated.axes {
+            let reference = axis.calibration.reference.unwrap();
+            assert_eq!(reference.count, 192);
+            // Few books of the corpus are about dragons or ledgers, so
+            // the books that do not fit sit well short of the axis's own.
+            assert!(axis.far < axis.near - 0.02, "{axis:?}");
+            assert!(reference.max > axis.far);
+        }
+        // The corpus is stored apart from candidate texts, which are
+        // pruned when no ranking reads them.
+        let corpus = crate::taste_profile::reference_corpus();
+        let hashes: Vec<String> = corpus
+            .texts
+            .iter()
+            .map(|text| crate::embed::text_hash(text))
             .collect();
+        let stored = |kind: &'static str| {
+            let library = &library;
+            let space = &space;
+            let hashes = &hashes;
+            async move { library.vectors(kind, space, hashes).await.unwrap().len() }
+        };
+        assert_eq!(stored(bookclerk_library::VECTOR_KIND_REFERENCE).await, 192);
+        assert_eq!(stored(bookclerk_library::VECTOR_KIND_TEXT).await, 0);
+        library
+            .prune_text_vectors(Utc::now() + chrono::Duration::days(1))
+            .await
+            .unwrap();
+        assert_eq!(stored(bookclerk_library::VECTOR_KIND_REFERENCE).await, 192);
+
+        // Now it serves both nodes as it is, and candidates coming, being
+        // embedded and going do not touch it.
+        let products: Vec<String> = (0..16).map(|at| format!("p{at}")).collect();
         let products: Vec<&str> = products.iter().map(String::as_str).collect();
         let pooled = pooled_titles(&library, "shop", &products).await;
         let rows: Vec<CandidateRef> = pooled
@@ -2647,74 +2745,32 @@ mod tests {
             .replace_discover_candidates(&subject, "shop", SeedScope::Household, &rows)
             .await
             .unwrap();
-
-        // No ranking has embedded the candidates yet: the axes keep the
-        // scale of the person's own books, and are not settled.
-        let (_, first) = ranking_taste(&library, &subject, &opts).await.unwrap();
-        assert_eq!(first.scores.axes.len(), 2);
-        assert!(first.scores.axes.iter().all(|axis| axis.ordinary.is_none()));
-        assert_eq!(first.axes_space, None);
-
-        let now = Utc::now();
-        let texts: Vec<String> = library
-            .list_discover_candidates(&subject)
+        rank_subject_feed(&library, &SourceRegistry::new(), &subject, &embedding)
+            .await
+            .unwrap();
+        let after = crate::taste_profile::stored_profile(&library, &subject)
             .await
             .unwrap()
-            .iter()
-            .map(|row| crate::recommend::candidate_text(&candidate_from_stored(row, now)))
-            .collect();
-        crate::embed::text_vectors(
-            &library,
-            &space,
-            Some(&mut ThreeTopics(space.clone())),
-            &texts,
-            None,
-        )
-        .await
-        .unwrap();
-        // A ranking that finds them unmeasured stores the taste again as
-        // soon as it has ranked, measured against the books on offer; none
-        // of those is about dragons or ledgers, so an ordinary one sits
-        // well short of the axes' own books.
-        rank_subject_feed(&library, &SourceRegistry::new(), &subject, &opts)
-            .await
+            .unwrap()
+            .profile
             .unwrap();
-        let measured = StoredTaste::decode(
-            &library
-                .get_discover_taste(&subject)
-                .await
-                .unwrap()
-                .unwrap()
-                .taste_json,
-        )
-        .unwrap();
-        for axis in &measured.scores.axes {
-            let ordinary = axis.ordinary.unwrap();
-            assert!((0.8..0.95).contains(&ordinary), "{ordinary}");
-        }
-        assert!(measured.axes_space.is_some());
-        let (_, kept) = ranking_taste(&library, &subject, &opts).await.unwrap();
-        assert_eq!(kept.scores.axes, measured.scores.axes);
-
-        // Without storefront candidates there is nothing to wait for.
-        let alone = RecommendOptions {
-            fetch_storefront_candidates: false,
-            ..opts.clone()
-        };
+        assert_eq!(after, calibrated);
         library
-            .replace_discover_candidates(&subject, "shop", SeedScope::Household, &[])
+            .replace_discover_candidates(&subject, "shop", SeedScope::Household, &rows[..3])
             .await
             .unwrap();
-        refresh_subject_taste(&library, &subject, &alone)
+        rank_subject_feed(&library, &SourceRegistry::new(), &subject, &reading)
             .await
             .unwrap();
-        let (_, settled) = ranking_taste(&library, &subject, &alone).await.unwrap();
-        assert!(settled
-            .scores
-            .axes
-            .iter()
-            .all(|axis| axis.ordinary.is_none()));
-        assert!(settled.axes_space.is_some());
+        let (_, kept) = ranking_taste(&library, &subject, &reading).await.unwrap();
+        assert_eq!(kept.profile.unwrap(), calibrated);
+        // Storing the taste again from the same books is the same
+        // revision: nothing it is made of has changed.
+        refresh_subject_taste(&library, &subject, &embedding)
+            .await
+            .unwrap();
+        let (_, same) = ranking_taste(&library, &subject, &embedding).await.unwrap();
+        assert_eq!(same.profile.unwrap().revision, calibrated.revision);
     }
 
     #[tokio::test]
@@ -2797,15 +2853,26 @@ mod tests {
         };
 
         // Before the model has embedded the library there is nothing to
-        // group; the taste is stored without axes.
+        // group; the taste is stored with a profile that has no axes and
+        // says no seed work had a vector.
+        let stored = |library: &LibraryStore| {
+            let library = library.clone();
+            let subject = subject.clone();
+            async move {
+                crate::taste_profile::stored_profile(&library, &subject)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .profile
+            }
+        };
         refresh_subject_taste(&library, &subject, &opts)
             .await
             .unwrap();
-        let before = crate::taste_axes::stored_taste_axes(&library, &subject)
-            .await
-            .unwrap()
-            .unwrap();
+        let before = stored(&library).await.unwrap();
         assert!(before.axes.is_empty());
+        assert_eq!((before.seeds.wanted, before.seeds.with_vector), (7, 0));
+        assert!(!before.is_settled());
 
         crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
             .await
@@ -2814,22 +2881,22 @@ mod tests {
         // work had a vector: the first ranking after the library is
         // embedded builds them, with no new fetch.
         let (_, rebuilt) = ranking_taste(&library, &subject, &opts).await.unwrap();
-        assert_eq!(rebuilt.scores.axes.len(), 3, "{:?}", rebuilt.scores.axes);
+        let rebuilt = rebuilt.profile.unwrap();
+        assert_eq!(rebuilt.axes.len(), 3, "{:?}", rebuilt.axes);
+        assert!(rebuilt.is_settled());
         refresh_subject_taste(&library, &subject, &opts)
             .await
             .unwrap();
-        let stored = crate::taste_axes::stored_taste_axes(&library, &subject)
-            .await
-            .unwrap()
-            .unwrap();
-        let names: Vec<&str> = stored.axes.iter().map(|a| a.name.as_str()).collect();
+        let profile = stored(&library).await.unwrap();
+        assert_eq!(profile, rebuilt, "the same works make the same profile");
+        let names: Vec<&str> = profile.axes.iter().map(|a| a.name.as_str()).collect();
         // Each finished book weighs 3.5 (finished and held); the wish adds
         // 1.5 to the dragons, so they come first.
         assert_eq!(names[0], "Fantasy");
         let mut rest = names[1..].to_vec();
         rest.sort_unstable();
         assert_eq!(rest, ["Business", "Gardening"]);
-        let dragons = &stored.axes[0].members;
+        let dragons = &profile.axes[0].members;
         assert_eq!(dragons.len(), 3, "two books and the wish: {dragons:?}");
         let wished = dragons.last().unwrap();
         assert_eq!(wished.work_id, wish.work_id);
@@ -2838,28 +2905,46 @@ mod tests {
             dragons[0].weight > wished.weight,
             "a finish outweighs a wish"
         );
+        // Each work says what it is evidence of.
+        use crate::taste_profile::Evidence;
+        assert_eq!(wished.evidence, [Evidence::Wished]);
+        assert_eq!(dragons[0].evidence, [Evidence::Finished, Evidence::Held]);
         // The wish is a seed of the one centroid too.
         let (_, taste) = ranking_taste(&library, &subject, &opts).await.unwrap();
         assert!(taste.scores.seed_work_ids.contains(&wish.work_id));
-        assert_eq!(taste.scores.axes, stored.axes);
+        assert_eq!(taste.profile.as_ref(), Some(&profile));
 
-        // The stand-in's vectors are not grouped.
+        // The stand-in's vectors are not grouped: its taste has no profile.
         let stand_in = RecommendOptions::default();
         refresh_subject_taste(&library, &subject, &stand_in)
             .await
             .unwrap();
-        let none = crate::taste_axes::stored_taste_axes(&library, &subject)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(none.axes.is_empty());
-        // A ranking with the model finds the fresh taste was not grouped
-        // in its space and loads it again, axes and all.
+        assert_eq!(stored(&library).await, None);
+        // A ranking with the model finds the fresh taste has no profile
+        // in its space and builds it again, the same as before.
         let (_, again) = ranking_taste(&library, &subject, &opts).await.unwrap();
-        assert_eq!(again.scores.axes, stored.axes);
+        assert_eq!(again.profile.as_ref(), Some(&profile));
         // The stand-in reads whatever is stored.
         let (_, kept) = ranking_taste(&library, &subject, &stand_in).await.unwrap();
-        assert_eq!(kept.scores.axes, stored.axes);
+        assert_eq!(kept.profile.as_ref(), Some(&profile));
+
+        // A profile of another model's space is not this ranking's: it is
+        // built again in the new space, where no work has a vector yet.
+        let moved = RecommendOptions {
+            vectors: crate::embed::VectorSource::new(
+                bookclerk_library::VectorSpace {
+                    revision: "r2".into(),
+                    ..space.clone()
+                },
+                None,
+            ),
+            ..RecommendOptions::default()
+        };
+        let (_, other) = ranking_taste(&library, &subject, &moved).await.unwrap();
+        let other = other.profile.unwrap();
+        assert_eq!(other.space.revision, "r2");
+        assert!(other.axes.is_empty());
+        assert_ne!(other.revision, profile.revision);
     }
 
     #[tokio::test]
@@ -2900,7 +2985,7 @@ mod tests {
 
         // The ranking takes the scope from the stored taste, not the library.
         library
-            .put_discover_taste(&subject, &row.taste_json, SeedScope::Household)
+            .put_discover_taste(&subject, &row.taste_json, None, SeedScope::Household)
             .await
             .unwrap();
         let ranked = rank_subject_feed(&library, &registry, &subject, &opts)
@@ -2910,7 +2995,7 @@ mod tests {
 
         // A stored taste that does not decode is loaded again and replaced.
         library
-            .put_discover_taste(&subject, "not json", SeedScope::Household)
+            .put_discover_taste(&subject, "not json", None, SeedScope::Household)
             .await
             .unwrap();
         let ranked = rank_subject_feed(&library, &registry, &subject, &opts)

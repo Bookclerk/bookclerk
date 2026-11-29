@@ -1,14 +1,30 @@
 /** Stories for {@link TasteRadarChart}: six, four and three axes. */
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import type { TasteAxisProvenance, TasteRadarAxis } from "@/lib/api";
 import { TasteAxisRows, TasteRadarChart } from "./TasteRadar";
 
-/** An axis named `name` with `score`, made by `books` books and wishes. */
-function axis(name: string, score: number, books: number, examples: string[]) {
+/**
+ * An axis named `name` with `score`, made by `books` books and wishes: the
+ * viewer's own unless `provenance` says the library's.
+ */
+function axis(
+  name: string,
+  score: number,
+  books: number,
+  examples: string[],
+  provenance: TasteAxisProvenance = "own",
+): TasteRadarAxis {
   return {
+    id: `ax_${name}`,
     name,
     score,
     books,
-    examples: examples.map((title, i) => ({ work_id: `${name}-${i}`, title })),
+    provenance,
+    examples: examples.map((title, i) => ({
+      work_id: `${name}-${i}`,
+      title,
+      evidence: provenance === "library" ? ["household"] : ["held"],
+    })),
   };
 }
 
@@ -58,13 +74,13 @@ export const ThreeAxesFarFromAll: Story = {
   },
 };
 
-/** Two axes, too few for a radar: a row for each. */
+/** Two axes, too few for a radar: a row for each, the second made of the library's books. */
 export const TwoAxesAsRows: Story = {
   render: () => (
     <TasteAxisRows
       axes={[
         axis("Epic fantasy", 0.82, 5, ["The Way of Kings", "Mistborn"]),
-        axis("World War II", 0.1, 4, ["Band of Brothers"]),
+        axis("World War II", 0.1, 4, ["Band of Brothers"], "library"),
       ]}
     />
   ),

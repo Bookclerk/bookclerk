@@ -1,0 +1,1626 @@
+//! A subject's taste profile: the axes of their taste with everything a
+//! fit is measured from, stored as one revision.
+//!
+//! A book's fit to a taste is a property of three things: the book's
+//! vector, the profile revision and the embedding space. It is not a
+//! property of the request that asks. Discover's ranking, the search
+//! tie-breaker and the radar of one book all call [`SemanticProfile::fit`],
+//! so the same book against the same revision gets the same numbers on
+//! every surface, whatever other candidates are ranked beside it.
+//!
+//! A profile holds, for each axis ([`ProfileAxis`]): its works with what
+//! they are evidence of ([`Evidence`]), where it points (the centroid
+//! itself, so a work embedded again later does not move it), and its
+//! calibration ([`AxisCalibration`]): how close the axis's own works sit
+//! to it, each measured against the axis without that work, and how close
+//! the books of a fixed reference corpus sit ([`reference_corpus`]). The
+//! corpus is the same for every subject and every library, so a scale
+//! does not move with the candidates a store happened to return.
+//!
+//! The profile names the space it was built in ([`ProfileSpace`]) and
+//! carries a revision: a digest of all of the above. A reader in another
+//! space gets [`FitUnavailable`], never a number.
+//! See `docs/internals/discovery.md`, *The taste profile*.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use bookclerk_library::{
+    DiscoverSubject, LibraryStore, VectorSpace, VECTOR_KIND_REFERENCE, VECTOR_KIND_WORK,
+};
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+
+use crate::embed::{bytes_to_vector, embed_text, EmbedFields, VectorSource, EMBED_TEXT_FORMAT};
+use crate::error::Result;
+use crate::taste_axes::{
+    cluster, name_axes, taste_fit, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS, MAX_AXIS_SEEDS,
+    MIN_TASTE_AXES,
+};
+
+/// Format of the stored profile this release writes and reads. A profile
+/// of another format does not decode and the taste is built again.
+pub const SEMANTIC_PROFILE_FORMAT: u32 = 1;
+
+/// Version of how an axis is calibrated: which statistics of its own
+/// works and of the reference corpus make its scale. Part of a profile's
+/// identity, so a release that calibrates another way builds profiles
+/// again instead of reading old scales as its own.
+pub const CALIBRATION_VERSION: u32 = 1;
+
+/// The reference corpus: one invented book a line, as genre line, title
+/// and synopsis separated by tabs. Eight books of each of twenty-four
+/// kinds a store files audiobooks under, written for this purpose, so
+/// the file carries no one else's text and reads the same on every
+/// install.
+const REFERENCE_CORPUS: &str = include_str!("reference_corpus.tsv");
+
+/// The share of the reference corpus (numerator, denominator) that sits
+/// no closer to an axis than the cosine at which a book does not fit it
+/// at all: nine in ten. Measured on the evaluation's tastes
+/// (`taste_eval`): with a quarter left over, books of a neighbouring kind
+/// read as fitting a broad axis; at nine in ten, as few books of another
+/// kind read as similar as with the scale used before (4 in 100), and
+/// more books of the axis's own kind do (76 in 100 against 66).
+const REFERENCE_FAR_SHARE: (usize, usize) = (9, 10);
+
+/// Longest one store of a taste spends embedding reference texts that
+/// have no vector yet. What is left is embedded by the next store; until
+/// the corpus is whole, axes are calibrated from the taste's own works.
+const REFERENCE_EMBED_BUDGET: Duration = Duration::from_secs(30);
+
+/// The narrowest band between an axis's own works and the books that do
+/// not fit it that a fit is measured across.
+const AXIS_MIN_BAND: f32 = 0.02;
+
+/// The band of a taste's only axis while no reference corpus is embedded:
+/// a book fits it in full as close as its own works and not at all this
+/// much further off.
+const SOLO_AXIS_BAND: f32 = 0.15;
+
+/// The fixed texts a taste's axes are calibrated against.
+#[derive(Debug)]
+pub struct ReferenceCorpus {
+    /// What names this corpus: the first 16 hex digits of the SHA-256 of
+    /// its texts. Another corpus, or another way of writing a book's
+    /// text, is another id.
+    pub id: String,
+    /// The texts, each as a book is embedded ([`embed_text`]).
+    pub texts: Vec<String>,
+}
+
+/// The reference corpus of this release.
+pub fn reference_corpus() -> &'static ReferenceCorpus {
+    /// The corpus, parsed once.
+    static CORPUS: OnceLock<ReferenceCorpus> = OnceLock::new();
+    CORPUS.get_or_init(|| {
+        let texts: Vec<String> = REFERENCE_CORPUS
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let (genres, title, description) = (fields.next()?, fields.next()?, fields.next()?);
+                Some(embed_text(&EmbedFields {
+                    title,
+                    authors: None,
+                    series: None,
+                    genres: Some(genres),
+                    description: Some(description),
+                }))
+            })
+            .collect();
+        let mut digest = Sha256::new();
+        for text in &texts {
+            digest.update(text.as_bytes());
+            digest.update([0]);
+        }
+        let mut id = hex::encode(digest.finalize());
+        id.truncate(16);
+        ReferenceCorpus { id, texts }
+    })
+}
+
+/// The reference corpus embedded in one space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reference {
+    /// The corpus's id ([`ReferenceCorpus::id`]).
+    pub id: String,
+    /// One vector for each text of the corpus.
+    pub vectors: Vec<Vec<f32>>,
+}
+
+/// The reference corpus in `source`'s space, embedding the texts that
+/// have no vector there yet when `source` can.
+///
+/// # Returns
+///
+/// `None` for the stand-in's space, and while any text is still without a
+/// vector: axes are calibrated against the whole corpus or not against it
+/// at all, so two tastes are never measured against different parts.
+///
+/// # Errors
+///
+/// Returns the library error.
+pub(crate) async fn reference_vectors(
+    library: &LibraryStore,
+    source: &VectorSource,
+) -> Result<Option<Reference>> {
+    if crate::embed::is_stand_in(&source.space) {
+        return Ok(None);
+    }
+    let corpus = reference_corpus();
+    let deadline = Some(Instant::now() + REFERENCE_EMBED_BUDGET);
+    let vectors = match &source.embedder {
+        Some(shared) => {
+            let mut embedder = shared.lock().await;
+            crate::embed::kind_vectors(
+                library,
+                VECTOR_KIND_REFERENCE,
+                &source.space,
+                Some(embedder.as_mut()),
+                &corpus.texts,
+                deadline,
+            )
+            .await?
+        }
+        None => {
+            crate::embed::kind_vectors(
+                library,
+                VECTOR_KIND_REFERENCE,
+                &source.space,
+                None,
+                &corpus.texts,
+                None,
+            )
+            .await?
+        }
+    };
+    let ordered: Vec<Vec<f32>> = corpus
+        .texts
+        .iter()
+        .filter_map(|text| vectors.get(&crate::embed::text_hash(text)).cloned())
+        .collect();
+    let whole = ordered.len() == corpus.texts.len() && !ordered.is_empty();
+    Ok(whole.then(|| Reference {
+        id: corpus.id.clone(),
+        vectors: ordered,
+    }))
+}
+
+/// What a work on a taste is evidence of. Kept on every member so a
+/// reader can tell a book someone finished from one that only sits in the
+/// household's library.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Evidence {
+    /// The subject finished it.
+    Finished,
+    /// The subject rated it three stars or more.
+    Rated,
+    /// The subject listened to some of it.
+    Listened,
+    /// It is in the library on an account of the subject's (for the
+    /// household's taste, on any account).
+    Held,
+    /// The subject has an open wish for it (for the household's taste,
+    /// anyone has).
+    Wished,
+    /// It is the household's and not the subject's own: blended in while
+    /// the subject has few books of their own.
+    Household,
+}
+
+/// One seed work of a taste as a profile is built from it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProfileSeed {
+    /// How much the work counts in the taste.
+    pub weight: f64,
+    /// What it is evidence of, each kind once, in [`Evidence`]'s order.
+    pub evidence: Vec<Evidence>,
+}
+
+impl ProfileSeed {
+    /// Adds `kind` to the evidence, once.
+    pub(crate) fn note(&mut self, kind: Evidence) {
+        if let Err(at) = self.evidence.binary_search(&kind) {
+            self.evidence.insert(at, kind);
+        }
+    }
+}
+
+/// One work on a profile.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileMember {
+    /// The work.
+    pub work_id: String,
+    /// How much it counts toward where its axis points.
+    pub weight: f64,
+    /// What it is evidence of.
+    #[serde(default)]
+    pub evidence: Vec<Evidence>,
+}
+
+/// How a set of cosines to one axis is spread.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Spread {
+    /// How many cosines were measured.
+    pub count: usize,
+    /// Their median.
+    pub p50: f32,
+    /// The cosine three quarters of them stay under.
+    pub p75: f32,
+    /// The cosine nine tenths of them stay under.
+    pub p90: f32,
+    /// The highest of them.
+    pub max: f32,
+}
+
+impl Spread {
+    /// The spread of `cosines`; `None` for none.
+    fn of(mut cosines: Vec<f32>) -> Option<Self> {
+        cosines.retain(|cosine| cosine.is_finite());
+        cosines.sort_by(f32::total_cmp);
+        let at = |share: (usize, usize)| share_point(&cosines, share);
+        Some(Self {
+            count: cosines.len(),
+            p50: at((1, 2))?,
+            p75: at((3, 4))?,
+            p90: at((9, 10))?,
+            max: cosines.last().copied()?,
+        })
+    }
+}
+
+/// The value of sorted `values` that `share` (numerator, denominator) of
+/// them stay under; `None` for none.
+fn share_point(values: &[f32], share: (usize, usize)) -> Option<f32> {
+    let at = (values.len() * share.0 / share.1.max(1)).min(values.len().checked_sub(1)?);
+    values.get(at).copied()
+}
+
+/// What an axis's scale was measured from.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AxisCalibration {
+    /// Weighted mean cosine of the axis's works to where it points, each
+    /// work included in that point. This is the scale's upper end: a
+    /// book fits in full when it sits as close as the axis's own works.
+    /// A small axis sets the bar high (with two works each is half of
+    /// what it is measured against), so a few works do not make much of
+    /// the catalog read as a full fit.
+    pub own_inside: f32,
+    /// Weighted mean cosine of the axis's works to where the axis points
+    /// without that work.
+    pub own_held_out: f32,
+    /// How close a further book of the same kind can be expected to sit
+    /// to the axis, from `own_held_out` and the number of works. An axis
+    /// is kept only when this passes the cosine at which a book does not
+    /// fit at all.
+    #[serde(default)]
+    pub own_expected: f32,
+    /// The lowest held-out cosine among the axis's works.
+    pub own_lowest: f32,
+    /// How the reference corpus's books sit to the axis; `None` while the
+    /// corpus is not embedded in the profile's space.
+    pub reference: Option<Spread>,
+}
+
+/// One axis of a profile.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileAxis {
+    /// What identifies the axis within its profile and, while the work at
+    /// its middle stays, across revisions: `ax_` and ten hex digits.
+    pub id: String,
+    /// What the axis's works have in common, for display.
+    pub name: String,
+    /// The work whose title `name` carries, when the axis is named after
+    /// one work and not after what its works share. A reader who may not
+    /// see that work is not shown the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_after: Option<String>,
+    /// The works on the axis, heaviest first. Never cut: the profile is
+    /// stored whole.
+    pub members: Vec<ProfileMember>,
+    /// Where the axis points: the weighted mean of its works' unit
+    /// vectors when the profile was built. Not unit length.
+    #[serde(with = "hex_vector")]
+    pub centroid: Vec<f32>,
+    /// The summed weight of the works behind `centroid`.
+    pub mass: f64,
+    /// The cosine at which a book fits the axis in full
+    /// ([`AxisCalibration::own_inside`]).
+    pub near: f32,
+    /// The cosine at which a book does not fit the axis at all: where
+    /// nine tenths of the reference corpus are left behind, or,
+    /// without the corpus, where the taste's other works sit.
+    pub far: f32,
+    /// How much the axis counts in a ranking beside the profile's other
+    /// axes, above 0 and at most 1.
+    pub strength: f32,
+    /// What `near` and `far` were measured from.
+    pub calibration: AxisCalibration,
+}
+
+impl ProfileAxis {
+    /// The axis as a book is measured against it.
+    #[must_use]
+    pub fn scale(&self) -> AxisScale {
+        AxisScale {
+            centroid: self.centroid.clone(),
+            near: self.near,
+            far: self.far,
+            strength: self.strength,
+        }
+    }
+}
+
+/// Stores a vector as the hex of its little-endian `f32` bytes: exact, and
+/// a third of the size of a list of decimal numbers.
+mod hex_vector {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// Writes `vector` as hex.
+    pub(super) fn serialize<S: Serializer>(vector: &[f32], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&hex::encode(crate::embed::vector_to_bytes(vector)))
+    }
+
+    /// Reads a vector from hex.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<f32>, D::Error> {
+        let text = String::deserialize(from)?;
+        let bytes = hex::decode(text).map_err(serde::de::Error::custom)?;
+        if bytes.len() % 4 != 0 {
+            return Err(serde::de::Error::custom("a vector is whole f32s"));
+        }
+        Ok(crate::embed::bytes_to_vector(&bytes))
+    }
+}
+
+/// Everything that decides what a vector means: two vectors are compared
+/// only when all of it is the same.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileSpace {
+    /// What made the vectors ([`VectorSpace::model`]).
+    pub model: String,
+    /// The model's digest of its weights, tokenizer and language packs.
+    pub revision: String,
+    /// The languages the model was loaded for; recorded, and covered by
+    /// `revision`.
+    pub packs: String,
+    /// How a book's text is written and its vector made from the model's
+    /// answers ([`EMBED_TEXT_FORMAT`]).
+    pub text_format: u32,
+}
+
+impl ProfileSpace {
+    /// The identity of `space` as this release embeds into it.
+    #[must_use]
+    pub fn of(space: &VectorSpace) -> Self {
+        Self {
+            model: space.model.clone(),
+            revision: space.revision.clone(),
+            packs: space.packs.clone(),
+            text_format: EMBED_TEXT_FORMAT,
+        }
+    }
+
+    /// Whether vectors this release reads from `space` are comparable
+    /// with the profile's.
+    #[must_use]
+    pub fn is(&self, space: &VectorSpace) -> bool {
+        self.model == space.model
+            && self.revision == space.revision
+            && self.text_format == EMBED_TEXT_FORMAT
+    }
+}
+
+/// How many of a taste's seed works a profile could use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct SeedCoverage {
+    /// Seed works the taste offered, at most [`MAX_AXIS_SEEDS`].
+    pub wanted: usize,
+    /// Those with a vector in the profile's space.
+    pub with_vector: usize,
+}
+
+/// A subject's taste profile in one embedding space.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SemanticProfile {
+    /// [`SEMANTIC_PROFILE_FORMAT`] when written.
+    format: u32,
+    /// What names this profile: a digest of everything below. The same
+    /// seeds, vectors, reference corpus and release give the same
+    /// revision on any database.
+    pub revision: String,
+    /// The space its vectors and scales belong to.
+    pub space: ProfileSpace,
+    /// [`CALIBRATION_VERSION`] when written.
+    pub calibration_version: u32,
+    /// The reference corpus the axes were calibrated against
+    /// ([`ReferenceCorpus::id`]); `None` when it was not embedded yet and
+    /// the scales come from the taste's own works alone.
+    pub reference: Option<String>,
+    /// The axes, the one with the most weight first; empty when fewer
+    /// than two seed works sit together.
+    pub axes: Vec<ProfileAxis>,
+    /// Seed works with a vector that are on no axis: nothing is known of
+    /// what they are about, they sat alone, or the works they were
+    /// grouped with do not sit closer to each other than unrelated books
+    /// do. They are evidence of no leaning yet and score nothing.
+    pub unplaced: Vec<ProfileMember>,
+    /// How many seed works had a vector.
+    pub seeds: SeedCoverage,
+}
+
+/// Why a book has no fit to a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FitUnavailable {
+    /// The book's vector is of another space than the profile, or was
+    /// made from text written another way.
+    OtherSpace,
+    /// The book's vector has another length than the profile's.
+    OtherLength,
+}
+
+/// A book placed on one axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AxisFit {
+    /// The cosine of the book to where the axis points.
+    pub closeness: f32,
+    /// Where that lands on the axis's scale: 0 is no closer than books
+    /// that do not fit, 1 as close as the axis's own. Little demonstrated
+    /// similarity, not dislike, when low.
+    pub fit: f32,
+}
+
+/// A book's semantic fit to a profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BookFit {
+    /// The book on each axis, in the profile's order.
+    pub axes: Vec<AxisFit>,
+    /// The fit to the taste as a whole, from each axis's fit times its
+    /// strength ([`taste_fit`]). What a ranking adds for similarity.
+    pub aggregate: f32,
+}
+
+impl BookFit {
+    /// The cosine to the axis the book fits best (by fit, then by
+    /// cosine); `None` for a profile without axes.
+    #[must_use]
+    pub fn nearest(&self) -> Option<f32> {
+        self.axes
+            .iter()
+            .max_by(|a, b| {
+                a.fit
+                    .total_cmp(&b.fit)
+                    .then(a.closeness.total_cmp(&b.closeness))
+            })
+            .map(|axis| axis.closeness)
+    }
+}
+
+/// `vector` scaled to length 1; `None` when it has no direction.
+fn unit(vector: &[f32]) -> Option<Vec<f64>> {
+    let norm = vector
+        .iter()
+        .map(|x| f64::from(*x) * f64::from(*x))
+        .sum::<f64>()
+        .sqrt();
+    (norm > 0.0 && norm.is_finite()).then(|| vector.iter().map(|x| f64::from(*x) / norm).collect())
+}
+
+/// The cosine of two vectors of one length, 0 when either has none.
+fn cosine(a: &[f64], b: &[f64]) -> f64 {
+    let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let (na, nb) = (norm(a), norm(b));
+    if na > 0.0 && nb > 0.0 {
+        dot / (na * nb)
+    } else {
+        0.0
+    }
+}
+
+/// A number within -1..=1 as an `f32`.
+#[allow(clippy::cast_possible_truncation)]
+fn narrow(x: f64) -> f32 {
+    x.clamp(-1.0, 1.0) as f32
+}
+
+/// One group of seed works before it is an axis.
+#[derive(Debug, Clone)]
+pub struct AxisDraft<'a> {
+    /// What names the group.
+    pub name: String,
+    /// The work whose title `name` carries, when the group is named after
+    /// one work ("Like *title*") and not after what its works share.
+    pub named_after: Option<String>,
+    /// Its works with their vectors, in any order.
+    pub members: Vec<(ProfileMember, &'a [f32])>,
+}
+
+/// One drafted axis measured: its sum of weighted unit vectors, their
+/// weight, and its members' unit vectors.
+struct Measured {
+    /// The draft's name.
+    name: String,
+    /// The work the name carries the title of, if any.
+    named_after: Option<String>,
+    /// The members that have a direction, with their unit vectors.
+    members: Vec<(ProfileMember, Vec<f64>)>,
+    /// The weighted sum of the members' unit vectors.
+    sum: Vec<f64>,
+    /// The summed weight.
+    mass: f64,
+}
+
+impl Measured {
+    /// Measures `draft`; `None` when no member has a direction or a
+    /// weight.
+    fn of(draft: AxisDraft<'_>) -> Option<Self> {
+        let mut members: Vec<(ProfileMember, Vec<f64>)> = Vec::new();
+        let mut sum: Vec<f64> = Vec::new();
+        let mut mass = 0.0_f64;
+        for (member, vector) in draft.members {
+            let Some(unit) = unit(vector) else { continue };
+            if sum.is_empty() {
+                sum = vec![0.0; unit.len()];
+            }
+            if unit.len() != sum.len() {
+                continue;
+            }
+            let weight = member.weight.max(0.0);
+            for (into, x) in sum.iter_mut().zip(&unit) {
+                *into += weight * x;
+            }
+            mass += weight;
+            members.push((member, unit));
+        }
+        (mass > 0.0).then_some(Self {
+            name: draft.name,
+            named_after: draft.named_after,
+            members,
+            sum,
+            mass,
+        })
+    }
+
+    /// The weighted mean cosine of the members to the group's point with
+    /// each member in it, the same with each member taken out first, and
+    /// the lowest of the latter.
+    fn own(&self) -> (f32, f32, f32) {
+        let mut inside = 0.0_f64;
+        let mut held_out = 0.0_f64;
+        let mut held_mass = 0.0_f64;
+        let mut lowest = f64::INFINITY;
+        for (member, unit) in &self.members {
+            let weight = member.weight.max(0.0);
+            inside += weight * cosine(&self.sum, unit);
+            let rest: Vec<f64> = self
+                .sum
+                .iter()
+                .zip(unit)
+                .map(|(sum, x)| sum - weight * x)
+                .collect();
+            // A work that is all of the group's weight has nothing to be
+            // held out against.
+            if self.mass - weight > 1e-9 {
+                let cosine = cosine(&rest, unit);
+                held_out += weight * cosine;
+                held_mass += weight;
+                lowest = lowest.min(cosine);
+            }
+        }
+        let inside = inside / self.mass;
+        if held_mass > 0.0 {
+            (narrow(inside), narrow(held_out / held_mass), narrow(lowest))
+        } else {
+            (narrow(inside), narrow(inside), narrow(inside))
+        }
+    }
+
+    /// How close a further book of the group's kind can be expected to
+    /// sit to the group's point, from the held-out mean `held_out`.
+    ///
+    /// A member held out is measured against the point of the others,
+    /// one work fewer than the group has. That point is rougher than the
+    /// group's own: with two works it is a single book. Taking the works
+    /// as one shared direction with scatter of their own, the cosine `s`
+    /// between two of them follows from the held-out mean `h` of a group
+    /// of `n` works (`h = s / sqrt(s + (1 - s) / (n - 1))`), and the
+    /// cosine of a new work to the point of all `n` is
+    /// `s / sqrt(s + (1 - s) / n)`. `n` is the number of works their
+    /// weights amount to (the summed weight squared over the summed
+    /// squares), so one heavy work among light ones counts as few.
+    fn expected(&self, held_out: f32) -> f32 {
+        let squares: f64 = self
+            .members
+            .iter()
+            .map(|(member, _)| member.weight.max(0.0).powi(2))
+            .sum();
+        let h = f64::from(held_out);
+        if squares <= 0.0 || h <= 0.0 {
+            return held_out;
+        }
+        let n = (self.mass * self.mass / squares).max(2.0);
+        let less = 1.0 / (n - 1.0);
+        let b = h * h * (1.0 - less);
+        let s = (b + (b * b + 4.0 * h * h * less).sqrt()) / 2.0;
+        let s = s.clamp(0.0, 1.0);
+        let spread = (s + (1.0 - s) / n).sqrt();
+        if spread > 0.0 {
+            narrow(s / spread)
+        } else {
+            held_out
+        }
+    }
+
+    /// The weighted mean cosine of `others`' members to this group's
+    /// point; `None` for none.
+    fn others(&self, others: &[&Self]) -> Option<f32> {
+        let mut sum = 0.0_f64;
+        let mut mass = 0.0_f64;
+        for (member, unit) in others.iter().flat_map(|other| &other.members) {
+            if unit.len() != self.sum.len() {
+                continue;
+            }
+            let weight = member.weight.max(0.0);
+            sum += weight * cosine(&self.sum, unit);
+            mass += weight;
+        }
+        (mass > 0.0).then(|| narrow(sum / mass))
+    }
+
+    /// The mean weight of the group's members.
+    fn mean_weight(&self) -> f64 {
+        // A count of works, far below 2^52.
+        #[allow(clippy::cast_precision_loss)]
+        let members = self.members.len() as f64;
+        self.mass / members.max(1.0)
+    }
+}
+
+impl SemanticProfile {
+    /// A profile of `drafts` in `space`.
+    ///
+    /// Each draft becomes an axis with its scale. With a `reference`, an
+    /// axis whose own works, held out, sit no closer to it than the
+    /// books of the corpus that do not fit is no axis: works that are no
+    /// more alike than unrelated books are not a leaning, and they go to
+    /// the unplaced works. Without one every draft is kept and measured
+    /// against the taste's other works.
+    ///
+    /// # Arguments
+    ///
+    /// * `space` - The space the vectors belong to.
+    /// * `drafts` - The groups, the one with the most weight first.
+    /// * `unplaced` - Seed works with a vector that are in no group.
+    /// * `reference` - The reference corpus in `space`, when embedded.
+    /// * `seeds` - How many seed works had a vector.
+    #[must_use]
+    pub fn assemble(
+        space: &VectorSpace,
+        drafts: Vec<AxisDraft<'_>>,
+        mut unplaced: Vec<ProfileMember>,
+        reference: Option<&Reference>,
+        seeds: SeedCoverage,
+    ) -> Self {
+        let measured: Vec<Measured> = drafts.into_iter().filter_map(Measured::of).collect();
+        // (group, what its scale was measured from, far)
+        let mut kept: Vec<(&Measured, AxisCalibration, f32)> = Vec::new();
+        for (at, group) in measured.iter().enumerate() {
+            let own = group.own();
+            // The scale's upper end is where the axis's own works sit, each
+            // counted in it. Whether the works are a leaning at all is
+            // judged by where a further book of their kind would sit.
+            let near = own.0;
+            let expected = group.expected(own.1);
+            let spread = reference.and_then(|reference| {
+                Spread::of(
+                    reference
+                        .vectors
+                        .iter()
+                        .filter(|vector| vector.len() == group.sum.len())
+                        .filter_map(|vector| unit(vector))
+                        .map(|unit| narrow(cosine(&group.sum, &unit)))
+                        .collect(),
+                )
+            });
+            let far = match reference {
+                Some(reference) => {
+                    let mut cosines: Vec<f32> = reference
+                        .vectors
+                        .iter()
+                        .filter(|vector| vector.len() == group.sum.len())
+                        .filter_map(|vector| unit(vector))
+                        .map(|unit| narrow(cosine(&group.sum, &unit)))
+                        .collect();
+                    cosines.sort_by(f32::total_cmp);
+                    let Some(far) = share_point(&cosines, REFERENCE_FAR_SHARE) else {
+                        continue;
+                    };
+                    if expected <= far {
+                        // No closer to each other than unrelated books.
+                        unplaced.extend(group.members.iter().map(|(member, _)| member.clone()));
+                        continue;
+                    }
+                    far
+                }
+                None => {
+                    let others: Vec<&Measured> = measured
+                        .iter()
+                        .enumerate()
+                        .filter(|(other, _)| *other != at)
+                        .map(|(_, other)| other)
+                        .collect();
+                    group.others(&others).unwrap_or(near - SOLO_AXIS_BAND)
+                }
+            };
+            kept.push((
+                group,
+                AxisCalibration {
+                    own_inside: own.0,
+                    own_held_out: own.1,
+                    own_expected: expected,
+                    own_lowest: own.2,
+                    reference: spread,
+                },
+                far.min(near - AXIS_MIN_BAND),
+            ));
+        }
+        let heaviest = kept
+            .iter()
+            .map(|(group, ..)| group.mean_weight())
+            .fold(0.0_f64, f64::max);
+        let mut taken: Vec<String> = Vec::new();
+        let axes = kept
+            .into_iter()
+            .map(|(group, calibration, far)| {
+                // The member nearest where the group points names the id.
+                let middle = group
+                    .members
+                    .iter()
+                    .max_by(|a, b| {
+                        cosine(&group.sum, &a.1)
+                            .total_cmp(&cosine(&group.sum, &b.1))
+                            .then_with(|| b.0.work_id.cmp(&a.0.work_id))
+                    })
+                    .map_or("", |(member, _)| member.work_id.as_str());
+                let mut id = axis_id(middle, 0);
+                let mut salt = 0_u32;
+                while taken.contains(&id) {
+                    salt += 1;
+                    id = axis_id(middle, salt);
+                }
+                taken.push(id.clone());
+                let mut members: Vec<ProfileMember> = group
+                    .members
+                    .iter()
+                    .map(|(member, _)| member.clone())
+                    .collect();
+                members.sort_by(|a, b| {
+                    b.weight
+                        .total_cmp(&a.weight)
+                        .then_with(|| a.work_id.cmp(&b.work_id))
+                });
+                let strength = if heaviest > 0.0 {
+                    narrow((group.mean_weight() / heaviest).sqrt())
+                } else {
+                    1.0
+                };
+                ProfileAxis {
+                    id,
+                    name: group.name.clone(),
+                    named_after: group.named_after.clone(),
+                    members,
+                    centroid: group.sum.iter().map(|x| narrow(x / group.mass)).collect(),
+                    mass: group.mass,
+                    near: calibration.own_inside,
+                    far,
+                    strength,
+                    calibration,
+                }
+            })
+            .collect();
+        unplaced.sort_by(|a, b| {
+            b.weight
+                .total_cmp(&a.weight)
+                .then_with(|| a.work_id.cmp(&b.work_id))
+        });
+        let mut profile = Self {
+            format: SEMANTIC_PROFILE_FORMAT,
+            revision: String::new(),
+            space: ProfileSpace::of(space),
+            calibration_version: CALIBRATION_VERSION,
+            reference: reference.map(|reference| reference.id.clone()),
+            axes,
+            unplaced,
+            seeds,
+        };
+        profile.revision = profile.digest();
+        profile
+    }
+
+    /// A profile without axes in `space`: what a taste with too few works
+    /// stores, so a reader can tell "no axes here" from "not built yet".
+    #[must_use]
+    pub fn empty(space: &VectorSpace, seeds: SeedCoverage) -> Self {
+        Self::assemble(space, Vec::new(), Vec::new(), None, seeds)
+    }
+
+    /// A profile whose axes are given outright, for tests of what reads
+    /// one: each axis as where it points, the cosines at which a book fits
+    /// in full and not at all, and its strength.
+    #[cfg(test)]
+    pub(crate) fn measured(space: &VectorSpace, axes: &[(&[f32], f32, f32, f32)]) -> Self {
+        let mut profile = Self::empty(space, SeedCoverage::default());
+        profile.axes = axes
+            .iter()
+            .enumerate()
+            .map(|(at, (centroid, near, far, strength))| ProfileAxis {
+                id: format!("ax_{at}"),
+                name: format!("Axis {at}"),
+                named_after: None,
+                members: Vec::new(),
+                centroid: centroid.to_vec(),
+                mass: 0.0,
+                near: *near,
+                far: *far,
+                strength: *strength,
+                calibration: AxisCalibration {
+                    own_inside: *near,
+                    own_held_out: *near,
+                    own_expected: *near,
+                    own_lowest: *near,
+                    reference: None,
+                },
+            })
+            .collect();
+        profile.revision = profile.digest();
+        profile
+    }
+
+    /// The digest that names the profile: the first 16 hex digits of the
+    /// SHA-256 of its JSON with an empty revision.
+    fn digest(&self) -> String {
+        let mut unnamed = self.clone();
+        unnamed.revision = String::new();
+        let json = serde_json::to_string(&unnamed).unwrap_or_default();
+        let mut digest = hex::encode(Sha256::digest(json.as_bytes()));
+        digest.truncate(16);
+        digest
+    }
+
+    /// Whether the axes were calibrated against the reference corpus.
+    #[must_use]
+    pub fn is_calibrated(&self) -> bool {
+        self.reference.is_some()
+    }
+
+    /// Whether at least half of the taste's seed works had a vector when
+    /// the profile was built. One built while the library was still
+    /// being embedded is built again.
+    #[must_use]
+    pub fn is_settled(&self) -> bool {
+        self.seeds.with_vector * 2 >= self.seeds.wanted
+    }
+
+    /// Whether this release can measure vectors of `space` against the
+    /// profile.
+    #[must_use]
+    pub fn serves(&self, space: &VectorSpace) -> bool {
+        self.space.is(space) && self.calibration_version == CALIBRATION_VERSION
+    }
+
+    /// The profile as JSON. Never cut: it is stored whole or not at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns the encoder's error.
+    pub fn encode(&self) -> serde_json::Result<String> {
+        serde_json::to_string(self)
+    }
+
+    /// Reads a stored profile; `None` when it is not this release's
+    /// format, or its revision is not the digest of its content (a
+    /// profile cut or changed after it was written).
+    #[must_use]
+    pub fn decode(json: &str) -> Option<Self> {
+        serde_json::from_str::<Self>(json)
+            .ok()
+            .filter(|profile| profile.format == SEMANTIC_PROFILE_FORMAT)
+            .filter(|profile| profile.revision == profile.digest())
+    }
+
+    /// The fit of a book that is not one of the taste's own works.
+    ///
+    /// # Arguments
+    ///
+    /// * `space` - The space `vector` belongs to.
+    /// * `vector` - The book's vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FitUnavailable`] when the vector cannot be compared with
+    /// the profile's. That is never a fit of 0.
+    pub fn fit(
+        &self,
+        space: &VectorSpace,
+        vector: &[f32],
+    ) -> std::result::Result<BookFit, FitUnavailable> {
+        self.fit_of(space, vector, None)
+    }
+
+    /// The fit of a library work, which may be one of the taste's own.
+    ///
+    /// A work on an axis is part of where that axis points, so it would
+    /// sit closer to it than any other book could. It is measured
+    /// against the axis without itself instead: the fit says how well
+    /// the work goes with the person's other works on that axis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FitUnavailable`] when the vector cannot be compared with
+    /// the profile's.
+    pub fn fit_known(
+        &self,
+        space: &VectorSpace,
+        vector: &[f32],
+        work_id: &str,
+    ) -> std::result::Result<BookFit, FitUnavailable> {
+        self.fit_of(space, vector, Some(work_id))
+    }
+
+    /// The fit of `vector`, measured without `known`'s own share of the
+    /// axis it is on.
+    fn fit_of(
+        &self,
+        space: &VectorSpace,
+        vector: &[f32],
+        known: Option<&str>,
+    ) -> std::result::Result<BookFit, FitUnavailable> {
+        if !self.serves(space) {
+            return Err(FitUnavailable::OtherSpace);
+        }
+        if self
+            .axes
+            .iter()
+            .any(|axis| axis.centroid.len() != vector.len())
+        {
+            return Err(FitUnavailable::OtherLength);
+        }
+        let book = unit(vector);
+        let axes: Vec<AxisFit> = self
+            .axes
+            .iter()
+            .map(|axis| {
+                let weight = known.and_then(|id| {
+                    axis.members
+                        .iter()
+                        .find(|member| member.work_id == id)
+                        .map(|member| member.weight.max(0.0))
+                });
+                let closeness = match (weight, &book) {
+                    (Some(weight), Some(book)) if axis.mass - weight > 1e-9 => {
+                        let rest: Vec<f64> = axis
+                            .centroid
+                            .iter()
+                            .zip(book)
+                            .map(|(mean, x)| f64::from(*mean) * axis.mass - weight * x)
+                            .collect();
+                        narrow(cosine(&rest, book))
+                    }
+                    _ => crate::embed::cosine(&axis.centroid, vector),
+                };
+                AxisFit {
+                    closeness,
+                    fit: axis.scale().fit(closeness),
+                }
+            })
+            .collect();
+        let aggregate = taste_fit(
+            axes.iter()
+                .zip(&self.axes)
+                .map(|(fit, axis)| fit.fit * axis.strength),
+        );
+        Ok(BookFit { axes, aggregate })
+    }
+}
+
+/// The id of the axis whose middle work is `work_id`; `salt` tells apart
+/// two axes of one profile that would share it.
+fn axis_id(work_id: &str, salt: u32) -> String {
+    let mut digest = Sha256::new();
+    digest.update(work_id.as_bytes());
+    digest.update(salt.to_le_bytes());
+    let mut hex = hex::encode(digest.finalize());
+    hex.truncate(10);
+    format!("ax_{hex}")
+}
+
+/// Builds the profile of a taste from its seed works.
+///
+/// # Arguments
+///
+/// * `library` - The library store.
+/// * `space` - The model's space whose stored work vectors are grouped.
+/// * `seeds` - Each seed work, how much it counts and what it is evidence
+///   of.
+/// * `reference` - The reference corpus in `space`, when embedded.
+///
+/// # Returns
+///
+/// The profile; without axes when fewer than [`AXIS_MIN_WORKS`] seed
+/// works have a vector.
+///
+/// # Errors
+///
+/// Returns the library read error.
+pub(crate) async fn build_profile(
+    library: &LibraryStore,
+    space: &VectorSpace,
+    seeds: &BTreeMap<String, ProfileSeed>,
+    reference: Option<&Reference>,
+) -> Result<SemanticProfile> {
+    let mut heaviest: Vec<(&String, &ProfileSeed)> =
+        seeds.iter().filter(|(_, seed)| seed.weight > 0.0).collect();
+    heaviest.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight).then_with(|| a.0.cmp(b.0)));
+    heaviest.truncate(MAX_AXIS_SEEDS);
+    let wanted = heaviest.len();
+    if wanted < MIN_TASTE_AXES * AXIS_MIN_WORKS {
+        return Ok(SemanticProfile::empty(
+            space,
+            SeedCoverage {
+                wanted,
+                with_vector: wanted,
+            },
+        ));
+    }
+    let ids: Vec<String> = heaviest.iter().map(|(id, _)| (*id).clone()).collect();
+    let stored = library.vectors(VECTOR_KIND_WORK, space, &ids).await?;
+    let axis_seeds: Vec<AxisSeed> = heaviest
+        .iter()
+        .filter_map(|(id, seed)| {
+            Some(AxisSeed {
+                work_id: (*id).clone(),
+                weight: seed.weight,
+                vector: bytes_to_vector(stored.get(*id)?),
+            })
+        })
+        .collect();
+    let with_vector: Vec<String> = axis_seeds.iter().map(|seed| seed.work_id.clone()).collect();
+    let works = library.works_by_ids(&with_vector).await?;
+    // A wished work is named from what its wish knows of the book.
+    let wished: HashMap<String, crate::embed::WishText> = library
+        .list_global_request_queue()
+        .await?
+        .iter()
+        .map(|entry| (entry.work_id.clone(), crate::embed::WishText::of(entry)))
+        .collect();
+    let books: Vec<AxisBook> = axis_seeds
+        .iter()
+        .map(|seed| {
+            works
+                .get(&seed.work_id)
+                .map(|work| AxisBook::of_wished(work, wished.get(&seed.work_id), seed.weight))
+                .unwrap_or_default()
+        })
+        .collect();
+    let evidence = |work: &str| {
+        seeds
+            .get(work)
+            .map(|seed| seed.evidence.clone())
+            .unwrap_or_default()
+    };
+    Ok(profile_of(
+        space, axis_seeds, books, &evidence, reference, wanted,
+    ))
+}
+
+/// The profile of seed works already read: grouped, named and measured.
+///
+/// # Arguments
+///
+/// * `space` - The space the vectors belong to.
+/// * `axis_seeds` - The seed works that have a vector.
+/// * `books` - What is known of each seed work, in the order of
+///   `axis_seeds`.
+/// * `evidence` - What a work is evidence of.
+/// * `reference` - The reference corpus in `space`, when embedded.
+/// * `wanted` - How many seed works the taste has, with or without a
+///   vector.
+pub(crate) fn profile_of(
+    space: &VectorSpace,
+    axis_seeds: Vec<AxisSeed>,
+    books: Vec<AxisBook>,
+    evidence: &dyn Fn(&str) -> Vec<Evidence>,
+    reference: Option<&Reference>,
+    wanted: usize,
+) -> SemanticProfile {
+    let coverage = SeedCoverage {
+        wanted,
+        with_vector: axis_seeds.len(),
+    };
+    let member = |seed: &AxisSeed| ProfileMember {
+        work_id: seed.work_id.clone(),
+        weight: seed.weight,
+        evidence: evidence(&seed.work_id),
+    };
+    // A work nothing is known of is embedded from its title and author
+    // alone. Such works sit together whatever they are about, so they
+    // are left out while the works something is known of are at least
+    // half of the taste.
+    let known: Vec<bool> = books.iter().map(AxisBook::says_something).collect();
+    let mut unplaced: Vec<ProfileMember> = Vec::new();
+    let (axis_seeds, books): (Vec<AxisSeed>, Vec<AxisBook>) =
+        if known.iter().filter(|known| **known).count() * 2 >= axis_seeds.len() {
+            let mut kept = (Vec::new(), Vec::new());
+            for ((seed, book), known) in axis_seeds.into_iter().zip(books).zip(known) {
+                if known {
+                    kept.0.push(seed);
+                    kept.1.push(book);
+                } else {
+                    unplaced.push(member(&seed));
+                }
+            }
+            kept
+        } else {
+            (axis_seeds, books)
+        };
+    let groups = cluster(&axis_seeds);
+    let grouped: std::collections::HashSet<usize> = groups.iter().flatten().copied().collect();
+    unplaced.extend(
+        axis_seeds
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| !grouped.contains(at))
+            .map(|(_, seed)| member(seed)),
+    );
+    // A group is named after its first work when nothing else stands
+    // out: put the work nearest where the group points first.
+    let groups: Vec<Vec<usize>> = groups
+        .into_iter()
+        .map(|mut members| {
+            let of_group: Vec<(f64, &[f32])> = members
+                .iter()
+                .map(|m| (axis_seeds[*m].weight, axis_seeds[*m].vector.as_slice()))
+                .collect();
+            if let Some(centre) = crate::taste_axes::axis_centroid(&of_group) {
+                let likeness = |m: &usize| crate::embed::cosine(&centre, &axis_seeds[*m].vector);
+                if let Some(nearest) = (0..members.len()).max_by(|a, b| {
+                    likeness(&members[*a])
+                        .total_cmp(&likeness(&members[*b]))
+                        .then_with(|| b.cmp(a))
+                }) {
+                    members.swap(0, nearest);
+                }
+            }
+            members
+        })
+        .collect();
+    let names = name_axes(&groups, &books);
+    let drafts: Vec<AxisDraft<'_>> = groups
+        .iter()
+        .zip(names)
+        .map(|(members, name)| AxisDraft {
+            // The name of last resort is the title of the group's first
+            // work (`name_axes`); a name its works share is no one work's.
+            named_after: members
+                .first()
+                .filter(|first| {
+                    books
+                        .get(**first)
+                        .is_some_and(|book| name == format!("Like {}", book.title.trim()))
+                })
+                .map(|first| axis_seeds[*first].work_id.clone()),
+            name,
+            members: members
+                .iter()
+                .map(|m| (member(&axis_seeds[*m]), axis_seeds[*m].vector.as_slice()))
+                .collect(),
+        })
+        .collect();
+    SemanticProfile::assemble(space, drafts, unplaced, reference, coverage)
+}
+
+/// One subject's stored taste profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredProfile {
+    /// When the taste was stored.
+    pub computed_at: DateTime<Utc>,
+    /// The profile; `None` when the taste was stored without one (no
+    /// model served) or it does not read whole in this release's format:
+    /// it is then being built, not empty.
+    pub profile: Option<SemanticProfile>,
+}
+
+/// The profile stored with `subject`'s taste.
+///
+/// Reads only what a candidate fetch or a ranking stored. A taste past
+/// its age is still read: a profile a day old is better than none, and
+/// the next fetch replaces it.
+///
+/// # Returns
+///
+/// `None` when the subject has no stored taste.
+///
+/// # Errors
+///
+/// Returns the library read error.
+pub async fn stored_profile(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+) -> Result<Option<StoredProfile>> {
+    Ok(library
+        .get_discover_taste(subject)
+        .await?
+        .map(|row| StoredProfile {
+            computed_at: row.computed_at,
+            profile: row
+                .profile_json
+                .as_deref()
+                .and_then(SemanticProfile::decode),
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model's space.
+    fn space() -> VectorSpace {
+        VectorSpace {
+            model: "@embedder/test".into(),
+            revision: "r1".into(),
+            packs: "en".into(),
+        }
+    }
+
+    /// A member that counts `weight`.
+    fn member(work_id: &str, weight: f64) -> ProfileMember {
+        ProfileMember {
+            work_id: work_id.into(),
+            weight,
+            evidence: vec![Evidence::Held],
+        }
+    }
+
+    /// Two axes: three works near `x`, two near `y`.
+    fn vectors() -> Vec<(&'static str, [f32; 3])> {
+        vec![
+            ("x1", [1.0, 0.05, 0.0]),
+            ("x2", [1.0, -0.05, 0.05]),
+            ("x3", [0.95, 0.0, -0.1]),
+            ("y1", [0.0, 1.0, 0.05]),
+            ("y2", [0.05, 1.0, -0.05]),
+        ]
+    }
+
+    /// The drafts of [`vectors`].
+    fn drafts<'a>(vectors: &'a [(&'static str, [f32; 3])]) -> Vec<AxisDraft<'a>> {
+        let group = |name: &str, prefix: &str| AxisDraft {
+            name: name.into(),
+            named_after: None,
+            members: vectors
+                .iter()
+                .filter(|(id, _)| id.starts_with(prefix))
+                .map(|(id, vector)| (member(id, 1.0), vector.as_slice()))
+                .collect(),
+        };
+        vec![group("X", "x"), group("Y", "y")]
+    }
+
+    /// A reference corpus spread around the sphere, far from both axes on
+    /// the whole.
+    fn reference() -> Reference {
+        let mut vectors = Vec::new();
+        for i in 0..40_u8 {
+            let t = f32::from(i) * 0.37;
+            vectors.push(vec![
+                t.sin() * 0.6,
+                t.cos() * 0.6,
+                1.0 - f32::from(i % 5) * 0.2,
+            ]);
+        }
+        Reference {
+            id: "test-corpus".into(),
+            vectors,
+        }
+    }
+
+    /// The profile of [`vectors`] against [`reference`].
+    fn profile() -> SemanticProfile {
+        let vectors = vectors();
+        SemanticProfile::assemble(
+            &space(),
+            drafts(&vectors),
+            vec![member("alone", 0.5)],
+            Some(&reference()),
+            SeedCoverage {
+                wanted: 6,
+                with_vector: 6,
+            },
+        )
+    }
+
+    #[test]
+    fn the_reference_corpus_is_whole_and_named_by_its_texts() {
+        let corpus = reference_corpus();
+        assert_eq!(corpus.texts.len(), 192);
+        assert_eq!(corpus.id.len(), 16);
+        // Every text carries its kind, and no two are the same.
+        assert!(corpus
+            .texts
+            .iter()
+            .all(|text| crate::embed::text_and_kind(text).1.is_some()));
+        let distinct: std::collections::HashSet<&String> = corpus.texts.iter().collect();
+        assert_eq!(distinct.len(), corpus.texts.len());
+        assert!(std::ptr::eq(corpus, reference_corpus()));
+    }
+
+    #[test]
+    fn a_fit_is_the_same_whoever_asks_and_whatever_else_is_asked() {
+        let profile = profile();
+        assert_eq!(profile.axes.len(), 2);
+        let book = [0.9_f32, 0.1, 0.05];
+        let alone = profile.fit(&space(), &book).unwrap();
+        // The same book, asked again among others in any order.
+        let others = [[0.0_f32, 0.0, 1.0], [0.5, 0.5, 0.5], [0.1, 0.9, 0.0]];
+        let mut order: Vec<&[f32]> = others.iter().map(<[f32; 3]>::as_slice).collect();
+        order.insert(1, &book);
+        let among: Vec<BookFit> = order
+            .iter()
+            .map(|vector| profile.fit(&space(), vector).unwrap())
+            .collect();
+        assert_eq!(among[1], alone);
+        order.reverse();
+        let reversed = profile.fit(&space(), order[2]).unwrap();
+        assert_eq!(reversed, alone);
+        // It fits the axis it is near and not the other.
+        assert!(alone.axes[0].fit > 0.9, "{alone:?}");
+        assert!(alone.axes[1].fit < 0.2, "{alone:?}");
+        assert_eq!(alone.nearest(), Some(alone.axes[0].closeness));
+        assert!((alone.aggregate - (alone.axes[0].fit + 0.5 * alone.axes[1].fit)).abs() < 1e-5);
+        // A book near neither fits neither: little similarity, not none
+        // measured.
+        let far = profile.fit(&space(), &[0.0, 0.0, 1.0]).unwrap();
+        assert!(far.axes.iter().all(|axis| axis.fit == 0.0), "{far:?}");
+        assert_eq!(far.aggregate, 0.0);
+    }
+
+    #[test]
+    fn a_vector_of_another_space_or_length_has_no_fit_rather_than_zero() {
+        let profile = profile();
+        let other_model = VectorSpace {
+            model: "@embedder/other".into(),
+            ..space()
+        };
+        let other_revision = VectorSpace {
+            revision: "r2".into(),
+            ..space()
+        };
+        let book = [1.0_f32, 0.0, 0.0];
+        assert_eq!(
+            profile.fit(&other_model, &book),
+            Err(FitUnavailable::OtherSpace)
+        );
+        assert_eq!(
+            profile.fit(&other_revision, &book),
+            Err(FitUnavailable::OtherSpace)
+        );
+        assert_eq!(
+            profile.fit(&space(), &[1.0, 0.0]),
+            Err(FitUnavailable::OtherLength)
+        );
+        // Other language packs are the same space: the revision covers
+        // what decides a vector.
+        let other_packs = VectorSpace {
+            packs: "en,de".into(),
+            ..space()
+        };
+        assert!(profile.fit(&other_packs, &book).is_ok());
+        // Text written another way, or scales measured another way, are
+        // not this release's.
+        let mut old_text = profile.clone();
+        old_text.space.text_format += 1;
+        assert_eq!(
+            old_text.fit(&space(), &book),
+            Err(FitUnavailable::OtherSpace)
+        );
+        let mut old_scales = profile.clone();
+        old_scales.calibration_version += 1;
+        assert!(!old_scales.serves(&space()));
+        // A profile without axes has a fit: nothing.
+        let empty = SemanticProfile::empty(&space(), SeedCoverage::default());
+        let none = empty.fit(&space(), &book).unwrap();
+        assert!(none.axes.is_empty());
+        assert_eq!(none.aggregate, 0.0);
+        assert_eq!(none.nearest(), None);
+    }
+
+    #[test]
+    fn a_taste_s_own_work_is_measured_against_its_axis_without_itself() {
+        let profile = profile();
+        let vectors = vectors();
+        let (id, vector) = vectors[3];
+        let as_stranger = profile.fit(&space(), &vector).unwrap();
+        let as_itself = profile.fit_known(&space(), &vector, id).unwrap();
+        // Held out, a work of a two-work axis sits as far from the axis
+        // as from its one companion, not at the middle of the two.
+        assert!(as_itself.axes[1].closeness < as_stranger.axes[1].closeness);
+        let companion = crate::embed::cosine(&vectors[3].1, &vectors[4].1);
+        assert!((as_itself.axes[1].closeness - companion).abs() < 1e-4);
+        // On the axis it is not on, nothing changes.
+        assert_eq!(as_itself.axes[0], as_stranger.axes[0]);
+        // A work the profile does not know is measured as any book.
+        assert_eq!(
+            profile.fit_known(&space(), &vector, "unknown").unwrap(),
+            as_stranger
+        );
+        // The scale's upper end is where the works sit with themselves
+        // counted, so a held-out work of a small axis is short of a full
+        // fit; what a further book would reach is between the two.
+        let y = &profile.axes[1];
+        assert!((y.calibration.own_held_out - companion).abs() < 1e-4);
+        assert!((y.near - y.calibration.own_inside).abs() < f32::EPSILON);
+        assert!(y.calibration.own_inside > y.calibration.own_expected);
+        assert!(y.calibration.own_expected > y.calibration.own_held_out);
+        assert_eq!(y.calibration.own_lowest, y.calibration.own_held_out);
+    }
+
+    #[test]
+    fn works_no_closer_than_unrelated_books_are_unplaced_not_an_axis() {
+        let vectors = vec![
+            ("x1", [1.0_f32, 0.05, 0.0]),
+            ("x2", [1.0, -0.05, 0.05]),
+            // Two works that point apart from each other.
+            ("y1", [0.0, 1.0, 0.0]),
+            ("y2", [0.0, -0.2, 1.0]),
+        ];
+        let profile = SemanticProfile::assemble(
+            &space(),
+            drafts(&vectors),
+            Vec::new(),
+            Some(&reference()),
+            SeedCoverage {
+                wanted: 4,
+                with_vector: 4,
+            },
+        );
+        let names: Vec<&str> = profile.axes.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["X"]);
+        let unplaced: Vec<&str> = profile
+            .unplaced
+            .iter()
+            .map(|m| m.work_id.as_str())
+            .collect();
+        assert_eq!(unplaced, ["y1", "y2"]);
+        // Without the corpus there is nothing to say they are apart: both
+        // drafts are axes, measured against each other.
+        let provisional = SemanticProfile::assemble(
+            &space(),
+            drafts(&vectors),
+            Vec::new(),
+            None,
+            SeedCoverage::default(),
+        );
+        assert_eq!(provisional.axes.len(), 2);
+        assert!(!provisional.is_calibrated());
+        assert!(provisional
+            .axes
+            .iter()
+            .all(|a| a.calibration.reference.is_none()));
+        assert!(profile.is_calibrated());
+    }
+
+    #[test]
+    fn a_profile_is_named_by_its_content_and_reads_back_whole() {
+        let profile = profile();
+        assert_eq!(profile.revision.len(), 16);
+        // Built again from the same things, it is the same revision.
+        assert_eq!(profile, self::profile());
+        let json = profile.encode().unwrap();
+        assert_eq!(SemanticProfile::decode(&json), Some(profile.clone()));
+        // The centroid reads back exactly.
+        let back = SemanticProfile::decode(&json).unwrap();
+        assert_eq!(back.axes[0].centroid, profile.axes[0].centroid);
+        // Another weight is another revision.
+        let vectors = vectors();
+        let mut changed = drafts(&vectors);
+        changed[0].members[0].0.weight = 2.0;
+        let other = SemanticProfile::assemble(
+            &space(),
+            changed,
+            vec![member("alone", 0.5)],
+            Some(&reference()),
+            profile.seeds,
+        );
+        assert_ne!(other.revision, profile.revision);
+        // And so is another reference corpus.
+        let mut corpus = reference();
+        corpus.id = "another".into();
+        let recalibrated = SemanticProfile::assemble(
+            &space(),
+            drafts(&vectors),
+            vec![member("alone", 0.5)],
+            Some(&corpus),
+            profile.seeds,
+        );
+        assert_ne!(recalibrated.revision, profile.revision);
+        // A profile changed after it was written, cut short, or of
+        // another format does not read.
+        let cut = json.replacen("\"x3\"", "\"x4\"", 1);
+        assert_ne!(cut, json);
+        assert_eq!(SemanticProfile::decode(&cut), None);
+        assert_eq!(SemanticProfile::decode(&json[..json.len() / 2]), None);
+        let mut newer = profile.clone();
+        newer.format += 1;
+        newer.revision = newer.digest();
+        assert_eq!(SemanticProfile::decode(&newer.encode().unwrap()), None);
+        assert_eq!(SemanticProfile::decode("not json"), None);
+    }
+
+    #[test]
+    fn axes_keep_stable_ids_and_strengths_follow_their_weights() {
+        let vectors = vectors();
+        let mut weighted = drafts(&vectors);
+        for (member, _) in &mut weighted[0].members {
+            member.weight = 4.0;
+            member.evidence = vec![Evidence::Finished, Evidence::Held];
+        }
+        let profile = SemanticProfile::assemble(
+            &space(),
+            weighted,
+            Vec::new(),
+            Some(&reference()),
+            SeedCoverage::default(),
+        );
+        assert_eq!(profile.axes[0].strength, 1.0);
+        assert!((profile.axes[1].strength - 0.5).abs() < 1e-6);
+        assert_eq!(
+            profile.axes[0].members[0].evidence,
+            [Evidence::Finished, Evidence::Held]
+        );
+        // Ids differ within a profile and stay when the weights change.
+        let ids: Vec<&str> = profile.axes.iter().map(|a| a.id.as_str()).collect();
+        assert_ne!(ids[0], ids[1]);
+        assert!(ids.iter().all(|id| id.starts_with("ax_") && id.len() == 13));
+        let plain = self::profile();
+        assert_eq!(plain.axes[0].id, profile.axes[0].id);
+        assert_eq!(plain.axes[1].id, profile.axes[1].id);
+        assert_eq!(axis_id("w", 0), axis_id("w", 0));
+        assert_ne!(axis_id("w", 0), axis_id("w", 1));
+    }
+
+    #[test]
+    fn a_seed_notes_each_kind_of_evidence_once_in_order() {
+        let mut seed = ProfileSeed::default();
+        seed.note(Evidence::Wished);
+        seed.note(Evidence::Finished);
+        seed.note(Evidence::Wished);
+        assert_eq!(seed.evidence, [Evidence::Finished, Evidence::Wished]);
+    }
+
+    #[test]
+    fn a_spread_reads_its_points_from_sorted_cosines() {
+        let spread = Spread::of((0..100_u8).map(|i| f32::from(i) / 100.0).collect()).unwrap();
+        assert_eq!(spread.count, 100);
+        assert!((spread.p50 - 0.50).abs() < 1e-6);
+        assert!((spread.p75 - 0.75).abs() < 1e-6);
+        assert!((spread.p90 - 0.90).abs() < 1e-6);
+        assert!((spread.max - 0.99).abs() < 1e-6);
+        assert_eq!(Spread::of(Vec::new()), None);
+        assert_eq!(Spread::of(vec![f32::NAN]), None);
+        assert_eq!(share_point(&[0.5], (17, 20)), Some(0.5));
+    }
+}

@@ -223,8 +223,8 @@ pub(crate) struct WorkVectors {
     held: Mutex<Held>,
     /// Vectors of store search hits.
     hits: Mutex<HitCache>,
-    /// The radar axes built for the subjects asked about lately.
-    pub(crate) radars: crate::taste_radar::AxisCache,
+    /// The taste profiles read for the subjects asked about lately.
+    pub(crate) radars: crate::taste_radar::ProfileCache,
     /// The store searches whose model work is under way.
     pub(crate) search_work: SearchSlots,
 }
@@ -311,7 +311,7 @@ impl WorkVectors {
         self.held.lock().await.looked = None;
     }
 
-    /// Forgets the matrix, every query vector and the radar axes: the
+    /// Forgets the matrix, every query vector and the kept taste profiles: the
     /// daemon reads another
     /// library store now, whose vectors may carry the same stamp.
     pub(crate) async fn reset(&self) {

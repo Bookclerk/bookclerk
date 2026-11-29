@@ -148,19 +148,21 @@ operator, a household user, or a portal identity) has a **subject key**
    `discover_tastes`, one row per person: the languages they listen in,
    the authors, narrators, categories and series they like with their
    weights, the works whose embeddings make up the similarity centroid
-   (open wishes among them), the [taste axes](#taste-axes),
+   (open wishes among them),
    and the shelf titles' context (wish titles and the stores they have an
-   account with included). The ranking reads that row instead of the
+   account with included). The person's [taste profile](#the-taste-profile)
+   is stored beside it by the same write. The ranking reads that row instead of the
    library, so its cost follows the person's candidates, not the size of
    the library. It checks the candidates it ranks against the library by
    their ASINs, ISBNs and product ids only. Like a stored feed, the row is
    one cell, written as one bind of one statement: a taste whose JSON would
    pass 128 KiB, or what the database's statements carry less 1 KiB for
    the rest of the upsert (about 2.6 KiB on D1), keeps only its heaviest
-   entries, which move a score the most, its first wish titles and the
-   heaviest works of each axis. A ranking with no stored taste, one more
-   than a day old, or one whose axes were looked for in another model's
-   space or before most seed works had a vector, loads the taste from the library and stores it again. Every [taste event](#taste-events) queues a fetch, which
+   entries, which move a score the most, and its first wish titles. The
+   profile is never cut. A ranking with no stored taste, one more
+   than a day old, or one whose profile cannot serve it (see
+   [when a profile is built again](#when-a-profile-is-built-again)),
+   loads the taste from the library and stores it again. Every [taste event](#taste-events) queues a fetch, which
    stores a fresh taste (also with `discovery.storefront_candidates`
    off, when the fetch calls no store), so the day only matters for finishes, ratings and
    tags, which send no event.
@@ -553,14 +555,20 @@ the reader's taste has [axes](#taste-axes).
 - **Stand-in**: the cosine between the candidate and the centroid of the
   reader's seed works. Above 0.15 it adds `cosine × 12` points.
 - **Model, taste with axes**: the candidate is measured against every
-  axis. Its fit on an axis runs from 0 (no closer to the axis's centroid
-  than an ordinary book on offer) to 1 (as close as the axis's own
-  works), times the axis's strength. The fits add up: the best in full,
-  the second at half, the third at a quarter. A total above 0.25 adds
-  `total × 6` points, so a book near one axis ranks high (6 points at a
-  full fit on the strongest axis) and a book near several ranks higher
-  (up to 10.5). See [the scale of an axis](#the-scale-of-an-axis).
-- **Model, taste without axes**: a model's cosines sit in a narrow, high
+  axis of the reader's [taste profile](#the-taste-profile). Its fit on
+  an axis runs from 0 (no closer to the axis than books that have
+  nothing to do with it) to 1 (as close as the axis's own works sit to
+  it), times the axis's strength. The fit is a property of the
+  book and the profile: it does not change with the other candidates of
+  the ranking. The book scores as its best axis. A score above 0.25 adds
+  `score × 6` points, so a book at a full fit on the strongest axis gets
+  6 points, and a book between two interests gets no more than a book in
+  the middle of one. Adding the fits up (the best in full, the second at
+  half, the third at a quarter) was measured and put fewer books of a
+  person's smaller interest on the first row; see
+  [Taste evaluation](taste-evaluation.md) and
+  [the scale of an axis](#the-scale-of-an-axis).
+- **Model, profile without axes**: a model's cosines sit in a narrow, high
   band (unrelated books often score above 0.5), so a fixed threshold
   does not work. The ranking takes the mean and standard deviation of
   the similarities of all its candidates to the one seed centroid. A
@@ -578,7 +586,8 @@ the reader's taste has [axes](#taste-axes).
 One average of everything a person likes sits between their tastes and
 is close to none of them: the mean of hard science fiction and cosy
 mysteries is neither. With a model's vectors, a taste is therefore split
-into axes when it is stored (`crates/bookclerk-discover/src/taste_axes.rs`).
+into axes when it is stored (`crates/bookclerk-discover/src/taste_axes.rs`),
+and the axes are kept as the person's [taste profile](#the-taste-profile).
 The stand-in's hash vectors do not group by meaning and get none.
 
 **Seeds.** The seed works are the taste's books and open wishes, each
@@ -685,48 +694,140 @@ A phrase made only of praise or of a reviewer's name ("Best Books",
 "Library Journal", "Starred Review") names no axis: it says how the books
 were received, not what they are about.
 
+### The taste profile
+
+The axes of a taste are stored as one profile
+(`crates/bookclerk-discover/src/taste_profile.rs`). Discover's ranking,
+the [store search](#ordering-a-page-with-its-meaning) and the
+[radar](#the-taste-radar) all read that profile and score a book with
+the same function, so one book has one fit for one revision of the
+profile, wherever it is shown and whatever else is shown beside it.
+
+**What a profile holds.**
+
+| Part | Meaning |
+| --- | --- |
+| `revision` | The first 16 hex digits of the SHA-256 of the profile's content. A profile that was cut or changed after it was written does not read |
+| `space` | The model, its revision and language packs, and the format of the text books are embedded from. Vectors are only compared within one space |
+| `calibration_version` | The rules the scales were measured by. A profile of another version is built again |
+| `reference` | The reference corpus the scales were measured against; absent while it is not embedded |
+| `axes` | Each axis: an id, its name, its works with their weight and evidence, where it points, its scale and its strength |
+| `unplaced` | Seed works with a vector that are on no axis |
+| `seeds` | How many seed works were wanted and how many had a vector |
+
+An axis's id is `ax_` and ten hex digits taken from the work nearest its
+centre, so it stays the same across revisions while that work stays.
+
+**Where an axis points** is stored: the weighted mean of its works' unit
+vectors when the profile was built. A reader of the profile does not
+compute it again from whatever vectors it has at hand.
+
 #### The scale of an axis
 
-Nearly every book sits within a narrow band of cosines to any centroid,
+Nearly every book sits within a narrow band of cosines to any centre,
 so a cosine says little by itself. Each axis carries its own scale, and
 a book's fit is where it lands on it.
 
 | End | Value |
 | --- | --- |
-| A fit of 1 | The weighted mean cosine of the axis's own works to its centroid |
-| A fit of 0 | The cosine of an ordinary book on offer: the upper quartile of the cosines of the viewer's stored candidates to the centroid, so only the closest quarter of what is on offer fits an axis at all |
-| Fewer than 12 candidates with a vector | A fit of 0 is the weighted mean cosine of the other axes' works; for a taste's only axis, 0.15 below its own works |
+| A fit of 1 | The weighted mean cosine of the axis's own works to the axis, each counted in where the axis points |
+| A fit of 0 | The cosine that 90% of the reference corpus stays under |
+| No reference corpus in the space yet | A fit of 0 is the weighted mean cosine of the other axes' works; for a taste's only axis, 0.15 below its own works |
 | Narrowest scale | 0.02 |
 
-A ranking measures against its own candidates whenever it has 12 with a
-vector. The stored value serves the [radar](#the-taste-radar) and the
-[search](#searching-by-meaning), which have no candidates at hand.
+A work is part of where its axis points, so the upper end is a high bar
+for an axis of few works: with two works each is half of what it is
+measured against, and no other book reaches that. That is intended. A
+few works say little about an interest, and a bar set where a further
+book of their kind would sit (each work measured with itself taken out
+first) made much of the catalog a full fit on small axes and ranked
+worse ([Taste evaluation](taste-evaluation.md)). As an axis gains works
+the two bars meet. The profile records both, and the cosine a further
+book of the kind can be expected to reach (`own_inside`, `own_held_out`
+and `own_expected` in an axis's `calibration`).
 
-An axis also has a strength, used when ranking: the square root of its
-works' mean weight over that of the taste's heaviest axis. An axis of
-wishes (1.5 each) has strength 1 beside an axis of books that are only
-in the house library (0.25 each), which has 0.41. The radar shows the
-fit without the strength.
+A low fit says little similarity was found. It does not say the person
+would dislike the book.
 
-**Storage.** The axes are stored with the taste (`discover_tastes`) as
-their names, member works with weights, and the cosine of an ordinary
-book, not as vectors. A ranking reads the members' vectors and takes
-each axis's centroid (the weighted mean of its works' unit vectors) and
-its scale. The taste records which model space its axes were
-looked for in; a ranking that reads another space loads the taste again,
-so axes appear when a model has embedded the library and follow a change
-of model. Axes are not recorded as that space's, so the next ranking
-builds them again, when they were built while fewer than half of the
-seed works had a vector (a fresh library whose first taste is stored
-before it is embedded), or before 12 of the viewer's candidates had one
-(a ranking embeds them) while storefront candidates are on. A ranking
-that read axes without a stored scale stores the taste again as soon as
-it has ranked, so the scale does not wait for another event. A work
-embedded after that joins at the next store.
+**The reference corpus** is 192 short invented book texts, eight for
+each of 24 kinds of book, shipped with the code
+(`crates/bookclerk-discover/src/reference_corpus.tsv`). It is embedded
+once for each space and stored with the other vectors (kind
+`reference`). Every person and every install measures against the same
+books, so a scale does not move with the stores a person has, the
+candidates fetched for them or the order they came in. Embedding it
+takes about 7 seconds on one core with the default model; a store of
+the taste waits at most 30 seconds for it and otherwise stores a
+provisional profile.
+
+**Works that are no leaning.** With the corpus, an axis is kept only
+when a further book of its kind could fit it at all: the expected cosine
+of such a book, worked out from the held-out cosines and the number of
+works, must pass the axis's fit of 0. Works that are no more alike than
+unrelated books show no leaning yet. They go to `unplaced` and score
+nothing on an axis; a profile left with no axis ranks by the one seed
+centroid. With the default model this removes the demo member's group of
+three unrelated nonfiction books.
+
+**Strength.** An axis also has a strength, used when ranking: the square
+root of its works' mean weight over that of the taste's heaviest axis.
+An axis of wishes (1.5 each) has strength 1 beside an axis of books that
+are only in the house library (0.25 each), which has 0.41. The radar
+shows the fit without the strength.
+
+**A taste's own works.** A library work that is on an axis is measured
+against that axis without itself, so its fit says how well it goes with
+the person's other works there.
+
+**Evidence.** Each work on a profile records why it is there: the person
+finished it, rated it three stars or more, listened to some of it, holds
+it on an account of theirs, or wished for it. A work blended in from the
+household while the person has few books of their own is marked
+`household` and nothing else, so it is never presented as the person's
+own.
+
+#### Storage
+
+The profile is not part of the `discover_tastes` cell and is never cut
+to fit one. A database whose statements are small (D1) gets it in
+pieces:
+
+1. The pieces are written to `discover_taste_parts` under a fresh
+   version.
+2. The `discover_tastes` row is upserted with the taste cell, that
+   version and the piece count. This one statement makes the new taste
+   and its profile current together.
+3. Pieces of any other version are deleted.
+
+A reader joins the pieces the row names and takes the profile only when
+they are all there and its revision matches its content. A write that
+stopped after step 1 changed nothing a reader sees, and its pieces are
+deleted by the next store. A profile small enough for one statement is
+stored in the row itself.
+
+#### When a profile is built again
+
+A ranking stores the taste again, with a new profile, when the stored
+one:
+
+- is missing, does not read whole, or is of another format;
+- belongs to another space than the ranking reads, or was measured by
+  another calibration version;
+- was built while fewer than half of the seed works had a vector (a
+  fresh library whose first taste is stored before it is embedded);
+- is provisional (no reference corpus), on a node that has the model to
+  embed the corpus with.
+
+A book whose vector is of another space or length than the profile has
+no fit. That is reported as such and never as a fit of 0: the radar
+answers `rebuilding`, a search keeps the stores' order, and a ranking
+builds the profile again before it scores.
 
 > [!NOTE]
 > The wish weight, the group counts and the naming thresholds are first
-> settings, tested on small built libraries.
+> settings. The scale's two ends and the best-axis score were chosen by
+> the [taste evaluation](taste-evaluation.md), on one model and one
+> library's books.
 
 ### Searching by meaning
 
@@ -802,47 +903,64 @@ answers `404` as its own page does.
 
 ### The taste radar
 
-A book's dialog shows how close the book lands to each part of the
-viewer's taste, as a radar: `POST /api/discover/taste/radar`
+A book's dialog shows how well the book fits each part of the viewer's
+taste, as a radar: `POST /api/discover/taste/radar`
 (`crates/bookclerkd/src/taste_radar.rs`).
 
-**Axes.** The axes are the viewer's [taste axes](#taste-axes), read from
-their stored taste: the same ones their shelves are ranked against, so
-the chart explains the shelves. They are the viewer's books and open
-wishes grouped by meaning, one to six of them, the one that weighs
-most first. The web app draws three or more as a radar and one or two
-as a row each.
+**Axes.** The axes are those of the viewer's stored
+[taste profile](#the-taste-profile): the same ones their shelves are
+ranked against, so the chart explains the shelves. They are the
+viewer's books and open wishes grouped by meaning, one to six of them,
+the one that weighs most first. The web app draws three or more as a
+radar and one or two as a row each.
 
-**Score.** A book's score on an axis is how close it lands to the axis's
-centroid, on [the axis's own scale](#the-scale-of-an-axis): 0 when it
-is no closer than an ordinary book on offer, 1 when it is as close as
-the axis's own works. It is the fit a ranking gives a candidate on that
-axis, before the axis's strength, read
-in the space the [search by meaning](#searching-by-meaning) reads.
+**Score.** A book's score on an axis is its fit on
+[the axis's scale](#the-scale-of-an-axis), before the axis's strength.
+It is read from the profile, so it is the fit a ranking gives the same
+book for the same `profile_revision`, which the answer carries.
 
 **The book.** A library work is sent as `work_id` and read from the
 node's index of work vectors; a work outside the caller's
 [patron scope](../guide/sharing.md#limit-what-a-patron-sees) answers
-`404`. A store title is sent as its title, authors, series, genres and
-description (at most 16 KiB together) and embedded by the node's model
-from the same text a candidate is, within 15 seconds. That vector is kept
-in memory only, beside the [store search](#ordering-a-page-with-its-meaning)
-vectors.
+`404`. A work that is one of the taste's own is measured against its
+axis without itself. A store title is sent as its title, authors,
+series, genres and description (at most 16 KiB together). Its text is
+the one a candidate is embedded from, and the vector is looked for in
+this order:
+
+1. The vectors kept in memory beside the
+   [store search](#ordering-a-page-with-its-meaning) vectors.
+2. The vector a ranking stored for the same text, so a title on a shelf
+   is measured from the vector it was ranked with, on a node with no
+   model too.
+3. The node's model, within 15 seconds, when its space is the
+   profile's. That vector is kept in memory only.
 
 **Examples.** Each axis names up to three of its works, books or wishes,
-nearest the book first, and how many works make the axis. The book is
-never its own example.
+nearest the book first, how many works make the axis, and whose they
+are (`provenance`: `own`, `library` or `mixed`). Each example carries
+its evidence. The book is never its own example.
 
-The scales of a taste's axes are kept in memory per viewer (32 viewers)
-until their taste is stored again or the index is rebuilt. The radar
-writes nothing to the database.
+**What a caller may see.** A caller with a patron scope is shown only
+works that scope shows, and their own wishes. Hidden works are not
+named as examples. An axis named after one work ("Like *title*") that
+the caller may not see is shown as "From the library's shelves". The
+check is made on every request, so a change of scope takes effect at
+once. The axis's score and its count of works are not affected.
+
+Profiles are kept in memory with their works' titles, by viewer, profile
+revision and index (32 viewers), until the viewer's taste is stored
+again or the index is rebuilt. The radar writes nothing to the database.
 
 | `state` | Meaning |
 | --- | --- |
 | `ready` | `axes` places the book |
-| `no_taste` | No stored taste yet, or fewer than two of the viewer's books and wishes have a vector |
-| `no_model` | No model serves the library (for a store title: none on this node) |
+| `no_taste` | No stored taste yet, or the viewer's books and wishes make no axis |
+| `no_model` | No model serves the library (for a store title never embedded: none on this node) |
 | `embedding` | The library, or this work, is not embedded with the model yet |
+| `rebuilding` | A taste is stored, but its profile cannot place this book: it is of another model or is being built. The next ranking replaces it |
+
+`calibrated` is `false` while the profile is provisional.
 
 ### OSV / `paste`
 
@@ -1207,10 +1325,14 @@ meaning (`crates/bookclerkd/src/search_rerank.rs`):
 3. Each result has two places: its place in the stores' order and its place
    by closeness to the query. The page is ordered by the sum of the two.
    Between results with the same sum, the one that fits the searcher's
-   [taste axes](#taste-axes) better comes first (the fit a ranking gives a
-   candidate, with each axis's strength, from the vector already made for the result), and the
+   [taste profile](#the-taste-profile) better comes first, and the
    stores' order decides between the rest. The taste never passes a better
-   match of the query. A result must do well in
+   match of the query. A result's fit is the one its shelf card and its
+   radar show: it is read from the vector stored or kept for the text a
+   candidate is embedded from (title, authors, series, genres and
+   synopsis), with each axis's strength. The model is not asked for it. A
+   result with no such vector, or a profile of another space, has no
+   known fit and keeps the stores' order. A result must do well in
    both to lead, so an exact title match the stores put first stays near
    the top. The equal weights are a first setting, not yet measured on real
    searches.

@@ -180,6 +180,7 @@ export const NAV: NavSpec[] = [
       "internals/architecture",
       "internals/discovery",
       "internals/embedding-benchmarks",
+      "internals/taste-evaluation",
       "internals/model-packs",
       "internals/jobs",
       "internals/storage-bounds",

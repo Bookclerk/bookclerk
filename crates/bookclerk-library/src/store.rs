@@ -1258,6 +1258,9 @@ impl LibraryStore {
         // deleted the feed row that named them.
         self.drop_unnamed_feed_parts(&DiscoverSubject::User(id).key())
             .await?;
+        // And the pieces of their taste profile, for the same reason.
+        self.drop_unnamed_taste_parts(&DiscoverSubject::User(id).key())
+            .await?;
         for wish in wishes {
             self.publish_wishlist_changed(&wish.uuid, wish.identity_id, "deleted")
                 .await;
@@ -7305,7 +7308,10 @@ pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_
 pub use recovery_codes::RecoveryCodeIssue;
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
-pub use vectors::{NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_TEXT, VECTOR_KIND_WORK};
+pub use vectors::{
+    NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_REFERENCE, VECTOR_KIND_TEXT,
+    VECTOR_KIND_WORK,
+};
 pub(crate) mod job_queue;
 
 mod lock_retry;

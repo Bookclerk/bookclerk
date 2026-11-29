@@ -47,21 +47,40 @@ function closeness(score: number): string {
   if (score >= 0.75) return "Very close to";
   if (score >= 0.5) return "Close to";
   if (score >= 0.25) return "Some overlap with";
-  return "Far from";
+  // Little similarity was found; that is not a reason to expect dislike.
+  return "Little overlap with";
 }
 
-/** "these 6 books and wishes of yours", for an axis made by `books` works. */
-function yourBooks(books: number): string {
+/**
+ * "these 6 books and wishes of yours", for an axis made by its works; an
+ * axis of the library's books is not called the viewer's.
+ */
+function yourBooks(axis: TasteRadarAxis): string {
+  const { books } = axis;
+  if (axis.provenance === "library") {
+    return books === 1
+      ? "this book on the library's shelves"
+      : `these ${books} books on the library's shelves`;
+  }
+  if (axis.provenance === "mixed") {
+    return `these ${books} books and wishes, yours and the library's`;
+  }
   return books === 1 ? "this book or wish of yours" : `these ${books} books and wishes of yours`;
+}
+
+/** The heading over an axis's examples: "of yours" only when all of them are the viewer's own. */
+function nearestHeading(axis: TasteRadarAxis): string {
+  const own = axis.examples.every((e) => e.evidence.some((kind) => kind !== "household"));
+  return own ? "Nearest of yours" : "Nearest on the shelves";
 }
 
 /** One line a screen reader hears for an axis. */
 function spoken(axis: TasteRadarAxis): string {
   const like =
     axis.examples.length > 0
-      ? ` Nearest of yours: ${axis.examples.map((e) => e.title).join(", ")}.`
+      ? ` ${nearestHeading(axis)}: ${axis.examples.map((e) => e.title).join(", ")}.`
       : "";
-  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis.books)}.${like}`;
+  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}.${like}`;
 }
 
 /** Props of {@link TasteRadarChart}. */
@@ -113,7 +132,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
           const [x, y] = point(i * step, RADIUS);
           return (
             <line
-              key={axis.name}
+              key={axis.id}
               x1={WIDTH / 2}
               y1={HEIGHT / 2}
               x2={x}
@@ -157,7 +176,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
           ]);
           return (
             <g
-              key={axis.name}
+              key={axis.id}
               role="button"
               tabIndex={0}
               aria-label={spoken(axis)}
@@ -227,12 +246,12 @@ function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
       <p className="text-sm font-semibold text-ink">{axis.name}</p>
       <p className="text-sm text-teal-text">
         {closeness(axis.score)}
-        <span className="text-ink/70"> {yourBooks(axis.books)}</span>
+        <span className="text-ink/70"> {yourBooks(axis)}</span>
       </p>
       {axis.examples.length > 0 ? (
         <>
           <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-ink/70">
-            Nearest of yours
+            {nearestHeading(axis)}
           </p>
           <ul className="mt-0.5 space-y-0.5">
             {axis.examples.map((example) => (
@@ -262,7 +281,7 @@ export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
     <ul className="grid gap-2 sm:grid-cols-2">
       {axes.map((axis) => (
         <li
-          key={axis.name}
+          key={axis.id}
           aria-label={spoken(axis)}
           className="min-w-0 rounded-md bg-card-mid px-3 py-2 ring-1 ring-ink/5"
         >
@@ -300,8 +319,9 @@ export interface TasteRadarProps {
  * it once the book's details have held still for a moment, since a dialog
  * fills them in as stores answer. A taste of one or two groups is shown as
  * a row for each ({@link TasteAxisRows}). Renders nothing while it loads,
- * when the library has no embedding model, or when the viewer has fewer
- * than two books and wishes to measure against.
+ * when the library has no embedding model, when the viewer has fewer than
+ * two books and wishes to measure against, or while their taste profile
+ * is being built again: a book is never drawn at zero for lack of one.
  */
 export function TasteRadar({
   workId,

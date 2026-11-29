@@ -93,6 +93,10 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
         "derived: a storefront answer cache",
     ),
     ("discover_store_calls", "derived: a storefront answer cache"),
+    (
+        "discover_taste_parts",
+        "derived: rebuilt from per-user state",
+    ),
     ("discover_tastes", "derived: rebuilt from per-user state"),
     (
         "library_index_builds",

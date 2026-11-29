@@ -4186,16 +4186,33 @@ export async function fetchSimilarWorks(id: string, limit = 12): Promise<Similar
   return parseJson(res);
 }
 
-/** One of the viewer's own books or wishes on a radar axis. */
+/**
+ * Why a work is part of a taste: the viewer finished it, rated it three
+ * stars or more, listened to some of it, holds it, or wished for it;
+ * `household` marks a work that is the library's and not the viewer's own.
+ */
+export type TasteEvidence = "finished" | "rated" | "listened" | "held" | "wished" | "household";
+
+/** One of the works on a radar axis. */
 export interface TasteRadarExample {
   /** The work. */
   work_id: string;
   /** Its display title. */
   title: string;
+  /** Why the work is part of the viewer's taste. */
+  evidence: TasteEvidence[];
 }
+
+/**
+ * Whose works make a radar axis: the viewer's own, the library's (blended
+ * in while the viewer has few books of their own), or some of each.
+ */
+export type TasteAxisProvenance = "own" | "library" | "mixed";
 
 /** One axis of a taste radar, with the book placed on it. */
 export interface TasteRadarAxis {
+  /** What identifies the axis in the viewer's taste profile. */
+  id: string;
   /**
    * What the axis's works share and the viewer's other works lack: a
    * genre, a series, a phrase from their descriptions, or "Like" and a
@@ -4203,14 +4220,17 @@ export interface TasteRadarAxis {
    */
   name: string;
   /**
-   * How close the book lands to where the axis points, 0 to 1: 0 is no
-   * closer than the viewer's works on their other axes, 1 as close as the
-   * axis's own works.
+   * How well the book fits the axis, 0 to 1: 0 is no closer than books
+   * that have nothing to do with it, 1 as close as the axis's own works
+   * sit to each other. A low score says little similarity was found, not
+   * that the viewer would dislike the book.
    */
   score: number;
-  /** How many of the viewer's books and wishes make the axis. */
+  /** How many books and wishes make the axis. */
   books: number;
-  /** The works of the axis nearest the book, nearest first. */
+  /** Whose works make the axis. */
+  provenance: TasteAxisProvenance;
+  /** The works of the axis nearest the book that the viewer may see, nearest first. */
   examples: TasteRadarExample[];
 }
 
@@ -4218,10 +4238,19 @@ export interface TasteRadarAxis {
 export interface TasteRadar {
   /**
    * `ready` when `axes` places the book; otherwise why it is empty: no
-   * embedding model, the library still being embedded, or a taste with too
-   * few books and wishes that sit together.
+   * embedding model, the library still being embedded, a taste with too
+   * few books and wishes that sit together, or (`rebuilding`) a taste
+   * profile that is being built again and cannot place a book yet.
    */
-  state: MeaningState | "no_taste";
+  state: MeaningState | "no_taste" | "rebuilding";
+  /**
+   * The revision of the viewer's taste profile the book was measured
+   * against; a book scores the same wherever it is shown while this
+   * stays. Absent unless `state` is `ready`.
+   */
+  profile_revision: string | null;
+  /** Whether the profile's scales are measured against the shared reference books. */
+  calibrated: boolean;
   /** One to six axes; empty unless `state` is `ready`. */
   axes: TasteRadarAxis[];
 }

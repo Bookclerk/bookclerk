@@ -43,6 +43,15 @@ pub const KIND_MARK: char = '\u{1e}';
 /// novel filed under thrillers) decide.
 const KIND_WEIGHT: f32 = 1.0;
 
+/// Version of how a book's vector is made: which fields its text holds,
+/// in what order, how much of the description, and how the model's
+/// answers for the text and for the kind are put together. A vector is
+/// comparable only with vectors made the same way, so a taste profile
+/// records this beside its model and revision
+/// (`ProfileSpace`). Raise it with any change to
+/// [`embed_text`], [`KindPlan`] or the kind's weight.
+pub const EMBED_TEXT_FORMAT: u32 = 2;
+
 /// Most characters of a description that go into an embedded text. A
 /// model reads a bounded number of tokens, and the start of a description
 /// says what the book is.
@@ -778,13 +787,33 @@ pub async fn text_vectors(
     texts: &[String],
     deadline: Option<Instant>,
 ) -> Result<HashMap<String, Vec<f32>>> {
+    kind_vectors(library, VECTOR_KIND_TEXT, space, embedder, texts, deadline).await
+}
+
+/// [`text_vectors`] for vectors stored under `kind`:
+/// [`VECTOR_KIND_TEXT`] for candidate texts, whose use is recorded so the
+/// ones no ranking reads any more are pruned, or
+/// [`bookclerk_library::VECTOR_KIND_REFERENCE`] for the reference corpus,
+/// which is kept.
+///
+/// # Errors
+///
+/// Returns a library error. An embedder failure is not an error.
+pub(crate) async fn kind_vectors(
+    library: &LibraryStore,
+    kind: &str,
+    space: &VectorSpace,
+    embedder: Option<&mut dyn Embedder>,
+    texts: &[String],
+    deadline: Option<Instant>,
+) -> Result<HashMap<String, Vec<f32>>> {
     let mut by_hash: HashMap<String, &String> = HashMap::with_capacity(texts.len());
     for text in texts {
         by_hash.entry(text_hash(text)).or_insert(text);
     }
     let mut hashes: Vec<String> = by_hash.keys().cloned().collect();
     hashes.sort();
-    let stored = library.vectors(VECTOR_KIND_TEXT, space, &hashes).await?;
+    let stored = library.vectors(kind, space, &hashes).await?;
     let mut vectors: HashMap<String, Vec<f32>> = stored
         .iter()
         .map(|(hash, bytes)| (hash.clone(), bytes_to_vector(bytes)))
@@ -794,9 +823,11 @@ pub async fn text_vectors(
         .filter(|hash| vectors.contains_key(*hash))
         .cloned()
         .collect();
-    library
-        .touch_text_vectors(space, &known, chrono::Utc::now() - TEXT_VECTOR_TOUCH_AFTER)
-        .await?;
+    if kind == VECTOR_KIND_TEXT {
+        library
+            .touch_text_vectors(space, &known, chrono::Utc::now() - TEXT_VECTOR_TOUCH_AFTER)
+            .await?;
+    }
     let Some(embedder) = embedder.filter(|embedder| embedder.space().same_as(space)) else {
         return Ok(vectors);
     };
@@ -810,7 +841,8 @@ pub async fn text_vectors(
             tracing::info!(
                 model = %space.model,
                 left = missing.len().saturating_sub(vectors.len().saturating_sub(known.len())),
-                "ran out of time embedding candidate texts; the rest rank without similarity"
+                kind,
+                "ran out of time embedding texts; the rest have no vector yet"
             );
             break;
         }
@@ -824,7 +856,8 @@ pub async fn text_vectors(
                 tracing::warn!(
                     model = %space.model,
                     error = %err,
-                    "could not embed candidate texts; they rank without similarity"
+                    kind,
+                    "could not embed texts; they have no vector yet"
                 );
                 break;
             }
@@ -839,9 +872,7 @@ pub async fn text_vectors(
                 text_hash: hash,
             })
             .collect();
-        library
-            .put_vectors(VECTOR_KIND_TEXT, space, dims, &rows)
-            .await?;
+        library.put_vectors(kind, space, dims, &rows).await?;
         for (hash, vector) in batch.iter().zip(made) {
             vectors.insert((*hash).clone(), vector);
         }

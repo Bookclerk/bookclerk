@@ -7194,9 +7194,10 @@ async fn discover_catalog_search(
     {
         // Between results that match the query equally well, the one
         // closer to the searcher's taste comes first.
-        let taste = crate::taste_radar::caller_axes(&state, &library, &headers).await;
+        let taste = crate::taste_radar::caller_profile(&state, &library, &headers).await;
         crate::search_rerank::by_meaning(
             &state,
+            &library,
             &query,
             &mut page.items,
             taste.as_ref(),

@@ -32,7 +32,8 @@ use crate::column_read::SelectColumnExt;
 use crate::control_plane::{batch, sea_probe, Bump, LiveTopic};
 use crate::entities::{
     discover_candidates, discover_feed_parts, discover_feeds, discover_fetches,
-    discover_store_call_hits, discover_store_calls, discover_tastes, portal_identities, users,
+    discover_store_call_hits, discover_store_calls, discover_taste_parts, discover_tastes,
+    portal_identities, users,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{portal_prefs_key, user_prefs_key, OPERATOR_PREFS_KEY};
@@ -45,8 +46,8 @@ use crate::models::{portal_prefs_key, user_prefs_key, OPERATOR_PREFS_KEY};
 /// text is read from the pool in its own size-bounded chunks.
 pub(super) const DISCOVER_READ_PAGE: u64 = 200;
 
-/// Room a feed piece's row takes in a reply beside its body: its key
-/// columns and the reply's framing.
+/// Room a feed or taste profile piece's row takes in a reply beside its
+/// body: its key columns and the reply's framing.
 const FEED_PART_ROW_OVERHEAD: usize = 512;
 
 /// Most hits read back for one cached storefront call; stores answer a few
@@ -331,6 +332,11 @@ pub struct StoredDiscoverTaste {
     pub seed_scope: SeedScope,
     /// When the taste was computed.
     pub computed_at: DateTime<Utc>,
+    /// The taste profile stored with it, as JSON
+    /// (`bookclerk_discover::SemanticProfile`). `None` when the taste was
+    /// stored without one, or its pieces are not all there (a concurrent
+    /// write dropped them): a profile is read whole or not at all.
+    pub profile_json: Option<String>,
 }
 
 impl LibraryStore {
@@ -530,6 +536,7 @@ impl LibraryStore {
             .exec(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
+        self.drop_unnamed_taste_parts(&key).await?;
         discover_fetches::Entity::delete_many()
             .filter(discover_fetches::Column::SubjectKey.eq(key))
             .exec(&self.db)
@@ -538,12 +545,25 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// Stores one subject's taste, replacing the previous one.
+    /// Stores one subject's taste and its profile, replacing the previous
+    /// ones.
+    ///
+    /// The profile is never cut to fit: one wider than a piece the
+    /// database plugin carries (the smallest of its cell, statement and
+    /// result limits) goes into `discover_taste_parts` pieces under a new
+    /// write id first, in as few batches as the limits allow. The row's one
+    /// upsert then names that write, so a reader sees the earlier taste and
+    /// profile or the new ones, never a mix, and never a profile whose
+    /// pieces are not all in. Pieces the row no longer names are dropped
+    /// afterwards; a write that stops before its upsert leaves pieces the
+    /// next write drops.
     ///
     /// # Arguments
     ///
     /// * `subject` - Whose taste it is.
-    /// * `taste_json` - The taste, as the Discover crate encodes it.
+    /// * `taste_json` - The compact ranking context, as the Discover crate
+    ///   encodes it.
+    /// * `profile_json` - The taste profile, when the taste has one.
     /// * `scope` - Seeds it comes from.
     ///
     /// # Errors
@@ -553,13 +573,51 @@ impl LibraryStore {
         &self,
         subject: &DiscoverSubject,
         taste_json: &str,
+        profile_json: Option<&str>,
         scope: SeedScope,
     ) -> Result<()> {
+        let key = subject.key();
+        let width = crate::control_plane::chunk_bytes(self.db_capabilities());
+        let (inline, version, parts) = match profile_json {
+            None => (String::new(), None, None),
+            Some(profile) if profile.len() <= width => (profile.to_string(), None, None),
+            Some(profile) => {
+                let version = uuid::Uuid::new_v4().simple().to_string();
+                let pieces = crate::control_plane::cut_text(profile, width);
+                let mut batches = WriteBatches::new(self.db_capabilities(), "discover taste piece");
+                let mut full = Vec::new();
+                let mut count = 0_i64;
+                for (seq, body) in (0_i64..).zip(pieces) {
+                    count = seq + 1;
+                    let insert = batch::exec(
+                        "INSERT INTO discover_taste_parts (subject_key, version, seq, body) \
+                         VALUES (?, ?, ?, ?)",
+                        vec![
+                            batch::text(&key),
+                            batch::text(&version),
+                            batch::int(seq),
+                            batch::text(body),
+                        ],
+                    );
+                    full.extend(batches.push(insert)?);
+                }
+                full.extend(batches.finish());
+                for statements in full {
+                    let operation_id = format!("discover-taste-parts-{}", uuid::Uuid::new_v4());
+                    self.execute_host_batch(batch::request(&operation_id, statements))
+                        .await?;
+                }
+                (String::new(), Some(version), Some(count))
+            }
+        };
         let row = discover_tastes::ActiveModel {
-            subject_key: Set(subject.key()),
+            subject_key: Set(key.clone()),
             taste_json: Set(taste_json.to_string()),
             seed_scope: Set(scope.as_str().to_string()),
             computed_at: Set(now_str()),
+            profile_json: Set(inline),
+            profile_version: Set(version),
+            profile_parts: Set(parts),
         };
         discover_tastes::Entity::insert(row)
             .on_conflict(
@@ -568,16 +626,46 @@ impl LibraryStore {
                         discover_tastes::Column::TasteJson,
                         discover_tastes::Column::SeedScope,
                         discover_tastes::Column::ComputedAt,
+                        discover_tastes::Column::ProfileJson,
+                        discover_tastes::Column::ProfileVersion,
+                        discover_tastes::Column::ProfileParts,
                     ])
                     .to_owned(),
             )
             .exec(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
+        self.drop_unnamed_taste_parts(&key).await
+    }
+
+    /// Drops `subject_key`'s profile pieces its `discover_tastes` row does
+    /// not name: an earlier write's, an interrupted write's, or every piece
+    /// when the profile is stored whole or gone.
+    ///
+    /// Two writers of one subject's taste at the same moment can each drop
+    /// the pieces the other's row is about to name; reading that taste then
+    /// finds pieces missing and answers no profile until the next store.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn drop_unnamed_taste_parts(&self, subject_key: &str) -> Result<()> {
+        let operation_id = format!("discover-taste-parts-drop-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(
+            &operation_id,
+            vec![batch::exec(
+                "DELETE FROM discover_taste_parts WHERE subject_key = ? AND version NOT IN \
+                 (SELECT profile_version FROM discover_tastes WHERE subject_key = ? \
+                 AND profile_version IS NOT NULL)",
+                vec![batch::text(subject_key), batch::text(subject_key)],
+            )],
+        ))
+        .await?;
         Ok(())
     }
 
-    /// Returns one subject's stored taste, when it has one.
+    /// Returns one subject's stored taste, when it has one, with its
+    /// profile when that reads whole.
     ///
     /// # Errors
     ///
@@ -586,18 +674,60 @@ impl LibraryStore {
         &self,
         subject: &DiscoverSubject,
     ) -> Result<Option<StoredDiscoverTaste>> {
-        let row = discover_tastes::Entity::find()
-            .filter(discover_tastes::Column::SubjectKey.eq(subject.key()))
+        let key = subject.key();
+        let Some(row) = discover_tastes::Entity::find()
+            .filter(discover_tastes::Column::SubjectKey.eq(key.clone()))
             .one(&self.db)
             .await
-            .map_err(LibraryError::Orm)?;
-        Ok(row.and_then(|m| {
-            Some(StoredDiscoverTaste {
-                seed_scope: SeedScope::parse(&m.seed_scope)?,
-                computed_at: parse_dt(&m.computed_at),
-                taste_json: m.taste_json,
-            })
-        }))
+            .map_err(LibraryError::Orm)?
+        else {
+            return Ok(None);
+        };
+        let profile_json = match (&row.profile_version, row.profile_parts) {
+            (Some(version), Some(parts)) => self.read_taste_parts(&key, version, parts).await?,
+            _ => Some(row.profile_json).filter(|json| !json.is_empty()),
+        };
+        Ok(
+            SeedScope::parse(&row.seed_scope).map(|seed_scope| StoredDiscoverTaste {
+                seed_scope,
+                computed_at: parse_dt(&row.computed_at),
+                taste_json: row.taste_json,
+                profile_json,
+            }),
+        )
+    }
+
+    /// The profile text `version`'s `parts` pieces join into, or `None`
+    /// when they are not a gapless run from 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn read_taste_parts(
+        &self,
+        subject_key: &str,
+        version: &str,
+        parts: i64,
+    ) -> Result<Option<String>> {
+        let caps = self.db_capabilities();
+        let width = crate::control_plane::chunk_bytes(caps).saturating_add(FEED_PART_ROW_OVERHEAD);
+        let by_bytes = match caps.max_result_bytes {
+            0 => u64::MAX,
+            bytes => u64::from(bytes) / u64::try_from(width).unwrap_or(u64::MAX),
+        };
+        let mut page = super::keyset::result_page(self).min(by_bytes).max(1);
+        let pieces = super::keyset::read_keyset_pages(
+            self,
+            discover_taste_parts::Entity::find()
+                .filter(discover_taste_parts::Column::SubjectKey.eq(subject_key))
+                .filter(discover_taste_parts::Column::Version.eq(version)),
+            &[discover_taste_parts::Column::Seq],
+            &mut page,
+        )
+        .await?;
+        let gapless = i64::try_from(pieces.len()).ok() == Some(parts)
+            && (0_i64..).zip(&pieces).all(|(seq, piece)| piece.seq == seq);
+        Ok(gapless.then(|| pieces.into_iter().map(|piece| piece.body).collect()))
     }
 
     /// Records that one subject's candidate fetch finished at `at`.
@@ -1985,21 +2115,24 @@ mod tests {
                 "{name}"
             );
             store
-                .put_discover_taste(&alice, "{\"v\":1}", SeedScope::Household)
+                .put_discover_taste(&alice, "{\"v\":1}", None, SeedScope::Household)
                 .await
                 .unwrap();
             store
-                .put_discover_taste(&alice, "{\"v\":2}", SeedScope::Own)
+                .put_discover_taste(&alice, "{\"v\":2}", Some("{\"p\":2}"), SeedScope::Own)
                 .await
                 .unwrap();
             store
-                .put_discover_taste(&bob, "{}", SeedScope::Household)
+                .put_discover_taste(&bob, "{}", None, SeedScope::Household)
                 .await
                 .unwrap();
             let got = store.get_discover_taste(&alice).await.unwrap().unwrap();
             assert_eq!(got.taste_json, "{\"v\":2}", "{name}");
+            assert_eq!(got.profile_json.as_deref(), Some("{\"p\":2}"), "{name}");
             assert_eq!(got.seed_scope, SeedScope::Own, "{name}");
             assert!(got.computed_at <= Utc::now(), "{name}");
+            let bobs = store.get_discover_taste(&bob).await.unwrap().unwrap();
+            assert_eq!(bobs.profile_json, None, "{name}");
 
             store.forget_discover_subject(&alice).await.unwrap();
             assert_eq!(
@@ -2012,5 +2145,140 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// The pieces of every stored taste profile.
+    async fn taste_pieces(store: &LibraryStore) -> Vec<discover_taste_parts::Model> {
+        crate::test_support::uncapped(discover_taste_parts::Entity::find().all(store.db()))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_wide_taste_profile_is_stored_whole_in_pieces_under_every_profile() {
+        use crate::test_support::{sqlite, Profile};
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let alice = DiscoverSubject::User(1);
+            // Multi-byte text, so a piece boundary can fall inside a character.
+            let wide = "é\"".repeat(100_000);
+            store
+                .put_discover_taste(&alice, "{}", Some(&wide), SeedScope::Household)
+                .await
+                .unwrap();
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.profile_json.as_deref(), Some(wide.as_str()), "{name}");
+            assert!(taste_pieces(&store).await.len() > 1, "{name}: in pieces");
+
+            // A newer wide profile replaces the pieces, leaving only its own.
+            let newer = "n".repeat(300_000);
+            store
+                .put_discover_taste(&alice, "{}", Some(&newer), SeedScope::Own)
+                .await
+                .unwrap();
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(
+                taste.profile_json.as_deref(),
+                Some(newer.as_str()),
+                "{name}"
+            );
+            let versions: std::collections::BTreeSet<String> = taste_pieces(&store)
+                .await
+                .into_iter()
+                .map(|piece| piece.version)
+                .collect();
+            assert_eq!(versions.len(), 1, "{name}: the older pieces are dropped");
+
+            // A profile that fits one piece, and a taste without one, leave
+            // no pieces.
+            store
+                .put_discover_taste(&alice, "{}", Some("{\"small\":1}"), SeedScope::Own)
+                .await
+                .unwrap();
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(
+                taste.profile_json.as_deref(),
+                Some("{\"small\":1}"),
+                "{name}"
+            );
+            assert!(taste_pieces(&store).await.is_empty(), "{name}");
+            store
+                .put_discover_taste(&alice, "{}", Some(&wide), SeedScope::Own)
+                .await
+                .unwrap();
+            store
+                .put_discover_taste(&alice, "{}", None, SeedScope::Own)
+                .await
+                .unwrap();
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.profile_json, None, "{name}");
+            assert!(taste_pieces(&store).await.is_empty(), "{name}");
+
+            store
+                .put_discover_taste(&alice, "{}", Some(&wide), SeedScope::Own)
+                .await
+                .unwrap();
+            store.forget_discover_subject(&alice).await.unwrap();
+            assert!(store.get_discover_taste(&alice).await.unwrap().is_none());
+            assert!(
+                taste_pieces(&store).await.is_empty(),
+                "{name}: forgetting the subject drops its pieces"
+            );
+        }
+    }
+
+    /// A profile whose pieces are not all there reads as no profile rather
+    /// than as a cut one, pieces of a write that never named itself are
+    /// dropped by the next write, and another subject's pieces stay.
+    #[tokio::test]
+    async fn an_interrupted_taste_profile_write_is_never_read_and_is_cleaned_up() {
+        use crate::test_support::{sqlite, Profile};
+        let store = sqlite::memory(Profile::Minimum).await.into_store();
+        let alice = DiscoverSubject::User(1);
+        let bob = DiscoverSubject::User(2);
+        let wide = "x".repeat(20_000);
+        store
+            .put_discover_taste(&bob, "{}", Some(&wide), SeedScope::Own)
+            .await
+            .unwrap();
+        store
+            .put_discover_taste(&alice, "{\"v\":1}", Some(&wide), SeedScope::Own)
+            .await
+            .unwrap();
+        // A write that stopped after its pieces and before its row.
+        let orphan = discover_taste_parts::ActiveModel {
+            subject_key: Set(alice.key()),
+            version: Set("interrupted".into()),
+            seq: Set(0),
+            body: Set("half a profile".into()),
+        };
+        discover_taste_parts::Entity::insert(orphan)
+            .exec(store.db())
+            .await
+            .unwrap();
+        // The row still names the complete earlier write.
+        let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+        assert_eq!(taste.profile_json.as_deref(), Some(wide.as_str()));
+        // The next write drops the interrupted pieces.
+        store
+            .put_discover_taste(&alice, "{\"v\":2}", Some(&wide), SeedScope::Own)
+            .await
+            .unwrap();
+        let pieces = taste_pieces(&store).await;
+        assert!(pieces.iter().all(|piece| piece.version != "interrupted"));
+        assert!(pieces.iter().any(|piece| piece.subject_key == bob.key()));
+        // A piece lost under the row: the taste reads, its profile does not.
+        discover_taste_parts::Entity::delete_many()
+            .filter(discover_taste_parts::Column::SubjectKey.eq(alice.key()))
+            .filter(discover_taste_parts::Column::Seq.eq(1))
+            .exec(store.db())
+            .await
+            .unwrap();
+        let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+        assert_eq!(taste.taste_json, "{\"v\":2}");
+        assert_eq!(taste.profile_json, None);
+        let bobs = store.get_discover_taste(&bob).await.unwrap().unwrap();
+        assert_eq!(bobs.profile_json.as_deref(), Some(wide.as_str()));
     }
 }

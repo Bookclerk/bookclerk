@@ -42,6 +42,7 @@ pub mod discover_fetches;
 pub mod discover_request_queue;
 pub mod discover_store_call_hits;
 pub mod discover_store_calls;
+pub mod discover_taste_parts;
 pub mod discover_tastes;
 pub mod domain_events;
 pub mod edition_acquisitions;

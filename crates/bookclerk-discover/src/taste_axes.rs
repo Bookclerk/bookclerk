@@ -10,22 +10,18 @@
 //! works have in common and the person's other works lack ([`name_axes`]):
 //! a genre, a series, or a phrase their descriptions share.
 //!
-//! The axes are stored with the subject's taste
-//! ([`crate::stored_taste::StoredTaste`]) as their names and member works,
-//! not as vectors, so the cell stays small and the axes survive a change
-//! of model. A ranking scores candidates against every axis, and the taste
-//! radar of a book draws the same ones, so the chart explains the
-//! shelves. See `docs/internals/discovery.md`, *Taste axes*.
+//! This module finds the groups and names them. What is stored of them,
+//! with each axis's scale, is the taste's profile
+//! ([`crate::taste_profile::SemanticProfile`]): a ranking scores
+//! candidates against every axis of it, and the taste radar of a book
+//! draws the same ones, so the chart explains the shelves. See
+//! `docs/internals/discovery.md`, *Taste axes*.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
-use bookclerk_library::{DiscoverSubject, LibraryStore, VectorSpace, WorkRecord};
-use chrono::{DateTime, Utc};
+use bookclerk_library::WorkRecord;
 
-use crate::embed::bytes_to_vector;
-use crate::error::Result;
 use crate::precompute::BROAD_GENRES;
-use crate::stored_taste::StoredTaste;
 
 /// Most axes a taste has. More wedges than this are too thin to read on a
 /// radar or to touch on a phone.
@@ -122,68 +118,6 @@ const RECEPTION_WORDS: [&str; 16] = [
     "earphones",
 ];
 
-/// One work on a taste axis.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct AxisMember {
-    /// The work.
-    pub work_id: String,
-    /// How much it counts toward where the axis points.
-    pub weight: f64,
-}
-
-/// One axis of a taste, as it is stored.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TasteAxis {
-    /// What the axis's works have in common, for display: a genre, a
-    /// series, a phrase of their descriptions, or "Like " and a title.
-    pub name: String,
-    /// The works on the axis, heaviest first.
-    pub members: Vec<AxisMember>,
-    /// How close an ordinary book on offer sits to where the axis points
-    /// ([`ordinary_closeness`]): the cosine a book must pass to fit the
-    /// axis at all. `None` until the subject's candidates have vectors.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ordinary: Option<f32>,
-}
-
-/// The axes of one subject's stored taste.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StoredAxes {
-    /// When the taste was stored. A newer time means other axes.
-    pub computed_at: DateTime<Utc>,
-    /// The axes, the one with the most weight first; empty when fewer
-    /// than two of the taste's seed works have a vector.
-    pub axes: Vec<TasteAxis>,
-}
-
-/// The axes of `subject`'s stored taste.
-///
-/// Reads only what a candidate fetch or a ranking stored. A taste past its
-/// age is still read: axes a day old are better than none, and the next
-/// fetch replaces them.
-///
-/// # Returns
-///
-/// `None` when the subject has no stored taste this release can read.
-///
-/// # Errors
-///
-/// Returns the library read error.
-pub async fn stored_taste_axes(
-    library: &LibraryStore,
-    subject: &DiscoverSubject,
-) -> Result<Option<StoredAxes>> {
-    let Some(row) = library.get_discover_taste(subject).await? else {
-        return Ok(None);
-    };
-    Ok(
-        StoredTaste::decode(&row.taste_json).map(|taste| StoredAxes {
-            computed_at: row.computed_at,
-            axes: taste.scores.axes,
-        }),
-    )
-}
-
 /// `vector` scaled to length 1; `None` when it has no direction.
 fn unit(vector: &[f32]) -> Option<Vec<f32>> {
     let norm = vector
@@ -209,31 +143,27 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-/// Where an axis points: the weighted mean of its members' vectors, each
-/// first scaled to length 1 so a long vector counts no more than a short
-/// one. Not unit length itself.
+/// Where a group of works points: the weighted mean of their vectors,
+/// each first scaled to length 1 so a long vector counts no more than a
+/// short one. Not unit length itself.
 ///
 /// # Arguments
 ///
-/// * `members` - The works on the axis.
-/// * `vector_of` - The vector of a work in the space being read, when it
-///   has one. Members without one, or with a vector of another length
-///   than the first found, are left out.
+/// * `members` - Each work's weight and vector. Vectors of another
+///   length than the first, or of no length, are left out.
 ///
 /// # Returns
 ///
-/// `None` when no member has a vector.
-pub fn axis_centroid<'a>(
-    members: &[AxisMember],
-    vector_of: impl Fn(&str) -> Option<&'a [f32]>,
-) -> Option<Vec<f32>> {
+/// `None` when no member has a direction and a weight.
+#[must_use]
+pub fn axis_centroid(members: &[(f64, &[f32])]) -> Option<Vec<f32>> {
     let mut sum: Option<Vec<f64>> = None;
     let mut total = 0.0_f64;
-    for member in members {
-        let Some(vector) = vector_of(&member.work_id).and_then(unit) else {
+    for (weight, vector) in members {
+        let Some(vector) = unit(vector) else {
             continue;
         };
-        let weight = member.weight.max(0.0);
+        let weight = weight.max(0.0);
         match &mut sum {
             Some(acc) if acc.len() == vector.len() => {
                 for (into, x) in acc.iter_mut().zip(&vector) {
@@ -259,32 +189,22 @@ pub fn axis_centroid<'a>(
 /// close to a centroid would otherwise divide by nothing.
 const AXIS_MIN_BAND: f32 = 0.02;
 
-/// The band of a taste's only axis, which has no other works to be
-/// measured against: a book fits it in full as close as its own works and
-/// not at all this much further off. A first setting, not yet measured.
-const SOLO_AXIS_BAND: f32 = 0.15;
-
-/// How much the second and the third best axis of a book count beside its
-/// best: half, then a quarter. A fourth adds nothing.
-const AXIS_SHARES: [f32; 3] = [1.0, 0.5, 0.25];
-
 /// One axis as a book is measured against it.
 ///
 /// A model's vectors all point roughly the same way, so a cosine of 0.8
 /// says nothing by itself. An axis therefore carries its own scale: how
-/// close its own works sit to where it points, and how close an ordinary
-/// book on offer does. A book's fit is where it lands between the two.
+/// close its own works sit to where it points, and how close books that
+/// do not fit it do. A book's fit is where it lands between the two.
+/// The scale is measured once, when the taste's profile is built
+/// (`taste_profile`), and stored with it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AxisScale {
     /// Where the axis points ([`axis_centroid`]).
     pub centroid: Vec<f32>,
-    /// Weighted mean cosine of the axis's own works to `centroid`: a book
-    /// this close fits the axis in full.
+    /// The cosine at which a book fits the axis in full: how close the
+    /// axis's own works sit to it.
     pub near: f32,
-    /// The cosine at which a book does not fit the axis at all: how close
-    /// an ordinary book on offer sits ([`TasteAxis::ordinary`]). Until
-    /// that is known, the weighted mean cosine of the other axes' works
-    /// or, for a taste's only axis, a fixed band below `near`.
+    /// The cosine at which a book does not fit the axis at all.
     pub far: f32,
     /// How much the axis counts in a ranking beside the taste's other
     /// axes, above 0 and at most 1: the square root of its works' mean
@@ -303,8 +223,8 @@ impl AxisScale {
     }
 
     /// How well a book at cosine `closeness` to the axis fits it: 0 when it
-    /// is no closer than an ordinary book, 1 when it is as close as the
-    /// axis's own.
+    /// is no closer than a book that does not fit, 1 when it is as close
+    /// as the axis's own.
     #[must_use]
     pub fn fit(&self, closeness: f32) -> f32 {
         let band = (self.near - self.far).max(AXIS_MIN_BAND);
@@ -315,165 +235,29 @@ impl AxisScale {
             0.0
         }
     }
-
-    /// What a book at cosine `closeness` adds to a ranking: its
-    /// [`fit`](Self::fit) times the axis's `strength`.
-    #[must_use]
-    pub fn pull(&self, closeness: f32) -> f32 {
-        self.fit(closeness) * self.strength
-    }
-
-    /// The scale with `ordinary` as the cosine at which a book does not
-    /// fit, kept below `near` by the narrowest band.
-    #[must_use]
-    pub fn against(mut self, ordinary: f32) -> Self {
-        if ordinary.is_finite() {
-            self.far = ordinary.min(self.near - AXIS_MIN_BAND);
-        }
-        self
-    }
 }
 
-/// Fewest books on offer that say how close an ordinary book sits to an
-/// axis.
-pub const ORDINARY_MIN_BOOKS: usize = 12;
-
-/// The share of the books on offer that sit no closer to an axis than an
-/// "ordinary" book does: three quarters. Only the closest quarter fits an
-/// axis at all.
-const ORDINARY_SHARE: (usize, usize) = (3, 4);
-
-/// How close an ordinary book on offer sits to where an axis points.
+/// How well a book fits a whole taste, from its fit on each axis: its
+/// best one.
 ///
-/// Nearly every book of a kind sits within a narrow band of cosines to
-/// any centroid, well above the person's own unlike books, so a scale
-/// that starts at those calls nearly every book a fit. The scale starts
-/// instead where three quarters of the books on offer are left behind.
-///
-/// # Arguments
-///
-/// * `centroid` - Where the axis points ([`axis_centroid`]).
-/// * `offered` - The vectors of the books on offer, in the centroid's
-///   space; those of another length are left out.
+/// A taste is several leanings, and a book that suits one of them well is
+/// a good suggestion. Adding the fits of further axes was measured
+/// against this on the evaluation's tastes (`taste_eval`): with the best
+/// axis in full, the second at half and the third at a quarter, the ten
+/// best books were as relevant (NDCG 0.970 against 0.971), but a taste's
+/// small interest was among them in 58 of 100 tastes against 83, because
+/// a book that half fits two parts of the large interest then passes a
+/// book that fully fits the small one.
 ///
 /// # Returns
 ///
-/// The upper quartile of the books' cosines to `centroid`; `None` with
-/// fewer than [`ORDINARY_MIN_BOOKS`] of them.
-pub fn ordinary_closeness<'a>(
-    centroid: &[f32],
-    offered: impl IntoIterator<Item = &'a [f32]>,
-) -> Option<f32> {
-    let mut cosines: Vec<f32> = offered
-        .into_iter()
-        .filter(|vector| vector.len() == centroid.len())
-        .map(|vector| crate::embed::cosine(centroid, vector))
-        .filter(|cosine| cosine.is_finite())
-        .collect();
-    if cosines.len() < ORDINARY_MIN_BOOKS {
-        return None;
-    }
-    cosines.sort_by(f32::total_cmp);
-    let at = (cosines.len() * ORDINARY_SHARE.0 / ORDINARY_SHARE.1).min(cosines.len() - 1);
-    cosines.get(at).copied()
-}
-
-/// The mean weight of an axis's works; 0 for an axis without works.
-fn mean_weight(axis: &TasteAxis) -> f64 {
-    let total: f64 = axis.members.iter().map(|m| m.weight.max(0.0)).sum();
-    if axis.members.is_empty() {
-        0.0
-    } else {
-        total / count(axis.members.len())
-    }
-}
-
-/// The weighted mean cosine of `members`' vectors to `centroid`; `None`
-/// when none has a vector of its length or a weight.
-fn mean_closeness<'a>(
-    centroid: &[f32],
-    members: impl Iterator<Item = &'a AxisMember>,
-    vector_of: impl Fn(&str) -> Option<&'a [f32]>,
-) -> Option<f32> {
-    let mut sum = 0.0_f64;
-    let mut total = 0.0_f64;
-    for member in members {
-        let Some(vector) = vector_of(&member.work_id).filter(|v| v.len() == centroid.len()) else {
-            continue;
-        };
-        let weight = member.weight.max(0.0);
-        sum += weight * f64::from(crate::embed::cosine(centroid, vector));
-        total += weight;
-    }
-    // A mean of cosines, within -1..=1.
-    #[allow(clippy::cast_possible_truncation)]
-    (total > 0.0).then(|| (sum / total) as f32)
-}
-
-/// The scale of each axis in the space `vector_of` reads.
-///
-/// # Arguments
-///
-/// * `axes` - A taste's stored axes.
-/// * `vector_of` - The vector of a work, when it has one in that space.
-///
-/// # Returns
-///
-/// One entry for each axis, in order; `None` for an axis none of whose
-/// works has a vector.
-pub fn axis_scales<'a>(
-    axes: &'a [TasteAxis],
-    vector_of: impl Fn(&str) -> Option<&'a [f32]> + Copy,
-) -> Vec<Option<AxisScale>> {
-    let heaviest = axes.iter().map(mean_weight).fold(0.0_f64, f64::max);
-    axes.iter()
-        .enumerate()
-        .map(|(at, axis)| {
-            let centroid = axis_centroid(&axis.members, vector_of)?;
-            let near = mean_closeness(&centroid, axis.members.iter(), vector_of)?;
-            let others = axes
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != at)
-                .flat_map(|(_, other)| other.members.iter());
-            let far = mean_closeness(&centroid, others, vector_of)
-                .map_or(near - SOLO_AXIS_BAND, |far| far.min(near - AXIS_MIN_BAND));
-            // A share of the heaviest axis's weight, within 0..=1.
-            #[allow(clippy::cast_possible_truncation)]
-            let strength = if heaviest > 0.0 {
-                (mean_weight(axis) / heaviest).sqrt() as f32
-            } else {
-                1.0
-            };
-            let scale = AxisScale {
-                centroid,
-                near,
-                far,
-                strength,
-            };
-            Some(match axis.ordinary {
-                Some(ordinary) => scale.against(ordinary),
-                None => scale,
-            })
-        })
-        .collect()
-}
-
-/// How well a book fits a whole taste, from its fit on each axis: the best
-/// axis in full, the second at half and the third at a quarter, so a book
-/// near one axis ranks high and a book near several ranks higher.
-///
-/// # Returns
-///
-/// 0 to 1.75.
+/// 0 to 1.
 #[must_use]
 pub fn taste_fit(fits: impl IntoIterator<Item = f32>) -> f32 {
-    let mut fits: Vec<f32> = fits.into_iter().filter(|fit| fit.is_finite()).collect();
-    fits.sort_by(|a, b| b.total_cmp(a));
-    fits.iter()
-        .zip(AXIS_SHARES)
-        .map(|(fit, share)| fit.clamp(0.0, 1.0) * share)
-        .sum()
+    fits.into_iter()
+        .filter(|fit| fit.is_finite())
+        .map(|fit| fit.clamp(0.0, 1.0))
+        .fold(0.0, f32::max)
 }
 
 /// One seed work as it is grouped.
@@ -1192,161 +976,6 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
     names
 }
 
-/// Builds the axes of a taste from its seed works' weights.
-///
-/// # Arguments
-///
-/// * `library` - The library store.
-/// * `space` - The model's space whose stored work vectors are grouped.
-/// * `weights` - Each seed work and how much it counts.
-/// * `offered` - The vectors, in `space`, of the books on offer to the
-///   subject: each axis records how close an ordinary one sits
-///   ([`ordinary_closeness`]) when there are enough.
-///
-/// # Returns
-///
-/// The axes, the one with the most weight first (none when fewer than
-/// [`AXIS_MIN_WORKS`] seed works have a vector), and whether they are
-/// settled: at least half of the seed works had a vector. Axes that are
-/// not settled were built while the library was still being embedded and
-/// are built again by the next ranking.
-///
-/// # Errors
-///
-/// Returns the library read error.
-pub(crate) async fn build_axes(
-    library: &LibraryStore,
-    space: &VectorSpace,
-    weights: &BTreeMap<String, f64>,
-    offered: &[Vec<f32>],
-) -> Result<(Vec<TasteAxis>, bool)> {
-    let mut heaviest: Vec<(&String, f64)> = weights
-        .iter()
-        .filter(|(_, weight)| **weight > 0.0)
-        .map(|(id, weight)| (id, *weight))
-        .collect();
-    heaviest.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    heaviest.truncate(MAX_AXIS_SEEDS);
-    if heaviest.len() < MIN_TASTE_AXES * AXIS_MIN_WORKS {
-        return Ok((Vec::new(), true));
-    }
-    let wanted = heaviest.len();
-    let ids: Vec<String> = heaviest.iter().map(|(id, _)| (*id).clone()).collect();
-    let stored = library
-        .vectors(bookclerk_library::VECTOR_KIND_WORK, space, &ids)
-        .await?;
-    let seeds: Vec<AxisSeed> = heaviest
-        .into_iter()
-        .filter_map(|(id, weight)| {
-            Some(AxisSeed {
-                work_id: id.clone(),
-                weight,
-                vector: bytes_to_vector(stored.get(id)?),
-            })
-        })
-        .collect();
-    let settled = seeds.len() * 2 >= wanted;
-    let with_vector: Vec<String> = seeds.iter().map(|seed| seed.work_id.clone()).collect();
-    let works = library.works_by_ids(&with_vector).await?;
-    // A wished work is named from what its wish knows of the book.
-    let wished: HashMap<String, crate::embed::WishText> = library
-        .list_global_request_queue()
-        .await?
-        .iter()
-        .map(|entry| (entry.work_id.clone(), crate::embed::WishText::of(entry)))
-        .collect();
-    let books: Vec<AxisBook> = seeds
-        .iter()
-        .map(|seed| {
-            works
-                .get(&seed.work_id)
-                .map(|work| AxisBook::of_wished(work, wished.get(&seed.work_id), seed.weight))
-                .unwrap_or_default()
-        })
-        .collect();
-    // A work nothing is known of is embedded from its title and author
-    // alone. Such works sit together whatever they are about, so they
-    // are left out while the works something is known of are at least
-    // half of the taste.
-    let known: Vec<bool> = books.iter().map(AxisBook::says_something).collect();
-    let (seeds, books): (Vec<AxisSeed>, Vec<AxisBook>) =
-        if known.iter().filter(|known| **known).count() * 2 >= seeds.len() {
-            seeds
-                .into_iter()
-                .zip(books)
-                .zip(known)
-                .filter(|(_, known)| *known)
-                .map(|(pair, _)| pair)
-                .unzip()
-        } else {
-            (seeds, books)
-        };
-    let groups = cluster(&seeds);
-    if groups.is_empty() {
-        return Ok((Vec::new(), settled));
-    }
-    // A group is named after its first work when nothing else stands
-    // out: put the work nearest where the group points first.
-    let groups: Vec<Vec<usize>> = groups
-        .into_iter()
-        .map(|mut members| {
-            let of_group: Vec<AxisMember> = members
-                .iter()
-                .map(|m| AxisMember {
-                    work_id: seeds[*m].work_id.clone(),
-                    weight: seeds[*m].weight,
-                })
-                .collect();
-            let by_id: HashMap<&str, &[f32]> = members
-                .iter()
-                .map(|m| (seeds[*m].work_id.as_str(), seeds[*m].vector.as_slice()))
-                .collect();
-            if let Some(centre) = axis_centroid(&of_group, |id| by_id.get(id).copied()) {
-                let likeness = |m: &usize| crate::embed::cosine(&centre, &seeds[*m].vector);
-                if let Some(nearest) = (0..members.len()).max_by(|a, b| {
-                    likeness(&members[*a])
-                        .total_cmp(&likeness(&members[*b]))
-                        .then_with(|| b.cmp(a))
-                }) {
-                    members.swap(0, nearest);
-                }
-            }
-            members
-        })
-        .collect();
-    let names = name_axes(&groups, &books);
-    let vector_of: HashMap<&str, &[f32]> = seeds
-        .iter()
-        .map(|seed| (seed.work_id.as_str(), seed.vector.as_slice()))
-        .collect();
-    let axes = groups
-        .into_iter()
-        .zip(names)
-        .map(|(members, name)| {
-            let mut members: Vec<AxisMember> = members
-                .into_iter()
-                .map(|m| AxisMember {
-                    work_id: seeds[m].work_id.clone(),
-                    weight: seeds[m].weight,
-                })
-                .collect();
-            let ordinary = axis_centroid(&members, |id| vector_of.get(id).copied())
-                .and_then(|centre| ordinary_closeness(&centre, offered.iter().map(Vec::as_slice)));
-            members.sort_by(|a, b| {
-                b.weight
-                    .total_cmp(&a.weight)
-                    .then_with(|| a.work_id.cmp(&b.work_id))
-            });
-            TasteAxis {
-                name,
-                members,
-                ordinary,
-            }
-        })
-        .collect();
-    Ok((axes, settled))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1442,32 +1071,6 @@ mod tests {
         let groups = ids(&two, &cluster(&two));
         assert_eq!(groups.len(), 2, "{groups:?}");
         assert_eq!(groups.iter().flatten().count(), 7);
-    }
-
-    #[test]
-    fn a_taste_with_one_axis_is_measured_across_a_fixed_band() {
-        let axes = [TasteAxis {
-            name: "Only".into(),
-            members: vec![
-                AxisMember {
-                    work_id: "a".into(),
-                    weight: 1.0,
-                },
-                AxisMember {
-                    work_id: "b".into(),
-                    weight: 1.0,
-                },
-            ],
-            ordinary: None,
-        }];
-        let vectors: HashMap<&str, Vec<f32>> =
-            HashMap::from([("a", vec![1.0, 0.1, 0.0]), ("b", vec![1.0, -0.1, 0.0])]);
-        let scales = axis_scales(&axes, |id| vectors.get(id).map(Vec::as_slice));
-        let scale = scales[0].as_ref().unwrap();
-        assert!((scale.near - scale.far - SOLO_AXIS_BAND).abs() < 1e-6);
-        // As close as its own works: in full. At a right angle: not at all.
-        assert!((scale.fit(scale.near) - 1.0).abs() < 1e-6);
-        assert!(scale.fit(0.0).abs() < 1e-6);
     }
 
     #[test]
@@ -1720,30 +1323,15 @@ mod tests {
 
     #[test]
     fn a_centroid_is_the_weighted_mean_of_unit_vectors() {
-        let members = [
-            AxisMember {
-                work_id: "a".into(),
-                weight: 3.0,
-            },
-            AxisMember {
-                work_id: "b".into(),
-                weight: 1.0,
-            },
-            AxisMember {
-                work_id: "none".into(),
-                weight: 5.0,
-            },
-        ];
         let a = [2.0_f32, 0.0];
         let b = [0.0_f32, 0.5];
-        let centroid = axis_centroid(&members, |id| match id {
-            "a" => Some(&a[..]),
-            "b" => Some(&b[..]),
-            _ => None,
-        })
-        .unwrap();
+        let none = [0.0_f32, 0.0];
+        let other = [1.0_f32, 0.0, 0.0];
+        let members: [(f64, &[f32]); 4] = [(3.0, &a), (1.0, &b), (5.0, &none), (5.0, &other)];
+        let centroid = axis_centroid(&members).unwrap();
         assert_eq!(centroid, [0.75, 0.25], "length does not count, weight does");
-        assert!(axis_centroid(&members[2..], |_| None).is_none());
+        assert!(axis_centroid(&members[2..3]).is_none());
+        assert!(axis_centroid(&[]).is_none());
     }
 
     #[test]
@@ -1786,62 +1374,6 @@ mod tests {
             .map(|at| work(&format!("s{at}"), 1.0, 1, 0.0))
             .collect();
         assert_eq!(cluster(&same).len(), 1);
-    }
-
-    #[test]
-    fn an_ordinary_book_is_where_three_quarters_of_the_offer_is_left_behind() {
-        let centroid = [1.0_f32, 0.0];
-        // Cosines 0.00, 0.05, … 0.95 to the centroid.
-        let offered: Vec<Vec<f32>> = (0..20_u8)
-            .map(|at| {
-                let cosine = f32::from(at) * 0.05;
-                vec![cosine, (1.0 - cosine * cosine).sqrt()]
-            })
-            .collect();
-        let ordinary = ordinary_closeness(&centroid, offered.iter().map(Vec::as_slice)).unwrap();
-        assert!((ordinary - 0.75).abs() < 1e-5, "{ordinary}");
-        // Too few books, or books of another space, say nothing.
-        let few = offered
-            .iter()
-            .take(ORDINARY_MIN_BOOKS - 1)
-            .map(Vec::as_slice);
-        assert_eq!(ordinary_closeness(&centroid, few), None);
-        let other = [0.5_f32, 0.5, 0.5];
-        assert_eq!(
-            ordinary_closeness(&other, offered.iter().map(Vec::as_slice)),
-            None
-        );
-    }
-
-    #[test]
-    fn an_axis_of_wishes_pulls_harder_than_one_of_library_books() {
-        let axis = |name: &str, weight: f64, ordinary: Option<f32>| TasteAxis {
-            name: name.into(),
-            members: ["1", "2"]
-                .iter()
-                .map(|n| AxisMember {
-                    work_id: format!("{name}{n}"),
-                    weight,
-                })
-                .collect(),
-            ordinary,
-        };
-        let axes = [axis("w", 1.5, Some(0.6)), axis("h", 0.375, None)];
-        let w = [1.0_f32, 0.0];
-        let h = [0.0_f32, 1.0];
-        let scales = axis_scales(&axes, |id| {
-            Some(if id.starts_with('w') { &w[..] } else { &h[..] })
-        });
-        let wished = scales[0].as_ref().unwrap();
-        let held = scales[1].as_ref().unwrap();
-        assert_eq!((wished.strength, held.strength), (1.0, 0.5));
-        // The wished axis starts at its ordinary book, not at the other
-        // axis's works.
-        assert_eq!((wished.near, wished.far), (1.0, 0.6));
-        assert_eq!((held.near, held.far), (1.0, 0.0));
-        assert_eq!(wished.fit(0.6), 0.0);
-        assert!((wished.pull(0.8) - 0.5).abs() < 1e-5);
-        assert!((held.pull(0.8) - 0.4).abs() < 1e-5);
     }
 
     #[test]
@@ -1919,7 +1451,7 @@ mod tests {
 
     #[test]
     fn a_wished_work_is_named_from_what_its_wish_knows() {
-        let now = Utc::now();
+        let now = chrono::Utc::now();
         let work = WorkRecord {
             id: "w".into(),
             kind: "book".into(),
@@ -1962,63 +1494,41 @@ mod tests {
     }
 
     #[test]
-    fn a_fit_runs_from_the_other_axes_works_to_the_axis_own() {
-        let axis = |name: &str, ids: [&str; 2]| TasteAxis {
-            name: name.into(),
-            members: ids
-                .iter()
-                .map(|id| AxisMember {
-                    work_id: (*id).into(),
-                    weight: 1.0,
-                })
-                .collect(),
-            ordinary: None,
+    fn a_fit_runs_from_the_books_that_do_not_fit_to_the_axis_own() {
+        let scale = AxisScale {
+            centroid: vec![1.0, 0.0],
+            near: 1.0,
+            far: 0.0,
+            strength: 1.0,
         };
-        let axes = [
-            axis("x", ["x1", "x2"]),
-            axis("y", ["y1", "y2"]),
-            axis("gone", ["g1", "g2"]),
-        ];
-        let x = [1.0_f32, 0.0];
-        let y = [0.0_f32, 1.0];
-        let scales = axis_scales(&axes, |id| match id {
-            "x1" | "x2" => Some(&x[..]),
-            "y1" | "y2" => Some(&y[..]),
-            _ => None,
-        });
-        assert!(scales[2].is_none(), "no work of the axis has a vector");
-        let scale = scales[0].as_ref().unwrap();
-        assert_eq!((scale.near, scale.far), (1.0, 0.0));
-        assert_eq!(scale.fit(scale.closeness(&x).unwrap()), 1.0);
-        assert_eq!(scale.fit(scale.closeness(&y).unwrap()), 0.0);
+        assert_eq!(scale.fit(scale.closeness(&[1.0, 0.0]).unwrap()), 1.0);
+        assert_eq!(scale.fit(scale.closeness(&[0.0, 1.0]).unwrap()), 0.0);
         let between = scale.fit(scale.closeness(&[1.0, 1.0]).unwrap());
         assert!((between - 0.707).abs() < 0.01, "{between}");
         assert_eq!(scale.fit(-0.5), 0.0, "never below nothing");
+        assert_eq!(scale.fit(f32::NAN), 0.0);
         assert_eq!(scale.closeness(&[1.0, 0.0, 0.0]), None);
-        // Works equally close to both ends still give a band to measure in.
+        // Ends that meet still give a band to measure in.
         let flat = AxisScale {
             centroid: vec![1.0, 0.0],
             near: 0.8,
             far: 0.8,
             strength: 0.5,
         };
-        assert_eq!(flat.pull(0.9), 0.5, "a weaker axis pulls less");
-        assert!((flat.clone().against(0.5).fit(0.65) - 0.5).abs() < 1e-5);
-        assert!(
-            (flat.clone().against(0.95).far - 0.78).abs() < 1e-5,
-            "kept below near"
-        );
         assert_eq!(flat.fit(0.8), 0.0);
         assert_eq!(flat.fit(0.9), 1.0);
     }
 
     #[test]
-    fn a_book_near_several_axes_fits_better_than_a_book_near_one() {
-        assert_eq!(taste_fit([0.2, 1.0, 0.0]), 1.1);
+    fn a_book_fits_a_taste_as_well_as_its_best_axis() {
+        assert_eq!(taste_fit([0.2, 1.0, 0.0]), 1.0);
         assert_eq!(taste_fit([1.0]), 1.0);
-        assert_eq!(taste_fit([1.0, 1.0, 1.0, 1.0, 1.0]), 1.75);
+        assert_eq!(taste_fit([1.0, 1.0, 1.0, 1.0, 1.0]), 1.0);
         assert_eq!(taste_fit([]), 0.0);
-        assert!(taste_fit([0.8, 0.8]) > taste_fit([1.0]));
+        assert_eq!(taste_fit([f32::NAN, 0.4, 7.0]), 1.0);
+        // The best axis decides: fitting two halfway does not pass
+        // fitting one in full.
+        assert!(taste_fit([0.8, 0.8]) < taste_fit([1.0]));
     }
 
     /// A book with `genres`, in `series`, described by `description`.

@@ -29174,7 +29174,7 @@
           "Discover"
         ],
         "summary": "Places one book on the caller's taste radar.",
-        "description": "The axes are the caller's taste: their books and open wishes, grouped\nby meaning as the library's embedding model reads them. Each axis says\nhow close the book lands to where its works point, and names the\nnearest of them.\nSend `work_id` for a library work, or what is known of a store title.",
+        "description": "The axes are the caller's taste profile: their books and open wishes,\ngrouped by meaning as the library's embedding model reads them. Each\naxis says how well the book fits it and names the nearest of its\nworks the caller may see. A book scores the same here as on the\ncaller's shelves for one `profile_revision`.\nSend `work_id` for a library work, or what is known of a store title.",
         "operationId": "taste_radar",
         "requestBody": {
           "content": {
@@ -56354,6 +56354,15 @@
           }
         }
       },
+      "AxisProvenance": {
+        "type": "string",
+        "description": "Whose works make an axis.",
+        "enum": [
+          "own",
+          "library",
+          "mixed"
+        ]
+      },
       "BadBookAction": {
         "type": "string",
         "description": "How to handle acquire failures (`BadBook` setting).",
@@ -61577,6 +61586,18 @@
             "minimum": 0
           }
         }
+      },
+      "Evidence": {
+        "type": "string",
+        "description": "What a work on a taste is evidence of. Kept on every member so a\nreader can tell a book someone finished from one that only sits in the\nhousehold's library.",
+        "enum": [
+          "finished",
+          "rated",
+          "listened",
+          "held",
+          "wished",
+          "household"
+        ]
       },
       "ExplicitContent": {
         "type": "string",
@@ -72758,44 +72779,56 @@
         "type": "object",
         "description": "One axis of a radar, with the book placed on it.",
         "required": [
+          "id",
           "name",
           "score",
           "books",
+          "provenance",
           "examples"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "description": "What identifies the axis in the caller's profile, and across\nrevisions of it while the work at its middle stays.",
+            "example": "ax_3f9c1d2e4a"
+          },
           "name": {
             "type": "string",
-            "description": "What the axis's works have in common and the caller's other works\nlack: a genre, a series, a phrase their descriptions share, or\n\"Like\" and the title of the work at its middle.",
+            "description": "What the axis's works have in common and the caller's other works\nlack: a genre, a series, a phrase their descriptions share, or\n\"Like\" and the title of the work at its middle. A caller who may\nnot see that work gets a name that does not carry its title.",
             "example": "Science Fiction"
           },
           "score": {
             "type": "number",
             "format": "float",
-            "description": "How close the book lands to where the axis points, 0 to 1: 0 is no\ncloser than the caller's works on their other axes, 1 is as close\nas the axis's own works.",
+            "description": "How well the book fits the axis, 0 to 1: 0 is no closer than\nbooks that have nothing to do with it, 1 as close as the axis's\nown works sit to each other. A low score says little similarity\nwas found, not that the caller would dislike the book.",
             "example": 0.72
           },
           "books": {
             "type": "integer",
-            "description": "How many of the caller's books and wishes make the axis.",
+            "description": "How many books and wishes make the axis.",
             "example": 9,
             "minimum": 0
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/AxisProvenance",
+            "description": "Whose works make the axis."
           },
           "examples": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/RadarExample"
             },
-            "description": "The works of the axis nearest the book asked about, nearest\nfirst, without that book itself."
+            "description": "The works of the axis nearest the book asked about that the\ncaller may see, nearest first, without that book itself."
           }
         }
       },
       "RadarExample": {
         "type": "object",
-        "description": "One of the caller's own books or wishes on an axis.",
+        "description": "One of the works on an axis.",
         "required": [
           "work_id",
-          "title"
+          "title",
+          "evidence"
         ],
         "properties": {
           "work_id": {
@@ -72807,6 +72840,13 @@
             "type": "string",
             "description": "Its display title.",
             "example": "The Dispossessed"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "description": "Why the work is part of the caller's taste. `household` alone\nmarks a work that is the library's and not the caller's own."
           }
         }
       },
@@ -72871,7 +72911,8 @@
           "ready",
           "no_model",
           "embedding",
-          "no_taste"
+          "no_taste",
+          "rebuilding"
         ]
       },
       "RankedQueueEntry": {
@@ -76220,12 +76261,26 @@
         "description": "Answer of `POST /api/discover/taste/radar`.",
         "required": [
           "state",
+          "calibrated",
           "axes"
         ],
         "properties": {
           "state": {
             "$ref": "#/components/schemas/RadarState",
             "description": "`ready` when `axes` places the book; otherwise why it is empty."
+          },
+          "profile_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The revision of the caller's taste profile the book was measured\nagainst. A book's scores are the same wherever they are shown\nwhile this stays; absent unless `state` is `ready`.",
+            "example": "9f2c4e6a8b0d1f35"
+          },
+          "calibrated": {
+            "type": "boolean",
+            "description": "Whether the profile's scales were measured against the reference\nbooks every library shares. While `false` they are measured\nagainst the caller's other works only and settle at the next\nranking.",
+            "example": true
           },
           "axes": {
             "type": "array",

@@ -5,15 +5,21 @@
 //! needs from it in one `discover_tastes` cell: the reader's languages,
 //! the liked authors, narrators, categories and series
 //! ([`TasteScores`]), the seed works whose embeddings make the centroid,
-//! the taste's axes ([`crate::taste_axes`]), and the shelf context
-//! ([`ShelfTaste`]). A ranking then reads that cell
+//! and the shelf context ([`ShelfTaste`]). A ranking then reads that cell
 //! instead of the whole library, so its cost follows the subject's
 //! candidates, not the library's size.
 //!
-//! The cell is capped like a stored feed: the database plugins refuse a
-//! cell or result over 256 KiB, so a taste whose JSON would be larger
-//! keeps only its heaviest entries ([`StoredTaste::encode`]). Entries that
-//! are cut carry the least weight, so they move a score the least.
+//! The cell is the compact ranking context and is capped like a stored
+//! feed: the database plugins refuse a cell or result over 256 KiB, so a
+//! taste whose JSON would be larger keeps only its heaviest entries
+//! ([`StoredTaste::encode`]). Entries that are cut carry the least weight,
+//! so they move a score the least.
+//!
+//! The taste's profile ([`crate::taste_profile::SemanticProfile`]: its
+//! axes, their works and their scales) is not part of that cell and is
+//! never cut. It is stored whole beside it, in pieces when the database's
+//! statements are small, and the row names the pieces only once all are
+//! in (`LibraryStore::put_discover_taste`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -22,13 +28,13 @@ use chrono::{DateTime, Duration, Utc};
 use crate::precompute::SubjectTaste;
 use crate::recommend::{build_taste_scores, reader_languages, shelf_taste, TasteScores};
 use crate::shelves::ShelfTaste;
-use crate::taste_axes::{AXIS_MIN_WORKS, MIN_TASTE_AXES};
+use crate::taste_profile::SemanticProfile;
 
 /// Format of the stored taste this release writes and reads.
 ///
 /// A stored taste with another format does not decode, counts as missing
 /// and is loaded from the library again.
-pub const STORED_TASTE_FORMAT: u32 = 2;
+pub const STORED_TASTE_FORMAT: u32 = 3;
 
 /// Most bytes a stored taste's JSON may take once escaped as a JSON string.
 ///
@@ -78,17 +84,11 @@ pub(crate) struct StoredTaste {
     /// Shelf titles and placement context, wish titles and linked stores
     /// included.
     pub(crate) shelf: ShelfTaste,
-    /// The model space ([`space_key`]) whose vectors the taste's axes were
-    /// looked for in, whether or not any were found; `None` when it was
-    /// stored without a model. A ranking that reads another model's space
-    /// loads the taste again, so the axes follow the model.
-    #[serde(default)]
-    pub(crate) axes_space: Option<String>,
-}
-
-/// One line that names `space`: its model, revision and language packs.
-pub(crate) fn space_key(space: &bookclerk_library::VectorSpace) -> String {
-    format!("{}@{}+{}", space.model, space.revision, space.packs)
+    /// The taste's profile, stored beside the cell and joined when the
+    /// taste is read ([`Self::read`]); `None` when the taste was stored
+    /// without a model, or the profile does not read whole.
+    #[serde(skip)]
+    pub(crate) profile: Option<SemanticProfile>,
 }
 
 impl StoredTaste {
@@ -107,16 +107,40 @@ impl StoredTaste {
             languages: reader_languages(&taste.books).into_iter().collect(),
             scores,
             shelf,
-            axes_space: None,
+            profile: None,
         }
     }
 
-    /// Whether the taste's axes are the ones a ranking in `space` reads:
-    /// always for the stand-in, whose vectors are not grouped, and
-    /// otherwise when they were looked for in `space`.
-    pub(crate) fn axes_serve(&self, space: &bookclerk_library::VectorSpace) -> bool {
+    /// Whether a ranking in `space` can use this taste as it is.
+    ///
+    /// Always for the stand-in, whose vectors are not grouped. For a
+    /// model's space: when the profile is of that space, was built once
+    /// most seed works had a vector, and is calibrated against the
+    /// reference corpus (or `can_calibrate` is false: this node has no
+    /// model to embed the corpus with, so waiting would not help).
+    /// Otherwise the taste is built again.
+    pub(crate) fn serves(
+        &self,
+        space: &bookclerk_library::VectorSpace,
+        can_calibrate: bool,
+    ) -> bool {
         crate::embed::is_stand_in(space)
-            || self.axes_space.as_deref() == Some(space_key(space).as_str())
+            || self.profile.as_ref().is_some_and(|profile| {
+                profile.serves(space)
+                    && profile.is_settled()
+                    && (profile.is_calibrated() || !can_calibrate)
+            })
+    }
+
+    /// The stored taste of `row`: its cell with its profile joined.
+    /// `None` when the cell is not this release's format.
+    pub(crate) fn read(row: &bookclerk_library::StoredDiscoverTaste) -> Option<Self> {
+        let mut taste = Self::decode(&row.taste_json)?;
+        taste.profile = row
+            .profile_json
+            .as_deref()
+            .and_then(SemanticProfile::decode);
+        Some(taste)
     }
 
     /// The reader's languages, as ranking filters them.
@@ -173,15 +197,13 @@ impl StoredTaste {
             self.shelf.wish_titles.len(),
         ]
         .into_iter()
-        .chain(self.scores.axes.iter().map(|axis| axis.members.len()))
         .max()
         .unwrap_or(0)
     }
 
     /// Keeps at most `keep` entries of every cuttable map and set: the
     /// heaviest by weight (series by owned and listened titles), ties and
-    /// unweighted entries by key; the first `keep` wish titles; and the
-    /// `keep` heaviest works of each axis.
+    /// unweighted entries by key; and the first `keep` wish titles.
     fn keep_heaviest(&mut self, keep: usize) {
         keep_top(&mut self.scores.liked_authors, keep, |w| *w);
         keep_top(&mut self.scores.liked_narrators, keep, |w| *w);
@@ -198,18 +220,6 @@ impl StoredTaste {
             .into_iter()
             .take(keep)
             .collect();
-        // Members are stored heaviest first. An axis cut below a leaning
-        // goes, and with too few axes left the taste has none: a ranking
-        // then measures against the seed works' one centroid.
-        for axis in &mut self.scores.axes {
-            axis.members.truncate(keep);
-        }
-        self.scores
-            .axes
-            .retain(|axis| axis.members.len() >= AXIS_MIN_WORKS);
-        if self.scores.axes.len() < MIN_TASTE_AXES {
-            self.scores.axes.clear();
-        }
     }
 }
 
@@ -271,40 +281,84 @@ mod tests {
     }
 
     #[test]
-    fn axes_are_cut_to_their_heaviest_works_and_go_when_too_few_are_left() {
-        use crate::taste_axes::{AxisMember, TasteAxis};
-        let axis = |name: &str, works: usize| TasteAxis {
-            name: name.into(),
-            members: (0..works)
-                .map(|i| AxisMember {
-                    work_id: format!("{name}-{i}"),
-                    weight: 9.0 - f64::from(u32::try_from(i).unwrap()),
+    fn the_profile_is_not_part_of_the_cell_and_is_never_cut_with_it() {
+        use crate::taste_profile::{AxisDraft, ProfileMember, SeedCoverage};
+        let space = bookclerk_library::VectorSpace {
+            model: "@embedder/test".into(),
+            revision: "r1".into(),
+            packs: String::new(),
+        };
+        let vectors: Vec<Vec<f32>> = (0..300_u16)
+            .map(|i| vec![1.0, f32::from(i) * 0.001, 0.0])
+            .collect();
+        let draft = AxisDraft {
+            name: "Wide".into(),
+            named_after: None,
+            members: vectors
+                .iter()
+                .enumerate()
+                .map(|(i, vector)| {
+                    (
+                        ProfileMember {
+                            work_id: format!("axis-work-{i:04}"),
+                            weight: 1.0,
+                            evidence: Vec::new(),
+                        },
+                        vector.as_slice(),
+                    )
                 })
                 .collect(),
-            ordinary: None,
         };
-        let mut taste = wide(1);
-        taste.scores.axes = vec![axis("a", 8), axis("b", 4), axis("c", 3), axis("d", 2)];
-        assert_eq!(taste.largest_part(), 8);
-        taste.keep_heaviest(3);
-        let kept: Vec<(&str, usize)> = taste
-            .scores
-            .axes
-            .iter()
-            .map(|a| (a.name.as_str(), a.members.len()))
-            .collect();
-        assert_eq!(kept, [("a", 3), ("b", 3), ("c", 3), ("d", 2)]);
-        assert_eq!(taste.scores.axes[0].members[2].work_id, "a-2");
-        // Under two works an axis is no leaning, and no taste has one axis.
-        taste.keep_heaviest(1);
-        assert!(taste.scores.axes.is_empty());
-        // A cell that names no axes reads as a taste without them.
-        let json = serde_json::to_string(&wide(1))
-            .unwrap()
-            .replace(",\"axes\":[]", "")
-            .replace(",\"axes_space\":null", "");
-        assert!(!json.contains("axes"));
-        assert_eq!(StoredTaste::decode(&json), Some(wide(1)));
+        let profile = SemanticProfile::assemble(
+            &space,
+            vec![draft],
+            Vec::new(),
+            None,
+            SeedCoverage {
+                wanted: 300,
+                with_vector: 300,
+            },
+        );
+        let mut taste = wide(500);
+        taste.profile = Some(profile.clone());
+        // A budget that cuts the cell to a few entries leaves the profile
+        // with every work.
+        let d1 = taste_budget(bookclerk_plugin_abi::D1_MAX_PAYLOAD_BYTES);
+        let json = taste.encode(d1).unwrap();
+        assert!(
+            !json.contains("axis-work-0000"),
+            "the profile is not in the cell"
+        );
+        assert!(taste.scores.liked_authors.len() < 500);
+        assert_eq!(taste.profile.as_ref().unwrap().axes[0].members.len(), 300);
+        let row = bookclerk_library::StoredDiscoverTaste {
+            taste_json: json,
+            seed_scope: bookclerk_library::SeedScope::Own,
+            computed_at: Utc::now(),
+            profile_json: Some(profile.encode().unwrap()),
+        };
+        let back = StoredTaste::read(&row).unwrap();
+        assert_eq!(back.profile, Some(profile));
+        // A profile that does not read whole is none, and the taste is
+        // then not served in a model's space.
+        let torn = bookclerk_library::StoredDiscoverTaste {
+            profile_json: row
+                .profile_json
+                .as_ref()
+                .map(|json| json[..200].to_string()),
+            ..row.clone()
+        };
+        let without = StoredTaste::read(&torn).unwrap();
+        assert_eq!(without.profile, None);
+        assert!(!without.serves(&space, true));
+        assert!(back.serves(&space, false));
+        assert!(!back.serves(&space, true), "not calibrated yet");
+        assert!(without.serves(&crate::embed::stand_in_space(), true));
+        let other = bookclerk_library::VectorSpace {
+            revision: "r2".into(),
+            ..space
+        };
+        assert!(!back.serves(&other, false));
     }
 
     #[test]

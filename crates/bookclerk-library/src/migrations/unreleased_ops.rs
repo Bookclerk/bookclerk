@@ -731,12 +731,34 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // One subject's stored taste: what their books, listening and wishes say
     // they like, written by each candidate fetch and read by each ranking,
     // so a ranking never reads the whole library. Derived data.
+    // `taste_json` is the compact ranking context. The taste profile (the
+    // axes, their works and their calibration) is stored whole beside it:
+    // in `profile_json` when it fits one piece, otherwise in
+    // `discover_taste_parts` pieces under the write id `profile_version`
+    // names, `profile_parts` of them.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_tastes (
         subject_key TEXT PRIMARY KEY NOT NULL,
         taste_json TEXT NOT NULL,
         seed_scope TEXT NOT NULL,
-        computed_at TEXT NOT NULL
+        computed_at TEXT NOT NULL,
+        profile_json TEXT NOT NULL DEFAULT '',
+        profile_version TEXT,
+        profile_parts INTEGER
+    )",
+    ),
+    // A taste profile too wide for one statement or cell of the database
+    // plugin, cut into pieces joined again in `seq` order. The pieces go in
+    // first under a new `version`; the subject's `discover_tastes` row then
+    // names that version and its piece count, so a profile is read whole or
+    // not at all, and pieces no row names are dropped after each write.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_parts (
+        subject_key TEXT NOT NULL,
+        version TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (subject_key, version, seq)
     )",
     ),
     MigrationOp::Schema(

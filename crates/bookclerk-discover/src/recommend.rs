@@ -27,7 +27,7 @@ use crate::identity::{
 use crate::purchase::{
     purchase_hints_for, seed_purchase_hint, seed_source_is_trusted, PurchaseHint,
 };
-use crate::taste_axes::{axis_scales, ordinary_closeness, taste_fit, AxisScale, TasteAxis};
+use crate::taste_profile::SemanticProfile;
 
 /// Per open wish on the global queue. Large enough that multi-user demand
 /// dominates typical local taste scores (~1–25) while recommend signals still
@@ -611,6 +611,7 @@ async fn recommend_all(
         registry,
         &reader_languages(books),
         build_taste_scores(books, &TasteWeights::new(), &listening),
+        None,
         candidates,
         opts,
     )
@@ -678,6 +679,9 @@ pub(crate) fn owned_identity_sets(
 ///   language are dropped.
 /// * `scores` - What the taste likes ([`build_taste_scores`] of the
 ///   subject's books, weights and listening).
+/// * `semantic` - The taste's stored profile, when it has one: candidates
+///   are measured against its axes as they stand
+///   ([`SemanticProfile::fit`]), whatever else is ranked beside them.
 /// * `candidates` - Unowned storefront candidates, already merged by identity;
 ///   those for a work the library holds are dropped here
 ///   ([`retain_unowned_works`]).
@@ -695,12 +699,13 @@ pub(crate) async fn rank_candidates(
     registry: &SourceRegistry,
     languages: &HashSet<String>,
     scores: TasteScores,
+    semantic: Option<SemanticProfile>,
     candidates: Vec<crate::candidates::StorefrontCandidate>,
     opts: &RecommendOptions,
 ) -> Result<Vec<Recommendation>> {
     let candidates = retain_reader_languages(candidates, languages);
     let candidates = retain_unowned_works(library, candidates).await?;
-    let profile = TasteProfile::from_scores(library, scores, opts).await?;
+    let profile = TasteProfile::from_scores(library, scores, semantic, opts).await?;
     let queue = library.list_global_request_queue().await?;
     let candidate_texts: Vec<String> = candidates.iter().map(candidate_text).collect();
     let queue_texts: Vec<String> = queue.iter().map(queue_entry_text).collect();
@@ -933,11 +938,6 @@ pub(crate) struct TasteScores {
     pub(crate) series_affinity: HashMap<String, SeriesAffinity>,
     /// Works whose stored embeddings make up the seed centroid.
     pub(crate) seed_work_ids: std::collections::BTreeSet<String>,
-    /// The taste's axes: its seed works and wishes grouped by meaning.
-    /// Empty until a taste is stored with a model's vectors, and for a
-    /// taste with too few works that sit together.
-    #[serde(default)]
-    pub(crate) axes: Vec<crate::taste_axes::TasteAxis>,
 }
 
 /// Weighted author/narrator/category likes, series affinity, and optional embedding centroid.
@@ -952,72 +952,38 @@ struct TasteProfile {
     series_affinity: HashMap<String, SeriesAffinity>,
     /// Mean embedding of seed works when embeddings are available.
     seed_centroid: Option<Vec<f32>>,
-    /// The taste's axes with their scales in a model's space; empty when
-    /// the taste has none stored, the space is the stand-in's, or none of
-    /// their works has a vector there.
-    axes: Vec<AxisScale>,
+    /// The taste's stored profile, when it has axes and this ranking can
+    /// measure against them: similarity is on, the space is a model's
+    /// (hash vectors do not group by meaning) and it is the profile's.
+    /// Otherwise the ranking measures against the one seed centroid.
+    semantic: Option<SemanticProfile>,
 }
 
 impl TasteProfile {
     /// The profile of `scores`, with the centroid of their seed works'
-    /// stored embeddings.
+    /// stored embeddings and the taste's stored `semantic` profile.
     async fn from_scores(
         library: &LibraryStore,
         scores: TasteScores,
+        semantic: Option<SemanticProfile>,
         opts: &RecommendOptions,
     ) -> Result<Self> {
         let seed_centroid = seed_embedding_centroid(library, &scores.seed_work_ids, opts).await?;
-        let axes = stored_axis_scales(library, &scores.axes, opts).await?;
+        let semantic = semantic.filter(|semantic| {
+            opts.embeddings_enabled
+                && !is_stand_in(&opts.vectors.space)
+                && !semantic.axes.is_empty()
+                && semantic.serves(&opts.vectors.space)
+        });
         Ok(Self {
             liked_authors: scores.liked_authors,
             liked_narrators: scores.liked_narrators,
             liked_categories: scores.liked_categories,
             series_affinity: scores.series_affinity,
             seed_centroid,
-            axes,
+            semantic,
         })
     }
-}
-
-/// The scales of a taste's stored `axes` in the space `opts` names.
-///
-/// # Returns
-///
-/// Empty when similarity is off, the space is the stand-in's (hash vectors
-/// do not group by meaning), or no axis has a work with a vector there;
-/// the ranking then measures against the one seed centroid.
-///
-/// # Errors
-///
-/// Returns the library read error.
-async fn stored_axis_scales(
-    library: &LibraryStore,
-    axes: &[TasteAxis],
-    opts: &RecommendOptions,
-) -> Result<Vec<AxisScale>> {
-    if !opts.embeddings_enabled || axes.is_empty() || is_stand_in(&opts.vectors.space) {
-        return Ok(Vec::new());
-    }
-    let ids: Vec<String> = axes
-        .iter()
-        .flat_map(|axis| axis.members.iter().map(|member| member.work_id.clone()))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let vectors: HashMap<String, Vec<f32>> = library
-        .vectors(
-            bookclerk_library::VECTOR_KIND_WORK,
-            &opts.vectors.space,
-            &ids,
-        )
-        .await?
-        .iter()
-        .map(|(id, bytes)| (id.clone(), bytes_to_vector(bytes)))
-        .collect();
-    Ok(axis_scales(axes, |id| vectors.get(id).map(Vec::as_slice))
-        .into_iter()
-        .flatten()
-        .collect())
 }
 
 /// How the reason of a title ranked up for sitting near the taste's seed
@@ -1087,7 +1053,13 @@ async fn build_taste_profile(
     listening: &[ListeningSignal],
     opts: &RecommendOptions,
 ) -> Result<TasteProfile> {
-    TasteProfile::from_scores(library, build_taste_scores(books, weights, listening), opts).await
+    TasteProfile::from_scores(
+        library,
+        build_taste_scores(books, weights, listening),
+        None,
+        opts,
+    )
+    .await
 }
 
 /// Accumulates liked people/categories, series affinity and the seed works
@@ -1160,7 +1132,6 @@ pub(crate) fn build_taste_scores(
         liked_categories,
         series_affinity,
         seed_work_ids,
-        axes: Vec::new(),
     }
 }
 
@@ -1246,12 +1217,13 @@ const MODEL_MAX_STANDING: f32 = 3.0;
 /// Points per standard deviation above the mean.
 const MODEL_STANDING_WEIGHT: f64 = 2.5;
 
-/// Least fit to a taste's axes ([`taste_fit`]) for a text to count as
-/// similar: a quarter of the way from an ordinary book to an axis's own.
+/// Least fit to a taste's axes ([`crate::taste_axes::taste_fit`]) for a
+/// text to count as similar: a quarter of the way from a book that does
+/// not fit to an axis's own.
 const AXIS_MIN_FIT: f32 = 0.25;
 
-/// Points for a text that lands as close to one axis as the axis's own
-/// books. A text close to several axes earns up to 1.75 times this.
+/// Points for a text that lands as close to an axis as the axis's own
+/// books, on the taste's strongest axis.
 const AXIS_FIT_WEIGHT: f64 = 6.0;
 
 /// Longest one ranking spends embedding texts that have no stored vector;
@@ -1268,13 +1240,15 @@ const TEXT_EMBED_BUDGET: std::time::Duration = std::time::Duration::from_secs(45
 /// stand-in's hash vectors are near zero unless texts share words, and
 /// keep their fixed threshold.
 ///
-/// A taste with axes ([`crate::taste_axes`]) is not one direction, so its
-/// texts are measured against every axis instead: each axis carries its
-/// own scale, from where an ordinary text of the ranking sits to the
-/// axis's own books ([`AxisScale::fit`]), an axis of wishes or finished
-/// books counts for more than one of books only in the library
-/// ([`AxisScale::pull`]), and a text's fits add up ([`taste_fit`]), so a
-/// text near one axis scores and a text near several scores more.
+/// A taste with a profile ([`crate::taste_profile`]) is not one direction,
+/// so its texts are measured against every axis of the profile instead:
+/// each axis carries the scale stored with it, an axis of wishes or
+/// finished books counts for more than one of books only in the library,
+/// and a text scores by the axis it fits best
+/// ([`crate::taste_axes::taste_fit`]). Nothing of
+/// that depends on the other texts of the ranking: a text's fit is the
+/// same in a ranking of ten as in one of a thousand, and the same the
+/// radar and the search read.
 struct TasteSimilarity {
     /// Fit to the taste's axes and cosine to the closest axis, by
     /// [`text_hash`]; empty for a taste without axes.
@@ -1313,7 +1287,8 @@ impl TasteSimilarity {
         opts: &RecommendOptions,
         texts: &[String],
     ) -> Result<Self> {
-        if !opts.embeddings_enabled || (profile.seed_centroid.is_none() && profile.axes.is_empty())
+        if !opts.embeddings_enabled
+            || (profile.seed_centroid.is_none() && profile.semantic.is_none())
         {
             return Ok(Self::none());
         }
@@ -1334,37 +1309,15 @@ impl TasteSimilarity {
             None => text_vectors(library, space, None, texts, None).await?,
         };
         let stand_in = is_stand_in(space);
-        if !profile.axes.is_empty() && !stand_in {
-            // Each axis is measured from where the texts of this ranking
-            // ordinarily sit, when there are enough of them to say.
-            let axes: Vec<AxisScale> = profile
-                .axes
-                .iter()
-                .map(|axis| {
-                    let offered = vectors.values().map(Vec::as_slice);
-                    match ordinary_closeness(&axis.centroid, offered) {
-                        Some(ordinary) => axis.clone().against(ordinary),
-                        None => axis.clone(),
-                    }
-                })
-                .collect();
+        if let Some(semantic) = profile.semantic.as_ref().filter(|_| !stand_in) {
             let fits = vectors
                 .into_iter()
                 .filter_map(|(hash, vector)| {
-                    let closeness: Vec<(f32, f32)> = axes
-                        .iter()
-                        .filter_map(|axis| {
-                            let closeness = axis.closeness(&vector)?;
-                            Some((axis.pull(closeness), closeness))
-                        })
-                        .collect();
-                    // The cosine shown is to the axis the text fits best.
-                    let (_, nearest) = closeness
-                        .iter()
-                        .copied()
-                        .max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))?;
-                    let fit = taste_fit(closeness.iter().map(|(fit, _)| *fit));
-                    Some((hash, (fit, nearest)))
+                    // A vector the profile cannot be compared with has no
+                    // fit, which is not a fit of nothing.
+                    let fit = semantic.fit(space, &vector).ok()?;
+                    let nearest = fit.nearest()?;
+                    Some((hash, (fit.aggregate, nearest)))
                 })
                 .collect();
             return Ok(Self {
@@ -2589,6 +2542,7 @@ mod tests {
             &SourceRegistry::new(),
             &reader_languages(&books),
             build_taste_scores(&books, &TasteWeights::new(), &[]),
+            None,
             vec![
                 candidate("audible", "B0AUDIBLE1", "Audible Pick"),
                 candidate("chirp", "chirp-42", "Chirp Pick"),
@@ -2656,6 +2610,7 @@ mod tests {
                     &SourceRegistry::new(),
                     &reader_languages(&books),
                     build_taste_scores(&books, &TasteWeights::new(), &[]),
+                    None,
                     pool(),
                     opts,
                 )
@@ -2947,7 +2902,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_taste_with_axes_ranks_by_every_axis_and_higher_for_several() {
+    async fn a_taste_with_axes_ranks_a_book_by_its_best_axis() {
         let library = bookclerk_plugin_database_sqlite::open_store_memory()
             .await
             .unwrap();
@@ -2979,12 +2934,6 @@ mod tests {
             .put_vectors(bookclerk_library::VECTOR_KIND_TEXT, &space, 4, &new)
             .await
             .unwrap();
-        let axis = |centroid: [f32; 4]| AxisScale {
-            centroid: centroid.to_vec(),
-            near: 1.0,
-            far: 0.0,
-            strength: 1.0,
-        };
         let profile = TasteProfile {
             liked_authors: HashMap::new(),
             liked_narrators: HashMap::new(),
@@ -2993,11 +2942,14 @@ mod tests {
             // A centroid between the axes, close to none of them: what the
             // axes replace.
             seed_centroid: Some(vec![1.0, 1.0, 1.0, 0.0]),
-            axes: vec![
-                axis([1.0, 0.0, 0.0, 0.0]),
-                axis([0.0, 1.0, 0.0, 0.0]),
-                axis([0.0, 0.0, 1.0, 0.0]),
-            ],
+            semantic: Some(SemanticProfile::measured(
+                &space,
+                &[
+                    (&[1.0, 0.0, 0.0, 0.0], 1.0, 0.0, 1.0),
+                    (&[0.0, 1.0, 0.0, 0.0], 1.0, 0.0, 1.0),
+                    (&[0.0, 0.0, 1.0, 0.0], 1.0, 0.0, 1.0),
+                ],
+            )),
         };
         let opts = RecommendOptions {
             vectors: VectorSource::new(space.clone(), None),
@@ -3012,22 +2964,26 @@ mod tests {
         // against each other; an axis carries its own scale.
         let on_x = score("on x").unwrap();
         assert!((on_x - AXIS_FIT_WEIGHT).abs() < 1e-6, "{on_x}");
-        // 0.707 on both: the best in full and the second at half.
+        // 0.707 on both: a book scores as its best axis, so near two
+        // interests is no better than at the middle of one.
         let between = score("between x and y").unwrap();
-        assert!((between - std::f64::consts::FRAC_1_SQRT_2 * 1.5 * AXIS_FIT_WEIGHT).abs() < 1e-3);
-        assert!(between > on_x, "near two axes ranks above near one");
-        assert!(score("on y, mostly").unwrap() > on_x);
+        assert!((between - std::f64::consts::FRAC_1_SQRT_2 * AXIS_FIT_WEIGHT).abs() < 1e-3);
+        assert!(
+            between < on_x,
+            "the best axis decides, not how many are near"
+        );
+        assert!(score("on y, mostly").unwrap() <= on_x);
         assert_eq!(score("elsewhere"), None);
         assert_eq!(score("never embedded"), None);
         let nearest = similarity.boost("on y, mostly").unwrap().similarity;
         assert!(nearest > 0.99, "the cosine to the best axis: {nearest}");
 
-        // With enough texts to say where an ordinary one sits, an axis is
-        // measured from there: a dozen texts at 0.6 to x no longer score,
-        // though 0.6 of the way from the person's other books.
-        let ordinary: Vec<String> = (0..12).map(|at| format!("ordinary {at}")).collect();
+        // A text's score does not move with the texts ranked beside it: a
+        // dozen more texts close to x, and the same texts in another
+        // order or one alone, leave every score as it was.
+        let crowd_texts: Vec<String> = (0..12).map(|at| format!("crowd {at}")).collect();
         let bytes = crate::embed::vector_to_bytes(&[0.6, 0.0, 0.0, 0.8]);
-        let hashes: Vec<String> = ordinary.iter().map(|text| text_hash(text)).collect();
+        let hashes: Vec<String> = crowd_texts.iter().map(|text| text_hash(text)).collect();
         let more: Vec<bookclerk_library::NewVector<'_>> = hashes
             .iter()
             .map(|hash| bookclerk_library::NewVector {
@@ -3040,21 +2996,51 @@ mod tests {
             .put_vectors(bookclerk_library::VECTOR_KIND_TEXT, &space, 4, &more)
             .await
             .unwrap();
-        let crowd: Vec<String> = all.iter().chain(&ordinary).cloned().collect();
+        let mut crowd: Vec<String> = all.iter().chain(&crowd_texts).cloned().collect();
+        crowd.reverse();
         let among = TasteSimilarity::load(&library, &profile, &opts, &crowd)
             .await
             .unwrap();
-        let score = |text: &str| among.boost(text).map(|boost| boost.score);
-        assert_eq!(score("ordinary 0"), None);
-        assert!((score("on x").unwrap() - AXIS_FIT_WEIGHT).abs() < 1e-6);
-        // 0.707 to x is now a quarter of the way from 0.6 to 1.
-        let between = score("between x and y").unwrap();
-        let expected = f64::from(std::f32::consts::FRAC_1_SQRT_2)
-            + (f64::from(std::f32::consts::FRAC_1_SQRT_2) - 0.6) / 0.4 / 2.0;
-        assert!(
-            (between - expected * AXIS_FIT_WEIGHT).abs() < 1e-3,
-            "{between}"
+        let alone = TasteSimilarity::load(&library, &profile, &opts, &all[1..2])
+            .await
+            .unwrap();
+        for (text, _) in &texts {
+            assert_eq!(among.boost(text), similarity.boost(text), "{text}");
+        }
+        assert_eq!(
+            alone.boost("between x and y"),
+            similarity.boost("between x and y")
         );
+        let crowded = among.boost("crowd 0").unwrap();
+        assert!((crowded.score - 0.6 * AXIS_FIT_WEIGHT).abs() < 1e-5);
+
+        // A profile of another space is not measured against at all: the
+        // ranking falls back to the one centroid.
+        let other = bookclerk_library::VectorSpace {
+            revision: "r2".into(),
+            ..space.clone()
+        };
+        let kept = TasteProfile::from_scores(
+            &library,
+            TasteScores::default(),
+            profile.semantic.clone(),
+            &RecommendOptions {
+                vectors: VectorSource::new(other, None),
+                ..RecommendOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(kept.semantic.is_none());
+        let same = TasteProfile::from_scores(
+            &library,
+            TasteScores::default(),
+            profile.semantic.clone(),
+            &opts,
+        )
+        .await
+        .unwrap();
+        assert!(same.semantic.is_some());
 
         // The stand-in's hash vectors do not group by meaning: one centroid.
         let stand_in = RecommendOptions {
