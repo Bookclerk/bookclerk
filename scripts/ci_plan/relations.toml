@@ -314,6 +314,14 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-genres"
+# The genre_labels oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/genre_labels/**",
+    "fuzz/oracles/genre_labels.rs",
+]
+
+[[test_input]]
 package = "bookclerk-tags"
 # The tag oracles are shared with the replay test through `#[path]`.
 paths = [

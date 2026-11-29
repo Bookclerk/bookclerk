@@ -2043,11 +2043,15 @@
           "offset": 8
         },
         {
-          "name": "categories",
+          "name": "genres",
           "codeOrder": 10,
           "discriminantValue": null,
           "type": {
-            "kind": "text"
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "GenreLabel"
+            }
           },
           "offset": 9
         },
@@ -7267,6 +7271,57 @@
         }
       ]
     },
+    "GenreLabel": {
+      "name": "GenreLabel",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "path",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "GenreLabelPiece"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "GenreLabelPiece": {
+      "name": "GenreLabelPiece",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "name",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "sourceId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
     "GetOk": {
       "name": "GetOk",
       "file": "plugin.capnp",
@@ -10775,11 +10830,15 @@
           "offset": 6
         },
         {
-          "name": "categories",
+          "name": "genres",
           "codeOrder": 8,
           "discriminantValue": null,
           "type": {
-            "kind": "text"
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "GenreLabel"
+            }
           },
           "offset": 7
         },
@@ -16297,11 +16356,15 @@
           "offset": 12
         },
         {
-          "name": "categories",
+          "name": "genres",
           "codeOrder": 18,
           "discriminantValue": null,
           "type": {
-            "kind": "text"
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "GenreLabel"
+            }
           },
           "offset": 13
         },
@@ -20221,6 +20284,21 @@
       "name": "maxEventPayloadBytes",
       "file": "plugin.capnp",
       "value": 65536
+    },
+    "maxGenreLabelPieceBytes": {
+      "name": "maxGenreLabelPieceBytes",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxGenreLabelPieces": {
+      "name": "maxGenreLabelPieces",
+      "file": "plugin.capnp",
+      "value": 8
+    },
+    "maxGenreLabels": {
+      "name": "maxGenreLabels",
+      "file": "plugin.capnp",
+      "value": 64
     },
     "maxIdentifierBytes": {
       "name": "maxIdentifierBytes",

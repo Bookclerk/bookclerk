@@ -13,6 +13,9 @@
 use std::path::PathBuf;
 
 use bookclerk_plugin_abi as abi;
+use bookclerk_plugin_abi::genre_labels::{
+    bounded_genre_labels, genre_labels_from_text, genre_labels_text,
+};
 
 use crate::types::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, ExpandSeed, LoginOptions,
@@ -241,7 +244,14 @@ impl From<CatalogHit> for abi::CatalogHit {
             publisher: hit.publisher,
             length_minutes: hit.length_minutes,
             published_at: hit.published_at,
-            categories: hit.categories,
+            genres: if hit.genres.is_empty() {
+                hit.categories
+                    .as_deref()
+                    .map(genre_labels_from_text)
+                    .unwrap_or_default()
+            } else {
+                hit.genres
+            },
             language: hit.language,
             price_cents: hit.price_cents,
             currency: hit.currency,
@@ -276,7 +286,8 @@ impl From<abi::CatalogHit> for CatalogHit {
             publisher: hit.publisher,
             length_minutes: hit.length_minutes,
             published_at: hit.published_at,
-            categories: hit.categories,
+            categories: genre_labels_text(&hit.genres),
+            genres: bounded_genre_labels(&hit.genres),
             language: hit.language,
             price_cents: hit.price_cents,
             currency: hit.currency,

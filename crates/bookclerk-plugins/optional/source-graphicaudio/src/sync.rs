@@ -116,7 +116,7 @@ pub fn product_to_scan_book(product: &Product, account_id: &str, marketplace: &s
         ),
         published_at: published_at.map(rfc3339),
         purchased_at: purchased_at.map(rfc3339),
-        categories: product.genre.clone(),
+        genres: crate::genre_labels(product.genre.as_deref()),
         work_kind: bookclerk_storefront::records::WorkKind::Book,
         media_kind: bookclerk_storefront::records::MediaKind::Audio,
         ..ScanBook::default()
@@ -225,7 +225,10 @@ mod tests {
         assert_eq!(row.credits[0].role, CreditRole::Author);
         assert_eq!(row.series_entries[0].position.as_deref(), Some("1"));
         assert_eq!(row.purchased_at.as_deref(), Some("2023-11-14T22:13:20Z"));
-        assert_eq!(row.categories.as_deref(), Some("Science Fiction"));
+        assert_eq!(
+            row.genres,
+            vec![bookclerk_plugin_sdk::GenreLabel::flat("Science Fiction")]
+        );
 
         let card = LibraryItem {
             product_id: "ga-2".into(),

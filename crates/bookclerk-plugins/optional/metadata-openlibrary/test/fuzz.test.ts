@@ -371,9 +371,10 @@ function checkRecord(record: MetadataRecord, body: unknown, request: SearchReque
     assert.equal(c.role, "author");
     assert.equal(c.level, "roleDefault");
   }
-  if (record.categories !== undefined) {
-    checkText(record.categories, "categories");
-    assert.ok(record.categories.split("; ").length <= MAX_SUBJECTS);
+  assert.ok(record.genres.length <= MAX_SUBJECTS);
+  for (const label of record.genres) {
+    assert.equal(label.path.length, 1);
+    for (const piece of label.path) checkText(piece.name, "genre name");
   }
   if (record.coverUrl !== undefined) {
     assert.match(record.coverUrl, /^https:\/\/covers\.openlibrary\.org\/b\/id\/[1-9]\d*-L\.jpg$/);

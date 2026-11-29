@@ -26,6 +26,7 @@ on:
       - "crates/bookclerk-node-proto/**"
       - "crates/bookclerk-cover/**"
       - "crates/bookclerk-tags/**"
+      - "crates/bookclerk-genres/**"
       - "crates/bookclerk-archive/**"
       - "crates/bookclerk-media/**"
       # Linked through bookclerk-media's `libav` feature, which the fuzz

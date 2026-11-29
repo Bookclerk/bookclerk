@@ -578,6 +578,7 @@ dependencies = [
  "bookclerk-cover",
  "bookclerk-db-exec",
  "bookclerk-discover",
+ "bookclerk-genres",
  "bookclerk-intake",
  "bookclerk-library",
  "bookclerk-media",
@@ -602,6 +603,7 @@ dependencies = [
  "capnp",
  "chrono",
  "hmac",
+ "html-escape",
  "http",
  "httparse",
  "libfuzzer-sys",
@@ -614,6 +616,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "bookclerk-genres"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -787,6 +798,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
+ "html-escape",
  "sea-query",
  "semver",
  "serde",
