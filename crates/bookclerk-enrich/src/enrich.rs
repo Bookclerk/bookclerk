@@ -686,7 +686,7 @@ pub fn enrichment_from_record(record: &MetadataRecord, asin: &str) -> Option<Enr
         cover_url: non_empty(record.cover_url.as_deref()),
         isbn: record_identifier(record, IdentifierScheme::Isbn).map(str::to_string),
         published_at: non_empty(record.published_at.as_deref()),
-        categories: non_empty(record.categories.as_deref()),
+        categories: bookclerk_plugin_sdk::genre_labels::genre_labels_text(&record.genres),
         description: non_empty(record.description.as_deref()),
         language: non_empty(record.language.as_deref()),
         confidence: None,
@@ -935,7 +935,10 @@ mod tests {
             published_at: Some("2019-12-03T00:00:00.000Z".into()),
             language: Some("english".into()),
             description: Some("A long blurb".into()),
-            categories: Some("Literature & Fiction; Adventure".into()),
+            genres: vec![
+                bookclerk_plugin_sdk::GenreLabel::flat("Literature & Fiction"),
+                bookclerk_plugin_sdk::GenreLabel::flat("Adventure"),
+            ],
             cover_url: Some("https://img.example/cover.jpg".into()),
             identifiers: vec![
                 asin_identifier("B00TEST001", "us"),

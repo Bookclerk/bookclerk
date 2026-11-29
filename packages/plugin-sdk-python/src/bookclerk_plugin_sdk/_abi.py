@@ -139,6 +139,21 @@ DELIVERABILITY_CHECK_DEADLINE_MS: int = 120000
 that read a delivered message need time for it to arrive.
 """
 
+MAX_GENRE_LABELS: int = 64
+"""Most `GenreLabel` paths one title record carries; the host keeps the first
+this many.
+"""
+
+MAX_GENRE_LABEL_PIECES: int = 8
+"""Most pieces one `GenreLabel` path holds; the host keeps the broadest this
+many.
+"""
+
+MAX_GENRE_LABEL_PIECE_BYTES: int = 256
+"""Longest `GenreLabelPiece.name` or `sourceId`, in UTF-8 bytes; the host
+drops a longer piece.
+"""
+
 MAX_AI_MODEL_NAME_BYTES: int = 192
 """Longest `AiModel.name`, in UTF-8 bytes (`@<plugin id>/<model id>`)."""
 
@@ -615,6 +630,9 @@ __all__ = [
     "MAX_DELIVERABILITY_CHECKS",
     "MAX_DELIVERABILITY_ADVICE",
     "DELIVERABILITY_CHECK_DEADLINE_MS",
+    "MAX_GENRE_LABELS",
+    "MAX_GENRE_LABEL_PIECES",
+    "MAX_GENRE_LABEL_PIECE_BYTES",
     "MAX_AI_MODEL_NAME_BYTES",
     "MAX_AI_MODELS",
     "MAX_AI_EMBED_TEXTS",

@@ -16,6 +16,7 @@
 //! This crate intentionally does **not** depend on `bookclerk-enrich`.
 
 use bookclerk_plugin_sdk::http::{Client as HttpClient, RequestBuilder};
+use bookclerk_plugin_sdk::GenreLabel;
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
 use bookclerk_storefront::{
     CatalogHit, CatalogSearchOpts, ExpandSeed, PriceLookup, PricedAnswer, PricedListing,
@@ -816,7 +817,10 @@ fn parse_libro_book(v: &Value) -> Option<CatalogHit> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let categories = parse_genres(v.get("genres")).or_else(|| parse_genres(v.get("genre")));
+    let mut genres = parse_genres(v.get("genres"));
+    if genres.is_empty() {
+        genres = parse_genres(v.get("genre"));
+    }
     let language = v
         .get("language")
         .or_else(|| v.get("inLanguage"))
@@ -859,7 +863,7 @@ fn parse_libro_book(v: &Value) -> Option<CatalogHit> {
         publisher,
         length_minutes,
         published_at,
-        categories,
+        genres,
         language,
         is_abridged,
         work_kind: bookclerk_storefront::records::WorkKind::Book,
@@ -936,30 +940,40 @@ fn parse_named_string(v: Option<&Value>) -> Option<String> {
         })
 }
 
-/// Joins genre names from a string or array of strings/`{ name }` objects
-/// with `"; "`, the separator the host splits store genres on, so a genre
-/// name holding a comma stays one label.
-fn parse_genres(v: Option<&Value>) -> Option<String> {
-    let v = v?;
+/// Reads Libro.fm genres as flat genre labels, one per genre name (a
+/// single string stays one label).
+///
+/// # Arguments
+///
+/// * `v` - The `genres` or `genre` value: a string, or an array of strings
+///   or `{name}` objects.
+///
+/// # Returns
+///
+/// One label per non-empty name; empty when there are none.
+fn parse_genres(v: Option<&Value>) -> Vec<GenreLabel> {
+    let Some(v) = v else {
+        return Vec::new();
+    };
     if let Some(s) = v.as_str() {
         let t = s.trim();
-        return (!t.is_empty()).then(|| t.to_string());
+        return if t.is_empty() {
+            Vec::new()
+        } else {
+            vec![GenreLabel::flat(t)]
+        };
     }
-    let arr = v.as_array()?;
-    let names: Vec<&str> = arr
-        .iter()
+    v.as_array()
+        .into_iter()
+        .flatten()
         .filter_map(|x| {
             x.as_str()
                 .or_else(|| x.get("name").and_then(Value::as_str))
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
+                .map(GenreLabel::flat)
         })
-        .collect();
-    if names.is_empty() {
-        None
-    } else {
-        Some(names.join("; "))
-    }
+        .collect()
 }
 
 /// Runtime in whole minutes from `length_minutes`, duration seconds, or ISO-8601 `PT…`.
@@ -1255,7 +1269,7 @@ mod tests {
         assert_eq!(c.narrators().as_deref(), Some("Russell Boulter"));
         assert_eq!(c.length_minutes, Some(679));
         assert_eq!(c.publisher.as_deref(), Some("Random House"));
-        assert_eq!(c.categories.as_deref(), Some("Historical Fiction"));
+        assert_eq!(c.genres, vec![GenreLabel::flat("Historical Fiction")]);
         assert!(c.description.as_deref().unwrap().contains("Ancient Rome"));
         assert_eq!(c.series().as_deref(), Some("Rufus"));
         assert_eq!(c.series_index().as_deref(), Some("1"));
@@ -1401,7 +1415,10 @@ mod tests {
         let c = d.audiobook.unwrap();
         assert_eq!(c.title, "Circe");
         assert_eq!(c.publisher.as_deref(), Some("Hachette Audio"));
-        assert_eq!(c.categories.as_deref(), Some("Classics; Fiction"));
+        assert_eq!(
+            c.genres,
+            vec![GenreLabel::flat("Classics"), GenreLabel::flat("Fiction")]
+        );
         assert_eq!(c.length_minutes, Some(728));
         assert_eq!(c.is_abridged, Some(false));
         assert_eq!(c.language.as_deref(), Some("eng"));

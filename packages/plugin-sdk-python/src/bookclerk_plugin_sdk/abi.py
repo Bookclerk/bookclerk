@@ -4272,6 +4272,35 @@ class Credit(TypedDict):
     level: CreditLevel
 
 
+class GenreLabelPiece(TypedDict):
+    """One piece of a genre label path, as the source names it.
+
+    Attributes:
+        name: The piece's display text as the source prints it ("Epic", "Fantasy",
+            "FIC009000"). Never translated or mapped by the plugin.
+        sourceId: The source's own id for this node when it has one (an Audible category
+            id, a Thema or BISAC code an ONIX feed carried). Omitted when absent (wire
+            zero value).
+    """
+
+    name: str
+    sourceId: NotRequired[str]
+
+
+class GenreLabel(TypedDict):
+    """One genre label as the source gives it. A store with a category tree sends
+    the whole ladder, broadest first ("Science Fiction & Fantasy" > "Fantasy" >
+    "Epic"); a flat tag is a one-piece path. Plugins split combined strings
+    into labels but never map them: the host matches every label to the
+    library's genre vocabulary (docs/adr/genre-vocabulary.md).
+
+    Attributes:
+        path: The path's pieces, broadest first; never empty.
+    """
+
+    path: list[GenreLabelPiece]
+
+
 class SeriesEntry(TypedDict):
     """A work's place in one series.
 
@@ -4319,8 +4348,7 @@ class ScanBook(TypedDict):
             zero value).
         purchasedAt: When the account bought or added the title, as RFC 3339, when
             known. Omitted when absent (wire zero value).
-        categories: Category / genre labels as a single string when known. Omitted when
-            absent (wire zero value).
+        genres: Genre labels as the source gives them, ladders whole.
         explicitness: Whether the storefront marks the edition explicit (adult) content.
     """
 
@@ -4342,7 +4370,7 @@ class ScanBook(TypedDict):
     abridgement: Abridgement
     publishedAt: NotRequired[str]
     purchasedAt: NotRequired[str]
-    categories: NotRequired[str]
+    genres: list[GenreLabel]
     explicitness: Explicitness
 
 
@@ -4768,8 +4796,7 @@ class CatalogHit(TypedDict):
         lengthMinutes: Runtime in whole minutes. Omitted when absent (wire zero value).
         publishedAt: Publication date string as provided by the storefront. Omitted when
             absent (wire zero value).
-        categories: Category / genre labels as a single string when known. Omitted when
-            absent (wire zero value).
+        genres: Genre labels as the source gives them, ladders whole.
         language: Content language code when known. Omitted when absent (wire zero
             value).
         priceCents: Current price in minor units (cents). Omitted when absent (wire zero
@@ -4816,7 +4843,7 @@ class CatalogHit(TypedDict):
     publisher: NotRequired[str]
     lengthMinutes: NotRequired[int]
     publishedAt: NotRequired[str]
-    categories: NotRequired[str]
+    genres: list[GenreLabel]
     language: NotRequired[str]
     priceCents: NotRequired[int]
     currency: NotRequired[str]
@@ -6006,8 +6033,7 @@ class MetadataRecord(TypedDict):
             zero value).
         publishedAt: Publication date string as the provider prints it. Omitted when
             absent (wire zero value).
-        categories: Category / genre labels as a single string when known. Omitted when
-            absent (wire zero value).
+        genres: Genre labels as the source gives them, ladders whole.
         language: Content language code when known. Omitted when absent (wire zero
             value).
         abridgement: Whether the edition is abridged when the provider says so.
@@ -6031,7 +6057,7 @@ class MetadataRecord(TypedDict):
     publisher: NotRequired[str]
     lengthMinutes: NotRequired[int]
     publishedAt: NotRequired[str]
-    categories: NotRequired[str]
+    genres: list[GenreLabel]
     language: NotRequired[str]
     abridgement: Abridgement
     workKind: WorkKind
@@ -9523,6 +9549,8 @@ __all__ = [
     "MediaSupport",
     "Identifier",
     "Credit",
+    "GenreLabelPiece",
+    "GenreLabel",
     "SeriesEntry",
     "ScanBook",
     "ScanPage",

@@ -120,6 +120,15 @@ const maxDeliverabilityAdvice :UInt32 = 32;
 # Longest `Notifier.checkDeliverability` may run, in milliseconds: checkers
 # that read a delivered message need time for it to arrive.
 const deliverabilityCheckDeadlineMs :UInt32 = 120000;
+# Most `GenreLabel` paths one title record carries; the host keeps the first
+# this many.
+const maxGenreLabels :UInt32 = 64;
+# Most pieces one `GenreLabel` path holds; the host keeps the broadest this
+# many.
+const maxGenreLabelPieces :UInt32 = 8;
+# Longest `GenreLabelPiece.name` or `sourceId`, in UTF-8 bytes; the host
+# drops a longer piece.
+const maxGenreLabelPieceBytes :UInt32 = 256;
 # Longest `AiModel.name`, in UTF-8 bytes (`@<plugin id>/<model id>`).
 const maxAiModelNameBytes :UInt32 = 192;
 # Most models one `AiModels.models` reply lists.
@@ -2581,6 +2590,26 @@ struct Credit {
   level @2 :CreditLevel;
 }
 
+# One piece of a genre label path, as the source names it.
+struct GenreLabelPiece {
+  # The piece's display text as the source prints it ("Epic", "Fantasy",
+  # "FIC009000"). Never translated or mapped by the plugin.
+  name @0 :Text;
+  # The source's own id for this node when it has one (an Audible category
+  # id, a Thema or BISAC code an ONIX feed carried).
+  sourceId @1 :Text $optional;
+}
+
+# One genre label as the source gives it. A store with a category tree sends
+# the whole ladder, broadest first ("Science Fiction & Fantasy" > "Fantasy" >
+# "Epic"); a flat tag is a one-piece path. Plugins split combined strings
+# into labels but never map them: the host matches every label to the
+# library's genre vocabulary (docs/adr/genre-vocabulary.md).
+struct GenreLabel {
+  # The path's pieces, broadest first; never empty.
+  path @0 :List(GenreLabelPiece);
+}
+
 # A work's place in one series.
 struct SeriesEntry {
   # Series name as the source prints it.
@@ -2631,8 +2660,8 @@ struct ScanBook {
   publishedAt @16 :Text $optional;
   # When the account bought or added the title, as RFC 3339, when known.
   purchasedAt @17 :Text $optional;
-  # Category / genre labels as a single string when known.
-  categories @18 :Text $optional;
+  # Genre labels as the source gives them, ladders whole.
+  genres @18 :List(GenreLabel);
   # Whether the storefront marks the edition explicit (adult) content.
   explicitness @19 :Explicitness;
 }
@@ -3022,8 +3051,8 @@ struct CatalogHit {
   lengthMinutes @8 :Int64 $optional;
   # Publication date string as provided by the storefront.
   publishedAt @9 :Text $optional;
-  # Category / genre labels as a single string when known.
-  categories @10 :Text $optional;
+  # Genre labels as the source gives them, ladders whole.
+  genres @10 :List(GenreLabel);
   # Content language code when known.
   language @11 :Text $optional;
   # Current price in minor units (cents).
@@ -3715,8 +3744,8 @@ struct MetadataRecord {
   lengthMinutes @6 :UInt32 $optional;
   # Publication date string as the provider prints it.
   publishedAt @7 :Text $optional;
-  # Category / genre labels as a single string when known.
-  categories @8 :Text $optional;
+  # Genre labels as the source gives them, ladders whole.
+  genres @8 :List(GenreLabel);
   # Content language code when known.
   language @9 :Text $optional;
   # Whether the edition is abridged when the provider says so.

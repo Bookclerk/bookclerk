@@ -724,7 +724,7 @@ pub fn audiobook_detail_record(
 
 /// Maps a Chirp catalog audiobook onto a [`CatalogHit`], including duration in minutes.
 fn catalog_hit(book: &CatalogAudiobook, origin: String) -> CatalogHit {
-    let categories = chirp_genres(book);
+    let genres = chirp_genres(book);
     CatalogHit {
         product_id: book.id.clone(),
         title: book.title(),
@@ -770,7 +770,7 @@ fn catalog_hit(book: &CatalogAudiobook, origin: String) -> CatalogHit {
             .map(|ms| (ms / 60_000) as i64)
             .filter(|n| *n > 0),
         published_at: book.released_on.clone().filter(|s| !s.trim().is_empty()),
-        categories,
+        genres,
         language: book
             .language
             .as_deref()
@@ -829,20 +829,24 @@ fn isbn_from_cover_url(url: &str) -> Option<String> {
     (digits.get(12) == Some(&check)).then(|| stem.to_string())
 }
 
-/// Semicolon-joined promoted-tag display names, or `None` when none are present.
-fn chirp_genres(book: &CatalogAudiobook) -> Option<String> {
-    let names: Vec<&str> = book
-        .promoted_tags
+/// Chirp's promoted tags as flat genre labels, one per non-empty display
+/// name.
+///
+/// # Arguments
+///
+/// * `book` - The catalog audiobook.
+///
+/// # Returns
+///
+/// The labels; empty when the book has no named tags.
+fn chirp_genres(book: &CatalogAudiobook) -> Vec<bookclerk_plugin_sdk::GenreLabel> {
+    book.promoted_tags
         .iter()
         .filter_map(|t| t.display_name.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .collect();
-    if names.is_empty() {
-        None
-    } else {
-        Some(names.join("; "))
-    }
+        .map(bookclerk_plugin_sdk::GenreLabel::flat)
+        .collect()
 }
 
 /// Keep preferred language; drop known others; keep unknown/missing.
@@ -1063,8 +1067,11 @@ mod tests {
         };
         let hit = catalog_hit(&book, "search".into());
         assert_eq!(
-            hit.categories.as_deref(),
-            Some("Thrillers; Crime Fiction & Mysteries")
+            hit.genres,
+            vec![
+                bookclerk_plugin_sdk::GenreLabel::flat("Thrillers"),
+                bookclerk_plugin_sdk::GenreLabel::flat("Crime Fiction & Mysteries"),
+            ]
         );
         assert_eq!(hit.language.as_deref(), Some("English"));
         assert_eq!(hit.is_abridged, Some(false));

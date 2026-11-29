@@ -6,6 +6,7 @@
 //! until it is mapped.
 
 use bookclerk_plugin_abi as abi;
+use bookclerk_plugin_abi::genre_labels::genre_labels_text;
 use bookclerk_resolve as resolve;
 
 /// The resolver's work kind for a wire work kind.
@@ -154,7 +155,7 @@ pub fn scan_book_draft(book: &abi::ScanBook) -> resolve::ListingDraft {
         subtitle: book.subtitle.as_deref().map(decode),
         published_at: book.published_at.clone(),
         duration_minutes: book.length_minutes,
-        categories: book.categories.as_deref().map(decode),
+        categories: genre_labels_text(&book.genres).as_deref().map(decode),
         identifiers: book
             .identifiers
             .iter()
@@ -226,7 +227,12 @@ pub fn catalog_hit_draft(hit: &crate::CatalogHit, marketplace: &str) -> resolve:
         subtitle: hit.subtitle.as_deref().map(decode),
         published_at: hit.published_at.clone(),
         duration_minutes: hit.length_minutes,
-        categories: hit.categories.as_deref().map(decode),
+        categories: hit
+            .categories
+            .clone()
+            .or_else(|| genre_labels_text(&hit.genres))
+            .as_deref()
+            .map(decode),
         identifiers: hit
             .identifiers
             .iter()

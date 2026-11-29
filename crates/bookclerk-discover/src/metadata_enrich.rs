@@ -25,6 +25,7 @@ use bookclerk_enrich::{
     ProvidedRecord,
 };
 use bookclerk_library::{EditionEnrichment, EnrichAttemptOutcome, EnrichCandidate, LibraryStore};
+use bookclerk_plugin_sdk::genre_labels::genre_labels_text;
 use bookclerk_plugin_sdk::{
     IdentifierScheme, MetadataLookupParams, MetadataRecord, MetadataSearchParams,
 };
@@ -117,7 +118,7 @@ impl Gaps {
     fn filled_by(self, record: &MetadataRecord) -> bool {
         let has =
             |gap: bool, value: Option<&String>| gap && value.is_some_and(|v| !v.trim().is_empty());
-        has(self.subjects, record.categories.as_ref())
+        has(self.subjects, genre_labels_text(&record.genres).as_ref())
             || has(self.description, record.description.as_ref())
             || has(self.cover, record.cover_url.as_ref())
             || has(self.language, record.language.as_ref())
@@ -340,7 +341,7 @@ async fn apply_record(
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
     };
-    let subjects = fill(gaps.subjects, record.categories.as_ref());
+    let subjects = fill(gaps.subjects, genre_labels_text(&record.genres).as_ref());
     let description = fill(gaps.description, record.description.as_ref());
     let cover_url = fill(gaps.cover, record.cover_url.as_ref());
     let language = fill(gaps.language, record.language.as_ref());
@@ -400,7 +401,7 @@ mod tests {
     use async_trait::async_trait;
     use bookclerk_enrich::{ChaptersAnswer, ProviderFailure};
     use bookclerk_library::{NewBook, WorkEnrichment};
-    use bookclerk_plugin_sdk::{Identifier, MetadataChaptersParams};
+    use bookclerk_plugin_sdk::{GenreLabel, Identifier, MetadataChaptersParams};
 
     use super::*;
 
@@ -480,7 +481,7 @@ mod tests {
         MetadataRecord {
             title: title.into(),
             description: Some("A blurb".into()),
-            categories: Some("Fiction; Space".into()),
+            genres: vec![GenreLabel::flat("Fiction"), GenreLabel::flat("Space")],
             cover_url: Some("https://covers.openlibrary.org/b/id/1-L.jpg".into()),
             language: Some("eng".into()),
             identifiers: vec![Identifier {
@@ -881,7 +882,7 @@ mod tests {
             let value = Some(value.to_string());
             match field {
                 0 => MetadataRecord {
-                    categories: value,
+                    genres: value.map(GenreLabel::flat).into_iter().collect(),
                     ..MetadataRecord::default()
                 },
                 1 => MetadataRecord {

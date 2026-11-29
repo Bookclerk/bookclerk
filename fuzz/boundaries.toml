@@ -119,6 +119,13 @@ input_from = "plugin package"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.genre_labels]
+crate = "bookclerk-genres"
+boundary = "Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.provision_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "A plugin's answer to Provisioning.provision, decoded and checked against its [provisioning] outputs before anything is stored or sealed"

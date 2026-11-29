@@ -6,14 +6,40 @@ use bookclerk_audible_catalog::{
     catalog_origin, fetch_products_by_asins, is_valid_asin, normalize_region, public_http_client,
     region_tld, search_catalog_by_genre_name, search_catalog_by_narrator,
     search_catalog_by_series_asin, search_catalog_products, search_catalog_products_paged,
-    search_catalog_storefront, search_similar_products, CatalogProduct,
+    search_catalog_storefront, search_similar_products, CatalogProduct, GenreRung,
 };
+use bookclerk_plugin_sdk::{GenreLabel, GenreLabelPiece};
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
 use bookclerk_storefront::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, ExpandSeed, PricedAnswer, PricedListing,
     PurchaseHintOpts, SourceError, SourcePurchaseHint,
 };
 use serde_json::Value;
+
+/// Turns Audible's genre ladders into ABI genre labels, each ladder whole
+/// with Audible's category node ids as source ids.
+///
+/// # Arguments
+///
+/// * `ladders` - The ladders as the catalog crate read them.
+///
+/// # Returns
+///
+/// One label per ladder, broadest rung first.
+pub(crate) fn genre_labels(ladders: &[Vec<GenreRung>]) -> Vec<GenreLabel> {
+    ladders
+        .iter()
+        .map(|ladder| GenreLabel {
+            path: ladder
+                .iter()
+                .map(|rung| GenreLabelPiece {
+                    name: rung.name.clone(),
+                    source_id: rung.id.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
 
 /// Search the public Audible catalog for Discover typeahead / paged browse.
 ///
@@ -825,7 +851,8 @@ fn product_to_hit(p: CatalogProduct, origin: String) -> CatalogHit {
         publisher: p.publisher,
         length_minutes: p.length_minutes,
         published_at: p.published_at,
-        categories: p.categories,
+        categories: None,
+        genres: genre_labels(&p.genre_ladders),
         language: p.language,
         is_abridged: p.is_abridged,
         price_cents: p.price_cents,
@@ -1167,6 +1194,7 @@ mod tests {
             published_at: None,
             categories: None,
             genre_roots: Vec::new(),
+            genre_ladders: Vec::new(),
             language: None,
             isbn: None,
             is_abridged: None,

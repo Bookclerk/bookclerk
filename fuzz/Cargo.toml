@@ -32,6 +32,7 @@ bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
+bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
 bookclerk-plugin-catalog = { path = "../crates/bookclerk-plugin-catalog" }
 bookclerk-archive = { path = "../crates/bookclerk-archive" }
@@ -156,6 +157,13 @@ bench = false
 [[bin]]
 name = "cron_schedule"
 path = "fuzz_targets/cron_schedule.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "genre_labels"
+path = "fuzz_targets/genre_labels.rs"
 test = false
 doc = false
 bench = false

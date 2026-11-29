@@ -46,3 +46,22 @@ pub use magento::{DownloadableProduct, LibraryItem, MagentoClient, DEFAULT_STORE
 pub use options::{GraphicAudioAccess, GraphicAudioBitrate, GraphicAudioContainer};
 pub use source::{GraphicAudioSource, ID as GRAPHICAUDIO_SOURCE_ID};
 pub use sync::{collect_account_books, product_to_scan_book};
+
+/// Splits a GraphicAudio genre line ("Fantasy, Science Fiction") into flat
+/// genre labels.
+///
+/// # Arguments
+///
+/// * `line` - The genre text as the store prints it.
+///
+/// # Returns
+///
+/// One label per non-empty comma-separated name.
+pub fn genre_labels(line: Option<&str>) -> Vec<bookclerk_plugin_sdk::GenreLabel> {
+    line.into_iter()
+        .flat_map(|line| line.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(bookclerk_plugin_sdk::GenreLabel::flat)
+        .collect()
+}

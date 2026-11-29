@@ -58,6 +58,8 @@ mod scan_page;
 pub mod sockets;
 pub mod workerd;
 
+pub use bookclerk_plugin_abi::genre_labels;
+pub use bookclerk_plugin_abi::{GenreLabel, GenreLabelPiece};
 pub use callback_tunnel::{TunnelGuest, TunnelHost, TunnelStream};
 #[cfg(feature = "db")]
 pub use db::{db_value_from_sea, proxy_rows_from_typed};

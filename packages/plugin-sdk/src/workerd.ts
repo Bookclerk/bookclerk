@@ -288,6 +288,8 @@ export type {
   EventPollParams,
   ScanLibraryParams,
   SeriesEntry,
+  GenreLabel,
+  GenreLabelPiece,
   SocketMessageOk,
 } from "./generated.js";
 export type {

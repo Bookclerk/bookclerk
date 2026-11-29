@@ -13,5 +13,10 @@ serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 
+[dev-dependencies]
+# The `genre_labels` fuzz oracle, replayed by tests/fuzz_corpus.rs, also
+# checks the ABI's label bounding and stored text.
+bookclerk-plugin-abi.workspace = true
+
 [lints]
 workspace = true

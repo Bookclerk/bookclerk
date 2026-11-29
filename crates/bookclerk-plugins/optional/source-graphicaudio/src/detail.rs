@@ -80,7 +80,7 @@ pub fn parse_product_detail(html: &str) -> Option<CatalogHit> {
             .and_then(|t| running_minutes(&t)),
         published_at: labelled(&doc, ".product-releasedate", "Release Date:")
             .and_then(|t| release_date(&t)),
-        categories: labelled(&doc, ".product-genre", "Genre:"),
+        genres: crate::genre_labels(labelled(&doc, ".product-genre", "Genre:").as_deref()),
         price_cents,
         currency,
         price_label,
@@ -392,7 +392,10 @@ mod tests {
         assert_eq!(hit.series_index().as_deref(), Some("1"));
         assert_eq!(hit.length_minutes, Some(360));
         assert_eq!(hit.published_at.as_deref(), Some("2013-12-01"));
-        assert_eq!(hit.categories.as_deref(), Some("Fantasy"));
+        assert_eq!(
+            hit.genres,
+            vec![bookclerk_plugin_sdk::GenreLabel::flat("Fantasy")]
+        );
         assert_eq!(hit.publisher.as_deref(), Some("GraphicAudio"));
         assert_eq!(hit.rating_overall, Some(4.92));
         assert_eq!(hit.rating_count, Some(86));
