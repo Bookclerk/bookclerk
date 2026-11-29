@@ -2388,11 +2388,14 @@ dependencies = [
  "bookclerk-plugin-sdk",
  "bookclerk-sandbox",
  "bookclerk-sentencepiece",
+ "bookclerk-tls",
  "bookclerk-workerd",
  "libc",
+ "rcgen 0.14.10",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "windows",
 ]
 

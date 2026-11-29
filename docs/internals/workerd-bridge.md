@@ -102,6 +102,72 @@ drops proxy and hop-by-hop headers, and adds TLS for `https` (Mozilla's
 roots, the hosts' rustls provider). TLS and HTTP stay inside the jail; the
 host only parses the `CONNECT` line, as it does for native guests.
 
+### STARTTLS through the relay
+
+The pinned workerd can't upgrade a socket it relays through the egress
+worker, so the SDKs' `connect()` asks the relay to do it. A socket opened
+with `secureTransport: "starttls"` or `"on"` dials its host with the suffix
+`.starttls.bookclerk.invalid` appended. The egress gate strips the suffix,
+checks the real host against the `tcp` grant (an IPv6 literal is refused,
+since TLS checks the certificate for a name; refusals name the real host),
+and dials with the suffix kept; the relay strips it again and
+opens the host tunnel to the real host, so the host checks and resolves
+the same name as for a plain socket.
+
+From then on every byte between the plugin and the relay is a frame: a
+kind byte, a big-endian 16-bit payload length, then the payload
+(`bookclerk_workerd::egress_starttls`).
+
+| Kind | From | Payload | Meaning |
+| --- | --- | --- | --- |
+| 0 | either | 1 to 16,384 bytes | Plaintext for the other side |
+| 1 | plugin | empty | Start TLS now |
+| 1 | relay | empty | TLS is ready |
+| 2 | relay | UTF-8, up to 512 bytes | The handshake failed, and why |
+| 3 | relay | empty | The server ended TLS with `close_notify` |
+
+On a start frame the relay runs a rustls client handshake over the host
+tunnel with SNI set to the real host and Mozilla's roots, then answers
+ready or failed. A tunnel upgrades at most once; a second start frame or a
+malformed frame ends it, and so does workerd's side ending inside a frame.
+When the session ends the relay sends TLS `close_notify`. When the server
+ends it with `close_notify`, the relay sends the TLS-closed frame before
+closing workerd's side; when the server just drops the connection, rustls
+reports it as an error and no such frame is sent. After TLS ready, the SDKs
+treat only the TLS-closed frame as the end of the stream: a tunnel that
+ends without it fails the read, since an attacker who cuts the connection
+could otherwise pass off a truncated reply as complete. The
+`egress_starttls_frames` fuzz target checks the decoder against an
+independent reading of the layout.
+
+The two directions of a tunnel, plain or framed, run independently: each
+reads one bounded chunk, writes it to the other side and only then reads
+again. A peer that stops reading stalls only the direction writing to it,
+so a plugin that is not reading can still send, and memory stays at one
+buffer per direction. The start frame is a barrier: the plugin-to-server
+direction stops at it (later frames wait in the decoder for the TLS
+session), the server-to-plugin direction finishes the data frame it is
+writing and stops, and only then does the handshake run. A workerd side
+that does not take that last frame within 30 seconds fails the upgrade.
+Ending the host tunnel, as revoking a grant does, ends both directions.
+
+The SDKs keep the TLS boundary on their side too. Reads are pulled, so the
+SDK reads the tunnel only when the plugin reads or an upgrade waits for
+the relay's answer. Once the plugin asks for TLS, plaintext it has not
+read, or a data frame that arrives before TLS ready, fails the upgrade and
+closes the tunnel: a well-behaved server sends nothing between its
+go-ahead and the handshake, so those bytes could only be injected. The
+secure socket reads and writes only after TLS is ready. In Python, where
+reads hold a lock on the tunnel, `start_tls()` refuses while a read is still
+waiting for the server (the socket stays plain), because the server waits
+for the handshake and neither could finish. The TypeScript and
+Python test suites drive this state machine with random relay answers
+against an oracle.
+
+Server bytes that arrive together with the tunnel's `200` (a server that
+speaks first, as SMTP does) reach the plugin on plain and framed tunnels
+alike.
+
 The host link carries no TCP half-close. When a plugin closes its socket's
 writer and keeps reading (`allowHalfOpen`), the relay keeps the tunnel open
 and relays the reply until the server ends it, so the server never sees the

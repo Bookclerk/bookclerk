@@ -22,11 +22,16 @@ export class RpcTarget {}
 const hooks = `
 export function resolve(specifier, context, next) {
   if (specifier === "cloudflare:workers") return { url: "stub:cloudflare-workers", shortCircuit: true };
+  if (specifier === "cloudflare:sockets") return { url: "stub:cloudflare-sockets", shortCircuit: true };
   return next(specifier, context);
 }
 export function load(url, context, next) {
   if (url === "stub:cloudflare-workers") {
     return { format: "module", source: ${JSON.stringify(STUB)}, shortCircuit: true };
+  }
+  if (url === "stub:cloudflare-sockets") {
+    const source = "export function connect() { throw new Error('no sockets in this test'); }";
+    return { format: "module", source, shortCircuit: true };
   }
   return next(url, context);
 }
