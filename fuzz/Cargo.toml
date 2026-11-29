@@ -108,6 +108,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bridge_error"
+path = "fuzz_targets/bridge_error.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "workerd_control"
 path = "fuzz_targets/workerd_control.rs"
 test = false
@@ -187,6 +194,20 @@ bench = false
 [[bin]]
 name = "output_copies"
 path = "fuzz_targets/output_copies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fetch_format"
+path = "fuzz_targets/fetch_format.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fetch_resume"
+path = "fuzz_targets/fetch_resume.rs"
 test = false
 doc = false
 bench = false

@@ -24,6 +24,7 @@ boundary extends it.
 | `sql_lower` | Adapter lowering of canonical SQL | `bookclerk-db-exec` |
 | `mp4_parse` | ISO-BMFF parse and remux of store downloads | `bookclerk-mp4` |
 | `granted_http` | The granted reverse channel | `bookclerk-workerd::granted_http` |
+| `bridge_error` | The isolate's error body when a fetched file fails to open on the bridge (`GET /fetch/stream`), which keeps its code and details on the host | `bookclerk-workerd::bridge_http` |
 | `workerd_control` | Lines on workerd's stdout, shared with plugin isolates, that report the bridge RPC port on Windows (`--control-fd`) | `bookclerk-workerd::control` |
 | `egress_policy` | The guest egress allowlist | `bookclerk-plugin-manifest::EgressPolicy` |
 | `egress_relay_head` | Request heads workerd sends the launcher's egress relay (plugin code) and response heads from the servers a plugin reached | `bookclerk-workerd::egress_relay` |
@@ -53,7 +54,9 @@ boundary extends it.
 | `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi` |
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
 | `quality_offers` | A storefront's `qualityOffers` reply: how many titles it answers, the stream bounds of each offer and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_quality_offers` |
-| `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it lists by role, and whether each lies inside the fetch's cache directory | `bookclerk-plugin-abi::validate_plain_fetch`, `validate_fetched_paths` |
+| `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
+| `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
+| `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
@@ -171,6 +174,12 @@ only that. The others check:
   `packages/plugin-sdk-python/tests/test_tcp.py` feed random streams to
   the decoders against a whole-buffer reading, and random relay answers to
   an upgrade against an oracle of the TLS-boundary rules.
+- **`bridge_error`**: an error the parser takes from a bridge body agrees
+  with an independent `serde_json::Value` reading (an `error` object with a
+  string `code` and `message` and an object, `null` or absent `details`),
+  and every envelope that reading accepts is accepted once re-encoded
+  canonically. The shared oracle is `fuzz/oracles/bridge_error.rs`,
+  replayed from `bookclerk-workerd`.
 - **`workerd_control`**: a port the parser accepts agrees with an
   independent `serde_json::Value` reading, every listen object that reading
   accepts is accepted once re-encoded canonically, and no structured log
@@ -501,15 +510,40 @@ only that. The others check:
   `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
-  that fetches audio: the carrier is audio, every file has a role and a
-  non-blank path, there is at most one `whole` file, `cover`,
-  `catalogRecord` and `annotations` file, and the reply lists `part`s or a
-  `whole` file but not both. The path check accepts the reply exactly when
-  every path, with repeated slashes folded, lies below the fixed cache
-  directory `/c` and has no `.` or `..` segment. An accepted reply
-  round-trips through the codec and is accepted again. The shared
-  oracle is `fuzz/oracles/plain_fetch.rs`, replayed from
-  `bookclerk-plugin-abi`.
+  that fetches audio: the carrier is audio, there are at most 512 files,
+  every file has a role, a key of 1 to 64 bytes of `[a-z0-9-]` that no other
+  file repeats, and a validator of at most 256 bytes; there is at most one
+  `whole` file, `cover`, `catalogRecord` and `annotations` file, and the
+  reply lists `part`s or a `whole` file but not both. An accepted reply
+  round-trips through the codec and is accepted again. The shared oracle is
+  `fuzz/oracles/plain_fetch.rs`, replayed from `bookclerk-plugin-abi`. The
+  file bodies are bytes the host copies without parsing; where a body may
+  start and how long it may run is `fetch_resume`, and the format its first
+  bytes name is `fetch_format`.
+- **`fetch_format`**: the input is a file's role, the guest's `contentType`
+  (or none) and the file's first bytes. The extension the host names the
+  file with is exactly what an independent table gives the content type's
+  essence (the text before any `;`, trimmed, compared ignoring ASCII case),
+  or, for an unknown type, what an independent list of magic numbers gives
+  the first 40 bytes; bytes past them never change it. MP4 audio is `m4b`
+  exactly for the whole edition, and every answer is one of the host's
+  fixed extensions, so acquire never reads a guest-chosen one. The shared
+  oracle is `fuzz/oracles/fetch_format.rs`, replayed from
+  `bookclerk-plugin-abi`; the host drain calls the same functions.
+- **`fetch_resume`**: the input describes one streamed body (its start
+  offset, validator and declared size), what the host offered and held for
+  the file, and the lengths of the chunks the body sends. A body may
+  continue a held file exactly when an independent truth table allows it:
+  it starts at 0, or it starts no further than its declared size, the host
+  offered that very offset, holds a record of
+  the file, and the validator (or, when the earlier file had none, a
+  declared size) is unchanged; a refusal names the first condition that
+  failed. A chunk is accepted exactly when the body's bytes, counted in
+  128-bit arithmetic from its start offset, stay within the declared size; a
+  refused chunk moves nothing, and a body is short exactly when it ends
+  before its size. So no guest byte lands past the size the guest declared.
+  The shared oracle is `fuzz/oracles/fetch_resume.rs`, replayed from
+  `bookclerk-plugin-abi`; the host drain calls the same functions.
 - **`metadata_file_record`**: the input is a `MetadataFileRecord` message.
   The host accepts it exactly when an independent restatement of every
   rule agrees: no field or credit role listed twice, a value only for a
@@ -2488,6 +2522,32 @@ check); `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
   with its labels; any other pattern matches exactly. The guest's agent is
   sent only when it set one and the host matches; otherwise the policy's
   agent, or the bridge's fallback when the policy names none.
+
+### Plugin SDK store answers
+
+A storefront's streamed `fetchTitle` file body can be a store's `Response`.
+Before the host reads it, the TypeScript SDK (`answerStep` in
+`packages/plugin-sdk/src/fetch-stream.ts`, which also runs Python guests'
+bodies in workerd) decides from the store's status, `Content-Range` and
+validator whether the body is the promised rest of the file. The Python
+SDK's test kit (`answer_step` in `fetch_stream.py`) decides the same way.
+`packages/plugin-sdk/scripts/test-fetch-stream.mjs`
+(`npm run test:fetch-stream`, in the `plugin_sdk_abi` check) and
+`packages/plugin-sdk-python/tests/test_fetch_stream.py` both replay
+`fuzz/corpus/fetch_answer/` and run seeded mutations of statuses, ranges,
+offsets and validators; `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+- Oracle, written from the [streamed fetch](../plugins/abi.md#streamed-fetches) rules and
+  read by splitting the text rather than with a regular expression: only
+  spaces and tabs around a `Content-Range` are dropped, and its numbers are
+  1 to 15 ASCII digits. A `416` with `bytes */<offset>` for a resumed
+  request is empty. Only a `200`, or a `206` whose `bytes start-end/total`
+  range is well formed and runs to the end of the file (or has a total of
+  `*`), carries a body. A body from byte 0 for a resumed request whose
+  validator matches the reply's (or neither has one) skips the bytes the
+  host holds; otherwise it must start at the promised offset. Each seed's
+  file name names the step it must take (`body-*`, `skip-*`, `empty-*`,
+  `fail-*`), and the random runs must reach all four.
 
 ## Still to add
 

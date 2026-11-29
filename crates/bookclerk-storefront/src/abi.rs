@@ -10,7 +10,7 @@
 //! Wire optionality follows the ABI convention: empty text / zero numbers mean
 //! "absent" and project to `Option::None` on this side.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bookclerk_plugin_abi as abi;
 use bookclerk_plugin_abi::genre_labels::{
@@ -63,64 +63,139 @@ impl From<abi::SourceAccount> for SourceAccount {
     }
 }
 
-/// One fetched file on the wire.
-fn fetched_file(path: &std::path::Path, role: abi::FetchedFileRole) -> abi::FetchedFile {
-    abi::FetchedFile {
-        path: path.display().to_string(),
-        role,
-        ..abi::FetchedFile::default()
-    }
+/// The reply key of the `index`-th (0-based) audio part: `part-0001`, `part-0002`, ...
+#[must_use]
+pub fn part_key(index: usize) -> String {
+    format!("part-{:04}", index.saturating_add(1))
 }
 
-impl From<PlainFetch> for abi::PlainFetch {
-    /// Lists the host fetch's files by role. An assembled M4B is the whole
-    /// edition, so when one is set the parts it was built from are left out.
-    fn from(plain: PlainFetch) -> Self {
-        let mut files: Vec<abi::FetchedFile> = match plain.m4b_path {
-            Some(m4b) => vec![abi::FetchedFile {
-                content_type: Some("audio/mp4".into()),
-                ..fetched_file(&m4b, abi::FetchedFileRole::Whole)
-            }],
-            None => plain
-                .parts
-                .into_iter()
-                .map(|part| abi::FetchedFile {
+/// Reply key of an assembled whole-edition file.
+pub const WHOLE_KEY: &str = "whole";
+/// Reply key of the cover image.
+pub const COVER_KEY: &str = "cover";
+/// Reply key of the store's catalog record.
+pub const CATALOG_RECORD_KEY: &str = "catalog-record";
+/// Reply key of the account's annotations.
+pub const ANNOTATIONS_KEY: &str = "annotations";
+
+/// Turns a guest's finished fetch into the streamed wire reply.
+///
+/// Each file gets a stable key ([`part_key`], [`WHOLE_KEY`], [`COVER_KEY`],
+/// [`CATALOG_RECORD_KEY`], [`ANNOTATIONS_KEY`]) and `file` makes its stream
+/// (normally `bookclerk_plugin_sdk::FetchScratch::file`). An assembled M4B
+/// is the whole edition, so when one is set the parts it was built from are
+/// left out. Titles, durations and content types are filled in here.
+///
+/// # Arguments
+///
+/// * `plain` - The guest's fetch, with every file finished on disk.
+/// * `file` - Makes one file's stream from its key, role and path.
+///
+/// # Returns
+///
+/// The wire reply.
+///
+/// # Errors
+///
+/// Returns the first error `file` returns.
+pub fn into_wire_fetch<E>(
+    plain: PlainFetch,
+    mut file: impl FnMut(&str, abi::FetchedFileRole, &Path) -> Result<abi::FetchedStream, E>,
+) -> Result<abi::PlainFetch, E> {
+    let mut files: Vec<abi::FetchedStream> = Vec::new();
+    match plain.m4b_path {
+        Some(m4b) => files.push(abi::FetchedStream {
+            content_type: Some("audio/mp4".into()),
+            ..file(WHOLE_KEY, abi::FetchedFileRole::Whole, &m4b)?
+        }),
+        None => {
+            for (index, part) in plain.parts.into_iter().enumerate() {
+                let stream = file(&part_key(index), abi::FetchedFileRole::Part, &part.path)?;
+                files.push(abi::FetchedStream {
                     title: part.title,
                     duration_ms: part.duration_ms,
-                    ..fetched_file(&part.path, abi::FetchedFileRole::Part)
-                })
-                .collect(),
-        };
-        if let Some(cover) = plain.cover_path {
-            files.push(fetched_file(&cover, abi::FetchedFileRole::Cover));
-        }
-        if let Some(record) = plain.store_records.catalog_record {
-            files.push(abi::FetchedFile {
-                content_type: Some("application/json".into()),
-                ..fetched_file(&record, abi::FetchedFileRole::CatalogRecord)
-            });
-        }
-        if let Some(annotations) = plain.store_records.annotations {
-            files.push(abi::FetchedFile {
-                content_type: Some("application/json".into()),
-                ..fetched_file(&annotations, abi::FetchedFileRole::Annotations)
-            });
-        }
-        Self {
-            media_kind: abi::MediaKind::Audio,
-            files,
-            chapters: plain
-                .chapters
-                .into_iter()
-                .map(|(title, start_ms)| abi::ChapterMarker { title, start_ms })
-                .collect(),
-            chapter_kind: plain.chapter_kind,
-            pdf_url: plain.pdf_url,
-            // A guest that refreshed the account's credentials sets them on
-            // the ABI value it answers with.
-            refreshed_credentials: None,
+                    content_type: stream
+                        .content_type
+                        .clone()
+                        .or_else(|| content_type_of(&part.path)),
+                    ..stream
+                });
+            }
         }
     }
+    if let Some(cover) = plain.cover_path {
+        let stream = file(COVER_KEY, abi::FetchedFileRole::Cover, &cover)?;
+        files.push(abi::FetchedStream {
+            content_type: stream
+                .content_type
+                .clone()
+                .or_else(|| content_type_of(&cover)),
+            ..stream
+        });
+    }
+    if let Some(record) = plain.store_records.catalog_record {
+        files.push(abi::FetchedStream {
+            content_type: Some("application/json".into()),
+            ..file(
+                CATALOG_RECORD_KEY,
+                abi::FetchedFileRole::CatalogRecord,
+                &record,
+            )?
+        });
+    }
+    if let Some(annotations) = plain.store_records.annotations {
+        files.push(abi::FetchedStream {
+            content_type: Some("application/json".into()),
+            ..file(
+                ANNOTATIONS_KEY,
+                abi::FetchedFileRole::Annotations,
+                &annotations,
+            )?
+        });
+    }
+    Ok(abi::PlainFetch {
+        media_kind: abi::MediaKind::Audio,
+        files,
+        chapters: plain
+            .chapters
+            .into_iter()
+            .map(|(title, start_ms)| abi::ChapterMarker { title, start_ms })
+            .collect(),
+        chapter_kind: plain.chapter_kind,
+        pdf_url: plain.pdf_url,
+        // A guest that refreshed the account's credentials sets them on
+        // the ABI value it answers with.
+        refreshed_credentials: None,
+    })
+}
+
+/// The media type a store file's extension names, so the host can name
+/// the drained copy (its keys carry no extension).
+///
+/// # Arguments
+///
+/// * `path` - The file in the guest's scratch folder.
+///
+/// # Returns
+///
+/// The media type, or `None` for an extension this table does not know.
+fn content_type_of(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "mp3" => "audio/mpeg",
+        "m4a" | "m4b" | "mp4" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "wav" => "audio/wav",
+        "wma" => "audio/x-ms-wma",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    Some(mime.to_string())
 }
 
 /// Why a fetch the guest answered cannot become a host [`PlainFetch`].
@@ -143,13 +218,28 @@ impl std::fmt::Display for FetchConversionError {
 
 impl std::error::Error for FetchConversionError {}
 
-impl TryFrom<abi::PlainFetch> for PlainFetch {
-    type Error = FetchConversionError;
-
-    /// Maps a validated wire fetch ([`abi::validate_plain_fetch`]) onto the
-    /// host's audio fetch: `part`s in order, the `whole` file as the M4B and
-    /// the `cover`.
-    fn try_from(plain: abi::PlainFetch) -> Result<Self, Self::Error> {
+impl PlainFetch {
+    /// Maps a validated wire fetch ([`abi::validate_plain_fetch`]) whose
+    /// bodies the host has drained onto the host's audio fetch: `part`s in
+    /// order, the `whole` file as the M4B, the `cover` and the store records.
+    ///
+    /// # Arguments
+    ///
+    /// * `plain` - The reply, bodies already drained.
+    /// * `path_of` - Where the host wrote each file.
+    ///
+    /// # Returns
+    ///
+    /// The host fetch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FetchConversionError::CarrierNotAcquired`] for a carrier
+    /// other than audio.
+    pub fn from_drained(
+        plain: abi::PlainFetch,
+        mut path_of: impl FnMut(&abi::FetchedStream) -> PathBuf,
+    ) -> Result<Self, FetchConversionError> {
         if plain.media_kind != abi::MediaKind::Audio {
             return Err(FetchConversionError::CarrierNotAcquired(plain.media_kind));
         }
@@ -158,20 +248,17 @@ impl TryFrom<abi::PlainFetch> for PlainFetch {
         let mut cover_path = None;
         let mut store_records = StoreRecords::default();
         for file in plain.files {
+            let path = path_of(&file);
             match file.role {
                 abi::FetchedFileRole::Part => parts.push(PlainAudioPart {
-                    path: PathBuf::from(file.path),
+                    path,
                     title: file.title,
                     duration_ms: file.duration_ms,
                 }),
-                abi::FetchedFileRole::Whole => m4b_path = Some(PathBuf::from(file.path)),
-                abi::FetchedFileRole::Cover => cover_path = Some(PathBuf::from(file.path)),
-                abi::FetchedFileRole::CatalogRecord => {
-                    store_records.catalog_record = Some(PathBuf::from(file.path));
-                }
-                abi::FetchedFileRole::Annotations => {
-                    store_records.annotations = Some(PathBuf::from(file.path));
-                }
+                abi::FetchedFileRole::Whole => m4b_path = Some(path),
+                abi::FetchedFileRole::Cover => cover_path = Some(path),
+                abi::FetchedFileRole::CatalogRecord => store_records.catalog_record = Some(path),
+                abi::FetchedFileRole::Annotations => store_records.annotations = Some(path),
                 abi::FetchedFileRole::Unspecified => {}
             }
         }
@@ -864,6 +951,21 @@ mod tests {
         assert_eq!(format!("{back:?}"), format!("{opts:?}"));
     }
 
+    /// Converts `plain` to the wire with empty bodies, remembering each key's path.
+    fn to_wire(plain: PlainFetch) -> (abi::PlainFetch, std::collections::HashMap<String, PathBuf>) {
+        let mut paths = std::collections::HashMap::new();
+        let wire = into_wire_fetch::<()>(plain, |key, role, path| {
+            paths.insert(key.to_string(), path.to_path_buf());
+            Ok(abi::FetchedStream {
+                key: key.to_string(),
+                role,
+                ..abi::FetchedStream::default()
+            })
+        })
+        .unwrap();
+        (wire, paths)
+    }
+
     #[test]
     fn plain_fetch_roundtrips_through_wire() {
         let plain = PlainFetch {
@@ -879,7 +981,11 @@ mod tests {
             pdf_url: Some("https://cdn.example/book.pdf".into()),
             store_records: Default::default(),
         };
-        let wire: abi::PlainFetch = plain.clone().into();
+        let (wire, paths) = to_wire(plain.clone());
+        assert_eq!(wire.files[0].key, "part-0001");
+        assert_eq!(wire.files[1].key, "cover");
+        assert_eq!(wire.files[0].content_type.as_deref(), Some("audio/mp4"));
+        assert_eq!(wire.files[1].content_type.as_deref(), Some("image/jpeg"));
         assert_eq!(wire.chapters[1].start_ms, 5000);
         assert_eq!(wire.media_kind, abi::MediaKind::Audio);
         let media = abi::MediaSupport {
@@ -888,7 +994,7 @@ mod tests {
             fetches: vec![abi::MediaKind::Audio],
         };
         assert_eq!(abi::validate_plain_fetch(&wire, &media), Ok(()));
-        let back = PlainFetch::try_from(wire).unwrap();
+        let back = PlainFetch::from_drained(wire, |f| paths[&f.key].clone()).unwrap();
         assert_eq!(back.chapters, plain.chapters);
         assert_eq!(back.chapter_kind, abi::ChapterKind::Tracks);
         assert_eq!(back.m4b_path, None);
@@ -896,6 +1002,27 @@ mod tests {
         assert_eq!(back.parts[0].path, plain.parts[0].path);
         assert_eq!(back.parts[0].title, plain.parts[0].title);
         assert_eq!(back.pdf_url, plain.pdf_url);
+    }
+
+    #[test]
+    fn every_known_extension_names_a_media_type() {
+        for (name, mime) in [
+            ("a.MP3", Some("audio/mpeg")),
+            ("a.m4b", Some("audio/mp4")),
+            ("a.aac", Some("audio/aac")),
+            ("a.flac", Some("audio/flac")),
+            ("a.oga", Some("audio/ogg")),
+            ("a.opus", Some("audio/opus")),
+            ("a.wav", Some("audio/wav")),
+            ("a.wma", Some("audio/x-ms-wma")),
+            ("c.jpeg", Some("image/jpeg")),
+            ("c.png", Some("image/png")),
+            ("c.webp", Some("image/webp")),
+            ("a.bin", None),
+            ("noext", None),
+        ] {
+            assert_eq!(content_type_of(Path::new(name)).as_deref(), mime, "{name}");
+        }
     }
 
     #[test]
@@ -913,10 +1040,11 @@ mod tests {
             pdf_url: None,
             store_records: Default::default(),
         };
-        let wire: abi::PlainFetch = plain.into();
+        let (wire, paths) = to_wire(plain);
         assert_eq!(wire.files.len(), 1);
         assert_eq!(wire.files[0].role, abi::FetchedFileRole::Whole);
-        let back = PlainFetch::try_from(wire).unwrap();
+        assert_eq!(wire.files[0].key, WHOLE_KEY);
+        let back = PlainFetch::from_drained(wire, |f| paths[&f.key].clone()).unwrap();
         assert_eq!(back.m4b_path, Some(PathBuf::from("/tmp/book.m4b")));
         assert!(back.parts.is_empty());
     }
@@ -928,7 +1056,7 @@ mod tests {
             ..abi::PlainFetch::default()
         };
         assert_eq!(
-            PlainFetch::try_from(wire).unwrap_err(),
+            PlainFetch::from_drained(wire, |_| PathBuf::new()).unwrap_err(),
             FetchConversionError::CarrierNotAcquired(abi::MediaKind::Ebook)
         );
     }

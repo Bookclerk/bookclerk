@@ -207,10 +207,14 @@ pub async fn guest_fetch_title_rpc(
         .as_deref()
         .ok_or_else(|| LibroError::auth("fetch_title requires host credentials"))?;
     let creds = credentials_from_bytes(creds).map_err(|e| LibroError::auth(e.to_string()))?;
-    let work_dir = bookclerk_plugin_sdk::fetch_work_dir(params)
-        .map_err(|err| LibroError::api(format!("fetch work directory: {err}")))?;
-    let plain = guest_fetch_title(base_url, &creds, &params.title_id, &work_dir, container).await?;
-    Ok(plain.into())
+    let scratch = bookclerk_plugin_sdk::FetchScratch::open(params)
+        .map_err(|err| LibroError::api(format!("fetch scratch folder: {err}")))?;
+    let plain =
+        guest_fetch_title(base_url, &creds, &params.title_id, scratch.dir(), container).await?;
+    bookclerk_storefront::abi::into_wire_fetch(plain, |key, role, path| {
+        scratch.file(key, role, path)
+    })
+    .map_err(|err| LibroError::download(format!("fetched file: {err}")))
 }
 
 /// Resolve API base URL (tests may override).

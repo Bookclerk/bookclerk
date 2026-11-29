@@ -90,6 +90,12 @@ pub enum CapDescriptor {
         /// Isolate-side object id.
         id: String,
     },
+    /// Isolate-served `ByteSource` of one fetched file (`FetchedStream.body`);
+    /// the launcher streams it from `GET /fetch/stream` on the first pull.
+    FetchStream {
+        /// Isolate-side stream id.
+        id: String,
+    },
 }
 
 /// Static method-name table: `(interface type id, method ordinal)` → the
@@ -542,17 +548,97 @@ impl InvokeClient {
         Ok(InvokeResponse { reader, cap_table })
     }
 
+    /// A `ByteSource` that streams the isolate's fetched file `id` from
+    /// `GET /fetch/stream`, opening the route on the first pull so the guest
+    /// starts its transfer only when the host drains that file.
+    fn fetch_stream(&self, id: String) -> bookclerk_plugin_abi::plugin_capnp::byte_source::Client {
+        let http = self.inner.http.clone();
+        let context = self.inner.context.clone();
+        let unopened = ReleaseUnopened {
+            http: http.clone(),
+            id: Some(id.clone()),
+        };
+        bookclerk_plugin_abi::FetchBody::lazy(move || async move {
+            let mut unopened = unopened;
+            let path = format!(
+                "/fetch/stream?id={}",
+                crate::bridge_stdio::percent_encode(&id)
+            );
+            let mut extra: Vec<(&str, &str)> = Vec::new();
+            if let Some(ctx) = context.as_deref() {
+                extra.push(("x-bookclerk-context", ctx));
+            }
+            let (_meta, body) = http
+                .get_stream_headers(&path, &extra)
+                .await
+                .map_err(|err| {
+                    // The isolate's own error keeps its code and details (a
+                    // store's throttle, a refresh kept elsewhere).
+                    err.downcast::<bookclerk_plugin_abi::PluginError>()
+                        .unwrap_or_else(|err| {
+                            bookclerk_plugin_abi::PluginError::unavailable(format!(
+                                "fetched file stream: {err}"
+                            ))
+                        })
+                })?;
+            // The guest's request has the body now; nothing to release. A
+            // GET that failed above leaves the guard armed, so the body is
+            // released when it drops (an id the isolate already took is
+            // ignored there).
+            unopened.id = None;
+            Ok(body)
+        })
+        .into_byte_source()
+    }
+
     /// Hook for one entry of a reply capability table.
     fn reply_cap(&self, descriptor: CapDescriptor) -> Box<dyn ClientHook> {
         match descriptor {
             CapDescriptor::AdapterSession { id } => Box::new(self.with_target(&id)),
+            CapDescriptor::FetchStream { id } => self.fetch_stream(id).client.hook,
             other => {
                 capnp_rpc::new_broken_cap(Error::failed(format!(
-                    "isolate replies may only carry adapterSession capabilities, not {other:?}"
+                    "isolate replies may only carry adapterSession or fetchStream capabilities, not {other:?}"
                 )))
                 .hook
             }
         }
+    }
+}
+
+/// Releases a fetched file the host let go of without opening it.
+///
+/// The isolate keeps each body of a `fetchTitle` reply until the host opens
+/// it; a host that drops the `ByteSource` instead (the drain failed, was
+/// cancelled or finished early) sends `DELETE /fetch/stream?id=` so the
+/// isolate, and the storefront isolate behind it, forget that body at once
+/// rather than holding it until its time runs out.
+struct ReleaseUnopened {
+    /// The bridge to send the release to.
+    http: BridgeHttp,
+    /// The isolate-side stream id; `None` once the body was opened.
+    id: Option<String>,
+}
+
+impl Drop for ReleaseUnopened {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else {
+            return;
+        };
+        // Outside a runtime the host is shutting down, and the isolate with it.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let http = self.http.clone();
+        runtime.spawn(async move {
+            let path = format!(
+                "/fetch/stream?id={}",
+                crate::bridge_stdio::percent_encode(&id)
+            );
+            if let Err(err) = http.delete(&path).await {
+                tracing::debug!(error = %err, "releasing an unopened fetched file failed");
+            }
+        });
     }
 }
 
@@ -998,5 +1084,50 @@ mod tests {
                 .len(),
             40_000
         );
+    }
+
+    /// A fetched file the host drops unopened is released on the bridge, so
+    /// the isolate does not keep its body.
+    #[tokio::test]
+    async fn an_unopened_fetch_stream_is_released_when_dropped() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..n]);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                .await;
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        let client = InvokeClient::new(
+            BridgeHttp {
+                addr: crate::bridge_addr::BridgeAddr::Tcp(port),
+                token: "t".into(),
+            },
+            None,
+        );
+        drop(client.fetch_stream("a b".into()));
+        let head = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("release sent")
+            .expect("server");
+        assert!(
+            head.starts_with("DELETE /fetch/stream?id=a%20b HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("Authorization: Bearer t\r\n"), "{head}");
     }
 }

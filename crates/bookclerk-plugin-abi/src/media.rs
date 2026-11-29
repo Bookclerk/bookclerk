@@ -9,7 +9,10 @@
 //! carrier the plugin declared it fetches and list its files by role. The
 //! checks are sans-IO so the fuzz targets and the host run the same code.
 
-use crate::{ExpressionKind, FetchedFileRole, MediaKind, MediaSupport, PlainFetch, WorkKind};
+use crate::{
+    ExpressionKind, FetchedFileRole, MediaKind, MediaSupport, PlainFetch, WorkKind,
+    MAX_FETCHED_FILES, MAX_FETCH_KEY_BYTES, MAX_FETCH_VALIDATOR_BYTES,
+};
 
 /// Why a `MediaSupport` declaration, or a record against it, was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,8 +188,20 @@ pub enum FetchError {
         /// Index of the file in `files`.
         index: usize,
     },
-    /// A file had an empty path.
-    EmptyPath {
+    /// The reply listed more than `maxFetchedFiles` files.
+    TooManyFiles(usize),
+    /// A file's key is not 1 to `maxFetchKeyBytes` of `[a-z0-9-]`.
+    BadKey {
+        /// Index of the file in `files`.
+        index: usize,
+    },
+    /// A file repeated an earlier file's key.
+    DuplicateKey {
+        /// Index of the file in `files`.
+        index: usize,
+    },
+    /// A file's validator is longer than `maxFetchValidatorBytes`.
+    ValidatorTooLong {
         /// Index of the file in `files`.
         index: usize,
     },
@@ -202,12 +217,6 @@ pub enum FetchError {
     SecondCatalogRecord,
     /// The reply listed more than one `annotations` file.
     SecondAnnotations,
-    /// A file's path is not a plain absolute path inside the fetch's cache
-    /// directory (relative, holding `.` or `..`, or elsewhere).
-    OutsideCacheDir {
-        /// Index of the file in `files`.
-        index: usize,
-    },
 }
 
 impl std::fmt::Display for FetchError {
@@ -223,19 +232,27 @@ impl std::fmt::Display for FetchError {
             Self::UnspecifiedRole { index } => {
                 write!(f, "fetched file {index} leaves its role unspecified")
             }
-            Self::EmptyPath { index } => write!(f, "fetched file {index} has an empty path"),
+            Self::TooManyFiles(count) => write!(
+                f,
+                "fetch lists {count} files, more than the {MAX_FETCHED_FILES} allowed"
+            ),
+            Self::BadKey { index } => write!(
+                f,
+                "fetched file {index} has a key that is not 1 to {MAX_FETCH_KEY_BYTES} of [a-z0-9-]"
+            ),
+            Self::DuplicateKey { index } => {
+                write!(f, "fetched file {index} repeats an earlier file's key")
+            }
+            Self::ValidatorTooLong { index } => write!(
+                f,
+                "fetched file {index} has a validator longer than {MAX_FETCH_VALIDATOR_BYTES} bytes"
+            ),
             Self::NoContent => f.write_str("fetch lists no `part` or `whole` file"),
             Self::PartsAndWhole => f.write_str("fetch lists both `part` files and a `whole` file"),
             Self::SecondWhole => f.write_str("fetch lists more than one `whole` file"),
             Self::SecondCover => f.write_str("fetch lists more than one `cover`"),
             Self::SecondCatalogRecord => f.write_str("fetch lists more than one `catalogRecord`"),
             Self::SecondAnnotations => f.write_str("fetch lists more than one `annotations` file"),
-            Self::OutsideCacheDir { index } => {
-                write!(
-                    f,
-                    "fetched file {index} is not inside the fetch's cache directory"
-                )
-            }
         }
     }
 }
@@ -247,7 +264,8 @@ impl std::error::Error for FetchError {}
 /// The carrier must be one the plugin declared in `fetches`, and the files
 /// must describe one edition: ordered `part`s or a single `whole` file, plus
 /// at most one `cover`, one `catalogRecord` and one `annotations` file, each
-/// with a role and a path.
+/// with a role and a unique well-formed key, and at most `maxFetchedFiles`
+/// files in all.
 ///
 /// # Arguments
 ///
@@ -265,11 +283,23 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
     if !media.fetches.contains(&fetch.media_kind) {
         return Err(FetchError::CarrierNotFetched(fetch.media_kind));
     }
+    if fetch.files.len() > usize::try_from(MAX_FETCHED_FILES).unwrap_or(usize::MAX) {
+        return Err(FetchError::TooManyFiles(fetch.files.len()));
+    }
     let (mut parts, mut wholes, mut covers) = (0usize, 0usize, 0usize);
     let (mut records, mut annotations) = (0usize, 0usize);
+    let mut keys = std::collections::HashSet::with_capacity(fetch.files.len());
     for (index, file) in fetch.files.iter().enumerate() {
-        if file.path.trim().is_empty() {
-            return Err(FetchError::EmptyPath { index });
+        if !valid_fetch_key(&file.key) {
+            return Err(FetchError::BadKey { index });
+        }
+        if !keys.insert(file.key.as_str()) {
+            return Err(FetchError::DuplicateKey { index });
+        }
+        if file.validator.as_ref().is_some_and(|v| {
+            v.len() > usize::try_from(MAX_FETCH_VALIDATOR_BYTES).unwrap_or(usize::MAX)
+        }) {
+            return Err(FetchError::ValidatorTooLong { index });
         }
         match file.role {
             FetchedFileRole::Unspecified => return Err(FetchError::UnspecifiedRole { index }),
@@ -299,75 +329,42 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
     }
 }
 
-/// Checks that every file a `fetchTitle` reply names lies inside the cache
-/// directory the host handed the guest, by its spelling alone.
+/// Whether `key` is a well-formed fetched-file key: 1 to
+/// `maxFetchKeyBytes` bytes of `[a-z0-9-]`, and not a name Windows keeps
+/// for a device (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`).
 ///
-/// A path passes when it is absolute, has no `.` or `..` component, and
-/// starts with the components of one of `cache_dirs` followed by at least
-/// one more. The host passes the directory as it sent it and as it resolves
-/// on disk, since a guest may answer with either spelling (on macOS the
-/// temporary directory sits behind the `/var` to `/private/var` link). The
-/// host then resolves each path on disk (following symlinks) and checks it
-/// again, since a guest can plant a symlink under its own cache directory;
-/// this check refuses the replies that need no disk to refuse.
+/// The host names a drained file after its key, with or without an
+/// extension, and Windows opens a device for those names whatever
+/// extension follows, so they are refused on every platform.
 ///
 /// # Arguments
 ///
-/// * `fetch` - The guest's reply (untrusted).
-/// * `cache_dirs` - Spellings of `FetchTitleParams.cacheDir`; a file must
-///   lie inside one of them.
-///
-/// # Errors
-///
-/// Returns [`FetchError::OutsideCacheDir`] for the first file outside them.
-pub fn validate_fetched_paths(
-    fetch: &PlainFetch,
-    cache_dirs: &[&std::path::Path],
-) -> Result<(), FetchError> {
-    for (index, file) in fetch.files.iter().enumerate() {
-        let path = std::path::Path::new(&file.path);
-        if !cache_dirs.iter().any(|dir| lexically_inside(path, dir)) {
-            return Err(FetchError::OutsideCacheDir { index });
-        }
-    }
-    Ok(())
-}
-
-/// Whether `path` is a plain absolute path strictly below `dir`, by spelling.
-///
-/// # Arguments
-///
-/// * `path` - The guest's path.
-/// * `dir` - The directory it must lie under.
+/// * `key` - A `FetchedStream.key` or `FetchResume.key` (untrusted).
 ///
 /// # Returns
 ///
-/// `true` when `path` is absolute, holds no `.` or `..` component, and has
-/// every component of `dir` as a prefix plus at least one more.
-fn lexically_inside(path: &std::path::Path, dir: &std::path::Path) -> bool {
-    use std::path::Component;
-    if !path.is_absolute() || !dir.is_absolute() {
-        return false;
+/// `true` when the key may name a file.
+#[must_use]
+pub fn valid_fetch_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= usize::try_from(MAX_FETCH_KEY_BYTES).unwrap_or(usize::MAX)
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !is_windows_device_name(key)
+}
+
+/// Whether `key` (already lowercase) is a name Windows keeps for a device.
+///
+/// # Arguments
+///
+/// * `key` - A candidate fetched-file key.
+fn is_windows_device_name(key: &str) -> bool {
+    match key.as_bytes() {
+        b"con" | b"prn" | b"aux" | b"nul" => true,
+        [b'c', b'o', b'm', digit] | [b'l', b'p', b't', digit] => digit.is_ascii_digit(),
+        _ => false,
     }
-    // `components()` drops a lone `.` in the middle of a path, so look at
-    // the spelling for it too.
-    let spelled_dot = path
-        .to_str()
-        .is_some_and(|s| s.split(['/', '\\']).any(|seg| seg == "." || seg == ".."));
-    if spelled_dot
-        || path
-            .components()
-            .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
-    {
-        return false;
-    }
-    let mut rest = path.components();
-    for want in dir.components() {
-        if rest.next() != Some(want) {
-            return false;
-        }
-    }
-    rest.next().is_some()
 }
 
 /// Decodes an unpacked single-segment Cap'n Proto message whose root is a
@@ -375,6 +372,8 @@ fn lexically_inside(path: &std::path::Path, dir: &std::path::Path) -> bool {
 ///
 /// The host decodes replies through the RPC layer; this byte entry point
 /// lets the `plain_fetch` fuzz target drive the same reader and validator.
+/// A standalone message has no capability table, so the file bodies are
+/// not read and decode empty.
 ///
 /// # Arguments
 ///
@@ -393,11 +392,15 @@ pub fn decode_plain_fetch_bytes(bytes: &[u8]) -> capnp::Result<PlainFetch> {
     opts.traversal_limit_in_words(Some(words));
     opts.nesting_limit(32);
     let reader = capnp::serialize::read_message(&mut std::io::Cursor::new(bytes), opts)?;
-    crate::read_plain_fetch(reader.get_root::<crate::plugin_capnp::plain_fetch::Reader<'_>>()?)
+    crate::fetch_stream::read_plain_fetch_with(
+        reader.get_root::<crate::plugin_capnp::plain_fetch::Reader<'_>>()?,
+        false,
+    )
 }
 
 /// Encodes `fetch` as an unpacked single-segment Cap'n Proto message, the
-/// inverse of [`decode_plain_fetch_bytes`].
+/// inverse of [`decode_plain_fetch_bytes`]. The file bodies become
+/// capabilities, which a standalone message drops.
 ///
 /// # Arguments
 ///
@@ -410,11 +413,12 @@ pub fn decode_plain_fetch_bytes(bytes: &[u8]) -> capnp::Result<PlainFetch> {
 /// # Errors
 ///
 /// Returns the Cap'n Proto error the builder reports.
-pub fn encode_plain_fetch_bytes(fetch: &PlainFetch) -> capnp::Result<Vec<u8>> {
+pub fn encode_plain_fetch_bytes(fetch: PlainFetch) -> capnp::Result<Vec<u8>> {
     let mut message = capnp::message::Builder::new_default();
-    crate::write_plain_fetch(
+    crate::fetch_stream::write_plain_fetch_with(
         message.init_root::<crate::plugin_capnp::plain_fetch::Builder<'_>>(),
         fetch,
+        false,
     )?;
     Ok(capnp::serialize::write_message_to_words(&message))
 }
@@ -423,7 +427,7 @@ pub fn encode_plain_fetch_bytes(fetch: &PlainFetch) -> capnp::Result<Vec<u8>> {
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
-    use crate::FetchedFile;
+    use crate::FetchedStream;
 
     fn audio_store() -> MediaSupport {
         MediaSupport {
@@ -513,11 +517,11 @@ mod tests {
         assert!(!same_media_support(&audio_store(), &b));
     }
 
-    fn file(path: &str, role: FetchedFileRole) -> FetchedFile {
-        FetchedFile {
-            path: path.into(),
+    fn file(key: &str, role: FetchedFileRole) -> FetchedStream {
+        FetchedStream {
+            key: key.into(),
             role,
-            ..FetchedFile::default()
+            ..FetchedStream::default()
         }
     }
 
@@ -527,35 +531,62 @@ mod tests {
         let mut fetch = PlainFetch {
             media_kind: MediaKind::Audio,
             files: vec![
-                file("/c/1.mp3", FetchedFileRole::Part),
-                file("/c/2.mp3", FetchedFileRole::Part),
-                file("/c/cover.jpg", FetchedFileRole::Cover),
+                file("1-mp3", FetchedFileRole::Part),
+                file("2-mp3", FetchedFileRole::Part),
+                file("cover-jpg", FetchedFileRole::Cover),
             ],
             ..PlainFetch::default()
         };
         assert_eq!(validate_plain_fetch(&fetch, &m), Ok(()));
-        fetch
-            .files
-            .push(file("/c/book.m4b", FetchedFileRole::Whole));
+        fetch.files.push(file("book-m4b", FetchedFileRole::Whole));
         assert_eq!(
             validate_plain_fetch(&fetch, &m),
             Err(FetchError::PartsAndWhole)
         );
         fetch.files.retain(|f| f.role != FetchedFileRole::Part);
         assert_eq!(validate_plain_fetch(&fetch, &m), Ok(()));
-        fetch.files.push(file("/c/b.jpg", FetchedFileRole::Cover));
+        fetch.files.push(file("b-jpg", FetchedFileRole::Cover));
         assert_eq!(
             validate_plain_fetch(&fetch, &m),
             Err(FetchError::SecondCover)
         );
-        fetch.files = vec![file("/c/cover.jpg", FetchedFileRole::Cover)];
+        fetch.files = vec![file("cover-jpg", FetchedFileRole::Cover)];
         assert_eq!(validate_plain_fetch(&fetch, &m), Err(FetchError::NoContent));
-        fetch.files = vec![file("", FetchedFileRole::Whole)];
+        for bad in ["", "Part-1", "part_1", "../x", "a/b", &"k".repeat(65)] {
+            fetch.files = vec![file(bad, FetchedFileRole::Whole)];
+            assert_eq!(
+                validate_plain_fetch(&fetch, &m),
+                Err(FetchError::BadKey { index: 0 }),
+                "{bad:?}"
+            );
+        }
+        fetch.files = vec![
+            file("part-1", FetchedFileRole::Part),
+            file("part-1", FetchedFileRole::Part),
+        ];
         assert_eq!(
             validate_plain_fetch(&fetch, &m),
-            Err(FetchError::EmptyPath { index: 0 })
+            Err(FetchError::DuplicateKey { index: 1 })
         );
-        fetch.files = vec![file("/c/x", FetchedFileRole::Unspecified)];
+        fetch.files = vec![FetchedStream {
+            validator: Some("v".repeat(257)),
+            ..file("book", FetchedFileRole::Whole)
+        }];
+        assert_eq!(
+            validate_plain_fetch(&fetch, &m),
+            Err(FetchError::ValidatorTooLong { index: 0 })
+        );
+        let max = usize::try_from(crate::MAX_FETCHED_FILES).expect("fits");
+        fetch.files = (0..=max)
+            .map(|i| file(&format!("part-{i}"), FetchedFileRole::Part))
+            .collect();
+        assert_eq!(
+            validate_plain_fetch(&fetch, &m),
+            Err(FetchError::TooManyFiles(max + 1))
+        );
+        fetch.files.truncate(max);
+        assert_eq!(validate_plain_fetch(&fetch, &m), Ok(()));
+        fetch.files = vec![file("x", FetchedFileRole::Unspecified)];
         assert_eq!(
             validate_plain_fetch(&fetch, &m),
             Err(FetchError::UnspecifiedRole { index: 0 })
@@ -578,16 +609,16 @@ mod tests {
         let mut fetch = PlainFetch {
             media_kind: MediaKind::Audio,
             files: vec![
-                file("/c/book.m4b", FetchedFileRole::Whole),
-                file("/c/book.json", FetchedFileRole::CatalogRecord),
-                file("/c/clips.json", FetchedFileRole::Annotations),
+                file("book-m4b", FetchedFileRole::Whole),
+                file("book-json", FetchedFileRole::CatalogRecord),
+                file("clips-json", FetchedFileRole::Annotations),
             ],
             ..PlainFetch::default()
         };
         assert_eq!(validate_plain_fetch(&fetch, &m), Ok(()));
         fetch
             .files
-            .push(file("/c/again.json", FetchedFileRole::CatalogRecord));
+            .push(file("again-json", FetchedFileRole::CatalogRecord));
         assert_eq!(
             validate_plain_fetch(&fetch, &m),
             Err(FetchError::SecondCatalogRecord)
@@ -595,69 +626,23 @@ mod tests {
         fetch.files.pop();
         fetch
             .files
-            .push(file("/c/again.json", FetchedFileRole::Annotations));
+            .push(file("again-json", FetchedFileRole::Annotations));
         assert_eq!(
             validate_plain_fetch(&fetch, &m),
             Err(FetchError::SecondAnnotations)
         );
         // Companions alone are no edition.
-        fetch.files = vec![file("/c/book.json", FetchedFileRole::CatalogRecord)];
+        fetch.files = vec![file("book-json", FetchedFileRole::CatalogRecord)];
         assert_eq!(validate_plain_fetch(&fetch, &m), Err(FetchError::NoContent));
     }
 
     #[test]
-    fn fetched_paths_must_lie_inside_the_cache_dir() {
-        // An absolute path on this platform: Windows needs a drive.
-        let abs = |path: &str| format!("{}{path}", if cfg!(windows) { "C:" } else { "" });
-        let dir_spelling = abs("/scratch/fetch");
-        let dir = std::path::Path::new(&dir_spelling);
-        let fetch = |path: &str| PlainFetch {
-            media_kind: MediaKind::Audio,
-            files: vec![
-                file(&abs("/scratch/fetch/B0/book.m4b"), FetchedFileRole::Whole),
-                file(path, FetchedFileRole::Cover),
-            ],
-            ..PlainFetch::default()
-        };
-        assert_eq!(
-            validate_fetched_paths(&fetch(&abs("/scratch/fetch/B0/c.jpg")), &[dir]),
-            Ok(())
-        );
-        let outside = [
-            abs("/etc/passwd"),
-            "relative/c.jpg".to_owned(),
-            abs("/scratch/fetch"),
-            abs("/scratch/fetch/"),
-            abs("/scratch/fetchx/c.jpg"),
-            abs("/scratch/fetch/../fetch/c.jpg"),
-            abs("/scratch/fetch/./c.jpg"),
-            abs("/scratch/fetch/B0/../../../etc/passwd"),
-        ];
-        for outside in &outside {
-            assert_eq!(
-                validate_fetched_paths(&fetch(outside), &[dir]),
-                Err(FetchError::OutsideCacheDir { index: 1 }),
-                "{outside}"
-            );
+    fn windows_device_names_are_no_fetch_keys() {
+        for device in ["con", "prn", "aux", "nul", "com0", "com9", "lpt1", "lpt9"] {
+            assert!(!valid_fetch_key(device), "{device}");
         }
-        assert_eq!(
-            validate_fetched_paths(
-                &fetch(&abs("/scratch/fetch/c.jpg")),
-                &[std::path::Path::new("rel")]
-            ),
-            Err(FetchError::OutsideCacheDir { index: 0 })
-        );
-        // Either spelling of the directory admits a file.
-        let resolved_spelling = abs("/private/scratch/fetch");
-        let resolved = std::path::Path::new(&resolved_spelling);
-        let in_resolved = abs("/private/scratch/fetch/c.jpg");
-        assert_eq!(
-            validate_fetched_paths(&fetch(&in_resolved), &[dir, resolved]),
-            Ok(())
-        );
-        assert_eq!(
-            validate_fetched_paths(&fetch(&in_resolved), &[dir]),
-            Err(FetchError::OutsideCacheDir { index: 1 })
-        );
+        for fine in ["com10", "lpt", "con-1", "nul0", "cover", "part-0001"] {
+            assert!(valid_fetch_key(fine), "{fine}");
+        }
     }
 }

@@ -12,6 +12,12 @@
  * @module
  */
 
+import {
+  FetchStreamRef,
+  type MarkedFetch,
+  adoptFetchReply,
+  openedFetchBody,
+} from "./fetch-stream.js";
 import type { CapTable } from "./db-capnp.js";
 import { MAX_BATCH_KEYS, MAX_SCALAR_BYTES } from "./abi.js";
 import { PluginError } from "./errors.js";
@@ -79,13 +85,13 @@ import type {
  * @internal
  */
 export interface CapDescriptor {
-  /** `source` / `destination` / `progress` / `cancellation` / … / `adapterSession`. */
+  /** `source` / `destination` / `progress` / `cancellation` / … / `adapterSession` / `fetchStream`. */
   kind: string;
   /** Grant token for host-served kinds. */
   token?: string;
   /** Binding name for `guestDatabase`. */
   binding?: string;
-  /** Isolate object id for `adapterSession`. */
+  /** Isolate object id for `adapterSession` and `fetchStream`. */
   id?: string;
 }
 
@@ -710,13 +716,30 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceScanResultsCodec,
       okPass,
     ),
-    fetchTitle: withParams(
-      "storefront",
-      "fetchTitle",
-      W.ContentSourceFetchTitleParamsCodec,
-      W.ContentSourceFetchTitleResultsCodec,
-      okPass,
-    ),
+    fetchTitle: spec<W.ContentSourceFetchTitleParams, W.ContentSourceFetchTitleResults["result"]>({
+      params: W.ContentSourceFetchTitleParamsCodec,
+      results: W.ContentSourceFetchTitleResultsCodec,
+      stub: "storefront",
+      call: async (s, p, cx) => {
+        const marked = (await named(s, cx.host.bindContext(cx.ctx), "fetchTitle", [
+          p.params,
+        ])) as MarkedFetch;
+        // Each body opens later, when the host reads that file, through the
+        // storefront's own `openFetchStream` (and is dropped there through
+        // `releaseFetchStreams`); neither needs granted bindings.
+        const opener = {} as GrantedContext;
+        return adoptFetchReply(
+          marked,
+          // The storefront settles the open: its failure arrives as data, with
+          // its code and details, and is thrown again here.
+          async (id) => openedFetchBody(await named(s, opener, "openFetchStream", [id])),
+          async (ids) => {
+            await named(s, opener, "releaseFetchStreams", [ids]);
+          },
+        );
+      },
+      ok: okPass,
+    }),
     listAccounts: withoutParams(
       "storefront",
       "listAccounts",
@@ -1444,6 +1467,10 @@ function requestCapTable(caps: CapDescriptor[], host: InvokeHost, stop: AbortSig
 function replyCapTable(caps: CapDescriptor[]): CapTable {
   return {
     exportCap(value: unknown): number {
+      if (value instanceof FetchStreamRef) {
+        caps.push({ kind: "fetchStream", id: value.id });
+        return caps.length - 1;
+      }
       if (typeof value !== "string" || !value) {
         throw PluginError.fromWire("internal", "reply capability is not an isolate object id");
       }

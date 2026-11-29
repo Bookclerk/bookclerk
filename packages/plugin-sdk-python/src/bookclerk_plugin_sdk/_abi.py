@@ -65,6 +65,15 @@ MAX_KV_VALUE_BYTES: int = 1048576
 its own cap but never raise it past this.
 """
 
+MAX_FETCHED_FILES: int = 512
+"""Most files in one `PlainFetch.files` list; the host refuses more."""
+
+MAX_FETCH_KEY_BYTES: int = 64
+"""Longest `FetchedStream.key` / `FetchResume.key`, in bytes."""
+
+MAX_FETCH_VALIDATOR_BYTES: int = 256
+"""Longest `FetchedStream.validator` / `FetchResume.validator`, in bytes."""
+
 MAX_DOWNLOAD_URLS: int = 32
 """Most URLs in one `MediaDownloader.downloadMedia` call."""
 
@@ -612,6 +621,9 @@ __all__ = [
     "MAX_CONFIG_PAYLOAD_BYTES",
     "MAX_EVENT_PAYLOAD_BYTES",
     "MAX_KV_VALUE_BYTES",
+    "MAX_FETCHED_FILES",
+    "MAX_FETCH_KEY_BYTES",
+    "MAX_FETCH_VALIDATOR_BYTES",
     "MAX_DOWNLOAD_URLS",
     "MAX_IMAGE_BYTES",
     "MAX_AUDIO_BYTES",

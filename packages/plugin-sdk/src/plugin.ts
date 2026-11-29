@@ -20,6 +20,14 @@
  * types for `tsc` and for the trusted adapter isolate.
  */
 
+import {
+  prepareFetchReply,
+  releaseFetchStream,
+  releaseFetchStreams,
+  settleOpenFetchStream,
+  type SettledOpen,
+  type StreamedFetch,
+} from "./fetch-stream.js";
 import "./cloudflare-workers.d.ts";
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 import {
@@ -157,7 +165,6 @@ import type {
   DeprovisionRequest,
   ProvisionRequest,
   Provisioned,
-  PlainFetch,
   PluginCapabilities as WirePluginCapabilities,
   PluginDescribe as WirePluginDescribe,
   PluginMigration,
@@ -2502,6 +2509,37 @@ export class StorefrontEntrypoint<
   static override bookclerkMethods = STOREFRONT_METHODS;
 
   /**
+   * Adapter dispatch with the streamed fetch hand-off: a `fetchTitle` reply's
+   * bodies stay in this isolate behind markers, and `openFetchStream` opens
+   * one when the host reads that file; `releaseFetchStreams` drops the ones
+   * the host let go of unopened.
+   *
+   * @param context - Granted bindings for this invocation.
+   * @param method - Method name from the static allowlist, `openFetchStream`
+   *   or `releaseFetchStreams`.
+   * @param args - Method arguments.
+   * @returns Method result.
+   * @internal
+   */
+  override async bookclerkInvoke(
+    context: GrantedContext,
+    method: string,
+    ...args: unknown[]
+  ): Promise<unknown> {
+    if (method === "openFetchStream") {
+      // Settled, not thrown: a thrown error loses its code on the RPC hop.
+      return settleOpenFetchStream(String(args[0] ?? ""));
+    }
+    if (method === "releaseFetchStreams") {
+      const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
+      releaseFetchStreams(ids);
+      return null;
+    }
+    const result = await super.bookclerkInvoke(context, method, ...args);
+    return method === "fetchTitle" ? prepareFetchReply(result as StreamedFetch) : result;
+  }
+
+  /**
    * Password or one-shot OAuth login. The host seals
    * `LoginResult.credentials` into `encrypted_secrets`.
    *
@@ -2529,12 +2567,17 @@ export class StorefrontEntrypoint<
     return Promise.reject(unsupported("scan"));
   }
   /**
-   * Fetches one title into `params.cacheDir` and returns plain media paths.
+   * Fetches one title and returns its plain (DRM-free) files with streamed
+   * bodies, the way a Worker returns a `Response`. The host drains each body
+   * into its own cache, one file at a time, in list order; a body given as a
+   * function is called only when the host reads that file. On a retry,
+   * `params.resume` says how much of each file the host already holds (see
+   * `resumableBody`).
    *
-   * @param _params - Title identifiers, credentials, fetch options.
-   * @returns Plain media parts plus metadata.
+   * @param _params - Title identifiers, credentials, fetch options, resume offsets.
+   * @returns The files plus chapters and other metadata.
    */
-  fetchTitle(_params: FetchTitleParams): Promise<PlainFetch> {
+  fetchTitle(_params: FetchTitleParams): Promise<StreamedFetch> {
     return Promise.reject(unsupported("fetchTitle"));
   }
   /**
@@ -5361,6 +5404,28 @@ function createInvocationAdapter() {
         default:
           throw PluginError.fromWire("unsupported", `destination.${op} is not a stream route`);
       }
+    }
+
+    /**
+     * `GET /fetch/stream` route: opens one file body a `fetchTitle` reply
+     * handed back. Each id opens once.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     * @returns The body stream, or the failure as data: a thrown error
+     *   loses its code and details on the RPC hop to the bridge.
+     */
+    async openFetchStream(id: string): Promise<SettledOpen> {
+      return settleOpenFetchStream(String(id ?? ""));
+    }
+
+    /**
+     * `DELETE /fetch/stream` route: the host let go of one file body
+     * without opening it, so it is dropped here and in the storefront.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     */
+    async releaseFetchStream(id: string): Promise<void> {
+      await releaseFetchStream(String(id ?? ""));
     }
 
     /**

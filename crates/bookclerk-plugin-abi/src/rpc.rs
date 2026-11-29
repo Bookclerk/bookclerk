@@ -24,11 +24,11 @@ use crate::generated::{
     read_cli_invoke_reply, read_cli_schema, read_cli_schema_reply, read_config_option,
     read_database_adapter_config, read_diagnose_reply, read_download_results_reply,
     read_event_poll_reply, read_expand_candidates_params, read_external_user_reply,
-    read_fetch_title_params, read_fetch_title_reply, read_invocation, read_list_deals_params,
-    read_login_complete_params, read_login_params, read_login_reply, read_login_start_reply,
-    read_media_download_params, read_metadata_chapters_params, read_metadata_chapters_reply,
-    read_metadata_lookup_params, read_metadata_records_reply, read_metadata_search_params,
-    read_plugin_event, read_publish_reply, read_purchase_hint_params, read_purchase_hint_reply,
+    read_fetch_title_params, read_invocation, read_list_deals_params, read_login_complete_params,
+    read_login_params, read_login_reply, read_login_start_reply, read_media_download_params,
+    read_metadata_chapters_params, read_metadata_chapters_reply, read_metadata_lookup_params,
+    read_metadata_records_reply, read_metadata_search_params, read_plugin_event,
+    read_publish_reply, read_purchase_hint_params, read_purchase_hint_reply,
     read_purchase_hints_params, read_purchase_hints_reply, read_quality_offers_params,
     read_quality_offers_reply, read_refresh_credentials_params, read_refresh_credentials_reply,
     read_revoke_account_params, read_scan_library_params, read_scan_params, read_scan_reply,
@@ -38,7 +38,7 @@ use crate::generated::{
     write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply, write_config_option,
     write_database_adapter_config, write_diagnose_reply, write_download_results_reply,
     write_event_poll_reply, write_expand_candidates_params, write_external_user_reply,
-    write_fetch_title_params, write_fetch_title_reply, write_invocation, write_list_deals_params,
+    write_fetch_title_params, write_invocation, write_list_deals_params,
     write_login_complete_params, write_login_params, write_login_reply, write_login_start_reply,
     write_media_download_params, write_metadata_chapters_params, write_metadata_chapters_reply,
     write_metadata_lookup_params, write_metadata_records_reply, write_metadata_search_params,
@@ -959,7 +959,7 @@ impl AsyncRead for ByteSourceAsyncRead {
     }
 }
 
-fn async_read_from_byte_source(
+pub(crate) fn async_read_from_byte_source(
     client: byte_source::Client,
     window: u32,
 ) -> Pin<Box<dyn AsyncRead + Send>> {
@@ -969,7 +969,13 @@ fn async_read_from_byte_source(
         loop {
             let mut req = client.pull_request();
             req.get().set_max_bytes(window);
-            let chunk = match req.send().promise.await {
+            // A dropped reader cancels the pull in flight (and with it the
+            // body), even when the guest never answers it.
+            let answer = tokio::select! {
+                answer = req.send().promise => answer,
+                () = tx.closed() => return,
+            };
+            let chunk = match answer {
                 Ok(reply) => match reply.get() {
                     Ok(r) => match r.get_result() {
                         Ok(result) => match result.which() {
@@ -2883,7 +2889,7 @@ impl content_source_capnp::Server for ContentSourceServer {
     ) -> capnp::Result<()> {
         let params = read_fetch_title_params(params.get()?.get_params()?)?;
         let outcome = self.inner.fetch_title(params).await;
-        write_fetch_title_reply(results.get().init_result(), &outcome)
+        crate::fetch_stream::write_fetch_title_reply(results.get().init_result(), outcome)
     }
 
     async fn list_accounts(
@@ -4787,7 +4793,7 @@ impl ContentSource for ContentSourceClient {
         let mut req = self.client.fetch_title_request();
         write_fetch_title_params(req.get().init_params(), &params).map_err(from_capnp)?;
         let reply = req.send().promise.await.map_err(from_capnp)?;
-        read_fetch_title_reply(reply_result!(reply)).map_err(from_capnp)?
+        crate::fetch_stream::read_fetch_title_reply(reply_result!(reply)).map_err(from_capnp)?
     }
     async fn list_accounts(&self) -> Result<Vec<SourceAccount>> {
         let req = self.client.list_accounts_request();

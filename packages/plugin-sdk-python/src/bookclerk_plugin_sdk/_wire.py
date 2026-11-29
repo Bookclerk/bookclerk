@@ -3061,14 +3061,16 @@ def _write_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["pluginDataDir"])
     s.set_text(1, v["accountId"])
     s.set_text(2, v["titleId"])
-    s.set_text(3, v["cacheDir"])
     if v.get("credentials") is not None:
-        s.set_data(4, v["credentials"])
+        s.set_data(3, v["credentials"])
     if v.get("sourceConfig") is not None:
-        _extensible_config_codec.write(s.init_struct(5, 1, 2), v["sourceConfig"], caps)
+        _extensible_config_codec.write(s.init_struct(4, 1, 2), v["sourceConfig"], caps)
     if v.get("fetch") is not None:
-        _fetch_options_codec.write(s.init_struct(6, 1, 4), v["fetch"], caps)
+        _fetch_options_codec.write(s.init_struct(5, 1, 4), v["fetch"], caps)
     s.set_bool(0, v["refreshKeptElsewhere"])
+    items = s.init_struct_list(6, len(v["resume"]), 1, 2)
+    for item, elem in zip(items, v["resume"], strict=True):
+        _fetch_resume_codec.write(item, elem, caps)
 
 
 def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -3076,12 +3078,12 @@ def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
         "pluginDataDir": s.get_text(0),
         "accountId": s.get_text(1),
         "titleId": s.get_text(2),
-        "cacheDir": s.get_text(3),
-        "sourceConfig": _extensible_config_codec.read(s.get_struct(5, 1, 2), caps),
-        "fetch": _fetch_options_codec.read(s.get_struct(6, 1, 4), caps),
+        "sourceConfig": _extensible_config_codec.read(s.get_struct(4, 1, 2), caps),
+        "fetch": _fetch_options_codec.read(s.get_struct(5, 1, 4), caps),
         "refreshKeptElsewhere": s.get_bool(0),
+        "resume": [_fetch_resume_codec.read(item, caps) for item in s.get_struct_list(6, 1, 2)],
     }
-    credentials = s.get_data(4)
+    credentials = s.get_data(3)
     if not (len(credentials) == 0):
         out["credentials"] = credentials
     return out
@@ -3091,36 +3093,26 @@ _fetch_title_params_codec = _Codec(1, 7, _write_fetch_title_params, _read_fetch_
 """Wire codec for ``FetchTitleParams`` (1 data words, 7 pointers)."""
 
 
-def _write_fetched_file(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    s.set_text(0, v["path"])
-    s.set_u16(0, _ord(A.FETCHED_FILE_ROLES, v["role"], "FetchedFileRole"))
-    if v.get("contentType") is not None:
-        s.set_text(1, v["contentType"])
-    if v.get("title") is not None:
-        s.set_text(2, v["title"])
-    if v.get("durationMs") is not None:
-        s.set_u64(1, v["durationMs"])
+def _write_fetch_resume(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["key"])
+    s.set_u64(0, v["offset"])
+    if v.get("validator") is not None:
+        s.set_text(1, v["validator"])
 
 
-def _read_fetched_file(s: _StructReader, caps: _CapTable) -> Any:
+def _read_fetch_resume(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "path": s.get_text(0),
-        "role": _from_ord(A.FETCHED_FILE_ROLES, s.get_u16(0), "FetchedFileRole"),
+        "key": s.get_text(0),
+        "offset": s.get_u64(0),
     }
-    content_type = s.get_text(1)
-    if not (content_type == ""):
-        out["contentType"] = content_type
-    title = s.get_text(2)
-    if not (title == ""):
-        out["title"] = title
-    duration_ms = s.get_u64(1)
-    if not (duration_ms == 0):
-        out["durationMs"] = duration_ms
+    validator = s.get_text(1)
+    if not (validator == ""):
+        out["validator"] = validator
     return out
 
 
-_fetched_file_codec = _Codec(2, 3, _write_fetched_file, _read_fetched_file)
-"""Wire codec for ``FetchedFile`` (2 data words, 3 pointers)."""
+_fetch_resume_codec = _Codec(1, 2, _write_fetch_resume, _read_fetch_resume)
+"""Wire codec for ``FetchResume`` (1 data words, 2 pointers)."""
 
 
 def _write_chapter_marker(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -3137,66 +3129,6 @@ def _read_chapter_marker(s: _StructReader, caps: _CapTable) -> Any:
 
 _chapter_marker_codec = _Codec(1, 1, _write_chapter_marker, _read_chapter_marker)
 """Wire codec for ``ChapterMarker`` (1 data words, 1 pointers)."""
-
-
-def _write_plain_fetch(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    s.set_u16(0, _ord(A.MEDIA_KINDS, v["mediaKind"], "MediaKind"))
-    items = s.init_struct_list(0, len(v["files"]), 2, 3)
-    for item, elem in zip(items, v["files"], strict=True):
-        _fetched_file_codec.write(item, elem, caps)
-    items = s.init_struct_list(1, len(v["chapters"]), 1, 1)
-    for item, elem in zip(items, v["chapters"], strict=True):
-        _chapter_marker_codec.write(item, elem, caps)
-    if v.get("pdfUrl") is not None:
-        s.set_text(2, v["pdfUrl"])
-    if v.get("refreshedCredentials") is not None:
-        s.set_data(3, v["refreshedCredentials"])
-    s.set_u16(1, _ord(A.CHAPTER_KINDS, v["chapterKind"], "ChapterKind"))
-
-
-def _read_plain_fetch(s: _StructReader, caps: _CapTable) -> Any:
-    out: dict[str, Any] = {
-        "mediaKind": _from_ord(A.MEDIA_KINDS, s.get_u16(0), "MediaKind"),
-        "files": [_fetched_file_codec.read(item, caps) for item in s.get_struct_list(0, 2, 3)],
-        "chapters": [_chapter_marker_codec.read(item, caps) for item in s.get_struct_list(1, 1, 1)],
-        "chapterKind": _from_ord(A.CHAPTER_KINDS, s.get_u16(1), "ChapterKind"),
-    }
-    pdf_url = s.get_text(2)
-    if not (pdf_url == ""):
-        out["pdfUrl"] = pdf_url
-    refreshed_credentials = s.get_data(3)
-    if not (len(refreshed_credentials) == 0):
-        out["refreshedCredentials"] = refreshed_credentials
-    return out
-
-
-_plain_fetch_codec = _Codec(1, 4, _write_plain_fetch, _read_plain_fetch)
-"""Wire codec for ``PlainFetch`` (1 data words, 4 pointers)."""
-
-
-def _write_fetch_title_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    kind = v["kind"]
-    if kind == "ok":
-        s.set_u16(0, 0)
-        _plain_fetch_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
-    elif kind == "err":
-        s.set_u16(0, 1)
-        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
-    else:
-        raise ValueError(f"unknown FetchTitleReply union member: {kind}")
-
-
-def _read_fetch_title_reply(s: _StructReader, caps: _CapTable) -> Any:
-    disc = s.get_u16(0)
-    if disc == 0:
-        return {"kind": "ok", "value": _plain_fetch_codec.read(s.get_struct(0, 1, 4), caps)}
-    elif disc == 1:
-        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
-    raise ValueError(f"unknown FetchTitleReply union member: {disc}")
-
-
-_fetch_title_reply_codec = _Codec(1, 1, _write_fetch_title_reply, _read_fetch_title_reply)
-"""Wire codec for ``FetchTitleReply`` (1 data words, 1 pointers)."""
 
 
 def _write_source_accounts(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -6814,6 +6746,116 @@ def _read_event_ack_params(s: _StructReader, caps: _CapTable) -> Any:
 
 _event_ack_params_codec = _Codec(0, 1, _write_event_ack_params, _read_event_ack_params)
 """Wire codec for ``EventAckParams`` (0 data words, 1 pointers)."""
+
+
+def _write_fetched_stream(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["key"])
+    s.set_u16(0, _ord(A.FETCHED_FILE_ROLES, v["role"], "FetchedFileRole"))
+    if v.get("contentType") is not None:
+        s.set_text(1, v["contentType"])
+    if v.get("title") is not None:
+        s.set_text(2, v["title"])
+    if v.get("durationMs") is not None:
+        s.set_u64(1, v["durationMs"])
+    if v.get("size") is not None:
+        s.set_u64(2, v["size"])
+    s.set_u64(3, v["startOffset"])
+    if v.get("body") is not None:
+        if v["body"] is not None:
+            s.set_cap(3, caps.export_cap(v["body"]))
+    if v.get("validator") is not None:
+        s.set_text(4, v["validator"])
+
+
+def _read_fetched_stream(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "key": s.get_text(0),
+        "role": _from_ord(A.FETCHED_FILE_ROLES, s.get_u16(0), "FetchedFileRole"),
+        "startOffset": s.get_u64(3),
+    }
+    content_type = s.get_text(1)
+    if not (content_type == ""):
+        out["contentType"] = content_type
+    title = s.get_text(2)
+    if not (title == ""):
+        out["title"] = title
+    duration_ms = s.get_u64(1)
+    if not (duration_ms == 0):
+        out["durationMs"] = duration_ms
+    size = s.get_u64(2)
+    if not (size == 0):
+        out["size"] = size
+    body = caps.import_cap(s.get_cap_index(3))
+    if not (body is None):
+        out["body"] = body
+    validator = s.get_text(4)
+    if not (validator == ""):
+        out["validator"] = validator
+    return out
+
+
+_fetched_stream_codec = _Codec(4, 5, _write_fetched_stream, _read_fetched_stream)
+"""Wire codec for ``FetchedStream`` (4 data words, 5 pointers)."""
+
+
+def _write_plain_fetch(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.MEDIA_KINDS, v["mediaKind"], "MediaKind"))
+    items = s.init_struct_list(0, len(v["files"]), 4, 5)
+    for item, elem in zip(items, v["files"], strict=True):
+        _fetched_stream_codec.write(item, elem, caps)
+    items = s.init_struct_list(1, len(v["chapters"]), 1, 1)
+    for item, elem in zip(items, v["chapters"], strict=True):
+        _chapter_marker_codec.write(item, elem, caps)
+    if v.get("pdfUrl") is not None:
+        s.set_text(2, v["pdfUrl"])
+    if v.get("refreshedCredentials") is not None:
+        s.set_data(3, v["refreshedCredentials"])
+    s.set_u16(1, _ord(A.CHAPTER_KINDS, v["chapterKind"], "ChapterKind"))
+
+
+def _read_plain_fetch(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "mediaKind": _from_ord(A.MEDIA_KINDS, s.get_u16(0), "MediaKind"),
+        "files": [_fetched_stream_codec.read(item, caps) for item in s.get_struct_list(0, 4, 5)],
+        "chapters": [_chapter_marker_codec.read(item, caps) for item in s.get_struct_list(1, 1, 1)],
+        "chapterKind": _from_ord(A.CHAPTER_KINDS, s.get_u16(1), "ChapterKind"),
+    }
+    pdf_url = s.get_text(2)
+    if not (pdf_url == ""):
+        out["pdfUrl"] = pdf_url
+    refreshed_credentials = s.get_data(3)
+    if not (len(refreshed_credentials) == 0):
+        out["refreshedCredentials"] = refreshed_credentials
+    return out
+
+
+_plain_fetch_codec = _Codec(1, 4, _write_plain_fetch, _read_plain_fetch)
+"""Wire codec for ``PlainFetch`` (1 data words, 4 pointers)."""
+
+
+def _write_fetch_title_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _plain_fetch_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown FetchTitleReply union member: {kind}")
+
+
+def _read_fetch_title_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _plain_fetch_codec.read(s.get_struct(0, 1, 4), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown FetchTitleReply union member: {disc}")
+
+
+_fetch_title_reply_codec = _Codec(1, 1, _write_fetch_title_reply, _read_fetch_title_reply)
+"""Wire codec for ``FetchTitleReply`` (1 data words, 1 pointers)."""
 
 
 def _write_db_value(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

@@ -4,9 +4,11 @@
 //!
 //! External plugins are untrusted. This host adapter:
 //! - never passes `library.db` or the Bookclerk files-dir root
-//! - gives only a scoped `plugin_data_dir` (`…/plugin-state/<PluginKey fs-id>/data`) and fetch
-//!   scratch under the guest `TMPDIR` (`…/plugin-state/<PluginKey fs-id>/tmp/fetch`); a guest a
-//!   branch runs for a joined library uses that library's `plugin-state/link-<32 hex>/` subtree
+//! - gives only a scoped `plugin_data_dir` (`…/plugin-state/<PluginKey fs-id>/data`) and its own
+//!   `TMPDIR`; a guest a branch runs for a joined library uses that library's
+//!   `plugin-state/link-<32 hex>/` subtree
+//! - never reads a file a guest names: `fetch_title` pulls each fetched file's stream into a
+//!   host-owned folder ([`FetchDrain`])
 //! - seals login credentials via [`SourceScope`] (`provider = plugin id`)
 //! - loads those credentials for `scan` and `fetch_title` (plugin never opens the DB)
 //! - upserts scan book DTOs via [`SourceScope`] with `source` forced to the plugin alias
@@ -38,6 +40,7 @@ use bookclerk_source::{
 };
 use serde_json::Value;
 
+use super::fetch_drain::FetchDrain;
 use super::scan_pass::{run_pass, PassIo};
 use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
@@ -55,9 +58,10 @@ const FETCH_STOP_POLL: std::time::Duration = std::time::Duration::from_millis(25
 
 /// What stops a guest's `fetchTitle` before it answers: the acquire's
 /// cooperative cancel (a cancelled job, a lost fence, the host's own quota
-/// watchdog) and its scratch budget, measured on the directory the guest
-/// actually writes (its jail-granted fetch scratch), not the host's
-/// download cache.
+/// watchdog) and its scratch budget, measured on the guest's own `TMPDIR`,
+/// where a storefront may download and unpack the title before it streams
+/// the files back. The drain that follows is stopped by the cancel alone
+/// ([`FetchStop::race_cancel`]); it charges its own bytes ([`FetchDrain`]).
 ///
 /// The check runs on the plugin's vat thread, racing the call there, so
 /// stopping drops the in-flight request: the guest is told the call is
@@ -66,7 +70,7 @@ const FETCH_STOP_POLL: std::time::Duration = std::time::Duration::from_millis(25
 struct FetchStop {
     /// The acquire's cancel flag, when it has one.
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// The guest's fetch scratch directory.
+    /// The guest's scratch directory (its `TMPDIR`).
     dir: PathBuf,
     /// Most bytes the fetch may add to `dir`, when bounded.
     max_bytes: Option<u64>,
@@ -173,6 +177,52 @@ impl FetchStop {
                 }
             }
         }
+    }
+
+    /// Runs `work` (the drain of a reply's files) until it finishes or the
+    /// acquire is cancelled.
+    ///
+    /// # Arguments
+    ///
+    /// * `work` - the drain, not yet started.
+    ///
+    /// # Returns
+    ///
+    /// The work's output when it finishes first.
+    ///
+    /// # Errors
+    ///
+    /// [`bookclerk_plugin_sdk::PluginError::cancelled`] when the acquire is
+    /// cancelled first; `work` is dropped before this returns, so no write
+    /// of the drain is left in flight.
+    async fn race_cancel<T, E: From<bookclerk_plugin_sdk::PluginError>>(
+        &self,
+        work: impl std::future::Future<Output = std::result::Result<T, E>>,
+    ) -> std::result::Result<T, E> {
+        let work = std::pin::pin!(work);
+        tokio::select! {
+            biased;
+            stopped = self.until_cancelled() => Err(stopped.into()),
+            out = work => out,
+        }
+    }
+
+    /// Waits until the acquire is cancelled; never returns without a cancel
+    /// flag.
+    async fn until_cancelled(&self) -> bookclerk_plugin_sdk::PluginError {
+        loop {
+            tokio::time::sleep(FETCH_STOP_POLL).await;
+            if self.cancelled() {
+                return bookclerk_plugin_sdk::PluginError::cancelled("the acquire was cancelled");
+            }
+        }
+    }
+
+    /// Whether the acquire's cancel flag is set.
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// Removes every path under `dir` that is not in `earlier`, deepest
@@ -345,6 +395,28 @@ enum RefreshTarget<'a> {
     /// [`Self::Local`] unless a branch keeps the account for this library,
     /// which pushes its own sign-ins instead.
     SingleKeeper(&'a SourceScope),
+}
+
+/// [`RefreshTarget`] holding its parts, for a task that outlives the call
+/// that made it.
+enum OwnedRefreshTarget {
+    /// As [`RefreshTarget::Handed`].
+    Handed(Option<Arc<dyn RefreshedCredentialSink>>),
+    /// As [`RefreshTarget::Local`].
+    Local(Option<SourceScope>),
+    /// As [`RefreshTarget::SingleKeeper`].
+    SingleKeeper(SourceScope),
+}
+
+impl OwnedRefreshTarget {
+    /// The target, borrowed.
+    fn borrowed(&self) -> RefreshTarget<'_> {
+        match self {
+            Self::Handed(sink) => RefreshTarget::Handed(sink.as_deref()),
+            Self::Local(scope) => RefreshTarget::Local(scope.as_ref()),
+            Self::SingleKeeper(scope) => RefreshTarget::SingleKeeper(scope),
+        }
+    }
 }
 
 /// Keeps credentials a guest of `plugin` handed back after refreshing those
@@ -603,15 +675,29 @@ impl ExternalSource {
         sent: &[u8],
         refreshed: Vec<u8>,
     ) -> bookclerk_source::Result<bool> {
-        let target = if self.handed.is_some() {
-            RefreshTarget::Handed(self.refresh_sink.as_deref())
+        keep_refreshed_credentials(
+            self.id(),
+            self.refresh_target(scope).borrowed(),
+            account_id,
+            sent,
+            refreshed,
+        )
+        .await
+    }
+
+    /// Where credentials the guest refreshed go for an account of `scope`
+    /// (see [`RefreshTarget`]), in a form a task may keep.
+    fn refresh_target(&self, scope: Option<&SourceScope>) -> OwnedRefreshTarget {
+        if self.handed.is_some() {
+            OwnedRefreshTarget::Handed(self.refresh_sink.clone())
         } else {
             match scope {
-                Some(scope) if self.single_keeper => RefreshTarget::SingleKeeper(scope),
-                scope => RefreshTarget::Local(scope),
+                Some(scope) if self.single_keeper => {
+                    OwnedRefreshTarget::SingleKeeper(scope.clone())
+                }
+                scope => OwnedRefreshTarget::Local(scope.cloned()),
             }
-        };
-        keep_refreshed_credentials(self.id(), target, account_id, sent, refreshed).await
+        }
     }
 
     /// Credentials the guest refreshed for `account_id` earlier in this job,
@@ -1291,41 +1377,106 @@ impl ContentSource for ExternalSource {
         opts: &FetchOptions,
     ) -> bookclerk_source::Result<SourceFetch> {
         let credentials = self.account_credential_bytes(scope, account_id).await?;
-        // Jail-granted scratch (already TMPDIR), not the host download cache.
-        // Its resolved form is pinned before the guest is asked, so a guest
-        // that swaps the folder for a link cannot move where replies may
-        // point.
-        let (cache_dir, fetch_root) = prepare_fetch_dir(self.session.scratch_dir())
-            .await
-            .map_err(bookclerk_source::SourceError::api)?;
         let sent = credentials.clone().unwrap_or_default();
-        let stop = FetchStop::new(opts, cache_dir.clone());
-        let params = FetchTitleParams {
+        let stop = FetchStop::new(opts, self.session.scratch_dir().to_path_buf());
+        let drain = FetchDrain::new(opts);
+        let media = self.session.describe_snapshot().media.clone();
+        let mut params = FetchTitleParams {
             plugin_data_dir: self.plugin_data_dir.display().to_string(),
             account_id: account_id.to_string(),
             title_id: title_id.to_string(),
-            cache_dir: cache_dir.display().to_string(),
             credentials,
             source_config: ExtensibleConfig::json(&self.source_config),
             fetch: (&opts.download).into(),
             refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
+            resume: Vec::new(),
         };
         // The store's "slow down" reaches the acquire as `RateLimited`, so
         // the host pauses automatic downloads on the account instead of
         // retrying into the throttle (`bookclerk_library::pacing`).
-        // The cancel flag and the scratch budget are checked beside the
-        // call on the vat thread, so a stop drops the guest's request
-        // rather than only the host's wait for it.
-        let mut plain = match self
-            .session
-            .storefront(move |src| async move {
-                // Raced on the vat thread, once this call's turn has come,
-                // so the baseline is taken before the guest starts writing.
-                stop.race(src.fetch_title(params)).await
-            })
-            .await
-        {
-            Ok(plain) => plain,
+        // The call and the drain both run on the vat thread, one session
+        // call at a time: the next attempt at this title cannot read the
+        // resume folder while an earlier drain still writes it, and a stop
+        // drops the guest's request and the body being pulled together.
+        // The call, the drain and keeping the refreshed credentials run in
+        // a task of their own: an acquire that stops waiting (its quota
+        // watchdog drops this future) does not drop the task, so a token
+        // the store rotated during the fetch is still kept once the call
+        // and the drain end (the acquire's cancel flag ends them soon).
+        let session = Arc::clone(&self.session);
+        let target = self.refresh_target(Some(scope));
+        let plugin = self.id().to_string();
+        let keep_account = account_id.to_string();
+        let task = tokio::spawn(async move {
+            let fetched = session
+                .storefront(move |src| async move {
+                    params.resume = drain.prepare().map_err(|err| {
+                        bookclerk_plugin_sdk::PluginError::internal(format!(
+                            "fetch folder cannot be prepared: {err}"
+                        ))
+                    })?;
+                    let resume = params.resume.clone();
+                    // The guest's call is raced alone, against the cancel and
+                    // the budget on its own scratch. The drain is raced
+                    // separately, after the refreshed credentials are out of the
+                    // reply, so a cancel during the drain cannot lose a token
+                    // the store rotated during the fetch.
+                    let mut plain = stop.clone().race(src.fetch_title(params)).await?;
+                    let refreshed = plain.refreshed_credentials.take();
+                    let outcome = match stop
+                        .race_cancel(async {
+                            Ok::<_, bookclerk_plugin_sdk::PluginError>(
+                                drain_reply(&drain, plain, &resume, &media).await,
+                            )
+                        })
+                        .await
+                    {
+                        Ok(outcome) => outcome,
+                        Err(cancelled) => Err(DrainError::Source(
+                            bookclerk_source::SourceError::api(cancelled.to_string()),
+                        )),
+                    };
+                    Ok(Fetched { refreshed, outcome })
+                })
+                .await;
+            if let Ok(Fetched {
+                refreshed: Some(refreshed),
+                ..
+            }) = &fetched
+            {
+                // The fetch's own outcome decides the result: credentials
+                // that cannot be kept are logged, not the fetch's failure.
+                if !sent.is_empty() {
+                    let kept = keep_refreshed_credentials(
+                        &plugin,
+                        target.borrowed(),
+                        &keep_account,
+                        &sent,
+                        refreshed.clone(),
+                    )
+                    .await;
+                    if let Err(err) = kept {
+                        tracing::warn!(
+                            plugin,
+                            account_id = keep_account,
+                            error = %err,
+                            "could not keep the guest's refreshed credentials"
+                        );
+                    }
+                }
+            }
+            fetched
+        });
+        let fetched = match task.await {
+            Ok(fetched) => fetched,
+            Err(err) => {
+                return Err(bookclerk_source::SourceError::api(format!(
+                    "fetch task failed: {err}"
+                )))
+            }
+        };
+        let fetched = match fetched {
+            Ok(fetched) => fetched,
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
                 return Err(bookclerk_source::SourceError::RateLimited(retry_after));
             }
@@ -1334,32 +1485,13 @@ impl ContentSource for ExternalSource {
             }
             Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
         };
-        if let Some(refreshed) = plain.refreshed_credentials.take() {
-            // The title is already fetched: credentials that cannot be kept
-            // are logged, not the fetch's failure.
-            if !sent.is_empty() {
-                if let Err(err) = self
-                    .keep_refreshed(Some(scope), account_id, &sent, refreshed)
-                    .await
-                {
-                    tracing::warn!(
-                        plugin = %self.id(),
-                        account_id,
-                        error = %err,
-                        "could not keep the guest's refreshed credentials"
-                    );
-                }
+        match fetched.outcome {
+            Ok(fetch) => Ok(fetch),
+            Err(DrainError::Source(err)) => Err(err),
+            Err(DrainError::RefreshKeptElsewhere) => {
+                Err(self.ask_keeper_to_refresh(scope, account_id).await)
             }
         }
-        // Checked after the refreshed credentials are kept: a store that
-        // rotated its token during the fetch must not lose it to a bad reply.
-        bookclerk_plugin_abi::validate_plain_fetch(&plain, &self.session.describe_snapshot().media)
-            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
-        confine_fetched_files(&mut plain, &cache_dir, &fetch_root)
-            .await
-            .map_err(bookclerk_source::SourceError::api)?;
-        SourceFetch::try_from(plain)
-            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))
     }
 
     /// Asks the guest to sign the account out at the store, then deletes the
@@ -2232,101 +2364,72 @@ fn brand_from_abi(
     }
 }
 
-/// Creates the fetch's cache directory under the guest's scratch and pins
-/// where it resolves.
-///
-/// The guest may write anywhere in its scratch, so the `fetch` folder must
-/// be a real directory when the root is taken, and the root is resolved
-/// through the scratch directory itself, which the guest cannot replace.
+/// What one `fetchTitle` brought back from the vat thread: the guest's
+/// refreshed credentials, kept whatever happened to the files, and the
+/// fetch itself or why its files were refused.
+struct Fetched {
+    /// The account's credentials as the guest holds them after the fetch,
+    /// when it refreshed them.
+    refreshed: Option<Vec<u8>>,
+    /// The host fetch over the drained files, or the error that stopped it.
+    outcome: std::result::Result<SourceFetch, DrainError>,
+}
+
+/// Why a drained `fetchTitle` reply did not become a host fetch.
+enum DrainError {
+    /// The fetch failed with this error.
+    Source(bookclerk_source::SourceError),
+    /// A file body failed because another node keeps the account's
+    /// refresh: that keeper is asked to refresh, as when `fetchTitle`
+    /// itself answers so.
+    RefreshKeptElsewhere,
+}
+
+/// Checks a guest's `fetchTitle` reply, drains its files into `drain`'s
+/// folder and maps it onto the host fetch.
 ///
 /// # Arguments
 ///
-/// * `scratch` - The guest's scratch directory.
+/// * `drain` - Where the files go.
+/// * `plain` - The guest's reply (untrusted).
+/// * `resume` - The resume entries the guest was sent.
+/// * `media` - The plugin's media declaration.
 ///
 /// # Returns
 ///
-/// The cache directory as sent to the guest, and its resolved form.
-///
-/// # Errors
-///
-/// Returns a message when the folder cannot be created or resolved, or is
-/// not a directory (a link the guest left there, for instance).
-pub(crate) async fn prepare_fetch_dir(
-    scratch: &std::path::Path,
-) -> std::result::Result<(std::path::PathBuf, std::path::PathBuf), String> {
-    let dir = scratch.join("fetch");
-    match tokio::fs::symlink_metadata(&dir).await {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Err("the fetch cache directory is not a directory".into()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            tokio::fs::create_dir_all(&dir)
-                .await
-                .map_err(|e| format!("fetch cache directory cannot be created: {e}"))?;
+/// The host fetch, naming the files the host wrote, or why the reply or a
+/// file was refused.
+async fn drain_reply(
+    drain: &FetchDrain,
+    mut plain: bookclerk_plugin_abi::PlainFetch,
+    resume: &[bookclerk_plugin_abi::FetchResume],
+    media: &bookclerk_plugin_abi::MediaSupport,
+) -> std::result::Result<SourceFetch, DrainError> {
+    bookclerk_plugin_abi::validate_plain_fetch(&plain, media)
+        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))?;
+    // A body that failed with the store's "slow down" reaches the acquire
+    // as `RateLimited`, and one whose refresh another node keeps asks that
+    // keeper, as when `fetchTitle` itself answers so.
+    let paths = drain.drain(&mut plain.files, resume).await.map_err(|err| {
+        if err.code == bookclerk_plugin_abi::PluginErrorCode::RateLimited {
+            DrainError::Source(bookclerk_source::SourceError::RateLimited(
+                err.retry_after(),
+            ))
+        } else if err.is_refresh_kept_elsewhere() {
+            DrainError::RefreshKeptElsewhere
+        } else {
+            DrainError::Source(bookclerk_source::SourceError::api(err.to_string()))
         }
-        Err(err) => return Err(format!("fetch cache directory cannot be read: {err}")),
-    }
-    let root = tokio::fs::canonicalize(scratch)
-        .await
-        .map_err(|e| format!("scratch directory cannot be resolved: {e}"))?
-        .join("fetch");
-    match tokio::fs::symlink_metadata(&root).await {
-        Ok(meta) if meta.is_dir() => Ok((dir, root)),
-        Ok(_) => Err("the fetch cache directory is not a directory".into()),
-        Err(err) => Err(format!("fetch cache directory cannot be read: {err}")),
-    }
-}
-
-/// Checks that every file a `fetchTitle` reply names is a regular file inside
-/// the fetch's cache directory, and rewrites each path to the file it
-/// resolves to.
-///
-/// The guest names the files and the host then reads them into storage, so
-/// a reply naming a host file (directly, through `..`, or through a symlink
-/// the guest planted in its own scratch) must be refused before anything
-/// reads it. The spelling is checked first, against the directory as sent
-/// and as it resolved before the guest ran
-/// ([`bookclerk_plugin_abi::validate_fetched_paths`]), then each path is
-/// resolved on disk and must land under that pinned root. A guest that
-/// swaps the folder for a link after the root was pinned only makes its
-/// files resolve elsewhere, and so be refused.
-///
-/// # Arguments
-///
-/// * `plain` - The validated reply; its paths are replaced by the resolved
-///   ones.
-/// * `cache_dir` - The `cacheDir` the host sent with the fetch.
-/// * `root` - Where `cache_dir` resolved before the guest was asked
-///   ([`prepare_fetch_dir`]).
-///
-/// # Errors
-///
-/// Returns a message naming the first file that is outside the cache
-/// directory, cannot be resolved, or is not a regular file.
-pub(crate) async fn confine_fetched_files(
-    plain: &mut bookclerk_plugin_abi::PlainFetch,
-    cache_dir: &std::path::Path,
-    root: &std::path::Path,
-) -> std::result::Result<(), String> {
-    bookclerk_plugin_abi::validate_fetched_paths(plain, &[cache_dir, root])
-        .map_err(|e| e.to_string())?;
-    for (index, file) in plain.files.iter_mut().enumerate() {
-        let resolved = tokio::fs::canonicalize(&file.path)
-            .await
-            .map_err(|e| format!("fetched file {index} cannot be resolved: {e}"))?;
-        if !resolved.starts_with(root) || resolved == root {
-            return Err(format!(
-                "fetched file {index} resolves outside the fetch's cache directory"
-            ));
-        }
-        let meta = tokio::fs::metadata(&resolved)
-            .await
-            .map_err(|e| format!("fetched file {index} cannot be read: {e}"))?;
-        if !meta.is_file() {
-            return Err(format!("fetched file {index} is not a regular file"));
-        }
-        file.path = resolved.display().to_string();
-    }
-    Ok(())
+    })?;
+    // Every file was drained, so each key has a path; the fallback is the
+    // name the file would have without a known format.
+    SourceFetch::from_drained(plain, |file| {
+        paths
+            .get(&file.key)
+            .cloned()
+            .unwrap_or_else(|| drain.path_of(&file.key, None))
+    })
+    .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))
 }
 
 #[cfg(test)]
@@ -2344,98 +2447,6 @@ mod tests {
             dir
         });
         configure_master_key(dir.path()).unwrap();
-    }
-
-    /// A reply with a `whole` file at `whole` and a `cover` at `cover`.
-    fn reply(whole: &std::path::Path, cover: &str) -> bookclerk_plugin_abi::PlainFetch {
-        use bookclerk_plugin_abi::{FetchedFile, FetchedFileRole};
-        bookclerk_plugin_abi::PlainFetch {
-            media_kind: bookclerk_plugin_abi::MediaKind::Audio,
-            files: vec![
-                FetchedFile {
-                    path: whole.display().to_string(),
-                    role: FetchedFileRole::Whole,
-                    ..FetchedFile::default()
-                },
-                FetchedFile {
-                    path: cover.into(),
-                    role: FetchedFileRole::Cover,
-                    ..FetchedFile::default()
-                },
-            ],
-            ..bookclerk_plugin_abi::PlainFetch::default()
-        }
-    }
-
-    #[tokio::test]
-    async fn fetched_files_must_resolve_inside_the_cache_dir() {
-        let outside = tempfile::tempdir().unwrap();
-        let secret = outside.path().join("secret");
-        std::fs::write(&secret, b"host only").unwrap();
-        let scratch = tempfile::tempdir().unwrap();
-        let (cache, root) = prepare_fetch_dir(scratch.path()).await.unwrap();
-        assert_eq!(cache, scratch.path().join("fetch"));
-        std::fs::create_dir_all(cache.join("B0")).unwrap();
-        let whole = cache.join("B0/book.m4b");
-        std::fs::write(&whole, b"audio").unwrap();
-        let cover = cache.join("B0/cover.jpg");
-        std::fs::write(&cover, b"jpg").unwrap();
-
-        let mut ok = reply(&whole, &cover.display().to_string());
-        confine_fetched_files(&mut ok, &cache, &root).await.unwrap();
-        assert_eq!(root, std::fs::canonicalize(&cache).unwrap());
-        assert!(ok
-            .files
-            .iter()
-            .all(|f| std::path::Path::new(&f.path).starts_with(&root)));
-
-        let mut named = reply(&whole, &secret.display().to_string());
-        let err = confine_fetched_files(&mut named, &cache, &root)
-            .await
-            .unwrap_err();
-        assert!(err.contains("fetched file 1"), "{err}");
-
-        #[cfg(unix)]
-        {
-            let link = cache.join("B0/link.jpg");
-            std::os::unix::fs::symlink(&secret, &link).unwrap();
-            let mut linked = reply(&whole, &link.display().to_string());
-            let err = confine_fetched_files(&mut linked, &cache, &root)
-                .await
-                .unwrap_err();
-            assert!(err.contains("outside"), "{err}");
-        }
-
-        let mut directory = reply(&whole, &cache.join("B0").display().to_string());
-        let err = confine_fetched_files(&mut directory, &cache, &root)
-            .await
-            .unwrap_err();
-        assert!(err.contains("regular file"), "{err}");
-
-        let mut missing = reply(&whole, &cache.join("B0/none.jpg").display().to_string());
-        let err = confine_fetched_files(&mut missing, &cache, &root)
-            .await
-            .unwrap_err();
-        assert!(err.contains("cannot be resolved"), "{err}");
-
-        // A guest that swaps the whole folder for a link to a host folder
-        // after the root was pinned: its files now resolve outside the root.
-        #[cfg(unix)]
-        {
-            std::fs::write(outside.path().join("book.m4b"), b"host audio").unwrap();
-            std::fs::rename(&cache, scratch.path().join("moved")).unwrap();
-            std::os::unix::fs::symlink(outside.path(), &cache).unwrap();
-            let swapped = cache.join("book.m4b");
-            let mut swapped = reply(&swapped, &swapped.display().to_string());
-            swapped.files.truncate(1);
-            let err = confine_fetched_files(&mut swapped, &cache, &root)
-                .await
-                .unwrap_err();
-            assert!(err.contains("outside"), "{err}");
-            // And the next fetch refuses to start in a folder that is a link.
-            let err = prepare_fetch_dir(scratch.path()).await.unwrap_err();
-            assert!(err.contains("not a directory"), "{err}");
-        }
     }
 
     /// A scanned audiobook of account `a1`.
@@ -2466,6 +2477,82 @@ mod tests {
     /// The ledger writes pages, removes what a delta reports, and a
     /// complete full pass removes what it did not list; a partial pass
     /// removes nothing.
+    /// A reader that fails at once with the guest's error.
+    struct GuestFailure(Option<bookclerk_plugin_abi::PluginError>);
+
+    impl tokio::io::AsyncRead for GuestFailure {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(match self.0.take() {
+                Some(err) => Err(std::io::Error::other(err)),
+                None => Ok(()),
+            })
+        }
+    }
+
+    /// What `drain_reply` makes of a one-part reply whose body fails with
+    /// `err`.
+    async fn drained_failure(err: bookclerk_plugin_abi::PluginError) -> DrainError {
+        let cache = tempfile::tempdir().unwrap();
+        let drain = FetchDrain::new(&bookclerk_source::FetchOptions {
+            download: bookclerk_source::DownloadOptions::default(),
+            cache_dir: cache.path().to_path_buf(),
+            files_dir: cache.path().to_path_buf(),
+            max_cache_bytes: None,
+            cancel: None,
+            resume_dir: None,
+        });
+        drain.prepare().unwrap();
+        let plain = bookclerk_plugin_abi::PlainFetch {
+            media_kind: bookclerk_plugin_abi::MediaKind::Audio,
+            files: vec![bookclerk_plugin_abi::FetchedStream {
+                key: "part-0001".into(),
+                role: bookclerk_plugin_abi::FetchedFileRole::Part,
+                body: bookclerk_plugin_abi::FetchBody::reader(Box::pin(GuestFailure(Some(err)))),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let media = bookclerk_plugin_abi::MediaSupport {
+            work_kinds: vec![bookclerk_plugin_abi::WorkKind::Book],
+            lists: vec![bookclerk_plugin_abi::MediaKind::Audio],
+            fetches: vec![bookclerk_plugin_abi::MediaKind::Audio],
+        };
+        match drain_reply(&drain, plain, &[], &media).await {
+            Ok(_) => panic!("the failing body fails the fetch"),
+            Err(err) => err,
+        }
+    }
+
+    /// A body that fails with the store's throttle or with a refresh kept
+    /// elsewhere is handled as when `fetchTitle` itself answers so.
+    #[tokio::test]
+    async fn drained_body_failures_keep_their_meaning() {
+        let wait = std::time::Duration::from_secs(30);
+        let throttled = drained_failure(bookclerk_plugin_abi::PluginError::rate_limited(
+            "slow down",
+            Some(wait),
+        ))
+        .await;
+        assert!(matches!(
+            throttled,
+            DrainError::Source(bookclerk_source::SourceError::RateLimited(Some(w))) if w == wait
+        ));
+        let kept = drained_failure(bookclerk_plugin_abi::PluginError::refresh_kept_elsewhere(
+            "expired",
+        ))
+        .await;
+        assert!(matches!(kept, DrainError::RefreshKeptElsewhere));
+        let other = drained_failure(bookclerk_plugin_abi::PluginError::unavailable("reset")).await;
+        assert!(matches!(
+            other,
+            DrainError::Source(bookclerk_source::SourceError::Api(_))
+        ));
+    }
+
     #[tokio::test]
     async fn the_pass_ledger_keeps_holdings_in_step_with_the_account() {
         let store = bookclerk_plugin_database_sqlite::open_store_memory()
@@ -2835,6 +2922,7 @@ mod tests {
             files_dir: PathBuf::from("/unused"),
             max_cache_bytes: max,
             cancel: Some(Arc::clone(&cancel)),
+            resume_dir: None,
         };
 
         /// What the stand-in guest call would answer.
@@ -2922,5 +3010,60 @@ mod tests {
         let cancelled = stop.await.unwrap().unwrap_err();
         assert_eq!(cancelled.code, PluginErrorCode::Cancelled, "{cancelled}");
         assert!(missing.join("unknown.bin").exists());
+    }
+
+    /// A cancelled acquire stops a drain: the work is dropped before the
+    /// stop returns, so nothing it would do afterwards runs; without a
+    /// cancel the work runs to its end.
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_stops_on_cancel_and_drops_its_work() {
+        use bookclerk_plugin_sdk::PluginErrorCode;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let opts = FetchOptions {
+            download: bookclerk_source::DownloadOptions::default(),
+            cache_dir: PathBuf::from("/unused"),
+            files_dir: PathBuf::from("/unused"),
+            max_cache_bytes: None,
+            cancel: Some(Arc::clone(&cancel)),
+            resume_dir: None,
+        };
+
+        /// What the stand-in work would answer.
+        type Answer = std::result::Result<u8, bookclerk_plugin_sdk::PluginError>;
+        /// Sets its flag when dropped, standing in for the call and drain.
+        struct Dropped(Arc<AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let done = FetchStop::new(&opts, PathBuf::from("/unused"))
+            .race_cancel(async { Answer::Ok(7) })
+            .await
+            .unwrap();
+        assert_eq!(done, 7);
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard = Dropped(Arc::clone(&dropped));
+        let stop = tokio::spawn(async move {
+            FetchStop::new(&opts, PathBuf::from("/unused"))
+                .race_cancel(async move {
+                    let _guard = guard;
+                    std::future::pending::<Answer>().await
+                })
+                .await
+        });
+        tokio::time::sleep(FETCH_STOP_POLL * 3).await;
+        assert!(!stop.is_finished(), "the work runs until cancelled");
+        cancel.store(true, Ordering::SeqCst);
+        let err = stop.await.unwrap().unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::Cancelled, "{err}");
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the work is gone before the stop returns"
+        );
     }
 }

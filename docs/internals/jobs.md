@@ -590,18 +590,36 @@ libraries scan` ([Libraries and branch nodes](../server/branches.md)).
   discovered during audio acquire) are bounded by the remaining quota: sources
   can call `FetchOptions::enforce_cache_budget`, the pipeline watchdog cancels
   a stage that crosses the budget, and PDF bodies are streamed with an
-  explicit remaining-byte cap. An external guest downloads into its own
-  jail-granted scratch (`plugin-state/<PluginKey fs-id>/tmp/fetch`), not
-  the acquire's scratch dir, so the host measures that directory while the
-  guest's `fetchTitle` runs: what it gains during the call counts against
-  the remaining quota (files an earlier fetch left there do not).
+  explicit remaining-byte cap. An external guest streams its files back
+  and the host writes them into a resume folder for the job and title
+  (`{cache}/acquire-resume/<title>-<job>`), charging each byte against the
+  remaining quota as it arrives. Resume folders count as used for every
+  acquire, job or not, until their title is stored, so streamed input
+  still counts while it is packaged; a fetch gets its own folder's bytes
+  back to spend, since its drain charges them. The job's next attempt
+  offers what is held back to the guest so the files resume instead of
+  starting over; a file the guest starts over frees what was held of it,
+  and a held file the new reply no longer lists is dropped before the
+  budget is judged.
+  The folder goes once the title is stored or a PDF-only acquire is done,
+  and any folder no attempt has touched for a day goes when the next
+  acquire starts, before its scratch quota is checked, so abandoned
+  downloads never hold the quota for good (see
+  [the guest jail](guest-jail.md#why-fetched-files-stream-back-instead-of-being-shared-on-disk)).
+  While the guest's `fetchTitle` runs, before it streams anything, the host
+  also measures the guest's own scratch (its `TMPDIR`), where a storefront
+  may download and unpack the title first: what it gains during the call
+  counts against the same remaining quota, and a stopped call has what it
+  added there removed.
 - Cancelling an acquire job, or losing its fence, stops the store fetch in
   flight, not only the work between titles. The job's cancel flag reaches
-  the guest's `fetchTitle` call, which the host drops on the plugin's own
-  thread, as it drops a call over the scratch quota; the job then fails or
-  is cancelled as usual. The host then removes what that fetch added to
-  the guest's scratch, leaving files an earlier fetch left there. A branch
-  running a library's acquire passes the job's cancel flag the same way.
+  the guest's `fetchTitle` call and then the drain of its files, each
+  dropped on the plugin's own thread; the job then fails or is cancelled as
+  usual, and no write to the resume folder is still in flight. Credentials
+  the guest refreshed during the call are kept even when the drain is
+  cancelled.
+  A branch running a library's acquire passes the job's cancel flag the
+  same way.
 
 Scan, listen-sync, and integration-scan retries are idempotent (upserts /
 remote rescan). Acquire retries skip titles already `acquired`, except when

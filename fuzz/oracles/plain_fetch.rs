@@ -8,18 +8,18 @@
 //! - decoding and validation never panic;
 //! - [`validate_plain_fetch`] accepts the reply exactly when the independent
 //!   recount below finds every rule kept, against a fixed declaration that
-//!   fetches audio: the carrier is audio, every file has a role and a
-//!   non-blank path, there is at most one `whole`, `cover`, `catalogRecord`
-//!   and `annotations` file, and the reply has `part`s or a `whole` file but
-//!   not both;
-//! - [`validate_fetched_paths`] accepts the reply exactly when every path,
-//!   with repeated slashes folded, starts with `/c/`, has a non-empty
-//!   segment after it, and has no `.` or `..` segment;
-//! - an accepted reply re-encodes, decodes back equal, and is accepted again.
+//!   fetches audio: the carrier is audio, at most 512 files, every file has
+//!   a role, a key of 1 to 64 bytes of `[a-z0-9-]` that no other file
+//!   repeats, and a validator of at most 256 bytes; there is at most one
+//!   `whole`, `cover`, `catalogRecord` and `annotations` file, and the reply
+//!   has `part`s or a `whole` file but not both;
+//! - an accepted reply re-encodes, decodes back to the same fields, and is
+//!   accepted again. (A standalone message carries no capability table, so
+//!   file bodies are not part of the comparison.)
 
 use bookclerk_plugin_abi::{
-    decode_plain_fetch_bytes, encode_plain_fetch_bytes, validate_fetched_paths,
-    validate_plain_fetch, FetchedFileRole, MediaKind, MediaSupport, PlainFetch, WorkKind,
+    decode_plain_fetch_bytes, encode_plain_fetch_bytes, validate_plain_fetch, ChapterKind,
+    ChapterMarker, FetchedFileRole, MediaKind, MediaSupport, PlainFetch, WorkKind,
 };
 
 /// Largest input worth decoding; real replies are far smaller.
@@ -34,16 +34,41 @@ fn declaration() -> MediaSupport {
     }
 }
 
+/// Names Windows keeps for devices, listed out in full.
+const WINDOWS_DEVICES: [&str; 24] = [
+    "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+    "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// Whether `key` is 1 to 64 bytes, each a lowercase ASCII letter, a digit
+/// or `-`, restated byte by byte, and names no Windows device.
+fn key_is_well_formed(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        && !WINDOWS_DEVICES.contains(&key)
+}
+
 /// The reply rules restated directly: true when the reply keeps them all.
 fn keeps_every_rule(fetch: &PlainFetch) -> bool {
     let count = |role: FetchedFileRole| fetch.files.iter().filter(|f| f.role == role).count();
     let parts = count(FetchedFileRole::Part);
     let wholes = count(FetchedFileRole::Whole);
+    let unique = fetch
+        .files
+        .iter()
+        .enumerate()
+        .all(|(i, f)| fetch.files[..i].iter().all(|g| g.key != f.key));
     fetch.media_kind == MediaKind::Audio
-        && fetch
-            .files
-            .iter()
-            .all(|f| f.role != FetchedFileRole::Unspecified && !f.path.trim().is_empty())
+        && fetch.files.len() <= 512
+        && fetch.files.iter().all(|f| {
+            f.role != FetchedFileRole::Unspecified
+                && key_is_well_formed(&f.key)
+                && f.validator.as_ref().is_none_or(|v| v.len() <= 256)
+        })
+        && unique
         && wholes <= 1
         && count(FetchedFileRole::Cover) <= 1
         && count(FetchedFileRole::CatalogRecord) <= 1
@@ -51,40 +76,53 @@ fn keeps_every_rule(fetch: &PlainFetch) -> bool {
         && ((parts > 0) != (wholes > 0))
 }
 
-/// The cache directory every input's paths are checked against.
-const CACHE_DIR: &str = "/c";
+/// One file's fields, without its body.
+type FileFields = (
+    String,
+    FetchedFileRole,
+    Option<String>,
+    Option<String>,
+    Option<u64>,
+    Option<u64>,
+    u64,
+    Option<String>,
+);
 
-/// The path rule restated over the spelling: true when `path` lies inside
-/// [`CACHE_DIR`].
-fn inside_cache_dir(path: &str) -> bool {
-    let mut folded = String::with_capacity(path.len());
-    for ch in path.chars() {
-        if !(ch == '/' && folded.ends_with('/')) {
-            folded.push(ch);
-        }
-    }
-    if folded
-        .split(['/', '\\'])
-        .any(|seg| seg == "." || seg == "..")
-    {
-        return false;
-    }
-    folded
-        .strip_prefix("/c/")
-        .is_some_and(|rest| rest.split('/').any(|seg| !seg.is_empty()))
-}
+/// Every field of a reply except the file bodies, for comparing round trips.
+type ReplyFields = (
+    MediaKind,
+    Vec<FileFields>,
+    Vec<ChapterMarker>,
+    Option<String>,
+    Option<Vec<u8>>,
+    ChapterKind,
+);
 
-/// The confinement verdict the oracle expects for `fetch`.
-///
-/// On Unix [`CACHE_DIR`] is absolute, so each path must lie inside it by
-/// [`inside_cache_dir`]. On Windows `/c` has no drive and is not absolute,
-/// so it confines nothing: only a reply that names no file passes.
-fn expected_confined(fetch: &PlainFetch) -> bool {
-    if cfg!(windows) {
-        fetch.files.is_empty()
-    } else {
-        fetch.files.iter().all(|f| inside_cache_dir(&f.path))
-    }
+/// The comparable fields of `fetch`.
+fn fields(fetch: &PlainFetch) -> ReplyFields {
+    (
+        fetch.media_kind,
+        fetch
+            .files
+            .iter()
+            .map(|f| {
+                (
+                    f.key.clone(),
+                    f.role,
+                    f.content_type.clone(),
+                    f.title.clone(),
+                    f.duration_ms,
+                    f.size,
+                    f.start_offset,
+                    f.validator.clone(),
+                )
+            })
+            .collect(),
+        fetch.chapters.clone(),
+        fetch.pdf_url.clone(),
+        fetch.refreshed_credentials.clone(),
+        fetch.chapter_kind,
+    )
 }
 
 /// Runs every invariant on one input; panics on a violation.
@@ -102,18 +140,13 @@ pub fn check(data: &[u8]) {
         keeps_every_rule(&fetch),
         "validation disagrees with the oracle: {verdict:?}"
     );
-    let confined = validate_fetched_paths(&fetch, &[std::path::Path::new(CACHE_DIR)]);
-    assert_eq!(
-        confined.is_ok(),
-        expected_confined(&fetch),
-        "path confinement disagrees with the oracle: {confined:?}"
-    );
     if verdict.is_ok() {
-        let bytes = encode_plain_fetch_bytes(&fetch)
+        let before = fields(&fetch);
+        let bytes = encode_plain_fetch_bytes(fetch)
             .unwrap_or_else(|err| panic!("an accepted reply must encode: {err}"));
         let again = decode_plain_fetch_bytes(&bytes)
             .unwrap_or_else(|err| panic!("an encoded reply must decode: {err}"));
-        assert_eq!(again, fetch, "an accepted reply round-trips");
+        assert_eq!(fields(&again), before, "an accepted reply round-trips");
         assert!(validate_plain_fetch(&again, &media).is_ok());
     }
 }

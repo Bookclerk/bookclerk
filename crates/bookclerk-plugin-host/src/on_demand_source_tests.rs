@@ -313,6 +313,7 @@ async fn storefront_calls_wake_one_guest_and_reach_it() {
         files_dir: dir.path().to_path_buf(),
         max_cache_bytes: None,
         cancel: None,
+        resume_dir: None,
     };
 
     let login = proxy

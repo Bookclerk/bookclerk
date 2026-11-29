@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import unittest
 from unittest import mock
 
@@ -275,6 +276,67 @@ class RefreshCredentialsDefaultTests(unittest.IsolatedAsyncioTestCase):
                 {"accountId": "a", "credentials": b"", "refreshWithinMs": 0}
             )
         self.assertEqual(ctx.exception.code, "unsupported")
+
+
+class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fetch_title_outside_bookclerk_methods_is_refused(self) -> None:
+        called: list[str] = []
+
+        class Store(StorefrontEntrypoint):
+            bookclerk_methods = tuple(
+                m for m in workerd_module.STOREFRONT_METHODS if m != "fetchTitle"
+            )
+
+            async def fetchTitle(self, _params):
+                called.append("fetchTitle")
+                return {"files": []}
+
+        store = Store.__new__(Store)
+        with self.assertRaises(PluginError) as ctx:
+            await store.bookclerkInvoke(None, "fetchTitle", {})
+        self.assertEqual(ctx.exception.code, "unsupported")
+        self.assertEqual(called, [])
+
+    async def test_release_fetch_streams_drops_bodies_the_host_let_go_of(self) -> None:
+        from bookclerk_plugin_sdk import fetch_stream
+
+        fetch_stream.clear_fetch_streams()
+        kept, dropped = fetch_stream.register_fetch_reply([lambda: b"k", lambda: b"d"])
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        self.assertIsNone(await store.bookclerkInvoke(None, "releaseFetchStreams", [dropped]))
+        with self.assertRaises(PluginError) as ctx:
+            await fetch_stream.open_fetch_stream(dropped)
+        self.assertEqual(ctx.exception.code, "not_found")
+        self.assertEqual(await fetch_stream.open_fetch_stream(kept), b"k")
+
+    async def test_open_fetch_stream_settles_its_outcome_for_the_rpc_hop(self) -> None:
+        from bookclerk_plugin_sdk import fetch_stream
+
+        def throttled() -> bytes:
+            raise PluginError("rate_limited", "slow down", {"retryAfterMs": 30000})
+
+        fetch_stream.clear_fetch_streams()
+        good, bad = fetch_stream.register_fetch_reply([lambda: b"ok", throttled])
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        self.assertEqual(await store.bookclerkInvoke(None, "openFetchStream", good), {"ok": b"ok"})
+        settled = await store.bookclerkInvoke(None, "openFetchStream", bad)
+        self.assertEqual(settled["err"]["code"], "rate_limited")
+        self.assertEqual(settled["err"]["message"], "slow down")
+        self.assertEqual(json.loads(settled["err"]["details"]), {"retryAfterMs": 30000})
+
+    async def test_an_open_whose_details_are_not_json_keeps_its_code(self) -> None:
+        from bookclerk_plugin_sdk import fetch_stream
+
+        def odd() -> bytes:
+            raise PluginError("rate_limited", "slow down", {"tags": {"retry"}})
+
+        fetch_stream.clear_fetch_streams()
+        [ref] = fetch_stream.register_fetch_reply([odd])
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        settled = await store.bookclerkInvoke(None, "openFetchStream", ref)
+        self.assertEqual(
+            settled, {"err": {"code": "rate_limited", "message": "slow down", "details": ""}}
+        )
 
 
 class PurchaseHintsDefaultTests(unittest.IsolatedAsyncioTestCase):

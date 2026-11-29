@@ -405,9 +405,16 @@ class PluginError(RuntimeError):
         """``details`` as the JSON text the wire carries.
 
         Returns:
-            JSON object text, or an empty string when the error has none.
+            JSON object text, or an empty string when the error has none or
+            its details are not JSON (such as a set): the code and message
+            still reach the host.
         """
-        return "" if self.details is None else json.dumps(self.details, separators=(",", ":"))
+        if self.details is None:
+            return ""
+        try:
+            return json.dumps(self.details, separators=(",", ":"))
+        except (TypeError, ValueError):
+            return ""
 
 
 class WriteChunksError(PluginError):
@@ -2700,6 +2707,43 @@ class StorefrontEntrypoint(NamedEntrypoint):
 
     bookclerk_methods = STOREFRONT_METHODS
 
+    async def bookclerkInvoke(self, context=None, method="", *args):
+        """Adapter dispatch with the streamed fetch hand-off.
+
+        A ``fetchTitle`` reply's bodies stay in this isolate behind markers
+        (see :mod:`bookclerk_plugin_sdk.fetch_stream`), and
+        ``openFetchStream`` opens one when the host reads that file, answering
+        ``{"ok": body}`` or ``{"err": {"code", "message", "details"}}``;
+        ``releaseFetchStreams`` drops the ones the host let go of unopened.
+
+        Raises:
+            PluginError: ``unsupported`` for methods outside ``bookclerk_methods``.
+        """
+        from .fetch_stream import open_fetch_stream, prepare_fetch_reply, release_fetch_streams
+
+        method = str(method)
+        if method == "openFetchStream":
+            # Settled, not raised: a raised error loses its code and details
+            # on the Workers RPC hop to the adapter, which throws it again.
+            try:
+                value = await open_fetch_stream(str(py(args[0]) if args else ""))
+            except PluginError as err:
+                return js(_err_arm(err))
+            return js({"ok": bytes(value) if isinstance(value, bytearray) else value})
+        if method == "releaseFetchStreams":
+            ids = py(args[0]) if args else []
+            release_fetch_streams([str(i) for i in ids] if isinstance(ids, list) else [])
+            return None
+        if method == "fetchTitle":
+            target = getattr(self, method, None)
+            if method not in type(self).bookclerk_methods or not callable(target):
+                raise _unsupported(method)
+            _apply_invocation_env(self, context)
+            self.invocation = _invocation_of(context)
+            result = await _await_maybe(target(*(py(a) for a in args)))
+            return js(prepare_fetch_reply(result))
+        return await super().bookclerkInvoke(context, method, *args)
+
     async def login(self, _params: abi.LoginParams):
         """Password or one-shot OAuth login (``LoginParams`` → ``LoginResult``)."""
         raise _unsupported("login")
@@ -2709,7 +2753,15 @@ class StorefrontEntrypoint(NamedEntrypoint):
         raise _unsupported("scan")
 
     async def fetchTitle(self, _params: abi.FetchTitleParams):
-        """Fetch one title's media and metadata (``FetchTitleParams`` → ``PlainFetch``)."""
+        """Fetch one title's files as streamed bodies (see :mod:`bookclerk_plugin_sdk.fetch_stream`).
+
+        Returns a ``PlainFetch``-shaped dict whose files carry a ``body``
+        instead of a path: ``bytes``, or a function (sync or async) called
+        when the host reads that file, which returns ``bytes`` or makes the
+        JS ``Response`` or ``ReadableStream`` there (one made earlier is
+        refused: workerd does not let a later request read it).
+        ``params["resume"]`` says how much of each file the host holds.
+        """
         raise _unsupported("fetchTitle")
 
     async def listAccounts(self):

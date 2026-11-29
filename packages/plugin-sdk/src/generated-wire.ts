@@ -6333,29 +6333,35 @@ export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
     s.setText(0, v.pluginDataDir ?? "");
     s.setText(1, v.accountId ?? "");
     s.setText(2, v.titleId ?? "");
-    s.setText(3, v.cacheDir ?? "");
     if (v.credentials !== undefined) {
-      s.setData(4, v.credentials ?? EMPTY_BYTES);
+      s.setData(3, v.credentials ?? EMPTY_BYTES);
     }
     if (v.sourceConfig != null) {
-      ExtensibleConfigCodec.write(s.initStruct(5, 1, 2), v.sourceConfig, caps);
+      ExtensibleConfigCodec.write(s.initStruct(4, 1, 2), v.sourceConfig, caps);
     }
     if (v.fetch != null) {
-      FetchOptionsCodec.write(s.initStruct(6, 1, 4), v.fetch, caps);
+      FetchOptionsCodec.write(s.initStruct(5, 1, 4), v.fetch, caps);
     }
     s.setBool(0, v.refreshKeptElsewhere ?? false);
+    {
+      const list = v.resume ?? [];
+      const items = s.initStructList(6, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        FetchResumeCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     const out: T.FetchTitleParams = {
       pluginDataDir: s.getText(0),
       accountId: s.getText(1),
       titleId: s.getText(2),
-      cacheDir: s.getText(3),
-      sourceConfig: ExtensibleConfigCodec.read(s.getStruct(5, 1, 2), caps),
-      fetch: FetchOptionsCodec.read(s.getStruct(6, 1, 4), caps),
+      sourceConfig: ExtensibleConfigCodec.read(s.getStruct(4, 1, 2), caps),
+      fetch: FetchOptionsCodec.read(s.getStruct(5, 1, 4), caps),
       refreshKeptElsewhere: s.getBool(0),
+      resume: s.getStructList(6, 1, 2).map((item) => FetchResumeCodec.read(item, caps)),
     };
-    const credentialsValue = s.getData(4);
+    const credentialsValue = s.getData(3);
     if (!(credentialsValue.length === 0)) {
       out.credentials = credentialsValue;
     }
@@ -6364,44 +6370,30 @@ export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
 };
 
 /**
- * Wire codec for `FetchedFile` (2 data words, 3 pointers).
+ * Wire codec for `FetchResume` (1 data words, 2 pointers).
  *
  * @internal
  */
-export const FetchedFileCodec: StructCodec<T.FetchedFile> = {
-  dataWords: 2,
-  pointerCount: 3,
+export const FetchResumeCodec: StructCodec<T.FetchResume> = {
+  dataWords: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     void caps;
-    s.setText(0, v.path ?? "");
-    s.setUint16(0, ord(A.FETCHED_FILE_ROLES, v.role ?? A.FETCHED_FILE_ROLES[0]!, "FetchedFileRole"));
-    if (v.contentType !== undefined) {
-      s.setText(1, v.contentType ?? "");
-    }
-    if (v.title !== undefined) {
-      s.setText(2, v.title ?? "");
-    }
-    if (v.durationMs !== undefined) {
-      s.setUint64(1, BigInt(v.durationMs ?? 0));
+    s.setText(0, v.key ?? "");
+    s.setUint64(0, BigInt(v.offset ?? 0));
+    if (v.validator !== undefined) {
+      s.setText(1, v.validator ?? "");
     }
   },
   read(s, caps) {
     void caps;
-    const out: T.FetchedFile = {
-      path: s.getText(0),
-      role: fromOrd(A.FETCHED_FILE_ROLES, s.getUint16(0), "FetchedFileRole"),
+    const out: T.FetchResume = {
+      key: s.getText(0),
+      offset: Number(s.getUint64(0)),
     };
-    const contentTypeValue = s.getText(1);
-    if (!(contentTypeValue === "")) {
-      out.contentType = contentTypeValue;
-    }
-    const titleValue = s.getText(2);
-    if (!(titleValue === "")) {
-      out.title = titleValue;
-    }
-    const durationMsValue = Number(s.getUint64(1));
-    if (!(durationMsValue === 0)) {
-      out.durationMs = durationMsValue;
+    const validatorValue = s.getText(1);
+    if (!(validatorValue === "")) {
+      out.validator = validatorValue;
     }
     return out;
   },
@@ -6426,96 +6418,6 @@ export const ChapterMarkerCodec: StructCodec<T.ChapterMarker> = {
       title: s.getText(0),
       startMs: Number(s.getUint64(0)),
     };
-  },
-};
-
-/**
- * Wire codec for `PlainFetch` (1 data words, 4 pointers).
- *
- * @internal
- */
-export const PlainFetchCodec: StructCodec<T.PlainFetch> = {
-  dataWords: 1,
-  pointerCount: 4,
-  write(s, v, caps) {
-    s.setUint16(0, ord(A.MEDIA_KINDS, v.mediaKind ?? A.MEDIA_KINDS[0]!, "MediaKind"));
-    {
-      const list = v.files ?? [];
-      const items = s.initStructList(0, list.length, 2, 3);
-      for (let i = 0; i < items.length; i++) {
-        FetchedFileCodec.write(items[i]!, list[i]!, caps);
-      }
-    }
-    {
-      const list = v.chapters ?? [];
-      const items = s.initStructList(1, list.length, 1, 1);
-      for (let i = 0; i < items.length; i++) {
-        ChapterMarkerCodec.write(items[i]!, list[i]!, caps);
-      }
-    }
-    if (v.pdfUrl !== undefined) {
-      s.setText(2, v.pdfUrl ?? "");
-    }
-    if (v.refreshedCredentials !== undefined) {
-      s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
-    }
-    s.setUint16(1, ord(A.CHAPTER_KINDS, v.chapterKind ?? A.CHAPTER_KINDS[0]!, "ChapterKind"));
-  },
-  read(s, caps) {
-    const out: T.PlainFetch = {
-      mediaKind: fromOrd(A.MEDIA_KINDS, s.getUint16(0), "MediaKind"),
-      files: s.getStructList(0, 2, 3).map((item) => FetchedFileCodec.read(item, caps)),
-      chapters: s.getStructList(1, 1, 1).map((item) => ChapterMarkerCodec.read(item, caps)),
-      chapterKind: fromOrd(A.CHAPTER_KINDS, s.getUint16(1), "ChapterKind"),
-    };
-    const pdfUrlValue = s.getText(2);
-    if (!(pdfUrlValue === "")) {
-      out.pdfUrl = pdfUrlValue;
-    }
-    const refreshedCredentialsValue = s.getData(3);
-    if (!(refreshedCredentialsValue.length === 0)) {
-      out.refreshedCredentials = refreshedCredentialsValue;
-    }
-    return out;
-  },
-};
-
-/**
- * Wire codec for `FetchTitleReply` (1 data words, 1 pointers).
- *
- * @internal
- */
-export const FetchTitleReplyCodec: StructCodec<T.FetchTitleReply> = {
-  dataWords: 1,
-  pointerCount: 1,
-  write(s, v, caps) {
-    switch (v.kind) {
-      case "ok":
-        s.setUint16(0, 0);
-        if (v.value != null) {
-          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
-        }
-        break;
-      case "err":
-        s.setUint16(0, 1);
-        if (v.value != null) {
-          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
-        }
-        break;
-      default:
-        throw unknownUnion("FetchTitleReply", (v as { kind: string }).kind);
-    }
-  },
-  read(s, caps) {
-    const disc = s.getUint16(0);
-    switch (disc) {
-      case 0:
-        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
-      case 1:
-        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
-      default:
-        throw unknownUnion("FetchTitleReply", disc);
-    }
   },
 };
 
@@ -11689,6 +11591,161 @@ export const EventAckParamsCodec: StructCodec<T.EventAckParams> = {
     return {
       externalUserIds: s.getTextList(0),
     };
+  },
+};
+
+/**
+ * Wire codec for `FetchedStream` (4 data words, 5 pointers).
+ *
+ * @internal
+ */
+export const FetchedStreamCodec: StructCodec<T.FetchedStream> = {
+  dataWords: 4,
+  pointerCount: 5,
+  write(s, v, caps) {
+    s.setText(0, v.key ?? "");
+    s.setUint16(0, ord(A.FETCHED_FILE_ROLES, v.role ?? A.FETCHED_FILE_ROLES[0]!, "FetchedFileRole"));
+    if (v.contentType !== undefined) {
+      s.setText(1, v.contentType ?? "");
+    }
+    if (v.title !== undefined) {
+      s.setText(2, v.title ?? "");
+    }
+    if (v.durationMs !== undefined) {
+      s.setUint64(1, BigInt(v.durationMs ?? 0));
+    }
+    if (v.size !== undefined) {
+      s.setUint64(2, BigInt(v.size ?? 0));
+    }
+    s.setUint64(3, BigInt(v.startOffset ?? 0));
+    if (v.body != null) {
+      s.setCap(3, caps.exportCap(v.body));
+    }
+    if (v.validator !== undefined) {
+      s.setText(4, v.validator ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.FetchedStream = {
+      key: s.getText(0),
+      role: fromOrd(A.FETCHED_FILE_ROLES, s.getUint16(0), "FetchedFileRole"),
+      startOffset: Number(s.getUint64(3)),
+    };
+    const contentTypeValue = s.getText(1);
+    if (!(contentTypeValue === "")) {
+      out.contentType = contentTypeValue;
+    }
+    const titleValue = s.getText(2);
+    if (!(titleValue === "")) {
+      out.title = titleValue;
+    }
+    const durationMsValue = Number(s.getUint64(1));
+    if (!(durationMsValue === 0)) {
+      out.durationMs = durationMsValue;
+    }
+    const sizeValue = Number(s.getUint64(2));
+    if (!(sizeValue === 0)) {
+      out.size = sizeValue;
+    }
+    const bodyValue = caps.importCap(s.getCapIndex(3)) as T.ByteSource;
+    if (!(bodyValue == null)) {
+      out.body = bodyValue;
+    }
+    const validatorValue = s.getText(4);
+    if (!(validatorValue === "")) {
+      out.validator = validatorValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `PlainFetch` (1 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const PlainFetchCodec: StructCodec<T.PlainFetch> = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    s.setUint16(0, ord(A.MEDIA_KINDS, v.mediaKind ?? A.MEDIA_KINDS[0]!, "MediaKind"));
+    {
+      const list = v.files ?? [];
+      const items = s.initStructList(0, list.length, 4, 5);
+      for (let i = 0; i < items.length; i++) {
+        FetchedStreamCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    {
+      const list = v.chapters ?? [];
+      const items = s.initStructList(1, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        ChapterMarkerCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.pdfUrl !== undefined) {
+      s.setText(2, v.pdfUrl ?? "");
+    }
+    if (v.refreshedCredentials !== undefined) {
+      s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+    s.setUint16(1, ord(A.CHAPTER_KINDS, v.chapterKind ?? A.CHAPTER_KINDS[0]!, "ChapterKind"));
+  },
+  read(s, caps) {
+    const out: T.PlainFetch = {
+      mediaKind: fromOrd(A.MEDIA_KINDS, s.getUint16(0), "MediaKind"),
+      files: s.getStructList(0, 4, 5).map((item) => FetchedStreamCodec.read(item, caps)),
+      chapters: s.getStructList(1, 1, 1).map((item) => ChapterMarkerCodec.read(item, caps)),
+      chapterKind: fromOrd(A.CHAPTER_KINDS, s.getUint16(1), "ChapterKind"),
+    };
+    const pdfUrlValue = s.getText(2);
+    if (!(pdfUrlValue === "")) {
+      out.pdfUrl = pdfUrlValue;
+    }
+    const refreshedCredentialsValue = s.getData(3);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `FetchTitleReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const FetchTitleReplyCodec: StructCodec<T.FetchTitleReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("FetchTitleReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("FetchTitleReply", disc);
+    }
   },
 };
 

@@ -46,13 +46,11 @@ through `ContentSource` /
 `purchaseHints` / `listDeals` for Discover). Sources always return `PlainFetch` (`SourceFetch` is
 an alias) —
 DRM (Adrm/CENC) is decrypted inside the Audible plugin before the host sees
-media. Guest `fetchTitle` lists its files by role (`part`, `whole`,
-`cover`, `catalogRecord`, `annotations`) and carries an optional `pdfUrl`.
-The host refuses a reply naming any file that does not resolve, symlinks
-followed, to a regular file inside the fetch's cache directory, so a guest
-cannot have the host copy a host file into storage. The host pins where that
-directory resolves before it asks the guest, so swapping the folder for a
-link only makes the reply's files resolve elsewhere and be refused. Catalog methods are on the
+media. Guest `fetchTitle` returns its files by role (`part`, `whole`,
+`cover`, `catalogRecord`, `annotations`) as streamed bodies with stable
+keys, never paths, and carries an optional `pdfUrl`. The host drains each
+body into a folder only it names, so a guest cannot point the host at a
+host file. Catalog methods are on the
 Workers RPC wire for external guests. When an account is removed (Accounts
 page or `bookclerk library revoke-account`), the host first calls the guest's
 `revokeAccount` with the account's stored credentials so it can sign out at
@@ -157,7 +155,7 @@ A native guest gets three paths and nothing else:
 | --- | --- | --- |
 | its install directory | read-only | `cwd` |
 | `…/plugin-state/<PluginKey fs-id>/data` | read/write | `HOME`, and `plugin_data_dir` on the wire |
-| `…/plugin-state/<PluginKey fs-id>/tmp` | read/write | `TMPDIR` / `TEMP` / `TMP`; fetch scratch is `tmp/fetch` |
+| `…/plugin-state/<PluginKey fs-id>/tmp` | read/write | `TMPDIR` / `TEMP` / `TMP` |
 
 On a branch, a guest that runs for a library the branch joined gets that
 library's own subtree instead, `…/plugin-state/link-<32 hex>/<PluginKey fs-id>/`,
@@ -200,19 +198,56 @@ the ordinary way would fail on a permission error unrelated to anything it was
 denied. `XDG_RUNTIME_DIR` is dropped for the same reason and has no per-guest
 equivalent to point at.
 
-### Why fetch scratch lives under plugin `tmp` rather than the cache root
+### Why fetched files stream back instead of being shared on disk
 
 A guest is long-lived — one process per plugin, serving every call for the life
 of the daemon — and filesystem confinement is fixed at spawn. Granting the whole
 download cache would let one plugin read or overwrite every other fetch's
 scratch.
 
-The host therefore never grants the cache root. `fetchTitle` receives a
-`cache_dir` under the guest's already-granted `TMPDIR` (`plugin-state/<PluginKey fs-id>/tmp/fetch`).
-Returned media paths are under that directory; the unconfined host reads them
-afterward. Destinations ingest **byte streams** over the plugin ABI rather than a
-host file descriptor. SQLite gets spawn-time file grants for `library.db` and
-its journal sidecars (never the files-dir parent).
+The host therefore never grants the cache root, and a guest never names a file
+for the host to read. `fetchTitle` answers with each file's metadata and a
+stream of its bytes; the host pulls the streams one at a time and writes them
+under names it picks, in a resume folder under the download cache, one per
+job and title (`acquire-resume/<title>-<job>`). Each name is the file's key
+plus an extension from a fixed list, taken from the guest's `contentType`
+or, when that is missing or unknown, from the file's first bytes, so
+packaging reads the format it expects. Nothing a guest does in its own `TMPDIR`, such as
+swapping a folder for a link, can change which host file is read afterwards.
+A guest that must post-process a download (unzip, decrypt, remux) does that in
+its own `TMPDIR`; the Rust SDK's `FetchScratch` keeps one folder per title
+under `TMPDIR/bookclerk-fetch/`, removes each file once the host has read it,
+and sweeps folders untouched for a day.
+
+The drain runs on the plugin's call thread, inside the same call as
+`fetchTitle`, so:
+
+1. A cancelled acquire drops the call, or the stream being pulled, on that
+   thread, and no write of the drain is still in flight once the stop
+   returns. Credentials the guest refreshed are taken from its reply before
+   the drain starts and kept in a task of their own, so neither a cancel
+   during the drain nor an acquire that stops waiting loses them.
+2. The resume folder is held to the acquire's scratch budget: what it holds
+   plus every byte that arrives. A file the guest starts over is removed
+   first (a new file, never a truncated one that a stored copy may share),
+   which gives its bytes back. A file whose declared `size` would pass the
+   budget is refused before its transfer starts. A storefront that downloads the title into its own
+   `TMPDIR` before answering is held to the same budget while the call
+   runs, and a stopped call has what it added there removed.
+3. The next attempt at the title cannot read the resume folder while an
+   earlier drain still writes it: calls on one plugin run one at a time.
+
+A failed attempt keeps what arrived. The next one offers each file back to the
+guest at the bytes already held, with the validator the guest gave it, and
+the guest continues the file or starts it over. A file is offered only when a
+validator or a size lets the host notice that it changed; a guest that resumes
+a changed file, starts at an offset the host did not offer, or sends more than
+its declared size has that file discarded so the next attempt starts it over.
+The folder goes when the title is stored, or after a day without an attempt.
+
+Destinations ingest **byte streams** over the plugin ABI rather than a host
+file descriptor. SQLite gets spawn-time file grants for `library.db` and its
+journal sidecars (never the files-dir parent).
 
 v1 passed a per-call directory over a Unix socket with `SCM_RIGHTS` on fd 3.
 The product ABI does not arm that channel: workerd cannot `recvmsg`, and a live

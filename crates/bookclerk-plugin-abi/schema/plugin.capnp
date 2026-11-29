@@ -73,6 +73,12 @@ const maxEventPayloadBytes :UInt32 = 65536;
 # Largest `KvNamespace` value in bytes; a `[[kv_namespaces]]` row may lower
 # its own cap but never raise it past this.
 const maxKvValueBytes :UInt32 = 1048576;
+# Most files in one `PlainFetch.files` list; the host refuses more.
+const maxFetchedFiles :UInt32 = 512;
+# Longest `FetchedStream.key` / `FetchResume.key`, in bytes.
+const maxFetchKeyBytes :UInt32 = 64;
+# Longest `FetchedStream.validator` / `FetchResume.validator`, in bytes.
+const maxFetchValidatorBytes :UInt32 = 256;
 # Most URLs in one `MediaDownloader.downloadMedia` call.
 const maxDownloadUrls :UInt32 = 32;
 # Largest image body `MediaDownloader.downloadMedia` may return for one URL
@@ -1714,7 +1720,7 @@ interface ContentSource {
   scan @1 (
       params :ScanParams  # Account, cursor, sync token, credential.
   ) -> (result :ScanReply);
-  # Download and decrypt one title into `cacheDir`.
+  # Download and decrypt one title, streaming each file to the host.
   fetchTitle @2 (
       params :FetchTitleParams  # Title, credentials, and fetch options.
   ) -> (result :FetchTitleReply);
@@ -2743,9 +2749,10 @@ struct FetchOptions {
   saveMetadataJson @12 :Bool;
 }
 
-# Params of `ContentSource.fetchTitle`. The plugin writes media under
-# `cacheDir` and returns plain (DRM-free) paths. The host injects
-# credentials; guests must not open `library.db` or `master.key`.
+# Params of `ContentSource.fetchTitle`. The plugin answers with plain
+# (DRM-free) streams, which the host drains into its own work folder. The
+# host injects credentials; guests must not open `library.db` or
+# `master.key`.
 struct FetchTitleParams {
   # Scoped plugin data directory.
   pluginDataDir @0 :Text;
@@ -2753,16 +2760,29 @@ struct FetchTitleParams {
   accountId @1 :Text;
   # Library / storefront title id to download.
   titleId @2 :Text;
-  # Absolute path the guest should write media into (jail-granted TMPDIR).
-  cacheDir @3 :Text;
   # Host-loaded credential blob for this account; empty when unavailable.
-  credentials @4 :Data $optional;
+  credentials @3 :Data $optional;
   # Granted `[sources.<id>]` table as `application/json`.
-  sourceConfig @5 :ExtensibleConfig;
+  sourceConfig @4 :ExtensibleConfig;
   # Fetch-relevant acquire options.
-  fetch @6 :FetchOptions;
+  fetch @5 :FetchOptions;
   # As `AccountCredential.refreshKeptElsewhere`, for `credentials`.
-  refreshKeptElsewhere @7 :Bool;
+  refreshKeptElsewhere @6 :Bool;
+  # Bytes the host already holds from an earlier attempt at this title, per
+  # file key. Empty on a fresh start. The guest may begin those files'
+  # bodies at the given offsets (`FetchedStream.startOffset`).
+  resume @7 :List(FetchResume);
+}
+
+# How far an earlier attempt got with one file (`FetchTitleParams.resume`).
+struct FetchResume {
+  # The file's `FetchedStream.key` from the earlier attempt.
+  key @0 :Text;
+  # Bytes of the file the host holds, from the start of the file.
+  offset @1 :UInt64;
+  # The earlier attempt's `FetchedStream.validator`, echoed; empty when it
+  # had none. A guest whose current validator differs restarts the file.
+  validator @2 :Text $optional;
 }
 
 # What one fetched file is to the edition it belongs to.
@@ -2786,20 +2806,6 @@ enum FetchedFileRole {
   annotations @5;
 }
 
-# One file `fetchTitle` wrote under the cache directory.
-struct FetchedFile {
-  # Absolute path to the file under `cacheDir`.
-  path @0 :Text;
-  # What the file is to the edition.
-  role @1 :FetchedFileRole;
-  # MIME type when the guest knows it (`audio/mp4`, `application/epub+zip`,
-  # `image/jpeg`); the host sniffs the file either way.
-  contentType @2 :Text $optional;
-  # Part title (disc or chapter label), for a `part`.
-  title @3 :Text $optional;
-  # Playing time of the file in milliseconds, for audio, when known.
-  durationMs @4 :UInt64 $optional;
-}
 
 # What a storefront's chapter markers mark (`PlainFetch.chapterKind`).
 enum ChapterKind {
@@ -2820,38 +2826,7 @@ struct ChapterMarker {
   startMs @1 :UInt64;
 }
 
-# Plain (DRM-free) fetch result. Sources always return decrypted media; DRM
-# guests decrypt before responding.
-struct PlainFetch {
-  # Carrier of what was fetched. Must be one of the storefront's declared
-  # `MediaSupport.fetches`; `unspecified` is refused.
-  mediaKind @0 :MediaKind;
-  # The files the guest wrote under the cache directory: the edition's
-  # ordered `part`s or one `whole` file, plus an optional `cover`.
-  files @1 :List(FetchedFile);
-  # Chapter markers; empty when unknown.
-  chapters @2 :List(ChapterMarker);
-  # Companion PDF download URL when the store exposes one; the host
-  # downloads it itself.
-  pdfUrl @3 :Text $optional;
-  # The account's credentials as the guest holds them after refreshing them
-  # during the fetch, as in `ScanPage.refreshedCredentials`. Empty when
-  # nothing changed.
-  refreshedCredentials @4 :Data $optional;
-  # What `chapters` marks. The host ranks literary chapters above track
-  # boundaries when it decides an edition's chapters.
-  chapterKind @5 :ChapterKind;
-}
 
-# Result union of `ContentSource.fetchTitle`.
-struct FetchTitleReply {
-  union {
-    # Success: plain media paths.
-    ok @0 :PlainFetch;
-    # Typed failure; `code` is a `PluginErrorCode` wire string.
-    err @1 :PluginError;
-  }
-}
 
 # Success payload of `ContentSource.listAccounts`.
 struct SourceAccounts {
@@ -4903,6 +4878,79 @@ struct EventAckParams {
 }
 
 # --- rust-generated: end ---
+
+# Streamed fetch results. They carry `ByteSource` capabilities, so they sit
+# outside the generated section; `src/rpc.rs` hand-writes their Rust codecs.
+
+# One file of a fetched title, streamed to the host. The host drains the
+# files one at a time in list order, each to `done`, so a guest holds at
+# most one open transfer.
+struct FetchedStream {
+  # Stable name of the file across attempts at the same title (`part-003`,
+  # `cover`): 1 to `maxFetchKeyBytes` of `[a-z0-9-]`, unique in the list,
+  # never a path, and not a name Windows keeps for a device (`con`, `prn`,
+  # `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`). The host names its own
+  # files and refuses the whole reply on a bad or repeated key.
+  key @0 :Text;
+  # What the file is to the edition.
+  role @1 :FetchedFileRole;
+  # MIME type when the guest knows it (`audio/mp4`, `application/epub+zip`,
+  # `image/jpeg`); the host sniffs the file either way.
+  contentType @2 :Text $optional;
+  # Part title (disc or chapter label), for a `part`.
+  title @3 :Text $optional;
+  # Playing time of the file in milliseconds, for audio, when known.
+  durationMs @4 :UInt64 $optional;
+  # Total length of the file in bytes, when known. The host refuses a file
+  # larger than its remaining scratch budget before reading it, and treats
+  # a body that ends short of it as a retryable failure.
+  size @5 :UInt64 $optional;
+  # Byte offset of the file where `body` begins: `0`, or the offset the
+  # host asked for in `FetchTitleParams.resume`. The host refuses any other
+  # value; `0` for a file it asked to resume restarts that file.
+  startOffset @6 :UInt64;
+  # The file's bytes from `startOffset` to the end. Lazy: the guest starts
+  # the transfer on the first `pull`.
+  body @7 :ByteSource;
+  # Version of the file at the store (an ETag, a Last-Modified value, or a
+  # guest-chosen token), at most `maxFetchValidatorBytes`; empty when
+  # unknown. Echoed in the next attempt's `FetchResume.validator`. Without
+  # one, the host resumes only when `size` matches the earlier attempt's.
+  validator @8 :Text $optional;
+}
+
+# Plain (DRM-free) fetch result. Sources always return decrypted media; DRM
+# guests decrypt before responding.
+struct PlainFetch {
+  # Carrier of what was fetched. Must be one of the storefront's declared
+  # `MediaSupport.fetches`; `unspecified` is refused.
+  mediaKind @0 :MediaKind;
+  # The title's files, streamed: the edition's ordered `part`s or one
+  # `whole` file, plus an optional `cover`, at most `maxFetchedFiles`.
+  files @1 :List(FetchedStream);
+  # Chapter markers; empty when unknown.
+  chapters @2 :List(ChapterMarker);
+  # Companion PDF download URL when the store exposes one; the host
+  # downloads it itself.
+  pdfUrl @3 :Text $optional;
+  # The account's credentials as the guest holds them after refreshing them
+  # during the fetch, as in `ScanPage.refreshedCredentials`. Empty when
+  # nothing changed.
+  refreshedCredentials @4 :Data $optional;
+  # What `chapters` marks. The host ranks literary chapters above track
+  # boundaries when it decides an edition's chapters.
+  chapterKind @5 :ChapterKind;
+}
+
+# Result union of `ContentSource.fetchTitle`.
+struct FetchTitleReply {
+  union {
+    # Success: plain media streams.
+    ok @0 :PlainFetch;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
 
 # Universal database cell/parameter domain. Engine-native arrays, enums,
 # unsigned integers, and JSON text sentinels are not baseline ABI values.

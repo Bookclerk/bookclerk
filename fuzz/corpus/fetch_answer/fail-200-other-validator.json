@@ -1,0 +1,8 @@
+{
+  "status": 200,
+  "contentRange": null,
+  "answerValidator": "\"new\"",
+  "startOffset": 100,
+  "validator": "\"old\"",
+  "step": "fail"
+}

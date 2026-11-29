@@ -63,8 +63,8 @@ RPC) on stdio (native Cap'n Proto) or via `bookclerk-workerd` (script isolates
 keep `RpcTarget` stubs). Each guest is started by
 `bookclerk-jail`, which confines it to its own install directory (read-only),
 `$FILES_DIR/plugin-state/<PluginKey fs-id>/data`,
-`$FILES_DIR/plugin-state/<PluginKey fs-id>/tmp` (fetch scratch lives under that
-`tmp`),
+`$FILES_DIR/plugin-state/<PluginKey fs-id>/tmp` (its own scratch; fetched files
+stream back to the host, which writes them where no guest can reach),
 and — for the sqlite guest — file-level grants for `library.db` and its journal
 sidecars (never the files-dir parent / `master.key`). See [plugins.md](../plugins/README.md).
 Database backends are selected via `[database].plugin` (see [database.md](../server/database.md));

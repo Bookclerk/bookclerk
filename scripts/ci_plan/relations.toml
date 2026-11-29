@@ -25,6 +25,7 @@ paths = [
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/scan_page.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/object_store.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/tcp.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/fetch_stream.py",
 ]
 # Injected into every workerd isolate: check the workerd-runtime guests,
 # not the whole installation.
@@ -104,6 +105,10 @@ paths = [
     "fuzz/oracles/scan_page.rs",
     "fuzz/corpus/quality_offers/**",
     "fuzz/oracles/quality_offers.rs",
+    "fuzz/corpus/fetch_format/**",
+    "fuzz/oracles/fetch_format.rs",
+    "fuzz/corpus/fetch_resume/**",
+    "fuzz/oracles/fetch_resume.rs",
     "fuzz/corpus/plain_fetch/**",
     "fuzz/oracles/plain_fetch.rs",
     "fuzz/corpus/metadata_file_record/**",
@@ -218,7 +223,7 @@ paths = ["fuzz/corpus/mp4_parse/**"]
 
 [[test_input]]
 package = "bookclerk-workerd"
-# The workerd_control, socket_broker, socket_route, webhook_route,
+# The bridge_error, workerd_control, socket_broker, socket_route, webhook_route,
 # webhook_request, egress_relay_head, egress_starttls_frames and egress_bridge oracles are shared with the replay tests through `#[path]`;
 # the egress_bridge replay compares its result with the SDK's committed
 # vectors.
@@ -231,6 +236,8 @@ paths = [
     "fuzz/corpus/egress_bridge/**",
     "fuzz/oracles/egress_bridge.rs",
     "packages/plugin-sdk/scripts/egress_bridge_vectors.json",
+    "fuzz/corpus/bridge_error/**",
+    "fuzz/oracles/bridge_error.rs",
     "fuzz/corpus/workerd_control/**",
     "fuzz/oracles/workerd_control.rs",
     "fuzz/corpus/socket_broker/**",
@@ -575,6 +582,13 @@ checks = ["plugin_sdk_abi", "python_sdk", "plugin_examples", "workerd_guests"]
 # The SDK formatter tests format every first-party manifest the corpus index
 # names and compare the result with the Rust corpus.
 paths = ["crates/bookclerk-plugins/**/plugin.toml", "examples/**/plugin.toml"]
+checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
+# The store-answer seeds (`fetch_answer`) are replayed by the TS SDK's
+# `test:fetch-stream` and the Python SDK's `test_fetch_stream.py`; no crate
+# reads them.
+paths = ["fuzz/corpus/fetch_answer/**"]
 checks = ["plugin_sdk_abi", "python_sdk"]
 
 [[check_input]]

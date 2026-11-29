@@ -28,8 +28,9 @@ use bookclerk_mp4::{
     track_duration_ms, BrandDurations, CopySamples, RemuxOptions, TrimRange,
 };
 use bookclerk_plugin_sdk::{
-    scan_page, FetchOptions, FetchedFile, FetchedFileRole, LoginParams, LoginResult, PlainFetch,
-    PluginError, ScanPage, ScanParams, SourceAccount, StorePage, MAX_SCAN_CURSOR_BYTES,
+    scan_page, FetchOptions, FetchScratch, FetchedFileRole, FetchedStream, LoginParams,
+    LoginResult, PlainFetch, PluginError, ScanPage, ScanParams, SourceAccount, StorePage,
+    MAX_SCAN_CURSOR_BYTES,
 };
 use bookclerk_storefront::abi::{credentials_to_bytes, scan_credential};
 use serde_json::{json, Value};
@@ -634,7 +635,8 @@ fn refresh_error(err: audible_rs::api::client::ApiError) -> AudibleError {
     }
 }
 
-/// Download + decrypt one title; return plain paths (never encrypted on the wire).
+/// Download + decrypt one title into the guest's scratch folder; return the
+/// clear files as streamed bodies (never encrypted on the wire).
 ///
 /// `fetch` carries the host fetch knobs from the ABI `FetchTitleParams.fetch`
 /// field, and the instance's `bitrate` setting in `source_config` picks the
@@ -646,11 +648,12 @@ fn refresh_error(err: audible_rs::api::client::ApiError) -> AudibleError {
 pub async fn guest_fetch_title(
     credentials: &Value,
     title_id: &str,
-    cache_dir: &Path,
+    scratch: &FetchScratch,
     source_config: &Value,
     fetch: &FetchOptions,
     refresh_kept_elsewhere: bool,
 ) -> Result<PlainFetch> {
+    let cache_dir = scratch.dir();
     let (auth, refreshed) = capturing_authenticator(credentials)?;
     let marketplace = auth.locale().country_code.to_string();
     let account_id = auth
@@ -664,7 +667,9 @@ pub async fn guest_fetch_title(
         marketplace: marketplace.clone(),
     };
 
-    // Optional BYO Widevine CDM from credential blob → cache_dir/widevine.wvd.
+    // Optional BYO Widevine CDM from credential blob → cache_dir/widevine.wvd,
+    // removed again when the fetch returns.
+    let mut wvd_written = None;
     if let Some(wvd_b64) = credentials.get("widevine_b64").and_then(Value::as_str) {
         match STANDARD.decode(wvd_b64) {
             Ok(bytes) => {
@@ -673,6 +678,7 @@ pub async fn guest_fetch_title(
                 if let Err(err) = tokio::fs::write(&dest, &bytes).await {
                     tracing::warn!(error = %err, "failed to write guest widevine.wvd");
                 }
+                wvd_written = Some(dest);
             }
             Err(err) => tracing::warn!(error = %err, "invalid widevine_b64 in credentials"),
         }
@@ -680,9 +686,13 @@ pub async fn guest_fetch_title(
 
     let options = DownloadOptions::from_host(fetch, source_config);
 
-    let (account, downloaded, _summary) =
+    let fetched =
         fetch_and_download_with_client(account_client, cache_dir, title_id, &options, cache_dir)
-            .await?;
+            .await;
+    if let Some(wvd) = wvd_written {
+        let _ = tokio::fs::remove_file(wvd).await;
+    }
+    let (account, downloaded, _summary) = fetched?;
 
     let work_dir = join_cache_component(cache_dir, title_id)
         .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
@@ -763,7 +773,7 @@ pub async fn guest_fetch_title(
         }
         m4b_path
     } else {
-        downloaded.path
+        downloaded.path.clone()
     };
 
     let chapters = chapter_info
@@ -771,21 +781,20 @@ pub async fn guest_fetch_title(
         .map(flatten_chapters)
         .unwrap_or_default();
     let chapters = chapters_on_the_audio(chapters, cut.filter(|_| trimmed));
+    // The encrypted (or untrimmed) download is not handed back; drop it so
+    // the scratch folder holds one copy of the title.
+    if downloaded.path != plain_path {
+        let _ = tokio::fs::remove_file(&downloaded.path).await;
+    }
 
-    let mut files = vec![FetchedFile {
-        path: plain_path.display().to_string(),
-        role: FetchedFileRole::Whole,
+    let mut files = vec![FetchedStream {
         content_type: Some("audio/mp4".into()),
-        ..FetchedFile::default()
+        ..stream(scratch, "whole", FetchedFileRole::Whole, &plain_path)?
     }];
     if let Some(cover) = cover_path {
-        files.push(FetchedFile {
-            path: cover.display().to_string(),
-            role: FetchedFileRole::Cover,
-            ..FetchedFile::default()
-        });
+        files.push(stream(scratch, "cover", FetchedFileRole::Cover, &cover)?);
     }
-    files.extend(fetch_store_records(&account, title_id, &options, &work_dir).await?);
+    files.extend(fetch_store_records(&account, title_id, &options, &work_dir, scratch).await?);
     Ok(PlainFetch {
         media_kind: bookclerk_plugin_sdk::MediaKind::Audio,
         files,
@@ -878,13 +887,19 @@ async fn fetch_store_records(
     title_id: &str,
     options: &DownloadOptions,
     work_dir: &Path,
-) -> Result<Vec<FetchedFile>> {
+    scratch: &FetchScratch,
+) -> Result<Vec<FetchedStream>> {
     let mut files = Vec::new();
     if options.save_metadata_json {
         let dest = join_cache_component(work_dir, &format!("{title_id}.metadata.json"))
             .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
         match save_catalog_record(&account.client, &account.marketplace, title_id, &dest).await {
-            Ok(Some(path)) => files.push(json_file(&path, FetchedFileRole::CatalogRecord)),
+            Ok(Some(path)) => files.push(json_file(
+                scratch,
+                "catalog-record",
+                FetchedFileRole::CatalogRecord,
+                &path,
+            )?),
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(asin = %title_id, error = %err, "guest catalog record fetch failed");
@@ -895,7 +910,12 @@ async fn fetch_store_records(
         let dest = join_cache_component(work_dir, &format!("{title_id}.clips.json"))
             .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
         match save_annotations(&account.client, title_id, &dest).await {
-            Ok(Some(path)) => files.push(json_file(&path, FetchedFileRole::Annotations)),
+            Ok(Some(path)) => files.push(json_file(
+                scratch,
+                "annotations",
+                FetchedFileRole::Annotations,
+                &path,
+            )?),
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(asin = %title_id, error = %err, "guest clips and bookmarks fetch failed");
@@ -905,14 +925,38 @@ async fn fetch_store_records(
     Ok(files)
 }
 
+/// One finished scratch file of the fetch as a streamed reply file.
+///
+/// # Errors
+///
+/// Returns an error when the scratch helper refuses the key or path, or the
+/// file cannot be read.
+fn stream(
+    scratch: &FetchScratch,
+    key: &str,
+    role: FetchedFileRole,
+    path: &Path,
+) -> Result<FetchedStream> {
+    scratch
+        .file(key, role, path)
+        .map_err(|e| AudibleError::Other(anyhow::anyhow!("fetched file: {e}")))
+}
+
 /// A JSON file of the fetch, listed under `role`.
-fn json_file(path: &Path, role: FetchedFileRole) -> FetchedFile {
-    FetchedFile {
-        path: path.display().to_string(),
-        role,
+///
+/// # Errors
+///
+/// As [`stream`].
+fn json_file(
+    scratch: &FetchScratch,
+    key: &str,
+    role: FetchedFileRole,
+    path: &Path,
+) -> Result<FetchedStream> {
+    Ok(FetchedStream {
         content_type: Some("application/json".into()),
-        ..FetchedFile::default()
-    }
+        ..stream(scratch, key, role, path)?
+    })
 }
 
 /// Copies a clear (not encrypted) MP4 download from `from` to `to` without
@@ -1420,6 +1464,18 @@ mod tests {
         assert!(broken.hand_back(&json!(["not", "an", "object"])).is_none());
     }
 
+    /// A fetch scratch folder for a test title under `tmp`.
+    fn scratch_in(tmp: &Path) -> FetchScratch {
+        FetchScratch::open_in(
+            tmp,
+            &bookclerk_plugin_sdk::FetchTitleParams {
+                title_id: "B0BOOK0001".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn companions_keep_the_chapters_when_the_cover_fails() {
         let server = MockServer::start().await;
@@ -1461,12 +1517,14 @@ mod tests {
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
+        let scratch = scratch_in(dir.path());
         let account = account_for(&server);
         let none = fetch_store_records(
             &account,
             "B0BOOK0001",
             &DownloadOptions::default(),
-            dir.path(),
+            scratch.dir(),
+            &scratch,
         )
         .await
         .unwrap();
@@ -1476,13 +1534,21 @@ mod tests {
             save_metadata_json: true,
             ..DownloadOptions::default()
         };
-        let files = fetch_store_records(&account, "B0BOOK0001", &asked, dir.path())
-            .await
-            .unwrap();
+        let mut files =
+            fetch_store_records(&account, "B0BOOK0001", &asked, scratch.dir(), &scratch)
+                .await
+                .unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].role, FetchedFileRole::CatalogRecord);
-        let written: Value =
-            serde_json::from_slice(&std::fs::read(&files[0].path).unwrap()).unwrap();
+        assert_eq!(files[0].key, "catalog-record");
+        let mut body = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(
+            &mut std::mem::take(&mut files[0].body).open().await.unwrap(),
+            &mut body,
+        )
+        .await
+        .unwrap();
+        let written: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(written, json!({"asin": "B0BOOK0001", "title": "A Book"}));
     }
 
@@ -1499,9 +1565,16 @@ mod tests {
             save_metadata_json: true,
             ..DownloadOptions::default()
         };
-        let files = fetch_store_records(&account_for(&server), "B0BOOK0001", &asked, dir.path())
-            .await
-            .unwrap();
+        let scratch = scratch_in(dir.path());
+        let files = fetch_store_records(
+            &account_for(&server),
+            "B0BOOK0001",
+            &asked,
+            scratch.dir(),
+            &scratch,
+        )
+        .await
+        .unwrap();
         assert!(files.is_empty());
     }
 

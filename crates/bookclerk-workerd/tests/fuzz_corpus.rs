@@ -1,4 +1,4 @@
-//! Replays the checked-in `granted_http`, `workerd_control`, `socket_broker`,
+//! Replays the checked-in `granted_http`, `bridge_error`, `workerd_control`, `socket_broker`,
 //! `socket_route`, `webhook_route`, `webhook_request`, `egress_bridge`,
 //! `egress_relay_head` and `egress_starttls_frames` fuzz corpora in
 //! PR CI (no libFuzzer required), so an input that once broke one of them
@@ -140,6 +140,40 @@ fn granted_http_regressions_stay_fixed() {
         .decode(b"zz\r\nhello\r\n0\r\n\r\n", &mut out)
         .is_err());
     assert!(out.is_empty());
+}
+
+/// The `bridge_error` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/bridge_error.rs"]
+mod bridge_error_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/bridge_error.rs` with the shared oracle, and
+/// checks the corpus holds both accepted and refused bodies.
+// Test code: a missing or unreadable corpus is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_bridge_error_holds_invariants() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/corpus/bridge_error")
+        .canonicalize()
+        .expect("canonicalize bridge_error corpus");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("bridge_error corpus")
+        .map(|entry| entry.expect("entry").path())
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| path.starts_with(&dir) && path.is_file())
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "empty bridge_error corpus");
+    let mut accepted = 0;
+    for path in &files {
+        let data = std::fs::read(path).expect("read");
+        bridge_error_oracle::check(&data);
+        if bookclerk_workerd::bridge_http::envelope_error(&data).is_some() {
+            accepted += 1;
+        }
+    }
+    assert!(accepted > 0, "the corpus has accepted envelopes");
+    assert!(accepted < files.len(), "the corpus has refused bodies");
 }
 
 /// The `workerd_control` oracle, shared with the fuzz target.

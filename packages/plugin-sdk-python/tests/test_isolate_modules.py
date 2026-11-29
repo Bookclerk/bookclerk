@@ -79,8 +79,8 @@ def _runtime_imports(source: str) -> set[str]:
 def _closure() -> set[str]:
     """Every SDK module reachable from the modules authors import.
 
-    Authors import ``workerd.py``, ``scan_page.py``, ``object_store.py`` and
-    ``tcp.py`` directly. ``__init__.py`` is left out: the isolate's
+    Authors import ``workerd.py``, ``scan_page.py``, ``object_store.py``,
+    ``tcp.py`` and ``fetch_stream.py`` directly. ``__init__.py`` is left out: the isolate's
     is a stub, not the package's own.
     """
     pending = [
@@ -88,6 +88,7 @@ def _closure() -> set[str]:
         f"{PACKAGE}/scan_page.py",
         f"{PACKAGE}/object_store.py",
         f"{PACKAGE}/tcp.py",
+        f"{PACKAGE}/fetch_stream.py",
     ]
     reached: set[str] = set()
     while pending:

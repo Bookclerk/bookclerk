@@ -1,5 +1,5 @@
 //! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `plain_fetch`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request` and `provision_reply` fuzz corpora in PR CI
+//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request` and `provision_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -156,15 +156,15 @@ fn fuzz_corpus_abi_roundtrip_is_identity() {
 /// live in `fuzz/corpus/{abi_decode,abi_roundtrip}/structured_*.bin`.
 const SCAN_PAGE_SELECTOR: u8 = 33;
 /// See [`SCAN_PAGE_SELECTOR`].
-const CATALOG_HITS_SELECTOR: u8 = 50;
+const CATALOG_HITS_SELECTOR: u8 = 48;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_RECORDS_SELECTOR: u8 = 104;
+const METADATA_RECORDS_SELECTOR: u8 = 102;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_CHAPTERS_SELECTOR: u8 = 107;
+const METADATA_CHAPTERS_SELECTOR: u8 = 105;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u8 = 109;
+const COVER_FETCH_PARAMS_SELECTOR: u8 = 107;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u8 = 112;
+const COVER_IMAGES_SELECTOR: u8 = 110;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -602,11 +602,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 185;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 183;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 186;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 184;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 187;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 185;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -1395,6 +1395,34 @@ fn event_read_seeds_are_current() {
     }
 }
 
+#[path = "../../../fuzz/oracles/fetch_format.rs"]
+mod fetch_format_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/fetch_format.rs` with the shared oracle.
+#[test]
+fn fuzz_corpus_fetch_format_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("fetch_format") {
+        fetch_format_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no fetch_format seed");
+}
+
+#[path = "../../../fuzz/oracles/fetch_resume.rs"]
+mod fetch_resume_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/fetch_resume.rs` with the shared oracle.
+#[test]
+fn fuzz_corpus_fetch_resume_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("fetch_resume") {
+        fetch_resume_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no fetch_resume seed");
+}
+
 #[path = "../../../fuzz/oracles/plain_fetch.rs"]
 mod plain_fetch_oracle;
 
@@ -1416,16 +1444,16 @@ fn fuzz_corpus_plain_fetch_holds_invariants() {
 #[test]
 fn plain_fetch_seeds_are_current() {
     use bookclerk_plugin_abi::{
-        encode_plain_fetch_bytes, ChapterMarker, FetchedFile, FetchedFileRole, MediaKind,
+        encode_plain_fetch_bytes, ChapterMarker, FetchedFileRole, FetchedStream, MediaKind,
         PlainFetch,
     };
 
-    let file = |path: &str, role: FetchedFileRole| FetchedFile {
-        path: path.into(),
+    let file = |key: &str, role: FetchedFileRole| FetchedStream {
+        key: key.into(),
         role,
-        ..FetchedFile::default()
+        ..FetchedStream::default()
     };
-    let audio = |files: Vec<FetchedFile>| PlainFetch {
+    let audio = |files: Vec<FetchedStream>| PlainFetch {
         media_kind: MediaKind::Audio,
         files,
         ..PlainFetch::default()
@@ -1441,71 +1469,87 @@ fn plain_fetch_seeds_are_current() {
                 pdf_url: Some("https://cdn.example/book.pdf".into()),
                 refreshed_credentials: Some(br#"{"token":"t"}"#.to_vec()),
                 ..audio(vec![
-                    FetchedFile {
+                    FetchedStream {
                         title: Some("Part 1".into()),
                         duration_ms: Some(60_000),
                         content_type: Some("audio/mpeg".into()),
-                        ..file("/c/1.mp3", FetchedFileRole::Part)
+                        size: Some(1_048_576),
+                        start_offset: 4096,
+                        validator: Some("\"v1\"".into()),
+                        ..file("part-1", FetchedFileRole::Part)
                     },
-                    file("/c/2.mp3", FetchedFileRole::Part),
-                    file("/c/cover.jpg", FetchedFileRole::Cover),
+                    file("2-mp3", FetchedFileRole::Part),
+                    file("cover-jpg", FetchedFileRole::Cover),
                 ])
             },
         ),
         (
             "whole.bin",
-            audio(vec![file("/c/book.m4b", FetchedFileRole::Whole)]),
+            audio(vec![file("book-m4b", FetchedFileRole::Whole)]),
         ),
         (
             "parts_and_whole.bin",
             audio(vec![
-                file("/c/1.mp3", FetchedFileRole::Part),
-                file("/c/book.m4b", FetchedFileRole::Whole),
+                file("1-mp3", FetchedFileRole::Part),
+                file("book-m4b", FetchedFileRole::Whole),
             ]),
         ),
         (
             "no_role.bin",
-            audio(vec![file("/c/book.m4b", FetchedFileRole::Unspecified)]),
+            audio(vec![file("book-m4b", FetchedFileRole::Unspecified)]),
         ),
         (
             "no_content.bin",
-            audio(vec![file("/c/cover.jpg", FetchedFileRole::Cover)]),
+            audio(vec![file("cover-jpg", FetchedFileRole::Cover)]),
         ),
         (
             "undeclared_carrier.bin",
             PlainFetch {
                 media_kind: MediaKind::Ebook,
-                ..audio(vec![file("/c/book.epub", FetchedFileRole::Whole)])
+                ..audio(vec![file("book-epub", FetchedFileRole::Whole)])
             },
         ),
         (
             "companions.bin",
             audio(vec![
-                file("/c/B0/book.m4b", FetchedFileRole::Whole),
-                file("/c/B0/book.metadata.json", FetchedFileRole::CatalogRecord),
-                file("/c/B0/book.clips.json", FetchedFileRole::Annotations),
+                file("book-m4b", FetchedFileRole::Whole),
+                file("book-metadata-json", FetchedFileRole::CatalogRecord),
+                file("book-clips-json", FetchedFileRole::Annotations),
             ]),
         ),
         (
             "second_catalog_record.bin",
             audio(vec![
-                file("/c/book.m4b", FetchedFileRole::Whole),
-                file("/c/a.json", FetchedFileRole::CatalogRecord),
-                file("/c/b.json", FetchedFileRole::CatalogRecord),
+                file("book-m4b", FetchedFileRole::Whole),
+                file("a-json", FetchedFileRole::CatalogRecord),
+                file("b-json", FetchedFileRole::CatalogRecord),
             ]),
         ),
         (
-            "outside_cache_dir.bin",
+            "bad_key.bin",
             audio(vec![
-                file("/c/book.m4b", FetchedFileRole::Whole),
-                file("/c/../etc/passwd", FetchedFileRole::Annotations),
-                file("/etc/shadow", FetchedFileRole::Cover),
+                file("book-m4b", FetchedFileRole::Whole),
+                file("../etc/passwd", FetchedFileRole::Annotations),
+            ]),
+        ),
+        (
+            "device_key.bin",
+            audio(vec![
+                file("book-m4b", FetchedFileRole::Whole),
+                file("con", FetchedFileRole::Cover),
+            ]),
+        ),
+        (
+            "duplicate_key.bin",
+            audio(vec![
+                file("part-1", FetchedFileRole::Part),
+                file("part-1", FetchedFileRole::Part),
             ]),
         ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/plain_fetch");
     for (name, fetch) in seeds {
-        let seed = encode_plain_fetch_bytes(&fetch).expect("encode");
+        let seed = encode_plain_fetch_bytes(fetch).expect("encode");
         let path = dir.join(name);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::create_dir_all(&dir).expect("corpus dir");

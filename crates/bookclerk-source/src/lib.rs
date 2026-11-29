@@ -27,7 +27,7 @@ pub use bookclerk_storefront::{
     PurchaseHintOpts, Result, ScanOptions, ScanSummary, SourceAccount, SourceBrand,
     SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords,
 };
-pub use fetch::FetchOptions;
+pub use fetch::{FetchOptions, RESUME_MANIFEST};
 
 /// What [`ContentSource::refresh_credentials`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

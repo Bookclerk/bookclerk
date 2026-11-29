@@ -3062,7 +3062,7 @@ class ContentSource(Protocol):
         ...
 
     async def fetch_title(self, params: FetchTitleParams) -> FetchTitleReply:
-        """Download and decrypt one title into `cacheDir`.
+        """Download and decrypt one title, streaming each file to the host.
 
         Args:
             params: Title, credentials, and fetch options.
@@ -4489,53 +4489,50 @@ class FetchOptions(TypedDict):
 
 
 class FetchTitleParams(TypedDict):
-    """Params of `ContentSource.fetchTitle`. The plugin writes media under
-    `cacheDir` and returns plain (DRM-free) paths. The host injects
-    credentials; guests must not open `library.db` or `master.key`.
+    """Params of `ContentSource.fetchTitle`. The plugin answers with plain
+    (DRM-free) streams, which the host drains into its own work folder. The
+    host injects credentials; guests must not open `library.db` or
+    `master.key`.
 
     Attributes:
         pluginDataDir: Scoped plugin data directory.
         accountId: Account whose credentials apply.
         titleId: Library / storefront title id to download.
-        cacheDir: Absolute path the guest should write media into (jail-granted TMPDIR).
         credentials: Host-loaded credential blob for this account; empty when
             unavailable. Omitted when absent (wire zero value).
         sourceConfig: Granted `[sources.<id>]` table as `application/json`.
         fetch: Fetch-relevant acquire options.
         refreshKeptElsewhere: As `AccountCredential.refreshKeptElsewhere`, for
             `credentials`.
+        resume: Bytes the host already holds from an earlier attempt at this title, per
+            file key. Empty on a fresh start. The guest may begin those files' bodies at
+            the given offsets (`FetchedStream.startOffset`).
     """
 
     pluginDataDir: str
     accountId: str
     titleId: str
-    cacheDir: str
     credentials: NotRequired[bytes]
     sourceConfig: ExtensibleConfig
     fetch: FetchOptions
     refreshKeptElsewhere: bool
+    resume: list[FetchResume]
 
 
-class FetchedFile(TypedDict):
-    """One file `fetchTitle` wrote under the cache directory.
+class FetchResume(TypedDict):
+    """How far an earlier attempt got with one file (`FetchTitleParams.resume`).
 
     Attributes:
-        path: Absolute path to the file under `cacheDir`.
-        role: What the file is to the edition.
-        contentType: MIME type when the guest knows it (`audio/mp4`,
-            `application/epub+zip`, `image/jpeg`); the host sniffs the file either way.
-            Omitted when absent (wire zero value).
-        title: Part title (disc or chapter label), for a `part`. Omitted when absent
-            (wire zero value).
-        durationMs: Playing time of the file in milliseconds, for audio, when known.
+        key: The file's `FetchedStream.key` from the earlier attempt.
+        offset: Bytes of the file the host holds, from the start of the file.
+        validator: The earlier attempt's `FetchedStream.validator`, echoed; empty when
+            it had none. A guest whose current validator differs restarts the file.
             Omitted when absent (wire zero value).
     """
 
-    path: str
-    role: FetchedFileRole
-    contentType: NotRequired[str]
-    title: NotRequired[str]
-    durationMs: NotRequired[int]
+    key: str
+    offset: int
+    validator: NotRequired[str]
 
 
 class ChapterMarker(TypedDict):
@@ -4548,68 +4545,6 @@ class ChapterMarker(TypedDict):
 
     title: str
     startMs: int
-
-
-class PlainFetch(TypedDict):
-    """Plain (DRM-free) fetch result. Sources always return decrypted media; DRM
-    guests decrypt before responding.
-
-    Attributes:
-        mediaKind: Carrier of what was fetched. Must be one of the storefront's declared
-            `MediaSupport.fetches`; `unspecified` is refused.
-        files: The files the guest wrote under the cache directory: the edition's
-            ordered `part`s or one `whole` file, plus an optional `cover`.
-        chapters: Chapter markers; empty when unknown.
-        pdfUrl: Companion PDF download URL when the store exposes one; the host
-            downloads it itself. Omitted when absent (wire zero value).
-        refreshedCredentials: The account's credentials as the guest holds them after
-            refreshing them during the fetch, as in `ScanPage.refreshedCredentials`.
-            Empty when nothing changed. Omitted when absent (wire zero value).
-        chapterKind: What `chapters` marks. The host ranks literary chapters above track
-            boundaries when it decides an edition's chapters.
-    """
-
-    mediaKind: MediaKind
-    files: list[FetchedFile]
-    chapters: list[ChapterMarker]
-    pdfUrl: NotRequired[str]
-    refreshedCredentials: NotRequired[bytes]
-    chapterKind: ChapterKind
-
-
-class FetchTitleReplyOk(TypedDict):
-    """``FetchTitleReply`` member ``ok``.
-
-    Success: plain media paths.
-
-    Attributes:
-        kind: Always ``"ok"``.
-        value: Success: plain media paths.
-    """
-
-    kind: Literal["ok"]
-    value: PlainFetch
-
-
-class FetchTitleReplyErr(TypedDict):
-    """``FetchTitleReply`` member ``err``.
-
-    Typed failure; `code` is a `PluginErrorCode` wire string.
-
-    Attributes:
-        kind: Always ``"err"``.
-        value: Typed failure; `code` is a `PluginErrorCode` wire string.
-    """
-
-    kind: Literal["err"]
-    value: PluginError
-
-
-FetchTitleReply = Union[
-    FetchTitleReplyOk,
-    FetchTitleReplyErr,
-]
-"""Result union of `ContentSource.fetchTitle`."""
 
 
 class SourceAccounts(TypedDict):
@@ -7956,6 +7891,115 @@ class EventAckParams(TypedDict):
     externalUserIds: list[str]
 
 
+class FetchedStream(TypedDict):
+    """One file of a fetched title, streamed to the host. The host drains the
+    files one at a time in list order, each to `done`, so a guest holds at
+    most one open transfer.
+
+    Attributes:
+        key: Stable name of the file across attempts at the same title (`part-003`,
+            `cover`): 1 to `maxFetchKeyBytes` of `[a-z0-9-]`, unique in the list, never
+            a path, and not a name Windows keeps for a device (`con`, `prn`, `aux`,
+            `nul`, `com0`-`com9`, `lpt0`-`lpt9`). The host names its own files and
+            refuses the whole reply on a bad or repeated key.
+        role: What the file is to the edition.
+        contentType: MIME type when the guest knows it (`audio/mp4`,
+            `application/epub+zip`, `image/jpeg`); the host sniffs the file either way.
+            Omitted when absent (wire zero value).
+        title: Part title (disc or chapter label), for a `part`. Omitted when absent
+            (wire zero value).
+        durationMs: Playing time of the file in milliseconds, for audio, when known.
+            Omitted when absent (wire zero value).
+        size: Total length of the file in bytes, when known. The host refuses a file
+            larger than its remaining scratch budget before reading it, and treats a
+            body that ends short of it as a retryable failure. Omitted when absent (wire
+            zero value).
+        startOffset: Byte offset of the file where `body` begins: `0`, or the offset the
+            host asked for in `FetchTitleParams.resume`. The host refuses any other
+            value; `0` for a file it asked to resume restarts that file.
+        body: The file's bytes from `startOffset` to the end. Lazy: the guest starts the
+            transfer on the first `pull`. Null when the guest does not export this
+            capability.
+        validator: Version of the file at the store (an ETag, a Last-Modified value, or
+            a guest-chosen token), at most `maxFetchValidatorBytes`; empty when unknown.
+            Echoed in the next attempt's `FetchResume.validator`. Without one, the host
+            resumes only when `size` matches the earlier attempt's. Omitted when absent
+            (wire zero value).
+    """
+
+    key: str
+    role: FetchedFileRole
+    contentType: NotRequired[str]
+    title: NotRequired[str]
+    durationMs: NotRequired[int]
+    size: NotRequired[int]
+    startOffset: int
+    body: NotRequired[ByteSource | None]
+    validator: NotRequired[str]
+
+
+class PlainFetch(TypedDict):
+    """Plain (DRM-free) fetch result. Sources always return decrypted media; DRM
+    guests decrypt before responding.
+
+    Attributes:
+        mediaKind: Carrier of what was fetched. Must be one of the storefront's declared
+            `MediaSupport.fetches`; `unspecified` is refused.
+        files: The title's files, streamed: the edition's ordered `part`s or one `whole`
+            file, plus an optional `cover`, at most `maxFetchedFiles`.
+        chapters: Chapter markers; empty when unknown.
+        pdfUrl: Companion PDF download URL when the store exposes one; the host
+            downloads it itself. Omitted when absent (wire zero value).
+        refreshedCredentials: The account's credentials as the guest holds them after
+            refreshing them during the fetch, as in `ScanPage.refreshedCredentials`.
+            Empty when nothing changed. Omitted when absent (wire zero value).
+        chapterKind: What `chapters` marks. The host ranks literary chapters above track
+            boundaries when it decides an edition's chapters.
+    """
+
+    mediaKind: MediaKind
+    files: list[FetchedStream]
+    chapters: list[ChapterMarker]
+    pdfUrl: NotRequired[str]
+    refreshedCredentials: NotRequired[bytes]
+    chapterKind: ChapterKind
+
+
+class FetchTitleReplyOk(TypedDict):
+    """``FetchTitleReply`` member ``ok``.
+
+    Success: plain media streams.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: plain media streams.
+    """
+
+    kind: Literal["ok"]
+    value: PlainFetch
+
+
+class FetchTitleReplyErr(TypedDict):
+    """``FetchTitleReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+FetchTitleReply = Union[
+    FetchTitleReplyOk,
+    FetchTitleReplyErr,
+]
+"""Result union of `ContentSource.fetchTitle`."""
+
+
 class DbValueNull(TypedDict):
     """``DbValue`` member ``null``.
 
@@ -9559,12 +9603,8 @@ __all__ = [
     "ScanReply",
     "FetchOptions",
     "FetchTitleParams",
-    "FetchedFile",
+    "FetchResume",
     "ChapterMarker",
-    "PlainFetch",
-    "FetchTitleReplyOk",
-    "FetchTitleReplyErr",
-    "FetchTitleReply",
     "SourceAccounts",
     "SourceAccountsReplyOk",
     "SourceAccountsReplyErr",
@@ -9795,6 +9835,11 @@ __all__ = [
     "DeprovisionRequest",
     "EventPollParams",
     "EventAckParams",
+    "FetchedStream",
+    "PlainFetch",
+    "FetchTitleReplyOk",
+    "FetchTitleReplyErr",
+    "FetchTitleReply",
     "DbValueNull",
     "DbValueBoolean",
     "DbValueInt64",

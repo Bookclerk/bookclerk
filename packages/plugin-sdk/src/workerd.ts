@@ -361,6 +361,20 @@ export { scanPage } from "./scan-page.js";
 export { STREAM_COPY_COMMAND, streamCopy, streamCopyCommitToken } from "./stream-copy.js";
 export type { StreamCopySpec } from "./stream-copy.js";
 export {
+  FETCH_STREAM_TTL_MS,
+  MAX_PENDING_FETCH_STREAMS,
+  fetchResume,
+  isValidFetchKey,
+  responseValidator,
+  resumableBody,
+} from "./fetch-stream.js";
+export type {
+  FetchBodySource,
+  FetchBodyValue,
+  FetchedFile,
+  StreamedFetch,
+} from "./fetch-stream.js";
+export {
   MAX_HOST_KEY_BYTES,
   MAX_OBJECT_KEY_BYTES,
   NO_FEED_CURSOR,
