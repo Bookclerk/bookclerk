@@ -111,6 +111,12 @@ pub struct Recommendation {
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
     pub taste_points: f64,
+    /// The position, in the subject's taste profile, of the axis the card
+    /// fits best, when it fits one. The "Similar to your books and
+    /// wishes" shelf uses it so that one interest does not fill the row.
+    /// Kept only while a feed is built, not stored or served.
+    #[serde(skip)]
+    pub taste_axis: Option<usize>,
     /// Display title as shown on the storefront or library card.
     #[schema(example = "The Left Hand of Darkness")]
     pub title: String,
@@ -793,6 +799,7 @@ pub(crate) async fn rank_candidates(
             work_id: c.work_id,
             expression_id: c.expression_id,
             taste_points: similar.map_or(0.0, |similar| similar.score),
+            taste_axis: similar.and_then(|similar| similar.axis),
             title: c.title,
             authors: c.authors,
             narrators: c.narrators,
@@ -874,6 +881,7 @@ pub(crate) async fn rank_candidates(
             work_id: Some(entry.work_id),
             expression_id: entry.expression_id,
             taste_points: similar.map_or(0.0, |similar| similar.score),
+            taste_axis: similar.and_then(|similar| similar.axis),
             title: entry.title,
             authors: entry.authors,
             narrators: entry.narrators,
@@ -1195,6 +1203,9 @@ struct SimilarityBoost {
     /// Cosine similarity between the text's vector and the seed centroid,
     /// or the axis the text fits best when the taste has axes.
     similarity: f32,
+    /// The position of the axis the text fits best, for a taste with
+    /// axes.
+    axis: Option<usize>,
 }
 
 /// Least cosine similarity a hash vector needs to count as similar.
@@ -1250,9 +1261,10 @@ const TEXT_EMBED_BUDGET: std::time::Duration = std::time::Duration::from_secs(45
 /// same in a ranking of ten as in one of a thousand, and the same the
 /// radar and the search read.
 struct TasteSimilarity {
-    /// Fit to the taste's axes and cosine to the closest axis, by
-    /// [`text_hash`]; empty for a taste without axes.
-    fits: HashMap<String, (f32, f32)>,
+    /// Fit to the taste's axes, cosine to the closest axis and the
+    /// position of the best axis, by [`text_hash`]; empty for a taste
+    /// without axes.
+    fits: HashMap<String, (f32, f32, Option<usize>)>,
     /// Similarity to the seed centroid by [`text_hash`]; a text without a
     /// vector has none.
     similarities: HashMap<String, f32>,
@@ -1317,7 +1329,7 @@ impl TasteSimilarity {
                     // fit, which is not a fit of nothing.
                     let fit = semantic.fit(space, &vector).ok()?;
                     let nearest = fit.nearest()?;
-                    Some((hash, (fit.aggregate, nearest)))
+                    Some((hash, (fit.aggregate, nearest, fit.best_axis())))
                 })
                 .collect();
             return Ok(Self {
@@ -1350,10 +1362,11 @@ impl TasteSimilarity {
     /// similar.
     fn boost(&self, text: &str) -> Option<SimilarityBoost> {
         let hash = text_hash(text);
-        if let Some((fit, similarity)) = self.fits.get(&hash).copied() {
+        if let Some((fit, similarity, axis)) = self.fits.get(&hash).copied() {
             return (fit > AXIS_MIN_FIT).then(|| SimilarityBoost {
                 score: f64::from(fit) * AXIS_FIT_WEIGHT,
                 similarity,
+                axis,
             });
         }
         let similarity = *self.similarities.get(&hash)?;
@@ -1361,6 +1374,7 @@ impl TasteSimilarity {
             return (similarity > STAND_IN_MIN_SIMILARITY).then(|| SimilarityBoost {
                 score: f64::from(similarity) * STAND_IN_SIMILARITY_WEIGHT,
                 similarity,
+                axis: None,
             });
         }
         let (mean, deviation) = self.spread?;
@@ -1368,6 +1382,7 @@ impl TasteSimilarity {
         (standing > MODEL_MIN_STANDING).then(|| SimilarityBoost {
             score: f64::from(standing.min(MODEL_MAX_STANDING)) * MODEL_STANDING_WEIGHT,
             similarity,
+            axis: None,
         })
     }
 }

@@ -65,6 +65,11 @@ const REFERENCE_CORPUS: &str = include_str!("reference_corpus.tsv");
 /// more books of the axis's own kind do (76 in 100 against 66).
 const REFERENCE_FAR_SHARE: (usize, usize) = (9, 10);
 
+/// How much of a held-back book's score a book of another interest must
+/// reach to take its place in a row ([`varied_order`]). Lower shares were
+/// measured and gave up more of the ranking for the same variety.
+const VARIETY_SHARE: f32 = 0.85;
+
 /// The share of two axes' works, by weight, that they must have in common
 /// for the later one to continue the earlier one and keep its id.
 const SAME_AXIS_SHARE: f64 = 0.5;
@@ -540,6 +545,18 @@ pub struct BookFit {
 }
 
 impl BookFit {
+    /// The position of the axis the book fits best, when it fits one at
+    /// all; the first of equals.
+    #[must_use]
+    pub fn best_axis(&self) -> Option<usize> {
+        self.axes
+            .iter()
+            .enumerate()
+            .filter(|(_, axis)| axis.fit > 0.0)
+            .max_by(|a, b| a.1.fit.total_cmp(&b.1.fit).then(b.0.cmp(&a.0)))
+            .map(|(at, _)| at)
+    }
+
     /// The cosine to the axis the book fits best (by fit, then by
     /// cosine); `None` for a profile without axes.
     #[must_use]
@@ -1138,6 +1155,63 @@ impl SemanticProfile {
     }
 }
 
+/// The order of a row of books ranked by fit so that one interest does not
+/// take it all: the first `row` places hold at most half of `row` books
+/// whose best axis is the same, while books of other axes that still fit
+/// are left to take the places.
+///
+/// # Arguments
+///
+/// * `ranked` - The books best first: each one's score and its best axis
+///   ([`BookFit::best_axis`]), `None` for a book that fits no axis.
+/// * `row` - How many places are seen first.
+/// * `floor` - The score a book must pass to take a place from a better
+///   one: a book that does not fit is never moved up for variety. It must
+///   also reach [`VARIETY_SHARE`] of the score of the book it passes.
+///
+/// # Returns
+///
+/// Positions in `ranked`, each once, in the order to show them. Books
+/// past the first `row` places follow in their ranked order.
+#[must_use]
+pub fn varied_order(ranked: &[(f32, Option<usize>)], row: usize, floor: f32) -> Vec<usize> {
+    let cap = row.div_ceil(2).max(1);
+    let mut taken: HashMap<usize, usize> = HashMap::new();
+    let mut first: Vec<usize> = Vec::with_capacity(row);
+    let mut held_back: Vec<usize> = Vec::new();
+    for (at, (score, axis)) in ranked.iter().enumerate() {
+        if first.len() >= row {
+            break;
+        }
+        let Some(axis) = axis else {
+            first.push(at);
+            continue;
+        };
+        let others_wait = || {
+            ranked[at + 1..].iter().any(|(other_score, other)| {
+                *other_score > floor.max(VARIETY_SHARE * *score)
+                    && other.is_some_and(|o| o != *axis)
+            })
+        };
+        let count = taken.entry(*axis).or_insert(0);
+        if *count >= cap && *score > floor && others_wait() {
+            held_back.push(at);
+            continue;
+        }
+        *count += 1;
+        first.push(at);
+    }
+    let placed: std::collections::HashSet<usize> = first.iter().copied().collect();
+    let mut order = first;
+    // Books held back come next, then the rest, both as ranked.
+    let mut rest: Vec<usize> = (0..ranked.len())
+        .filter(|at| !placed.contains(at))
+        .collect();
+    rest.sort_by_key(|at| (!held_back.contains(at), *at));
+    order.extend(rest);
+    order
+}
+
 /// The weight of the works two axes share over the weight of the works
 /// of either (a weighted Jaccard overlap, each work at the lighter of its
 /// two weights over the heavier), from 0 to 1.
@@ -1535,6 +1609,42 @@ mod tests {
         let once = rebuilt.continuing(&twice);
         assert_eq!(once.axes[0].id, earlier.axes[0].id);
         assert_ne!(once.axes[1].id, "ax_0000000000");
+    }
+
+    #[test]
+    fn a_row_is_shared_between_interests_that_fit_nearly_as_well() {
+        let ranked = [
+            (1.0, Some(0)),
+            (0.95, Some(0)),
+            (0.94, Some(0)),
+            (0.9, Some(1)),
+            (0.5, None),
+            (0.4, Some(1)),
+        ];
+        // Of a row of four, two places for one axis; the third book of
+        // axis 0 waits for the book of axis 1 that fits nearly as well,
+        // and a book on no axis keeps its place.
+        assert_eq!(varied_order(&ranked, 4, 0.25), [0, 1, 3, 4, 2, 5]);
+        // A book of another axis that fits much worse passes nobody.
+        let lopsided = [
+            (1.0, Some(0)),
+            (0.9, Some(0)),
+            (0.8, Some(0)),
+            (0.3, Some(1)),
+        ];
+        assert_eq!(varied_order(&lopsided, 2, 0.25), [0, 1, 2, 3]);
+        assert_eq!(varied_order(&lopsided, 4, 0.25), [0, 1, 2, 3]);
+        // Nor does one under the floor.
+        let low = [
+            (0.2, Some(0)),
+            (0.19, Some(0)),
+            (0.18, Some(0)),
+            (0.18, Some(1)),
+        ];
+        assert_eq!(varied_order(&low, 2, 0.25), [0, 1, 2, 3]);
+        // Every book is placed once, and an empty row is empty.
+        assert_eq!(varied_order(&ranked, 0, 0.25).len(), ranked.len());
+        assert!(varied_order(&[], 4, 0.25).is_empty());
     }
 
     #[test]

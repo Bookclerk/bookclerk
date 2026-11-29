@@ -42,7 +42,7 @@ use bookclerk_library::VectorSpace;
 
 use crate::embed::cosine;
 use crate::taste_axes::{axis_centroid, cluster, AxisBook, AxisScale, AxisSeed};
-use crate::taste_profile::{profile_of, Evidence, Reference, SemanticProfile};
+use crate::taste_profile::{profile_of, varied_order, Evidence, Reference, SemanticProfile};
 
 /// The exported vectors and tastes.
 const FIXTURE: &str = include_str!("taste_eval_run7.tsv");
@@ -344,16 +344,20 @@ enum Method {
     ProfileShares,
     /// The shared profile, the best axis and 0.15 of the second.
     ProfileBonus,
+    /// The shared profile as shipped, the row then varied so one interest
+    /// takes at most half of it ([`varied_order`]).
+    ProfileVaried,
 }
 
 impl Method {
     /// Every method, in report order.
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Centroid,
         Self::Previous,
         Self::Profile,
         Self::ProfileShares,
         Self::ProfileBonus,
+        Self::ProfileVaried,
     ];
 
     /// What the report calls it.
@@ -364,6 +368,7 @@ impl Method {
             Self::Profile => "profile",
             Self::ProfileShares => "profile, fits added (1, 0.5, 0.25)",
             Self::ProfileBonus => "profile, best + 0.15 of second",
+            Self::ProfileVaried => "profile, row varied by interest",
         }
     }
 }
@@ -389,6 +394,8 @@ enum Rule {
     Shares,
     /// The best axis and 0.15 of the second.
     Bonus,
+    /// The best axis, and the row varied by interest afterwards.
+    Varied,
 }
 
 impl Scorer {
@@ -460,10 +467,14 @@ impl Scorer {
                         .collect(),
                 )
             }
-            Method::Profile | Method::ProfileShares | Method::ProfileBonus => {
+            Method::Profile
+            | Method::ProfileShares
+            | Method::ProfileBonus
+            | Method::ProfileVaried => {
                 let rule = match method {
                     Method::ProfileShares => Rule::Shares,
                     Method::ProfileBonus => Rule::Bonus,
+                    Method::ProfileVaried => Rule::Varied,
                     Method::Centroid | Method::Previous | Method::Profile => Rule::Best,
                 };
                 let books: Vec<AxisBook> = seeds
@@ -533,7 +544,7 @@ impl Scorer {
                     parts.sort_by(|a, b| b.total_cmp(a));
                     let part = |at: usize| parts.get(at).copied().unwrap_or(0.0);
                     let score = match rule {
-                        Rule::Best => fit.aggregate,
+                        Rule::Best | Rule::Varied => fit.aggregate,
                         Rule::Shares => part(0) + 0.5 * part(1) + 0.25 * part(2),
                         Rule::Bonus => part(0) + 0.15 * part(1),
                     };
@@ -562,9 +573,26 @@ impl Scorer {
                 .then(b.1 .1.total_cmp(&a.1 .1))
                 .then_with(|| fixture.items[a.0].id.cmp(&fixture.items[b.0].id))
         });
-        scored
+        let ranked: Vec<(usize, f32)> = scored
             .into_iter()
             .map(|(book, (score, _))| (book, score))
+            .collect();
+        let Self::Profile(profile, Rule::Varied, _) = self else {
+            return ranked;
+        };
+        let axes: Vec<(f32, Option<usize>)> = ranked
+            .iter()
+            .map(|(book, score)| {
+                let axis = profile
+                    .fit(&space(), &fixture.items[*book].vector)
+                    .ok()
+                    .and_then(|fit| fit.best_axis());
+                (*score, axis)
+            })
+            .collect();
+        varied_order(&axes, TOP, SIMILAR)
+            .into_iter()
+            .map(|at| ranked[at])
             .collect()
     }
 }
