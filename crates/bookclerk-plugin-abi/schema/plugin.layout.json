@@ -20313,7 +20313,7 @@
     "maxFetchedFiles": {
       "name": "maxFetchedFiles",
       "file": "plugin.capnp",
-      "value": 1024
+      "value": 512
     },
     "maxIdentifierBytes": {
       "name": "maxIdentifierBytes",
