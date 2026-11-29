@@ -61,11 +61,15 @@ pub fn check(data: &[u8]) {
             "the parser accepted what the reading refuses"
         );
     }
-    if let (Some(value), Some(expected)) = (value.as_ref(), expected) {
+    if let (Some(value), Some(_)) = (value.as_ref(), expected) {
+        // The canonical bytes are judged by their own reading: writing a
+        // float out and reading it back need not give the same last bit,
+        // so the first reading's numbers are not the canonical ones.
         let canonical = serde_json::to_vec(value).expect("encode a JSON value");
+        let reread: Value = serde_json::from_slice(&canonical).expect("read back a JSON value");
         assert_eq!(
             envelope_error(&canonical),
-            Some(expected),
+            oracle_error(&reread),
             "the parser refused a canonical envelope"
         );
     }
