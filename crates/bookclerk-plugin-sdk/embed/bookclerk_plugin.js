@@ -3879,6 +3879,46 @@ var CreditCodec = {
     };
   }
 };
+var GenreLabelPieceCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.name ?? "");
+    if (v.sourceId !== void 0) {
+      s.setText(1, v.sourceId ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      name: s.getText(0)
+    };
+    const sourceIdValue = s.getText(1);
+    if (!(sourceIdValue === "")) {
+      out.sourceId = sourceIdValue;
+    }
+    return out;
+  }
+};
+var GenreLabelCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.path ?? [];
+      const items = s.initStructList(0, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelPieceCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      path: s.getStructList(0, 0, 2).map((item) => GenreLabelPieceCodec.read(item, caps))
+    };
+  }
+};
 var SeriesEntryCodec = {
   dataWords: 0,
   pointerCount: 3,
@@ -3964,8 +4004,12 @@ var ScanBookCodec = {
     if (v.purchasedAt !== void 0) {
       s.setText(12, v.purchasedAt ?? "");
     }
-    if (v.categories !== void 0) {
-      s.setText(13, v.categories ?? "");
+    {
+      const list = v.genres ?? [];
+      const items = s.initStructList(13, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelCodec.write(items[i], list[i], caps);
+      }
     }
     s.setUint16(8, ord(EXPLICITNESSS, v.explicitness ?? EXPLICITNESSS[0], "Explicitness"));
   },
@@ -3981,6 +4025,7 @@ var ScanBookCodec = {
       credits: s.getStructList(7, 1, 1).map((item) => CreditCodec.read(item, caps)),
       seriesEntries: s.getStructList(8, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(7), "Abridgement"),
+      genres: s.getStructList(13, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       explicitness: fromOrd(EXPLICITNESSS, s.getUint16(8), "Explicitness")
     };
     const marketplaceValue = s.getText(3);
@@ -4014,10 +4059,6 @@ var ScanBookCodec = {
     const purchasedAtValue = s.getText(12);
     if (!(purchasedAtValue === "")) {
       out.purchasedAt = purchasedAtValue;
-    }
-    const categoriesValue = s.getText(13);
-    if (!(categoriesValue === "")) {
-      out.categories = categoriesValue;
     }
     return out;
   }
@@ -4515,8 +4556,12 @@ var CatalogHitCodec = {
     if (v.publishedAt !== void 0) {
       s.setText(8, v.publishedAt ?? "");
     }
-    if (v.categories !== void 0) {
-      s.setText(9, v.categories ?? "");
+    {
+      const list = v.genres ?? [];
+      const items = s.initStructList(9, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelCodec.write(items[i], list[i], caps);
+      }
     }
     if (v.language !== void 0) {
       s.setText(10, v.language ?? "");
@@ -4577,6 +4622,7 @@ var CatalogHitCodec = {
       productId: s.getText(0),
       title: s.getText(1),
       origin: s.getText(4),
+      genres: s.getStructList(9, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(16), "Abridgement"),
       workKind: fromOrd(WORK_KINDS, s.getUint16(17), "WorkKind"),
       expressionKind: fromOrd(EXPRESSION_KINDS, s.getUint16(18), "ExpressionKind"),
@@ -4613,10 +4659,6 @@ var CatalogHitCodec = {
     const publishedAtValue = s.getText(8);
     if (!(publishedAtValue === "")) {
       out.publishedAt = publishedAtValue;
-    }
-    const categoriesValue = s.getText(9);
-    if (!(categoriesValue === "")) {
-      out.categories = categoriesValue;
     }
     const languageValue = s.getText(10);
     if (!(languageValue === "")) {
@@ -5693,8 +5735,12 @@ var MetadataRecordCodec = {
     if (v.publishedAt !== void 0) {
       s.setText(6, v.publishedAt ?? "");
     }
-    if (v.categories !== void 0) {
-      s.setText(7, v.categories ?? "");
+    {
+      const list = v.genres ?? [];
+      const items = s.initStructList(7, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelCodec.write(items[i], list[i], caps);
+      }
     }
     if (v.language !== void 0) {
       s.setText(8, v.language ?? "");
@@ -5734,6 +5780,7 @@ var MetadataRecordCodec = {
   read(s, caps) {
     const out = {
       title: s.getText(0),
+      genres: s.getStructList(7, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(2), "Abridgement"),
       workKind: fromOrd(WORK_KINDS, s.getUint16(3), "WorkKind"),
       expressionKind: fromOrd(EXPRESSION_KINDS, s.getUint16(4), "ExpressionKind"),
@@ -5769,10 +5816,6 @@ var MetadataRecordCodec = {
     const publishedAtValue = s.getText(6);
     if (!(publishedAtValue === "")) {
       out.publishedAt = publishedAtValue;
-    }
-    const categoriesValue = s.getText(7);
-    if (!(categoriesValue === "")) {
-      out.categories = categoriesValue;
     }
     const languageValue = s.getText(8);
     if (!(languageValue === "")) {

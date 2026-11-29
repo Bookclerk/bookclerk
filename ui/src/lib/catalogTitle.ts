@@ -519,7 +519,7 @@ export function formatSeriesLabel(
 }
 
 /**
- * Splits genre / category blobs (`Fantasy; Epic` / comma / pipe).
+ * Splits a list of names on commas, semicolons and bars.
  *
  * @param raw - Combined list string.
  * @returns Trimmed non-empty parts.
@@ -528,6 +528,24 @@ export function splitMetaList(raw: string | null | undefined): string[] {
   if (!raw?.trim()) return [];
   return raw
     .split(/[,;|]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Splits a genre / category line into its labels, as the server's
+ * `genre_labels` does: a line holding `;`, `|` or `>` splits on those alone,
+ * so a label with a comma ("Mystery, Thriller & Suspense") stays whole; any
+ * other line splits on commas. `&` and `/` never split.
+ *
+ * @param raw - Genre line as a store wrote it.
+ * @returns Trimmed non-empty labels in written order.
+ */
+export function splitGenres(raw: string | null | undefined): string[] {
+  if (!raw?.trim()) return [];
+  const separator = /[;|>]/.test(raw) ? /[;|>]/ : /,/;
+  return raw
+    .split(separator)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -1105,7 +1123,7 @@ export function catalogFilterValues(
         label: v,
       }));
     case "genres":
-      return uniqueSorted(titles.flatMap((t) => splitList(t.genres))).map((v) => ({
+      return uniqueSorted(titles.flatMap((t) => splitGenres(t.genres))).map((v) => ({
         value: v,
         label: v,
       }));
@@ -1144,7 +1162,7 @@ export function catalogMatchesFilter(
         (a) => a.localeCompare(value, undefined, { sensitivity: "base" }) === 0,
       );
     case "genres":
-      return splitList(title.genres).some(
+      return splitGenres(title.genres).some(
         (g) => g.localeCompare(value, undefined, { sensitivity: "base" }) === 0,
       );
     case "sources":

@@ -2716,6 +2716,33 @@ export interface Credit {
   level: CreditLevel;
 }
 
+/** One piece of a genre label path, as the source names it. */
+export interface GenreLabelPiece {
+  /**
+   * The piece's display text as the source prints it ("Epic", "Fantasy",
+   * "FIC009000"). Never translated or mapped by the plugin.
+   */
+  name: string;
+  /**
+   * The source's own id for this node when it has one (an Audible category
+   * id, a Thema or BISAC code an ONIX feed carried).
+   * Omitted when absent (wire zero value).
+   */
+  sourceId?: string;
+}
+
+/**
+ * One genre label as the source gives it. A store with a category tree sends
+ * the whole ladder, broadest first ("Science Fiction & Fantasy" > "Fantasy" >
+ * "Epic"); a flat tag is a one-piece path. Plugins split combined strings
+ * into labels but never map them: the host matches every label to the
+ * library's genre vocabulary (docs/adr/genre-vocabulary.md).
+ */
+export interface GenreLabel {
+  /** The path's pieces, broadest first; never empty. */
+  path: GenreLabelPiece[];
+}
+
 /** A work's place in one series. */
 export interface SeriesEntry {
   /** Series name as the source prints it. */
@@ -2798,11 +2825,8 @@ export interface ScanBook {
    * Omitted when absent (wire zero value).
    */
   purchasedAt?: string;
-  /**
-   * Category / genre labels as a single string when known.
-   * Omitted when absent (wire zero value).
-   */
-  categories?: string;
+  /** Genre labels as the source gives them, ladders whole. */
+  genres: GenreLabel[];
   /** Whether the storefront marks the edition explicit (adult) content. */
   explicitness: Explicitness;
 }
@@ -3162,11 +3186,8 @@ export interface CatalogHit {
    * Omitted when absent (wire zero value).
    */
   publishedAt?: string;
-  /**
-   * Category / genre labels as a single string when known.
-   * Omitted when absent (wire zero value).
-   */
-  categories?: string;
+  /** Genre labels as the source gives them, ladders whole. */
+  genres: GenreLabel[];
   /**
    * Content language code when known.
    * Omitted when absent (wire zero value).
@@ -3923,11 +3944,8 @@ export interface MetadataRecord {
    * Omitted when absent (wire zero value).
    */
   publishedAt?: string;
-  /**
-   * Category / genre labels as a single string when known.
-   * Omitted when absent (wire zero value).
-   */
-  categories?: string;
+  /** Genre labels as the source gives them, ladders whole. */
+  genres: GenreLabel[];
   /**
    * Content language code when known.
    * Omitted when absent (wire zero value).

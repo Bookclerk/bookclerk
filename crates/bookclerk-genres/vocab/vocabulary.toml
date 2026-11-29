@@ -1,0 +1,1198 @@
+# Bookclerk's genre vocabulary: the concepts every store and metadata label
+# is matched to (see docs/adr/genre-vocabulary.md).
+#
+# Each concept has a stable `id`, a `facet` (genre, audience, form, theme),
+# at most one `parent` in the same facet (genre trees are at most three
+# levels deep), an English `label`, the Thema codes it stands for (`thema`,
+# matched by prefix: a code under one listed here maps here unless a deeper
+# concept lists it), `aliases` (labels that name it wherever they appear) and
+# `local_aliases` (labels that name it only under a label that matched its
+# parent, such as "Epic" under "Fantasy").
+#
+# `[[alias]]` entries name several concepts at once (a store's combined
+# category). `[drop]` lists labels that say nothing about a book's genre.
+#
+# Thema is EDItEUR's subject scheme (https://www.editeur.org/151/Thema/).
+# Edit this file by pull request; administrators override matches per
+# library in the database.
+
+version = 1
+
+[drop]
+labels = [
+  "audiobooks",
+  "audiobook",
+  "books",
+  "general",
+  "fiction",
+  "nonfiction",
+  "non-fiction",
+  "literature & fiction",
+  "large type books",
+  "large print books",
+  "new york times bestseller",
+  "new york times reviewed",
+  "accessible book",
+  "protected daisy",
+  "in library",
+  "lending library",
+  "overdrive",
+  "million copies sold",
+  "audible original",
+  "audible originals",
+  "bestsellers",
+  "new releases",
+]
+prefixes = ["award:", "nyt:", "series:", "place:", "person:", "time:"]
+
+# ---------------------------------------------------------------- audience
+
+[[concept]]
+id = "children"
+facet = "audience"
+label = "Children"
+thema = ["YB", "YD", "YF", "YN", "YP", "YR", "YX", "YZ", "5AB", "5AC", "5AD", "5AF", "5AG", "5AH", "5AJ", "5AK", "5AL", "5AM"]
+aliases = ["children's", "childrens", "children's audiobooks", "children's books", "children's fiction", "juvenile fiction", "juvenile nonfiction", "juvenile literature", "kids", "middle grade"]
+
+[[concept]]
+id = "teen"
+facet = "audience"
+label = "Teen"
+thema = ["5AN", "5AP", "5AQ", "5AS", "5AT", "5AU"]
+aliases = ["teen", "teens", "teen & young adult", "teen and young adult", "young adult", "young adult fiction", "young adult nonfiction", "ya", "teen & young adult fiction"]
+
+[[concept]]
+id = "adult"
+facet = "audience"
+label = "Adult"
+aliases = ["adult", "adults"]
+
+# ---------------------------------------------------------------- form
+
+[[concept]]
+id = "short-stories"
+facet = "form"
+label = "Short stories"
+thema = ["FYB", "YFU"]
+aliases = ["short stories", "short story", "flash fiction"]
+
+[[concept]]
+id = "anthology"
+facet = "form"
+label = "Anthology"
+thema = ["DNT", "DCQ"]
+aliases = ["anthologies", "anthology", "anthologies & short stories", "collections & anthologies"]
+
+[[concept]]
+id = "novella"
+facet = "form"
+label = "Novella"
+thema = ["FYC"]
+aliases = ["novella", "novellas"]
+
+[[concept]]
+id = "dramatized"
+facet = "form"
+label = "Dramatized"
+aliases = ["dramatized", "dramatised", "dramatization", "dramatisation", "audio drama", "audio dramas", "radio drama", "radio plays", "full cast", "full-cast", "audio play", "audio theater", "audio theatre"]
+
+[[concept]]
+id = "graphic-novel"
+facet = "form"
+label = "Graphic novel"
+thema = ["X"]
+aliases = ["graphic novels", "graphic novel", "comics", "comics & graphic novels", "manga"]
+
+[[concept]]
+id = "light-novel"
+facet = "form"
+label = "Light novel"
+thema = ["FYS", "YFZS"]
+aliases = ["light novel", "light novels", "ranobe"]
+
+[[concept]]
+id = "classics"
+facet = "form"
+label = "Classics"
+thema = ["FBC", "FFC", "FKC", "FLC", "DCA", "DDA", "YFA"]
+aliases = ["classics", "classic", "classic fiction", "literary classics"]
+
+[[concept]]
+id = "epistolary"
+facet = "form"
+label = "Letters and diaries"
+thema = ["FYD", "YFZD", "DND"]
+aliases = ["epistolary", "epistolary fiction", "diaries & letters", "letters & diaries"]
+
+[[concept]]
+id = "translated"
+facet = "form"
+label = "In translation"
+thema = ["FYT", "YFZT"]
+aliases = ["fiction in translation", "translated fiction", "literature in translation"]
+
+[[concept]]
+id = "podcast"
+facet = "form"
+label = "Podcast"
+aliases = ["podcast", "podcasts", "podcast fiction"]
+
+[[concept]]
+id = "lectures"
+facet = "form"
+label = "Lectures and courses"
+aliases = ["lectures", "courses", "the great courses", "great courses", "education & learning"]
+
+[[concept]]
+id = "speeches"
+facet = "form"
+label = "Speeches"
+thema = ["DNS"]
+aliases = ["speeches", "speeches & presentations"]
+
+# ---------------------------------------------------------------- theme
+
+[[concept]]
+id = "lgbtq"
+facet = "theme"
+label = "LGBTQ+"
+thema = ["5PS", "JBSJ", "FYQ"]
+aliases = ["lgbtq+", "lgbtq", "lgbt", "lgbtqia+", "lgbt+", "queer", "gay", "lesbian", "gay & lesbian", "bisexual", "transgender", "lgbtq+ fiction"]
+
+[[concept]]
+id = "coming-of-age"
+facet = "theme"
+label = "Coming of age"
+thema = ["FXB"]
+aliases = ["coming of age"]
+
+[[concept]]
+id = "found-family"
+facet = "theme"
+label = "Found family"
+aliases = ["found family", "found families"]
+
+[[concept]]
+id = "enemies-to-lovers"
+facet = "theme"
+label = "Enemies to lovers"
+thema = ["FRLE"]
+aliases = ["enemies to lovers", "enemies-to-lovers"]
+
+[[concept]]
+id = "friends-to-lovers"
+facet = "theme"
+label = "Friends to lovers"
+thema = ["FRLC"]
+aliases = ["friends to lovers", "friends-to-lovers"]
+
+[[concept]]
+id = "fake-relationship"
+facet = "theme"
+label = "Fake relationship"
+thema = ["FRLF"]
+aliases = ["fake relationship", "fake dating", "pretend relationship"]
+
+[[concept]]
+id = "second-chance"
+facet = "theme"
+label = "Second chance"
+thema = ["FRLG"]
+aliases = ["second chance", "second chance romance"]
+
+[[concept]]
+id = "forced-proximity"
+facet = "theme"
+label = "Forced proximity"
+thema = ["FRLH"]
+aliases = ["forced proximity"]
+
+[[concept]]
+id = "love-triangle"
+facet = "theme"
+label = "Love triangle"
+thema = ["FRK"]
+aliases = ["love triangle", "love triangles"]
+
+[[concept]]
+id = "fated-mates"
+facet = "theme"
+label = "Fated mates"
+thema = ["FRY"]
+aliases = ["fated mates", "fated love"]
+
+[[concept]]
+id = "time-travel"
+facet = "theme"
+label = "Time travel"
+thema = ["FLG", "FRU"]
+aliases = ["time travel", "time slip"]
+
+[[concept]]
+id = "military"
+facet = "theme"
+label = "Military"
+thema = ["FJM", "FLR", "FXF", "JW", "DNXM", "YFCW"]
+aliases = ["military", "war", "war & military", "military & war"]
+
+[[concept]]
+id = "animals"
+facet = "theme"
+label = "Animals"
+thema = ["FXED", "YFP", "DNG"]
+aliases = ["animals", "animal stories", "nature & animals", "animals & nature", "pets"]
+
+[[concept]]
+id = "school"
+facet = "theme"
+label = "School and academia"
+thema = ["FXH", "YFS", "FBAF"]
+aliases = ["school", "school stories", "dark academia", "college", "campus"]
+
+[[concept]]
+id = "family"
+facet = "theme"
+label = "Family"
+thema = ["FS", "FT", "YFN"]
+aliases = ["family", "family life", "family saga", "family sagas", "domestic fiction"]
+
+[[concept]]
+id = "grief"
+facet = "theme"
+label = "Death and grief"
+thema = ["FXL"]
+aliases = ["death & grief", "grief", "death, grief & loss", "grief & loss"]
+
+[[concept]]
+id = "mental-health"
+facet = "theme"
+label = "Mental health"
+thema = ["FXM", "VFJ"]
+aliases = ["mental health", "psychological fiction"]
+
+[[concept]]
+id = "identity"
+facet = "theme"
+label = "Identity and belonging"
+thema = ["FXN", "FXT", "JBSL"]
+aliases = ["identity", "multicultural", "cultural heritage", "diversity"]
+
+[[concept]]
+id = "climate"
+facet = "theme"
+label = "Climate and nature"
+thema = ["FXE", "FKN"]
+aliases = ["climate fiction", "cli-fi", "environmental fiction", "eco-fiction"]
+
+[[concept]]
+id = "journeys"
+facet = "theme"
+label = "Journeys"
+thema = ["FXV"]
+aliases = ["journeys", "road trip", "quest"]
+
+[[concept]]
+id = "retellings"
+facet = "theme"
+label = "Retellings"
+thema = ["FYK", "YFZH", "FNF"]
+aliases = ["retellings", "retelling", "fairy tale retellings", "myth retellings"]
+
+[[concept]]
+id = "based-on-true-story"
+facet = "theme"
+label = "Based on a true story"
+thema = ["FYP", "YFY"]
+aliases = ["based on a true story", "inspired by true events"]
+
+[[concept]]
+id = "games"
+facet = "theme"
+label = "Games and gaming"
+thema = ["WDHW", "WDM"]
+aliases = ["gaming", "video games", "games"]
+
+[[concept]]
+id = "food"
+facet = "theme"
+label = "Food"
+thema = ["FXG"]
+aliases = ["food fiction", "culinary"]
+
+[[concept]]
+id = "cozy"
+facet = "theme"
+label = "Cozy"
+thema = ["FFJ", "FLJ", "FMJ", "FRDJ", "FQC"]
+aliases = ["cozy", "cosy", "cozy fiction", "cosy fiction", "healing fiction"]
+
+[[concept]]
+id = "dark"
+facet = "theme"
+label = "Dark"
+thema = ["FMT", "FRV", "YFHT"]
+aliases = ["dark", "dark fiction", "grimdark"]
+
+[[concept]]
+id = "superheroes"
+facet = "theme"
+label = "Superheroes"
+thema = ["FMS", "YFF"]
+aliases = ["superheroes", "superhero", "superhero stories"]
+
+[[concept]]
+id = "gothic"
+facet = "theme"
+label = "Gothic"
+thema = ["FYL"]
+aliases = ["gothic", "gothic fiction"]
+
+[[concept]]
+id = "multiple-timelines"
+facet = "theme"
+label = "Multiple timelines"
+thema = ["FYJ"]
+aliases = ["dual timeline", "multiple timelines"]
+
+# ---------------------------------------------------------------- genre: fiction
+
+[[concept]]
+id = "literary-fiction"
+facet = "genre"
+label = "Literary fiction"
+thema = ["FB", "FBA", "YFB"]
+aliases = ["literary fiction", "literary", "contemporary fiction", "general fiction", "fiction: literary / general", "literature"]
+
+[[concept]]
+id = "womens-fiction"
+facet = "genre"
+parent = "literary-fiction"
+label = "Women's fiction"
+thema = ["FQ"]
+aliases = ["women's fiction", "womens fiction", "contemporary women", "chick lit"]
+
+[[concept]]
+id = "religious-fiction"
+facet = "genre"
+parent = "literary-fiction"
+label = "Religious fiction"
+thema = ["FW", "YFK"]
+aliases = ["religious fiction", "christian fiction", "inspirational fiction", "religious & inspirational"]
+
+[[concept]]
+id = "urban-fiction"
+facet = "genre"
+parent = "literary-fiction"
+label = "Urban fiction"
+thema = ["FBAN"]
+aliases = ["urban fiction", "street fiction", "african american fiction"]
+
+[[concept]]
+id = "biographical-fiction"
+facet = "genre"
+parent = "literary-fiction"
+label = "Biographical fiction"
+thema = ["FC", "YFX"]
+aliases = ["biographical fiction", "autobiographical fiction"]
+
+[[concept]]
+id = "sports-fiction"
+facet = "genre"
+parent = "literary-fiction"
+label = "Sports fiction"
+thema = ["FG", "YFR"]
+aliases = ["sports fiction", "sports stories"]
+local_aliases = ["sports"]
+
+[[concept]]
+id = "science-fiction"
+facet = "genre"
+label = "Science fiction"
+thema = ["FL", "YFG"]
+aliases = ["science fiction", "sci-fi", "scifi", "sf", "science-fiction", "science fiction (general)"]
+
+[[concept]]
+id = "space-opera"
+facet = "genre"
+parent = "science-fiction"
+label = "Space opera"
+thema = ["FLS", "YFGR"]
+aliases = ["space opera"]
+
+[[concept]]
+id = "hard-science-fiction"
+facet = "genre"
+parent = "science-fiction"
+label = "Hard science fiction"
+thema = ["FLH"]
+aliases = ["hard science fiction", "hard sci-fi", "hard sf"]
+
+[[concept]]
+id = "military-science-fiction"
+facet = "genre"
+parent = "science-fiction"
+label = "Military science fiction"
+thema = ["FLR"]
+aliases = ["military science fiction", "military sci-fi", "military sf"]
+local_aliases = ["military"]
+
+[[concept]]
+id = "dystopian"
+facet = "genre"
+parent = "science-fiction"
+label = "Dystopian"
+thema = ["FD", "FDB", "YFE"]
+aliases = ["dystopian", "dystopia", "dystopian fiction", "utopian", "speculative fiction"]
+local_aliases = ["dystopian"]
+
+[[concept]]
+id = "post-apocalyptic"
+facet = "genre"
+parent = "science-fiction"
+label = "Post-apocalyptic"
+thema = ["FLQ", "YFEB"]
+aliases = ["post-apocalyptic", "apocalyptic", "post apocalyptic", "post-apocalyptic fiction"]
+
+[[concept]]
+id = "cyberpunk"
+facet = "genre"
+parent = "science-fiction"
+label = "Cyberpunk"
+thema = ["FLPB"]
+aliases = ["cyberpunk", "biopunk"]
+
+[[concept]]
+id = "steampunk"
+facet = "genre"
+parent = "science-fiction"
+label = "Steampunk"
+thema = ["FLM", "YFGS"]
+aliases = ["steampunk", "retrofuturism"]
+
+[[concept]]
+id = "first-contact"
+facet = "genre"
+parent = "science-fiction"
+label = "Aliens and first contact"
+thema = ["FLU"]
+aliases = ["first contact", "alien invasion", "aliens"]
+
+[[concept]]
+id = "space-exploration"
+facet = "genre"
+parent = "science-fiction"
+label = "Space exploration"
+thema = ["FLW"]
+aliases = ["space exploration"]
+
+[[concept]]
+id = "alternate-history"
+facet = "genre"
+parent = "science-fiction"
+label = "Alternate history"
+thema = ["FDK"]
+aliases = ["alternate history", "alternative history"]
+
+[[concept]]
+id = "near-future"
+facet = "genre"
+parent = "science-fiction"
+label = "Near future"
+thema = ["FLP"]
+aliases = ["near future"]
+
+[[concept]]
+id = "litrpg"
+facet = "genre"
+parent = "science-fiction"
+label = "LitRPG and GameLit"
+thema = ["FYW", "YFZW"]
+aliases = ["litrpg", "gamelit", "lit rpg", "game lit"]
+
+[[concept]]
+id = "fantasy"
+facet = "genre"
+label = "Fantasy"
+thema = ["FM", "YFH"]
+aliases = ["fantasy", "fantasy fiction"]
+
+[[concept]]
+id = "epic-fantasy"
+facet = "genre"
+parent = "fantasy"
+label = "Epic fantasy"
+thema = ["FMB", "YFHB"]
+aliases = ["epic fantasy", "high fantasy"]
+local_aliases = ["epic"]
+
+[[concept]]
+id = "sword-and-sorcery"
+facet = "genre"
+parent = "fantasy"
+label = "Sword and sorcery"
+thema = ["FMBN"]
+aliases = ["sword & sorcery", "sword and sorcery", "heroic fantasy"]
+
+[[concept]]
+id = "urban-fantasy"
+facet = "genre"
+parent = "fantasy"
+label = "Urban fantasy"
+thema = ["FMX", "FMW", "YFHW"]
+aliases = ["urban fantasy", "contemporary fantasy", "low fantasy"]
+local_aliases = ["urban", "contemporary"]
+
+[[concept]]
+id = "paranormal"
+facet = "genre"
+parent = "fantasy"
+label = "Paranormal"
+aliases = ["paranormal", "paranormal fiction", "vampires", "werewolves & shifters", "shifters", "witches"]
+local_aliases = ["paranormal"]
+
+[[concept]]
+id = "historical-fantasy"
+facet = "genre"
+parent = "fantasy"
+label = "Historical fantasy"
+thema = ["FMH", "YFHH"]
+aliases = ["historical fantasy"]
+local_aliases = ["historical"]
+
+[[concept]]
+id = "progression-fantasy"
+facet = "genre"
+parent = "fantasy"
+label = "Progression fantasy"
+thema = ["FMQ"]
+aliases = ["progression fantasy", "cultivation", "xianxia", "wuxia", "progression"]
+
+[[concept]]
+id = "magical-realism"
+facet = "genre"
+parent = "fantasy"
+label = "Magical realism"
+thema = ["FMM", "YFHD"]
+aliases = ["magical realism"]
+
+[[concept]]
+id = "humorous-fantasy"
+facet = "genre"
+parent = "fantasy"
+label = "Humorous fantasy"
+thema = ["FMK", "YFHK"]
+aliases = ["humorous fantasy", "comic fantasy"]
+local_aliases = ["humorous", "comedy"]
+
+[[concept]]
+id = "romantasy"
+facet = "genre"
+parent = "fantasy"
+label = "Romantic fantasy"
+thema = ["FMR", "YFHR"]
+aliases = ["romantasy", "romantic fantasy", "fantasy romance"]
+
+[[concept]]
+id = "mystery"
+facet = "genre"
+label = "Mystery"
+thema = ["FF", "YFCF", "YFCG"]
+aliases = ["mystery", "mysteries", "crime fiction", "crime", "crime & mystery", "crime fiction & mysteries", "mystery & detective", "detective", "detective and mystery stories", "detective & mystery"]
+
+[[concept]]
+id = "cozy-mystery"
+facet = "genre"
+parent = "mystery"
+label = "Cozy mystery"
+thema = ["FFJ"]
+aliases = ["cozy mystery", "cozy mysteries", "cosy mystery", "cosy crime"]
+local_aliases = ["cozy", "cosy"]
+
+[[concept]]
+id = "police-procedural"
+facet = "genre"
+parent = "mystery"
+label = "Police procedural"
+thema = ["FFP"]
+aliases = ["police procedural", "police procedurals"]
+local_aliases = ["police procedurals"]
+
+[[concept]]
+id = "private-investigator"
+facet = "genre"
+parent = "mystery"
+label = "Private investigators"
+thema = ["FFD"]
+aliases = ["private investigators", "private investigator", "amateur sleuths", "amateur sleuth"]
+local_aliases = ["private investigators", "amateur sleuths"]
+
+[[concept]]
+id = "noir"
+facet = "genre"
+parent = "mystery"
+label = "Noir"
+thema = ["FFL"]
+aliases = ["noir", "hard-boiled", "hardboiled"]
+
+[[concept]]
+id = "historical-mystery"
+facet = "genre"
+parent = "mystery"
+label = "Historical mystery"
+thema = ["FFH"]
+aliases = ["historical mystery", "historical mysteries"]
+local_aliases = ["historical"]
+
+[[concept]]
+id = "thriller"
+facet = "genre"
+label = "Thriller and suspense"
+thema = ["FH", "YFCB"]
+aliases = ["thriller", "thrillers", "suspense", "thriller & suspense", "thrillers & suspense", "suspense fiction"]
+
+[[concept]]
+id = "psychological-thriller"
+facet = "genre"
+parent = "thriller"
+label = "Psychological thriller"
+thema = ["FHX"]
+aliases = ["psychological thriller", "psychological thrillers", "domestic thriller", "domestic thrillers"]
+local_aliases = ["psychological"]
+
+[[concept]]
+id = "espionage"
+facet = "genre"
+parent = "thriller"
+label = "Espionage"
+thema = ["FHD"]
+aliases = ["espionage", "spy", "spies", "spy thriller", "spy thrillers"]
+
+[[concept]]
+id = "legal-thriller"
+facet = "genre"
+parent = "thriller"
+label = "Legal and political thriller"
+thema = ["FHP"]
+aliases = ["legal thriller", "legal thrillers", "political thriller", "political thrillers"]
+local_aliases = ["legal", "political"]
+
+[[concept]]
+id = "technothriller"
+facet = "genre"
+parent = "thriller"
+label = "Technothriller"
+thema = ["FHK"]
+aliases = ["technothriller", "technothrillers", "techno-thriller"]
+local_aliases = ["technothrillers"]
+
+[[concept]]
+id = "crime-thriller"
+facet = "genre"
+parent = "thriller"
+label = "Crime thriller"
+thema = ["FHR", "FHS", "FHT"]
+aliases = ["crime thriller", "crime thrillers", "serial killers", "organized crime", "terrorism thrillers"]
+local_aliases = ["crime"]
+
+[[concept]]
+id = "medical-thriller"
+facet = "genre"
+parent = "thriller"
+label = "Medical thriller"
+thema = ["FHM"]
+aliases = ["medical thriller", "medical thrillers"]
+local_aliases = ["medical"]
+
+[[concept]]
+id = "horror"
+facet = "genre"
+label = "Horror"
+thema = ["FK", "YFD"]
+aliases = ["horror", "horror fiction", "ghost stories", "supernatural", "horror & supernatural"]
+
+[[concept]]
+id = "cosmic-horror"
+facet = "genre"
+parent = "horror"
+label = "Cosmic horror"
+thema = ["FKR"]
+aliases = ["cosmic horror", "lovecraftian", "eldritch horror"]
+
+[[concept]]
+id = "occult-horror"
+facet = "genre"
+parent = "horror"
+label = "Occult and paranormal horror"
+thema = ["FKW"]
+aliases = ["occult", "occult fiction", "paranormal horror"]
+local_aliases = ["occult", "paranormal"]
+
+[[concept]]
+id = "romance"
+facet = "genre"
+label = "Romance"
+thema = ["FR", "YFMR"]
+aliases = ["romance", "romance fiction", "love stories", "romantic fiction"]
+
+[[concept]]
+id = "contemporary-romance"
+facet = "genre"
+parent = "romance"
+label = "Contemporary romance"
+thema = ["FRD"]
+aliases = ["contemporary romance"]
+local_aliases = ["contemporary"]
+
+[[concept]]
+id = "historical-romance"
+facet = "genre"
+parent = "romance"
+label = "Historical romance"
+thema = ["FRH"]
+aliases = ["historical romance", "regency romance", "regency"]
+local_aliases = ["historical", "regency"]
+
+[[concept]]
+id = "paranormal-romance"
+facet = "genre"
+parent = "romance"
+label = "Paranormal romance"
+thema = ["FRT"]
+aliases = ["paranormal romance"]
+local_aliases = ["paranormal", "fantasy"]
+
+[[concept]]
+id = "romantic-suspense"
+facet = "genre"
+parent = "romance"
+label = "Romantic suspense"
+thema = ["FRM"]
+aliases = ["romantic suspense"]
+local_aliases = ["suspense"]
+
+[[concept]]
+id = "romantic-comedy"
+facet = "genre"
+parent = "romance"
+label = "Romantic comedy"
+thema = ["FRB"]
+aliases = ["romantic comedy", "romantic comedies", "romcom", "rom-com"]
+local_aliases = ["romantic comedy", "comedy"]
+
+[[concept]]
+id = "clean-romance"
+facet = "genre"
+parent = "romance"
+label = "Clean and wholesome romance"
+thema = ["FRF"]
+aliases = ["clean romance", "wholesome romance", "clean & wholesome"]
+local_aliases = ["clean & wholesome"]
+
+[[concept]]
+id = "dark-romance"
+facet = "genre"
+parent = "romance"
+label = "Dark romance"
+thema = ["FRV"]
+aliases = ["dark romance"]
+
+[[concept]]
+id = "erotic-romance"
+facet = "genre"
+parent = "romance"
+label = "Erotic romance"
+thema = ["FRX"]
+aliases = ["erotic romance"]
+
+[[concept]]
+id = "sports-romance"
+facet = "genre"
+parent = "romance"
+label = "Sports romance"
+thema = ["FRN"]
+aliases = ["sports romance"]
+local_aliases = ["sports"]
+
+[[concept]]
+id = "historical-fiction"
+facet = "genre"
+label = "Historical fiction"
+thema = ["FV", "YFT"]
+aliases = ["historical fiction", "historical", "historical novels"]
+
+[[concept]]
+id = "war-fiction"
+facet = "genre"
+parent = "historical-fiction"
+label = "War fiction"
+thema = ["FJMC", "FJMF", "FJMS", "FJMV"]
+aliases = ["world war ii fiction", "world war i fiction", "war novels"]
+
+[[concept]]
+id = "action-adventure"
+facet = "genre"
+label = "Action and adventure"
+thema = ["FJ", "YFC"]
+aliases = ["action & adventure", "action and adventure", "adventure", "action", "adventure stories", "action adventure"]
+
+[[concept]]
+id = "western"
+facet = "genre"
+parent = "action-adventure"
+label = "Western"
+thema = ["FJW"]
+aliases = ["western", "westerns", "western fiction"]
+
+[[concept]]
+id = "sea-stories"
+facet = "genre"
+parent = "action-adventure"
+label = "Sea stories"
+thema = ["FJN"]
+aliases = ["sea stories", "nautical fiction", "sea adventures"]
+
+[[concept]]
+id = "military-fiction"
+facet = "genre"
+parent = "action-adventure"
+label = "Military fiction"
+thema = ["FJM"]
+aliases = ["military fiction"]
+local_aliases = ["military", "war & military"]
+
+[[concept]]
+id = "humor-fiction"
+facet = "genre"
+label = "Humor"
+thema = ["FU", "YFQ", "WH", "XY"]
+aliases = ["humor", "humour", "comedy", "comedy & humor", "comedy & humour", "humorous fiction", "humorous", "satire", "parody", "humor & satire", "humour & satire"]
+
+[[concept]]
+id = "myths-folklore"
+facet = "genre"
+label = "Myths, legends and folklore"
+thema = ["FN", "YFJ"]
+aliases = ["myths & legends", "mythology", "folklore", "fairy tales", "fairy tales, folk tales, legends & mythology", "folk tales", "mythic fiction", "fairy tales, folk tales & myths", "myths & folklore"]
+
+[[concept]]
+id = "erotica"
+facet = "genre"
+label = "Erotica"
+thema = ["FP", "DNXZ"]
+aliases = ["erotica", "erotic fiction"]
+
+# ---------------------------------------------------------------- genre: nonfiction
+
+[[concept]]
+id = "biography-memoir"
+facet = "genre"
+label = "Biographies and memoirs"
+thema = ["DN", "DNB", "DNC"]
+aliases = ["biographies & memoirs", "biography & autobiography", "biography", "biographies", "memoir", "memoirs", "autobiography", "autobiographies", "biography & memoir", "biographies & memoir"]
+
+[[concept]]
+id = "historical-biography"
+facet = "genre"
+parent = "biography-memoir"
+label = "Historical and political figures"
+thema = ["DNBH", "DNBR"]
+aliases = ["historical figures", "political figures", "royalty"]
+local_aliases = ["historical", "politics & activism", "military"]
+
+[[concept]]
+id = "entertainment-biography"
+facet = "genre"
+parent = "biography-memoir"
+label = "Entertainment and celebrities"
+thema = ["DNBF", "DNBG"]
+aliases = ["entertainment & celebrities", "celebrity memoirs", "music biographies"]
+local_aliases = ["art & literature", "entertainment & celebrities"]
+
+[[concept]]
+id = "sports-biography"
+facet = "genre"
+parent = "biography-memoir"
+label = "Sports figures"
+thema = ["DNBS"]
+aliases = ["sports biographies"]
+local_aliases = ["sports"]
+
+[[concept]]
+id = "true-crime"
+facet = "genre"
+label = "True crime"
+thema = ["DNXC"]
+aliases = ["true crime", "true crime stories"]
+
+[[concept]]
+id = "true-stories"
+facet = "genre"
+label = "True stories and adventure"
+thema = ["DNX", "DNXH", "DNXP", "DNXR"]
+aliases = ["true stories", "true accounts", "survival", "adventurers & explorers", "exploration"]
+
+[[concept]]
+id = "essays"
+facet = "genre"
+label = "Essays and journalism"
+thema = ["DNL", "DNP"]
+aliases = ["essays", "journalism", "essays & correspondence", "reportage"]
+
+[[concept]]
+id = "poetry"
+facet = "genre"
+label = "Poetry"
+thema = ["DC"]
+aliases = ["poetry", "poems"]
+
+[[concept]]
+id = "drama"
+facet = "genre"
+label = "Plays and drama"
+thema = ["DD"]
+aliases = ["plays", "drama", "drama & plays", "plays & drama", "theater", "theatre"]
+
+[[concept]]
+id = "history"
+facet = "genre"
+label = "History"
+thema = ["N", "NH"]
+aliases = ["history", "world history"]
+
+[[concept]]
+id = "ancient-history"
+facet = "genre"
+parent = "history"
+label = "Ancient history"
+thema = ["NHC"]
+aliases = ["ancient history", "ancient civilizations", "classical antiquity"]
+local_aliases = ["ancient", "ancient history"]
+
+[[concept]]
+id = "military-history"
+facet = "genre"
+parent = "history"
+label = "Military history"
+thema = ["NHW"]
+aliases = ["military history"]
+local_aliases = ["military", "war"]
+
+[[concept]]
+id = "american-history"
+facet = "genre"
+parent = "history"
+label = "American history"
+thema = ["NHK"]
+aliases = ["american history", "us history", "united states history"]
+local_aliases = ["americas", "united states", "americas history"]
+
+[[concept]]
+id = "european-history"
+facet = "genre"
+parent = "history"
+label = "European history"
+thema = ["NHD"]
+aliases = ["european history"]
+local_aliases = ["europe"]
+
+[[concept]]
+id = "science"
+facet = "genre"
+label = "Science"
+thema = ["P", "PD", "PN", "R"]
+aliases = ["science", "science & engineering", "science & technology", "popular science", "nature & ecology"]
+
+[[concept]]
+id = "space-science"
+facet = "genre"
+parent = "science"
+label = "Space and astronomy"
+thema = ["PG"]
+aliases = ["astronomy", "astronomy & space science", "space science", "cosmology"]
+local_aliases = ["astronomy & space science", "space"]
+
+[[concept]]
+id = "biology"
+facet = "genre"
+parent = "science"
+label = "Biology and life sciences"
+thema = ["PS"]
+aliases = ["biology", "life sciences", "biological sciences", "evolution"]
+local_aliases = ["biological sciences"]
+
+[[concept]]
+id = "physics"
+facet = "genre"
+parent = "science"
+label = "Physics"
+thema = ["PH"]
+aliases = ["physics", "quantum physics"]
+
+[[concept]]
+id = "mathematics"
+facet = "genre"
+parent = "science"
+label = "Mathematics"
+thema = ["PB"]
+aliases = ["mathematics", "math", "maths"]
+
+[[concept]]
+id = "technology"
+facet = "genre"
+parent = "science"
+label = "Technology and computing"
+thema = ["U", "T"]
+aliases = ["computers & technology", "technology", "computers", "computing", "computer science", "engineering", "artificial intelligence"]
+
+[[concept]]
+id = "society"
+facet = "genre"
+label = "Politics and society"
+thema = ["J", "JB", "JH", "JK", "JP"]
+aliases = ["politics & social sciences", "social science", "social sciences", "politics", "political science", "sociology", "current affairs", "politics & government"]
+
+[[concept]]
+id = "psychology"
+facet = "genre"
+parent = "society"
+label = "Psychology"
+thema = ["JM", "VSP"]
+aliases = ["psychology", "popular psychology", "psychology & mental health"]
+local_aliases = ["psychology"]
+
+[[concept]]
+id = "business"
+facet = "genre"
+label = "Business and money"
+thema = ["K", "KJ", "KF", "KC"]
+aliases = ["business & careers", "business", "money & finance", "business & economics", "economics", "personal finance", "finance", "careers", "management & leadership", "entrepreneurship", "investing"]
+
+[[concept]]
+id = "self-help"
+facet = "genre"
+label = "Self-help and personal growth"
+thema = ["VS", "VX"]
+aliases = ["self-help", "self help", "personal development", "personal success", "relationships, parenting & personal development", "motivation", "mind, body, spirit"]
+
+[[concept]]
+id = "health"
+facet = "genre"
+label = "Health and wellness"
+thema = ["V", "VF", "M"]
+aliases = ["health & wellness", "health & fitness", "health", "wellness", "fitness", "nutrition", "medicine", "diet & nutrition"]
+
+[[concept]]
+id = "relationships"
+facet = "genre"
+parent = "self-help"
+label = "Relationships and parenting"
+thema = ["VFV", "VFX"]
+aliases = ["relationships", "parenting", "parenting & families", "marriage", "family & relationships"]
+
+[[concept]]
+id = "religion"
+facet = "genre"
+label = "Religion and spirituality"
+thema = ["QR", "QRA"]
+aliases = ["religion & spirituality", "religion", "spirituality", "christianity", "buddhism", "islam", "judaism", "religious"]
+
+[[concept]]
+id = "philosophy"
+facet = "genre"
+parent = "society"
+label = "Philosophy"
+thema = ["QD"]
+aliases = ["philosophy"]
+
+[[concept]]
+id = "arts"
+facet = "genre"
+label = "Arts and entertainment"
+thema = ["A"]
+aliases = ["arts & entertainment", "art", "arts", "music", "film", "movies", "performing arts", "art & photography", "entertainment & performing arts"]
+
+[[concept]]
+id = "lifestyle"
+facet = "genre"
+label = "Home and lifestyle"
+thema = ["W", "WB", "WF", "WJ", "WK", "WM"]
+aliases = ["home & garden", "cooking", "food & wine", "crafts & hobbies", "gardening", "home improvement", "lifestyle", "hobbies", "crafts"]
+
+[[concept]]
+id = "travel"
+facet = "genre"
+label = "Travel"
+thema = ["WT", "RG"]
+aliases = ["travel & tourism", "travel", "travel writing", "travel & adventure"]
+
+[[concept]]
+id = "nature"
+facet = "genre"
+parent = "science"
+label = "Nature and environment"
+thema = ["WN", "RN"]
+aliases = ["nature", "environment", "nature writing", "the environment"]
+
+[[concept]]
+id = "sports"
+facet = "genre"
+label = "Sports and outdoors"
+thema = ["S"]
+aliases = ["sports & outdoors", "sports & recreation", "sports"]
+
+[[concept]]
+id = "language-learning"
+facet = "genre"
+label = "Language and education"
+thema = ["C", "JN", "4"]
+aliases = ["language learning", "foreign language study", "language arts", "languages", "education", "study aids", "reference"]
+
+[[concept]]
+id = "law"
+facet = "genre"
+parent = "society"
+label = "Law"
+thema = ["L"]
+aliases = ["law", "legal"]
+
+# ---------------------------------------------------------------- combined labels
+
+[[alias]]
+text = "science fiction & fantasy"
+concepts = ["science-fiction", "fantasy"]
+
+[[alias]]
+text = "sci-fi & fantasy"
+concepts = ["science-fiction", "fantasy"]
+
+[[alias]]
+text = "mystery, thriller & suspense"
+concepts = ["mystery", "thriller"]
+
+[[alias]]
+text = "mysteries & thrillers"
+concepts = ["mystery", "thriller"]
+
+[[alias]]
+text = "crime, mystery & thriller"
+concepts = ["mystery", "thriller"]
+
+[[alias]]
+text = "crime & thrillers"
+concepts = ["mystery", "thriller"]
+
+[[alias]]
+text = "romantic suspense & mystery"
+concepts = ["romantic-suspense", "mystery"]
+
+[[alias]]
+text = "horror & dark fantasy"
+concepts = ["horror", "fantasy", "dark"]
+
+[[alias]]
+text = "action, adventure & thrillers"
+concepts = ["action-adventure", "thriller"]
+
+[[alias]]
+text = "christian fiction & romance"
+concepts = ["religious-fiction", "romance"]

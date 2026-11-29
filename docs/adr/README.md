@@ -83,6 +83,9 @@ a later change supersedes one, its **Status** says so.
 - [Model plugins and the AI binding](ai-models.md): models run in jailed
   plugins behind an `ai` entrypoint, every caller reaches them through
   one `AI` binding, and the host loads no model.
+- [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
+  facets; plugins send store labels and ladders unchanged, and the host
+  matches them.
 
 ## Adding a record
 

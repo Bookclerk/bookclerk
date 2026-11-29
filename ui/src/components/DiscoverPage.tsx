@@ -43,7 +43,7 @@ import {
   formatSeriesLabel,
   preferCatalogLanguageOrder,
   preferredCatalogLanguage,
-  splitMetaList,
+  splitGenres,
   storeLabel,
   titleNeedsMeta,
   titleNeedsShelfMeta,
@@ -1363,7 +1363,7 @@ function ResultRow({
     title.length_minutes ? formatDuration(title.length_minutes) : null,
     title.publisher,
   ].filter(Boolean) as string[];
-  const genres = splitMetaList(title.genres);
+  const genres = splitGenres(title.genres);
   const shownGenres = genres.slice(0, RESULT_GENRE_CAP);
   const extraGenres = genres.length - shownGenres.length;
   const sources = title.sources.length

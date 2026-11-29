@@ -33,6 +33,7 @@ boundary extends it.
 | `plugin_manifest` | `plugin.toml` parse, validation, derived egress and consent | `bookclerk-plugin-manifest` |
 | `setting_destination` | Operator-entered values of network settings: the one destination each grants | `bookclerk-plugin-manifest::derive_setting_destination` |
 | `cron_schedule` | `[triggers] crons` parse and fire-time search | `bookclerk-plugin-manifest::CronSchedule` |
+| `genre_labels` | Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary | `bookclerk-plugin-abi::genre_labels`, `bookclerk-genres` |
 | `abi_decode` | Every generated Cap'n Proto `read_*` codec, the database envelope decoders, and the reply helpers every payload-free guest reply and guest error goes through (`read_empty`, `read_error`) | `bookclerk-plugin-abi` |
 | `provision_reply` | A plugin's answer to its guided setup (`Provisioning.provision`): the Cap'n Proto reply, then the settings JSON, credentials and summary checked against the manifest's `[provisioning] outputs` before anything is stored or sealed | `bookclerk-plugin-abi::provision` |
 | `db_stream` | `executeStreamed` frames an adapter sends, reassembled by the host and the SDKs under the streamed result budget. The TypeScript and Python SDK tests replay the same corpus as shared vectors against their own decoders | `bookclerk-plugin-abi::ExecuteStreamDecoder` |
@@ -238,6 +239,13 @@ only that. The others check:
   minute-by-minute scan of `matches`. The shared oracle is
   `fuzz/oracles/cron_schedule.rs`, replayed from
   `bookclerk-plugin-manifest`.
+- **`genre_labels`**: the input is a record's labels, one per line, pieces
+  split by `>`, source ids after `#`. Bounding keeps the ABI caps and is
+  idempotent, the stored text reads back to exactly the bounded paths
+  (names only, separators neutralized), and each matched path gives one
+  outcome per piece, known concepts only, never a concept beside its own
+  ancestor. The shared oracle is `fuzz/oracles/genre_labels.rs`, replayed
+  from `bookclerk-genres`.
 - **`abi_decode`**: the traversal budget is derived from the input size.
   Structured seeds cover the book records, the metadata replies and the
   cover request and reply (`structured_*.bin`), the

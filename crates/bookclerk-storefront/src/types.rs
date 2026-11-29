@@ -316,9 +316,16 @@ pub struct CatalogHit {
     /// ISO-8601 / store release date string when known.
     #[serde(default)]
     pub published_at: Option<String>,
-    /// Genre / subject labels (`;`-separated).
+    /// Genre labels as the host stores them for now: each path's pieces
+    /// joined with `" > "`, paths joined with `"; "` (see
+    /// [`bookclerk_plugin_abi::genre_labels`]). Filled from [`Self::genres`]
+    /// when a hit crosses the plugin boundary; plugins set `genres` instead.
     #[serde(default)]
     pub categories: Option<String>,
+    /// Genre label paths as the storefront gives them, ladders whole and
+    /// never mapped. Plugins fill this; the host reads [`Self::categories`].
+    #[serde(skip)]
+    pub genres: Vec<bookclerk_plugin_abi::GenreLabel>,
     /// Content language (BCP-47 or storefront display name).
     #[serde(default)]
     pub language: Option<String>,
@@ -393,6 +400,13 @@ impl CatalogHit {
         crate::text::decode_html_entities_opt_in_place(&mut self.description);
         crate::text::decode_html_entities_opt_in_place(&mut self.publisher);
         crate::text::decode_html_entities_opt_in_place(&mut self.categories);
+        for piece in self
+            .genres
+            .iter_mut()
+            .flat_map(|label| label.path.iter_mut())
+        {
+            crate::text::decode_html_entities_in_place(&mut piece.name);
+        }
         crate::text::decode_html_entities_in_place(&mut self.origin);
         crate::text::decode_html_entities_opt_in_place(&mut self.price_label);
         // Identifiers / URLs are left alone (must stay wire-exact).

@@ -154,23 +154,23 @@ fn fuzz_corpus_abi_roundtrip_is_identity() {
 
 /// `read_any_message` selectors of the structured book records, whose seeds
 /// live in `fuzz/corpus/{abi_decode,abi_roundtrip}/structured_*.bin`.
-const SCAN_PAGE_SELECTOR: u8 = 31;
+const SCAN_PAGE_SELECTOR: u8 = 33;
 /// See [`SCAN_PAGE_SELECTOR`].
-const CATALOG_HITS_SELECTOR: u8 = 46;
+const CATALOG_HITS_SELECTOR: u8 = 48;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_RECORDS_SELECTOR: u8 = 100;
+const METADATA_RECORDS_SELECTOR: u8 = 102;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_CHAPTERS_SELECTOR: u8 = 103;
+const METADATA_CHAPTERS_SELECTOR: u8 = 105;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u8 = 105;
+const COVER_FETCH_PARAMS_SELECTOR: u8 = 107;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u8 = 108;
+const COVER_IMAGES_SELECTOR: u8 = 110;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
     use bookclerk_plugin_abi::{
-        Abridgement, Credit, CreditLevel, CreditRole, ExpressionKind, Identifier, IdentifierScheme,
-        MediaKind, ScanBook, ScanPage, SeriesEntry, WorkKind,
+        Abridgement, Credit, CreditLevel, CreditRole, ExpressionKind, GenreLabel, GenreLabelPiece,
+        Identifier, IdentifierScheme, MediaKind, ScanBook, ScanPage, SeriesEntry, WorkKind,
     };
     ScanPage {
         removed: vec!["B0GONE".into()],
@@ -210,6 +210,26 @@ fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
                 store_series_id: Some("B0SEASON".into()),
             }],
             parent_product_id: Some("B0SHOW".into()),
+            genres: vec![
+                GenreLabel {
+                    path: vec![
+                        GenreLabelPiece {
+                            name: "Comedy & Humor".into(),
+                            source_id: Some("18571910011".into()),
+                        },
+                        GenreLabelPiece {
+                            name: "Performing Arts".into(),
+                            source_id: None,
+                        },
+                    ],
+                },
+                GenreLabel {
+                    path: vec![GenreLabelPiece {
+                        name: "FIC009000".into(),
+                        source_id: Some("FIC009000".into()),
+                    }],
+                },
+            ],
             language: Some("en".into()),
             abridgement: Abridgement::Unabridged,
             published_at: Some("2026-01-01T00:00:00Z".into()),
@@ -258,8 +278,8 @@ fn structured_catalog_hits() -> bookclerk_plugin_abi::CatalogHits {
 /// Metadata provider records for an audiobook edition and its print edition.
 fn structured_metadata_records() -> bookclerk_plugin_abi::MetadataRecords {
     use bookclerk_plugin_abi::{
-        Abridgement, Credit, CreditLevel, CreditRole, ExpressionKind, Identifier, IdentifierScheme,
-        MediaKind, MetadataRecord, MetadataRecords, SeriesEntry,
+        Abridgement, Credit, CreditLevel, CreditRole, ExpressionKind, GenreLabel, GenreLabelPiece,
+        Identifier, IdentifierScheme, MediaKind, MetadataRecord, MetadataRecords, SeriesEntry,
     };
     MetadataRecords {
         records: vec![
@@ -293,6 +313,12 @@ fn structured_metadata_records() -> bookclerk_plugin_abi::MetadataRecords {
                 }],
                 rating_overall: Some(4.5),
                 rating_count: Some(1200),
+                genres: vec![GenreLabel {
+                    path: vec![GenreLabelPiece {
+                        name: "Science fiction".into(),
+                        source_id: None,
+                    }],
+                }],
                 ..MetadataRecord::default()
             },
             MetadataRecord {
@@ -576,11 +602,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 181;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 183;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 182;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 184;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 183;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 185;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the

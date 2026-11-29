@@ -2809,6 +2809,42 @@ _credit_codec = _Codec(1, 1, _write_credit, _read_credit)
 """Wire codec for ``Credit`` (1 data words, 1 pointers)."""
 
 
+def _write_genre_label_piece(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["name"])
+    if v.get("sourceId") is not None:
+        s.set_text(1, v["sourceId"])
+
+
+def _read_genre_label_piece(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "name": s.get_text(0),
+    }
+    source_id = s.get_text(1)
+    if not (source_id == ""):
+        out["sourceId"] = source_id
+    return out
+
+
+_genre_label_piece_codec = _Codec(0, 2, _write_genre_label_piece, _read_genre_label_piece)
+"""Wire codec for ``GenreLabelPiece`` (0 data words, 2 pointers)."""
+
+
+def _write_genre_label(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["path"]), 0, 2)
+    for item, elem in zip(items, v["path"], strict=True):
+        _genre_label_piece_codec.write(item, elem, caps)
+
+
+def _read_genre_label(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "path": [_genre_label_piece_codec.read(item, caps) for item in s.get_struct_list(0, 0, 2)],
+    }
+
+
+_genre_label_codec = _Codec(0, 1, _write_genre_label, _read_genre_label)
+"""Wire codec for ``GenreLabel`` (0 data words, 1 pointers)."""
+
+
 def _write_series_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["name"])
     if v.get("position") is not None:
@@ -2867,8 +2903,9 @@ def _write_scan_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(11, v["publishedAt"])
     if v.get("purchasedAt") is not None:
         s.set_text(12, v["purchasedAt"])
-    if v.get("categories") is not None:
-        s.set_text(13, v["categories"])
+    items = s.init_struct_list(13, len(v["genres"]), 0, 1)
+    for item, elem in zip(items, v["genres"], strict=True):
+        _genre_label_codec.write(item, elem, caps)
     s.set_u16(8, _ord(A.EXPLICITNESSS, v["explicitness"], "Explicitness"))
 
 
@@ -2884,6 +2921,7 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
         "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(7, 1, 1)],
         "seriesEntries": [_series_entry_codec.read(item, caps) for item in s.get_struct_list(8, 0, 3)],
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(7), "Abridgement"),
+        "genres": [_genre_label_codec.read(item, caps) for item in s.get_struct_list(13, 0, 1)],
         "explicitness": _from_ord(A.EXPLICITNESSS, s.get_u16(8), "Explicitness"),
     }
     marketplace = s.get_text(3)
@@ -2910,9 +2948,6 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
     purchased_at = s.get_text(12)
     if not (purchased_at == ""):
         out["purchasedAt"] = purchased_at
-    categories = s.get_text(13)
-    if not (categories == ""):
-        out["categories"] = categories
     return out
 
 
@@ -3340,8 +3375,9 @@ def _write_catalog_hit(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_i64(0, v["lengthMinutes"])
     if v.get("publishedAt") is not None:
         s.set_text(8, v["publishedAt"])
-    if v.get("categories") is not None:
-        s.set_text(9, v["categories"])
+    items = s.init_struct_list(9, len(v["genres"]), 0, 1)
+    for item, elem in zip(items, v["genres"], strict=True):
+        _genre_label_codec.write(item, elem, caps)
     if v.get("language") is not None:
         s.set_text(10, v["language"])
     if v.get("priceCents") is not None:
@@ -3381,6 +3417,7 @@ def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
         "productId": s.get_text(0),
         "title": s.get_text(1),
         "origin": s.get_text(4),
+        "genres": [_genre_label_codec.read(item, caps) for item in s.get_struct_list(9, 0, 1)],
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(16), "Abridgement"),
         "workKind": _from_ord(A.WORK_KINDS, s.get_u16(17), "WorkKind"),
         "expressionKind": _from_ord(A.EXPRESSION_KINDS, s.get_u16(18), "ExpressionKind"),
@@ -3411,9 +3448,6 @@ def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
     published_at = s.get_text(8)
     if not (published_at == ""):
         out["publishedAt"] = published_at
-    categories = s.get_text(9)
-    if not (categories == ""):
-        out["categories"] = categories
     language = s.get_text(10)
     if not (language == ""):
         out["language"] = language
@@ -4681,8 +4715,9 @@ def _write_metadata_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_u32(0, v["lengthMinutes"])
     if v.get("publishedAt") is not None:
         s.set_text(6, v["publishedAt"])
-    if v.get("categories") is not None:
-        s.set_text(7, v["categories"])
+    items = s.init_struct_list(7, len(v["genres"]), 0, 1)
+    for item, elem in zip(items, v["genres"], strict=True):
+        _genre_label_codec.write(item, elem, caps)
     if v.get("language") is not None:
         s.set_text(8, v["language"])
     s.set_u16(2, _ord(A.ABRIDGEMENTS, v["abridgement"], "Abridgement"))
@@ -4707,6 +4742,7 @@ def _write_metadata_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_metadata_record(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "title": s.get_text(0),
+        "genres": [_genre_label_codec.read(item, caps) for item in s.get_struct_list(7, 0, 1)],
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(2), "Abridgement"),
         "workKind": _from_ord(A.WORK_KINDS, s.get_u16(3), "WorkKind"),
         "expressionKind": _from_ord(A.EXPRESSION_KINDS, s.get_u16(4), "ExpressionKind"),
@@ -4736,9 +4772,6 @@ def _read_metadata_record(s: _StructReader, caps: _CapTable) -> Any:
     published_at = s.get_text(6)
     if not (published_at == ""):
         out["publishedAt"] = published_at
-    categories = s.get_text(7)
-    if not (categories == ""):
-        out["categories"] = categories
     language = s.get_text(8)
     if not (language == ""):
         out["language"] = language

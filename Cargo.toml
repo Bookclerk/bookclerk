@@ -15,6 +15,7 @@ members = [
     "crates/bookclerk-dev",
     "crates/bookclerk-discover",
     "crates/bookclerk-enrich",
+    "crates/bookclerk-genres",
     "crates/bookclerk-intake",
     "crates/bookclerk-integrations",
     "crates/bookclerk-jail",
@@ -225,7 +226,7 @@ reqwest = { version = "0.13", default-features = true, features = ["json", "form
 url = "2"
 webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation"] }
 totp-rs = { version = "6", default-features = false, features = ["std", "otpauth", "gen_secret"] }
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 jsonwebtoken = { version = "12.0", features = ["aws_lc_rs"] }
 openidconnect = { version = "4", default-features = false }
 # aws-sdk-s3's default `rustls` feature enables smithy's *legacy* rustls 0.21
@@ -252,7 +253,7 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 email_address = "0.2"
 tantivy = "0.27"
 csv = "1"
-rust_xlsxwriter = "0.102"
+rust_xlsxwriter = "0.103"
 tar = "0.4"
 flate2 = "1"
 hex = "0.4"

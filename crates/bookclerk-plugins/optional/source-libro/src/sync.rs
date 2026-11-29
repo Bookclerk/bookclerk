@@ -2,7 +2,7 @@
 //!
 //! The guest returns the rows over the plugin ABI; the host writes them.
 
-use bookclerk_plugin_sdk::ScanBook;
+use bookclerk_plugin_sdk::{GenreLabel, ScanBook};
 use bookclerk_storefront::abi::{abridgement_from_flag, rfc3339};
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -93,13 +93,13 @@ pub fn audiobook_to_scan_book(book: &Audiobook, account_id: &str, marketplace: &
         .as_ref()
         .and_then(|i| i.duration)
         .map(|secs| (secs / 60) as i64);
-    let categories = book.genres.as_ref().map(|genres| {
-        genres
-            .iter()
-            .filter_map(|g| g.name.as_deref())
-            .collect::<Vec<_>>()
-            .join(", ")
-    });
+    let genres: Vec<GenreLabel> = book
+        .genres
+        .iter()
+        .flatten()
+        .filter_map(|g| g.name.as_deref().map(str::trim).filter(|n| !n.is_empty()))
+        .map(GenreLabel::flat)
+        .collect();
     let series_index = book.series_num.as_ref().and_then(|v| match v {
         serde_json::Value::Number(n) => Some(n.to_string()),
         serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
@@ -131,7 +131,7 @@ pub fn audiobook_to_scan_book(book: &Audiobook, account_id: &str, marketplace: &
         abridgement: abridgement_from_flag(book.abridged),
         published_at: published_at.map(rfc3339),
         purchased_at: purchased_at.map(rfc3339),
-        categories: categories.filter(|s| !s.is_empty()),
+        genres,
         work_kind: bookclerk_storefront::records::WorkKind::Book,
         expression_kind: bookclerk_storefront::records::ExpressionKind::Narration,
         media_kind: bookclerk_storefront::records::MediaKind::Audio,
@@ -191,6 +191,6 @@ mod tests {
         assert_eq!(row.series_entries[0].position.as_deref(), Some("5"));
         assert_eq!(row.length_minutes, Some(60));
         assert_eq!(row.purchased_at.as_deref(), Some("2023-01-02T03:04:05Z"));
-        assert_eq!(row.categories.as_deref(), Some("Science Fiction"));
+        assert_eq!(row.genres, vec![GenreLabel::flat("Science Fiction")]);
     }
 }

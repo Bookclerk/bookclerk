@@ -27,6 +27,7 @@ import {
   descriptionLooksComplete,
   formatPurchasePrices,
   pickBetterDescription,
+  splitGenres,
   splitMetaList,
   storeLabel,
   withAudibleEditionFromAsin,
@@ -158,7 +159,7 @@ function GenreTagsRow({
   raw: string | null | undefined;
   onSearch?: (kind: TitleMetaSearchKind, value: string) => void;
 }) {
-  const genres = splitMetaList(raw);
+  const genres = splitGenres(raw);
   if (genres.length === 0) return null;
   return (
     <MetaRow

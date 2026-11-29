@@ -1511,6 +1511,7 @@ records. Both describe a title in structured fields, following the
 | `seriesEntries` | `{ name, position?, storeSeriesId? }` entries, one per series the work belongs to. `position` is the label as the store prints it (`1`, `2.5`, `1-3`). The host removes a trailing edition marker and the word "Series" from `name` (`King and Maxwell (abridged)` and `King & Maxwell Series` are stored as `King and Maxwell` and `King & Maxwell`), and matches series with `&` read as `and`, so send the name as the store prints it |
 | `parentProductId` | The show's product id, on a podcast episode. Only podcasts keep it |
 | `language`, `abridgement` | Content language, and `unknown` (the default), `unabridged` or `abridged` |
+| `genres` | `{ path }` labels, each `path` a list of `{ name, sourceId? }` pieces, broadest first. Send a store's category ladder whole (`Science Fiction & Fantasy` > `Fantasy` > `Epic`) and a flat tag as a one-piece path; set `sourceId` to the store's own id for the node, or to a Thema or BISAC code a feed carried. Split a combined string into labels when that is all the store gives, but never map or rename a genre: the host matches every label to the library's genres (see [Genre vocabulary](../adr/genre-vocabulary.md)). The host keeps at most 64 labels of 8 pieces each and drops a piece longer than 256 bytes |
 | `explicitness` | Whether the store marks the edition as explicit (adult) content: `unknown` (the default), `clean` or `explicit`. The host keeps it on the store listing, so a patron scope can hide explicit books |
 | `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
 
@@ -1521,8 +1522,7 @@ the host refuses such a record rather than guessing. An audiobook is
 `originalAudio` + `audio`, and a digital comic `book` + `graphic` +
 `ebook`.
 
-`ScanBook` also carries `publishedAt` and `purchasedAt` (RFC 3339) and
-`categories`.
+`ScanBook` also carries `publishedAt` and `purchasedAt` (RFC 3339).
 
 Fill these from the store's own data. When a store returns a list of
 names, send one credit per name; split a display string such as
@@ -1615,7 +1615,7 @@ The typed methods on `MetadataProvider` and `MetadataEntrypoint` are:
 A `MetadataRecord` carries the same [book record](#book-records) fields as
 a `CatalogHit` (kinds, identifiers, credits, series, language,
 abridgement; not `explicitness`, which comes from stores and files), plus `description`, `coverUrl`, `url`, `publisher`,
-`lengthMinutes`, `publishedAt`, `categories` and an optional rating. It has
+`lengthMinutes`, `publishedAt`, `genres` and an optional rating. It has
 no store product id or price, because nothing is sold.
 
 A provider that serves only some methods leaves the others to the base

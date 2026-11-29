@@ -1139,7 +1139,7 @@ fn passes_filters(c: &StorefrontCandidate, f: &CatalogSearchFilters) -> bool {
             return false;
         }
     }
-    if !f.genres.is_empty() && !list_matches_any(c.categories.as_deref(), &f.genres) {
+    if !f.genres.is_empty() && !genres_match_any(c.categories.as_deref(), &f.genres) {
         return false;
     }
     let hit_sources: HashSet<String> = c
@@ -1191,9 +1191,25 @@ fn language_passes(hit_language: Option<&str>, allowed: &[String]) -> bool {
 
 /// True when any comma/semicolon-separated haystack token equals or contains a needle.
 fn list_matches_any(hay: Option<&str>, needles: &[String]) -> bool {
-    let parts: Vec<String> = hay
-        .unwrap_or("")
-        .split([',', ';', '&', '/'])
+    tokens_match_any(hay.unwrap_or("").split([',', ';', '&', '/']), needles)
+}
+
+/// True when any of a hit's genre labels ([`bookclerk_library::genre_labels`])
+/// equals or contains a needle. A label such as "Mystery, Thriller &
+/// Suspense" stays whole, so its comma does not split it.
+fn genres_match_any(hay: Option<&str>, needles: &[String]) -> bool {
+    tokens_match_any(bookclerk_library::genre_labels(hay.unwrap_or("")), needles)
+}
+
+/// True when any haystack token, trimmed and compared case-insensitively,
+/// equals or contains a needle.
+///
+/// # Arguments
+///
+/// * `tokens` - The haystack, already split.
+/// * `needles` - What the filter asks for.
+fn tokens_match_any<'a>(tokens: impl Iterator<Item = &'a str>, needles: &[String]) -> bool {
+    let parts: Vec<String> = tokens
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase())
@@ -1383,6 +1399,24 @@ async fn attach_pooled_recordings(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A genre filter matches a store category with a comma in it whole,
+    /// and still finds a genre inside a combined category name.
+    #[test]
+    fn a_genre_filter_keeps_a_category_with_a_comma_whole() {
+        let audible = Some("Mystery, Thriller & Suspense; Thriller & Suspense; Suspense");
+        assert!(genres_match_any(
+            audible,
+            &["Mystery, Thriller & Suspense".into()]
+        ));
+        assert!(genres_match_any(audible, &["suspense".into()]));
+        assert!(!genres_match_any(audible, &["Romance".into()]));
+        assert!(genres_match_any(
+            Some("Science Fiction & Fantasy"),
+            &["Fantasy".into()]
+        ));
+        assert!(!genres_match_any(None, &["Fantasy".into()]));
+    }
 
     fn cand(narrators: Option<&str>, authors: Option<&str>) -> StorefrontCandidate {
         StorefrontCandidate {

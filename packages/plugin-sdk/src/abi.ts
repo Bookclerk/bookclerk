@@ -159,6 +159,24 @@ export const MAX_DELIVERABILITY_ADVICE = 32 as const;
  */
 export const DELIVERABILITY_CHECK_DEADLINE_MS = 120000 as const;
 
+/**
+ * Most `GenreLabel` paths one title record carries; the host keeps the first
+ * this many.
+ */
+export const MAX_GENRE_LABELS = 64 as const;
+
+/**
+ * Most pieces one `GenreLabel` path holds; the host keeps the broadest this
+ * many.
+ */
+export const MAX_GENRE_LABEL_PIECES = 8 as const;
+
+/**
+ * Longest `GenreLabelPiece.name` or `sourceId`, in UTF-8 bytes; the host
+ * drops a longer piece.
+ */
+export const MAX_GENRE_LABEL_PIECE_BYTES = 256 as const;
+
 /** Longest `AiModel.name`, in UTF-8 bytes (`@<plugin id>/<model id>`). */
 export const MAX_AI_MODEL_NAME_BYTES = 192 as const;
 

@@ -204,16 +204,7 @@ fn item_to_scan_book(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let categories = item
-        .get("category_ladders")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|l| l.get("name").and_then(|n| n.as_str()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .filter(|s| !s.is_empty());
+    let genres = crate::catalog::genre_labels(&bookclerk_audible_catalog::genre_ladders(item));
     let published_at = item
         .get("release_date")
         .and_then(|v| v.as_str())
@@ -263,7 +254,7 @@ fn item_to_scan_book(
         abridgement,
         published_at: published_at.map(rfc3339),
         purchased_at: purchased_at.map(rfc3339),
-        categories,
+        genres,
         explicitness,
     };
     Some(book)

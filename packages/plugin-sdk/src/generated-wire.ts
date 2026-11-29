@@ -5978,6 +5978,58 @@ export const CreditCodec: StructCodec<T.Credit> = {
 };
 
 /**
+ * Wire codec for `GenreLabelPiece` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const GenreLabelPieceCodec: StructCodec<T.GenreLabelPiece> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.name ?? "");
+    if (v.sourceId !== undefined) {
+      s.setText(1, v.sourceId ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.GenreLabelPiece = {
+      name: s.getText(0),
+    };
+    const sourceIdValue = s.getText(1);
+    if (!(sourceIdValue === "")) {
+      out.sourceId = sourceIdValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `GenreLabel` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const GenreLabelCodec: StructCodec<T.GenreLabel> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.path ?? [];
+      const items = s.initStructList(0, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelPieceCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      path: s.getStructList(0, 0, 2).map((item) => GenreLabelPieceCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
  * Wire codec for `SeriesEntry` (0 data words, 3 pointers).
  *
  * @internal
@@ -6073,8 +6125,12 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
     if (v.purchasedAt !== undefined) {
       s.setText(12, v.purchasedAt ?? "");
     }
-    if (v.categories !== undefined) {
-      s.setText(13, v.categories ?? "");
+    {
+      const list = v.genres ?? [];
+      const items = s.initStructList(13, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelCodec.write(items[i]!, list[i]!, caps);
+      }
     }
     s.setUint16(8, ord(A.EXPLICITNESSS, v.explicitness ?? A.EXPLICITNESSS[0]!, "Explicitness"));
   },
@@ -6090,6 +6146,7 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
       credits: s.getStructList(7, 1, 1).map((item) => CreditCodec.read(item, caps)),
       seriesEntries: s.getStructList(8, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       abridgement: fromOrd(A.ABRIDGEMENTS, s.getUint16(7), "Abridgement"),
+      genres: s.getStructList(13, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       explicitness: fromOrd(A.EXPLICITNESSS, s.getUint16(8), "Explicitness"),
     };
     const marketplaceValue = s.getText(3);
@@ -6123,10 +6180,6 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
     const purchasedAtValue = s.getText(12);
     if (!(purchasedAtValue === "")) {
       out.purchasedAt = purchasedAtValue;
-    }
-    const categoriesValue = s.getText(13);
-    if (!(categoriesValue === "")) {
-      out.categories = categoriesValue;
     }
     return out;
   },
@@ -6715,8 +6768,12 @@ export const CatalogHitCodec: StructCodec<T.CatalogHit> = {
     if (v.publishedAt !== undefined) {
       s.setText(8, v.publishedAt ?? "");
     }
-    if (v.categories !== undefined) {
-      s.setText(9, v.categories ?? "");
+    {
+      const list = v.genres ?? [];
+      const items = s.initStructList(9, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelCodec.write(items[i]!, list[i]!, caps);
+      }
     }
     if (v.language !== undefined) {
       s.setText(10, v.language ?? "");
@@ -6777,6 +6834,7 @@ export const CatalogHitCodec: StructCodec<T.CatalogHit> = {
       productId: s.getText(0),
       title: s.getText(1),
       origin: s.getText(4),
+      genres: s.getStructList(9, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       abridgement: fromOrd(A.ABRIDGEMENTS, s.getUint16(16), "Abridgement"),
       workKind: fromOrd(A.WORK_KINDS, s.getUint16(17), "WorkKind"),
       expressionKind: fromOrd(A.EXPRESSION_KINDS, s.getUint16(18), "ExpressionKind"),
@@ -6813,10 +6871,6 @@ export const CatalogHitCodec: StructCodec<T.CatalogHit> = {
     const publishedAtValue = s.getText(8);
     if (!(publishedAtValue === "")) {
       out.publishedAt = publishedAtValue;
-    }
-    const categoriesValue = s.getText(9);
-    if (!(categoriesValue === "")) {
-      out.categories = categoriesValue;
     }
     const languageValue = s.getText(10);
     if (!(languageValue === "")) {
@@ -8637,8 +8691,12 @@ export const MetadataRecordCodec: StructCodec<T.MetadataRecord> = {
     if (v.publishedAt !== undefined) {
       s.setText(6, v.publishedAt ?? "");
     }
-    if (v.categories !== undefined) {
-      s.setText(7, v.categories ?? "");
+    {
+      const list = v.genres ?? [];
+      const items = s.initStructList(7, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelCodec.write(items[i]!, list[i]!, caps);
+      }
     }
     if (v.language !== undefined) {
       s.setText(8, v.language ?? "");
@@ -8678,6 +8736,7 @@ export const MetadataRecordCodec: StructCodec<T.MetadataRecord> = {
   read(s, caps) {
     const out: T.MetadataRecord = {
       title: s.getText(0),
+      genres: s.getStructList(7, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       abridgement: fromOrd(A.ABRIDGEMENTS, s.getUint16(2), "Abridgement"),
       workKind: fromOrd(A.WORK_KINDS, s.getUint16(3), "WorkKind"),
       expressionKind: fromOrd(A.EXPRESSION_KINDS, s.getUint16(4), "ExpressionKind"),
@@ -8713,10 +8772,6 @@ export const MetadataRecordCodec: StructCodec<T.MetadataRecord> = {
     const publishedAtValue = s.getText(6);
     if (!(publishedAtValue === "")) {
       out.publishedAt = publishedAtValue;
-    }
-    const categoriesValue = s.getText(7);
-    if (!(categoriesValue === "")) {
-      out.categories = categoriesValue;
     }
     const languageValue = s.getText(8);
     if (!(languageValue === "")) {
