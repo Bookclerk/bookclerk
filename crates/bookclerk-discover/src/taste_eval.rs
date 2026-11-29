@@ -1036,6 +1036,15 @@ struct EntityMeasures {
     /// [`EntityMeasures::ranked_kept`] with the uncapped points the ranking
     /// used before.
     uncapped_kept: f64,
+    /// The share of the ten best by an author of the seeds but of no kind
+    /// the taste is interested in, semantic score alone: an author's
+    /// other kinds of book reached by name.
+    off_kind_share: f64,
+    /// [`EntityMeasures::off_kind_share`] with today's liked-author points.
+    ranked_off_kind: f64,
+    /// [`EntityMeasures::off_kind_share`] with the uncapped points from
+    /// before.
+    uncapped_off_kind: f64,
 }
 
 /// The ten best once liked-author points are added to the semantic points.
@@ -1153,6 +1162,13 @@ fn measure_entities(fixture: &Fixture, case: &Case, method: Method) -> EntityMea
     // liked-author points on top, today's and the uncapped ones before.
     let ranked_top = ranked_with_names(fixture, &ranked, &authors, capped_points);
     let uncapped_top = ranked_with_names(fixture, &ranked, &authors, uncapped_points);
+    let off_kind = |books: &[usize]| {
+        let off = books
+            .iter()
+            .filter(|book| by_any(&fixture.items[**book], &authors) && !relevant(**book))
+            .count();
+        float(off) / float(books.len().max(1))
+    };
     let top_set: BTreeSet<usize> = top.iter().copied().collect();
     let kept = |books: &[usize]| {
         let set: BTreeSet<usize> = books.iter().copied().collect();
@@ -1199,6 +1215,9 @@ fn measure_entities(fixture: &Fixture, case: &Case, method: Method) -> EntityMea
         ranked_kept: kept(&ranked_top),
         uncapped_name_share: name_share(fixture, &uncapped_top, &authors),
         uncapped_kept: kept(&uncapped_top),
+        off_kind_share: off_kind(&top),
+        ranked_off_kind: off_kind(&ranked_top),
+        uncapped_off_kind: off_kind(&uncapped_top),
     }
 }
 
@@ -1301,6 +1320,94 @@ fn entity_cases(fixture: &Fixture) -> Vec<Case> {
             interests: chosen,
             minority: None,
         });
+    }
+    cases
+}
+
+/// Books of the fixture whose genre line names `kind`, by author.
+fn books_by_author_of_kind<'a>(
+    fixture: &'a Fixture,
+    kind: &str,
+    only: bool,
+) -> BTreeMap<&'a str, Vec<usize>> {
+    let mut by_author: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (at, item) in fixture.items.iter().enumerate() {
+        let fits = if only {
+            item.kinds == [kind]
+        } else {
+            item.kinds.contains(&kind)
+        };
+        if fits {
+            for author in &item.authors {
+                by_author.entry(author.as_str()).or_default().push(at);
+            }
+        }
+    }
+    by_author
+}
+
+/// Held-out tastes about names: no setting of the profile or the ranking
+/// was chosen on them.
+///
+/// Two families: a long run of one author (the fixture has no series, so
+/// an author's run of one kind stands in for a large series), and one
+/// author's books of one kind when the same author also wrote another
+/// kind, which the taste should not be led to by the name.
+fn held_out_name_cases(fixture: &Fixture) -> Vec<Case> {
+    let kinds: Vec<&'static str> = KINDS.iter().map(|(kind, _)| *kind).collect();
+    let not_by = |kind: &str, author: &str| -> Vec<usize> {
+        fixture
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.kinds == [kind])
+            .filter(|(_, item)| !item.authors.iter().any(|a| a == author))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let mut dice = Dice(0x4e1d_0c7a_93b5_e211);
+    let mut cases = Vec::new();
+    for kind in &kinds {
+        // Ten books of a long run and two of the kind by others, three
+        // draws each.
+        for (author, books) in books_by_author_of_kind(fixture, kind, false) {
+            if books.len() >= 12 {
+                for _ in 0..3 {
+                    cases.push(Case {
+                        family: "an author's long run (10 + 2 others)",
+                        seeds: dice
+                            .draw(&books, 10)
+                            .into_iter()
+                            .chain(dice.draw(&not_by(kind, author), 2))
+                            .map(|book| (book, 1.0))
+                            .collect(),
+                        interests: vec![kind],
+                        minority: None,
+                    });
+                }
+            }
+        }
+        // An author's books of this kind, three by others, when the
+        // author also wrote books of another kind only.
+        let here = books_by_author_of_kind(fixture, kind, true);
+        for (author, books) in &here {
+            let elsewhere = kinds.iter().any(|other| {
+                other != kind && books_by_author_of_kind(fixture, other, true).contains_key(author)
+            });
+            if books.len() >= 2 && elsewhere {
+                cases.push(Case {
+                    family: "one author's kind, not their other kinds (2 to 3 + 3 others)",
+                    seeds: dice
+                        .draw(books, books.len().min(3))
+                        .into_iter()
+                        .chain(dice.draw(&not_by(kind, author), 3))
+                        .map(|book| (book, 1.0))
+                        .collect(),
+                    interests: vec![kind],
+                    minority: None,
+                });
+            }
+        }
     }
     cases
 }
@@ -1437,6 +1544,60 @@ fn content_and_entity_affinity_is_measured() {
             }
             assert!(measures.ranked_name_share + 1e-9 >= measures.name_share);
             assert!(measures.uncapped_name_share + 1e-9 >= measures.name_share);
+        }
+    }
+    println!("{report}");
+}
+
+#[test]
+fn held_out_name_tastes_are_measured() {
+    let mut report = String::from(
+        "| Text format | Taste | Cases | Method | NDCG@10 | New-author recall@10 | Seed authors in top 10 (semantic / with points / uncapped before) | Seed authors' other kinds in top 10 (semantic / with points / uncapped before) |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n",
+    );
+    for (variant, fixture) in variant_fixtures() {
+        let cases = held_out_name_cases(&fixture);
+        let families: BTreeSet<&str> = cases.iter().map(|case| case.family).collect();
+        assert_eq!(families.len(), 2, "every held-out family has a case");
+        let mut groups: BTreeMap<(&'static str, Method), Vec<EntityMeasures>> = BTreeMap::new();
+        for case in &cases {
+            for method in [Method::Centroid, Method::Profile] {
+                groups
+                    .entry((case.family, method))
+                    .or_default()
+                    .push(measure_entities(&fixture, case, method));
+            }
+        }
+        for ((family, method), measures) in &groups {
+            let count = float(measures.len());
+            let mean =
+                |of: fn(&EntityMeasures) -> f64| measures.iter().map(of).sum::<f64>() / count;
+            writeln!(
+                report,
+                "| {variant} | {family} | {} | {} | {:.3} | {:.3} | {:.2} / {:.2} / {:.2} | {:.2} / {:.2} / {:.2} |",
+                measures.len(),
+                method.name(),
+                mean(|m| m.ndcg),
+                mean(|m| m.new_author_recall),
+                mean(|m| m.name_share),
+                mean(|m| m.ranked_name_share),
+                mean(|m| m.uncapped_name_share),
+                mean(|m| m.off_kind_share),
+                mean(|m| m.ranked_off_kind),
+                mean(|m| m.uncapped_off_kind),
+            )
+            .unwrap();
+        }
+        for measures in groups.values().flatten() {
+            for share in [
+                measures.off_kind_share,
+                measures.ranked_off_kind,
+                measures.uncapped_off_kind,
+            ] {
+                assert!((0.0..=1.0).contains(&share), "{share}");
+            }
+            // Another kind by a seed author is also a seed author's book.
+            assert!(measures.off_kind_share <= measures.name_share + 1e-9);
+            assert!(measures.ranked_off_kind <= measures.ranked_name_share + 1e-9);
         }
     }
     println!("{report}");

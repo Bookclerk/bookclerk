@@ -240,6 +240,52 @@ two conditions hold on both, and the drop in seed authors is the effect
 looked for. The committed fixture stays format 2 so that its guard
 numbers keep comparing like with like.
 
+### Held-out tastes about names
+
+No setting of the profile or the ranking was chosen on these tastes, so
+they test the choices rather than repeat them:
+
+```bash
+cargo test -p bookclerk-discover taste_eval::held_out_name -- --nocapture
+```
+
+| Family | Seed works |
+| --- | --- |
+| An author's long run | 10 books of one author's kind (an author with at least 12) and 2 of the kind by others, three draws each; the fixture has no series, so this stands in for a large series |
+| One author's kind, not their other kinds | 2 or 3 books of one kind by an author who also wrote books of another kind, and 3 of the kind by others |
+
+Beside the measures above, they report the share of the ten that are by
+a seed author but of no kind the taste is interested in: an author's
+other kinds of book, reached by the name alone. The fixture's kinds are
+broad, so "another kind" is often a neighbor (fantasy and science
+fiction, war and memoir) rather than an unrelated genre.
+
+Profile, run 9 exports, format 2 (A0) and format 3 (A1-sparse), each
+share given as semantic score alone / with today's points / with the
+uncapped points before:
+
+| Model | Taste | Format | NDCG@10 | Seed authors in top 10 | Their other kinds in top 10 |
+| --- | --- | --- | --- | --- | --- |
+| bekko-a8m | Long run | A0 | 0.946 | 0.78 / 1.00 / 1.00 | 0.07 / 0.21 / 0.22 |
+| bekko-a8m | Long run | A1-sparse | 0.957 | 0.68 / 0.99 / 1.00 | 0.05 / 0.19 / 0.22 |
+| bekko-a8m | Other kinds | A0 | 0.899 | 0.58 / 0.85 / 0.90 | 0.08 / 0.19 / 0.25 |
+| bekko-a8m | Other kinds | A1-sparse | 0.910 | 0.50 / 0.86 / 0.91 | 0.06 / 0.16 / 0.21 |
+| Harrier 270m | Long run | A0 | 0.976 | 0.76 / 0.96 / 0.96 | 0.03 / 0.16 / 0.17 |
+| Harrier 270m | Long run | A1-sparse | 0.982 | 0.71 / 0.96 / 0.96 | 0.02 / 0.17 / 0.17 |
+| Harrier 270m | Other kinds | A0 | 0.857 | 0.70 / 0.90 / 0.95 | 0.15 / 0.22 / 0.26 |
+| Harrier 270m | Other kinds | A1-sparse | 0.879 | 0.58 / 0.80 / 0.85 | 0.12 / 0.18 / 0.21 |
+
+What these say:
+
+- Format 3 helps on held-out tastes too: NDCG@10 rises and fewer of the
+  ten are by seed authors on the semantic score alone.
+- The cap helps a little, but not enough: with liked-author points, a
+  long run still fills nearly the whole raw ranking with its author, and
+  about a fifth of the ten are that author's other kinds. Such a book
+  still clears the similarity threshold, so the author's points lift it
+  past better fits by other authors. The similar-taste shelf's limit of two
+  by one author applies after this ranking and is not measured here.
+
 ## Cost
 
 On one core of a cloud machine, in a test build:
