@@ -109,11 +109,7 @@ fn is_disliked(book: &TasteTitle) -> bool {
 /// or series. It is not counted against anything either: one disliked
 /// book says nothing of its genre.
 fn drop_disliked(books: &mut Vec<TasteTitle>, listening: &mut Vec<ListeningSignal>) {
-    let disliked: HashSet<String> = books
-        .iter()
-        .filter(|book| is_disliked(book))
-        .map(|book| book.work_id.clone())
-        .collect();
+    let disliked = disliked_works(books);
     if disliked.is_empty() {
         return;
     }
@@ -123,6 +119,42 @@ fn drop_disliked(books: &mut Vec<TasteTitle>, listening: &mut Vec<ListeningSigna
             .as_ref()
             .is_none_or(|work| !disliked.contains(work))
     });
+}
+
+/// The works of the `books` rated below [`DISLIKED_BELOW`].
+fn disliked_works(books: &[TasteTitle]) -> HashSet<String> {
+    books
+        .iter()
+        .filter(|book| is_disliked(book))
+        .map(|book| book.work_id.clone())
+        .collect()
+}
+
+/// Whether a wish may shape a taste and be asked of the stores for it:
+/// the one decision every use of a wish goes through (its work as a seed
+/// of the profile, its title as a store seed and as the name of a wish
+/// shelf).
+///
+/// A wish for a work the person left out of their taste, may not see, or
+/// rated low themselves, does not: what they said of the book outright
+/// counts over having wished for it once. Another person's low rating
+/// does not undo their wish. The wish itself is not touched; it stays on
+/// their wishlist and in the request queue. A wish whose work is not
+/// known yet has nothing said of it and counts.
+///
+/// # Arguments
+///
+/// * `wish` - The wish.
+/// * `excluded` - The works the person left out of their taste.
+/// * `barred` - The works hidden from the person, and those rated low by
+///   whoever the taste is of.
+fn wish_shapes_taste(
+    wish: &bookclerk_library::TitleRequestRecord,
+    excluded: &std::collections::BTreeSet<String>,
+    barred: &HashSet<String>,
+) -> bool {
+    wish.work_id.is_empty()
+        || (!excluded.contains(&wish.work_id) && !barred.contains(&wish.work_id))
 }
 
 /// How much one of `others` household books counts in the taste of a
@@ -398,6 +430,30 @@ impl SubjectTaste {
         }
     }
 
+    /// Everything the storefronts are asked about for this taste: its
+    /// books ([`Self::book_seeds`]) and its wishes, taking turns.
+    ///
+    /// Only what may shape the taste is here: `books` and `wishlist` hold
+    /// no work the person left out, may not see or rated low
+    /// ([`load_subject_taste`]).
+    fn store_seeds(
+        &self,
+        opts: &RecommendOptions,
+        profile: Option<&crate::taste_profile::SemanticProfile>,
+    ) -> Vec<SeedTitle> {
+        let book_seeds = self.book_seeds(opts.storefront_seed_limit, &opts.region, profile);
+        let wish_seeds: Vec<SeedTitle> = self
+            .wishlist
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                s.seed.region.clone_from(&opts.region);
+                s
+            })
+            .collect();
+        interleave_seeds(book_seeds, wish_seeds)
+    }
+
     /// The seeds the storefronts are asked about: the subject's books by
     /// engagement, then the household's blended-in books, each capped.
     ///
@@ -522,9 +578,25 @@ pub async fn load_subject_taste(
     // and how a book scores, whatever a page then leaves out. A read
     // that fails builds nothing.
     let scope = bookclerk_library::control_plane::work_scope_for_subject(library, subject).await?;
+    let open_wishes = library
+        .list_title_requests(Some(RequestStatus::Open))
+        .await?;
     let hidden = match &scope {
         Some(scope) => {
-            let ids = household.iter().map(|book| book.work_id.clone()).collect();
+            // A wished work is asked about too: a wish for a book the
+            // person may not see shapes nothing either.
+            let ids = household
+                .iter()
+                .map(|book| book.work_id.clone())
+                .chain(
+                    open_wishes
+                        .iter()
+                        .filter(|wish| !wish.work_id.is_empty())
+                        .map(|wish| wish.work_id.clone()),
+                )
+                .collect::<std::collections::BTreeSet<String>>()
+                .into_iter()
+                .collect();
             library.works_hidden_by(scope, ids).await?
         }
         None => HashSet::new(),
@@ -541,17 +613,16 @@ pub async fn load_subject_taste(
     let operator = matches!(subject, DiscoverSubject::Operator);
     let work_ids: Vec<String> = household.iter().map(|t| t.work_id.clone()).collect();
     let states = library.user_title_states_for_works(&work_ids).await?;
-    let open_wishes = library
-        .list_title_requests(Some(RequestStatus::Open))
-        .await?;
-    // The works of `wishes`, each once, in their order.
+    // The works of `wishes` that may shape the taste, each once, in
+    // their order.
     let wished_works =
-        |wishes: &mut dyn Iterator<Item = &bookclerk_library::TitleRequestRecord>| {
+        |wishes: &mut dyn Iterator<Item = &bookclerk_library::TitleRequestRecord>,
+         barred: &HashSet<String>| {
             let mut seen: HashSet<&str> = HashSet::new();
             wishes
                 .filter(|wish| {
                     !wish.work_id.is_empty()
-                        && !choices.excluded.contains(&wish.work_id)
+                        && wish_shapes_taste(wish, &choices.excluded, barred)
                         && seen.insert(wish.work_id.as_str())
                 })
                 .map(|wish| wish.work_id.clone())
@@ -620,6 +691,8 @@ pub async fn load_subject_taste(
         // The household's taste: everyone's finishes, ratings and tags.
         bookclerk_library::apply_user_states(&mut household, &states, &[]);
         let mut all_listening = all_listening;
+        let mut barred = disliked_works(&household);
+        barred.extend(hidden.iter().cloned());
         drop_disliked(&mut household, &mut all_listening);
         // The operator compares prices as a member of every store the
         // household has an account with.
@@ -630,7 +703,7 @@ pub async fn load_subject_taste(
             .map(|a| a.source.to_ascii_lowercase())
             .collect();
         let wishes = if operator {
-            wished_works(&mut open_wishes.iter())
+            wished_works(&mut open_wishes.iter(), &barred)
         } else {
             Vec::new()
         };
@@ -695,12 +768,17 @@ pub async fn load_subject_taste(
     let own_wish = |r: &bookclerk_library::TitleRequestRecord| {
         r.identity_id.is_some_and(|id| identity_ids.contains(&id))
     };
-    // Every wish of theirs shapes the taste; only the newest few are also
-    // asked of the stores.
-    let wish_work_ids = wished_works(&mut open_wishes.iter().filter(|r| own_wish(r)));
+    // What they rated low themselves: no wish of theirs for it shapes
+    // the taste. Another person's low rating does not undo their wish.
+    let mut barred = disliked_works(&own);
+    barred.extend(hidden.iter().cloned());
+    // Every wish of theirs that may shape the taste; only the newest few
+    // are also asked of the stores.
+    let wish_work_ids = wished_works(&mut open_wishes.iter().filter(|r| own_wish(r)), &barred);
     let wishes: Vec<_> = open_wishes
         .into_iter()
         .filter(own_wish)
+        .filter(|wish| wish_shapes_taste(wish, &choices.excluded, &barred))
         .take(WISHLIST_SEED_LIMIT)
         .collect();
     let wish_titles: Vec<String> = wishes.iter().map(|r| r.title.clone()).collect();
@@ -815,21 +893,7 @@ pub async fn fetch_subject_candidates(
     // library.
     let (taste, stored, _) = store_taste(library, subject, fenced, opts).await?;
     let owned = &taste.owned;
-    let book_seeds = taste.book_seeds(
-        opts.storefront_seed_limit,
-        &opts.region,
-        stored.profile.as_ref(),
-    );
-    let wish_seeds: Vec<SeedTitle> = taste
-        .wishlist
-        .iter()
-        .cloned()
-        .map(|mut s| {
-            s.seed.region.clone_from(&opts.region);
-            s
-        })
-        .collect();
-    let seeds = interleave_seeds(book_seeds, wish_seeds);
+    let seeds = taste.store_seeds(opts, stored.profile.as_ref());
     // A thin taste browses the starter genres too, so a new library still
     // gets shelves; the stores' call budget decides how many.
     let starter: Vec<String> = if seeds.len() < STARTER_GENRE_MIN_SEEDS {
@@ -2793,6 +2857,303 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(operator.books.len(), 2);
+    }
+
+    /// An open wish of `identity` for the book with `isbn`.
+    async fn wish_of(
+        library: &LibraryStore,
+        identity: i64,
+        title: &str,
+        isbn: &str,
+    ) -> bookclerk_library::TitleRequestRecord {
+        library
+            .create_title_request(&bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: Some(identity),
+                title: title.into(),
+                authors: Some("Ann Author".into()),
+                asin: None,
+                isbn: Some(isbn.into()),
+                notes: None,
+                status: RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Every way a work reaches a taste, by title: the seed works of the
+    /// profile, the liked authors' books, the titles asked of the stores
+    /// and the wish shelves.
+    struct Reach {
+        /// Works that seed the profile and the scores.
+        seeds: std::collections::BTreeSet<String>,
+        /// Titles the storefronts are asked about.
+        asked: Vec<String>,
+        /// Titles wish shelves are named after.
+        wish_shelves: Vec<String>,
+        /// Series the taste has an affinity for.
+        series: Vec<String>,
+    }
+
+    impl Reach {
+        /// Where the works of `subject`'s taste reach.
+        async fn of(library: &LibraryStore, subject: &DiscoverSubject) -> (SubjectTaste, Self) {
+            let opts = RecommendOptions::default();
+            let taste = load_subject_taste(library, subject, &opts).await.unwrap();
+            let stored = StoredTaste::of(&taste);
+            let reach = Self {
+                seeds: profile_seeds(subject, &taste).into_keys().collect(),
+                asked: taste
+                    .store_seeds(&opts, None)
+                    .into_iter()
+                    .map(|seed| seed.seed.title)
+                    .collect(),
+                wish_shelves: stored.shelf.wish_titles.clone(),
+                series: stored.scores.series_affinity.keys().cloned().collect(),
+            };
+            (taste, reach)
+        }
+
+        /// Whether `work`, titled `title`, reaches the taste anywhere.
+        fn has(&self, work: &str, title: &str) -> bool {
+            self.seeds.contains(work)
+                || self.asked.iter().any(|asked| asked == title)
+                || self.wish_shelves.iter().any(|shelf| shelf == title)
+        }
+    }
+
+    /// One decision for every use of a work: a wish for a book the person
+    /// left out, or rated low, seeds no profile, is asked of no store and
+    /// names no shelf, whether or not they also hold or finished it. The
+    /// wish, the holding and the listening stay as they were.
+    #[tokio::test]
+    async fn a_work_left_out_or_rated_low_reaches_the_taste_nowhere() {
+        let (library, alice) = two_member_library().await;
+        let ana = alice.user_id.unwrap();
+        let subject = DiscoverSubject::User(ana);
+        // A wish for a book nobody holds, and one for her own book.
+        let wished = wish_of(&library, alice.id, "Hail Mary", "9780000000099").await;
+        let own_wish = wish_of(&library, alice.id, "Alice Book", "9780000000001").await;
+        let (taste, before) = Reach::of(&library, &subject).await;
+        let hers = taste
+            .books
+            .iter()
+            .find(|book| book.title == "Alice Book")
+            .unwrap()
+            .work_id
+            .clone();
+        assert_eq!(own_wish.work_id, hers, "the wish is for the work she holds");
+        assert!(before.has(&wished.work_id, "Hail Mary"));
+        assert!(before.seeds.contains(&wished.work_id));
+        assert!(before.asked.iter().any(|title| title == "Hail Mary"));
+        assert!(before.wish_shelves.iter().any(|title| title == "Hail Mary"));
+        assert!(before.has(&hers, "Alice Book"));
+        // She listened to her book, in two rows of one work.
+        for item in ["i1", "i2"] {
+            library
+                .upsert_listening_progress(&listen(Some(alice.id), "oidc", "alice", item, &hers))
+                .await
+                .unwrap();
+        }
+        let (listened, _) = Reach::of(&library, &subject).await;
+        assert_eq!(listened.listening.len(), 2);
+        let weights =
+            crate::recommend::seed_weights(&listened.books, &listened.weights, &listened.listening);
+        let mut one = listened.clone();
+        one.listening.truncate(1);
+        let once = crate::recommend::seed_weights(&one.books, &one.weights, &one.listening);
+        assert_eq!(weights[&hers], once[&hers], "a second row adds nothing");
+
+        // A wished-only work left out.
+        let leave_out = |work: &str| {
+            let work = bookclerk_library::TasteWorkId::parse(work).unwrap();
+            let library = &library;
+            let subject = &subject;
+            async move {
+                library
+                    .set_taste_exclusion(subject, &work, true)
+                    .await
+                    .unwrap();
+            }
+        };
+        leave_out(&wished.work_id).await;
+        let (_, after) = Reach::of(&library, &subject).await;
+        assert!(!after.has(&wished.work_id, "Hail Mary"));
+        assert!(after.has(&hers, "Alice Book"), "her own book still does");
+        // An owned-and-wished work left out: neither the holding, the
+        // listening nor the wish brings it back.
+        leave_out(&hers).await;
+        let (taste, after) = Reach::of(&library, &subject).await;
+        assert!(!after.has(&hers, "Alice Book"));
+        assert!(taste
+            .listening
+            .iter()
+            .all(|row| row.work_id.as_deref() != Some(&hers)));
+        // Nothing was deleted: the wishes are open, the book is held and
+        // the listening is recorded.
+        let open = library
+            .list_title_requests(Some(RequestStatus::Open))
+            .await
+            .unwrap();
+        assert_eq!(open.len(), 2);
+        assert_eq!(taste.owned, before_owned(&library).await);
+        assert_eq!(
+            library.list_listening_progress(None).await.unwrap().len(),
+            2
+        );
+
+        // Back in, then rated low after finishing it: the rating counts
+        // over the finish, the listening and the wish.
+        for work in [&wished.work_id, &hers] {
+            library
+                .set_taste_exclusion(
+                    &subject,
+                    &bookclerk_library::TasteWorkId::parse(work).unwrap(),
+                    false,
+                )
+                .await
+                .unwrap();
+        }
+        let (_, back) = Reach::of(&library, &subject).await;
+        assert!(back.has(&hers, "Alice Book") && back.has(&wished.work_id, "Hail Mary"));
+        library
+            .set_user_title_state(
+                ana,
+                &hers,
+                &bookclerk_library::UserBookFields {
+                    is_finished: Some(true),
+                    rating_overall: Some(1.0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (taste, low) = Reach::of(&library, &subject).await;
+        assert!(!low.has(&hers, "Alice Book"), "a low rating over a wish");
+        assert!(taste
+            .listening
+            .iter()
+            .all(|row| row.work_id.as_deref() != Some(&hers)));
+        assert!(
+            low.has(&wished.work_id, "Hail Mary"),
+            "the other wish stays"
+        );
+        assert!(low.series.is_empty());
+        // Someone else's low rating of a book she wishes for does not
+        // undo her wish.
+        let ben = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Ben"), None)
+            .await
+            .unwrap();
+        library
+            .set_user_title_state(
+                ben.id,
+                &wished.work_id,
+                &bookclerk_library::UserBookFields {
+                    rating_overall: Some(1.0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (_, still) = Reach::of(&library, &subject).await;
+        assert!(still.has(&wished.work_id, "Hail Mary"));
+    }
+
+    /// The identifiers the library holds, as the operator's taste reads
+    /// them.
+    async fn before_owned(library: &LibraryStore) -> OwnedIdentities {
+        load_subject_taste(
+            library,
+            &DiscoverSubject::Operator,
+            &RecommendOptions::default(),
+        )
+        .await
+        .unwrap()
+        .owned
+    }
+
+    /// A person who signs in locally, with no store account linked and
+    /// nothing rated, stands on the library's books; a work they leave
+    /// out is no seed of theirs and is asked of no store for them.
+    #[tokio::test]
+    async fn an_exclusion_counts_for_someone_with_no_linked_account() {
+        let (library, _) = two_member_library().await;
+        let lo = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Lo"), None)
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(lo.id);
+        let (taste, before) = Reach::of(&library, &subject).await;
+        assert_eq!(taste.scope, SeedScope::Household);
+        let bobs = taste
+            .books
+            .iter()
+            .find(|book| book.title == "Bob Book")
+            .unwrap()
+            .work_id
+            .clone();
+        assert!(before.has(&bobs, "Bob Book"));
+        assert!(before.asked.iter().any(|title| title == "Bob Book"));
+        library
+            .set_taste_exclusion(
+                &subject,
+                &bookclerk_library::TasteWorkId::parse(&bobs).unwrap(),
+                true,
+            )
+            .await
+            .unwrap();
+        let (taste, after) = Reach::of(&library, &subject).await;
+        assert!(!after.has(&bobs, "Bob Book"));
+        assert!(after.has(&taste.books[0].work_id, "Alice Book"));
+        // The operator's taste is as it was.
+        let (_, operator) = Reach::of(&library, &DiscoverSubject::Operator).await;
+        assert!(operator.has(&bobs, "Bob Book"));
+    }
+
+    /// A wish for a book of a kind the person may not see shapes nothing
+    /// of their taste either.
+    #[tokio::test]
+    async fn a_wish_for_a_hidden_work_shapes_no_taste() {
+        use bookclerk_library::control_plane::{
+            set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+        };
+        let (library, alice) = two_member_library().await;
+        let ana = alice.user_id.unwrap();
+        let subject = DiscoverSubject::User(ana);
+        library
+            .upsert_account("libro", "cy@example.com", "us", None, true, "libro")
+            .await
+            .unwrap();
+        let mut book =
+            bookclerk_library::NewBook::minimal("c1", "cy@example.com", "us", "Grim Book");
+        book.source = "libro".into();
+        book.plugin_key = "libro".into();
+        book.asin = None;
+        book.isbn = Some("9780000000003".into());
+        book.categories = Some("Horror".into());
+        library.upsert_book(&book).await.unwrap();
+        let grim = wish_of(&library, alice.id, "Grim Book", "9780000000003").await;
+        let (_, open) = Reach::of(&library, &subject).await;
+        assert!(open.has(&grim.work_id, "Grim Book"));
+        set_patron_scope(
+            &library,
+            ana,
+            Some(PatronScope {
+                rules: vec![ScopeRule {
+                    field: ScopeField::Genre,
+                    value: "Horror".into(),
+                    effect: RuleEffect::Exclude,
+                }],
+                explicit: Default::default(),
+            }),
+        )
+        .await
+        .unwrap();
+        let (_, scoped) = Reach::of(&library, &subject).await;
+        assert!(!scoped.has(&grim.work_id, "Grim Book"));
     }
 
     /// A work a member left out is no seed, and with the library's books
