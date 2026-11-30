@@ -49,6 +49,8 @@ pub(crate) struct WorkMatrix {
     dims: usize,
     /// Work id of each row.
     ids: Vec<String>,
+    /// Stamp of each row's vector as it is stored, before it was scaled.
+    stamps: Vec<String>,
     /// Row of each work id.
     rows: HashMap<String, usize>,
     /// `ids.len() * dims` numbers; each row has length 1 (or is all zero).
@@ -90,6 +92,7 @@ impl WorkMatrix {
             space,
             dims: 0,
             ids: Vec::with_capacity(stored.len()),
+            stamps: Vec::with_capacity(stored.len()),
             rows: HashMap::with_capacity(stored.len()),
             data: Vec::new(),
         };
@@ -105,6 +108,11 @@ impl WorkMatrix {
             if vector.len() != matrix.dims {
                 continue;
             }
+            // Stamped as stored: a row is kept at unit length, which is
+            // another vector to a stamp.
+            matrix
+                .stamps
+                .push(bookclerk_discover::vector_stamp(&vector));
             unit(&mut vector);
             matrix.rows.insert(work_id.clone(), matrix.ids.len());
             matrix.ids.push(work_id);
@@ -122,6 +130,15 @@ impl WorkMatrix {
     pub(crate) fn vector_of(&self, work_id: &str) -> Option<&[f32]> {
         let row = *self.rows.get(work_id)?;
         self.data.get(row * self.dims..(row + 1) * self.dims)
+    }
+
+    /// The stamp of `work_id`'s vector as it is stored
+    /// ([`bookclerk_discover::vector_stamp`]), which a taste profile
+    /// records of each of its works; [`Self::vector_of`] gives the vector
+    /// at unit length, which stamps differently.
+    pub(crate) fn stamp_of(&self, work_id: &str) -> Option<&str> {
+        let row = *self.rows.get(work_id)?;
+        self.stamps.get(row).map(String::as_str)
     }
 
     /// Every work's similarity to `query`, best first; ties in work id

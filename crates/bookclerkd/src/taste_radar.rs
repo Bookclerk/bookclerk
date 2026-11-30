@@ -903,10 +903,14 @@ pub(crate) async fn taste_radar(
         .map_err(IntoResponse::into_response)?;
     let kept = kept_profile(&state, &library, subject_key, None, profile, &matrix).await?;
     let (book, fit): (Arc<Vec<f32>>, _) = match work_id {
-        Some(id) => match matrix.vector_of(id) {
-            Some(vector) => (
+        // A library work is measured by its own vector and found in the
+        // profile by its id and that vector's stamp as stored, whatever
+        // else the request says of it.
+        Some(id) => match matrix.vector_of(id).zip(matrix.stamp_of(id)) {
+            Some((vector, stamp)) => (
                 Arc::new(vector.to_vec()),
-                kept.profile.fit_known(&standing.reading, vector, id),
+                kept.profile
+                    .fit_known_stamped(&standing.reading, vector, id, stamp),
             ),
             // Scanned since the library was embedded; its turn comes.
             None => return Ok(TasteRadar::empty(RadarState::Embedding)),
@@ -920,8 +924,23 @@ pub(crate) async fn taste_radar(
             Err(state) => return Ok(TasteRadar::empty(state)),
         },
     };
-    let Ok(fit) = fit else {
-        return Ok(TasteRadar::empty(RadarState::Rebuilding));
+    let fit = match fit {
+        Ok(fit) => fit,
+        Err(why) => {
+            match why {
+                // One of the caller's own works was embedded again since
+                // their profile was built: nothing is shown of it until
+                // the profile holds its new vector, which is asked for.
+                bookclerk_discover::FitUnavailable::KnownWorkChanged => {
+                    crate::my_taste::rebuild(&state, &subject).await;
+                }
+                // The profile is of another model or text: the build
+                // that follows the embedding pass replaces it.
+                bookclerk_discover::FitUnavailable::OtherSpace
+                | bookclerk_discover::FitUnavailable::OtherLength => {}
+            }
+            return Ok(TasteRadar::empty(RadarState::Rebuilding));
+        }
     };
     let candidates = example_candidates(&kept, &book, work_id);
     let hidden = match &scope {
@@ -1209,6 +1228,91 @@ pub(crate) mod tests {
             .all(|axis| axis.score.abs() < 1e-3));
     }
 
+    /// A known work is found by its work id and measured by its own
+    /// vector, whatever else the request says of it; once that vector is
+    /// not the one its axis was built with, nothing is shown of it and
+    /// the taste is asked to be built again.
+    #[tokio::test]
+    async fn a_known_work_embedded_again_shows_the_taste_as_rebuilding() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let by_id = work(&library, "A Dragon Tale").await;
+        let id = by_id.work_id.clone().unwrap();
+        let alone = radar(&state, by_id).await.unwrap();
+        assert_eq!(alone.state, RadarState::Ready);
+        // The same work reached with a store listing's words beside its
+        // id: the work's own vector is measured, not the words.
+        let described = RadarRequest {
+            work_id: Some(id.clone()),
+            title: Some("A Starship Tale (Unabridged)".into()),
+            genres: Some("Science Fiction".into()),
+            ..RadarRequest::default()
+        };
+        let with_words = radar(&state, described).await.unwrap();
+        let scores = |radar: &TasteRadar| -> Vec<(String, f32)> {
+            radar
+                .axes
+                .iter()
+                .map(|axis| (axis.id.clone(), axis.score))
+                .collect()
+        };
+        assert_eq!(scores(&with_words), scores(&alone));
+
+        // The work is embedded again from changed text.
+        let space = caller_profile(&state, &library, &HeaderMap::new())
+            .await
+            .unwrap()
+            .space();
+        let queued = || async {
+            library
+                .list_jobs(100)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|job| job.kind == bookclerk_library::JobKind::DiscoverCandidates)
+                .count()
+        };
+        let before = queued().await;
+        let moved = bookclerk_discover::vector_to_bytes(&[0.2_f32, 0.9, 0.4]);
+        library
+            .put_vectors(
+                bookclerk_library::VECTOR_KIND_WORK,
+                &space,
+                3,
+                &[bookclerk_library::NewVector {
+                    target_id: &id,
+                    vector: &moved,
+                    text_hash: "changed-text",
+                }],
+            )
+            .await
+            .unwrap();
+        state.work_vectors.reset().await;
+        let after = radar(&state, work(&library, "A Dragon Tale").await)
+            .await
+            .unwrap();
+        assert_eq!(after.state, RadarState::Rebuilding);
+        assert!(after.axes.is_empty() && after.profile_revision.is_none());
+        assert_eq!(queued().await, before + 1, "the taste is built again");
+        // A work whose vector did not change is placed as before.
+        let other = radar(&state, work(&library, "Bread at Home").await)
+            .await
+            .unwrap();
+        assert_eq!(other.state, RadarState::Ready);
+
+        // Built again, the profile holds the new vector and the work has
+        // a fit once more.
+        store_taste(&state, &library).await;
+        state.work_vectors.reset().await;
+        let rebuilt = radar(&state, work(&library, "A Dragon Tale").await)
+            .await
+            .unwrap();
+        assert_eq!(rebuilt.state, RadarState::Ready);
+        assert_ne!(rebuilt.profile_revision, alone.profile_revision);
+    }
+
     /// The operator's stored taste with `profile` in place of its own.
     async fn swap_profile(library: &LibraryStore, profile: &SemanticProfile) {
         let row = library
@@ -1329,7 +1433,12 @@ pub(crate) mod tests {
         let book = matrix.vector_of(&song).unwrap().to_vec();
         let fit = kept
             .profile
-            .fit_known(&standing.reading, &book, &song)
+            .fit_known_stamped(
+                &standing.reading,
+                &book,
+                &song,
+                matrix.stamp_of(&song).unwrap(),
+            )
             .unwrap();
         let candidates = example_candidates(&kept, &book, Some(&song));
         // A scope that hides the fantasy books hides both works.

@@ -490,6 +490,12 @@ pub enum FitUnavailable {
     OtherSpace,
     /// The book's vector has another length than the profile's.
     OtherLength,
+    /// The book is one of the taste's own works on an axis, and was
+    /// embedded again since the profile was built: the axis still points
+    /// where the earlier vector put it, so the work can be measured
+    /// neither against the axis without itself nor as a book the axis
+    /// does not know. The profile is to be built again.
+    KnownWorkChanged,
 }
 
 /// A book placed on one axis.
@@ -1143,34 +1149,64 @@ impl SemanticProfile {
     /// the work goes with the person's other works on that axis.
     ///
     /// The work is found by its work id, the library's identity for it
-    /// whatever edition or store listing it is reached through. Its share
+    /// whatever edition or store listing it is reached through: a caller
+    /// that knows the work passes its id and the work's own vector, never
+    /// one made from a listing's text, so one work has one fit. Its share
     /// is taken out only when `vector` is the one the profile was built
     /// with ([`ProfileMember::built_with`]): what is in the axis is that
     /// vector, and taking another one out would move the axis somewhere
-    /// no work put it. A work embedded again since the build is measured
-    /// as any other book until the profile is built again, which its
-    /// changed vector asks for (the builder's input digest).
+    /// no work put it.
+    ///
+    /// A work on an axis that was embedded again since the build has no
+    /// fit until the profile is built again
+    /// ([`FitUnavailable::KnownWorkChanged`]). Measured as any other
+    /// book, it would be compared with an axis its own earlier vector is
+    /// still part of, which reads as a closer fit than it has. Its
+    /// changed vector moves the catalog's input revision, so the next
+    /// build takes it in; the caller shows the taste as being rebuilt
+    /// and asks for that build. A work the profile left unplaced is on no
+    /// axis and is measured as any book.
     ///
     /// # Errors
     ///
     /// Returns [`FitUnavailable`] when the vector cannot be compared with
-    /// the profile's.
+    /// the profile's, or the work's vector is not the one its axis was
+    /// built with.
     pub fn fit_known(
         &self,
         space: &VectorSpace,
         vector: &[f32],
         work_id: &str,
     ) -> std::result::Result<BookFit, FitUnavailable> {
-        self.fit_of(space, vector, Some(work_id))
+        self.fit_of(space, vector, Some((work_id, vector_stamp(vector))))
     }
 
-    /// The fit of `vector`, measured without `known`'s own share of the
-    /// axis it is on.
+    /// [`Self::fit_known`] for a caller that holds the work's vector in
+    /// another form than it is stored in (scaled to unit length, say):
+    /// `stamp` is the [`vector_stamp`] of the vector as stored, which is
+    /// what a member's [`ProfileMember::built_with`] is compared with.
+    /// Scaling a vector does not change its fit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fit_known`].
+    pub fn fit_known_stamped(
+        &self,
+        space: &VectorSpace,
+        vector: &[f32],
+        work_id: &str,
+        stamp: &str,
+    ) -> std::result::Result<BookFit, FitUnavailable> {
+        self.fit_of(space, vector, Some((work_id, stamp.to_string())))
+    }
+
+    /// The fit of `vector`, measured without the share of the axis it is
+    /// on that `known` (a work id and the stamp of its stored vector) has.
     fn fit_of(
         &self,
         space: &VectorSpace,
         vector: &[f32],
-        known: Option<&str>,
+        known: Option<(&str, String)>,
     ) -> std::result::Result<BookFit, FitUnavailable> {
         if !self.serves(space) {
             return Err(FitUnavailable::OtherSpace);
@@ -1183,7 +1219,23 @@ impl SemanticProfile {
             return Err(FitUnavailable::OtherLength);
         }
         let book = unit(vector);
-        let stamp = known.map(|_| vector_stamp(vector));
+        let (known, stamp) = match known {
+            Some((id, stamp)) => (Some(id), Some(stamp)),
+            None => (None, None),
+        };
+        let changed = known.is_some_and(|id| {
+            self.axes
+                .iter()
+                .flat_map(|axis| axis.members.iter())
+                .any(|member| {
+                    member.work_id == id
+                        && member.built_with.is_some()
+                        && member.built_with != stamp
+                })
+        });
+        if changed {
+            return Err(FitUnavailable::KnownWorkChanged);
+        }
         let axes: Vec<AxisFit> = self
             .axes
             .iter()
@@ -2106,7 +2158,9 @@ mod tests {
             as_stranger
         );
         // The work embedded again since the profile was built: what is
-        // in the axis is not this vector, so nothing is taken out.
+        // in the axis is not this vector, so the work has no fit until
+        // the profile is built again. It is neither held out with a
+        // vector the axis never had nor passed off as a stranger.
         let mut stamped = profile.clone();
         for member in &mut stamped.axes[1].members {
             if member.work_id == id {
@@ -2116,12 +2170,51 @@ mod tests {
         assert_eq!(stamped.fit_known(&space(), &vector, id).unwrap(), as_itself);
         let moved = [vector[0] + 0.05, vector[1], vector[2] - 0.02];
         assert_eq!(
-            stamped.fit_known(&space(), &moved, id).unwrap(),
+            stamped.fit_known(&space(), &moved, id),
+            Err(FitUnavailable::KnownWorkChanged)
+        );
+        // A caller holding the vector at another length names the stored
+        // vector's stamp: the same work, the same fit.
+        let doubled = vector.map(|x| x * 2.0);
+        assert_eq!(
+            stamped.fit_known(&space(), &doubled, id),
+            Err(FitUnavailable::KnownWorkChanged)
+        );
+        let scaled = stamped
+            .fit_known_stamped(&space(), &doubled, id, &vector_stamp(&vector))
+            .unwrap();
+        for (scaled, exact) in scaled.axes.iter().zip(&as_itself.axes) {
+            assert!((scaled.closeness - exact.closeness).abs() < 1e-5);
+        }
+        // The same vector for a work the axis does not hold is a book
+        // like any other, and so is the member's companion with its own.
+        assert_eq!(
+            stamped.fit_known(&space(), &moved, "unknown").unwrap(),
             stamped.fit(&space(), &moved).unwrap()
         );
+        let (other, other_vector) = vectors[4];
+        assert!(stamped.fit_known(&space(), &other_vector, other).is_ok());
+        // A profile stored before members recorded their vector cannot
+        // tell: the work is held out, as it always was.
         assert_ne!(
             profile.fit_known(&space(), &moved, id).unwrap(),
             profile.fit(&space(), &moved).unwrap()
+        );
+        // A work the profile left unplaced is on no axis: any vector of
+        // it is measured as a book's.
+        let mut unplaced = stamped.clone();
+        unplaced.unplaced.push(ProfileMember {
+            built_with: Some(vector_stamp(&vector)),
+            ..member("loose", 1.0)
+        });
+        assert_eq!(
+            unplaced.fit_known(&space(), &moved, "loose").unwrap(),
+            unplaced.fit(&space(), &moved).unwrap()
+        );
+        // A vector that cannot be compared says so before anything else.
+        assert_eq!(
+            stamped.fit_known(&space(), &moved[..2], id),
+            Err(FitUnavailable::OtherLength)
         );
         // The scale's upper end is where the works sit with themselves
         // counted, so a held-out work of a small axis is short of a full
