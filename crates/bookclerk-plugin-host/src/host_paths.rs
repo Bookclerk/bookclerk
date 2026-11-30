@@ -33,28 +33,45 @@ use bookclerk_plugin_manifest::{
 /// Entries of the files directory no plugin may read or be handed.
 const PROTECTED_FILES_DIR_ENTRIES: &[&str] = &[
     "master.key",
+    "operator.token",
     "node-identity.json",
     "config.toml",
     "library.db",
     "library.db-wal",
     "library.db-shm",
+    "library.db-journal",
+    "plugin-grants.json",
+    "plugin-databases",
     "plugins",
     "plugin-state",
+    "widevine.wvd",
+    "cdm",
     "search_index",
+    "search_index_works",
+    "library-work",
+    "uploads",
+    "avatars",
+    "backups",
     "stage-journal",
     "logs",
 ];
 
-/// Bookclerk's state files where the configuration actually keeps them:
-/// the configuration file and the database with its SQLite sidecars, which
-/// [`PROTECTED_FILES_DIR_ENTRIES`] covers only under their default names.
+/// Bookclerk's state where the configuration actually keeps it: the
+/// configuration file, the database with its SQLite sidecars, the search
+/// index and the log folder, which [`PROTECTED_FILES_DIR_ENTRIES`] covers
+/// only under their default names.
 ///
 /// # Arguments
 ///
 /// * `paths` - The configuration's resolved paths.
 #[must_use]
 pub fn state_files(paths: &bookclerk_config::Paths) -> Vec<PathBuf> {
-    let mut files = vec![paths.config_file.clone(), paths.library_db.clone()];
+    let mut files = vec![
+        paths.config_file.clone(),
+        paths.library_db.clone(),
+        paths.search_index_dir.clone(),
+        paths.log_dir.clone(),
+    ];
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = paths.library_db.clone().into_os_string();
         sidecar.push(suffix);
@@ -380,6 +397,25 @@ mod tests {
 
     fn protected(files: &Path, home: &Path) -> ProtectedPaths {
         ProtectedPaths::for_host(files, Some(home))
+    }
+
+    #[test]
+    fn live_state_is_protected_where_the_configuration_keeps_it() {
+        let files = tempfile::tempdir().expect("files");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let mut paths = bookclerk_config::Paths::from_files_dir(files.path().to_path_buf());
+        paths.search_index_dir = elsewhere.path().join("index");
+        let protected = ProtectedPaths::for_config(&paths, None);
+        for path in [
+            files.path().join("search_index_works").join("meta.json"),
+            files.path().join("operator.token"),
+            elsewhere.path().join("index").join("meta.json"),
+        ] {
+            assert!(protected.check_read(&path).is_err(), "{}", path.display());
+        }
+        assert!(protected
+            .check_read(&files.path().join("Audiobooks"))
+            .is_ok());
     }
 
     #[test]

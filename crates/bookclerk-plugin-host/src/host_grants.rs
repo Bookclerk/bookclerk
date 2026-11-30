@@ -346,9 +346,9 @@ fn read_small_text(path: &Path, len: u64) -> Option<String> {
 
 /// Registers the secrets a host file may hold for log redaction, without
 /// assuming its format: the whole trimmed file (a bare token), each long
-/// `key = value` value (AWS `credentials` / `config` and other INI or
-/// `.env` files), each long line that is not a section or a comment, and
-/// each long string in a JSON file.
+/// `key = value` value with and without an inline comment (AWS
+/// `credentials` / `config` and other INI or `.env` files), each long line
+/// that is not a section or a comment, and each long string in a JSON file.
 ///
 /// # Arguments
 ///
@@ -366,14 +366,28 @@ fn register_file_secrets(text: &str) {
         if line.is_empty() || line.starts_with(['[', '#', ';']) {
             continue;
         }
-        match line.split_once('=') {
-            Some((_, value)) => register(value),
-            None => register(line),
-        }
+        let value = line.split_once('=').map_or(line, |(_, value)| value);
+        register(value);
+        // An INI value may end in a comment (`secret ; note`), which the
+        // credential parsers drop: register the value without it too.
+        register(without_trailing_comment(value));
     }
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(text) {
         register_json_strings(&json, &register);
     }
+}
+
+/// `value` cut before its first `;` or `#` that follows whitespace, the
+/// inline-comment rule of the INI readers (AWS's included).
+fn without_trailing_comment(value: &str) -> &str {
+    let mut previous_space = false;
+    for (at, c) in value.char_indices() {
+        if previous_space && (c == ';' || c == '#') {
+            return &value[..at];
+        }
+        previous_space = c.is_whitespace();
+    }
+    value
 }
 
 /// Calls `register` with every string inside `value`.
@@ -543,21 +557,24 @@ reason = "Shared AWS credentials."
         .expect("json");
         std::fs::write(
             aws.join("env"),
-            "# comment\n[section-name-long-enough]\nline-secret-0123456789abcdef\nSHORT=ab\n",
+            "# comment\n[section-name-long-enough]\nline-secret-0123456789abcdef\nSHORT=ab\nkey = noted-secret-0123456789abcdef ; rotated in May\n",
         )
         .expect("env");
         let files = read_home(home.path());
         assert_eq!(files.len(), 3);
-        for secret in [
+        let samples = [
             "bare-token-0123456789abcdef",
             "json-secret-0123456789abcdef",
             "list-secret-0123456789abcdef",
             "line-secret-0123456789abcdef",
-        ] {
-            assert_eq!(
-                bookclerk_config::redact_str(&format!("got {secret}")),
-                format!("got {}", bookclerk_config::REDACTED),
-                "{secret}"
+            "noted-secret-0123456789abcdef",
+        ];
+        // The assertion names the sample by index, never by its text.
+        for (index, sample) in samples.iter().enumerate() {
+            let redacted = bookclerk_config::redact_str(&format!("got {sample}"));
+            assert!(
+                redacted == format!("got {}", bookclerk_config::REDACTED),
+                "sample {index} was not redacted"
             );
         }
         assert_eq!(

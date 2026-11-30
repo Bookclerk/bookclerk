@@ -370,11 +370,14 @@ reason = "Shared AWS credentials and profiles."
   - other programs' keys in the home folder: `~/.ssh`, `~/.gnupg`,
     `~/.pki`, `~/.password-store`, `~/.local/share/keyrings` and
     `~/Library/Keychains`;
-  - Bookclerk's own state in the files directory: `master.key`, the
-    database, `node-identity.json`, `config.toml`, `plugins`,
-    `plugin-state`, `search_index`, `stage-journal` and `logs`, and the
-    configuration file and database (with its SQLite sidecars) wherever
-    the configuration actually keeps them.
+  - Bookclerk's own state in the files directory: `master.key`,
+    `operator.token`, the database and its sidecars, `node-identity.json`,
+    `config.toml`, `plugin-grants.json`, `plugin-databases`, `plugins`,
+    `plugin-state`, the Widevine device files (`widevine.wvd`, `cdm`), the
+    search index, `library-work`, `uploads`, `avatars`, `backups`,
+    `stage-journal` and `logs`, and the configuration file, database,
+    search index and log folder wherever the configuration actually keeps
+    them.
 
   A manifest naming one is refused when it is checked or installed. The
   host checks again on every read, after following symlinks, so a link
