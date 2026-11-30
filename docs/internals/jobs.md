@@ -455,9 +455,9 @@ list in its menu: a patron scope's genre rule matches it too, so a rule
 naming a store label outside the vocabulary still shows or hides the
 books carrying it, and a genre filter matches it beside the concepts, so
 a label no record resolves on its own (*Epic* with no *Fantasy*) still
-finds its books. A store label in a filter or rule is split the way the
-stored labels are: a ladder (*Fiction > Sea Stories*) keys its last
-piece, a list each of its labels. A genre filter
+finds its books. A store label in a filter or rule keys the whole label plus
+the pieces the stored labels are split into: a ladder (*Fiction > Sea
+Stories*) adds its last piece, a list each of its labels. A genre filter
 value (and a patron scope's genre rule) may be a concept id, a concept
 name, or any label the matcher files under a concept (a composite label
 such as *Science Fiction & Fantasy* matches any of its concepts, and a

@@ -240,9 +240,11 @@ fn genre_concept_keys(value: &str) -> Vec<String> {
 }
 
 /// The [`WorkFacet::GenreLabel`] keys a genre value written as a store
-/// label matches, keyed the way the index splits stored labels
-/// ([`genre_labels`]): a ladder ("Fiction > Sea Stories") keys only its
-/// last, most specific piece, and a list keys each of its labels.
+/// label matches: the whole value, plus the pieces the index would split
+/// it into ([`genre_labels`]). A ladder ("Fiction > Sea Stories") adds
+/// only its last, most specific piece; a value with `;`, `|` or `>` keeps
+/// the commas inside its labels, and one with none of them adds each
+/// comma-separated label beside the whole.
 ///
 /// # Arguments
 ///
@@ -250,7 +252,7 @@ fn genre_concept_keys(value: &str) -> Vec<String> {
 ///
 /// # Returns
 ///
-/// The keys, deduplicated, in written order.
+/// The keys, deduplicated, the whole value's first.
 #[must_use]
 pub fn genre_label_keys(value: &str) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
@@ -260,9 +262,10 @@ pub fn genre_label_keys(value: &str) -> Vec<String> {
             keys.push(key);
         }
     };
-    if value.contains('>') {
+    push(value);
+    if value.contains([';', '|', '>']) {
         for path in value.split([';', '|']) {
-            if let Some(last) = genre_labels(path).last() {
+            if let Some(last) = path.split('>').map(str::trim).rfind(|p| !p.is_empty()) {
                 push(last);
             }
         }
@@ -2337,13 +2340,28 @@ mod tests {
     #[test]
     fn genre_label_keys_follow_the_index_split() {
         assert_eq!(genre_label_keys("Dreamlike Houses"), ["dreamlike houses"]);
-        assert_eq!(genre_label_keys("Unlisted A > Unlisted B"), ["unlisted b"]);
-        assert_eq!(genre_label_keys("A > B; C > D | B"), ["b", "d"]);
         assert_eq!(
-            genre_label_keys("Kids, Spicy Shelf"),
-            ["kids", "spicy shelf"]
+            genre_label_keys("Unlisted A > Unlisted B"),
+            ["unlisted a > unlisted b", "unlisted b"]
         );
-        assert!(genre_label_keys(" ; ").is_empty());
+        assert_eq!(
+            genre_label_keys("A > B; C > D | B"),
+            ["a > b; c > d | b", "b", "d"]
+        );
+        // A lone label keeps its comma; a plain list adds each label.
+        assert_eq!(
+            genre_label_keys("Unlisted A, Unlisted B"),
+            ["unlisted a, unlisted b", "unlisted a", "unlisted b"]
+        );
+        assert_eq!(
+            genre_label_keys("A > B; Unlisted C, Unlisted D"),
+            [
+                "a > b; unlisted c, unlisted d",
+                "b",
+                "unlisted c, unlisted d"
+            ]
+        );
+        assert!(genre_label_keys("  ").is_empty());
     }
 
     /// Genre values are vocabulary concepts with their ancestors, keyed by

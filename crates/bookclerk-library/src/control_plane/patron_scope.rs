@@ -1751,6 +1751,10 @@ mod tests {
                     WorkFacet::Genre,
                     crate::facet_key("Unlisted A > Unlisted B")
                 ),
+                (
+                    WorkFacet::GenreLabel,
+                    crate::facet_key("Unlisted A > Unlisted B")
+                ),
                 (WorkFacet::GenreLabel, "unlisted b".to_string()),
             ]
         );
