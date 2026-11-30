@@ -90,8 +90,14 @@ const PAGES: AppPage[] = [
         .first()
         .click();
       const dialog = page.getByRole("dialog");
-      await dialog.getByText("What the stores say").click();
+      // Open it in place: a click scrolls the dialog by a varying amount.
+      await dialog.locator("details").evaluate((details) => {
+        (details as HTMLDetailsElement).open = true;
+      });
       await expect(dialog.locator("details[open]")).toContainText("Sea Stories");
+      await dialog.evaluate((root) => {
+        for (const el of [root, ...root.querySelectorAll("*")]) el.scrollTop = 0;
+      });
     },
   },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
