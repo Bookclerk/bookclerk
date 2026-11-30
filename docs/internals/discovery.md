@@ -600,6 +600,14 @@ waits one slice at most, and it stops between slices when cancelled.
 Each slice goes on after the last work the slice before looked at and
 looks at one page of works at least, so a library whose embedded works
 alone take longer than a slice to read is still finished.
+
+A first embedding of a large library takes many minutes, and a node runs
+one job at a time by default. So after 60 seconds the job looks whether
+another job waits. If one does, it parks itself (`pending`, with the
+model and the last work looked at as its checkpoint) for 2 seconds, the
+worker takes the waiting job, and the embedding goes on from its
+checkpoint when it is claimed again. A checkpoint of another model or
+revision is ignored and the walk starts over.
 Vectors written before a failure stay, and the next job continues from
 them. If the model changes revision while the job runs, the job fails
 and the next one starts on the new revision.
@@ -1137,6 +1145,10 @@ durable copy:
 
 - The matrix is built on the first question, from one keyset read of the
   space's work vectors.
+- The read runs in a task of its own, so a request that stops waiting
+  does not throw it away, and the node reads the matrix when it starts
+  with a model and after each `discover_embed` job: on a large library
+  the first read takes longer than a request may wait.
 - At most every 5 seconds a question compares the space's row count and
   newest write with what the matrix was built from, and rebuilds it when
   they differ. The node that ran `discover_embed` looks at once.

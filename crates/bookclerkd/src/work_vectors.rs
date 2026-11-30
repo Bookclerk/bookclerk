@@ -236,8 +236,9 @@ struct HitCache {
 #[derive(Default)]
 pub(crate) struct WorkVectors {
     /// The matrix; the lock is held across a rebuild, so two requests
-    /// that find it stale read the table once.
-    held: Mutex<Held>,
+    /// that find it stale read the table once. Shared with the task a
+    /// rebuild runs in ([`Self::current`]).
+    held: Arc<Mutex<Held>>,
     /// Vectors of store search hits.
     hits: Mutex<HitCache>,
     /// The taste profiles read for the subjects asked about lately.
@@ -268,6 +269,13 @@ impl WorkVectors {
     /// The matrix of `space`, rebuilt first when the table changed since
     /// it was built or it holds another space.
     ///
+    /// The rebuild runs in a task of its own. Reading every vector of a
+    /// large library takes longer than one request may; a request that
+    /// gives up waiting must not throw the read away, or the next one
+    /// would start it over and no request would ever be answered. The
+    /// task finishes whoever waits, and the next question finds the
+    /// matrix.
+    ///
     /// # Errors
     ///
     /// Returns the library read error.
@@ -276,7 +284,29 @@ impl WorkVectors {
         library: &LibraryStore,
         space: &VectorSpace,
     ) -> bookclerk_library::Result<Arc<WorkMatrix>> {
-        let mut held = self.held.lock().await;
+        let read = Self::read(Arc::clone(&self.held), library.clone(), space.clone());
+        match tokio::spawn(read).await {
+            Ok(matrix) => matrix,
+            Err(stopped) if stopped.is_panic() => std::panic::resume_unwind(stopped.into_panic()),
+            Err(stopped) => Err(bookclerk_library::LibraryError::Io(std::io::Error::other(
+                format!("the work vector index was not read: {stopped}"),
+            ))),
+        }
+    }
+
+    /// [`Self::current`]'s work, on values it owns so it can outlive the
+    /// request that asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library read error.
+    async fn read(
+        held: Arc<Mutex<Held>>,
+        library: LibraryStore,
+        space: VectorSpace,
+    ) -> bookclerk_library::Result<Arc<WorkMatrix>> {
+        let (library, space) = (&library, &space);
+        let mut held = held.lock().await;
         // A matrix read from another store, or of another space, is not
         // this question's, however fresh.
         let fits = |held: &Held| {
@@ -515,6 +545,49 @@ mod tests {
         // A clone of a store is that store: the matrix is reused.
         let again = index.current(&new.clone(), &m).await.unwrap();
         assert!(Arc::ptr_eq(&again, &index.current(&new, &m).await.unwrap()));
+    }
+
+    /// A request that stops waiting does not stop the read: the matrix is
+    /// there for the next question.
+    #[tokio::test]
+    async fn a_read_nobody_waits_for_still_builds_the_matrix() {
+        use bookclerk_library::{NewVector, VECTOR_KIND_WORK};
+        let files = tempfile::tempdir().unwrap();
+        let (_state, library) = crate::node_api::tests::test_state(&files).await;
+        let m = space("m");
+        let vector = bookclerk_discover::vector_to_bytes(&[1.0, 0.0]);
+        let row = NewVector {
+            target_id: "a-work",
+            vector: &vector,
+            text_hash: "h",
+        };
+        library
+            .put_vectors(VECTOR_KIND_WORK, &m, 2, &[row])
+            .await
+            .unwrap();
+        let index = WorkVectors::default();
+        // Polled once and dropped, as a request that timed out is.
+        {
+            let asked = index.current(&library, &m);
+            tokio::pin!(asked);
+            assert!(futures::poll!(asked.as_mut()).is_pending());
+        }
+        let built = || async {
+            index
+                .held
+                .lock()
+                .await
+                .matrix
+                .as_ref()
+                .map(|(matrix, _, _)| matrix.ids.clone())
+        };
+        let mut waited = 0;
+        while built().await.is_none() {
+            waited += 1;
+            assert!(waited < 500, "the read was dropped with its request");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(built().await.unwrap(), ["a-work"]);
     }
 
     #[tokio::test]
