@@ -188,36 +188,47 @@ pub fn facet_key(value: &str) -> String {
     value.trim().to_lowercase()
 }
 
-/// The key a filter or scope value matches under a facet.
+/// The keys a filter or scope value matches under a facet; a work matches
+/// the value when it carries any of them.
 ///
 /// A genre value is read as a vocabulary concept, by id or by label
 /// ("Epic fantasy" and `epic-fantasy` both key `epic-fantasy`), since the
 /// index keys genres by concept id. A value that is neither is matched as a
 /// store label would be (aliases and codes included), so a scope rule saved
-/// with a store's word ("Kids") keeps meaning its concept; the most specific
-/// concept it matches wins. A value matching no concept, and every other
-/// facet's value, keys as [`facet_key`].
+/// with a store's word keeps its meaning: "Kids" keys `children`, and a
+/// composite label such as "Science Fiction & Fantasy" keys every concept
+/// it names. A value matching no concept, and every other facet's value,
+/// has the one key [`facet_key`].
 ///
 /// # Arguments
 ///
 /// * `facet` - The facet the value is for.
 /// * `value` - The value as a client or a scope rule wrote it.
+///
+/// # Returns
+///
+/// At least one key, in the vocabulary's order for a composite label.
 #[must_use]
-pub fn facet_filter_key(facet: WorkFacet, value: &str) -> String {
+pub fn facet_filter_keys(facet: WorkFacet, value: &str) -> Vec<String> {
     if facet == WorkFacet::Genre {
         let vocabulary = bookclerk_genres::Vocabulary::bundled();
         if let Some(concept) = vocabulary.find(value) {
-            return concept.id.as_str().to_string();
+            return vec![concept.id.as_str().to_string()];
         }
-        let label = [bookclerk_genres::LabelPiece {
+        let label = vec![bookclerk_genres::LabelPiece {
             name: value.trim(),
             source_id: None,
         }];
-        if let Some(concept) = vocabulary.record_concepts(&[label.to_vec()]).first() {
-            return concept.id.as_str().to_string();
+        let keys: Vec<String> = vocabulary
+            .record_concepts(&[label])
+            .into_iter()
+            .map(|concept| concept.id.as_str().to_string())
+            .collect();
+        if !keys.is_empty() {
+            return keys;
         }
     }
-    facet_key(value)
+    vec![facet_key(value)]
 }
 
 /// A record's genre facet values from its stored genre texts: the
@@ -2089,17 +2100,17 @@ fn filter_condition(filter: &WorkFilter) -> Condition {
     use library_work_rows::Column as C;
     match filter {
         WorkFilter::Facet { facet, value } => {
-            let key = facet_filter_key(*facet, value);
+            let keys = facet_filter_keys(*facet, value);
             let mut works = Query::select()
                 .column(library_work_facets::Column::WorkId)
                 .from(library_work_facets::Entity)
                 .and_where(library_work_facets::Column::Facet.eq(facet.as_str()))
                 .to_owned();
-            if *facet == WorkFacet::Series && key.is_empty() {
+            if *facet == WorkFacet::Series && keys.iter().all(String::is_empty) {
                 // In no series: no series value at all.
                 Condition::all().add(C::WorkId.not_in_subquery(works))
             } else {
-                works.and_where(library_work_facets::Column::Key.eq(key));
+                works.and_where(library_work_facets::Column::Key.is_in(keys));
                 Condition::all().add(C::WorkId.in_subquery(works))
             }
         }
@@ -2262,17 +2273,21 @@ mod tests {
         assert_eq!(values[0].1, "Epic fantasy");
         assert!(genre_facet_values([None::<&str>].into_iter().flatten()).is_empty());
         assert_eq!(
-            facet_filter_key(WorkFacet::Genre, "Epic Fantasy"),
-            "epic-fantasy"
+            facet_filter_keys(WorkFacet::Genre, "Epic Fantasy"),
+            ["epic-fantasy"]
         );
-        assert_eq!(facet_filter_key(WorkFacet::Genre, "Kids"), "children");
+        assert_eq!(facet_filter_keys(WorkFacet::Genre, "Kids"), ["children"]);
+        let composite = facet_filter_keys(WorkFacet::Genre, "Science Fiction & Fantasy");
+        assert!(composite.len() >= 2, "{composite:?}");
+        assert!(composite.iter().any(|k| k == "science-fiction"));
+        assert!(composite.iter().any(|k| k == "fantasy"));
         assert_eq!(
-            facet_filter_key(WorkFacet::Genre, "Mystery-ish"),
-            "mystery-ish"
+            facet_filter_keys(WorkFacet::Genre, "Mystery-ish"),
+            ["mystery-ish"]
         );
         assert_eq!(
-            facet_filter_key(WorkFacet::Author, "Epic Fantasy"),
-            "epic fantasy"
+            facet_filter_keys(WorkFacet::Author, "Epic Fantasy"),
+            ["epic fantasy"]
         );
     }
 

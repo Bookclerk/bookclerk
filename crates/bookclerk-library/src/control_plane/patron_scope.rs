@@ -176,19 +176,23 @@ impl PatronScope {
     }
 
     /// The rules with the given effect, as `(facet, facet key)` pairs for
-    /// the page index. Hiding explicit books adds an exclude pair on
-    /// [`WorkFacet::Explicit`].
+    /// the page index; a genre rule naming a composite store label gives a
+    /// pair for each concept it names (see [`crate::facet_filter_keys`]).
+    /// Hiding explicit books adds an exclude pair on [`WorkFacet::Explicit`].
     #[must_use]
     pub fn facet_keys(&self, effect: RuleEffect) -> Vec<(WorkFacet, String)> {
         let mut keys: Vec<(WorkFacet, String)> = self
             .rules
             .iter()
             .filter(|rule| rule.effect == effect)
-            .map(|rule| {
+            .flat_map(|rule| {
                 let facet = rule.field.facet();
-                (facet, crate::facet_filter_key(facet, &rule.value))
+                crate::facet_filter_keys(facet, &rule.value)
+                    .into_iter()
+                    .map(move |key| (facet, key))
             })
             .collect();
+        keys.dedup();
         if effect == RuleEffect::Exclude && self.explicit == ExplicitContent::Hide {
             keys.push((WorkFacet::Explicit, EXPLICIT_FACET_KEY.to_string()));
         }
@@ -222,7 +226,7 @@ impl PatronScope {
             }
             if !seen.insert((
                 rule.field,
-                crate::facet_filter_key(rule.field.facet(), value),
+                crate::facet_filter_keys(rule.field.facet(), value),
                 rule.effect,
             )) {
                 return Err(invalid(&format!("the rule `{value}` is given twice")));
