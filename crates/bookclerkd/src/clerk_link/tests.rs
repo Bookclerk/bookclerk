@@ -707,6 +707,7 @@ fn granted_copy(product_id: &str, source_store: &str) -> bookclerk_node_proto::C
             size: 10,
             content_type: Some("audio/mp4".into()),
             probe: None,
+            track: None,
         }],
     }
 }

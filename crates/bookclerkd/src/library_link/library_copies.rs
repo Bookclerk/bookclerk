@@ -147,6 +147,7 @@ pub(crate) fn listed(file: &bookclerk_node_proto::CopyFile) -> LibraryCopyFile {
             CopyRole::Epub => FileRole::Epub,
         },
         size: file.size,
+        track: file.track,
     }
 }
 

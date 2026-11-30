@@ -41,7 +41,9 @@
 //!   `expires_in_secs` is an integer from 1 to 86 400, `copy` is well
 //!   formed by the window boundary's rules, and `files` is 1 to 1000 files
 //!   with distinct names, each well formed by the copy boundary's rules,
-//!   exactly one of them the primary audio.
+//!   exactly one of them the primary audio, and only the primary audio
+//!   (track 1, when stated) and parts numbered, every one of them 1 to n
+//!   when the copy has parts.
 //! - Every accepted frame encodes to text that parses back to the same
 //!   frame, unless the text is over the size limit (encoding writes out a
 //!   probe's defaults, so a `copy.granted` just under 1 MiB can grow past
@@ -188,6 +190,33 @@ fn listing(fields: &Map<String, Value>) -> Option<(String, String, String)> {
     })
 }
 
+/// True when only the primary audio and parts carry a track, the
+/// primary's is 1, and a copy with parts numbers every one of them 1 to
+/// n: the order a clerk lays the files end to end in.
+fn in_playing_order(files: &[CopyFile]) -> bool {
+    let playable = |file: &&CopyFile| matches!(file.role, CopyRole::Audio | CopyRole::Part);
+    let stray = files
+        .iter()
+        .any(|file| !playable(&file) && file.track.is_some());
+    let primary_first = files
+        .iter()
+        .filter(|file| file.role == CopyRole::Audio)
+        .all(|file| file.track.is_none_or(|track| track == 1));
+    let tracks: Vec<Option<u32>> = files
+        .iter()
+        .filter(playable)
+        .map(|file| file.track)
+        .collect();
+    let mut numbers: Vec<u32> = tracks.iter().flatten().copied().collect();
+    numbers.sort_unstable();
+    let distinct = numbers.windows(2).all(|pair| pair[0] != pair[1])
+        && numbers.iter().all(|track| *track >= 1);
+    let numbered = tracks.len() <= 1
+        || (numbers.len() == tracks.len()
+            && numbers.iter().zip(1u32..).all(|(have, want)| *have == want));
+    !stray && primary_first && distinct && numbered
+}
+
 /// The `copy.granted` frame `frame` should parse as. The copy's and each
 /// file's own fields are the window and copy boundaries' rules
 /// ([`WindowCopy::is_well_formed`], [`CopyFile::is_well_formed`]), which
@@ -246,7 +275,8 @@ fn expected_granted(frame: &[u8], fields: &Map<String, Value>) -> Option<Library
         && files.iter().all(CopyFile::is_well_formed)
         && files.iter().all(typed)
         && names.len() == files.len()
-        && primaries == 1;
+        && primaries == 1
+        && in_playing_order(&files);
     well_formed.then(|| {
         LibraryFrame::CopyGranted(Box::new(ClerkCopy {
             store,

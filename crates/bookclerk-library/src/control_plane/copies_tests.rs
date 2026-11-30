@@ -137,6 +137,13 @@ async fn a_trusted_branch_is_planned_the_librarys_copy_under_every_profile() {
             ],
             "{name}: the PDF outside the title's folder is left out"
         );
+        // Only the primary audio and parts play; a chapter file beside a
+        // whole-book file does not.
+        assert_eq!(
+            files.iter().map(|file| file.file.track).collect::<Vec<_>>(),
+            [Some(1), None, None],
+            "{name}"
+        );
         assert_eq!(
             (files[0].file.content_type.as_deref(), &files[0].file.probe),
             (
@@ -737,6 +744,14 @@ async fn a_destination_with_its_own_naming_is_planned_from_its_own_primary() {
             ),
             ("Title (Ann Author)/cover.jpg", "cover.jpg", CopyRole::Cover),
         ]
+    );
+    // The parts are numbered in the order the library plays them.
+    assert_eq!(
+        plan.destinations["b2"]
+            .iter()
+            .map(|file| file.file.track)
+            .collect::<Vec<_>>(),
+        [Some(1), Some(2), None]
     );
     // The grant on that destination opens and is honoured.
     let opened = open_copy(&store, CopyHolder::Node(BRANCH), &plan, "b2", "owner-1")

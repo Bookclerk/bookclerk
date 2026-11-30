@@ -1726,9 +1726,31 @@ the handed credentials only. There is no in-process fallback.
   latest extension. The grant, each accepted file, and each renewal of the
   job's lease extend it. Nothing extends it after the fence is lost, and a
   lost fence refuses every file and the commit regardless.
-- **Not done.** A destination deployed after an edition was acquired does
-  not receive that edition's copy: the plan leaves acquired titles out,
-  and nothing copies an edition to a destination that lacks it.
+- **Copies for destinations added later.** The plan leaves acquired
+  titles out, since a branch would only download them again. Each time a
+  branch starts a run of an acquire job (its first `acquire.plan`, with no
+  cursor), the shared node that answers starts a copies-only acquire of
+  the whole library in the background, unless one is already going there.
+  It visits only acquired titles that a destination whose filter takes
+  them has no stored copy of, copies each from a destination that stores
+  it (as a local acquire syncs a missing copy, whatever
+  `output.multi_destination` says, and overwriting nothing) and never
+  asks a store: a
+  title whose copy no destination stores fails instead of downloading, so
+  a later run hands it to a branch to fetch. A copy that needs the store
+  (an edition stored as several audio files, or a destination that also
+  receives another copy or the store's records beside the audio) is left
+  to an acquire on a node that runs the store; a branch is not sent to
+  fetch it. Each copy is recorded
+  in `edition_copies`, so a failed one is retried by a later run, and no
+  copy counts toward an account's pace (#689).
+- **Upload names.** The primary key must also carry an audio extension;
+  its stem may change extension from the planned one, since a better copy
+  may change the format (#314). In a folder several titles share, two
+  names the owner cannot plan before the acquire still refuse the upload
+  rather than widen what it admits: a part or chapter number formatted
+  beyond digit grouping, and a name the destination's path limits
+  shortened.
 - **Tests.** Library: an acquire completes only through its upload; a
   stale fence cannot write scan rows or open uploads; a commit acquires
   the title and completes the job; manifests that skip or invent a
@@ -1751,7 +1773,11 @@ the handed credentials only. There is no in-process fallback.
   `edition_acquired`; two libraries that send one edition share a Host's
   copy, and a copy imported into the Host's library stays its title's; a
   stale copy is settled one key at a time; retention drops a
-  `discarding` upload whose receiving node was removed.
+  `discarding` upload whose receiving node was removed; only an audio
+  file may be an upload's primary, in a title's own folder or a shared
+  one. Daemon (`jobs.rs`): a copies-only acquire copies a stored edition
+  to a destination that lacks it without asking the store, and fails
+  rather than download when no destination stores it.
 
 ### Live socket and the host consent screen
 

@@ -326,6 +326,12 @@ pub(super) async fn acquire_plan(
     let Some(titles) = job_titles(library, &host.node_id, &job).await? else {
         return Ok(lost(id, job_id, fence));
     };
+    // The plan leaves acquired titles out (below), so a destination that
+    // lacks an acquired edition gets its copy from this node instead, at
+    // the start of each run (#689).
+    if after.is_none() {
+        crate::jobs::spawn_stored_copies(host.state.clone());
+    }
     let mut targets = Vec::new();
     // The last title looked at, and whether any was left unlooked at.
     let mut last_checked: Option<String> = None;

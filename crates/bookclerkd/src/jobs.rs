@@ -965,6 +965,85 @@ pub struct AcquireMode {
     /// The host started this acquire itself, so each download waits for
     /// its store account's pace (`bookclerk_library::pacing`).
     pub paced: bool,
+    /// Only give destinations that lack an acquired edition their copy,
+    /// from a copy the library already stores, and never ask a store: the
+    /// run visits no title that is not acquired, and a title whose copy
+    /// cannot be found on any destination fails rather than downloading
+    /// (#689). The library runs this itself while a branch runs the
+    /// acquire job, since the branch never gets the library's files.
+    pub copies_only: bool,
+}
+
+/// The content source of a [`AcquireMode::copies_only`] run: it answers
+/// every store call with an error, so the run can only copy what the
+/// library already stores, whichever node runs the title's store.
+struct NoStoreFetch {
+    /// The plugin key of the title being copied, for logs.
+    plugin_key: String,
+}
+
+impl NoStoreFetch {
+    /// The error every store call answers.
+    fn refused() -> bookclerk_source::SourceError {
+        bookclerk_source::SourceError::api(
+            "this run only copies stored files to destinations that lack them",
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl bookclerk_source::ContentSource for NoStoreFetch {
+    fn id(&self) -> &str {
+        &self.plugin_key
+    }
+
+    fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+        bookclerk_source::PortalAuthMode::Oauth
+    }
+
+    fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+        bookclerk_source::SourceBrand {
+            id: "stored-copies",
+            name: "Stored copies",
+            bg: "#000000",
+            fg: "#ffffff",
+            accent: "#000000",
+            icon_url: "",
+        }
+    }
+
+    async fn login(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::LoginOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+        Err(Self::refused())
+    }
+
+    async fn list_accounts(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+    ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+        Ok(Vec::new())
+    }
+
+    async fn scan(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::ScanOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+        Err(Self::refused())
+    }
+
+    async fn fetch_title(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _account_id: &str,
+        _title_id: &str,
+        _opts: &bookclerk_source::FetchOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+        Err(Self::refused())
+    }
 }
 
 /// Where a title goes in a paced run: audio not yet downloaded first (0),
@@ -976,6 +1055,91 @@ fn paced_rank(status: AcquireStatus) -> u8 {
         AcquireStatus::Acquired => 1,
         AcquireStatus::Error => 2,
     }
+}
+
+/// The libraries (by files directory) with a stored-copies run going in
+/// this process ([`spawn_stored_copies`]).
+static STORED_COPIES_RUNNING: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Holds one library's place in [`STORED_COPIES_RUNNING`] and gives it up
+/// when the run ends, however it ends.
+struct StoredCopiesRun(std::path::PathBuf);
+
+impl StoredCopiesRun {
+    /// Takes the place of the library at `files_dir`; `None` while another
+    /// run holds it.
+    fn start(files_dir: std::path::PathBuf) -> Option<Self> {
+        let mut running = STORED_COPIES_RUNNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        running.insert(files_dir.clone()).then(|| Self(files_dir))
+    }
+}
+
+impl Drop for StoredCopiesRun {
+    fn drop(&mut self) {
+        STORED_COPIES_RUNNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+/// Sets the destinations of a [`AcquireMode::copies_only`] run so that
+/// nothing in the library's acquire settings sends it to the store.
+///
+/// The run never asks a store, so it does not try a missing companion PDF
+/// (each destination's options say so, since the acquire reads them per
+/// destination); a destination that lacks an edition is always filled from
+/// a stored copy (`sync_missing`, whatever `output.multi_destination`
+/// says); and nothing stored is overwritten.
+fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestinations) {
+    destinations.multi_destination = bookclerk_config::MultiDestinationMode::SyncMissing;
+    for item in &mut destinations.items {
+        item.options.download_pdf = false;
+        item.options.overwrite_existing = false;
+    }
+}
+
+/// Starts a [`AcquireMode::copies_only`] run of the whole library in the
+/// background, unless one is going already.
+///
+/// The library starts one when a branch begins an acquire job for it
+/// (#689): the branch's plan leaves acquired titles out, because the
+/// branch would only download them again, so a destination deployed after
+/// an edition was acquired gets its copy here, from a destination that
+/// stores it, as a local acquire would sync it. Each copy is recorded in
+/// `edition_copies`, so a failed one is retried by a later run. The run
+/// holds an [`admission_permit`] throughout, as a durable worker holds the
+/// [`AppState::job_runtime`] permit for a job.
+pub(crate) fn spawn_stored_copies(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let files_dir = state.config.read().await.paths().files_dir.clone();
+        let Some(_run) = StoredCopiesRun::start(files_dir) else {
+            return;
+        };
+        // Held for the run, as a durable worker holds it for a job, so a
+        // database swap waits for the run instead of leaving it writing to
+        // the store it replaced. While a swap is under way the run is
+        // skipped; the next branch acquire starts another.
+        let Ok(_permit) = admission_permit(&state).await else {
+            info!(
+                "stored copies not synced: a database reload is in progress; a later run retries"
+            );
+            return;
+        };
+        let mode = AcquireMode {
+            copies_only: true,
+            ..AcquireMode::default()
+        };
+        match run_acquire(&state, None, None, None, mode, None).await {
+            Ok(summary) => info!(%summary, "stored copies synced to destinations that lacked them"),
+            Err(err) => {
+                warn!(error = %err, "could not sync stored copies to destinations that lack them; a later run retries")
+            }
+        }
+    });
 }
 
 /// Acquire pending titles synchronously.
@@ -1030,6 +1194,9 @@ pub async fn run_acquire(
     let storage = destinations.listing_backend()?;
     // The primary destination's options carry its naming overrides and
     // prefix, so match, layout, and acquire agree on keys.
+    if mode.copies_only {
+        copies_only_destinations(&mut destinations);
+    }
     let options = destinations.primary_destination().options.clone();
     let registry = registry_for_job(state).await;
 
@@ -1061,7 +1228,8 @@ pub async fn run_acquire(
     .await?;
 
     let wanted = |t: &AcquireTitle| {
-        acquire_mode_includes(t, mode, options.download_pdf, cfg.library.download_episodes)
+        !mode.copies_only
+            && acquire_mode_includes(t, mode, options.download_pdf, cfg.library.download_episodes)
     };
     // An acquired title is visited again while a destination that takes
     // it lacks a stored copy (`edition_copies`); a forced or PDF-only run
@@ -1176,9 +1344,15 @@ pub async fn run_acquire(
                 anyhow::bail!("cancelled after {idx}/{total} titles (lease fence lost)");
             }
         }
-        let content_source = registry
-            .require_routed(&book.plugin_key, plugin_instance_id)
-            .map_err(|err| anyhow::anyhow!("{err} (title {})", book.asin_or_isbn()))?;
+        let content_source: Arc<dyn bookclerk_source::ContentSource> = if mode.copies_only {
+            Arc::new(NoStoreFetch {
+                plugin_key: book.plugin_key.clone(),
+            })
+        } else {
+            registry
+                .require_routed(&book.plugin_key, plugin_instance_id)
+                .map_err(|err| anyhow::anyhow!("{err} (title {})", book.asin_or_isbn()))?
+        };
         let declared_pace = content_source.acquire_pace();
         // A download this run made on the account but could not record yet
         // is written first; a paced run does not download on the account
@@ -1303,7 +1477,14 @@ pub async fn run_acquire(
             // time it started, so a retry moves the gap on. A row that
             // cannot be written stays pending (`unrecorded`) under its one
             // identity.
-            for _ in 0..store_downloads(&result) {
+            // A copies-only run never reaches a store, though a copy it
+            // could not make counts as a failed fetch.
+            let downloads = if mode.copies_only {
+                0
+            } else {
+                store_downloads(&result)
+            };
+            for _ in 0..downloads {
                 let download_id = DownloadId::new();
                 if !record_download(
                     &library,
@@ -2722,6 +2903,221 @@ mod tests {
         assert!(!revisited(&store, &book, &destinations, later).await);
     }
 
+    /// Every store call of a copies-only run is refused, and it names the
+    /// plugin it stands in for.
+    #[tokio::test]
+    async fn no_store_fetch_refuses_every_store_call() {
+        use bookclerk_source::ContentSource as _;
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let source = NoStoreFetch {
+            plugin_key: "audible".into(),
+        };
+        assert_eq!(source.id(), "audible");
+        assert!(matches!(
+            source.portal_auth_mode(),
+            bookclerk_source::PortalAuthMode::Oauth
+        ));
+        assert_eq!(source.portal_brand().id, "stored-copies");
+        let scope = bookclerk_library::SourceScope::new(store, "audible", "audible");
+        assert!(source
+            .login(&scope, bookclerk_source::LoginOptions::default())
+            .await
+            .is_err());
+        assert!(source.list_accounts(&scope).await.unwrap().is_empty());
+        assert!(source
+            .scan(&scope, bookclerk_source::ScanOptions::default())
+            .await
+            .is_err());
+        let opts = bookclerk_source::FetchOptions {
+            download: bookclerk_source::DownloadOptions::default(),
+            cache_dir: tmp.path().join("cache"),
+            files_dir: tmp.path().join("files"),
+            max_cache_bytes: None,
+            cancel: None,
+            resume_dir: None,
+        };
+        let err = source
+            .fetch_title(&scope, "acct", "B00X", &opts)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("only copies stored files"),
+            "{err}"
+        );
+    }
+
+    /// One stored-copies run holds a library at a time, and gives it up
+    /// when it ends.
+    #[test]
+    fn one_stored_copies_run_holds_a_library_at_a_time() {
+        let dir = std::path::PathBuf::from("/nonexistent/stored-copies-guard");
+        let first = StoredCopiesRun::start(dir.clone()).expect("free");
+        assert!(
+            StoredCopiesRun::start(dir.clone()).is_none(),
+            "already held"
+        );
+        assert!(
+            StoredCopiesRun::start(dir.join("other")).is_some(),
+            "another library is free"
+        );
+        drop(first);
+        assert!(StoredCopiesRun::start(dir).is_some(), "given up on drop");
+    }
+
+    /// A spawned stored-copies run of a library with nothing to copy ends
+    /// and gives up its place.
+    #[tokio::test]
+    async fn a_spawned_stored_copies_run_ends_and_gives_up_its_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = bookclerk_config::Config::load(Some(tmp.path().to_path_buf()), None).unwrap();
+        let db = bookclerk_plugin_database_sqlite::open(&tmp.path().join("library.db"))
+            .await
+            .unwrap();
+        let state = Arc::new(crate::config_authority::control_plane_test_state(
+            bookclerk_library::LibraryStore::from_connection(db),
+            cfg,
+        ));
+        let files_dir = state.config.read().await.paths().files_dir.clone();
+        spawn_stored_copies(state.clone());
+        // The run starts, then ends: its place is free again.
+        let free = || {
+            !STORED_COPIES_RUNNING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&files_dir)
+        };
+        let mut seen_running = false;
+        for _ in 0..400 {
+            if !free() {
+                seen_running = true;
+            } else if seen_running {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(free(), "the run ended and gave up its place");
+    }
+
+    /// A copies-only run gives a destination that lacks an acquired
+    /// edition its copy from the destination that stores it, never asking
+    /// the store, and leaves the title acquired (#689). With no stored copy
+    /// anywhere it fails rather than download.
+    #[tokio::test]
+    async fn a_copies_only_acquire_copies_a_stored_edition_without_the_store() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut destinations = two_destinations(tmp.path());
+        // Settings that would send an ordinary acquire to the store are
+        // set aside for a copies-only run.
+        destinations.multi_destination = bookclerk_config::MultiDestinationMode::RefetchAll;
+        for item in &mut destinations.items {
+            item.options.overwrite_existing = true;
+        }
+        copies_only_destinations(&mut destinations);
+        let key = "Author/Test/Test.m4b";
+        let book = book_with(
+            &store,
+            AcquireStatus::Acquired,
+            Some(key),
+            AcquireStatus::NotAcquired,
+            None,
+            "book",
+        )
+        .await;
+        let audio = tmp.path().join("local").join(key);
+        std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
+        std::fs::write(&audio, b"stored audio").unwrap();
+        let owner = bookclerk_library::FileOwner::Edition(book.edition_id.clone());
+        store
+            .record_edition_file("local", key, &owner, bookclerk_library::FileRole::Audio)
+            .await
+            .unwrap();
+        store
+            .set_copy_stored(&book.edition_id, "local", key)
+            .await
+            .unwrap();
+        assert!(revisited(&store, &book, &destinations, chrono::Utc::now()).await);
+
+        let request = || AcquireRequest {
+            asin: book.product_id.clone(),
+            holding_id: Some(book.holding_id.clone()),
+            source: book.source.clone(),
+            account_id: book.account_id.clone(),
+            title: book.title.clone(),
+            authors: book.authors.clone(),
+            narrators: book.narrators.clone(),
+            series: book.series.clone(),
+            series_index: book.series_index.clone(),
+            options: destinations.primary_destination().options.clone(),
+            files_dir: tmp.path().join("files"),
+            cache_dir: tmp.path().join("cache"),
+            force: false,
+            write_destinations: None,
+            placement: None,
+            job_id: None,
+            temp_quota_bytes: None,
+            cancel: None,
+            call_number: None,
+            parent_call_number: None,
+            metadata: bookclerk_acquire::AcquireMetadata::default(),
+            library_copies: bookclerk_acquire::LibraryCopySource::default(),
+            destination_keys: bookclerk_acquire::DestinationKeys::default(),
+        };
+        let no_store = NoStoreFetch {
+            plugin_key: "audible".into(),
+        };
+        let result = acquire_book_indexed(&store, &destinations, request(), None, &no_store)
+            .await
+            .expect("copied from the stored copy");
+        assert_eq!(result.store_fetches, 0, "the store was never asked");
+        let Some(bookclerk_acquire::CopyResult::Stored { key: second_key }) = result
+            .copies
+            .iter()
+            .find(|copy| copy.destination.as_str() == "second")
+            .map(|copy| copy.result.clone())
+        else {
+            panic!("no copy for the second destination: {result:?}");
+        };
+        let second = tmp.path().join("second").join(&second_key);
+        assert_eq!(std::fs::read(&second).unwrap(), b"stored audio");
+        let title = store
+            .acquire_title("audible", "user-1", "us", "B00TEST")
+            .await
+            .unwrap()
+            .expect("title");
+        assert_eq!(title.status, AcquireStatus::Acquired);
+
+        // With the files gone from every destination, nothing is copied
+        // and the store is not asked either.
+        std::fs::remove_dir_all(tmp.path().join("local")).unwrap();
+        std::fs::remove_dir_all(tmp.path().join("second")).unwrap();
+        store
+            .lose_copies(
+                "local",
+                &[key.into()],
+                bookclerk_config::MissingFileAction::MarkMissing,
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+        store
+            .lose_copies(
+                "second",
+                std::slice::from_ref(&second_key),
+                bookclerk_config::MissingFileAction::MarkMissing,
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            acquire_book_indexed(&store, &destinations, request(), None, &no_store)
+                .await
+                .is_err(),
+            "no copy to make, and no store to ask"
+        );
+    }
+
     /// An edition acquired before copies were recorded gets its copies from
     /// its audio file rows, so it is visited only for a destination without
     /// its files.
@@ -3028,21 +3424,25 @@ mod tests {
             force: false,
             pdf_only: true,
             paced: false,
+            copies_only: false,
         };
         let forced_pdf = AcquireMode {
             force: true,
             pdf_only: true,
             paced: false,
+            copies_only: false,
         };
         let forced = AcquireMode {
             force: true,
             pdf_only: false,
             paced: false,
+            copies_only: false,
         };
         let plain = AcquireMode {
             force: false,
             pdf_only: false,
             paced: false,
+            copies_only: false,
         };
         assert!(!acquire_mode_includes(&done, pdf_only, true, true));
         assert!(acquire_mode_includes(&done, forced_pdf, true, true));

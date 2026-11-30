@@ -86,6 +86,9 @@ a later change supersedes one, its **Status** says so.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
+- [Copy sources](copy-sources.md): every copy into storage goes through
+  the receiver's acquire, and an offer carries the whole edition in
+  playing order.
 
 ## Adding a record
 
