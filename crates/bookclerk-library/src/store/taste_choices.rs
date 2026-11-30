@@ -433,49 +433,53 @@ impl LibraryStore {
             choice.importance = importance;
         }
         let operation_id = format!("taste-axis-choice-{}", uuid::Uuid::new_v4());
+        // A choice moves the subject's input revision with it: a feed
+        // ranked by the choices before it is then seen as such, and a
+        // ranking that started before it does not store its feed.
+        let bump = || {
+            super::taste_inputs::taste_input_bump(super::taste_inputs::TasteInputKey::Subject(&key))
+        };
         if choice.name.is_none() && choice.importance == TasteImportance::Usual {
-            self.execute_host_batch(batch::request(
-                &operation_id,
-                vec![batch::exec(
-                    "DELETE FROM discover_taste_axis_choices WHERE subject_key = ? AND axis_id = ?",
-                    vec![batch::text(&key), batch::text(axis_id.as_str())],
-                )],
-            ))
-            .await?;
+            let mut statements = vec![batch::exec(
+                "DELETE FROM discover_taste_axis_choices WHERE subject_key = ? AND axis_id = ?",
+                vec![batch::text(&key), batch::text(axis_id.as_str())],
+            )];
+            statements.extend(bump());
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
             return Ok(None);
         }
         if existing.is_none() {
             self.make_room_for_axis_choice(&key, current).await?;
         }
         let now = now_str();
-        self.execute_host_batch(batch::request(
-            &operation_id,
-            vec![
-                batch::exec(
-                    "UPDATE discover_taste_axis_choices SET name = ?, importance = ?, \
+        let mut statements = vec![
+            batch::exec(
+                "UPDATE discover_taste_axis_choices SET name = ?, importance = ?, \
                      updated_at = ? WHERE subject_key = ? AND axis_id = ?",
-                    vec![
-                        batch::text_opt(choice.name.as_deref()),
-                        batch::text(choice.importance.as_str()),
-                        batch::text(&now),
-                        batch::text(&key),
-                        batch::text(axis_id.as_str()),
-                    ],
-                ),
-                batch::exec(
-                    "INSERT OR IGNORE INTO discover_taste_axis_choices \
+                vec![
+                    batch::text_opt(choice.name.as_deref()),
+                    batch::text(choice.importance.as_str()),
+                    batch::text(&now),
+                    batch::text(&key),
+                    batch::text(axis_id.as_str()),
+                ],
+            ),
+            batch::exec(
+                "INSERT OR IGNORE INTO discover_taste_axis_choices \
                      (subject_key, axis_id, name, importance, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    vec![
-                        batch::text(&key),
-                        batch::text(axis_id.as_str()),
-                        batch::text_opt(choice.name.as_deref()),
-                        batch::text(choice.importance.as_str()),
-                        batch::text(&now),
-                    ],
-                ),
-            ],
-        ))
-        .await?;
+                vec![
+                    batch::text(&key),
+                    batch::text(axis_id.as_str()),
+                    batch::text_opt(choice.name.as_deref()),
+                    batch::text(choice.importance.as_str()),
+                    batch::text(&now),
+                ],
+            ),
+        ];
+        statements.extend(bump());
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
         Ok(Some(choice))
     }
 

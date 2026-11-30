@@ -7326,9 +7326,9 @@ pub use destination_objects::{
     ChangedObject, DestinationFeed, FeedState, LostCopies, SeenObject, OBJECT_TOMBSTONE_DAYS,
 };
 pub use discover::{
-    CandidateRef, DiscoverSubject, SeedScope, StoreCallHit, StoredCandidate, StoredDiscoverTaste,
-    StoredFeed, TasteBase, TasteGeneration, TasteInputDigest, TasteInputFence, TastePublication,
-    TastePublished, TasteRevision,
+    CandidateRef, DiscoverSubject, FeedGuard, SeedScope, StoreCallHit, StoredCandidate,
+    StoredDiscoverTaste, StoredFeed, TasteBase, TasteGeneration, TasteInputDigest, TasteInputFence,
+    TastePublication, TastePublished, TasteRevision,
 };
 pub use edition_copies::{
     copy_retry_delay, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,

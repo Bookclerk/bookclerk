@@ -1628,13 +1628,27 @@ pub struct RankReport {
     /// Bytes of the stored feed as the database counts it (an escaped JSON
     /// string), at most the 192 KiB stored-feed budget.
     pub stored_bytes: usize,
+    /// Whether the feed was stored. `false` when every ranking tried was
+    /// overtaken by a choice, a rating, a wish, a visibility change or a
+    /// newer taste before it could be stored: the stored feed is as it
+    /// was, and the next read or event ranks again.
+    pub stored: bool,
 }
+
+/// Most rankings one call makes when what a ranking read moves under it.
+const FEED_RANK_ATTEMPTS: u32 = 3;
 
 /// Ranks one subject's stored candidates into shelves and stores the feed.
 ///
 /// No storefront is called (`include_purchase_hints` is ignored: cards fetch
 /// live prices when they scroll into view). Owned titles are filtered again,
 /// so a title bought since the fetch drops out.
+///
+/// A ranking overtaken while it ran (a choice, a rating, a wish, a
+/// visibility change or a newer taste) does not store its feed: it would
+/// be older than what a ranking started since has stored or will store.
+/// It is run again, three times at most; [`RankReport::stored`] says
+/// whether one was stored.
 ///
 /// # Arguments
 ///
@@ -1647,6 +1661,29 @@ pub struct RankReport {
 ///
 /// Returns the library read or write error.
 pub async fn rank_subject_feed(
+    library: &LibraryStore,
+    registry: &SourceRegistry,
+    subject: &DiscoverSubject,
+    opts: &RecommendOptions,
+) -> Result<RankReport> {
+    let mut attempt = 1;
+    loop {
+        let report = rank_feed_once(library, registry, subject, opts).await?;
+        if report.stored || attempt >= FEED_RANK_ATTEMPTS {
+            return Ok(report);
+        }
+        attempt += 1;
+    }
+}
+
+/// One ranking of [`rank_subject_feed`]: the feed is stored only while
+/// the input revisions read before the taste, and the taste ranked by,
+/// still stand ([`LibraryStore::put_discover_feed_if_current`]).
+///
+/// # Errors
+///
+/// Returns the library read or write error.
+async fn rank_feed_once(
     library: &LibraryStore,
     registry: &SourceRegistry,
     subject: &DiscoverSubject,
@@ -1705,11 +1742,18 @@ pub async fn rank_subject_feed(
     let json = encode_stored_feed(&mut feed, &pool, Some(&scored), STORED_FEED_MAX_BYTES).map_err(
         |e| crate::error::DiscoverError::message(format!("encode the discover feed: {e}")),
     )?;
-    library
-        .put_discover_feed(subject, &json, scope, newest)
-        .await?;
+    // A ranking always names its taste and the revisions it read at.
+    let written = match scored.guard() {
+        Some(guard) => {
+            library
+                .put_discover_feed_if_current(subject, &json, scope, newest, &guard)
+                .await?
+        }
+        None => false,
+    };
     let stored_bytes = serde_json::to_string(&json).map_or(json.len(), |escaped| escaped.len());
     Ok(RankReport {
+        stored: written,
         scope,
         shelves: feed.shelves.len(),
         candidates: stored.len(),
@@ -2169,7 +2213,7 @@ async fn ranking_taste(
                 |taste: &StoredTaste| !opts.embeddings_enabled || taste.serves(&opts.vectors.space);
             if let Some(taste) = StoredTaste::read(&row).filter(serves) {
                 let choices = library.taste_choices(subject).await?;
-                let scored = ScoringContext::of(Some(row.revision), &choices);
+                let scored = ScoringContext::of(Some(row.revision), &choices).read_at(fenced_at);
                 return Ok((row.seed_scope, weighed(taste, &choices), scored));
             }
         }
@@ -2182,7 +2226,7 @@ async fn ranking_taste(
     // After the build, which can take a while: the choices as they are
     // when the ranking starts.
     let choices = library.taste_choices(subject).await?;
-    let scored = ScoringContext::of(Some(revision), &choices);
+    let scored = ScoringContext::of(Some(revision), &choices).read_at(fenced_at);
     Ok((taste.scope, weighed(stored, &choices), scored))
 }
 
@@ -2220,6 +2264,73 @@ async fn held_among(
         isbns: held.isbns.into_iter().collect(),
         products: held.product_ids.into_iter().collect(),
     })
+}
+
+/// How a stored feed stands against what it would be ranked by now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedStanding {
+    /// Ranked by the subject's taste, choices, evidence and visibility
+    /// rules as they are, under this release's policy.
+    Current,
+    /// Ranked by an earlier taste, earlier choices, earlier evidence or an
+    /// earlier release's policy: still theirs to see, and to be ranked
+    /// again.
+    Outdated,
+    /// Ranked before a visibility rule or a membership changed, or by
+    /// nothing that says when: it may hold what the subject may no longer
+    /// see, in a card or in a reason, so it is not shown, and is ranked
+    /// again.
+    Withheld,
+}
+
+impl FeedStanding {
+    /// How a feed scored by `scored` stands, with the subject's taste
+    /// input revisions at `now` and their active taste at `profile`.
+    ///
+    /// The catalog's revisions are not compared: a scan moves them many
+    /// times a second, the next ranking builds the taste again when they
+    /// moved, and what a card shows of the catalog is read when the feed
+    /// is.
+    #[must_use]
+    pub fn of(
+        scored: Option<&ScoringContext>,
+        now: &bookclerk_library::TasteInputFence,
+        profile: Option<bookclerk_library::TasteRevision>,
+    ) -> Self {
+        let Some((scored, at)) = scored.and_then(|scored| Some((scored, scored.inputs?))) else {
+            return Self::Withheld;
+        };
+        if at.scope != now.scope {
+            return Self::Withheld;
+        }
+        let same_taste =
+            scored.profile_revision == profile.map(bookclerk_library::TasteRevision::get);
+        if at.same_decisions(now)
+            && same_taste
+            && scored.ranking_policy == crate::RANKING_POLICY_VERSION
+        {
+            Self::Current
+        } else {
+            Self::Outdated
+        }
+    }
+}
+
+/// How `feed` stands now ([`FeedStanding`]): two small reads, made on
+/// each read of a feed, so a feed ranked before a change is seen as such
+/// whether or not the event that should have ranked it again arrived.
+///
+/// # Errors
+///
+/// Returns the library read error; the caller then shows no feed.
+pub async fn feed_standing(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    feed: &StoredSubjectFeed,
+) -> Result<FeedStanding> {
+    let now = library.taste_input_fence(subject).await?;
+    let profile = library.discover_taste_revision(subject).await?;
+    Ok(FeedStanding::of(feed.scored.as_ref(), &now, profile))
 }
 
 /// One subject's stored feed, ready for the page.
@@ -3857,8 +3968,15 @@ mod tests {
         assert!(first.axes.iter().all(|axis| axis.importance == 1.0));
         assert_eq!(scored.ranking_policy, RANKING_POLICY_VERSION);
         assert_eq!(
-            scored,
+            ScoringContext {
+                inputs: None,
+                ..scored.clone()
+            },
             ScoringContext::of(Some(TasteRevision::new(1)), &Default::default())
+        );
+        assert_eq!(
+            scored.inputs,
+            Some(library.taste_input_fence(&subject).await.unwrap())
         );
 
         // "More" on one axis changes that axis alone. The stored profile
@@ -3882,9 +4000,11 @@ mod tests {
             .unwrap();
         let (_, weighed, chosen) = ranking_taste(&library, &subject, &opts).await.unwrap();
         let weighed = weighed.profile.unwrap();
-        // The same stored taste, scored by other choices.
-        assert_eq!(chosen.profile_revision, scored.profile_revision);
+        // The same profile, published again (a choice moves the subject's
+        // input revision) and scored by other choices.
+        assert!(chosen.profile_revision > scored.profile_revision);
         assert_ne!(chosen.choices_revision, scored.choices_revision);
+        assert_ne!(chosen.inputs, scored.inputs);
         assert_eq!(weighed.revision, first.revision);
         assert_eq!(weighed.axes[1].importance, 1.5);
         assert_eq!(weighed.axes[0].importance, 1.0);
@@ -3913,7 +4033,10 @@ mod tests {
         let rebuilt = rebuilt.profile.unwrap();
         assert_ne!(rebuilt.revision, first.revision);
         // Another stored taste, the same axis choices.
-        assert_eq!(again.profile_revision, Some(2));
+        assert_eq!(
+            again.profile_revision,
+            chosen.profile_revision.map(|revision| revision + 1)
+        );
         assert_eq!(again.choices_revision, chosen.choices_revision);
         let works: Vec<&str> = rebuilt
             .axes
@@ -4469,7 +4592,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(revision().await, expected, "someone else's choice");
-        // Nor is how much an axis counts: that is scored, not built.
+        // The taste records the revisions it was activated at.
         assert_eq!(
             library
                 .get_discover_taste(&subject)
@@ -4479,6 +4602,173 @@ mod tests {
                 .input_fence,
             Some(library.taste_input_fence(&subject).await.unwrap())
         );
+    }
+
+    /// A stored feed is told current, outdated or withheld from what it
+    /// recorded, on every read and with no event: after each kind of
+    /// change it is seen as ranked before it, a change to what the person
+    /// may see withholds it, and a ranking makes it current again.
+    #[tokio::test]
+    async fn a_feed_ranked_before_a_change_is_seen_as_such() {
+        let (library, reader, opts, works) = finished_shelf().await;
+        let subject = DiscoverSubject::User(reader.id);
+        let registry = SourceRegistry::new();
+        let standing = || async {
+            let feed = stored_subject_feed_state(&library, &subject)
+                .await
+                .unwrap()
+                .unwrap();
+            feed_standing(&library, &subject, &feed).await.unwrap()
+        };
+        let rank = || async {
+            let report = rank_subject_feed(&library, &registry, &subject, &opts)
+                .await
+                .unwrap();
+            assert!(report.stored);
+        };
+        rank().await;
+        assert_eq!(standing().await, FeedStanding::Current);
+
+        // A choice, a rating, a wish and how much an axis counts.
+        Decision::LeaveOut
+            .make(&library, reader.id, &subject, &works)
+            .await;
+        assert_eq!(standing().await, FeedStanding::Outdated, "a work left out");
+        rank().await;
+        assert_eq!(standing().await, FeedStanding::Current);
+        rate_low(&library, reader.id, &works[1]).await;
+        assert_eq!(standing().await, FeedStanding::Outdated, "a rating");
+        rank().await;
+        wish_for(&library, "Dragon Rider", "B0WISH0001").await;
+        assert_eq!(standing().await, FeedStanding::Outdated, "a wish");
+        rank().await;
+        let axis = bookclerk_library::TasteAxisId::parse("ax_dragons").unwrap();
+        library
+            .set_taste_axis_choice(
+                &subject,
+                &axis,
+                bookclerk_library::TasteAxisChange {
+                    importance: Some(bookclerk_library::TasteImportance::Less),
+                    ..Default::default()
+                },
+                std::slice::from_ref(&axis),
+            )
+            .await
+            .unwrap();
+        assert_eq!(standing().await, FeedStanding::Outdated, "an importance");
+        rank().await;
+        assert_eq!(standing().await, FeedStanding::Current);
+
+        // What they may see: the feed is not shown until it is ranked
+        // again, whatever it holds.
+        Decision::Hide
+            .make(&library, reader.id, &subject, &works)
+            .await;
+        assert_eq!(standing().await, FeedStanding::Withheld, "a scope");
+        rank().await;
+        assert_eq!(standing().await, FeedStanding::Current);
+
+        // The catalog moving does not outdate a feed by itself; the taste
+        // built again from it does.
+        describe(&library, &works[4], "A dragon counts its gold.").await;
+        assert_eq!(standing().await, FeedStanding::Current, "metadata");
+        refresh_subject_taste(&library, &subject, &opts)
+            .await
+            .unwrap();
+        assert_eq!(standing().await, FeedStanding::Outdated, "a newer taste");
+        rank().await;
+        assert_eq!(standing().await, FeedStanding::Current);
+
+        // Another release's policy, and a feed that says nothing of when
+        // it was ranked.
+        let feed = stored_subject_feed_state(&library, &subject)
+            .await
+            .unwrap()
+            .unwrap();
+        let scored = feed.scored.unwrap();
+        let now = library.taste_input_fence(&subject).await.unwrap();
+        let profile = library.discover_taste_revision(&subject).await.unwrap();
+        assert_eq!(
+            FeedStanding::of(Some(&scored), &now, profile),
+            FeedStanding::Current
+        );
+        let earlier_policy = ScoringContext {
+            ranking_policy: scored.ranking_policy + 1,
+            ..scored.clone()
+        };
+        assert_eq!(
+            FeedStanding::of(Some(&earlier_policy), &now, profile),
+            FeedStanding::Outdated
+        );
+        assert_eq!(
+            FeedStanding::of(Some(&scored), &now, None),
+            FeedStanding::Outdated,
+            "the taste is gone"
+        );
+        let undated = ScoringContext {
+            inputs: None,
+            ..scored
+        };
+        assert_eq!(
+            FeedStanding::of(Some(&undated), &now, profile),
+            FeedStanding::Withheld
+        );
+        assert_eq!(
+            FeedStanding::of(None, &now, profile),
+            FeedStanding::Withheld
+        );
+    }
+
+    /// A ranking that started before a change and finishes after the
+    /// ranking that followed the change does not store its feed over the
+    /// newer one, whichever change it was.
+    #[tokio::test]
+    async fn an_older_ranking_that_finishes_last_stores_nothing() {
+        let (library, reader, opts, works) = finished_shelf().await;
+        let subject = DiscoverSubject::User(reader.id);
+        let registry = SourceRegistry::new();
+        for (step, decision) in [Decision::LeaveOut, Decision::RateLow, Decision::Hide]
+            .into_iter()
+            .enumerate()
+        {
+            // The older ranking reads its taste and context.
+            let (scope, _, older) = ranking_taste(&library, &subject, &opts).await.unwrap();
+            // The change, and the ranking that follows it, stored.
+            match decision {
+                Decision::RateLow => rate_low(&library, reader.id, &works[step + 1]).await,
+                Decision::LeaveOut | Decision::Hide | Decision::LibraryOff => {
+                    decision.make(&library, reader.id, &subject, &works).await;
+                }
+            }
+            let report = rank_subject_feed(&library, &registry, &subject, &opts)
+                .await
+                .unwrap();
+            assert!(report.stored, "step {step}");
+            let newer = library.get_discover_feed(&subject).await.unwrap().unwrap();
+            // The older one finishes last.
+            let stored = library
+                .put_discover_feed_if_current(
+                    &subject,
+                    "{\"older\":true}",
+                    scope,
+                    None,
+                    &older.guard().unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(!stored, "step {step}");
+            let kept = library.get_discover_feed(&subject).await.unwrap().unwrap();
+            assert_eq!(kept.feed_json, newer.feed_json, "step {step}");
+            let feed = stored_subject_feed_state(&library, &subject)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                feed_standing(&library, &subject, &feed).await.unwrap(),
+                FeedStanding::Current,
+                "step {step}"
+            );
+        }
     }
 
     /// The digest names everything a build consumes: who narrates and who

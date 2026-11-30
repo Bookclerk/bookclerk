@@ -71,6 +71,12 @@ pub struct ScoringContext {
     /// The ranking policy version the scores follow
     /// ([`crate::RANKING_POLICY_VERSION`]).
     pub ranking_policy: u32,
+    /// The taste input revisions read before the ranking read anything
+    /// else: the choices, the visibility rules and the evidence it ranked
+    /// under are at least this new. `None` for a feed stored before feeds
+    /// recorded it, which cannot be told current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<bookclerk_library::TasteInputFence>,
 }
 
 impl ScoringContext {
@@ -104,7 +110,28 @@ impl ScoringContext {
             profile_revision: profile_revision.map(bookclerk_library::TasteRevision::get),
             choices_revision,
             ranking_policy: crate::RANKING_POLICY_VERSION,
+            inputs: None,
         }
+    }
+
+    /// This context, of a ranking that read the taste input revisions as
+    /// `inputs` before it read anything else.
+    #[must_use]
+    pub fn read_at(self, inputs: bookclerk_library::TasteInputFence) -> Self {
+        Self {
+            inputs: Some(inputs),
+            ..self
+        }
+    }
+
+    /// The guard a feed with this context is stored under; `None` when
+    /// the context names no taste or no input revisions.
+    #[must_use]
+    pub fn guard(&self) -> Option<bookclerk_library::FeedGuard> {
+        Some(bookclerk_library::FeedGuard {
+            inputs: self.inputs?,
+            profile: bookclerk_library::TasteRevision::new(self.profile_revision?),
+        })
     }
 }
 

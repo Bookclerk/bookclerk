@@ -42,8 +42,8 @@ use crate::error::Result;
 /// One counter of what tastes are built from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TasteInputKey<'a> {
-    /// One subject's taste choices (works left out, the library setting),
-    /// by subject key.
+    /// One subject's taste choices (works left out, the library setting,
+    /// what an axis is called and how much it counts), by subject key.
     Subject(&'a str),
     /// What patrons may see: a visibility rule or a membership changed.
     Scope,
@@ -69,7 +69,9 @@ impl TasteInputKey<'_> {
 }
 
 /// The input revisions a taste was built or activated at.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct TasteInputFence {
     /// The subject's own taste choices.
     pub subject: i64,

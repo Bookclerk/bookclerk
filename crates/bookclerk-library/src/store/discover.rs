@@ -433,6 +433,17 @@ impl TasteRevision {
     }
 }
 
+/// What a ranking read before it started, which must still stand when
+/// its feed is stored ([`LibraryStore::put_discover_feed_if_current`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeedGuard {
+    /// The taste input revisions read before the taste; the decision
+    /// counters (choices, scope, evidence) are the ones checked.
+    pub inputs: TasteInputFence,
+    /// The revision of the taste the feed was ranked by.
+    pub profile: TasteRevision,
+}
+
 /// The taste a builder read when it started, which its publication must
 /// still replace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1717,37 +1728,7 @@ impl LibraryStore {
         candidates_fetched_at: Option<DateTime<Utc>>,
     ) -> Result<()> {
         let key = subject.key();
-        let width = crate::control_plane::chunk_bytes(self.db_capabilities());
-        let (inline, version, parts) = if feed_json.len() <= width {
-            (feed_json.to_string(), None, None)
-        } else {
-            let version = uuid::Uuid::new_v4().simple().to_string();
-            let pieces = crate::control_plane::cut_text(feed_json, width);
-            let mut batches = WriteBatches::new(self.db_capabilities(), "discover feed piece");
-            let mut full = Vec::new();
-            let mut count = 0_i64;
-            for (seq, body) in (0_i64..).zip(pieces) {
-                count = seq + 1;
-                let insert = batch::exec(
-                    "INSERT INTO discover_feed_parts (subject_key, version, seq, body) \
-                     VALUES (?, ?, ?, ?)",
-                    vec![
-                        batch::text(&key),
-                        batch::text(&version),
-                        batch::int(seq),
-                        batch::text(body),
-                    ],
-                );
-                full.extend(batches.push(insert)?);
-            }
-            full.extend(batches.finish());
-            for statements in full {
-                let operation_id = format!("discover-feed-parts-{}", uuid::Uuid::new_v4());
-                self.execute_host_batch(batch::request(&operation_id, statements))
-                    .await?;
-            }
-            (String::new(), Some(version), Some(count))
-        };
+        let (inline, version, parts) = self.stage_feed_pieces(&key, feed_json).await?;
         let row = discover_feeds::ActiveModel {
             id: NotSet,
             subject_key: Set(key.clone()),
@@ -1773,6 +1754,172 @@ impl LibraryStore {
         self.exec_bumped(upsert, LiveTopic::Discover, Bump::Always)
             .await?;
         self.drop_unnamed_feed_parts(&key).await
+    }
+
+    /// Writes the pieces of a feed wider than one piece the database
+    /// plugin carries, under a new version no row names yet.
+    ///
+    /// # Returns
+    ///
+    /// What the subject's `discover_feeds` row is to hold: the feed whole
+    /// with no version, or an empty text with the version and the count
+    /// of its pieces.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn stage_feed_pieces(
+        &self,
+        key: &str,
+        feed_json: &str,
+    ) -> Result<(String, Option<String>, Option<i64>)> {
+        let width = crate::control_plane::chunk_bytes(self.db_capabilities());
+        if feed_json.len() <= width {
+            return Ok((feed_json.to_string(), None, None));
+        }
+        let version = uuid::Uuid::new_v4().simple().to_string();
+        let pieces = crate::control_plane::cut_text(feed_json, width);
+        let mut batches = WriteBatches::new(self.db_capabilities(), "discover feed piece");
+        let mut full = Vec::new();
+        let mut count = 0_i64;
+        for (seq, body) in (0_i64..).zip(pieces) {
+            count = seq + 1;
+            let insert = batch::exec(
+                "INSERT INTO discover_feed_parts (subject_key, version, seq, body) \
+                 VALUES (?, ?, ?, ?)",
+                vec![
+                    batch::text(key),
+                    batch::text(&version),
+                    batch::int(seq),
+                    batch::text(body),
+                ],
+            );
+            full.extend(batches.push(insert)?);
+        }
+        full.extend(batches.finish());
+        for statements in full {
+            let operation_id = format!("discover-feed-parts-{}", uuid::Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+        }
+        Ok((String::new(), Some(version), Some(count)))
+    }
+
+    /// Stores one subject's ranked feed only while what it was ranked by
+    /// still stands: the decision counters of the subject's taste inputs
+    /// read as `guard.inputs` has them, and the subject's active taste is
+    /// the one at `guard.profile`. Both are checked in the statements
+    /// that write the row, so a ranking that started before a choice, a
+    /// rating, a wish, a visibility change or a newer taste cannot store
+    /// its feed over one ranked after it, whichever finishes last.
+    ///
+    /// The feed is cut into pieces as [`Self::put_discover_feed`] cuts
+    /// it; the pieces of a refused feed are dropped again.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject` - Whose feed it is.
+    /// * `feed_json` - The feed, before hidden shelves are filtered out.
+    /// * `scope` - Seeds it was ranked from.
+    /// * `candidates_fetched_at` - Newest candidate fetch it used, when any.
+    /// * `guard` - What the ranking read before it started.
+    ///
+    /// # Returns
+    ///
+    /// Whether the feed was stored. `false` leaves the stored feed as it
+    /// was: the caller ranks again.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn put_discover_feed_if_current(
+        &self,
+        subject: &DiscoverSubject,
+        feed_json: &str,
+        scope: SeedScope,
+        candidates_fetched_at: Option<DateTime<Utc>>,
+        guard: &FeedGuard,
+    ) -> Result<bool> {
+        let key = subject.key();
+        let (inline, version, parts) = self.stage_feed_pieces(&key, feed_json).await?;
+        let (stand, stand_binds) = super::taste_inputs::decisions_stand(&key, &guard.inputs);
+        let current = format!(
+            "{stand} AND EXISTS (SELECT 1 FROM discover_tastes \
+             WHERE subject_key = ? AND revision = ?)"
+        );
+        let current_binds = || {
+            let mut binds = stand_binds.clone();
+            binds.push(batch::text(&key));
+            binds.push(batch::int(guard.profile.get()));
+            binds
+        };
+        let fetched = candidates_fetched_at.map(|at| at.to_rfc3339());
+        let now = now_str();
+        let values = || {
+            vec![
+                batch::text(&inline),
+                batch::text(scope.as_str()),
+                batch::text_opt(fetched.as_deref()),
+                batch::text(&now),
+                batch::text_opt(version.as_deref()),
+                batch::int_opt(parts),
+            ]
+        };
+        let mut insert = vec![batch::text(&key)];
+        insert.extend(values());
+        insert.extend(current_binds());
+        let mut update = values();
+        update.push(batch::text(&key));
+        update.extend(current_binds());
+        // The row is created when there is none, then written: the
+        // second statement counts 1 exactly when the feed is stored.
+        let statements = vec![
+            batch::exec(
+                &format!(
+                    "INSERT OR IGNORE INTO discover_feeds (subject_key, feed_json, seed_scope, \
+                     candidates_fetched_at, computed_at, feed_version, feed_parts) \
+                     SELECT ?, ?, ?, ?, ?, ?, ? WHERE {current}"
+                ),
+                insert,
+            ),
+            batch::exec(
+                &format!(
+                    "UPDATE discover_feeds SET feed_json = ?, seed_scope = ?, \
+                     candidates_fetched_at = ?, computed_at = ?, feed_version = ?, \
+                     feed_parts = ? WHERE subject_key = ? AND {current}"
+                ),
+                update,
+            ),
+            crate::control_plane::bump(LiveTopic::Discover),
+        ];
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("discover-feed-{}", uuid::Uuid::new_v4()),
+                statements,
+            ))
+            .await?;
+        // Also drops the pieces of a feed that was refused.
+        self.drop_unnamed_feed_parts(&key).await?;
+        Ok(batch::rows_affected(&reply, 1) == 1)
+    }
+
+    /// The revision of `subject`'s active taste, without reading the
+    /// taste; `None` when they have none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn discover_taste_revision(
+        &self,
+        subject: &DiscoverSubject,
+    ) -> Result<Option<TasteRevision>> {
+        let revision = discover_tastes::Entity::find()
+            .filter(discover_tastes::Column::SubjectKey.eq(subject.key()))
+            .into_column::<i64, _>(discover_tastes::Column::Revision)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(revision.map(TasteRevision))
     }
 
     /// Drops `subject_key`'s feed pieces its `discover_feeds` row does not
@@ -3340,6 +3487,129 @@ mod tests {
         TastePublication {
             built_at: store.taste_input_fence(subject).await.unwrap(),
             ..publication(taste_json, None, digest)
+        }
+    }
+
+    /// A feed is stored only while what it was ranked by stands: a
+    /// ranking that read its inputs before a decision, or ranked by a
+    /// taste since replaced, does not store over a newer one, and its
+    /// pieces are dropped.
+    #[tokio::test]
+    async fn a_feed_ranked_before_a_change_is_not_stored_under_every_profile() {
+        use super::super::taste_inputs::TasteInputKey;
+        use crate::test_support::{sqlite, Profile};
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let alice = DiscoverSubject::User(1);
+            let guard = |inputs: TasteInputFence, profile: i64| FeedGuard {
+                inputs,
+                profile: TasteRevision(profile),
+            };
+            let put = |json: &'static str, guard: FeedGuard| {
+                let store = &store;
+                let alice = &alice;
+                async move {
+                    store
+                        .put_discover_feed_if_current(alice, json, SeedScope::Own, None, &guard)
+                        .await
+                        .unwrap()
+                }
+            };
+            let stored = || async {
+                store
+                    .get_discover_feed(&alice)
+                    .await
+                    .unwrap()
+                    .map(|feed| feed.feed_json)
+            };
+            let start = store.taste_input_fence(&alice).await.unwrap();
+            assert_eq!(store.discover_taste_revision(&alice).await.unwrap(), None);
+            // No taste at all: nothing it could have been ranked by.
+            assert!(!put("{\"n\":0}", guard(start, 1)).await, "{name}");
+            assert_eq!(stored().await, None, "{name}");
+
+            let _ = publish(&store, &alice, TasteBase::Absent, "{\"v\":1}", None).await;
+            assert_eq!(
+                store.discover_taste_revision(&alice).await.unwrap(),
+                Some(TasteRevision(1)),
+                "{name}"
+            );
+            // The first feed creates the row; the next replaces it.
+            assert!(put("{\"n\":1}", guard(start, 1)).await, "{name}");
+            assert!(put("{\"n\":2}", guard(start, 1)).await, "{name}");
+            assert_eq!(stored().await.as_deref(), Some("{\"n\":2}"), "{name}");
+
+            // Each decision counter refuses a ranking from before it, and
+            // lets one from after it through; a catalog counter does not.
+            let alice_key = alice.key();
+            let mut at = start;
+            for key in [
+                TasteInputKey::Subject(&alice_key),
+                TasteInputKey::Scope,
+                TasteInputKey::Evidence,
+            ] {
+                store.bump_taste_inputs(key).await.unwrap();
+                assert!(!put("{\"old\":1}", guard(at, 1)).await, "{name} {key:?}");
+                assert_eq!(stored().await.as_deref(), Some("{\"n\":2}"), "{name}");
+                at = store.taste_input_fence(&alice).await.unwrap();
+                assert!(put("{\"n\":2}", guard(at, 1)).await, "{name} {key:?}");
+            }
+            store
+                .bump_taste_inputs(TasteInputKey::Catalog)
+                .await
+                .unwrap();
+            assert!(put("{\"n\":3}", guard(at, 1)).await, "{name}");
+            // Someone else's choice is not this subject's.
+            store
+                .bump_taste_inputs(TasteInputKey::Subject("user:2"))
+                .await
+                .unwrap();
+            assert!(put("{\"n\":3}", guard(at, 1)).await, "{name}");
+
+            // A newer taste: the ranking by the older one finishes last
+            // and is refused, wide feed and all.
+            let base = base_of(&store, &alice).await;
+            let _ = publish(&store, &alice, base, "{\"v\":2}", None).await;
+            let at = store.taste_input_fence(&alice).await.unwrap();
+            assert!(put("{\"n\":4}", guard(at, 2)).await, "{name}");
+            let wide = "w".repeat(300_000);
+            assert!(
+                !store
+                    .put_discover_feed_if_current(
+                        &alice,
+                        &wide,
+                        SeedScope::Own,
+                        None,
+                        &guard(at, 1)
+                    )
+                    .await
+                    .unwrap(),
+                "{name}"
+            );
+            assert_eq!(stored().await.as_deref(), Some("{\"n\":4}"), "{name}");
+            assert_eq!(
+                discover_feed_parts::Entity::find()
+                    .count(store.db())
+                    .await
+                    .unwrap(),
+                0,
+                "{name}: the refused feed's pieces are dropped"
+            );
+            assert!(
+                store
+                    .put_discover_feed_if_current(
+                        &alice,
+                        &wide,
+                        SeedScope::Own,
+                        None,
+                        &guard(at, 2)
+                    )
+                    .await
+                    .unwrap(),
+                "{name}"
+            );
+            assert_eq!(stored().await.as_deref(), Some(wide.as_str()), "{name}");
         }
     }
 

@@ -665,6 +665,21 @@ pub async fn run_discover_feed(
     if forget_if_removed(&library, &subject).await? {
         return Ok(format!("subject={} removed", subject.key()));
     }
+    if !report.stored {
+        // Every ranking was overtaken by a change. The stored feed is as
+        // it was, and reads as ranked before the change, so the next read
+        // or event ranks again.
+        info!(
+            subject = %subject.key(),
+            passes,
+            "discover feed not stored: what it was ranked by kept changing"
+        );
+        return Ok(format!(
+            "subject={} scope={} overtaken passes={passes} vectors={ranked_with}",
+            subject.key(),
+            report.scope.as_str(),
+        ));
+    }
     info!(
         subject = %subject.key(),
         scope = report.scope.as_str(),
@@ -780,6 +795,53 @@ pub fn refresh_needed(
         }
         Some(_) => FeedRefresh::None,
     }
+}
+
+/// What a read of a subject's stored feed should queue, and whether the
+/// feed may be shown.
+///
+/// Beside [`refresh_needed`], the feed is compared with what it would be
+/// ranked by now ([`bookclerk_discover::feed_standing`]): one ranked by an
+/// earlier taste, earlier choices, earlier evidence or an earlier
+/// release's policy is ranked again, and one ranked before a visibility
+/// rule or a membership changed is ranked again and not shown meanwhile.
+/// The comparison is made on every read, so it does not depend on the
+/// event for the change having arrived.
+///
+/// # Errors
+///
+/// Returns the library read error: the caller then shows no feed.
+pub async fn feed_read_plan(
+    library: &bookclerk_library::LibraryStore,
+    subject: &DiscoverSubject,
+    feed: Option<&bookclerk_discover::StoredSubjectFeed>,
+    newest_candidates: Option<chrono::DateTime<Utc>>,
+    now: chrono::DateTime<Utc>,
+) -> anyhow::Result<(FeedRefresh, bool)> {
+    let refresh = refresh_needed(feed, newest_candidates, now);
+    let Some(feed) = feed else {
+        return Ok((refresh, false));
+    };
+    let standing = bookclerk_discover::feed_standing(library, subject, feed).await?;
+    Ok(read_plan(refresh, standing))
+}
+
+/// [`feed_read_plan`] for a stored feed that stands as `standing`.
+fn read_plan(
+    refresh: FeedRefresh,
+    standing: bookclerk_discover::FeedStanding,
+) -> (FeedRefresh, bool) {
+    use bookclerk_discover::FeedStanding;
+    let (current, shown) = match standing {
+        FeedStanding::Current => (true, true),
+        FeedStanding::Outdated => (false, true),
+        FeedStanding::Withheld => (false, false),
+    };
+    let refresh = match refresh {
+        FeedRefresh::None if !current => FeedRefresh::Rank,
+        FeedRefresh::None | FeedRefresh::Rank | FeedRefresh::Fetch => refresh,
+    };
+    (refresh, shown)
 }
 
 /// Queues whatever [`refresh_needed`] asks for, logging (not failing) on error.
@@ -988,6 +1050,65 @@ mod tests {
             refresh_needed(Some(&feed(Some(fresh))), Some(fresh), now),
             FeedRefresh::None
         );
+    }
+
+    /// A feed that is not current is ranked again even when its
+    /// candidates are; only one ranked before a visibility change is not
+    /// shown meanwhile. A fetch that is due stays a fetch.
+    #[test]
+    fn a_feed_ranked_before_a_change_is_ranked_again() {
+        use bookclerk_discover::FeedStanding;
+        assert_eq!(
+            read_plan(FeedRefresh::None, FeedStanding::Current),
+            (FeedRefresh::None, true)
+        );
+        assert_eq!(
+            read_plan(FeedRefresh::None, FeedStanding::Outdated),
+            (FeedRefresh::Rank, true)
+        );
+        assert_eq!(
+            read_plan(FeedRefresh::None, FeedStanding::Withheld),
+            (FeedRefresh::Rank, false)
+        );
+        for standing in [
+            FeedStanding::Current,
+            FeedStanding::Outdated,
+            FeedStanding::Withheld,
+        ] {
+            let shown = standing != FeedStanding::Withheld;
+            assert_eq!(
+                read_plan(FeedRefresh::Fetch, standing),
+                (FeedRefresh::Fetch, shown)
+            );
+            assert_eq!(
+                read_plan(FeedRefresh::Rank, standing),
+                (FeedRefresh::Rank, shown)
+            );
+        }
+    }
+
+    /// A preferences key that names no subject is refused, not read as
+    /// the operator's.
+    #[test]
+    fn a_key_that_names_no_subject_is_refused() {
+        use crate::auth::{discover_subject, CallerRefusal};
+        assert_eq!(
+            discover_subject("operator").ok(),
+            Some(DiscoverSubject::Operator)
+        );
+        assert_eq!(
+            discover_subject("user:7").ok(),
+            Some(DiscoverSubject::User(7))
+        );
+        for key in ["", "user:", "user:-1", "portal:x", "admin"] {
+            assert!(
+                matches!(
+                    discover_subject(key),
+                    Err(CallerRefusal::Status(axum::http::StatusCode::FORBIDDEN))
+                ),
+                "{key:?}"
+            );
+        }
     }
 
     #[test]
@@ -1467,6 +1588,76 @@ mod tests {
         assert_eq!(report["scope"], "household");
         assert!(report["candidates_fetched_at"].is_string());
         assert_eq!(report["updating"], false);
+
+        // A choice made since the ranking, whose event never arrived: the
+        // read sees the feed was ranked before it, still shows it, and
+        // queues a ranking.
+        let succeed = || async {
+            use sea_orm::ConnectionTrait;
+            library
+                .db()
+                .execute_unprepared("UPDATE jobs SET state = 'succeeded'")
+                .await
+                .unwrap();
+        };
+        library
+            .set_taste_exclusion(
+                &DiscoverSubject::Operator,
+                &bookclerk_library::TasteWorkId::parse("w1").unwrap(),
+                true,
+            )
+            .await
+            .unwrap();
+        let (_, feed) = get(&app, "/api/discover/recommendations").await;
+        assert_eq!(feed["state"], "refreshing");
+        assert!(feed["computed_at"].is_string());
+        assert_eq!(
+            queued(&library).await,
+            vec![(JobKind::DiscoverFeed, String::from("operator"))]
+        );
+        run_discover_feed(&state, &payload, None).await.unwrap();
+        succeed().await;
+        let (_, feed) = get(&app, "/api/discover/recommendations").await;
+        assert_eq!(feed["state"], "ready");
+        assert!(queued(&library).await.is_empty());
+
+        // What a patron may see changed while the feed was stored: it is
+        // not shown, to anyone, until it is ranked again.
+        let patron = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Patron"), None)
+            .await
+            .unwrap();
+        bookclerk_library::control_plane::set_patron_scope(
+            &library,
+            patron.id,
+            Some(bookclerk_library::control_plane::PatronScope {
+                rules: vec![bookclerk_library::control_plane::ScopeRule {
+                    field: bookclerk_library::control_plane::ScopeField::Genre,
+                    value: "Fantasy".into(),
+                    effect: bookclerk_library::control_plane::RuleEffect::Exclude,
+                }],
+                explicit: Default::default(),
+            }),
+        )
+        .await
+        .unwrap();
+        let (_, report) = get(&app, "/api/discover/status").await;
+        assert_eq!(report["ready"], false);
+        assert!(report["feed_computed_at"].is_null());
+        let (_, feed) = get(&app, "/api/discover/recommendations").await;
+        assert_eq!(feed["state"], "preparing");
+        assert_eq!(feed["shelves"], serde_json::json!([]));
+        assert!(feed["computed_at"].is_null());
+        assert_eq!(
+            queued(&library).await,
+            vec![(JobKind::DiscoverFeed, String::from("operator"))]
+        );
+        run_discover_feed(&state, &payload, None).await.unwrap();
+        succeed().await;
+        let (_, feed) = get(&app, "/api/discover/recommendations").await;
+        assert_eq!(feed["state"], "ready");
+        let (_, report) = get(&app, "/api/discover/status").await;
+        assert_eq!(report["ready"], true);
 
         // The Refresh button queues a fetch now and reports it.
         let (status, report) = post(&app, "/api/discover/refresh").await;

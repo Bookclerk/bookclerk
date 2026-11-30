@@ -426,8 +426,11 @@ What they show:
   part of the text the model read, so this family flatters every
   method.
 - **Three wishes rank as one centroid.** A taste that small is given no
-  axis, and the harness then scores as a ranking does, by the one
-  centroid of the seeds. The two rows are the same by construction.
+  axis, and the harness then scores by the one centroid of the seeds,
+  so the two rows are the same by construction. A ranking gives such a
+  taste no similarity points from a model's vectors
+  ([Discovery](discovery.md)); the row shows what the cosine alone
+  would order, not what a ranking does.
 - **A large household is where axes help most.** The ten best are all
   of the household's kinds, and its smallest kind (4 of 34 works) holds
   two of the ten. Recall@100 is low for every method because four kinds

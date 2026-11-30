@@ -502,4 +502,26 @@ async fn a_patrons_own_wish_is_shown_and_someone_elses_is_not() {
     )
     .await;
     shows_nothing(&state, &library, &reader, &["unheld-wished-work"]).await;
+
+    // A wish of the reader's own for a book the library holds is judged
+    // by their scope like any book: hidden since, it hides the profile
+    // built before, and the taste built again leaves it out.
+    let bread = work_id(&library, "Bread at Home").await;
+    put_profile(
+        &state,
+        &library,
+        &reader.subject,
+        &profile(
+            &space,
+            &[(
+                "Dragons",
+                &[
+                    (tale.as_str(), Evidence::Finished),
+                    (bread.as_str(), Evidence::Wished),
+                ],
+            )],
+        ),
+    )
+    .await;
+    shows_nothing(&state, &library, &reader, &["Bread at Home"]).await;
 }

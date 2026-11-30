@@ -34,8 +34,8 @@ use bookclerk_discover::{
     embed_text, BookFit, EmbedFields, Evidence, ProfileAxis, ProfileMember, SemanticProfile,
 };
 use bookclerk_library::{
-    DiscoverSubject, LibraryStore, TasteChoices, TasteImportance, VectorSpace, WorkPageQuery,
-    WorkScope, VECTOR_KIND_TEXT,
+    LibraryStore, TasteChoices, TasteImportance, VectorSpace, WorkPageQuery, WorkScope,
+    VECTOR_KIND_TEXT,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -392,7 +392,8 @@ pub(crate) async fn caller_profile(
     let (subject_key, _) = crate::auth::prefs_subject_for_caller(state, headers)
         .await
         .ok()?;
-    let subject = DiscoverSubject::parse(&subject_key).unwrap_or(DiscoverSubject::Operator);
+    // A key that names no subject orders by no taste.
+    let subject = crate::auth::discover_subject(&subject_key).ok()?;
     let profile = bookclerk_discover::stored_profile(library, &subject)
         .await
         .ok()
@@ -571,8 +572,9 @@ fn is_own(member: &ProfileMember) -> bool {
         .any(|kind| !matches!(kind, Evidence::Household))
 }
 
-/// Whether the caller wished for the work themselves. A wish is theirs
-/// to see whatever their scope hides: they wrote it.
+/// Whether the caller wished for the work themselves. A wish for a work
+/// nobody holds is theirs to see, since they wrote it and no scope can
+/// judge it ([`hidden_members`]).
 pub(crate) fn is_own_wish(member: &ProfileMember) -> bool {
     member.evidence.contains(&Evidence::Wished)
 }
@@ -644,9 +646,60 @@ pub(crate) async fn hidden_works(
         .map_err(|err| read_failed(ROUTE, &err).into_response())
 }
 
+/// The works of `members` hidden from a caller whose reads are made in
+/// `scope`: those the scope hides, without the caller's own wishes for
+/// works nobody holds.
+///
+/// A wish for a book the library does not have has no row a scope could
+/// show or hide, and the caller wrote it, so it is theirs to see. A
+/// wished work the library holds is judged by the scope like any other:
+/// a rule that hides the book hides it in their taste too, as a taste
+/// built now leaves it out.
+///
+/// # Errors
+///
+/// A 500 when the works cannot be read.
+pub(crate) async fn hidden_members<'a>(
+    library: &LibraryStore,
+    scope: &WorkScope,
+    members: impl IntoIterator<Item = &'a ProfileMember>,
+) -> Result<HashSet<String>, Response> {
+    let members: Vec<&ProfileMember> = members.into_iter().collect();
+    let mut ids: Vec<String> = members
+        .iter()
+        .map(|member| member.work_id.clone())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut hidden = hidden_works(library, scope, ids).await?;
+    let mut wished: Vec<String> = members
+        .iter()
+        .filter(|member| is_own_wish(member) && hidden.contains(&member.work_id))
+        .map(|member| member.work_id.clone())
+        .collect();
+    wished.sort();
+    wished.dedup();
+    if wished.is_empty() {
+        return Ok(hidden);
+    }
+    let held: HashSet<String> = library
+        .library_works_by_ids(&wished, &WorkPageQuery::default())
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?
+        .into_iter()
+        .map(|row| row.work_id)
+        .collect();
+    hidden.retain(|id| held.contains(id) || !wished.contains(id));
+    Ok(hidden)
+}
+
 /// Whether `profile` may be shown to a caller whose reads are made in
 /// `scope`: every work in it, on an axis or unplaced, is one the scope
-/// lets them see, or one they wished for themselves.
+/// lets them see, or a wish of their own for a work nobody holds
+/// ([`hidden_members`]).
 ///
 /// A profile is a summary of its works: its axes, names, strengths,
 /// support, confidence and every fit read against it come from all of
@@ -668,20 +721,12 @@ pub(crate) async fn shows_only_visible(
     let Some(scope) = scope else {
         return Ok(true);
     };
-    let mut ids: Vec<String> = profile
+    let members = profile
         .axes
         .iter()
         .flat_map(|axis| axis.members.iter())
-        .chain(profile.unplaced.iter())
-        .filter(|member| !is_own_wish(member))
-        .map(|member| member.work_id.clone())
-        .collect();
-    if ids.is_empty() {
-        return Ok(true);
-    }
-    ids.sort();
-    ids.dedup();
-    Ok(hidden_works(library, scope, ids).await?.is_empty())
+        .chain(profile.unplaced.iter());
+    Ok(hidden_members(library, scope, members).await?.is_empty())
 }
 
 /// The axis a book placed on `axes` ranks by: the one of the largest
@@ -814,7 +859,8 @@ pub(crate) async fn taste_radar(
     let (subject_key, _) = crate::auth::prefs_subject_for_caller(&state, &headers)
         .await
         .map_err(IntoResponse::into_response)?;
-    let subject = DiscoverSubject::parse(&subject_key).unwrap_or(DiscoverSubject::Operator);
+    let subject =
+        crate::auth::discover_subject(&subject_key).map_err(IntoResponse::into_response)?;
     let Some(stored) = bookclerk_discover::stored_profile(&library, &subject)
         .await
         .map_err(|err| {
@@ -921,7 +967,7 @@ pub(crate) async fn taste_radar(
 #[cfg(test)]
 pub(crate) mod tests {
     use bookclerk_integrations::Integration;
-    use bookclerk_library::{NewBook, UserBookFields, UserRole};
+    use bookclerk_library::{DiscoverSubject, NewBook, UserBookFields, UserRole};
 
     use super::*;
     use crate::embedding::tests::{payload, FakeModel};

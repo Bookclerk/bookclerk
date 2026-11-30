@@ -42,8 +42,8 @@ use crate::http_error::ErrorMessage;
 use crate::library_meaning::{MeaningState, Standing};
 use crate::library_works::{caller_scope, read_failed};
 use crate::taste_radar::{
-    hidden_works, is_own_wish, provenance, shows_only_visible, AxisProvenance, RadarState,
-    UNNAMED_AXIS,
+    hidden_members, hidden_works, is_own_wish, provenance, shows_only_visible, AxisProvenance,
+    RadarState, UNNAMED_AXIS,
 };
 
 /// The route these errors are logged under.
@@ -213,7 +213,8 @@ async fn caller(
         .await
         .map_err(IntoResponse::into_response)?;
     Ok(Caller {
-        subject: DiscoverSubject::parse(&subject_key).unwrap_or(DiscoverSubject::Operator),
+        subject: crate::auth::discover_subject(&subject_key)
+            .map_err(IntoResponse::into_response)?,
         scope,
     })
 }
@@ -639,10 +640,9 @@ pub(crate) async fn put_taste_exclusion(
     // A work the caller's scope hides is not theirs to name, even when it
     // stands in their taste from the library's shelves.
     if let Some(scope) = &caller.scope {
-        if !is_own_wish(&member)
-            && hidden_works(&library, scope, vec![member.work_id.clone()])
-                .await?
-                .contains(&member.work_id)
+        if hidden_members(&library, scope, [&member])
+            .await?
+            .contains(&member.work_id)
         {
             return Err(not_found());
         }

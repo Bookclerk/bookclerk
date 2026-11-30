@@ -5840,8 +5840,7 @@ async fn discover_status_for_caller(
     let (subject_key, _) = auth::prefs_subject_for_caller(state, headers)
         .await
         .map_err(prefs_refusal)?;
-    let subject = bookclerk_library::DiscoverSubject::parse(&subject_key)
-        .unwrap_or(bookclerk_library::DiscoverSubject::Operator);
+    let subject = auth::discover_subject(&subject_key).map_err(prefs_refusal)?;
     // A feed that does not decode (another release wrote it) counts as
     // missing, so it is ranked again and not reported ready. Status needs
     // only the feed's presence and times, so card metadata is not joined.
@@ -5852,9 +5851,18 @@ async fn discover_status_for_caller(
         .newest_discover_candidate_fetch(&subject)
         .await
         .map_err(internal_err)?;
+    // A feed ranked before a visibility change is not ready to be read.
+    let (refresh, shown) = crate::discover_jobs::feed_read_plan(
+        &library,
+        &subject,
+        feed.as_ref(),
+        fetched,
+        chrono::Utc::now(),
+    )
+    .await
+    .map_err(internal_err)?;
+    let feed = feed.filter(|_| shown);
     if queue {
-        let refresh =
-            crate::discover_jobs::refresh_needed(feed.as_ref(), fetched, chrono::Utc::now());
         crate::discover_jobs::queue_refresh(state, &subject, refresh).await;
     }
     let updating = crate::discover_jobs::subject_refresh_active(&library, &subject)
@@ -6576,8 +6584,7 @@ async fn discover_recommendations(
     let (subject_key, identity_id) = auth::prefs_subject_for_caller(&state, &headers)
         .await
         .map_err(prefs_refusal)?;
-    let subject = bookclerk_library::DiscoverSubject::parse(&subject_key)
-        .unwrap_or(bookclerk_library::DiscoverSubject::Operator);
+    let subject = auth::discover_subject(&subject_key).map_err(prefs_refusal)?;
     let disabled_shelves = library
         .get_user_preferences_or_default(&subject_key, identity_id)
         .await
@@ -6593,7 +6600,19 @@ async fn discover_recommendations(
         .newest_discover_candidate_fetch(&subject)
         .await
         .map_err(internal_err)?;
-    let refresh = crate::discover_jobs::refresh_needed(read.as_ref(), newest, chrono::Utc::now());
+    // A feed ranked by an earlier taste, earlier choices or earlier
+    // evidence is ranked again, whether or not the event for the change
+    // arrived; one ranked before a visibility change is not shown at all.
+    let (refresh, shown) = crate::discover_jobs::feed_read_plan(
+        &library,
+        &subject,
+        read.as_ref(),
+        newest,
+        chrono::Utc::now(),
+    )
+    .await
+    .map_err(internal_err)?;
+    let read = read.filter(|_| shown);
     crate::discover_jobs::queue_refresh(&state, &subject, refresh).await;
     // A fetch or ranking queued by a taste event or the Refresh button is
     // also a rebuild the page should show.
