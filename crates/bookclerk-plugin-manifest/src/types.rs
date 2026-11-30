@@ -3889,38 +3889,91 @@ mode = "deny"
         ))
         .unwrap();
         let b = m.bindings();
-        assert_eq!(b.host_env, vec!["AWS_PROFILE".to_string(), "_X1".to_string()]);
+        assert_eq!(
+            b.host_env,
+            vec!["AWS_PROFILE".to_string(), "_X1".to_string()]
+        );
         assert_eq!(
             b.host_files,
             vec!["~/.aws".to_string(), "~/.config/x/creds.ini".to_string()]
         );
-        let none = PluginManifest::parse(&with_host_tables("")).unwrap().bindings();
+        let none = PluginManifest::parse(&with_host_tables(""))
+            .unwrap()
+            .bindings();
         assert!(none.host_env.is_empty() && none.host_files.is_empty());
     }
 
     #[test]
     fn host_env_and_files_reject_bad_tables() {
         let cases = [
-            ("[capabilities.host_env]\nnames = []\nreason = \"r\"", "between 1 and"),
-            ("[capabilities.host_env]\nnames = [\"aws_x\"]\nreason = \"r\"", "must be"),
-            ("[capabilities.host_env]\nnames = [\"1X\"]\nreason = \"r\"", "must be"),
+            (
+                "[capabilities.host_env]\nnames = []\nreason = \"r\"",
+                "between 1 and",
+            ),
+            (
+                "[capabilities.host_env]\nnames = [\"aws_x\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_env]\nnames = [\"1X\"]\nreason = \"r\"",
+                "must be",
+            ),
             (
                 "[capabilities.host_env]\nnames = [\"BOOKCLERK_OPERATOR_TOKEN\"]\nreason = \"r\"",
                 "BOOKCLERK_",
             ),
-            ("[capabilities.host_env]\nnames = [\"A\", \"A\"]\nreason = \"r\"", "more than once"),
-            ("[capabilities.host_env]\nnames = [\"A\"]\nreason = \" \"", "reason"),
-            ("[capabilities.host_files]\npaths = []\nreason = \"r\"", "between 1 and"),
-            ("[capabilities.host_files]\npaths = [\"/etc/passwd\"]\nreason = \"r\"", "must be"),
-            ("[capabilities.host_files]\npaths = [\"~/\"]\nreason = \"r\"", "must be"),
-            ("[capabilities.host_files]\npaths = [\"~/../x\"]\nreason = \"r\"", "must be"),
-            ("[capabilities.host_files]\npaths = [\"~/a//b\"]\nreason = \"r\"", "must be"),
-            ("[capabilities.host_files]\npaths = [\"~/a/./b\"]\nreason = \"r\"", "must be"),
-            ("[capabilities.host_files]\npaths = [\"~/a\\\\b\"]\nreason = \"r\"", "must be"),
-            ("[capabilities.host_files]\npaths = [\"~/C:x\"]\nreason = \"r\"", "must be"),
-            ("[capabilities.host_files]\npaths = [\"~/a\", \"~/a\"]\nreason = \"r\"", "more than once"),
-            ("[capabilities.host_files]\npaths = [\"~/a\"]\nreason = \"\"", "reason"),
-            ("[capabilities.host_files]\npaths = [\"~/a\"]\nreason = \"r\"\nextra = 1", "unknown field"),
+            (
+                "[capabilities.host_env]\nnames = [\"A\", \"A\"]\nreason = \"r\"",
+                "more than once",
+            ),
+            (
+                "[capabilities.host_env]\nnames = [\"A\"]\nreason = \" \"",
+                "reason",
+            ),
+            (
+                "[capabilities.host_files]\npaths = []\nreason = \"r\"",
+                "between 1 and",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"/etc/passwd\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/../x\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a//b\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a/./b\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a\\\\b\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/C:x\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a\", \"~/a\"]\nreason = \"r\"",
+                "more than once",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a\"]\nreason = \"\"",
+                "reason",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a\"]\nreason = \"r\"\nextra = 1",
+                "unknown field",
+            ),
         ];
         for (tables, needle) in cases {
             let err = PluginManifest::parse(&with_host_tables(tables)).unwrap_err();

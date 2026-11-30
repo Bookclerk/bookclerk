@@ -215,6 +215,50 @@ pub const CRON_BINDING_PREFIX: &str = "cron:";
 /// that task through its `AI` binding.
 pub const AI_TASK_BINDING_PREFIX: &str = "ai:";
 
+/// Grant `bindings` entry prefix for one `[capabilities.host_env]` name
+/// (`host_env:<NAME>`): the guest may read the host variable
+/// `BOOKCLERK_PLUGIN_<ID>_<NAME>` as `HOST_ENV.<NAME>`.
+pub const HOST_ENV_BINDING_PREFIX: &str = "host_env:";
+
+/// Grant `bindings` entry prefix for one `[capabilities.host_files]` path
+/// (`host_file:~/<path>`): the host reads that path for the guest's
+/// `HOST_FILES`.
+pub const HOST_FILE_BINDING_PREFIX: &str = "host_file:";
+
+/// Grant token for reading the `[capabilities.host_env]` name `name`.
+#[must_use]
+pub fn host_env_grant(name: &str) -> String {
+    format!("{HOST_ENV_BINDING_PREFIX}{name}")
+}
+
+/// Grant token for reading the `[capabilities.host_files]` path `path`.
+#[must_use]
+pub fn host_file_grant(path: &str) -> String {
+    format!("{HOST_FILE_BINDING_PREFIX}{path}")
+}
+
+/// Approved `[capabilities.host_env]` names on a grant, in name order.
+#[must_use]
+pub fn granted_host_env(grant: &PluginGrant) -> Vec<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|b| b.strip_prefix(HOST_ENV_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Approved `[capabilities.host_files]` paths on a grant, in path order.
+#[must_use]
+pub fn granted_host_files(grant: &PluginGrant) -> Vec<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|b| b.strip_prefix(HOST_FILE_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Grant token for running models of `task` through the `AI` binding.
 #[must_use]
 pub fn ai_task_grant(task: bookclerk_plugin_sdk::AiTask) -> String {
@@ -260,7 +304,8 @@ pub fn granted_queue_consumers(grant: &PluginGrant) -> Vec<String> {
 /// # Returns
 ///
 /// A short label for error messages (`cron`, `queue producer`,
-/// `queue consumer`), or `None` for any other entry.
+/// `queue consumer`, `model task`, `host variable`, `host file`), or `None`
+/// for any other entry.
 fn manifest_token_kind(binding: &str) -> Option<&'static str> {
     if binding.starts_with(CRON_BINDING_PREFIX) {
         Some("cron")
@@ -270,6 +315,10 @@ fn manifest_token_kind(binding: &str) -> Option<&'static str> {
         Some("queue consumer")
     } else if binding.starts_with(AI_TASK_BINDING_PREFIX) {
         Some("model task")
+    } else if binding.starts_with(HOST_ENV_BINDING_PREFIX) {
+        Some("host variable")
+    } else if binding.starts_with(HOST_FILE_BINDING_PREFIX) {
+        Some("host file")
     } else {
         None
     }
@@ -542,6 +591,14 @@ pub struct PluginGrant {
     /// consent form. Display only; it grants nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_user_agent_reason: Option<String>,
+    /// The manifest's `[capabilities.host_env]` reason, shown on the consent
+    /// form. Display only; it grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_env_reason: Option<String>,
+    /// The manifest's `[capabilities.host_files]` reason, shown on the
+    /// consent form. Display only; it grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_files_reason: Option<String>,
     /// Declared own-agent hosts the operator reviewed and left unticked.
     ///
     /// They are not pending (the operator answered), and they grant nothing.
@@ -687,6 +744,8 @@ impl PluginGrant {
             operator_allow_undeclared_public_redirects: None,
             own_user_agent_hosts: Some(BTreeSet::new()),
             own_user_agent_reason: None,
+            host_env_reason: None,
+            host_files_reason: None,
             own_user_agent_refused_hosts: BTreeSet::new(),
             declared_own_user_agent_hosts: None,
             bindings: BTreeSet::new(),
@@ -1157,6 +1216,12 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     for task in &manifest.ai.calls {
         bindings.insert(ai_task_grant(*task));
     }
+    for name in &b.host_env {
+        bindings.insert(host_env_grant(name));
+    }
+    for path in &b.host_files {
+        bindings.insert(host_file_grant(path));
+    }
     let flags = manifest
         .workerd
         .as_ref()
@@ -1205,6 +1270,16 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         .own_user_agent
         .as_ref()
         .map(|own| own.reason.trim().to_string());
+    let host_env_reason = manifest
+        .capabilities
+        .host_env
+        .as_ref()
+        .map(|env| env.reason.trim().to_string());
+    let host_files_reason = manifest
+        .capabilities
+        .host_files
+        .as_ref()
+        .map(|files| files.reason.trim().to_string());
     let (cpu_ms, subrequests) = if manifest.runtime == PluginRuntimeKind::Workerd {
         let effective = manifest
             .workerd
@@ -1249,6 +1324,8 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         declared_own_user_agent_hosts: Some(own_user_agent_hosts.clone()),
         own_user_agent_hosts: Some(own_user_agent_hosts),
         own_user_agent_reason,
+        host_env_reason,
+        host_files_reason,
         own_user_agent_refused_hosts: BTreeSet::new(),
         bindings,
         compatibility_flags: flags,
@@ -1481,6 +1558,35 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
             "Can run the library's models on text it chooses ({}); the text goes to the model \
              plugin that serves the task",
             tasks.join(", ")
+        ));
+    }
+    let host_env = granted_host_env(grant);
+    if !host_env.is_empty() {
+        let id = if grant.plugin_id.is_empty() {
+            "<ID>".to_string()
+        } else {
+            grant.plugin_id.to_ascii_uppercase()
+        };
+        let reason = grant
+            .host_env_reason
+            .as_deref()
+            .unwrap_or("no reason given");
+        lines.push(format!(
+            "Reads values you set on this computer as `BOOKCLERK_PLUGIN_{id}_<NAME>`: {} \
+             (plugin's reason: {reason})",
+            host_env.join(", ")
+        ));
+    }
+    let host_files = granted_host_files(grant);
+    if !host_files.is_empty() {
+        let reason = grant
+            .host_files_reason
+            .as_deref()
+            .unwrap_or("no reason given");
+        lines.push(format!(
+            "Reads these files in the library's home folder (read-only): {} \
+             (plugin's reason: {reason})",
+            host_files.join(", ")
         ));
     }
     let databases = granted_database_bindings(grant);
@@ -2226,6 +2332,8 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
         // hosts (see `effective_own_user_agent_hosts`).
         own_user_agent_hosts: existing.own_user_agent_hosts.clone(),
         own_user_agent_reason: requested.own_user_agent_reason.clone(),
+        host_env_reason: requested.host_env_reason.clone(),
+        host_files_reason: requested.host_files_reason.clone(),
         own_user_agent_refused_hosts: existing.own_user_agent_refused_hosts.clone(),
         declared_own_user_agent_hosts: Some(requested.approved_own_user_agent_hosts()),
         bindings: intersect_structural(&existing.bindings, &requested.bindings),
@@ -2526,6 +2634,8 @@ pub fn validate_approved_grant(
         own_user_agent_refused_hosts,
         own_user_agent_hosts: Some(own_user_agent_hosts),
         own_user_agent_reason: baseline.own_user_agent_reason.clone(),
+        host_env_reason: baseline.host_env_reason.clone(),
+        host_files_reason: baseline.host_files_reason.clone(),
         declared_own_user_agent_hosts: None,
         bindings,
         compatibility_flags,
@@ -6331,6 +6441,66 @@ mode = "deny"
             err.contains("grant model task `ai:textEmbeddings` is not declared"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn host_value_grants_follow_the_manifest_and_show_their_reasons() {
+        let parse = |tables: &str| {
+            PluginManifest::parse(&format!(
+                r#"
+api_version = 3
+id = "s3"
+runtime = "native"
+command = "./s3"
+entrypoints = ["storage"]
+[capabilities.network]
+mode = "deny"
+{tables}
+"#
+            ))
+            .unwrap()
+        };
+        let m = parse(
+            "[capabilities.host_env]\nnames = [\"AWS_PROFILE\"]\nreason = \"AWS chain.\"\n\
+             [capabilities.host_files]\npaths = [\"~/.aws\"]\nreason = \"Shared credentials.\"",
+        );
+        let baseline = consent_request_alias(&m);
+        assert!(baseline.bindings.contains("host_env:AWS_PROFILE"));
+        assert!(baseline.bindings.contains("host_file:~/.aws"));
+        let approved = validate_approved_grant(&baseline, &baseline).expect("declared");
+        assert_eq!(granted_host_env(&approved), vec!["AWS_PROFILE".to_string()]);
+        assert_eq!(granted_host_files(&approved), vec!["~/.aws".to_string()]);
+        let summary = consent_summary(&approved).join("\n");
+        assert!(
+            summary.contains(
+                "`BOOKCLERK_PLUGIN_S3_<NAME>`: AWS_PROFILE (plugin's reason: AWS chain.)"
+            ),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("(read-only): ~/.aws (plugin's reason: Shared credentials.)"),
+            "{summary}"
+        );
+        // Clearing a value narrows the grant.
+        let mut narrowed = baseline.clone();
+        narrowed.bindings.remove("host_file:~/.aws");
+        let narrowed = validate_approved_grant(&narrowed, &baseline).expect("narrow");
+        assert!(granted_host_files(&effective_grant(&narrowed, &baseline)).is_empty());
+        // An operator cannot approve a value the manifest does not ask for.
+        let mut widened = baseline.clone();
+        widened
+            .bindings
+            .insert(host_env_grant("AWS_SECRET_ACCESS_KEY"));
+        let err = validate_approved_grant(&widened, &baseline)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("host variable"), "{err}");
+        let mut widened = baseline.clone();
+        widened.bindings.insert(host_file_grant("~/.ssh"));
+        let err = validate_approved_grant(&widened, &baseline)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("host file"), "{err}");
     }
 
     #[test]

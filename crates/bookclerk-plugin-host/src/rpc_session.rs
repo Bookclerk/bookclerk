@@ -949,6 +949,9 @@ impl PluginSession {
         // `AI` needs the node's model router, tasks under `[ai].calls` and
         // their `ai:<task>` grant tokens.
         let ai = crate::ai_binding::GrantedAi::granted(services.ai, &manifest, &grant);
+        // `HOST_ENV` / `HOST_FILES` need a declared table and the operator's
+        // `host_env:` / `host_file:` tokens.
+        let host = crate::HostGrants::granted(&manifest, &grant);
         let spawn_config = spawned.spawn_config.clone();
         #[cfg(windows)]
         let package_sid = spawned.package_sid.clone();
@@ -1050,6 +1053,7 @@ impl PluginSession {
                         webhooks,
                         network,
                         ai,
+                        host,
                     },
                     rx,
                     ready_tx,
@@ -2626,6 +2630,9 @@ struct PrimaryState {
     network: bookclerk_plugin_abi::NetworkGrant,
     /// `AI` runner; `None` unless `[ai].calls` is declared and granted.
     ai: Option<Arc<crate::ai_binding::GrantedAi>>,
+    /// `HOST_ENV` / `HOST_FILES` source, re-read on every open; `None`
+    /// unless something is declared and approved.
+    host: Option<crate::HostGrants>,
 }
 
 /// Host-served bindings every `open` of one session receives: the `EVENTS`
@@ -2649,6 +2656,8 @@ struct BindingHooks {
     network: bookclerk_plugin_abi::NetworkGrant,
     /// `AI` runner.
     ai: Option<Arc<crate::ai_binding::GrantedAi>>,
+    /// `HOST_ENV` / `HOST_FILES` source.
+    host: Option<crate::HostGrants>,
 }
 
 impl PrimaryState {
@@ -2665,7 +2674,21 @@ impl PrimaryState {
             webhooks: hooks.webhooks,
             network: hooks.network,
             ai: hooks.ai,
+            host: hooks.host,
         }
+    }
+
+    /// Fills `values` with what every open carries whatever the caller built
+    /// it from: the session's network grant and freshly read host values.
+    fn stamp(&self, values: &mut BindingValues) {
+        values.network = self.network.clone();
+        let (host_env, host_files) = self
+            .host
+            .as_ref()
+            .map(crate::HostGrants::read)
+            .unwrap_or_default();
+        values.host_env = host_env;
+        values.host_files = host_files;
     }
 
     /// The `AI` binding, when model tasks are granted.
@@ -2715,7 +2738,7 @@ impl PrimaryState {
             .as_ref()
             .map(|p| p.values.clone())
             .unwrap_or_default();
-        values.network = self.network.clone();
+        self.stamp(&mut values);
         values
     }
 
@@ -2774,21 +2797,27 @@ async fn primary_entrypoints<'a>(
     primary: &'a mut PrimaryState,
     values: Option<BindingValues>,
 ) -> Result<&'a OpenedEntrypoints> {
-    // Every open carries the session's network grant, whatever the caller
-    // built its values from.
-    let values = values.map(|mut values| {
-        values.network = primary.network.clone();
-        values
-    });
+    // Every open carries the session's network grant and the current host
+    // values, whatever the caller built its values from. A changed host
+    // value (rotated keys in a granted file) fails the reuse check below and
+    // reopens the guest with it.
+    // With no values from the caller, the current open's values are
+    // re-stamped, so host values are checked on that path too.
+    let values = values
+        .or_else(|| primary.open.as_ref().map(|open| open.values.clone()))
+        .map(|mut values| {
+            primary.stamp(&mut values);
+            values
+        });
     let reuse = match (&primary.open, &values) {
-        (Some(_), None) => true,
         (Some(open), Some(values)) => open.values == *values,
-        (None, _) => false,
+        (Some(_), None) | (None, _) => false,
     };
     if !reuse {
-        let want = values.unwrap_or_else(|| BindingValues {
-            network: primary.network.clone(),
-            ..BindingValues::default()
+        let want = values.unwrap_or_else(|| {
+            let mut values = BindingValues::default();
+            primary.stamp(&mut values);
+            values
         });
         let invocation = Invocation {
             purpose: want.purpose,

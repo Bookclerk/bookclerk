@@ -169,6 +169,8 @@ pub fn binding_values_from_params(params: &DbConnectParams) -> crate::Result<cra
         secrets: crate::ExtensibleConfig::default(),
         adapter: crate::DatabaseAdapterConfig::default(),
         network: crate::NetworkGrant::default(),
+        host_env: crate::HostValues::new(),
+        host_files: crate::HostValues::new(),
         purpose: crate::InvocationPurpose::Serve,
     })
 }
