@@ -166,6 +166,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "host_file_target"
+path = "fuzz_targets/host_file_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "genre_labels"
 path = "fuzz_targets/genre_labels.rs"
 test = false

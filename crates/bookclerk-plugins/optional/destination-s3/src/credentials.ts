@@ -273,6 +273,13 @@ function pick(inputs: ChainInputs): Fetch {
         throw invalid(`AWS_PROFILE names ${profile}, which no approved ~/.aws file has`);
       }
       break;
+    case "noKey":
+      // A region-only profile: an instance or container role still answers,
+      // as it does for the AWS SDKs.
+      if (named !== undefined) {
+        throw invalid(`profile ${profile} has no access key, role or other credentials`);
+      }
+      break;
   }
   const container = containerCredentialsUrl(hostEnv);
   if (container !== null) {

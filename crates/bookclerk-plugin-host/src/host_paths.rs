@@ -45,6 +45,24 @@ const PROTECTED_FILES_DIR_ENTRIES: &[&str] = &[
     "logs",
 ];
 
+/// Bookclerk's state files where the configuration actually keeps them:
+/// the configuration file and the database with its SQLite sidecars, which
+/// [`PROTECTED_FILES_DIR_ENTRIES`] covers only under their default names.
+///
+/// # Arguments
+///
+/// * `paths` - The configuration's resolved paths.
+#[must_use]
+pub fn state_files(paths: &bookclerk_config::Paths) -> Vec<PathBuf> {
+    let mut files = vec![paths.config_file.clone(), paths.library_db.clone()];
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = paths.library_db.clone().into_os_string();
+        sidecar.push(suffix);
+        files.push(PathBuf::from(sidecar));
+    }
+    files
+}
+
 /// Why a path was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PathRefusal {
@@ -122,6 +140,9 @@ impl ProtectedPaths {
                 always.push(join_parts(home, entry));
             }
         }
+        // A relative files directory (`--bookclerk-files ./data`) is judged
+        // where it is from the working directory.
+        let files_dir = std::path::absolute(files_dir).unwrap_or_else(|_| files_dir.to_path_buf());
         for entry in PROTECTED_FILES_DIR_ENTRIES {
             always.push(files_dir.join(entry));
         }
@@ -133,6 +154,36 @@ impl ProtectedPaths {
             holes: resolved_list(&holes),
             always: resolved_list(&always),
         }
+    }
+
+    /// The protected folders of this host for a loaded configuration:
+    /// [`Self::for_host`] over its files directory, plus the configuration
+    /// file and database wherever the configuration puts them (see
+    /// [`state_files`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `paths` - The configuration's resolved paths.
+    /// * `home` - The host user's home folder, if known.
+    #[must_use]
+    pub fn for_config(paths: &bookclerk_config::Paths, home: Option<&Path>) -> Self {
+        Self::for_host(&paths.files_dir, home).with_state_files(&state_files(paths))
+    }
+
+    /// Adds files that are protected wherever they are, such as a database
+    /// the configuration keeps outside the files directory.
+    ///
+    /// # Arguments
+    ///
+    /// * `files` - The files, resolved through symlinks where they exist.
+    #[must_use]
+    pub fn with_state_files(mut self, files: &[PathBuf]) -> Self {
+        let absolute: Vec<PathBuf> = files
+            .iter()
+            .map(|file| std::path::absolute(file).unwrap_or_else(|_| file.clone()))
+            .collect();
+        self.always.extend(resolved_list(&absolute));
+        self
     }
 
     /// Checks a path the host is about to read.

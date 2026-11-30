@@ -236,7 +236,10 @@ five minutes before they expire.
 A profile that assumes a role (`role_arn`), uses IAM Identity Center
 (SSO), runs a `credential_process` or reads a web identity token is
 refused with a message naming it. Give the plugin static or temporary keys
-for those setups instead.
+for those setups instead. A `default` profile that only sets a region (no
+keys and none of those) is passed over, so the container or instance role
+still answers; a profile named in `AWS_PROFILE` that has no credentials is
+refused.
 
 ### Moves and conditional writes
 

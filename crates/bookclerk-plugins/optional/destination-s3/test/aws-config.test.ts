@@ -125,7 +125,7 @@ test("a profile takes the credentials file first, then the config file", () => {
   assert.match(JSON.stringify(resolveProfile(null, config, "sso")), /SSO/);
   assert.match(JSON.stringify(resolveProfile(null, config, "proc")), /credential_process/);
   assert.match(JSON.stringify(resolveProfile(null, config, "web")), /web identity/);
-  assert.match(JSON.stringify(resolveProfile(null, config, "empty")), /no access key/);
+  assert.deepEqual(resolveProfile(null, config, "empty"), { kind: "noKey" });
   assert.deepEqual(resolveProfile(credentials, config, "absent"), { kind: "missing" });
   assert.deepEqual(resolveProfile(null, null, "default"), { kind: "missing" });
   throwsKind(() => resolveProfile(null, config, "half"), "malformed");

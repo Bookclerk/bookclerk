@@ -82,15 +82,20 @@ pub(crate) fn instance_local_root(config: &Config, granted: &Value) -> PluginRes
                 "local destination instance config is missing root; set it on the plugin instance",
             )
         })?;
-    let files_dir = &config.paths().files_dir;
+    let paths = config.paths();
     let root = PathBuf::from(text);
     let root = if root.is_absolute() {
         root
     } else {
-        files_dir.join(root)
+        paths.files_dir.join(root)
     };
+    // A relative files directory (`--bookclerk-files ./data`) leaves a
+    // relative root; judge and hand over the folder it names from here.
+    let root = std::path::absolute(&root).map_err(|err| {
+        crate::PluginError::message(format!("local destination root {}: {err}", root.display()))
+    })?;
     let home = std::env::home_dir();
-    crate::ProtectedPaths::for_host(files_dir, home.as_deref())
+    crate::ProtectedPaths::for_config(paths, home.as_deref())
         .check_tree(&root)
         .map_err(|refusal| {
             crate::PluginError::message(format!("local destination root refused: {refusal}"))
@@ -124,6 +129,25 @@ mod tests {
         }
         let files_text = files.path().display().to_string();
         assert!(root(&files_text).is_err(), "the files directory itself");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_files_directory_still_gives_an_absolute_root() {
+        let dir = tempfile::tempdir_in(".").expect("files");
+        let relative = std::path::Path::new(".").join(dir.path().file_name().expect("name"));
+        let config = bookclerk_config::Config::load(
+            Some(relative.clone()),
+            Some(relative.join("config.toml")),
+        )
+        .expect("config");
+        let root = super::instance_local_root(&config, &serde_json::json!({ "root": "Books" }))
+            .expect("relative root");
+        assert!(root.is_absolute(), "{}", root.display());
+        assert!(root.ends_with("Books"));
+        let refused =
+            super::instance_local_root(&config, &serde_json::json!({ "root": "plugin-state" }));
+        assert!(refused.is_err(), "state under a relative files directory");
     }
 
     #[test]

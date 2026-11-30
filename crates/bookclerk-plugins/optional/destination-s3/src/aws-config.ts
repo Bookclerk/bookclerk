@@ -87,6 +87,13 @@ export type ProfileAnswer =
       what: string;
     }
   | {
+      /**
+       * The profile exists but names no credentials at all (only a region,
+       * say), so the chain goes on as if it were missing.
+       */
+      kind: "noKey";
+    }
+  | {
       /** Neither file names the profile. */
       kind: "missing";
     };
@@ -228,7 +235,8 @@ const SSO_KEYS = ["sso_session", "sso_start_url", "sso_account_id", "sso_role_na
  * files as the AWS SDKs read them: the credentials file's
  * `[<profile>]` first, then the config file's `[profile <profile>]` (or
  * `[default]`). A profile that assumes a role, uses SSO, runs a
- * `credential_process` or reads a web identity token is `unsupported`.
+ * `credential_process` or reads a web identity token is `unsupported`;
+ * one with no credential settings at all (only a region) is `noKey`.
  *
  * @param credentials - The parsed credentials file, or `null`.
  * @param config - The parsed config file, or `null`.
@@ -280,7 +288,7 @@ export function resolveProfile(
   if (read("web_identity_token_file") !== undefined) {
     return { kind: "unsupported", what: "a web identity token" };
   }
-  return { kind: "unsupported", what: "no access key" };
+  return { kind: "noKey" };
 }
 
 /**

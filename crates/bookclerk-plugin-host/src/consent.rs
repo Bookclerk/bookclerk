@@ -259,8 +259,7 @@ pub fn granted_host_files(grant: &PluginGrant) -> Vec<String> {
         .collect()
 }
 
-/// Longest operator target for a host file path, in bytes.
-pub const MAX_HOST_FILE_TARGET_LEN: usize = 1024;
+pub use bookclerk_plugin_manifest::MAX_HOST_FILE_TARGET_LEN;
 
 /// The targets in `targets` whose manifest path `bindings` still approves.
 fn targets_of_approved(
@@ -288,10 +287,11 @@ fn targets_of_approved(
 /// # Errors
 ///
 /// Returns an error for a target whose path is not an approved
-/// `host_file:` binding, or one that is not an absolute path of at most
-/// [`MAX_HOST_FILE_TARGET_LEN`] bytes free of control characters. The
-/// protected folders are checked by the caller, which knows the host's
-/// files directory, and again on every read.
+/// `host_file:` binding, one that
+/// [`bookclerk_plugin_manifest::HostPath::parse_target`] refuses, or one
+/// inside a protected system folder on its face. The resolved path is
+/// checked against every protected folder by the caller, which knows the
+/// host's files directory, and again on every read.
 pub fn validated_host_file_targets(
     targets: &BTreeMap<String, String>,
     bindings: &BTreeSet<String>,
@@ -307,13 +307,17 @@ pub fn validated_host_file_targets(
                 "host file target for `{path}`, which is not an approved host file"
             )));
         }
-        if target.len() > MAX_HOST_FILE_TARGET_LEN
-            || target.chars().any(char::is_control)
-            || !Path::new(target).is_absolute()
-        {
+        let Some(parsed) = bookclerk_plugin_manifest::HostPath::parse_target(target) else {
             return Err(PluginError::message(format!(
                 "host file target for `{path}` must be an absolute path of at most \
-                 {MAX_HOST_FILE_TARGET_LEN} bytes"
+                 {MAX_HOST_FILE_TARGET_LEN} bytes, without `.` or `..` parts"
+            )));
+        };
+        // Judged on the text here; the host judges the resolved path again
+        // when the grant is approved and on every read.
+        if parsed.is_protected() {
+            return Err(PluginError::message(format!(
+                "host file target for `{path}` is inside a protected folder"
             )));
         }
         out.insert(path.clone(), target.to_string());

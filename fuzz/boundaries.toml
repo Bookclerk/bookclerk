@@ -119,6 +119,13 @@ input_from = "plugin package"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.host_file_target]
+crate = "bookclerk-plugin-manifest"
+boundary = "Where an operator points a requested host file instead, before the host judges the resolved path"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.genre_labels]
 crate = "bookclerk-genres"
 boundary = "Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary"

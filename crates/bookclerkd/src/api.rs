@@ -4358,12 +4358,15 @@ fn any_setting_pending(views: &[PluginSettingDestinationView]) -> bool {
 /// # Errors
 ///
 /// `400 Bad Request` for a target that is, or is inside, a protected folder.
-fn refuse_protected_targets(grant: &PluginGrant, files_dir: &Path) -> Result<(), StatusCode> {
+fn refuse_protected_targets(
+    grant: &PluginGrant,
+    paths: &bookclerk_config::Paths,
+) -> Result<(), StatusCode> {
     if grant.host_file_targets.is_empty() {
         return Ok(());
     }
     let home = std::env::home_dir();
-    let protected = bookclerk_plugin_host::ProtectedPaths::for_host(files_dir, home.as_deref());
+    let protected = bookclerk_plugin_host::ProtectedPaths::for_config(paths, home.as_deref());
     for (path, target) in &grant.host_file_targets {
         if let Err(refusal) = protected.check_read(Path::new(target)) {
             tracing::warn!(plugin = %grant.plugin_id, %path, %refusal, "host file target refused");
@@ -4420,7 +4423,7 @@ async fn post_plugin_consent(
             bookclerk_plugin_host::validated_host_file_targets(&kept, &approved.bindings)
                 .unwrap_or_default();
     }
-    refuse_protected_targets(&approved, &cfg.paths().files_dir)?;
+    refuse_protected_targets(&approved, cfg.paths())?;
     let (_, in_use) = plugin_setting_destinations(&state, plugin, existing).await?;
     let mut approve = bookclerk_plugin_host::SettingDestinationMap::new();
     for item in &body.setting_destinations {
@@ -8575,19 +8578,23 @@ mod tests {
         assert!(with(&[("~/.aws", "relative/aws")]).is_err(), "not absolute");
 
         let files = tempfile::tempdir().expect("files");
-        let mut protected = approved.clone();
-        protected.host_file_targets.insert(
-            "~/.aws".into(),
-            files.path().join("master.key").display().to_string(),
-        );
-        assert_eq!(
-            super::refuse_protected_targets(&protected, files.path()),
-            Err(axum::http::StatusCode::BAD_REQUEST)
-        );
-        assert_eq!(
-            super::refuse_protected_targets(&approved, files.path()),
-            Ok(())
-        );
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let mut paths = bookclerk_config::Paths::from_files_dir(files.path().to_path_buf());
+        // A database the configuration keeps elsewhere is protected there.
+        paths.library_db = elsewhere.path().join("books.sqlite");
+        let refused = |target: std::path::PathBuf| {
+            let mut grant = approved.clone();
+            grant
+                .host_file_targets
+                .insert("~/.aws".into(), target.display().to_string());
+            super::refuse_protected_targets(&grant, &paths)
+        };
+        let bad = Err(axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(refused(files.path().join("master.key")), bad);
+        assert_eq!(refused(elsewhere.path().join("books.sqlite")), bad);
+        assert_eq!(refused(elsewhere.path().join("books.sqlite-wal")), bad);
+        assert_eq!(refused(elsewhere.path().join("other")), Ok(()));
+        assert_eq!(super::refuse_protected_targets(&approved, &paths), Ok(()));
     }
 
     #[test]

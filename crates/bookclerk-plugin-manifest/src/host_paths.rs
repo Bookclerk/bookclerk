@@ -111,6 +111,10 @@ pub const PROTECTED_HOME_PATHS: &[&str] = &[
 /// Longest path a [`HostPath`] may be written as, in bytes.
 pub const MAX_HOST_PATH_LEN: usize = 200;
 
+/// Longest operator target for a host file path (see
+/// [`HostPath::parse_target`]), in bytes.
+pub const MAX_HOST_FILE_TARGET_LEN: usize = 1024;
+
 impl HostPath {
     /// Parses a path as a manifest writes it.
     ///
@@ -160,6 +164,44 @@ impl HostPath {
             return None;
         }
         Some(Self { root, parts })
+    }
+
+    /// Parses where the operator points a requested host file instead (the
+    /// consent form's "Read from" field, typed or from the system's
+    /// picker): an absolute path on Linux and macOS (`/mnt/keys/aws`) or
+    /// on Windows (`D:\\keys\\aws` or `D:/keys/aws`).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The target, trimmed of surrounding whitespace.
+    ///
+    /// # Returns
+    ///
+    /// The path, rooted at `/` or a drive, or `None` when it is empty, longer
+    /// than [`MAX_HOST_FILE_TARGET_LEN`] bytes, not absolute, names a whole
+    /// root, or has a part that is empty, `.`, `..`, or holds a colon or
+    /// control character. Backslashes count as separators.
+    #[must_use]
+    pub fn parse_target(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.is_empty() || text.len() > MAX_HOST_FILE_TARGET_LEN {
+            return None;
+        }
+        let text = text.replace('\\', "/");
+        let (root, rest) = if let Some(rest) = text.strip_prefix('/') {
+            (HostPathRoot::UnixRoot, rest)
+        } else {
+            let (letter, rest) = drive_prefix(&text)?;
+            (HostPathRoot::Drive(letter), rest)
+        };
+        let parts: Vec<&str> = rest.split('/').collect();
+        if !parts.iter().all(|part| valid_part(part)) {
+            return None;
+        }
+        Some(Self {
+            root,
+            parts: parts.into_iter().map(str::to_string).collect(),
+        })
     }
 
     /// Whether the path names, or sits inside, a folder on one of the
@@ -235,6 +277,29 @@ mod tests {
 
     fn parse(text: &str) -> HostPath {
         HostPath::parse(text).unwrap_or_else(|| panic!("{text} parses"))
+    }
+
+    #[test]
+    fn targets_are_absolute_paths_on_either_system() {
+        let unix = HostPath::parse_target(" /mnt/keys/aws ").expect("unix");
+        assert_eq!(unix.root, HostPathRoot::UnixRoot);
+        assert_eq!(unix.parts, ["mnt", "keys", "aws"]);
+        let windows = HostPath::parse_target("d:\\keys\\aws").expect("windows");
+        assert_eq!(windows.root, HostPathRoot::Drive('D'));
+        assert_eq!(windows.parts, ["keys", "aws"]);
+        for refused in [
+            "", "aws", "~/x", "/", "C:/", "/a/../b", "/a//b", "/a/./b", "/a\u{7}",
+        ] {
+            assert!(HostPath::parse_target(refused).is_none(), "{refused:?}");
+        }
+        let long = format!("/{}", "a".repeat(MAX_HOST_FILE_TARGET_LEN));
+        assert!(HostPath::parse_target(&long).is_none());
+        assert!(HostPath::parse_target("/etc/aws")
+            .expect("etc")
+            .is_protected());
+        assert!(!HostPath::parse_target("/run/media/usb")
+            .expect("usb")
+            .is_protected());
     }
 
     #[test]

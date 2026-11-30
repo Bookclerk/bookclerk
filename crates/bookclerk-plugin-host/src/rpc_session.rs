@@ -936,7 +936,8 @@ impl PluginSession {
         let ai = crate::ai_binding::GrantedAi::granted(services.ai, &manifest, &grant);
         // `HOST_ENV` / `HOST_FILES` need a declared table and the operator's
         // `host_env:` / `host_file:` tokens.
-        let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir);
+        let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir)
+            .map(|host| host.with_state_files(crate::host_paths::state_files(config.paths())));
         let spawn_config = spawned.spawn_config.clone();
         #[cfg(windows)]
         let package_sid = spawned.package_sid.clone();

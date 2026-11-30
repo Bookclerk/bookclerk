@@ -372,7 +372,9 @@ reason = "Shared AWS credentials and profiles."
     `~/Library/Keychains`;
   - Bookclerk's own state in the files directory: `master.key`, the
     database, `node-identity.json`, `config.toml`, `plugins`,
-    `plugin-state`, `search_index`, `stage-journal` and `logs`.
+    `plugin-state`, `search_index`, `stage-journal` and `logs`, and the
+    configuration file and database (with its SQLite sidecars) wherever
+    the configuration actually keeps them.
 
   A manifest naming one is refused when it is checked or installed. The
   host checks again on every read, after following symlinks, so a link
@@ -392,8 +394,9 @@ reason = "Shared AWS credentials and profiles."
   "Choose folder…" buttons that open the system's own picker. The plugin
   still reads the value under the path its manifest wrote and never sees
   where it came from. A target inside a protected folder is refused when
-  approved and skipped on every read. Leaving the field empty reads the
-  manifest's path.
+  approved and skipped on every read. The field takes `/…` on Linux and
+  macOS and `C:\…` or `C:/…` on Windows, with no `.` or `..` parts.
+  Leaving the field empty reads the manifest's path.
 - The host reads the values again each time it opens the plugin. A
   changed value (a rotated key in a granted file) reopens the plugin with
   the new one, and a revoked grant removes it.

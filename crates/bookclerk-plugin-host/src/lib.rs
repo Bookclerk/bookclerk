@@ -190,7 +190,7 @@ pub use host_control_plane::{
     PresentDeployment,
 };
 pub use host_grants::HostGrants;
-pub use host_paths::{resolve_host_path, PathRefusal, ProtectedPaths};
+pub use host_paths::{resolve_host_path, state_files, PathRefusal, ProtectedPaths};
 pub use ingress::{
     BrokeredOrigin, IngressHost, LibraryOrigin, OriginUpgrade, INGRESS_HEALTH_INTERVAL,
 };

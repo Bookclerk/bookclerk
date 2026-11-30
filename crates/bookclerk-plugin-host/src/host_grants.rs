@@ -56,6 +56,9 @@ pub struct HostGrants {
     home: Option<PathBuf>,
     /// Bookclerk's files directory, whose state no path may reach.
     files_dir: PathBuf,
+    /// Bookclerk's state files wherever the configuration keeps them (see
+    /// [`crate::host_paths::state_files`]), out of reach as well.
+    state_files: Vec<PathBuf>,
 }
 
 impl HostGrants {
@@ -122,6 +125,7 @@ impl HostGrants {
             file_paths,
             home,
             files_dir: files_dir.to_path_buf(),
+            state_files: Vec::new(),
         })
     }
 
@@ -135,6 +139,19 @@ impl HostGrants {
     #[must_use]
     pub fn read(&self) -> (HostValues, HostValues) {
         self.read_with(|variable| std::env::var(variable).ok())
+    }
+
+    /// Also keeps `files` out of reach: the configuration file and database
+    /// wherever the configuration puts them (see
+    /// [`crate::host_paths::state_files`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `files` - The state files.
+    #[must_use]
+    pub fn with_state_files(mut self, files: Vec<PathBuf>) -> Self {
+        self.state_files = files;
+        self
     }
 
     /// As [`Self::read`], looking variables up with `lookup`.
@@ -157,7 +174,8 @@ impl HostGrants {
         for value in env.values() {
             bookclerk_config::register_secret(value);
         }
-        let protected = ProtectedPaths::for_host(&self.files_dir, self.home.as_deref());
+        let protected = ProtectedPaths::for_host(&self.files_dir, self.home.as_deref())
+            .with_state_files(&self.state_files);
         let files = bound_host_files(read_host_files(
             &self.file_paths,
             self.home.as_deref(),

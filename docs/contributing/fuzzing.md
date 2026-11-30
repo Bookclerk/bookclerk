@@ -33,6 +33,7 @@ boundary extends it.
 | `plugin_manifest` | `plugin.toml` parse, validation, derived egress and consent | `bookclerk-plugin-manifest` |
 | `setting_destination` | Operator-entered values of network settings: the one destination each grants | `bookclerk-plugin-manifest::derive_setting_destination` |
 | `cron_schedule` | `[triggers] crons` parse and fire-time search | `bookclerk-plugin-manifest::CronSchedule` |
+| `host_file_target` | Where an operator points a requested host file instead (the consent form's "Read from" field), before the host judges the resolved path | `bookclerk-plugin-manifest::HostPath::parse_target` |
 | `genre_labels` | Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary | `bookclerk-plugin-abi::genre_labels`, `bookclerk-genres` |
 | `abi_decode` | Every generated Cap'n Proto `read_*` codec, the database envelope decoders, and the reply helpers every payload-free guest reply and guest error goes through (`read_empty`, `read_error`) | `bookclerk-plugin-abi` |
 | `provision_reply` | A plugin's answer to its guided setup (`Provisioning.provision`): the Cap'n Proto reply, then the settings JSON, credentials and summary checked against the manifest's `[provisioning] outputs` before anything is stored or sealed | `bookclerk-plugin-abi::provision` |
@@ -234,6 +235,13 @@ only that. The others check:
   normalized source, and `next_after` / `latest_at_or_before` agree with a
   minute-by-minute scan of `matches`. The shared oracle is
   `fuzz/oracles/cron_schedule.rs`, replayed from
+  `bookclerk-plugin-manifest`.
+- **`host_file_target`**: accepted exactly when an independent
+  restatement of the rules accepts, with the same root and parts; an
+  accepted target is rooted at `/` or a drive and has no empty, `.` or
+  `..` part, a protected target stays protected one level deeper, and a
+  target the manifest parser also reads is judged the same by both. The
+  shared oracle is `fuzz/oracles/host_file_target.rs`, replayed from
   `bookclerk-plugin-manifest`.
 - **`genre_labels`**: the input is a record's labels, one per line, pieces
   split by `>`, source ids after `#`. Bounding keeps the ABI caps and is

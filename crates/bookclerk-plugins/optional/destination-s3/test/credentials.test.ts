@@ -175,6 +175,24 @@ test("the instance role is fetched over IMDSv2 and refreshed before it expires",
   assert.equal(s3.seen.length, 6);
 });
 
+test("a region-only default profile still reaches the instance role", async () => {
+  const chain = credentialChain(
+    inputs({ hostFiles: { "~/.aws/config": "[default]\nregion = eu-west-1\n" } }),
+  );
+  assert.equal((await chain()).accessKeyId, "ASIAINSTANCE000001");
+  throwsWith(
+    () =>
+      credentialChain(
+        inputs({
+          hostEnv: { AWS_PROFILE: "prod" },
+          hostFiles: { "~/.aws/config": "[profile prod]\nregion = eu-west-1\n" },
+        }),
+      ),
+    "invalid_params",
+    /profile prod has no access key/,
+  );
+});
+
 test("instance metadata failures say what to set", async () => {
   s3.role = null;
   await rejectsWith(credentialChain(inputs())(), "invalid_params", /no IAM role/);

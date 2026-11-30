@@ -619,8 +619,8 @@ function restateKey(
  * @param file - The sections.
  * @param fromConfig - Whether the file is the config file.
  * @param profile - The profile.
- * @returns The answer's shape: `missing`, `unsupported`, the key, or the
- *   error kind.
+ * @returns The answer's shape: `missing`, `unsupported`, `noKey`, the key,
+ *   or the error kind.
  */
 function restateProfile(
   file: Map<string, Map<string, string>>,
@@ -646,7 +646,20 @@ function restateProfile(
     return "error" in key ? key : { kind: "key", key: key.key };
   }
   if (id !== undefined || secret !== undefined) return { error: "malformed" };
-  return { kind: "unsupported" };
+  const providers = [
+    "role_arn",
+    "source_profile",
+    "credential_source",
+    "sso_session",
+    "sso_start_url",
+    "sso_account_id",
+    "sso_role_name",
+    "credential_process",
+    "web_identity_token_file",
+  ];
+  return providers.some((key) => read(key) !== undefined)
+    ? { kind: "unsupported" }
+    : { kind: "noKey" };
 }
 
 /**
