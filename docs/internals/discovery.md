@@ -565,6 +565,20 @@ model ranks them.
 The stand-in's work vectors cost next to nothing, so the ranking job
 makes them itself while the stand-in serves.
 
+A candidate fetch writes the stores' listings as works, each without a
+vector, which costs a model's space its cover. So a ranking on a node
+whose model has embedded the library before embeds the new works itself
+first, for at most 10 seconds, and then reads the model's space as
+before. Without this the ranking after every fetch would score with the
+stand-in and store a taste with no profile. A library the model has not
+embedded at all, or more new works than 10 seconds embed, is left to the
+`discover_embed` job, and the stand-in serves meanwhile.
+
+A candidate fetch itself embeds nothing. It builds the taste's profile
+from the stored vectors of the space that serves, so the profile people
+are shown stays in place through a fetch and the stores are asked by the
+taste's interests.
+
 A model's work vectors are made by a `discover_embed` job, pinned to the
 node whose plugin serves the model. It is queued when:
 

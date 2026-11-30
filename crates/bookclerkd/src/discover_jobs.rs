@@ -294,7 +294,7 @@ pub async fn run_discover_candidates(
     if forget_if_removed(&library, &subject).await? {
         return Ok(format!("subject={} removed", subject.key()));
     }
-    let opts = discover_options(&cfg, None);
+    let opts = discover_options(&cfg, fetch_vectors(state, &library).await?);
     if let Some(instance) = payload
         .plugin_instance_id
         .as_deref()
@@ -569,6 +569,75 @@ fn catalog_prune_due(now: chrono::DateTime<Utc>) -> bool {
             .is_ok()
 }
 
+/// The stored vectors a candidate fetch builds the taste's profile from:
+/// those of the model's space that serves the library, or `None` while
+/// only the stand-in does.
+///
+/// A fetch stores the taste before it asks the stores. Built without the
+/// serving space it would be stored without a profile, taking away the
+/// one every reader was shown until the next ranking put it back, and the
+/// stores would be asked without the taste's interests. A fetch embeds
+/// nothing, so the source carries no embedder.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn fetch_vectors(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+) -> anyhow::Result<Option<bookclerk_discover::VectorSource>> {
+    let node = crate::embedding::node_embedder(state).await;
+    let serving = bookclerk_discover::serving_space(library, node.space()).await?;
+    Ok((!bookclerk_discover::is_stand_in(&serving))
+        .then(|| bookclerk_discover::VectorSource::new(serving, None)))
+}
+
+/// Embeds the works this node's model has no vector for yet, for at most
+/// [`RANKING_EMBED_WAIT`], so a ranking that follows a candidate fetch
+/// reads the model's space and not the stand-in's.
+///
+/// A fetch writes the stores' listings as works. Each has no vector until
+/// it is embedded, which costs the model's space its cover of the library
+/// ([`bookclerk_discover::serving_space`]); the ranking that follows would
+/// then score with the stand-in and store a taste without a profile. A
+/// handful of new works takes the model a second, so they are embedded
+/// here first. A library the model has not embedded at all is left to the
+/// `discover_embed` job: only a space that already holds vectors is caught
+/// up. The caller holds the Discover gate.
+async fn catch_up_embedding(state: &AppState, library: &bookclerk_library::LibraryStore) {
+    let mut node = crate::embedding::node_embedder(state).await;
+    let current = node.space().clone();
+    if bookclerk_discover::is_stand_in(&current) {
+        return;
+    }
+    let started = match library.work_vector_spaces().await {
+        Ok(spaces) => spaces
+            .iter()
+            .any(|cover| cover.space.same_as(&current) && cover.works > 0),
+        Err(err) => {
+            tracing::warn!(error = %err, "could not read the vector spaces");
+            false
+        }
+    };
+    if !started {
+        return;
+    }
+    let deadline = std::time::Instant::now() + RANKING_EMBED_WAIT;
+    if let Err(err) =
+        bookclerk_discover::embed_dirty_works(library, node.as_mut(), Some(deadline)).await
+    {
+        tracing::warn!(error = %err, "could not embed new works before the ranking");
+        return;
+    }
+    // Searches on this node read the new vectors at once.
+    state.work_vectors.changed().await;
+}
+
+/// Longest a ranking embeds new works with the node's model before it
+/// ranks ([`catch_up_embedding`]); past it the ranking reads whichever
+/// space serves and the `discover_embed` job finishes the rest.
+const RANKING_EMBED_WAIT: Duration = Duration::from_secs(10);
+
 /// The vectors a ranking on this node compares.
 ///
 /// The space is the one that serves the library now: this node's model
@@ -587,6 +656,14 @@ async fn ranking_vectors(
     let node = crate::embedding::node_embedder(state).await;
     let current = node.space().clone();
     let mut source = crate::embedding::vector_source(library, node).await?;
+    if bookclerk_discover::is_stand_in(&source.space) && !bookclerk_discover::is_stand_in(&current)
+    {
+        // New works since the model last covered the library: embed them
+        // and look again.
+        catch_up_embedding(state, library).await;
+        let node = crate::embedding::node_embedder(state).await;
+        source = crate::embedding::vector_source(library, node).await?;
+    }
     if bookclerk_discover::is_stand_in(&source.space) {
         // Embedding with the stand-in can give a model its cover back
         // only by never having lost it, so the space stays the stand-in's.
@@ -1713,6 +1790,74 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// A candidate fetch stores the taste with its profile, and the
+    /// ranking that follows works added since the model last covered the
+    /// library still reads the model's space: the works are embedded
+    /// first, so no taste is stored without a profile and no feed is
+    /// ranked on the stand-in.
+    #[tokio::test]
+    async fn a_fetch_and_the_ranking_after_new_works_keep_the_models_profile() {
+        use crate::taste_radar::tests::{embed, library as radar_library};
+        let files = tempfile::tempdir().unwrap();
+        let model = crate::embedding::tests::FakeModel::new();
+        let (state, library) = radar_library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let subject = DiscoverSubject::Operator;
+        let axes = |stored: Option<bookclerk_discover::StoredProfile>| {
+            stored
+                .and_then(|stored| stored.profile)
+                .map(|profile| (profile.space.model.clone(), profile.axes.len()))
+        };
+        let before = axes(
+            bookclerk_discover::stored_profile(&library, &subject)
+                .await
+                .unwrap(),
+        )
+        .expect("a profile after the embedding");
+        assert!(before.1 > 0);
+
+        let payload = JobPayload {
+            subject: Some(subject.key()),
+            ..JobPayload::default()
+        };
+        run_discover_candidates(&state, &payload, None)
+            .await
+            .unwrap();
+        let fetched = axes(
+            bookclerk_discover::stored_profile(&library, &subject)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(fetched, Some(before.clone()), "the fetch kept the profile");
+
+        // A store listing lands as a work the model has not read.
+        let mut book = bookclerk_library::NewBook::minimal("B900000", "acct", "us", "Dragon Hoard");
+        book.source = "libro".into();
+        book.plugin_key = "libro".into();
+        book.categories = Some("Fantasy".into());
+        library.upsert_book(&book).await.unwrap();
+        let node = crate::embedding::node_embedder(&state).await;
+        let current = node.space().clone();
+        let lost = bookclerk_discover::serving_space(&library, &current)
+            .await
+            .unwrap();
+        assert!(
+            bookclerk_discover::is_stand_in(&lost),
+            "the new work costs the model its cover"
+        );
+        let source = ranking_vectors(&state, &library).await.unwrap();
+        assert!(source.space.same_as(&current), "{:?}", source.space);
+        let summary = run_discover_feed(&state, &payload, None).await.unwrap();
+        assert!(!summary.contains("local-hash"), "{summary}");
+        let ranked = axes(
+            bookclerk_discover::stored_profile(&library, &subject)
+                .await
+                .unwrap(),
+        )
+        .expect("the ranking kept a profile");
+        assert_eq!(ranked.0, before.0);
     }
 
     #[tokio::test]
