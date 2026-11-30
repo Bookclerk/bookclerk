@@ -130,3 +130,4 @@ Build and agent conventions for this repository live in
 - [Model plugins and the AI binding](adr/ai-models.md): models run in jailed plugins behind an `ai` entrypoint, and every caller reaches them through one `AI` binding
 - [Genre vocabulary](adr/genre-vocabulary.md): one curated vocabulary in four facets; plugins send store labels and ladders unchanged, and the host matches them
 - [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only (outside protected system folders), through consent
+- [Copy sources](adr/copy-sources.md): every copy into storage goes through the receiver's acquire, and an offer carries the whole edition in playing order

@@ -90,6 +90,9 @@ a later change supersedes one, its **Status** says so.
   variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
   never inside a protected folder, through consent, and the host reads
   them for it.
+- [Copy sources](copy-sources.md): every copy into storage goes through
+  the receiver's acquire, and an offer carries the whole edition in
+  playing order.
 
 ## Adding a record
 

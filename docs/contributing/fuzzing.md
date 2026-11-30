@@ -819,7 +819,9 @@ only that. The others check:
   second to a day, and 1 to 1000 files with distinct relative names
   (at most 512 bytes, no `.` or `..` segment, backslash, control
   character or drive prefix), each at most 1 TiB, exactly one of them the
-  primary audio. The `copy_*` seeds' names say whether the receiver takes
+  primary audio, and only the primary audio (track 1) and parts carry a
+  track, every one of them numbered 1 to n when the copy has parts. The
+  `copy_*` seeds' names say whether the receiver takes
   the frame, and the replay test checks each against its name. An
   `accounts.refresh_wanted` that passes its validator names at most 256
   accounts, each once, with a plugin key and account id of 1 to 256 bytes
@@ -978,7 +980,8 @@ only that. The others check:
   `token` is 1 to 1024 base64url characters, the life is 1 to 86 400
   seconds, `copy` is present and well formed
   (`WindowCopy::is_well_formed`), and the files are 1 to 1000 well-formed files with distinct
-  names and exactly one primary audio. Every accepted frame
+  names and exactly one primary audio, in a well-formed playing order
+  (only the primary audio and parts numbered, 1 to n). Every accepted frame
   round-trips through its encoder, unless the encoded text is over the
   size limit. The shared oracle is
   `fuzz/oracles/clerk_socket_frame.rs`, replayed from

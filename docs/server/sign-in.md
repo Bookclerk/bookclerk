@@ -367,7 +367,9 @@ library never sends work on it.
    left out for a store without marketplaces). The library answers
    `copy.granted` with the same listing, a `copy_id`, a `token`,
    `expires_in_secs` (one hour), `copy` (as on a page) and `files`: each
-   file's `name`, `role` and `size`, the primary audio first. The clerk
+   file's `name`, `role` and `size`, the primary audio first, and the
+   `track` of the primary audio and each part, which is the order they
+   play in (1 to n when the copy has parts). The clerk
    downloads file `n` of that list with
    `GET /api/copies/v1/{copy_id}/files/{n}` and
    `Authorization: Bookclerk-Copy <token>`; one `Range` is honoured, so a

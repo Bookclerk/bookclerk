@@ -247,6 +247,7 @@ export const NAV: NavSpec[] = [
       "adr/ai-models",
       "adr/genre-vocabulary",
       "adr/plugin-host-values",
+      "adr/copy-sources",
     ],
   },
 ];
