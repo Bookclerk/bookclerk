@@ -49,9 +49,6 @@ pub(crate) struct OwnCopies {
     /// What the destinations being filled want beside the audio: only a
     /// holder that still stores all of it is offered.
     wants: Companions,
-    /// What the destinations being filled would take beside the audio: a
-    /// holder that stores all of it is preferred, though not required.
-    prefers: Companions,
 }
 
 /// The files beside the audio that a destination filled from a stored
@@ -65,11 +62,6 @@ pub(crate) struct Companions {
 }
 
 impl Companions {
-    /// True when something beside the audio is wanted.
-    pub(crate) fn any(self) -> bool {
-        self.record || self.cover
-    }
-
     /// True when a copy that carries a catalog record (`record`) and a
     /// cover (`cover`) carries everything wanted.
     pub(crate) fn met_by(self, record: bool, cover: bool) -> bool {
@@ -96,19 +88,16 @@ impl OwnCopies {
             main_key,
             holders,
             wants: Companions::default(),
-            prefers: Companions::default(),
         }
     }
 
     /// The same source, offering a copy only from a holder that still
     /// stores everything in `wants`: a destination that keeps the record or
     /// the cover would otherwise be filled without it. With no such holder
-    /// nothing is offered, and the title is downloaded instead. A holder
-    /// that also stores everything in `prefers` is taken first.
+    /// nothing is offered, and the title is downloaded instead.
     #[must_use]
-    pub(crate) fn wanting(mut self, wants: Companions, prefers: Companions) -> Self {
+    pub(crate) fn wanting(mut self, wants: Companions) -> Self {
         self.wants = wants;
-        self.prefers = prefers;
         self
     }
 }
@@ -116,9 +105,6 @@ impl OwnCopies {
 #[async_trait::async_trait]
 impl LibraryCopies for OwnCopies {
     async fn copy_of(&self, listing: LibraryCopyListing<'_>) -> Option<Box<dyn LibraryCopy>> {
-        // The first complete copy that carries what is required, kept
-        // while a later holder may also carry what is preferred.
-        let mut first: Option<OwnCopy> = None;
         for holder in &self.holders {
             let files = match stored_copy_files(
                 &self.library,
@@ -188,19 +174,16 @@ impl LibraryCopies for OwnCopies {
                 files,
                 backend: holder.backend.clone_box(),
             };
-            // Every holder offers the main output's same copy, so the one
+            // Every holder offers the main output's same copy, so the first
             // that also keeps what the filled destinations want is taken.
-            if self.prefers.any() && self.prefers.met_by(with_record, with_cover) {
-                return Some(Box::new(copy));
-            }
             if self.wants.met_by(with_record, with_cover) {
-                first.get_or_insert(copy);
+                return Some(Box::new(copy));
             }
         }
         // A holder whose recorded record or cover is gone was passed over
-        // as incomplete, and one without them is not kept: a copy without
+        // as incomplete, and one without them is not taken: a copy without
         // them does not fill a destination that keeps them.
-        first.map(|copy| Box::new(copy) as Box<dyn LibraryCopy>)
+        None
     }
 }
 
