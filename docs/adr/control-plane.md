@@ -1737,11 +1737,12 @@ the handed credentials only. There is no in-process fallback.
   `output.multi_destination` says, and overwriting nothing) and never
   asks a store: a
   title whose copy no destination stores fails instead of downloading, so
-  a later run hands it to a branch to fetch. A copy that needs the store
-  (an edition stored as several audio files, or a destination that also
-  receives another copy or the store's records beside the audio) is left
-  to an acquire on a node that runs the store; a branch is not sent to
-  fetch it. Each copy is recorded
+  a later run hands it to a branch to fetch. An edition stored in parts,
+  and a destination that also receives another copy or the catalog
+  record, are filled through the acquire from the stored copy
+  ([copy sources](copy-sources.md)). Only a destination that keeps the
+  store's clips needs the store; it is left to an acquire on a node that
+  runs the store, and a branch is not sent to fetch it. Each copy is recorded
   in `edition_copies`, so a failed one is retried by a later run, and no
   copy counts toward an account's pace (#689).
 - **Upload names.** The primary key must also carry an audio extension;

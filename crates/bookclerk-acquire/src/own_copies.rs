@@ -1,0 +1,203 @@
+//! Taking an edition this node already stores to fill another of its
+//! destinations.
+//!
+//! When some of a node's destinations hold an acquired edition and others
+//! lack it, the acquire fills the missing ones through its own pipeline
+//! from the stored copy instead of the store (copy sources ADR). The
+//! stored copy is offered as a [`LibraryCopy`] ([`OwnCopies`]): every file
+//! of the main output's copy, parts numbered in playing order, read from
+//! the destination that holds it. The pipeline then converts, names and
+//! records the files for each missing destination as it would a store
+//! download, so an edition in parts, a destination that also receives
+//! another copy, and the store's catalog record no longer need a store
+//! fetch.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use bookclerk_library::control_plane::{stored_copy_files, StoredCopyFile};
+use bookclerk_library::{FileProbe, LibraryStore};
+use bookclerk_storage::StorageBackend;
+
+use crate::library_copies::{
+    LibraryCopies, LibraryCopy, LibraryCopyError, LibraryCopyFile, LibraryCopyListing,
+};
+
+/// One destination of this node that stores the edition.
+pub(crate) struct Holder {
+    /// The destination id, as `edition_files` names it.
+    pub id: String,
+    /// The key it holds the title's primary audio at.
+    pub key: String,
+    /// Its backend, read from.
+    pub backend: Box<dyn StorageBackend>,
+}
+
+/// Offers the copy this node stores of one edition, from the first of
+/// its destinations that holds the edition's primary audio.
+pub(crate) struct OwnCopies {
+    /// This node's library: where the edition's files are recorded.
+    library: LibraryStore,
+    /// The edition.
+    edition_id: String,
+    /// Destinations that hold the edition, the preferred first.
+    holders: Vec<Holder>,
+}
+
+impl OwnCopies {
+    /// Offers `edition_id` from `holders`, in order.
+    pub(crate) fn new(library: LibraryStore, edition_id: String, holders: Vec<Holder>) -> Self {
+        Self {
+            library,
+            edition_id,
+            holders,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl LibraryCopies for OwnCopies {
+    async fn copy_of(&self, listing: LibraryCopyListing<'_>) -> Option<Box<dyn LibraryCopy>> {
+        for holder in &self.holders {
+            let files =
+                match stored_copy_files(&self.library, &self.edition_id, &holder.id, &holder.key)
+                    .await
+                {
+                    Ok(Some(files)) => files,
+                    Ok(None) => continue,
+                    Err(err) => {
+                        tracing::warn!(
+                            destination = %holder.id,
+                            error = %err,
+                            "could not read the stored copy's files"
+                        );
+                        continue;
+                    }
+                };
+            let keys: Vec<String> = files.iter().map(|file| file.key.clone()).collect();
+            let sizes = match holder.backend.head_many(&keys).await {
+                Ok(sizes) if sizes.len() == files.len() => sizes,
+                Ok(_) => continue,
+                Err(err) => {
+                    tracing::debug!(
+                        destination = %holder.id,
+                        error = %err,
+                        "the destination holding the copy did not answer"
+                    );
+                    continue;
+                }
+            };
+            let mut listed = Vec::with_capacity(files.len());
+            for (file, size) in files.iter().zip(sizes) {
+                // A recorded file that is gone makes the copy incomplete.
+                let Some(size) = size.map(|probe| probe.size) else {
+                    listed.clear();
+                    break;
+                };
+                listed.push(LibraryCopyFile {
+                    name: file.name.clone(),
+                    role: file.role,
+                    size,
+                    track: file.track,
+                });
+            }
+            if listed.is_empty() {
+                continue;
+            }
+            return Some(Box::new(OwnCopy {
+                // The node's own acquired copy of this title stands for
+                // the title's own store, so it is taken without asking the
+                // store; where its audio really came from stays on its
+                // probe ([`LibraryCopy::probe`]).
+                store: listing.store.to_owned(),
+                recorded_store: files.first().and_then(|file| file.source_store.clone()),
+                listed,
+                files,
+                backend: holder.backend.clone_box(),
+            }));
+        }
+        None
+    }
+}
+
+/// The copy one destination of this node holds.
+struct OwnCopy {
+    /// The title's own store, which this copy is taken as.
+    store: String,
+    /// The store its audio was downloaded from, when recorded.
+    recorded_store: Option<String>,
+    /// The files as the pipeline lists them.
+    listed: Vec<LibraryCopyFile>,
+    /// The same files with their keys and probe.
+    files: Vec<StoredCopyFile>,
+    /// The destination read from.
+    backend: Box<dyn StorageBackend>,
+}
+
+#[async_trait::async_trait]
+impl LibraryCopy for OwnCopy {
+    fn source_store(&self) -> Option<&str> {
+        Some(&self.store)
+    }
+
+    fn probe(&self) -> FileProbe {
+        let primary = self.files.first();
+        FileProbe {
+            content_type: primary
+                .and_then(|file| file.content_type.clone())
+                .unwrap_or_default(),
+            bitrate_kbps: primary.and_then(|file| file.bitrate_kbps),
+            lossless: primary.is_some_and(|file| file.lossless),
+            source_store: self
+                .recorded_store
+                .clone()
+                .or_else(|| Some(self.store.clone())),
+        }
+    }
+
+    fn files(&self) -> &[LibraryCopyFile] {
+        &self.listed
+    }
+
+    fn stored_here(&self) -> bool {
+        true
+    }
+
+    async fn fetch_file(&self, index: usize, dest: &Path) -> Result<(), LibraryCopyError> {
+        let file = self
+            .files
+            .get(index)
+            .ok_or("no such file in the stored copy")?;
+        let (_, mut body) = self.backend.get_stream(&file.key, None).await?;
+        let mut out = tokio::fs::File::create(dest).await?;
+        tokio::io::copy(&mut body, &mut out).await?;
+        tokio::io::AsyncWriteExt::flush(&mut out).await?;
+        Ok(())
+    }
+
+    async fn taken(&self) -> Result<(), LibraryCopyError> {
+        // The node's own copy: nothing to record about where it came from.
+        Ok(())
+    }
+}
+
+/// Asks `own` first, then `then` (the libraries this install joined).
+pub(crate) struct OwnFirst {
+    /// This node's own stored copy.
+    pub own: Arc<dyn LibraryCopies>,
+    /// Who else is asked, if anyone.
+    pub then: Option<Arc<dyn LibraryCopies>>,
+}
+
+#[async_trait::async_trait]
+impl LibraryCopies for OwnFirst {
+    async fn copy_of(&self, listing: LibraryCopyListing<'_>) -> Option<Box<dyn LibraryCopy>> {
+        if let Some(copy) = self.own.copy_of(listing).await {
+            return Some(copy);
+        }
+        match &self.then {
+            Some(then) => then.copy_of(listing).await,
+            None => None,
+        }
+    }
+}

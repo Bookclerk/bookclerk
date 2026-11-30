@@ -549,6 +549,87 @@ async fn edition_plan(
     }))
 }
 
+/// The files of this library's stored copy of `edition_id` on
+/// `destination`, in the order a copy offer lists them: the primary audio first,
+/// its parts numbered in playing order, then the edition's other files in
+/// the title's folder.
+///
+/// This is the node's own copy, read to fill another of its destinations
+/// through the acquire pipeline, so no person is checked: the caller is
+/// the node's own acquire of a title it already holds. `primary` is the
+/// primary audio's key where the caller found the title (the acquire
+/// marks the edition queued before it runs, so the acquisition's own key
+/// is not read); a destination with its own naming is matched by its
+/// recorded primary audio instead.
+///
+/// # Returns
+///
+/// `None` when `destination` holds no primary audio of the edition.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub async fn stored_copy_files(
+    store: &LibraryStore,
+    edition_id: &str,
+    destination: &str,
+    primary: &str,
+) -> Result<Option<Vec<StoredCopyFile>>> {
+    let (mut destinations, _) = files_of(store, edition_id, primary).await?;
+    Ok(destinations.remove(destination).map(|files| {
+        files
+            .into_iter()
+            .map(|planned| {
+                let (bitrate_kbps, lossless, source_store) =
+                    planned.file.probe.map_or((None, false, None), |probe| {
+                        (probe.bitrate_kbps, probe.lossless, probe.source_store)
+                    });
+                StoredCopyFile {
+                    key: planned.key,
+                    name: planned.file.name,
+                    role: match planned.file.role {
+                        CopyRole::Audio => FileRole::Audio,
+                        CopyRole::Part => FileRole::Part,
+                        CopyRole::Chapter => FileRole::Chapter,
+                        CopyRole::Pdf => FileRole::Pdf,
+                        CopyRole::Cover => FileRole::Cover,
+                        CopyRole::Sidecar => FileRole::Sidecar,
+                        CopyRole::Transcript => FileRole::Transcript,
+                        CopyRole::Epub => FileRole::Epub,
+                    },
+                    track: planned.file.track,
+                    content_type: planned.file.content_type,
+                    bitrate_kbps,
+                    lossless,
+                    source_store,
+                }
+            })
+            .collect()
+    }))
+}
+
+/// One file of a node's stored copy ([`stored_copy_files`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCopyFile {
+    /// Storage key on the destination.
+    pub key: String,
+    /// The key below the title's folder.
+    pub name: String,
+    /// What the file is; the edition's primary audio is [`FileRole::Audio`]
+    /// and every other audio file a [`FileRole::Part`].
+    pub role: FileRole,
+    /// Where the file plays, from 1, for the primary audio and parts.
+    pub track: Option<u32>,
+    /// Media type the probe found, for probed audio.
+    pub content_type: Option<String>,
+    /// Average bitrate the probe found, in kilobits per second.
+    pub bitrate_kbps: Option<u32>,
+    /// True for a lossless encoding the probe found.
+    pub lossless: bool,
+    /// Plain id of the store the audio was downloaded from, when recorded.
+    pub source_store: Option<String>,
+}
+
 /// A grant just opened by [`open_copy`].
 pub struct OpenedCopy {
     /// The copy id.

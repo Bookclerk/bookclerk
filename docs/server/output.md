@@ -831,7 +831,7 @@ When some destinations already have a title and others don't,
 
 | Policy | What happens |
 | --- | --- |
-| `sync_missing` (default) | Copies from a destination that has the title to those that don't, without downloading again. It copies the main output's copy only, so a destination whose copy rules refuse that copy gets nothing, and a destination missing the title that takes another copy too (`output.copies`) or stores the store's records (`save_metadata_json`, `download_clips_bookmarks`) is downloaded again instead. A plain multi-part download is not matched on a destination by name, so it is downloaded again for the destination that lacks it |
+| `sync_missing` (default) | Copies from a destination that has the title to those that don't, without downloading again. A title stored as one audio file is copied as it is; one stored in parts, or bound for a destination that also takes another copy (`output.copies`) or keeps the catalog record (`save_metadata_json`), goes through the acquire from the stored copy, which makes the other copy and carries the record. A destination whose copy rules refuse the main output's copy gets nothing, and one that keeps clips (`download_clips_bookmarks`) is downloaded again, since clips come only from the store. A plain multi-part download is not matched on a destination by name, so it is downloaded again for the destination that lacks it |
 | `refetch_missing` | Downloads and encodes again, and writes only to the destinations missing the title |
 | `refetch_all` | Downloads and encodes again, and writes to every destination |
 
@@ -1008,9 +1008,9 @@ under the same name.
 The records come from the store with the audio, so each destination decides
 for itself: a destination that asks for a record gets it even when the
 primary destination does not. A destination filled later from a copy on
-another destination (`multi_destination = "sync_missing"`) is downloaded
-from the store again when it asks for either record, since a copy between
-destinations moves only the audio.
+another destination (`multi_destination = "sync_missing"`) gets the catalog
+record from that copy when the copy has one, and is downloaded from the
+store again when it asks for clips, which never come from a copy.
 
 > [!NOTE]
 > These `[output]` settings live in the library database, as the

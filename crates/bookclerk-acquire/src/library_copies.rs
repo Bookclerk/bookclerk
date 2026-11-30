@@ -88,6 +88,13 @@ pub trait LibraryCopy: Send + Sync {
     /// download index.
     fn files(&self) -> &[LibraryCopyFile];
 
+    /// True when the copy is one this install already stores (another of
+    /// its own destinations), not a library's: an acquire that takes it
+    /// is not "from a library". `false` unless an implementation says so.
+    fn stored_here(&self) -> bool {
+        false
+    }
+
     /// Downloads file `index` to `dest`, which must end up holding exactly
     /// the file's listed size. `dest` is a path nothing else writes to, so
     /// an implementation may resume what it already holds.
@@ -187,6 +194,17 @@ impl LibraryCopySource {
             media: None,
             stored_from: StoredFrom::default(),
         }
+    }
+
+    /// The same source, asking `own` (this node's own stored copy) before
+    /// anyone else.
+    #[must_use]
+    pub(crate) fn own_first(mut self, own: Arc<dyn LibraryCopies>) -> Self {
+        self.copies = Some(Arc::new(crate::own_copies::OwnFirst {
+            own,
+            then: self.copies.take(),
+        }));
+        self
     }
 
     /// The same source, reading downloaded files with `media` instead of

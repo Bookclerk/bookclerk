@@ -763,6 +763,34 @@ async fn acquire_book_recorded(
                 req.write_destinations = Some(ids);
                 already_stored = present;
             }
+            ExistingPlan::FillFromStored { ids, present } => {
+                tracing::info!(
+                    asin = %req.asin,
+                    destinations = ?ids,
+                    "filling missing destinations from a stored copy"
+                );
+                if let Some(owner) = file_owner_of_request(library, &req).await? {
+                    let holders = present
+                        .iter()
+                        .filter_map(|(id, key)| {
+                            let dest = destinations.destination(id)?;
+                            Some(crate::own_copies::Holder {
+                                id: id.as_str().to_owned(),
+                                key: key.clone(),
+                                backend: dest.backend.clone_box(),
+                            })
+                        })
+                        .collect();
+                    let own = crate::own_copies::OwnCopies::new(
+                        library.clone(),
+                        owner.id().to_owned(),
+                        holders,
+                    );
+                    req.library_copies = req.library_copies.own_first(Arc::new(own));
+                }
+                req.write_destinations = Some(ids);
+                already_stored = present;
+            }
             ExistingPlan::Fetch {
                 only_ids: None,
                 present: _,
@@ -1461,6 +1489,18 @@ enum ExistingPlan {
         /// Each destination that already holds the title, with its key there.
         present: Vec<(DestinationId, String)>,
     },
+    /// Fill the destinations that lack the title through the acquire
+    /// pipeline, taking the files from a destination that stores them
+    /// before the store (copy sources ADR): what a copy between
+    /// destinations cannot move (parts, another copy, the store's catalog
+    /// record) is made here from the stored copy.
+    FillFromStored {
+        /// The destinations to write: those that lack the title.
+        ids: Vec<DestinationId>,
+        /// Each destination that already holds the title, with its key
+        /// there; the files are read from these, in order.
+        present: Vec<(DestinationId, String)>,
+    },
     /// Run the full acquire pipeline (`only_ids` limits writes when set).
     Fetch {
         /// When set, restrict the fetch write to these destinations; `None` writes all.
@@ -1476,8 +1516,9 @@ enum ExistingPlan {
 /// A destination counts as holding the title only when it holds every copy
 /// it receives (`copies`): the main output's, found as before, and each
 /// other copy ([`ExtraCopies::missing_on`]). One that lacks a copy is
-/// fetched again, never synced, since a copy between destinations moves
-/// only the main output's file.
+/// filled through the pipeline from a stored copy
+/// ([`ExistingPlan::FillFromStored`]), never synced, since a copy between
+/// destinations moves only the main output's file.
 async fn plan_existing_destinations(
     library: &LibraryStore,
     destinations: &AcquireDestinations,
@@ -1622,25 +1663,34 @@ async fn plan_existing_destinations(
         .unwrap_or_else(|| missing[0].1.clone());
 
     // A destination that receives a copy beside the main output's is
-    // fetched again: a copy between destinations would bring it only the
-    // main output's file.
-    // So is one that stores the store's records beside the audio: those
-    // come only from a fetch, never from a copy between destinations.
+    // filled through the pipeline: a copy between destinations would
+    // bring it only the main output's file. So is one that keeps the
+    // store's catalog record, which the stored copy carries.
     let wants_extra = missing.iter().any(|(id, _)| {
         extra.receives(id)
-            || destinations.destination(id).is_some_and(|dest| {
-                dest.options.save_metadata_json || dest.options.download_clips_bookmarks
-            })
+            || destinations
+                .destination(id)
+                .is_some_and(|dest| dest.options.save_metadata_json)
+    });
+    // Clips and bookmarks come only from the store, never from a copy.
+    let wants_clips = missing.iter().any(|(id, _)| {
+        destinations
+            .destination(id)
+            .is_some_and(|dest| dest.options.download_clips_bookmarks)
     });
     match destinations.multi_destination {
+        MultiDestinationMode::SyncMissing if wants_clips => Ok(ExistingPlan::Fetch {
+            only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
+            present,
+        }),
         // A copy between destinations moves one file: an edition stored as
-        // several audio files (parts or chapters) is fetched again for the
-        // destinations that lack it instead.
+        // several audio files (parts) goes through the pipeline from the
+        // stored copy instead.
         MultiDestinationMode::SyncMissing
             if wants_extra || !single_audio_file(library, req, &present[0].0).await? =>
         {
-            Ok(ExistingPlan::Fetch {
-                only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
+            Ok(ExistingPlan::FillFromStored {
+                ids: missing.into_iter().map(|(k, _)| k).collect(),
                 present,
             })
         }
@@ -2275,8 +2325,10 @@ async fn run_source_pipeline(
         Some(_) | None => None,
     };
     let mut store_fetches = u32::from(taken.is_none());
+    // This node's own stored copy is not a library's.
+    let stored_here = offer.as_ref().is_some_and(|offer| offer.copy.stored_here());
     let (fetch, library_pdf, from_library) = match taken {
-        Some(taken) => (taken.fetch, taken.pdf, true),
+        Some(taken) => (taken.fetch, taken.pdf, !stored_here),
         None => {
             let own = fetch_title_enforcing_quota(library, req, source, &work_dir).await?;
             // A copy from another store is compared with the download it
@@ -2868,6 +2920,18 @@ async fn take_library_copy(
             );
             remove_library_copy(&dir).await;
             return None;
+        }
+        // A node's own copy whose audio came from another store keeps
+        // naming that store on the rows it writes.
+        if offer.copy.stored_here() {
+            if let Some(theirs) = offer
+                .copy
+                .probe()
+                .source_store
+                .filter(|theirs| !from_store(Some(theirs), &offer.store))
+            {
+                req.library_copies.stored_from().set(&theirs);
+            }
         }
         return record_taken(req, offer, &dir).await.then_some(taken);
     }
@@ -7676,6 +7740,187 @@ mod tests {
         assert!(again.written_keys.contains(&clips), "{again:?}");
     }
 
+    /// A store that sends a book as three MP3 parts with its catalog
+    /// record.
+    struct PartsSource {
+        /// Fetches asked for.
+        fetches: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ContentSource for PartsSource {
+        fn id(&self) -> &str {
+            "parts-src"
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::Password
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "parts-src",
+                name: "Parts",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#000000",
+                icon_url: "",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("no login"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Ok(bookclerk_source::ScanSummary::default())
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            opts: &FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            let mut parts = Vec::new();
+            for n in 1..=3 {
+                let path = opts.cache_dir.join(format!("part{n}.mp3"));
+                let mut bytes = bookclerk_tags::fixtures::tagged_mp3();
+                // Each part's bytes say which part it is.
+                bytes.extend_from_slice(format!("part {n}").as_bytes());
+                tokio::fs::write(&path, bytes).await?;
+                parts.push(bookclerk_source::PlainAudioPart {
+                    path,
+                    title: None,
+                    duration_ms: Some(1_000),
+                });
+            }
+            let record = opts.cache_dir.join("record.json");
+            tokio::fs::write(&record, br#"{"asin":"store"}"#).await?;
+            Ok(PlainFetch {
+                parts,
+                m4b_path: None,
+                cover_path: None,
+                chapters: Vec::new(),
+                chapter_kind: bookclerk_source::ChapterKind::Unknown,
+                pdf_url: None,
+                store_records: bookclerk_source::StoreRecords {
+                    catalog_record: Some(record),
+                    annotations: None,
+                },
+            })
+        }
+    }
+
+    /// A destination that lacks an edition stored in parts is filled from
+    /// another destination's stored copy through the pipeline: every part
+    /// in order and the catalog record arrive, and the store is not asked.
+    /// One that keeps clips is still fetched from the store.
+    #[tokio::test]
+    async fn a_missing_destination_is_filled_from_a_stored_copy_in_parts() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        let second_root = tmp.path().join("second");
+        let mut second = title_named_destinations(&second_root, Arc::default())
+            .items
+            .remove(0);
+        second.id = DestinationId::new("second").unwrap();
+        destinations.items.push(second);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        for item in &mut destinations.items {
+            item.options.save_metadata_json = true;
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = PartsSource {
+            fetches: fetches.clone(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00FILL", "user-1", "Fill", None).await;
+        // The second destination is unavailable at first.
+        std::fs::remove_dir_all(&second_root).unwrap();
+        std::fs::write(&second_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00FILL", "user-1");
+        acquire_book(&store, &destinations, req, &source)
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // Back again: filled from the first destination's copy.
+        std::fs::remove_file(&second_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        let req = edition_req(&cache, job.clone(), "B00FILL", "user-1");
+        let again = acquire_book(&store, &destinations, req, &source)
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1, "the store is not asked");
+        assert_eq!(again.store_fetches, 0);
+        assert!(!again.from_library, "a node's own copy is not a library's");
+        let read_folder = |root: &Path| {
+            let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+            for entry in walk(root) {
+                let name = entry.strip_prefix(root).unwrap().display().to_string();
+                if name.ends_with(".bookclerk-meta.json") || name.starts_with(".bookclerk") {
+                    continue;
+                }
+                files.push((name, std::fs::read(&entry).unwrap()));
+            }
+            files.sort();
+            files
+        };
+        let first = read_folder(&primary_root);
+        let filled = read_folder(&second_root);
+        assert_eq!(
+            first.len(),
+            4,
+            "{:?}",
+            first.iter().map(|f| &f.0).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            filled, first,
+            "the same parts in the same order and the record"
+        );
+
+        // A destination that keeps clips gets them from the store only.
+        edition_book(&store, "B00CLIP", "user-1", "Clip", None).await;
+        std::fs::remove_dir_all(&second_root).unwrap();
+        std::fs::write(&second_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00CLIP", "user-1");
+        acquire_book(&store, &destinations, req, &source)
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+        std::fs::remove_file(&second_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        destinations.items[1].options.download_clips_bookmarks = true;
+        let req = edition_req(&cache, job, "B00CLIP", "user-1");
+        acquire_book(&store, &destinations, req, &source)
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 3, "fetched for its clips");
+    }
+
     /// A library's copy from another store that beats the store's download
     /// is stored through the whole acquire: the libraries are asked again
     /// once the download is here, the second answer is the copy taken, and
@@ -8507,9 +8752,10 @@ mod tests {
         assert!(matches!(skipped, ExistingPlan::Skip { .. }), "{skipped:?}");
     }
 
-    /// A destination that lacks a copy beside the main output's is fetched
-    /// again even when the library syncs missing destinations: a sync
-    /// would bring it only the main output's file.
+    /// A destination that lacks a copy beside the main output's is filled
+    /// through the pipeline from the stored copy even when the library
+    /// syncs missing destinations: a sync would bring it only the main
+    /// output's file.
     #[tokio::test]
     async fn a_destination_missing_an_extra_copy_is_not_synced() {
         let store = test_store().await;
@@ -8570,11 +8816,9 @@ mod tests {
         let plan = plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored)
             .await
             .unwrap();
-        let ExistingPlan::Fetch {
-            only_ids: Some(ids),
-            present,
-        } = plan
-        else {
+        // The other copy is made through the pipeline from the stored one,
+        // not by a copy between destinations, and not from the store.
+        let ExistingPlan::FillFromStored { ids, present } = plan else {
             panic!("{plan:?}");
         };
         assert_eq!(ids, [DestinationId::new("second").unwrap()]);
