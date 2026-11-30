@@ -397,10 +397,13 @@ reason = "Shared AWS credentials and profiles."
 - The host reads the values again each time it opens the plugin. A
   changed value (a rotated key in a granted file) reopens the plugin with
   the new one, and a revoked grant removes it.
-- Values are registered for log redaction: every `HOST_ENV` value, and
-  every `key = value` value of 16 characters or more in a granted file.
+- Values are registered for log redaction: every `HOST_ENV` value, and in
+  a granted file the whole file, every `key = value` value, every other
+  line that is not a section or a comment, and every JSON string, each
+  when it is 16 characters or more.
 - Limits: a value over 8 KiB, a file over 16 KiB, files past 32 KiB in
-  total or past 64 entries are left out.
+  total or past 64 entries are left out, and are never read. A folder
+  with more than 1,024 entries is not read at all.
 
 > [!NOTE]
 > Values come from the computer that runs the plugin. A plugin deployed on

@@ -96,9 +96,13 @@ install points its own.
 
 Values are read again on each `open`. A changed value reopens the guest
 with it, which is how rotated keys arrive, and a revoked grant removes
-the value on the next open. Every `HOST_ENV` value, and every
-`key = value` value of 16 characters or more in a granted file, is
-registered for log redaction before it leaves the host.
+the value on the next open. Every `HOST_ENV` value is registered for log
+redaction before it leaves the host, and so is everything in a granted
+file that may be a secret, whatever its format: the whole file, each
+`key = value` value, each other line that is not a section or a comment,
+and each JSON string, when it is 16 characters or more. Files are kept
+within the size limits while they are read, so a large folder costs no
+more than the limits.
 
 ## Consequences
 
@@ -112,6 +116,6 @@ registered for log redaction before it leaves the host.
   token refresh, are not supported.
 - Values are per node: a plugin deployed on several nodes reads each
   node's own variables and files.
-- `HOST_FILES` contents that are not `key = value` lines are not redacted
-  piecemeal. A plugin that logs file contents it parsed is responsible
-  for not doing so, as it is for any value it derives.
+- A value a plugin derives from a file (a decoded or re-encoded secret)
+  is not known to the redactor. A plugin that logs what it parsed is
+  responsible for not doing so.

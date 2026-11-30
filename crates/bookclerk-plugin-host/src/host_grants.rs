@@ -35,9 +35,9 @@ use bookclerk_plugin_manifest::{host_env_variable, HostPath, PluginManifest};
 use crate::consent::{granted_host_env, granted_host_files, PluginGrant};
 use crate::host_paths::{resolve_host_path, ProtectedPaths};
 
-/// Shortest `key = value` value in a host file that is registered for log
-/// redaction. Shorter values (profile names, regions) are left alone so
-/// logs stay readable; access keys and secrets are longer.
+/// Shortest value in a host file (a token, a `key = value` value or a JSON
+/// string) that is registered for log redaction. Shorter values (profile names,
+/// regions) are left alone so logs stay readable; access keys and secrets are longer.
 const MIN_FILE_SECRET_LEN: usize = 16;
 
 /// The approved host values one plugin may read, and where they come from.
@@ -185,16 +185,20 @@ impl HostGrants {
 /// Contents keyed by the path as the manifest writes it (and
 /// `<path>/<file>` for a folder's files). Paths for another operating
 /// system, protected paths (after following symlinks), and missing,
-/// unreadable or non-UTF-8 entries are left out; sizes are bounded later by
-/// [`bound_host_files`], and a file over the per-file cap is never read
-/// whole.
+/// unreadable or non-UTF-8 entries are left out, and so is a folder with
+/// more than [`MAX_HOST_FOLDER_ENTRIES`] entries. Files are kept within the
+/// ABI's limits as they are read (see [`FileBudget`]); a file that would
+/// pass them is never read.
 fn read_host_files(
     paths: &[(String, Option<PathBuf>)],
     home: Option<&Path>,
     protected: &ProtectedPaths,
 ) -> HostValues {
-    let mut out = HostValues::new();
+    let mut budget = FileBudget::default();
     for (key, target) in paths {
+        if budget.full() {
+            break;
+        }
         let Some(path) = target
             .clone()
             .or_else(|| HostPath::parse(key).and_then(|parsed| resolve_host_path(&parsed, home)))
@@ -209,37 +213,100 @@ fn read_host_files(
             continue;
         };
         if meta.is_file() {
-            if let Some(text) = read_small_text(&path, meta.len()) {
-                out.insert(key.clone(), text);
-            }
+            budget.read(key.clone(), &path, meta.len());
             continue;
         }
         if !meta.is_dir() {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&path) else {
+        let Some(names) = folder_names(&path) else {
+            tracing::warn!(path = %key, "host folder has too many entries; not read");
             continue;
         };
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
+        for name in names {
+            if budget.full() {
+                break;
+            }
             // A link inside an approved folder is judged where it points.
-            let Ok(file) = protected.check_read(&entry.path()) else {
+            let Ok(file) = protected.check_read(&path.join(&name)) else {
                 continue;
             };
             let Ok(meta) = std::fs::metadata(&file) else {
                 continue;
             };
-            if !meta.is_file() {
-                continue;
-            }
-            if let Some(text) = read_small_text(&file, meta.len()) {
-                out.insert(format!("{key}/{name}"), text);
+            if meta.is_file() {
+                budget.read(format!("{key}/{name}"), &file, meta.len());
             }
         }
     }
-    out
+    budget.values
+}
+
+/// Most entries a granted folder may hold for its files to be read; a
+/// larger folder is skipped whole rather than read in an arbitrary part.
+const MAX_HOST_FOLDER_ENTRIES: usize = 1024;
+
+/// The UTF-8 names directly inside `folder`, sorted, so the files read
+/// from it are the same on every open.
+///
+/// # Returns
+///
+/// `None` when the folder cannot be listed or holds more than
+/// [`MAX_HOST_FOLDER_ENTRIES`] entries.
+fn folder_names(folder: &Path) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(folder).ok()?.flatten() {
+        if names.len() == MAX_HOST_FOLDER_ENTRIES {
+            return None;
+        }
+        if let Ok(name) = entry.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Some(names)
+}
+
+/// The host files read so far, kept within the ABI's limits while they are
+/// read, so a large folder never costs more memory than the limits allow
+/// (the same rules as [`bound_host_files`], which still runs after).
+#[derive(Default)]
+struct FileBudget {
+    /// The contents kept, by key.
+    values: HostValues,
+    /// Their total size in bytes, at most
+    /// [`bookclerk_plugin_abi::MAX_HOST_FILES_TOTAL_BYTES`].
+    total: u64,
+}
+
+impl FileBudget {
+    /// Whether no further file can be kept.
+    fn full(&self) -> bool {
+        self.values.len() >= bookclerk_plugin_abi::MAX_HOST_FILE_ENTRIES
+    }
+
+    /// Reads `path` under `key` when its `len` fits the per-file cap and
+    /// what is left of the total; a file that does not fit is skipped
+    /// without reading it.
+    fn read(&mut self, key: String, path: &Path, len: u64) {
+        let Ok(total_cap) = u64::try_from(bookclerk_plugin_abi::MAX_HOST_FILES_TOTAL_BYTES) else {
+            return;
+        };
+        if self.full() || self.total.saturating_add(len) > total_cap {
+            return;
+        }
+        let Some(text) = read_small_text(path, len) else {
+            return;
+        };
+        let Ok(read) = u64::try_from(text.len()) else {
+            return;
+        };
+        if self.total.saturating_add(read) > total_cap {
+            return;
+        }
+        self.total += read;
+        self.values.insert(key, text);
+    }
 }
 
 /// The UTF-8 contents of `path` when its `len` is within the per-file cap.
@@ -259,21 +326,53 @@ fn read_small_text(path: &Path, len: u64) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Registers each long `key = value` value of an INI-style file for log
-/// redaction (AWS `credentials` / `config` and the like).
+/// Registers the secrets a host file may hold for log redaction, without
+/// assuming its format: the whole trimmed file (a bare token), each long
+/// `key = value` value (AWS `credentials` / `config` and other INI or
+/// `.env` files), each long line that is not a section or a comment, and
+/// each long string in a JSON file.
 ///
 /// # Arguments
 ///
 /// * `text` - File contents.
 fn register_file_secrets(text: &str) {
-    for line in text.lines() {
-        let Some((_, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim();
+    let register = |value: &str| {
+        let value = value.trim().trim_matches('"').trim_matches('\'');
         if value.len() >= MIN_FILE_SECRET_LEN {
             bookclerk_config::register_secret(value);
         }
+    };
+    register(text);
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['[', '#', ';']) {
+            continue;
+        }
+        match line.split_once('=') {
+            Some((_, value)) => register(value),
+            None => register(line),
+        }
+    }
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(text) {
+        register_json_strings(&json, &register);
+    }
+}
+
+/// Calls `register` with every string inside `value`.
+fn register_json_strings(value: &serde_json::Value, register: &impl Fn(&str)) {
+    match value {
+        serde_json::Value::String(text) => register(text),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                register_json_strings(item, register);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for field in fields.values() {
+                register_json_strings(field, register);
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
     }
 }
 
@@ -361,6 +460,91 @@ reason = "Shared AWS credentials."
         assert_eq!(
             bookclerk_config::redact_str("key AKIAEXAMPLE0000000000"),
             format!("key {}", bookclerk_config::REDACTED)
+        );
+    }
+
+    /// Reads `~/.aws` (and `~/.missing`) from `home` with every path granted.
+    fn read_home(home: &Path) -> HostValues {
+        let m = manifest();
+        let grant = consent_request_alias(&m);
+        let files_dir = tempfile::tempdir().expect("files");
+        let grants =
+            HostGrants::granted_with_home(&m, &grant, files_dir.path(), Some(home.to_path_buf()))
+                .expect("granted");
+        grants.read_with(|_| None).1
+    }
+
+    #[test]
+    fn a_folder_is_read_within_the_limits_and_a_crowded_one_not_at_all() {
+        let home = tempfile::tempdir().expect("home");
+        let aws = home.path().join(".aws");
+        std::fs::create_dir_all(&aws).expect("dir");
+        let size = bookclerk_plugin_abi::MAX_HOST_FILE_BYTES;
+        for i in 0..5 {
+            std::fs::write(aws.join(format!("f{i}")), "x".repeat(size)).expect("file");
+        }
+        let files = read_home(home.path());
+        // 32 KiB in total holds two 16 KiB files: the first two by name.
+        assert_eq!(
+            files.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["~/.aws/f0", "~/.aws/f1"]
+        );
+
+        for i in 0..MAX_HOST_FOLDER_ENTRIES {
+            std::fs::write(aws.join(format!("n{i:05}")), "v").expect("file");
+        }
+        assert!(
+            read_home(home.path()).is_empty(),
+            "a crowded folder is skipped"
+        );
+    }
+
+    #[test]
+    fn the_budget_stops_at_the_entry_limit() {
+        let home = tempfile::tempdir().expect("home");
+        let aws = home.path().join(".aws");
+        std::fs::create_dir_all(&aws).expect("dir");
+        for i in 0..bookclerk_plugin_abi::MAX_HOST_FILE_ENTRIES + 10 {
+            std::fs::write(aws.join(format!("f{i:03}")), "v").expect("file");
+        }
+        let files = read_home(home.path());
+        assert_eq!(files.len(), bookclerk_plugin_abi::MAX_HOST_FILE_ENTRIES);
+        assert!(files.contains_key("~/.aws/f000"));
+    }
+
+    #[test]
+    fn tokens_and_json_strings_in_host_files_are_redacted() {
+        let home = tempfile::tempdir().expect("home");
+        let aws = home.path().join(".aws");
+        std::fs::create_dir_all(&aws).expect("dir");
+        std::fs::write(aws.join("token"), "bare-token-0123456789abcdef\n").expect("token");
+        std::fs::write(
+            aws.join("sso.json"),
+            r#"{"accessToken":"json-secret-0123456789abcdef","expires":["list-secret-0123456789abcdef"],"n":1}"#,
+        )
+        .expect("json");
+        std::fs::write(
+            aws.join("env"),
+            "# comment\n[section-name-long-enough]\nline-secret-0123456789abcdef\nSHORT=ab\n",
+        )
+        .expect("env");
+        let files = read_home(home.path());
+        assert_eq!(files.len(), 3);
+        for secret in [
+            "bare-token-0123456789abcdef",
+            "json-secret-0123456789abcdef",
+            "list-secret-0123456789abcdef",
+            "line-secret-0123456789abcdef",
+        ] {
+            assert_eq!(
+                bookclerk_config::redact_str(&format!("got {secret}")),
+                format!("got {}", bookclerk_config::REDACTED),
+                "{secret}"
+            );
+        }
+        assert_eq!(
+            bookclerk_config::redact_str("[section-name-long-enough]"),
+            "[section-name-long-enough]"
         );
     }
 
