@@ -27,8 +27,6 @@ use crate::library_copies::{
 pub(crate) struct Holder {
     /// The destination id, as `edition_files` names it.
     pub id: String,
-    /// The key it holds the title's primary audio at.
-    pub key: String,
     /// Its backend, read from.
     pub backend: Box<dyn StorageBackend>,
 }
@@ -40,16 +38,28 @@ pub(crate) struct OwnCopies {
     library: LibraryStore,
     /// The edition.
     edition_id: String,
+    /// The main output's primary audio key, as the acquire plan knows it
+    /// (on the primary destination where that holds the title): it names
+    /// which of the stored copies (`output.copies`) is offered, whichever
+    /// holder is read, so a holder that keeps only another copy is passed
+    /// over.
+    main_key: String,
     /// Destinations that hold the edition, the preferred first.
     holders: Vec<Holder>,
 }
 
 impl OwnCopies {
     /// Offers `edition_id` from `holders`, in order.
-    pub(crate) fn new(library: LibraryStore, edition_id: String, holders: Vec<Holder>) -> Self {
+    pub(crate) fn new(
+        library: LibraryStore,
+        edition_id: String,
+        main_key: String,
+        holders: Vec<Holder>,
+    ) -> Self {
         Self {
             library,
             edition_id,
+            main_key,
             holders,
         }
     }
@@ -59,21 +69,25 @@ impl OwnCopies {
 impl LibraryCopies for OwnCopies {
     async fn copy_of(&self, listing: LibraryCopyListing<'_>) -> Option<Box<dyn LibraryCopy>> {
         for holder in &self.holders {
-            let files =
-                match stored_copy_files(&self.library, &self.edition_id, &holder.id, &holder.key)
-                    .await
-                {
-                    Ok(Some(files)) => files,
-                    Ok(None) => continue,
-                    Err(err) => {
-                        tracing::warn!(
-                            destination = %holder.id,
-                            error = %err,
-                            "could not read the stored copy's files"
-                        );
-                        continue;
-                    }
-                };
+            let files = match stored_copy_files(
+                &self.library,
+                &self.edition_id,
+                &holder.id,
+                &self.main_key,
+            )
+            .await
+            {
+                Ok(Some(files)) => files,
+                Ok(None) => continue,
+                Err(err) => {
+                    tracing::warn!(
+                        destination = %holder.id,
+                        error = %err,
+                        "could not read the stored copy's files"
+                    );
+                    continue;
+                }
+            };
             let keys: Vec<String> = files.iter().map(|file| file.key.clone()).collect();
             let sizes = match holder.backend.head_many(&keys).await {
                 Ok(sizes) if sizes.len() == files.len() => sizes,

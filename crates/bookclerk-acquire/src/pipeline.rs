@@ -763,7 +763,11 @@ async fn acquire_book_recorded(
                 req.write_destinations = Some(ids);
                 already_stored = present;
             }
-            ExistingPlan::FillFromStored { ids, present } => {
+            ExistingPlan::FillFromStored {
+                ids,
+                present,
+                primary_key,
+            } => {
                 tracing::info!(
                     asin = %req.asin,
                     destinations = ?ids,
@@ -772,11 +776,10 @@ async fn acquire_book_recorded(
                 if let Some(owner) = file_owner_of_request(library, &req).await? {
                     let holders = present
                         .iter()
-                        .filter_map(|(id, key)| {
+                        .filter_map(|(id, _)| {
                             let dest = destinations.destination(id)?;
                             Some(crate::own_copies::Holder {
                                 id: id.as_str().to_owned(),
-                                key: key.clone(),
                                 backend: dest.backend.clone_box(),
                             })
                         })
@@ -784,6 +787,7 @@ async fn acquire_book_recorded(
                     let own = crate::own_copies::OwnCopies::new(
                         library.clone(),
                         owner.id().to_owned(),
+                        primary_key,
                         holders,
                     );
                     req.library_copies = req.library_copies.own_first(Arc::new(own));
@@ -1500,6 +1504,10 @@ enum ExistingPlan {
         /// Each destination that already holds the title, with its key
         /// there; the files are read from these, in order.
         present: Vec<(DestinationId, String)>,
+        /// The main output's primary audio key (on the primary destination
+        /// where that holds the title), which names the stored copy to
+        /// read on every holder.
+        primary_key: String,
     },
     /// Run the full acquire pipeline (`only_ids` limits writes when set).
     Fetch {
@@ -1682,7 +1690,7 @@ async fn plan_existing_destinations(
     let needs_store = wants_clips
         || (wants_record
             && destinations.multi_destination == MultiDestinationMode::SyncMissing
-            && !stored_catalog_record(library, req, &present).await?);
+            && !stored_catalog_record(library, req, &present, &primary_key).await?);
     match destinations.multi_destination {
         MultiDestinationMode::SyncMissing if needs_store => Ok(ExistingPlan::Fetch {
             only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
@@ -1697,6 +1705,7 @@ async fn plan_existing_destinations(
             Ok(ExistingPlan::FillFromStored {
                 ids: missing.into_iter().map(|(k, _)| k).collect(),
                 present,
+                primary_key,
             })
         }
         MultiDestinationMode::SyncMissing => {
@@ -1831,9 +1840,10 @@ async fn stored_key_present<'a>(
 }
 
 /// Whether a destination that holds `req`'s edition (`present`) stores
-/// the store's catalog record beside it (a recorded sidecar named
-/// `*.metadata.json`), so a destination filled from that copy gets the
-/// record without asking the store.
+/// the store's catalog record beside the main output's copy (named by
+/// `primary_key`; a recorded sidecar named `*.metadata.json`), so a
+/// destination filled from that copy gets the record without asking the
+/// store.
 ///
 /// # Errors
 ///
@@ -1842,16 +1852,17 @@ async fn stored_catalog_record(
     library: &LibraryStore,
     req: &AcquireRequest,
     present: &[(DestinationId, String)],
+    primary_key: &str,
 ) -> Result<bool> {
     let Some(owner) = file_owner_of_request(library, req).await? else {
         return Ok(false);
     };
-    for (id, key) in present {
+    for (id, _) in present {
         let files = bookclerk_library::control_plane::stored_copy_files(
             library,
             owner.id(),
             id.as_str(),
-            key,
+            primary_key,
         )
         .await?;
         if files.into_iter().flatten().any(|file| {
@@ -8960,7 +8971,7 @@ mod tests {
             .unwrap();
         // The other copy is made through the pipeline from the stored one,
         // not by a copy between destinations, and not from the store.
-        let ExistingPlan::FillFromStored { ids, present } = plan else {
+        let ExistingPlan::FillFromStored { ids, present, .. } = plan else {
             panic!("{plan:?}");
         };
         assert_eq!(ids, [DestinationId::new("second").unwrap()]);
