@@ -151,6 +151,11 @@ impl TunnelTarget {
 pub enum RelayRequest {
     /// A `connect()` socket: open a tunnel and splice raw bytes.
     Tunnel(TunnelTarget),
+    /// A `connect()` socket from the SDK that may upgrade to TLS: open a
+    /// tunnel to the real host (the dialed name without
+    /// [`crate::egress_starttls::STARTTLS_HOST_SUFFIX`]) and speak the
+    /// framed protocol ([`crate::egress_starttls`]) with workerd.
+    FramedTunnel(TunnelTarget),
     /// A `fetch()` request: open a tunnel, add TLS for `https`, then send
     /// [`Self::Forward::head`] followed by the request body as workerd sends
     /// it.
@@ -344,7 +349,9 @@ const DROPPED_REQUEST_HEADERS: [&str; 6] = [
 ///
 /// # Returns
 ///
-/// [`RelayRequest::Tunnel`] for `CONNECT host:port`, or
+/// [`RelayRequest::Tunnel`] for `CONNECT host:port`,
+/// [`RelayRequest::FramedTunnel`] for a host ending in
+/// [`crate::egress_starttls::STARTTLS_HOST_SUFFIX`], or
 /// [`RelayRequest::Forward`] with the head rewritten to origin form: `host`
 /// set from the URL, proxy and hop-by-hop headers dropped, and `connection:
 /// close` (or `connection: upgrade` when the request carries `upgrade`).
@@ -365,7 +372,14 @@ pub fn parse_request_head(head: &[u8]) -> std::result::Result<RelayRequest, Head
         return Err(HeadError::BadStartLine);
     }
     if method == "CONNECT" {
-        return Ok(RelayRequest::Tunnel(parse_target(target, None)?));
+        let target = parse_target(target, None)?;
+        if let Some(real) = crate::egress_starttls::strip_starttls_suffix(&target.host) {
+            return Ok(RelayRequest::FramedTunnel(TunnelTarget {
+                host: real.to_string(),
+                port: target.port,
+            }));
+        }
+        return Ok(RelayRequest::Tunnel(target));
     }
     let (scheme, rest) = if let Some(rest) = strip_prefix_ignore_case(target, "https://") {
         (Scheme::Https, rest)
@@ -567,8 +581,38 @@ impl TunnelOpener for bookclerk_plugin_sdk::mux::Mux {
 /// # Errors
 ///
 /// When the stream cannot be opened, the host refuses (any status but 200),
-/// or the host does not answer within 30 seconds.
+/// the server's bytes arrive with the answer (a request-first protocol such
+/// as HTTP never sends any first), or the host does not answer within 30
+/// seconds.
 pub async fn open_tunnel<O: TunnelOpener>(opener: &O, target: &TunnelTarget) -> Result<O::Stream> {
+    let (stream, early) = open_tunnel_with_early_bytes(opener, target).await?;
+    if !early.is_empty() {
+        bail!("host proxy refused the tunnel");
+    }
+    Ok(stream)
+}
+
+/// Asks the host for a tunnel to `target` and keeps any server bytes that
+/// arrived with the answer, for server-first protocols (SMTP greets before
+/// the client speaks).
+///
+/// # Arguments
+///
+/// * `opener` - Opens streams on the host's proxy link.
+/// * `target` - Where the tunnel should go.
+///
+/// # Returns
+///
+/// The stream and the server bytes read past the host's answer, in order.
+///
+/// # Errors
+///
+/// When the stream cannot be opened, the host refuses (any status but 200),
+/// or the host does not answer within 30 seconds.
+pub async fn open_tunnel_with_early_bytes<O: TunnelOpener>(
+    opener: &O,
+    target: &TunnelTarget,
+) -> Result<(O::Stream, Vec<u8>)> {
     let mut stream = opener.open().await?;
     let authority = target.authority();
     let request = format!("CONNECT {authority} HTTP/1.1\r\nhost: {authority}\r\n\r\n");
@@ -578,10 +622,10 @@ pub async fn open_tunnel<O: TunnelOpener>(opener: &O, target: &TunnelTarget) -> 
         .await
         .context("host proxy did not answer the tunnel request")??;
     let ok = head.starts_with(b"HTTP/1.1 200 ") || head.starts_with(b"HTTP/1.0 200 ");
-    if !ok || !rest.is_empty() {
+    if !ok {
         bail!("host proxy refused the tunnel");
     }
-    Ok(stream)
+    Ok((stream, rest))
 }
 
 /// Opens the host's proxy link that the host delivered to this process.
@@ -670,6 +714,9 @@ const HALF_CLOSE_GRACE: Duration = if cfg!(test) {
 /// upstream silence. The upstream therefore never sees a half-close, which
 /// the rare protocol that waits for one cannot use.
 ///
+/// The two directions run independently (see [`relay_phase`]), so a peer
+/// that stops reading stalls only the direction that writes to it.
+///
 /// # Errors
 ///
 /// A read or write failure on either side.
@@ -678,31 +725,7 @@ where
     C: AsyncRead + AsyncWrite + Unpin,
     U: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut client_buf = vec![0_u8; 16 * 1024];
-    let mut upstream_buf = vec![0_u8; 16 * 1024];
-    let mut client_open = true;
-    loop {
-        tokio::select! {
-            n = client.read(&mut client_buf), if client_open => {
-                let n = n?;
-                if n == 0 {
-                    client_open = false;
-                } else {
-                    upstream.write_all(&client_buf[..n]).await?;
-                    upstream.flush().await?;
-                }
-            }
-            n = read_upstream(upstream, &mut upstream_buf, client_open) => {
-                let n = n?;
-                if n == 0 {
-                    let _ = client.shutdown().await;
-                    return Ok(());
-                }
-                client.write_all(&upstream_buf[..n]).await?;
-                client.flush().await?;
-            }
-        }
-    }
+    relay_phase(client, upstream, Framing::Raw).await.map(drop)
 }
 
 /// Reads from the upstream, bounded by [`HALF_CLOSE_GRACE`] once workerd's
@@ -724,6 +747,342 @@ where
         .map_err(Into::into)
 }
 
+/// How long the upgrade barrier waits for workerd to take the data frame
+/// being written when the plugin asks for TLS. Unit tests use a short wait.
+const UPGRADE_BARRIER_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(30)
+};
+
+/// How one phase of a tunnel ended.
+#[derive(Debug, PartialEq, Eq)]
+enum FramedEnd {
+    /// The plugin asked to upgrade and both directions have stopped; frames
+    /// after the request stay in the decoder.
+    StartTls,
+    /// The tunnel is done.
+    Closed,
+}
+
+/// How bytes cross a tunnel phase.
+enum Framing<'a> {
+    /// Bytes pass unchanged both ways (a plain `CONNECT` tunnel).
+    Raw,
+    /// The plugin's side speaks the STARTTLS frames.
+    Framed {
+        /// Decoder holding any plugin bytes already read.
+        frames: &'a mut crate::egress_starttls::FrameDecoder,
+        /// Whether a start-TLS frame is allowed in this phase.
+        may_upgrade: bool,
+        /// Whether `upstream` is the TLS session: its clean end (a
+        /// `close_notify`) is reported to the plugin with a TLS-closed frame.
+        inside_tls: bool,
+    },
+}
+
+/// What the server-to-plugin direction is told by the phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pace {
+    /// Both sides are open: read the upstream without a deadline.
+    Open,
+    /// The plugin closed its side: keep relaying, bounded by
+    /// [`HALF_CLOSE_GRACE`] of upstream silence.
+    ClientClosed,
+    /// The plugin asked for TLS: finish the frame being written and stop.
+    Stop,
+}
+
+/// How the plugin-to-server direction ended.
+enum ClientEnd {
+    /// A start-TLS frame arrived; nothing after it was sent upstream.
+    StartTls,
+    /// The plugin closed its side on a frame boundary.
+    Eof,
+}
+
+/// How the server-to-plugin direction ended.
+enum ServerEnd {
+    /// The phase told it to stop, between two writes.
+    Stopped,
+    /// The upstream ended; workerd's side was shut down.
+    Eof,
+}
+
+/// Relays one phase of a tunnel with each direction making progress on its
+/// own.
+///
+/// The plugin-to-server direction reads one bounded chunk from workerd,
+/// writes it upstream (unframed when [`Framing::Framed`]) and only then reads
+/// again; the server-to-plugin direction does the same the other way. So a
+/// peer that stops reading holds at most one buffer per direction and stalls
+/// only the direction writing to it, while the other keeps moving.
+///
+/// A start-TLS frame is the upgrade barrier: the plugin-to-server direction
+/// stops at it (later frames stay in the decoder), the server-to-plugin
+/// direction finishes the data frame it is writing and stops before its next
+/// read, and only then does the phase return [`FramedEnd::StartTls`]. The
+/// handshake therefore never runs while either direction is moving. A
+/// workerd side that does not take that last frame within
+/// [`UPGRADE_BARRIER_TIMEOUT`] fails the upgrade.
+///
+/// Half-close works as in [`pump_tunnel`]. Dropping the returned future
+/// cancels both directions at once, which is how revoking a grant or
+/// shutting the relay down ends a tunnel.
+///
+/// # Arguments
+///
+/// * `client` - workerd's side of the tunnel.
+/// * `upstream` - The server, plain or inside TLS.
+/// * `framing` - Raw bytes, or frames with the decoder and whether a
+///   start-TLS frame is allowed.
+///
+/// # Errors
+///
+/// A malformed frame, a start-TLS frame when none is allowed, workerd's side
+/// ending inside a frame, a stalled upgrade, or a read or write failure on
+/// either side.
+async fn relay_phase<C, U>(
+    client: &mut C,
+    upstream: &mut U,
+    framing: Framing<'_>,
+) -> Result<FramedEnd>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+    U: AsyncRead + AsyncWrite + Unpin,
+{
+    let (framed, inside_tls) = match framing {
+        Framing::Raw => (false, false),
+        Framing::Framed { inside_tls, .. } => (true, inside_tls),
+    };
+    let (mut client_read, mut client_write) = tokio::io::split(&mut *client);
+    let (mut up_read, mut up_write) = tokio::io::split(&mut *upstream);
+    let (pace_tx, pace_rx) = tokio::sync::watch::channel(Pace::Open);
+    let to_server = plugin_to_server(&mut client_read, &mut up_write, framing);
+    let to_plugin = server_to_plugin(&mut up_read, &mut client_write, framed, inside_tls, pace_rx);
+    tokio::pin!(to_server, to_plugin);
+    let mut client_open = true;
+    loop {
+        tokio::select! {
+            end = &mut to_server, if client_open => match end? {
+                ClientEnd::StartTls => {
+                    let _ = pace_tx.send(Pace::Stop);
+                    tokio::time::timeout(UPGRADE_BARRIER_TIMEOUT, &mut to_plugin)
+                        .await
+                        .context("workerd did not take the data before the TLS upgrade")??;
+                    return Ok(FramedEnd::StartTls);
+                }
+                ClientEnd::Eof => {
+                    client_open = false;
+                    let _ = pace_tx.send(Pace::ClientClosed);
+                }
+            },
+            end = &mut to_plugin => {
+                return match end? {
+                    ServerEnd::Eof | ServerEnd::Stopped => Ok(FramedEnd::Closed),
+                };
+            }
+        }
+    }
+}
+
+/// Moves the plugin's bytes to the upstream, one bounded read at a time.
+///
+/// # Errors
+///
+/// A malformed frame, a start-TLS frame when none is allowed, EOF inside a
+/// frame, or a read or write failure.
+async fn plugin_to_server<R, W>(
+    client: &mut R,
+    upstream: &mut W,
+    framing: Framing<'_>,
+) -> Result<ClientEnd>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    use crate::egress_starttls::ClientFrame;
+
+    let mut buf = vec![0_u8; 16 * 1024];
+    match framing {
+        Framing::Raw => loop {
+            let n = client.read(&mut buf).await?;
+            if n == 0 {
+                return Ok(ClientEnd::Eof);
+            }
+            upstream.write_all(&buf[..n]).await?;
+            upstream.flush().await?;
+        },
+        Framing::Framed {
+            frames,
+            may_upgrade,
+            ..
+        } => loop {
+            while let Some(frame) = frames.next_frame()? {
+                match frame {
+                    ClientFrame::Data(bytes) => {
+                        upstream.write_all(&bytes).await?;
+                        upstream.flush().await?;
+                    }
+                    ClientFrame::StartTls if may_upgrade => return Ok(ClientEnd::StartTls),
+                    ClientFrame::StartTls => bail!("the tunnel already upgraded to TLS"),
+                }
+            }
+            let n = client.read(&mut buf).await?;
+            if n == 0 {
+                if frames.buffered() > 0 {
+                    bail!("workerd closed its side inside a frame");
+                }
+                return Ok(ClientEnd::Eof);
+            }
+            frames.push(&buf[..n]);
+        },
+    }
+}
+
+/// Moves the upstream's bytes to the plugin, one bounded read at a time,
+/// until the upstream ends or the phase says stop.
+///
+/// A stop only interrupts a read, never a write, so workerd never sees half
+/// a frame.
+///
+/// # Arguments
+///
+/// * `upstream` - The server's side, plain or the TLS session.
+/// * `client` - workerd's side.
+/// * `framed` - Whether workerd's side speaks frames.
+/// * `inside_tls` - Whether `upstream` is the TLS session, so a clean end
+///   is reported with a TLS-closed frame.
+/// * `pace` - What the phase tells this direction.
+///
+/// # Errors
+///
+/// A read or write failure (including a TLS session cut without
+/// `close_notify`), or [`HALF_CLOSE_GRACE`] of upstream silence after the
+/// plugin closed its side.
+async fn server_to_plugin<R, W>(
+    upstream: &mut R,
+    client: &mut W,
+    framed: bool,
+    inside_tls: bool,
+    mut pace: tokio::sync::watch::Receiver<Pace>,
+) -> Result<ServerEnd>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buf = vec![0_u8; 16 * 1024];
+    loop {
+        let client_open = match *pace.borrow_and_update() {
+            Pace::Stop => return Ok(ServerEnd::Stopped),
+            Pace::Open => true,
+            Pace::ClientClosed => false,
+        };
+        let n = tokio::select! {
+            biased;
+            changed = pace.changed() => {
+                if changed.is_err() {
+                    return Ok(ServerEnd::Stopped);
+                }
+                continue;
+            }
+            n = read_upstream(upstream, &mut buf, client_open) => n?,
+        };
+        if n == 0 {
+            // Inside TLS a zero read means the server sent `close_notify`
+            // (a cut connection is an error from rustls instead), so the
+            // plugin may treat the end as complete.
+            if inside_tls {
+                client
+                    .write_all(&crate::egress_starttls::encode_tls_closed())
+                    .await?;
+                client.flush().await?;
+            }
+            let _ = client.shutdown().await;
+            return Ok(ServerEnd::Eof);
+        }
+        if framed {
+            client
+                .write_all(&crate::egress_starttls::encode_data(&buf[..n]))
+                .await?;
+        } else {
+            client.write_all(&buf[..n]).await?;
+        }
+        client.flush().await?;
+    }
+}
+
+/// How long the relay waits to send TLS `close_notify` when a session ends.
+const CLOSE_NOTIFY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Serves a framed tunnel: relays plaintext until the plugin asks for TLS,
+/// originates TLS to `host` with the relay's settings, reports the outcome,
+/// then relays the session's plaintext.
+///
+/// # Arguments
+///
+/// * `client` - workerd's side of the tunnel, after the `CONNECT` answer.
+/// * `upstream` - The host's tunnel to the server.
+/// * `frames` - Decoder holding any bytes workerd sent after its head.
+/// * `host` - The real host the plugin dialed, for SNI and the certificate.
+/// * `tls` - Client TLS settings (Mozilla's roots).
+///
+/// # Errors
+///
+/// A malformed frame, a failed handshake (after the TLS-failed frame is
+/// sent), or a transport failure.
+async fn pump_framed<C, U>(
+    mut client: C,
+    mut upstream: U,
+    mut frames: crate::egress_starttls::FrameDecoder,
+    host: &str,
+    tls: Arc<ClientConfig>,
+) -> Result<()>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+    U: AsyncRead + AsyncWrite + Unpin,
+{
+    use crate::egress_starttls::{encode_tls_failed, encode_tls_ready};
+
+    let first = Framing::Framed {
+        frames: &mut frames,
+        may_upgrade: true,
+        inside_tls: false,
+    };
+    if relay_phase(&mut client, &mut upstream, first).await? == FramedEnd::Closed {
+        return Ok(());
+    }
+    let handshake = async {
+        let name = ServerName::try_from(host.to_string())
+            .map_err(|_| anyhow::anyhow!("the host is not a valid TLS server name"))?;
+        tokio::time::timeout(TLS_TIMEOUT, TlsConnector::from(tls).connect(name, upstream))
+            .await
+            .map_err(|_| anyhow::anyhow!("the TLS handshake timed out"))?
+            .map_err(|err| anyhow::anyhow!("the TLS handshake failed: {err}"))
+    };
+    let mut session = match handshake.await {
+        Ok(session) => session,
+        Err(err) => {
+            let _ = client.write_all(&encode_tls_failed(&err.to_string())).await;
+            let _ = client.flush().await;
+            let _ = client.shutdown().await;
+            return Err(err);
+        }
+    };
+    client.write_all(&encode_tls_ready()).await?;
+    client.flush().await?;
+    let second = Framing::Framed {
+        frames: &mut frames,
+        may_upgrade: false,
+        inside_tls: true,
+    };
+    let result = relay_phase(&mut client, &mut session, second).await;
+    // Tell the server the session ended on purpose; a peer already gone
+    // makes this fail or time out, which changes nothing.
+    let _ = tokio::time::timeout(CLOSE_NOTIFY_TIMEOUT, session.shutdown()).await;
+    result.map(drop)
+}
+
 /// Serves one workerd connection end to end.
 ///
 /// # Errors
@@ -740,16 +1099,31 @@ where
             .context("workerd did not send a request head")??;
     match parse_request_head(&head)? {
         RelayRequest::Tunnel(target) => {
-            let mut upstream = open_tunnel(opener.as_ref(), &target).await?;
+            let (mut upstream, early) =
+                open_tunnel_with_early_bytes(opener.as_ref(), &target).await?;
             client
                 .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 .await?;
+            client.write_all(&early).await?;
             client.flush().await?;
             if !body_start.is_empty() {
                 upstream.write_all(&body_start).await?;
             }
             let _ = pump_tunnel(&mut client, &mut upstream).await;
             Ok(())
+        }
+        RelayRequest::FramedTunnel(target) => {
+            let (upstream, early) = open_tunnel_with_early_bytes(opener.as_ref(), &target).await?;
+            client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await?;
+            client
+                .write_all(&crate::egress_starttls::encode_data(&early))
+                .await?;
+            client.flush().await?;
+            let mut frames = crate::egress_starttls::FrameDecoder::new();
+            frames.push(&body_start);
+            pump_framed(client, upstream, frames, &target.host, tls).await
         }
         RelayRequest::Forward {
             scheme,
@@ -875,7 +1249,9 @@ mod tests {
                 target,
                 head,
             } => (scheme, target, String::from_utf8(head).unwrap()),
-            RelayRequest::Tunnel(t) => panic!("expected forward, got tunnel {t:?}"),
+            RelayRequest::Tunnel(t) | RelayRequest::FramedTunnel(t) => {
+                panic!("expected forward, got tunnel {t:?}")
+            }
         }
     }
 
@@ -1201,5 +1577,502 @@ mod tests {
             assert_eq!(got, b"ping\n");
             let _ = relay.await;
         }
+    }
+
+    /// A self-signed certificate for `name` and client settings that trust
+    /// only it.
+    fn tls_pair(name: &str) -> (Arc<tokio_rustls::rustls::ServerConfig>, Arc<ClientConfig>) {
+        use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use tokio_rustls::rustls::{RootCertStore, ServerConfig};
+
+        let issued = rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
+        let cert = CertificateDer::from(issued.cert.der().to_vec());
+        let key =
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()));
+        let server = ServerConfig::builder_with_provider(bookclerk_tls::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key)
+            .unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let client = ClientConfig::builder_with_provider(bookclerk_tls::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (Arc::new(server), Arc::new(client))
+    }
+
+    /// Stands in for the host proxy and an SMTP-like server that upgrades:
+    /// greets in the clear, answers `STARTTLS`, then speaks inside TLS.
+    struct StartTlsHost {
+        /// Server settings for the upgrade.
+        server: Arc<tokio_rustls::rustls::ServerConfig>,
+        /// `CONNECT` lines the host saw.
+        seen: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        /// Whether the server cuts the connection after its reply instead of
+        /// ending TLS with `close_notify`.
+        abrupt: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl TunnelOpener for StartTlsHost {
+        type Stream = tokio::io::DuplexStream;
+
+        async fn open(&self) -> Result<Self::Stream> {
+            let (ours, mut theirs) = tokio::io::duplex(64 * 1024);
+            let (server, seen) = (Arc::clone(&self.server), Arc::clone(&self.seen));
+            let abrupt = self.abrupt;
+            tokio::spawn(async move {
+                let Ok((connect, _)) = read_head(&mut theirs, Vec::new()).await else {
+                    return;
+                };
+                seen.lock().unwrap().push(connect);
+                let _ = theirs
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n220 hi\r\n")
+                    .await;
+                let mut line = [0_u8; 10];
+                if theirs.read_exact(&mut line).await.is_err() || &line != b"STARTTLS\r\n" {
+                    return;
+                }
+                let _ = theirs.write_all(b"220 go\r\n").await;
+                let Ok(mut tls) = tokio_rustls::TlsAcceptor::from(server).accept(theirs).await
+                else {
+                    return;
+                };
+                let mut ehlo = [0_u8; 6];
+                if tls.read_exact(&mut ehlo).await.is_ok() && &ehlo == b"EHLO\r\n" {
+                    let _ = tls.write_all(b"250 ok\r\n").await;
+                    let _ = tls.flush().await;
+                    if abrupt {
+                        // Cut the transport with no close_notify.
+                        drop(tls.into_inner());
+                    } else {
+                        let _ = tls.shutdown().await;
+                    }
+                }
+            });
+            Ok(ours)
+        }
+    }
+
+    /// Reads data frames from `reader` until `want` bytes of payload arrive.
+    async fn read_data<R: AsyncRead + Unpin>(reader: &mut R, want: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        while out.len() < want {
+            let mut header = [0_u8; 3];
+            reader.read_exact(&mut header).await.unwrap();
+            assert_eq!(header[0], 0, "expected a data frame, got {header:?}");
+            let mut payload = vec![0_u8; usize::from(u16::from_be_bytes([header[1], header[2]]))];
+            reader.read_exact(&mut payload).await.unwrap();
+            out.extend_from_slice(&payload);
+        }
+        out
+    }
+
+    /// Starts a framed relay connection to `host` and returns workerd's side
+    /// after the `CONNECT` answer.
+    async fn framed_connect<O: TunnelOpener>(
+        opener: O,
+        tls: Arc<ClientConfig>,
+        host: &str,
+    ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<Result<()>>) {
+        let (mut workerd, relay_side) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(relay_one(relay_side, Arc::new(opener), tls));
+        workerd
+            .write_all(
+                format!("CONNECT {host}.starttls.bookclerk.invalid:587 HTTP/1.1\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut head = [0_u8; 39];
+        workerd.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head[..], b"HTTP/1.1 200 Connection Established\r\n\r\n");
+        (workerd, task)
+    }
+
+    #[test]
+    fn a_suffixed_connect_becomes_a_framed_tunnel_to_the_real_host() {
+        assert_eq!(
+            parse_request_head(
+                b"CONNECT Mail.Example.com.starttls.bookclerk.invalid:587 HTTP/1.1\r\n\r\n"
+            )
+            .unwrap(),
+            RelayRequest::FramedTunnel(TunnelTarget {
+                host: "mail.example.com".into(),
+                port: 587
+            })
+        );
+        assert_eq!(
+            parse_request_head(b"CONNECT starttls.bookclerk.invalid:587 HTTP/1.1\r\n\r\n").unwrap(),
+            RelayRequest::Tunnel(TunnelTarget {
+                host: "starttls.bookclerk.invalid".into(),
+                port: 587
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_framed_tunnel_upgrades_to_tls_and_relays_the_session() {
+        use crate::egress_starttls::{encode_client_frame, ClientFrame};
+
+        let (server, client_tls) = tls_pair("mail.example.com");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let opener = StartTlsHost {
+            server,
+            seen: Arc::clone(&seen),
+            abrupt: false,
+        };
+        let (mut workerd, task) = framed_connect(opener, client_tls, "mail.example.com").await;
+        assert_eq!(read_data(&mut workerd, 8).await, b"220 hi\r\n");
+        workerd
+            .write_all(&encode_client_frame(&ClientFrame::Data(
+                b"STARTTLS\r\n".to_vec(),
+            )))
+            .await
+            .unwrap();
+        assert_eq!(read_data(&mut workerd, 8).await, b"220 go\r\n");
+        // The start and the first TLS-bound data arrive together: the data
+        // waits in the decoder until the handshake is done.
+        let mut both = encode_client_frame(&ClientFrame::StartTls);
+        both.extend(encode_client_frame(&ClientFrame::Data(
+            b"EHLO\r\n".to_vec(),
+        )));
+        workerd.write_all(&both).await.unwrap();
+        let mut ready = [0_u8; 3];
+        workerd.read_exact(&mut ready).await.unwrap();
+        assert_eq!(ready, [1, 0, 0]);
+        assert_eq!(read_data(&mut workerd, 8).await, b"250 ok\r\n");
+        // The server's close_notify reaches the plugin as TLS closed.
+        let mut rest = Vec::new();
+        let _ = workerd.read_to_end(&mut rest).await;
+        assert_eq!(rest, [3, 0, 0], "expected TLS closed, got {rest:?}");
+        let _ = task.await;
+        assert_eq!(
+            seen.lock().unwrap()[0],
+            b"CONNECT mail.example.com:587 HTTP/1.1\r\nhost: mail.example.com:587\r\n\r\n".to_vec()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tls_session_cut_without_close_notify_sends_no_tls_closed() {
+        use crate::egress_starttls::{encode_client_frame, ClientFrame};
+
+        let (server, client_tls) = tls_pair("mail.example.com");
+        let opener = StartTlsHost {
+            server,
+            seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            abrupt: true,
+        };
+        let (mut workerd, task) = framed_connect(opener, client_tls, "mail.example.com").await;
+        assert_eq!(read_data(&mut workerd, 8).await, b"220 hi\r\n");
+        workerd
+            .write_all(&encode_client_frame(&ClientFrame::Data(
+                b"STARTTLS\r\n".to_vec(),
+            )))
+            .await
+            .unwrap();
+        assert_eq!(read_data(&mut workerd, 8).await, b"220 go\r\n");
+        let mut both = encode_client_frame(&ClientFrame::StartTls);
+        both.extend(encode_client_frame(&ClientFrame::Data(
+            b"EHLO\r\n".to_vec(),
+        )));
+        workerd.write_all(&both).await.unwrap();
+        let mut ready = [0_u8; 3];
+        workerd.read_exact(&mut ready).await.unwrap();
+        assert_eq!(ready, [1, 0, 0]);
+        assert_eq!(read_data(&mut workerd, 8).await, b"250 ok\r\n");
+        // The truncated session ends the tunnel with no TLS-closed frame, so
+        // the SDK cannot mistake it for a complete reply.
+        let mut rest = Vec::new();
+        let _ = workerd.read_to_end(&mut rest).await;
+        assert!(rest.is_empty(), "{rest:?}");
+        assert!(task.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_certificate_for_another_name_fails_the_upgrade_with_a_reason() {
+        use crate::egress_starttls::{encode_client_frame, ClientFrame};
+
+        let (server, client_tls) = tls_pair("other.example.com");
+        let opener = StartTlsHost {
+            server,
+            seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            abrupt: false,
+        };
+        let (mut workerd, task) = framed_connect(opener, client_tls, "mail.example.com").await;
+        assert_eq!(read_data(&mut workerd, 8).await, b"220 hi\r\n");
+        workerd
+            .write_all(&encode_client_frame(&ClientFrame::Data(
+                b"STARTTLS\r\n".to_vec(),
+            )))
+            .await
+            .unwrap();
+        assert_eq!(read_data(&mut workerd, 8).await, b"220 go\r\n");
+        workerd
+            .write_all(&encode_client_frame(&ClientFrame::StartTls))
+            .await
+            .unwrap();
+        let mut rest = Vec::new();
+        let _ = workerd.read_to_end(&mut rest).await;
+        assert_eq!(rest[0], 2, "expected TLS failed, got {rest:?}");
+        let len = usize::from(u16::from_be_bytes([rest[1], rest[2]]));
+        assert_eq!(rest.len(), 3 + len);
+        assert!(String::from_utf8_lossy(&rest[3..]).contains("TLS handshake failed"));
+        assert!(task.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_malformed_or_second_start_frame_ends_the_tunnel() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let host = FakeHost {
+            reply: "HTTP/1.1 200 Connection Established\r\n\r\n",
+            response: b"",
+            seen,
+        };
+        let tls = crate::socket_broker::default_tls().unwrap();
+        let (mut workerd, task) = framed_connect(host, tls, "db.example.com").await;
+        workerd.write_all(&[9, 0, 0]).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = workerd.read_to_end(&mut rest).await;
+        assert!(rest.is_empty());
+        let err = task.await.unwrap().unwrap_err();
+        assert!(err.to_string().contains("unknown frame kind 9"), "{err}");
+    }
+
+    /// One megabyte of patterned bytes, larger than any pipe buffer here.
+    fn bulk() -> Vec<u8> {
+        (0..1_048_576_u32).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// Reads exactly `want` bytes from `reader`.
+    async fn read_n<R: AsyncRead + Unpin>(reader: &mut R, want: usize) -> Vec<u8> {
+        let mut out = vec![0_u8; want];
+        reader.read_exact(&mut out).await.unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn a_plugin_that_stops_reading_does_not_stall_its_own_writes() {
+        use crate::egress_starttls::{encode_client_frame, ClientFrame, FrameDecoder};
+
+        for framed in [false, true] {
+            let (mut workerd, mut relay_client) = tokio::io::duplex(4096);
+            let (mut relay_up, server) = tokio::io::duplex(4096);
+            let relay = tokio::spawn(async move {
+                let mut frames = FrameDecoder::new();
+                let framing = if framed {
+                    Framing::Framed {
+                        frames: &mut frames,
+                        may_upgrade: true,
+                        inside_tls: false,
+                    }
+                } else {
+                    Framing::Raw
+                };
+                relay_phase(&mut relay_client, &mut relay_up, framing).await
+            });
+            // The server floods the plugin, which reads nothing yet, while
+            // the plugin sends a megabyte the other way.
+            let big = bulk();
+            let (mut server_read, mut server_write) = tokio::io::split(server);
+            let flood = tokio::spawn({
+                let big = big.clone();
+                async move { server_write.write_all(&big).await }
+            });
+            let want = big.len();
+            let reader = tokio::spawn(async move {
+                let got = read_n(&mut server_read, want).await;
+                (got, server_read)
+            });
+            for chunk in big.chunks(16 * 1024) {
+                let bytes = if framed {
+                    encode_client_frame(&ClientFrame::Data(chunk.to_vec()))
+                } else {
+                    chunk.to_vec()
+                };
+                workerd.write_all(&bytes).await.unwrap();
+            }
+            let (got, server_read) = tokio::time::timeout(Duration::from_secs(10), reader)
+                .await
+                .expect("the plugin's bytes reached the server while its side was full")
+                .unwrap();
+            assert_eq!(got, big);
+            // Now the plugin reads, and the server's flood arrives whole.
+            let back = if framed {
+                read_data(&mut workerd, big.len()).await
+            } else {
+                read_n(&mut workerd, big.len()).await
+            };
+            assert_eq!(back, big);
+            flood.await.unwrap().unwrap();
+            drop(server_read);
+            drop(workerd);
+            let _ = relay.await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_half_closed_plugin_still_gets_the_reply_until_the_server_ends() {
+        use crate::egress_starttls::{encode_client_frame, ClientFrame, FrameDecoder};
+
+        let (mut workerd, mut relay_client) = tokio::io::duplex(4096);
+        let (mut relay_up, mut server) = tokio::io::duplex(4096);
+        let relay = tokio::spawn(async move {
+            let mut frames = FrameDecoder::new();
+            let framing = Framing::Framed {
+                frames: &mut frames,
+                may_upgrade: true,
+                inside_tls: false,
+            };
+            relay_phase(&mut relay_client, &mut relay_up, framing).await
+        });
+        workerd
+            .write_all(&encode_client_frame(&ClientFrame::Data(
+                b"QUIT\r\n".to_vec(),
+            )))
+            .await
+            .unwrap();
+        workerd.shutdown().await.unwrap();
+        assert_eq!(read_n(&mut server, 6).await, b"QUIT\r\n");
+        server.write_all(b"221 bye\r\n").await.unwrap();
+        assert_eq!(read_data(&mut workerd, 9).await, b"221 bye\r\n");
+        drop(server);
+        let mut rest = Vec::new();
+        workerd.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(relay.await.unwrap().unwrap(), FramedEnd::Closed);
+    }
+
+    #[tokio::test]
+    async fn a_half_closed_plugin_and_a_silent_server_time_out() {
+        let (mut workerd, mut relay_client) = tokio::io::duplex(4096);
+        let (mut relay_up, _server) = tokio::io::duplex(4096);
+        let relay = tokio::spawn(async move {
+            relay_phase(&mut relay_client, &mut relay_up, Framing::Raw).await
+        });
+        workerd.shutdown().await.unwrap();
+        let err = relay.await.unwrap().unwrap_err();
+        assert!(err.to_string().contains("stayed silent"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_server_ending_closes_the_plugin_side_while_it_still_writes() {
+        let (mut workerd, mut relay_client) = tokio::io::duplex(4096);
+        let (mut relay_up, server) = tokio::io::duplex(4096);
+        let relay = tokio::spawn(async move {
+            relay_phase(&mut relay_client, &mut relay_up, Framing::Raw).await
+        });
+        drop(server);
+        let mut rest = Vec::new();
+        workerd.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(relay.await.unwrap().unwrap(), FramedEnd::Closed);
+    }
+
+    #[tokio::test]
+    async fn workerd_ending_inside_a_frame_is_an_error() {
+        use crate::egress_starttls::FrameDecoder;
+
+        let (mut workerd, mut relay_client) = tokio::io::duplex(4096);
+        let (mut relay_up, _server) = tokio::io::duplex(4096);
+        let relay = tokio::spawn(async move {
+            let mut frames = FrameDecoder::new();
+            let framing = Framing::Framed {
+                frames: &mut frames,
+                may_upgrade: true,
+                inside_tls: false,
+            };
+            relay_phase(&mut relay_client, &mut relay_up, framing).await
+        });
+        workerd.write_all(&[0, 0, 5, b'h', b'i']).await.unwrap();
+        workerd.shutdown().await.unwrap();
+        let err = relay.await.unwrap().unwrap_err();
+        assert!(err.to_string().contains("inside a frame"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_upgrade_waits_for_both_directions_and_keeps_later_frames() {
+        use crate::egress_starttls::{encode_client_frame, ClientFrame, FrameDecoder};
+
+        let (mut workerd, mut relay_client) = tokio::io::duplex(64 * 1024);
+        let (mut relay_up, mut server) = tokio::io::duplex(64 * 1024);
+        let relay = tokio::spawn(async move {
+            let mut frames = FrameDecoder::new();
+            let framing = Framing::Framed {
+                frames: &mut frames,
+                may_upgrade: true,
+                inside_tls: false,
+            };
+            let end = relay_phase(&mut relay_client, &mut relay_up, framing).await;
+            (end, frames.next_frame().unwrap())
+        });
+        server.write_all(b"220 go\r\n").await.unwrap();
+        assert_eq!(read_data(&mut workerd, 8).await, b"220 go\r\n");
+        let mut both = encode_client_frame(&ClientFrame::StartTls);
+        both.extend(encode_client_frame(&ClientFrame::Data(
+            b"EHLO\r\n".to_vec(),
+        )));
+        workerd.write_all(&both).await.unwrap();
+        let (end, next) = relay.await.unwrap();
+        assert_eq!(end.unwrap(), FramedEnd::StartTls);
+        assert_eq!(next, Some(ClientFrame::Data(b"EHLO\r\n".to_vec())));
+        // Nothing after the start frame reached the server in plaintext (the
+        // relay's halves were dropped with its task, so the read ends).
+        let mut leaked = vec![0_u8; 16];
+        let n = tokio::time::timeout(Duration::from_millis(50), server.read(&mut leaked)).await;
+        assert!(matches!(n, Ok(Ok(0)) | Err(_)), "{n:?}");
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_that_workerd_never_drains_fails() {
+        use crate::egress_starttls::{encode_client_frame, ClientFrame, FrameDecoder};
+
+        let (mut workerd, mut relay_client) = tokio::io::duplex(1024);
+        let (mut relay_up, mut server) = tokio::io::duplex(64 * 1024);
+        let relay = tokio::spawn(async move {
+            let mut frames = FrameDecoder::new();
+            let framing = Framing::Framed {
+                frames: &mut frames,
+                may_upgrade: true,
+                inside_tls: false,
+            };
+            relay_phase(&mut relay_client, &mut relay_up, framing).await
+        });
+        server.write_all(&[b'x'; 8192]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        workerd
+            .write_all(&encode_client_frame(&ClientFrame::StartTls))
+            .await
+            .unwrap();
+        let err = relay.await.unwrap().unwrap_err();
+        assert!(err.to_string().contains("did not take"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn server_bytes_that_arrive_with_the_tunnel_answer_reach_the_plugin() {
+        let host = FakeHost {
+            reply: "HTTP/1.1 200 Connection Established\r\n\r\n220 smtp ready\r\n",
+            response: b"",
+            seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let (mut workerd, relay_side) = tokio::io::duplex(64 * 1024);
+        let tls = crate::socket_broker::default_tls().unwrap();
+        let task = tokio::spawn(relay_one(relay_side, Arc::new(host), tls));
+        workerd
+            .write_all(b"CONNECT mail.example.com:25 HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut got = [0_u8; 39 + 16];
+        workerd.read_exact(&mut got).await.unwrap();
+        assert_eq!(
+            &got[..],
+            b"HTTP/1.1 200 Connection Established\r\n\r\n220 smtp ready\r\n"
+        );
+        drop(workerd);
+        let _ = task.await;
     }
 }

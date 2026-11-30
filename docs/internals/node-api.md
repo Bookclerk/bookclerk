@@ -49,6 +49,7 @@ request is answered by a frame with the same `id`. Both sides ping every
 | `observation` | `ok` (`materialized` or `error` for its own deployments) |
 | `secret.update` | `ok` (a refreshed store token, sealed to the owner, only for a ref handed with a live job), or `error` `refused` `kept_by_branch` for a single-keeper account a branch keeps and has pushed a sign-in for |
 | `accounts.update {sealed, revision, keeps_own?}` | `accounts.updated {outcome, sealed?}`: `applied`, `stale` (not newer than the last one applied), `not_shared` (not an account this branch keeps there) or `reconcile` (a first push the library answers with its newer sign-in in `sealed`, sealed to the branch's box key, unless `keeps_own` is true); see [One refresh keeper](../server/branches.md#one-refresh-keeper) |
+| `accounts.refresh_requests` | `accounts.refresh_wanted {accounts}`: up to 256 `{plugin_key, account_id}` this branch keeps there whose sign-in one of the library's own calls found expired, oldest first; or `error` `refused` for a node with no active owner. The branch refreshes each and pushes it as `accounts.update` |
 | `scan.results` | `scan.accepted {batch, upserted}` |
 | `scan.removed {account_id, batch, product_ids}` (at most 500 ids, after the job's rows) | `scan.accepted {batch, upserted}` (holdings removed), `lost`, or `error` `refused` |
 | `scan.pass_end {account_id, sync_token, complete, full}` (one per account, last) | `scan.accepted {batch: 0, upserted}` (holdings a complete full pass pruned), `lost`, or `error` `refused` |

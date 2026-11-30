@@ -1181,13 +1181,14 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | --- | --- |
 | `login` | Password storefronts. Params include `pluginDataDir`, marketplace, label, email and password. Result: `{ account, credentials? }`. The host seals the credentials (`provider = plugin id`) and upserts the account row |
 | `loginStart` / `loginComplete` | OAuth storefronts (Audible). Start returns `{ sessionId, url }`; complete returns the login result |
-| `scan` | Returns one page of one account's library (see [Paged scans](#paged-scans)). Params carry `pluginDataDir`, `accountId`, filters, that account's host-injected `credential` (`{ accountId, credentials }`, the credentials as opaque JSON bytes; **no** library database path), `cursor` and `syncToken`. The reply is a `ScanPage` of `books[]` records (see [Book records](#book-records)); the host stores them with `source` forced to the plugin id |
+| `scan` | Returns one page of one account's library (see [Paged scans](#paged-scans)). Params carry `pluginDataDir`, `accountId`, filters, that account's host-injected `credential` (`{ accountId, credentials, refreshKeptElsewhere }`, the credentials as opaque JSON bytes; **no** library database path), `cursor` and `syncToken`. The reply is a `ScanPage` of `books[]` records (see [Book records](#book-records)); the host stores them with `source` forced to the plugin id |
 | `searchCatalog` | `{ query, region, limit, page, sort, field }` → `CatalogHit[]` (see [Book records](#book-records)). A `limit` of `0` means the storefront's default page of 20 hits; an empty query returns `[]` |
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
-| `fetchTitle` | The host injects `credentials` from `encrypted_secrets`. The plugin writes media under the work folder and returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, each `{ path, role, contentType?, title?, durationMs? }` with `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) or `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`); every path must resolve, symlinks followed, to a regular file inside `cacheDir`, or the host refuses the reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and an optional `pdfUrl`. A reply lists `part`s or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
+| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and an optional `pdfUrl`. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
 | `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
-| `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
+| `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
+| `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Price lookups
 
@@ -1286,8 +1287,9 @@ a page number makes a fine cursor. A plugin that needs more state than one
 token can keep it in its own [KV namespace](#kv-namespaces) or, for one
 row per title, its own database (`[[databases]]`, sized with the helpers in
 [Database limits](database-limits.md)). The first-party Libro.fm, Chirp and
-GraphicAudio plugins do the latter through the `bookclerk-scan-delta`
-crate: they keep a fingerprint of each title the last pass listed in a
+GraphicAudio plugins do the latter through `ScanDelta` (the
+`bookclerk-scan-delta` crate in Rust; `ScanDelta` in the TypeScript and
+Python SDKs, with the same tokens): they keep a fingerprint of each title the last pass listed in a
 `SCAN_STATE` database, and a delta pass sends only new or changed titles
 plus the product ids that disappeared. Without the database they return
 full passes.
@@ -1378,8 +1380,10 @@ again:
    the account's whole credentials, in the same JSON form the host sent
    them. Leave it empty when nothing changed.
 2. The value must be one JSON object of at most
-   `MAX_REFRESHED_CREDENTIAL_BYTES` (64 KiB). The host refuses a scan page
-   that breaks either rule and fails the scan.
+   `MAX_REFRESHED_CREDENTIAL_BYTES` (64 KiB), and no top-level key may
+   start with `$serde_json::private::` (the JSON library reserves those
+   names). The host refuses a scan page that breaks either rule and fails
+   the scan.
 3. The host keeps the renewed credentials before it writes the page's
    titles, and sends them on the pass's later pages. A `PlainFetch` reply
    that breaks the rules keeps its title; the credentials are logged and
@@ -1394,6 +1398,22 @@ stored on the member's computer.
 
 The host registers the renewed values for log redaction as it receives
 them. A plugin should still never log them.
+
+A single-keeper storefront (see
+[`credentials`](manifest.md#credentials-storefronts)) has two more parts:
+
+1. **`refreshKeptElsewhere`.** `scan` (on its `credential`), `fetchTitle`
+   and `qualityOffers` carry this flag when another install keeps the
+   account's sign-in, as a branch does for a library. Use the access token
+   as it is and never refresh it at the store. When it has expired, fail
+   with `unauthorized` and `details.reason = "refresh_kept_elsewhere"`
+   (`PluginError::refresh_kept_elsewhere` in Rust); the host then asks the
+   keeper to refresh it, and the call fails with a sign-in error.
+2. **`refreshCredentials`.** The keeper calls it ahead of expiry. Renew the
+   token when it expires within `refreshWithinMs`, hand the renewed
+   credentials back in `refreshedCredentials` (the same rules as above),
+   and set `validUntilUnixMs` to the new token's expiry when the store says
+   it, so the keeper knows when to ask again.
 
 #### Catalog search capabilities
 
@@ -1492,6 +1512,7 @@ records. Both describe a title in structured fields, following the
 | `seriesEntries` | `{ name, position?, storeSeriesId? }` entries, one per series the work belongs to. `position` is the label as the store prints it (`1`, `2.5`, `1-3`). The host removes a trailing edition marker and the word "Series" from `name` (`King and Maxwell (abridged)` and `King & Maxwell Series` are stored as `King and Maxwell` and `King & Maxwell`), and matches series with `&` read as `and`, so send the name as the store prints it |
 | `parentProductId` | The show's product id, on a podcast episode. Only podcasts keep it |
 | `language`, `abridgement` | Content language, and `unknown` (the default), `unabridged` or `abridged` |
+| `genres` | `{ path }` labels, each `path` a list of `{ name, sourceId? }` pieces, broadest first. Send a store's category ladder whole (`Science Fiction & Fantasy` > `Fantasy` > `Epic`) and a flat tag as a one-piece path; set `sourceId` to the store's own id for the node, or to a Thema or BISAC code a feed carried. Split a combined string into labels when that is all the store gives, but never map or rename a genre: the host matches every label to the library's genres (see [Genre vocabulary](../adr/genre-vocabulary.md)). The host keeps at most 64 labels of 8 pieces each and drops a piece longer than 256 bytes |
 | `explicitness` | Whether the store marks the edition as explicit (adult) content: `unknown` (the default), `clean` or `explicit`. The host keeps it on the store listing, so a patron scope can hide explicit books |
 | `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
 
@@ -1502,8 +1523,7 @@ the host refuses such a record rather than guessing. An audiobook is
 `originalAudio` + `audio`, and a digital comic `book` + `graphic` +
 `ebook`.
 
-`ScanBook` also carries `publishedAt` and `purchasedAt` (RFC 3339) and
-`categories`.
+`ScanBook` also carries `publishedAt` and `purchasedAt` (RFC 3339).
 
 Fill these from the store's own data. When a store returns a list of
 names, send one credit per name; split a display string such as
@@ -1517,6 +1537,65 @@ names, send one credit per name; split a display string such as
 > with no `storeSeriesId` is filed under the show named by
 > `parentProductId`. Ebook and print scan records are not stored yet, and
 > records with an unspecified kind are never stored.
+
+### Streamed fetches
+
+A `fetchTitle` reply returns each file the way a Worker returns a
+`Response`: metadata plus a body. `body` is a lazy `ByteSource`; the guest
+starts the transfer only on the host's first `pull`. The host drains the
+files one at a time, in list order, each to the end, into a work folder only
+it names, bounded by the cache budget, and keeps per-key partials when a
+drain fails.
+
+On the next attempt the host sends `resume`, one `{ key, offset, validator? }`
+per file it holds part of. The guest answers each file with `startOffset`
+equal to that offset when it can continue there, or `0` to start the file
+over (a DRM guest that cannot resume mid-stream always answers `0`). Any
+other offset is refused. `validator` (an ETag, a Last-Modified value or a
+guest token, at most 256 bytes) is echoed back; a guest whose current
+validator differs starts over, and without one the host resumes only when
+`size` matches the earlier attempt's. A body that ends short of a known
+`size` is a retryable failure. A body that fails to open with the guest's
+own error keeps its code and details on the host, so throw `rate_limited`
+from the body function when the store throttles the download and the host
+pauses the account, just as when `fetchTitle` itself fails that way. A Rust
+guest's body keeps its error mid-stream too. In a workerd isolate, a body
+that fails after it has sent bytes reaches the host as `unavailable`: what
+arrived is kept and the next attempt resumes there.
+
+Each SDK builds the body for you:
+
+- TypeScript: `body` is bytes, or a function returning a `Response` (a
+  `200`, or a `206` starting at the file's `startOffset`), a
+  `ReadableStream` or bytes. The function runs on the host's first read,
+  inside the request that reads the file; an already-made `Response` is
+  refused, because workerd does not let one request read I/O another
+  opened. `resumableBody(params, key, url)` makes a lazy ranged `fetch`
+  that continues where the host left off. A `416` whose `Content-Range`
+  is `bytes */<startOffset>` means the host already holds the whole file
+  and reads as an empty body. The `bytes` unit matches in any letter
+  case. A `206` must carry exactly the bytes its `Content-Range` names,
+  and a store that answers with another `ETag` or `Last-Modified` than
+  the file's `validator` fails, since it serves another version of the
+  file.
+- Python: the same shapes from `bookclerk_plugin_sdk.fetch_stream`
+  (`resumable_body`), with JavaScript `Response` or `ReadableStream`
+  values from `js.fetch` returned by the function.
+- Rust: `FetchBody::lazy` around an `AsyncRead`, or `FetchScratch::file`
+  for a finished file in the guest's scratch folder (see the
+  [Rust SDK](sdk/rust/README.md#returning-fetched-files)).
+
+The guest keeps a reply's bodies until the host reads them. A reply the
+host has not started reading is dropped after an hour, or sooner when the
+isolate needs room for newer replies. Once the host opens one file, the
+rest of that reply wait however long that file takes, until the host opens
+each one or lets it go: a host that drops a file unopened (its drain
+failed, was cancelled or ended early) releases it at once, and a body that
+fails to open drops the rest of its reply, since the drain ends there.
+
+The test kits drain a reply like the host and can cut one file mid-way to
+exercise a resume: `drainTestFetch` (TypeScript), `drain_fetch` (Python)
+and `bookclerk_plugin_sdk::fetch::drain_fetch` (Rust).
 
 ### Metadata providers
 
@@ -1537,7 +1616,7 @@ The typed methods on `MetadataProvider` and `MetadataEntrypoint` are:
 A `MetadataRecord` carries the same [book record](#book-records) fields as
 a `CatalogHit` (kinds, identifiers, credits, series, language,
 abridgement; not `explicitness`, which comes from stores and files), plus `description`, `coverUrl`, `url`, `publisher`,
-`lengthMinutes`, `publishedAt`, `categories` and an optional rating. It has
+`lengthMinutes`, `publishedAt`, `genres` and an optional rating. It has
 no store product id or price, because nothing is sold.
 
 A provider that serves only some methods leaves the others to the base
@@ -1595,7 +1674,7 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness |
-| `downloadMedia` | `({ urls, maxBytes, conditions, media }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age? }` |
+| `downloadMedia` | `({ urls, maxBytes, conditions, media }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age?, status? }` |
 
 - `urls` holds 1 to `MAX_DOWNLOAD_URLS` (32) absolute `https` URLs, and
   `maxBytes` is at most `MAX_IMAGE_BYTES` (10 MiB) for images and
@@ -1625,6 +1704,12 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
   `unsupported`.
 - Answer a failed URL with `stored: false` and an `error` such as
   `HTTP 404`. Throw only when the whole request is malformed.
+- When the failure is the server's own answer, also set `status` to that
+  HTTP status (for example `404`). The host treats a `404` or `410` as an
+  image that does not exist, and answers its own clients `404` instead of
+  a gateway failure; any other status, or none, is a failed download.
+  Leave `status` out for a timeout, a refused host or a body over the
+  cap.
 - The host checks the answer: one entry per URL, the URLs as asked, and a
   body for every `stored: true`. A `stored` answer with no body becomes an
   error.

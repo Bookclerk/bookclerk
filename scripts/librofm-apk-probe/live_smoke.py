@@ -39,7 +39,6 @@ import re
 import sys
 import tempfile
 import time
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -83,18 +82,32 @@ class Profile:
 CATALOG_USER_AGENT_TEMPLATE = "bookclerk/{version} (+https://bookclerk.app)"
 
 
-def workspace_version(repo: Path) -> str:
-    """The `[workspace.package]` version, which `CARGO_PKG_VERSION` gives the plugin."""
-    with (repo / "Cargo.toml").open("rb") as f:
-        manifest = tomllib.load(f)
-    version = manifest.get("workspace", {}).get("package", {}).get("version")
-    if not isinstance(version, str) or not version:
-        raise ValueError("no [workspace.package] version in Cargo.toml")
+# `export const NAME = "value";` in the guest's TypeScript sources.
+TS_CONST_RE = re.compile(
+    r'^\s*export\s+const\s+(?P<name>[A-Z0-9_]+)\s*=\s*"(?P<value>[^"]*)"\s*;',
+    re.MULTILINE,
+)
+
+# The Libro.fm guest's sources.
+GUEST_SRC = Path("crates/bookclerk-plugins/optional/source-libro/src")
+
+
+def ts_consts(path: Path) -> dict[str, str]:
+    """The string constants a TypeScript module exports."""
+    text = path.read_text(encoding="utf-8")
+    return {m.group("name"): m.group("value") for m in TS_CONST_RE.finditer(text)}
+
+
+def plugin_version(repo: Path) -> str:
+    """The `PLUGIN_VERSION` the guest names in its catalog user agent."""
+    version = ts_consts(repo / GUEST_SRC / "catalog.ts").get("PLUGIN_VERSION")
+    if not version:
+        raise ValueError("no PLUGIN_VERSION in source-libro/src/catalog.ts")
     return version
 
 
 def catalog_headers(app_ver: str, version: str, *, with_app_ver: bool = True) -> dict[str, str]:
-    """Exactly the headers source-libro/src/catalog.rs sends on signed-out calls.
+    """Exactly the headers source-libro/src/catalog.ts sends on signed-out calls.
 
     An honest Bookclerk user agent, a JSON Accept and the app's
     X-LibroFm-AppVer; no Authorization, device or OS headers.
@@ -109,21 +122,9 @@ def catalog_headers(app_ver: str, version: str, *, with_app_ver: bool = True) ->
 
 
 def load_client_profile(repo: Path) -> Profile:
-    # Import constants by parsing client.rs (avoid compiling Rust for a smoke).
-    text = (repo / "crates/bookclerk-plugins/optional/source-libro/src/client.rs").read_text(encoding="utf-8")
-    consts: dict[str, str] = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if not line.startswith("pub const "):
-            continue
-        # pub const FOO: &str = "bar";
-        try:
-            name = line.split()[2].rstrip(":")
-            value = line.split("=", 1)[1].strip().rstrip(";").strip().strip('"')
-            consts[name] = value
-        except IndexError:
-            continue
-    # Mirror crates/bookclerk-plugins/optional/source-libro/src/client.rs AuthInterceptor-equivalent
+    # Read the constants from the guest's TypeScript client.
+    consts = ts_consts(repo / GUEST_SRC / "client.ts")
+    # Mirror crates/bookclerk-plugins/optional/source-libro/src/client.ts AuthInterceptor-equivalent
     # headers and DownloadApi client_version query (not separate pub consts).
     return Profile(
         name="current-client",
@@ -1353,12 +1354,12 @@ def main(argv: list[str] | None = None) -> int:
     results: list[dict[str, Any]] = []
 
     if public_wanted:
-        if (args.repo_root / "crates/bookclerk-plugins/optional/source-libro/src/client.rs").exists():
+        if (args.repo_root / GUEST_SRC / "client.ts").exists():
             pub_profile = load_client_profile(args.repo_root)
         elif report.exists():
             pub_profile = load_apk_profile(report)
         else:
-            print("error: need client.rs or APK report for public smoke", file=sys.stderr)
+            print("error: need client.ts or APK report for public smoke", file=sys.stderr)
             return 2
         results.append(
             run_public_smoke(
@@ -1366,7 +1367,7 @@ def main(argv: list[str] | None = None) -> int:
                 apk_shapes=apk_shapes,
                 search_query=args.search_query,
                 preferred_isbn=catalog_isbn or isbn,
-                plugin_version=workspace_version(args.repo_root),
+                plugin_version=plugin_version(args.repo_root),
             )
         )
 

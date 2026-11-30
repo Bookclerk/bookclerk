@@ -28,8 +28,9 @@ use bookclerk_mp4::{
     track_duration_ms, BrandDurations, CopySamples, RemuxOptions, TrimRange,
 };
 use bookclerk_plugin_sdk::{
-    scan_page, FetchOptions, FetchedFile, FetchedFileRole, LoginParams, LoginResult, PlainFetch,
-    PluginError, ScanPage, ScanParams, SourceAccount, StorePage, MAX_SCAN_CURSOR_BYTES,
+    scan_page, FetchOptions, FetchScratch, FetchedFileRole, FetchedStream, LoginParams,
+    LoginResult, PlainFetch, PluginError, ScanPage, ScanParams, SourceAccount, StorePage,
+    MAX_SCAN_CURSOR_BYTES,
 };
 use bookclerk_storefront::abi::{credentials_to_bytes, scan_credential};
 use serde_json::{json, Value};
@@ -272,7 +273,7 @@ pub async fn guest_scan_page(params: &ScanParams) -> std::result::Result<ScanPag
     let creds = scan_credential(params).map_err(|e| internal(AudibleError::Auth(e.to_string())))?;
     let (auth, refreshed) = capturing_authenticator(&creds).map_err(internal)?;
     let marketplace = auth.locale().country_code.to_string();
-    let client = Client::new(auth).map_err(|e| internal(AudibleError::from(e)))?;
+    let client = client_for(auth, params.credential.refresh_kept_elsewhere).map_err(internal)?;
     let (client, marketplace) = (&client, marketplace.as_str());
     let mut page = scan_library_pages(params, |request| async move {
         fetch_library_page(client, &params.account_id, marketplace, &request).await
@@ -316,9 +317,35 @@ where
     .await
 }
 
-/// A plugin error for an Audible failure, as the host reports it.
+/// A plugin error for an Audible failure, as the host reports it: an
+/// expired sign-in this call may not refresh is
+/// [`PluginError::refresh_kept_elsewhere`], so the host asks its keeper.
 fn internal(err: AudibleError) -> PluginError {
-    PluginError::internal(err.to_string())
+    if err.is_refresh_kept_elsewhere() {
+        PluginError::refresh_kept_elsewhere(err.to_string())
+    } else {
+        PluginError::internal(err.to_string())
+    }
+}
+
+/// The Audible client for one guest call. With `refresh_kept_elsewhere`
+/// (another install keeps the account's sign-in) it never renews the access
+/// token, and an already expired one fails at once rather than mid-call.
+///
+/// # Errors
+///
+/// Returns [`AudibleError::RefreshKeptElsewhere`] for an expired token the
+/// call may not refresh, or the client build error.
+fn client_for(auth: Authenticator, refresh_kept_elsewhere: bool) -> Result<Client> {
+    if refresh_kept_elsewhere && auth.access_token_expired() {
+        return Err(AudibleError::RefreshKeptElsewhere(
+            "the access token has expired".into(),
+        ));
+    }
+    Client::builder(auth)
+        .forbid_token_refresh(refresh_kept_elsewhere)
+        .build()
+        .map_err(AudibleError::from)
 }
 
 /// Turns one library page into a store page: a middle page carries the
@@ -546,7 +573,7 @@ pub async fn guest_quality_offers(
 ) -> Result<bookclerk_plugin_sdk::QualityOffersResult> {
     let (auth, refreshed) = capturing_authenticator(credentials)?;
     let marketplace = auth.locale().country_code.to_string();
-    let client = Client::new(auth).map_err(AudibleError::from)?;
+    let client = client_for(auth, params.refresh_kept_elsewhere)?;
     let source_config = params.source_config.json_value().unwrap_or(Value::Null);
     let options = DownloadOptions::from_host(&params.fetch, &source_config);
     let mut result =
@@ -555,7 +582,61 @@ pub async fn guest_quality_offers(
     Ok(result)
 }
 
-/// Download + decrypt one title; return plain paths (never encrypted on the wire).
+/// Renews the account's access token when it expires within
+/// `refresh_within_ms` (`ContentSource.refreshCredentials`), as the install
+/// that keeps the sign-in does ahead of expiry, and hands back the renewed
+/// credentials with the token's expiry.
+///
+/// # Errors
+///
+/// Returns an error when the credentials do not decode or Audible refuses
+/// the refresh.
+pub async fn guest_refresh_credentials(
+    credentials: &Value,
+    refresh_within_ms: u64,
+) -> Result<bookclerk_plugin_sdk::RefreshCredentialsResult> {
+    let (auth, refreshed) = capturing_authenticator(credentials)?;
+    let client = Client::new(auth).map_err(AudibleError::from)?;
+    let within = std::time::Duration::from_millis(refresh_within_ms).as_secs_f64();
+    let (_, expires) = client
+        .refresh_access_token_within(within)
+        .await
+        .map_err(refresh_error)?;
+    Ok(bookclerk_plugin_sdk::RefreshCredentialsResult {
+        refreshed_credentials: refreshed.hand_back(credentials),
+        valid_until_unix_ms: expires
+            .and_then(|secs| std::time::Duration::try_from_secs_f64(secs).ok())
+            .and_then(|until| u64::try_from(until.as_millis()).ok()),
+    })
+}
+
+/// Classifies a failed token refresh as a lost sign-in or a passing failure.
+///
+/// Only a refusal of the refresh token itself means the sign-in is gone:
+/// Amazon's token endpoint answers `400` (`invalid_grant`), `401` or `403`,
+/// and a missing refresh token can never refresh. Every other status (a
+/// timeout, a rate limit, a 5xx) is a passing failure the keeper retries.
+///
+/// # Arguments
+///
+/// * `err` - the error the refresh returned.
+///
+/// # Returns
+///
+/// [`AudibleError::Auth`] for a refusal, otherwise the ordinary conversion.
+fn refresh_error(err: audible_rs::api::client::ApiError) -> AudibleError {
+    use bookclerk_plugin_sdk::http::StatusCode;
+    match err {
+        audible_rs::api::client::ApiError::TokenRefresh(
+            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
+        )
+        | audible_rs::api::client::ApiError::NoRefreshToken => AudibleError::Auth(err.to_string()),
+        other => AudibleError::from(other),
+    }
+}
+
+/// Download + decrypt one title into the guest's scratch folder; return the
+/// clear files as streamed bodies (never encrypted on the wire).
 ///
 /// `fetch` carries the host fetch knobs from the ABI `FetchTitleParams.fetch`
 /// field, and the instance's `bitrate` setting in `source_config` picks the
@@ -567,24 +648,28 @@ pub async fn guest_quality_offers(
 pub async fn guest_fetch_title(
     credentials: &Value,
     title_id: &str,
-    cache_dir: &Path,
+    scratch: &FetchScratch,
     source_config: &Value,
     fetch: &FetchOptions,
+    refresh_kept_elsewhere: bool,
 ) -> Result<PlainFetch> {
+    let cache_dir = scratch.dir();
     let (auth, refreshed) = capturing_authenticator(credentials)?;
     let marketplace = auth.locale().country_code.to_string();
     let account_id = auth
         .customer_id()
         .map(str::to_string)
         .unwrap_or_else(|| "audible".into());
-    let client = Client::new(auth).map_err(AudibleError::from)?;
+    let client = client_for(auth, refresh_kept_elsewhere)?;
     let account_client = AccountClient {
         client: std::sync::Arc::new(client),
         account_id,
         marketplace: marketplace.clone(),
     };
 
-    // Optional BYO Widevine CDM from credential blob → cache_dir/widevine.wvd.
+    // Optional BYO Widevine CDM from credential blob → cache_dir/widevine.wvd,
+    // removed again when the fetch returns.
+    let mut wvd_written = None;
     if let Some(wvd_b64) = credentials.get("widevine_b64").and_then(Value::as_str) {
         match STANDARD.decode(wvd_b64) {
             Ok(bytes) => {
@@ -593,6 +678,7 @@ pub async fn guest_fetch_title(
                 if let Err(err) = tokio::fs::write(&dest, &bytes).await {
                     tracing::warn!(error = %err, "failed to write guest widevine.wvd");
                 }
+                wvd_written = Some(dest);
             }
             Err(err) => tracing::warn!(error = %err, "invalid widevine_b64 in credentials"),
         }
@@ -600,9 +686,13 @@ pub async fn guest_fetch_title(
 
     let options = DownloadOptions::from_host(fetch, source_config);
 
-    let (account, downloaded, _summary) =
+    let fetched =
         fetch_and_download_with_client(account_client, cache_dir, title_id, &options, cache_dir)
-            .await?;
+            .await;
+    if let Some(wvd) = wvd_written {
+        let _ = tokio::fs::remove_file(wvd).await;
+    }
+    let (account, downloaded, _summary) = fetched?;
 
     let work_dir = join_cache_component(cache_dir, title_id)
         .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
@@ -683,7 +773,7 @@ pub async fn guest_fetch_title(
         }
         m4b_path
     } else {
-        downloaded.path
+        downloaded.path.clone()
     };
 
     let chapters = chapter_info
@@ -691,21 +781,20 @@ pub async fn guest_fetch_title(
         .map(flatten_chapters)
         .unwrap_or_default();
     let chapters = chapters_on_the_audio(chapters, cut.filter(|_| trimmed));
+    // The encrypted (or untrimmed) download is not handed back; drop it so
+    // the scratch folder holds one copy of the title.
+    if downloaded.path != plain_path {
+        let _ = tokio::fs::remove_file(&downloaded.path).await;
+    }
 
-    let mut files = vec![FetchedFile {
-        path: plain_path.display().to_string(),
-        role: FetchedFileRole::Whole,
+    let mut files = vec![FetchedStream {
         content_type: Some("audio/mp4".into()),
-        ..FetchedFile::default()
+        ..stream(scratch, "whole", FetchedFileRole::Whole, &plain_path)?
     }];
     if let Some(cover) = cover_path {
-        files.push(FetchedFile {
-            path: cover.display().to_string(),
-            role: FetchedFileRole::Cover,
-            ..FetchedFile::default()
-        });
+        files.push(stream(scratch, "cover", FetchedFileRole::Cover, &cover)?);
     }
-    files.extend(fetch_store_records(&account, title_id, &options, &work_dir).await?);
+    files.extend(fetch_store_records(&account, title_id, &options, &work_dir, scratch).await?);
     Ok(PlainFetch {
         media_kind: bookclerk_plugin_sdk::MediaKind::Audio,
         files,
@@ -798,13 +887,19 @@ async fn fetch_store_records(
     title_id: &str,
     options: &DownloadOptions,
     work_dir: &Path,
-) -> Result<Vec<FetchedFile>> {
+    scratch: &FetchScratch,
+) -> Result<Vec<FetchedStream>> {
     let mut files = Vec::new();
     if options.save_metadata_json {
         let dest = join_cache_component(work_dir, &format!("{title_id}.metadata.json"))
             .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
         match save_catalog_record(&account.client, &account.marketplace, title_id, &dest).await {
-            Ok(Some(path)) => files.push(json_file(&path, FetchedFileRole::CatalogRecord)),
+            Ok(Some(path)) => files.push(json_file(
+                scratch,
+                "catalog-record",
+                FetchedFileRole::CatalogRecord,
+                &path,
+            )?),
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(asin = %title_id, error = %err, "guest catalog record fetch failed");
@@ -815,7 +910,12 @@ async fn fetch_store_records(
         let dest = join_cache_component(work_dir, &format!("{title_id}.clips.json"))
             .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
         match save_annotations(&account.client, title_id, &dest).await {
-            Ok(Some(path)) => files.push(json_file(&path, FetchedFileRole::Annotations)),
+            Ok(Some(path)) => files.push(json_file(
+                scratch,
+                "annotations",
+                FetchedFileRole::Annotations,
+                &path,
+            )?),
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(asin = %title_id, error = %err, "guest clips and bookmarks fetch failed");
@@ -825,14 +925,38 @@ async fn fetch_store_records(
     Ok(files)
 }
 
+/// One finished scratch file of the fetch as a streamed reply file.
+///
+/// # Errors
+///
+/// Returns an error when the scratch helper refuses the key or path, or the
+/// file cannot be read.
+fn stream(
+    scratch: &FetchScratch,
+    key: &str,
+    role: FetchedFileRole,
+    path: &Path,
+) -> Result<FetchedStream> {
+    scratch
+        .file(key, role, path)
+        .map_err(|e| AudibleError::Other(anyhow::anyhow!("fetched file: {e}")))
+}
+
 /// A JSON file of the fetch, listed under `role`.
-fn json_file(path: &Path, role: FetchedFileRole) -> FetchedFile {
-    FetchedFile {
-        path: path.display().to_string(),
-        role,
+///
+/// # Errors
+///
+/// As [`stream`].
+fn json_file(
+    scratch: &FetchScratch,
+    key: &str,
+    role: FetchedFileRole,
+    path: &Path,
+) -> Result<FetchedStream> {
+    Ok(FetchedStream {
         content_type: Some("application/json".into()),
-        ..FetchedFile::default()
-    }
+        ..stream(scratch, key, role, path)?
+    })
 }
 
 /// Copies a clear (not encrypted) MP4 download from `from` to `to` without
@@ -1123,6 +1247,43 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[test]
+    fn only_a_refused_refresh_token_counts_as_a_lost_sign_in() {
+        use audible_rs::api::client::ApiError;
+        use bookclerk_plugin_sdk::http::StatusCode;
+        for status in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+        ] {
+            assert!(
+                matches!(
+                    refresh_error(ApiError::TokenRefresh(status)),
+                    AudibleError::Auth(_)
+                ),
+                "{status} refuses the refresh token"
+            );
+        }
+        assert!(matches!(
+            refresh_error(ApiError::NoRefreshToken),
+            AudibleError::Auth(_)
+        ));
+        for status in [
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(
+                !matches!(
+                    refresh_error(ApiError::TokenRefresh(status)),
+                    AudibleError::Auth(_)
+                ),
+                "{status} is a passing failure"
+            );
+        }
+    }
+
     fn account_for(server: &MockServer) -> AccountClient {
         let auth = Authenticator::from_value(json!({
             "country_code": "us",
@@ -1145,6 +1306,111 @@ mod tests {
             account_id: "amzn1.account.TEST".into(),
             marketplace: "us".into(),
         }
+    }
+
+    /// Credentials whose access token expires at `expires` (Unix seconds).
+    fn creds_expiring(expires: f64) -> Value {
+        let auth = Authenticator::from_value(json!({
+            "country_code": "us",
+            "identity": {"customer_id": "amzn1.account.TEST"},
+            "bearer": {
+                "access_token": "Atna|current",
+                "refresh_token": "Atnr|synthetic",
+                "expires": expires
+            }
+        }))
+        .unwrap();
+        credentials_json_from_auth(&auth, None).unwrap()
+    }
+
+    #[test]
+    fn a_kept_elsewhere_call_refuses_an_expired_token_before_it_starts() {
+        let (auth, _) = capturing_authenticator(&creds_expiring(1.0)).unwrap();
+        let err = client_for(auth, true).err().unwrap();
+        assert!(err.is_refresh_kept_elsewhere(), "{err}");
+        assert!(internal(err).is_refresh_kept_elsewhere());
+        // Its own sign-in: the client may refresh it.
+        let (auth, _) = capturing_authenticator(&creds_expiring(1.0)).unwrap();
+        assert!(client_for(auth, false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_kept_elsewhere_client_never_asks_audible_for_a_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "Atna|renewed",
+                "expires_in": 3600
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let (auth, refreshed) = capturing_authenticator(&creds_expiring(9_999_999_999.0)).unwrap();
+        let client = Client::builder(auth)
+            .auth_base_override(url::Url::parse(&server.uri()).unwrap())
+            .forbid_token_refresh(true)
+            .build()
+            .unwrap();
+        let err = client.force_refresh_access_token().await.unwrap_err();
+        assert!(AudibleError::from(err).is_refresh_kept_elsewhere());
+        assert!(refreshed
+            .hand_back(&creds_expiring(9_999_999_999.0))
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_keeper_refreshes_only_inside_the_window_and_reports_the_expiry() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "Atna|renewed",
+                "expires_in": 3600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        // Twenty minutes left, asked with a thirty-minute window: renewed.
+        let creds = creds_expiring(now + 20.0 * 60.0);
+        let (auth, refreshed) = capturing_authenticator(&creds).unwrap();
+        let client = Client::builder(auth)
+            .auth_base_override(url::Url::parse(&server.uri()).unwrap())
+            .build()
+            .unwrap();
+        let (renewed, expires) = client
+            .refresh_access_token_within(30.0 * 60.0)
+            .await
+            .unwrap();
+        assert!(renewed);
+        assert!(expires.unwrap() > now + 50.0 * 60.0);
+        let handed: Value = serde_json::from_slice(&refreshed.hand_back(&creds).unwrap()).unwrap();
+        let after = authenticator_from_credentials(&handed)
+            .unwrap()
+            .export_value();
+        assert_eq!(after["bearer"]["access_token"], "Atna|renewed");
+        // An hour left now: nothing is asked of Audible.
+        let (renewed, _) = client
+            .refresh_access_token_within(30.0 * 60.0)
+            .await
+            .unwrap();
+        assert!(!renewed);
+        assert!(refreshed.hand_back(&creds).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_fresh_sign_in_is_reported_without_a_refresh() {
+        let far = 9_999_999_999.0;
+        let creds = creds_expiring(far);
+        let result = guest_refresh_credentials(&creds, 30 * 60 * 1000)
+            .await
+            .unwrap();
+        assert!(result.refreshed_credentials.is_none());
+        assert_eq!(result.valid_until_unix_ms, Some(9_999_999_999_000));
     }
 
     #[tokio::test]
@@ -1198,6 +1464,18 @@ mod tests {
         assert!(broken.hand_back(&json!(["not", "an", "object"])).is_none());
     }
 
+    /// A fetch scratch folder for a test title under `tmp`.
+    fn scratch_in(tmp: &Path) -> FetchScratch {
+        FetchScratch::open_in(
+            tmp,
+            &bookclerk_plugin_sdk::FetchTitleParams {
+                title_id: "B0BOOK0001".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn companions_keep_the_chapters_when_the_cover_fails() {
         let server = MockServer::start().await;
@@ -1239,12 +1517,14 @@ mod tests {
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
+        let scratch = scratch_in(dir.path());
         let account = account_for(&server);
         let none = fetch_store_records(
             &account,
             "B0BOOK0001",
             &DownloadOptions::default(),
-            dir.path(),
+            scratch.dir(),
+            &scratch,
         )
         .await
         .unwrap();
@@ -1254,13 +1534,21 @@ mod tests {
             save_metadata_json: true,
             ..DownloadOptions::default()
         };
-        let files = fetch_store_records(&account, "B0BOOK0001", &asked, dir.path())
-            .await
-            .unwrap();
+        let mut files =
+            fetch_store_records(&account, "B0BOOK0001", &asked, scratch.dir(), &scratch)
+                .await
+                .unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].role, FetchedFileRole::CatalogRecord);
-        let written: Value =
-            serde_json::from_slice(&std::fs::read(&files[0].path).unwrap()).unwrap();
+        assert_eq!(files[0].key, "catalog-record");
+        let mut body = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(
+            &mut std::mem::take(&mut files[0].body).open().await.unwrap(),
+            &mut body,
+        )
+        .await
+        .unwrap();
+        let written: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(written, json!({"asin": "B0BOOK0001", "title": "A Book"}));
     }
 
@@ -1277,9 +1565,16 @@ mod tests {
             save_metadata_json: true,
             ..DownloadOptions::default()
         };
-        let files = fetch_store_records(&account_for(&server), "B0BOOK0001", &asked, dir.path())
-            .await
-            .unwrap();
+        let scratch = scratch_in(dir.path());
+        let files = fetch_store_records(
+            &account_for(&server),
+            "B0BOOK0001",
+            &asked,
+            scratch.dir(),
+            &scratch,
+        )
+        .await
+        .unwrap();
         assert!(files.is_empty());
     }
 

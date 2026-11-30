@@ -9,7 +9,7 @@
     "AccountCredential": {
       "name": "AccountCredential",
       "file": "plugin.capnp",
-      "dataWords": 0,
+      "dataWords": 1,
       "pointerCount": 2,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -31,6 +31,15 @@
             "kind": "data"
           },
           "offset": 1
+        },
+        {
+          "name": "refreshKeptElsewhere",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
         }
       ]
     },
@@ -2034,11 +2043,15 @@
           "offset": 8
         },
         {
-          "name": "categories",
+          "name": "genres",
           "codeOrder": 10,
           "discriminantValue": null,
           "type": {
-            "kind": "text"
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "GenreLabel"
+            }
           },
           "offset": 9
         },
@@ -3336,6 +3349,46 @@
           "type": {
             "kind": "struct",
             "name": "QualityOffersReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.refreshCredentials$Params": {
+      "name": "ContentSource.refreshCredentials$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "RefreshCredentialsParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.refreshCredentials$Results": {
+      "name": "ContentSource.refreshCredentials$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "RefreshCredentialsReply"
           },
           "offset": 0
         }
@@ -5388,6 +5441,15 @@
             "kind": "text"
           },
           "offset": 8
+        },
+        {
+          "name": "status",
+          "codeOrder": 11,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint16"
+          },
+          "offset": 1
         }
       ]
     },
@@ -6996,10 +7058,47 @@
         }
       ]
     },
+    "FetchResume": {
+      "name": "FetchResume",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "key",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "offset",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "validator",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
     "FetchTitleParams": {
       "name": "FetchTitleParams",
       "file": "plugin.capnp",
-      "dataWords": 0,
+      "dataWords": 1,
       "pointerCount": 7,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -7032,40 +7131,53 @@
           "offset": 2
         },
         {
-          "name": "cacheDir",
-          "codeOrder": 3,
-          "discriminantValue": null,
-          "type": {
-            "kind": "text"
-          },
-          "offset": 3
-        },
-        {
           "name": "credentials",
-          "codeOrder": 4,
+          "codeOrder": 3,
           "discriminantValue": null,
           "type": {
             "kind": "data"
           },
-          "offset": 4
+          "offset": 3
         },
         {
           "name": "sourceConfig",
-          "codeOrder": 5,
+          "codeOrder": 4,
           "discriminantValue": null,
           "type": {
             "kind": "struct",
             "name": "ExtensibleConfig"
           },
-          "offset": 5
+          "offset": 4
         },
         {
           "name": "fetch",
-          "codeOrder": 6,
+          "codeOrder": 5,
           "discriminantValue": null,
           "type": {
             "kind": "struct",
             "name": "FetchOptions"
+          },
+          "offset": 5
+        },
+        {
+          "name": "refreshKeptElsewhere",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
+        },
+        {
+          "name": "resume",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "FetchResume"
+            }
           },
           "offset": 6
         }
@@ -7101,16 +7213,16 @@
         }
       ]
     },
-    "FetchedFile": {
-      "name": "FetchedFile",
+    "FetchedStream": {
+      "name": "FetchedStream",
       "file": "plugin.capnp",
-      "dataWords": 2,
-      "pointerCount": 3,
+      "dataWords": 4,
+      "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
         {
-          "name": "path",
+          "name": "key",
           "codeOrder": 0,
           "discriminantValue": null,
           "type": {
@@ -7154,6 +7266,43 @@
             "kind": "uint64"
           },
           "offset": 1
+        },
+        {
+          "name": "size",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 2
+        },
+        {
+          "name": "startOffset",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 3
+        },
+        {
+          "name": "body",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "interface",
+            "name": "ByteSource"
+          },
+          "offset": 3
+        },
+        {
+          "name": "validator",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
         }
       ]
     },
@@ -7197,6 +7346,57 @@
             }
           },
           "offset": 2
+        }
+      ]
+    },
+    "GenreLabel": {
+      "name": "GenreLabel",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "path",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "GenreLabelPiece"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "GenreLabelPiece": {
+      "name": "GenreLabelPiece",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "name",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "sourceId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
         }
       ]
     },
@@ -10708,11 +10908,15 @@
           "offset": 6
         },
         {
-          "name": "categories",
+          "name": "genres",
           "codeOrder": 8,
           "discriminantValue": null,
           "type": {
-            "kind": "text"
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "GenreLabel"
+            }
           },
           "offset": 7
         },
@@ -13108,7 +13312,7 @@
             "kind": "list",
             "element": {
               "kind": "struct",
-              "name": "FetchedFile"
+              "name": "FetchedStream"
             }
           },
           "offset": 0
@@ -14832,7 +15036,7 @@
     "QualityOffersParams": {
       "name": "QualityOffersParams",
       "file": "plugin.capnp",
-      "dataWords": 0,
+      "dataWords": 1,
       "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -14886,6 +15090,15 @@
             "name": "FetchOptions"
           },
           "offset": 4
+        },
+        {
+          "name": "refreshKeptElsewhere",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
         }
       ]
     },
@@ -15393,6 +15606,111 @@
           "type": {
             "kind": "struct",
             "name": "ByteRange"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "RefreshCredentialsParams": {
+      "name": "RefreshCredentialsParams",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "accountId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "credentials",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 1
+        },
+        {
+          "name": "sourceConfig",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ExtensibleConfig"
+          },
+          "offset": 2
+        },
+        {
+          "name": "refreshWithinMs",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "RefreshCredentialsReply": {
+      "name": "RefreshCredentialsReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "RefreshCredentialsResult"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "RefreshCredentialsResult": {
+      "name": "RefreshCredentialsResult",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "refreshedCredentials",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 0
+        },
+        {
+          "name": "validUntilUnixMs",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
           },
           "offset": 0
         }
@@ -16116,11 +16434,15 @@
           "offset": 12
         },
         {
-          "name": "categories",
+          "name": "genres",
           "codeOrder": 18,
           "discriminantValue": null,
           "type": {
-            "kind": "text"
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "GenreLabel"
+            }
           },
           "offset": 13
         },
@@ -18650,7 +18972,8 @@
         "whole",
         "cover",
         "catalogRecord",
-        "annotations"
+        "annotations",
+        "archive"
       ]
     },
     "IdentifierScheme": {
@@ -19192,6 +19515,12 @@
           "ordinal": 15,
           "params": "ContentSource.qualityOffers$Params",
           "results": "ContentSource.qualityOffers$Results"
+        },
+        {
+          "name": "refreshCredentials",
+          "ordinal": 16,
+          "params": "ContentSource.refreshCredentials$Params",
+          "results": "ContentSource.refreshCredentials$Results"
         }
       ]
     },
@@ -20034,6 +20363,36 @@
       "name": "maxEventPayloadBytes",
       "file": "plugin.capnp",
       "value": 65536
+    },
+    "maxFetchKeyBytes": {
+      "name": "maxFetchKeyBytes",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxFetchValidatorBytes": {
+      "name": "maxFetchValidatorBytes",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxFetchedFiles": {
+      "name": "maxFetchedFiles",
+      "file": "plugin.capnp",
+      "value": 512
+    },
+    "maxGenreLabelPieceBytes": {
+      "name": "maxGenreLabelPieceBytes",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxGenreLabelPieces": {
+      "name": "maxGenreLabelPieces",
+      "file": "plugin.capnp",
+      "value": 8
+    },
+    "maxGenreLabels": {
+      "name": "maxGenreLabels",
+      "file": "plugin.capnp",
+      "value": 64
     },
     "maxIdentifierBytes": {
       "name": "maxIdentifierBytes",

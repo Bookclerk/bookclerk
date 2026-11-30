@@ -11,6 +11,12 @@ use std::sync::Arc;
 use crate::options::DownloadOptions;
 use crate::SourceError;
 
+/// Name of the manifest the host keeps in a resume folder (and the prefix of
+/// its staged copy). It is small bounded metadata (one entry per fetched
+/// file), so neither the drain's budget nor the acquire's scratch quota
+/// counts it: both measure the same bytes, the files' own.
+pub const RESUME_MANIFEST: &str = ".resume.json";
+
 /// Options passed to [`crate::ContentSource::fetch_title`].
 #[derive(Debug, Clone)]
 pub struct FetchOptions {
@@ -27,6 +33,13 @@ pub struct FetchOptions {
     pub max_cache_bytes: Option<u64>,
     /// Cooperative cancel for mid-fetch quota or a lost job fence.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Folder kept between attempts at this title where the host drains the
+    /// files a guest streams back, so a retry resumes each file at the bytes
+    /// already held. [`Self::max_cache_bytes`] covers what it holds plus
+    /// what the fetch adds. `None` drains into a fresh folder under `cache_dir`
+    /// with nothing to resume. The acquire removes it once the title is
+    /// stored.
+    pub resume_dir: Option<PathBuf>,
 }
 
 impl FetchOptions {
@@ -94,6 +107,7 @@ mod tests {
             files_dir: cache_dir.to_path_buf(),
             max_cache_bytes: max,
             cancel,
+            resume_dir: None,
         }
     }
 

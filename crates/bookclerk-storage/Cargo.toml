@@ -38,7 +38,7 @@ http-body-util = { version = "0.1", optional = true }
 chrono = { workspace = true, optional = true }
 # Watches a local root for the change feed (`watch` feature), for the
 # `local` destination plugin only.
-notify = { version = "8", optional = true, default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", optional = true, default-features = false, features = ["macos_fsevent"] }
 
 [features]
 # The S3 / MinIO backend (`S3Backend`) and its notification-queue change

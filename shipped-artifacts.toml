@@ -30,6 +30,9 @@ not_shipped = [
   { path = "crates/bookclerk-plugins/optional/metadata-files/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/metadata-openlibrary/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/notifier-webhook/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
+  { path = "crates/bookclerk-plugins/optional/source-chirp/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
+  { path = "crates/bookclerk-plugins/optional/source-graphicaudio/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
+  { path = "crates/bookclerk-plugins/optional/source-libro/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "examples/plugins-echo-native-python/requirements-dev.txt", why = "reference example, dev tooling" },
   { path = "scripts/model-packs/requirements.txt", why = "CI-only tooling that builds and checks the embedding model packs; a pack holds model data and none of these packages" },
   { path = "scripts/tests/requirements.txt", why = "CI test tooling" },
@@ -125,6 +128,14 @@ call_analysis = false
 artifact = "bookclerk"
 lockfile = "ui/package-lock.json"
 evidence = "npm-bundle"
+
+# The email notifier guest bundles React, React DOM, React Email and
+# @bookclerk/email into its shipped modules/ (its production dependencies);
+# esbuild, TypeScript and the type packages are dev dependencies.
+[[shipped]]
+artifact = "bookclerk"
+lockfile = "crates/bookclerk-plugins/optional/notifier-email/package-lock.json"
+evidence = "npm"
 
 [[shipped]]
 artifact = "plugin-sdk-npm"

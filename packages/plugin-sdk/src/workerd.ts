@@ -41,6 +41,20 @@
  */
 
 import "./cloudflare-workers.d.ts";
+import { connect as workersConnect } from "cloudflare:sockets";
+import { createConnect, type TcpConnect } from "./tcp.js";
+
+/**
+ * Opens a TCP socket, as Workers `connect()` from `cloudflare:sockets`, with
+ * `startTls()` and `secureTransport: "on"` that work under Bookclerk: the
+ * launcher's egress relay does the TLS (see the `tcp` module). The host
+ * must be in the plugin's `[capabilities.network] tcp` grant.
+ *
+ * @param address - `"host:port"` or `{ hostname, port }`.
+ * @param options - `secureTransport` and `allowHalfOpen`, as on Workers.
+ * @returns The socket.
+ */
+export const connect: TcpConnect = createConnect(workersConnect);
 
 export {
   AdapterDatabaseSession,
@@ -150,6 +164,7 @@ export type {
   PluginDescribe,
   PluginMigration,
   PluginMigrationOp,
+  PurchaseHintAnswer,
   PutResult,
   ReadOptions,
   ByteRange,
@@ -251,8 +266,14 @@ export type {
   AiRunParams,
   AiTextEmbeddingsInput,
   AiTextEmbeddingsOutput,
+  NetworkGrant,
+  SettingNetworkGrant,
   NotificationField,
   NotificationMessage,
+  NotifyDeliverabilityAdvice,
+  NotifyDeliverabilityCheck,
+  NotifyDeliverabilityParams,
+  NotifyDeliverabilityReport,
   NotifyDestination,
   NotifyRaised,
   NotifySendParams,
@@ -268,7 +289,34 @@ export type {
   EventPollParams,
   ScanLibraryParams,
   SeriesEntry,
+  GenreLabel,
+  GenreLabelPiece,
   SocketMessageOk,
+  Brand,
+  CatalogCapabilities,
+  CatalogDetailParams,
+  CatalogHit,
+  ExpandCandidatesParams,
+  FetchTitleParams,
+  ListDealsParams,
+  LoginCompleteParams,
+  LoginParams,
+  LoginResult,
+  LoginStartResult,
+  PricedRecord,
+  PurchaseHint,
+  PurchaseHintParams,
+  PurchaseHintsParams,
+  QualityOffersParams,
+  QualityOffersResult,
+  RefreshCredentialsParams,
+  RefreshCredentialsResult,
+  RevokeAccountParams,
+  ScanBook,
+  ScanPage,
+  ScanParams,
+  SearchCatalogParams,
+  SourceAccount,
 } from "./generated.js";
 export type {
   Abridgement,
@@ -284,6 +332,7 @@ export type {
   NotificationAudience,
   ProvisionGrantKind,
   NotificationSeverity,
+  NotifyCheckOutcome,
   NotifyDestinationKind,
   WorkKind,
 } from "./abi.js";
@@ -335,8 +384,49 @@ export {
   writeChunksOperationId,
 } from "./db-execute.js";
 export { scanPage } from "./scan-page.js";
+export {
+  SCAN_DELTA_RETENTION_SECONDS,
+  SCAN_STATE_BINDING,
+  ScanDelta,
+  readKeyed,
+  scanDeltaMigrations,
+  scanDeltaMigrationsFor,
+} from "./scan-delta.js";
+export type { DeltaPage } from "./scan-delta.js";
+export {
+  DEFAULT_PREFERRED_LANGUAGE,
+  NAME_SEPARATOR,
+  abridgementFromFlag,
+  credit,
+  creditsFromDisplay,
+  creditsFromNames,
+  decodeHtmlEntities,
+  identifier,
+  languageRank,
+  normalizeIdentifier,
+  normalizeLanguage,
+  sampleUrl,
+  seriesEntries,
+  splitDisplayNames,
+} from "./storefront.js";
+export { HtmlElement, Selector, parseHtml, parseSelector } from "./html.js";
+export type { HtmlNode, HtmlText } from "./html.js";
 export { STREAM_COPY_COMMAND, streamCopy, streamCopyCommitToken } from "./stream-copy.js";
 export type { StreamCopySpec } from "./stream-copy.js";
+export {
+  FETCH_STREAM_TTL_MS,
+  MAX_PENDING_FETCH_STREAMS,
+  fetchResume,
+  isValidFetchKey,
+  responseValidator,
+  resumableBody,
+} from "./fetch-stream.js";
+export type {
+  FetchBodySource,
+  FetchBodyValue,
+  FetchedFile,
+  StreamedFetch,
+} from "./fetch-stream.js";
 export {
   MAX_HOST_KEY_BYTES,
   MAX_OBJECT_KEY_BYTES,
@@ -399,3 +489,23 @@ export type {
   WriteChunksOptions,
   WriteProgress,
 } from "./db-execute.js";
+export {
+  MAX_TCP_FRAME_PAYLOAD,
+  MAX_TLS_FAILURE_REASON_BYTES,
+  RelayFrameDecoder,
+  STARTTLS_HOST_SUFFIX,
+  createConnect,
+  encodeDataFrames,
+  encodeStartTlsFrame,
+  parseTcpAddress,
+} from "./tcp.js";
+export type {
+  RelayFrame,
+  SecureTransport,
+  TcpConnect,
+  TcpDial,
+  TcpSocket,
+  TcpSocketAddress,
+  TcpSocketInfo,
+  TcpSocketOptions,
+} from "./tcp.js";

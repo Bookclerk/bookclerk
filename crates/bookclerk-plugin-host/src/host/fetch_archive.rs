@@ -1,0 +1,486 @@
+//! Expands the `archive` files of a drained `fetchTitle` reply into parts.
+//!
+//! Some stores hand out an edition as a ZIP of MP3s. A storefront returns
+//! that download as it is, with the `archive` role, and the host expands it
+//! after the drain: in the confined media worker
+//! ([`bookclerk_media::extract_archive`]), under the caps the host uses for
+//! uploads lowered to what is left of the fetch's byte budget. The worker's
+//! report is checked against the files on disk before any entry is used.
+//! The audio entries, in entry-name order, take the archive's place among
+//! the reply's parts; every other entry is ignored.
+
+use std::path::{Path, PathBuf};
+
+use bookclerk_archive::{ExtractReport, Limits, RefusalReason};
+use bookclerk_plugin_abi::{FetchedFileRole, PlainFetch as WireFetch};
+use bookclerk_source::{PlainAudioPart, SourceFetch};
+
+/// Extensions of archive entries taken as audio parts (lower case, no dot).
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "m4a", "m4b", "aac", "flac", "ogg", "opus", "wav", "wma",
+];
+
+/// One `archive` file of a reply, waiting to be expanded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingArchive {
+    /// The file's key in the reply.
+    pub(crate) key: String,
+    /// How many `part`s come before it in the reply, which is where its
+    /// entries go among the fetch's parts.
+    pub(crate) parts_before: usize,
+}
+
+/// The reply's `archive` files, in list order, with where each one's parts
+/// go.
+///
+/// # Arguments
+///
+/// * `plain` - A validated reply.
+///
+/// # Returns
+///
+/// One entry per `archive` file.
+pub(crate) fn pending_archives(plain: &WireFetch) -> Vec<PendingArchive> {
+    let mut parts_before = 0usize;
+    let mut pending = Vec::new();
+    for file in &plain.files {
+        match file.role {
+            FetchedFileRole::Part => parts_before += 1,
+            FetchedFileRole::Archive => pending.push(PendingArchive {
+                key: file.key.clone(),
+                parts_before,
+            }),
+            FetchedFileRole::Unspecified
+            | FetchedFileRole::Whole
+            | FetchedFileRole::Cover
+            | FetchedFileRole::CatalogRecord
+            | FetchedFileRole::Annotations => {}
+        }
+    }
+    pending
+}
+
+/// One archive to expand: the drained file and the empty folder its
+/// entries go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ArchiveJob {
+    /// The archive's key in the reply.
+    pub(crate) key: String,
+    /// Where its parts go among the fetch's parts.
+    pub(crate) parts_before: usize,
+    /// The drained archive.
+    pub(crate) input: PathBuf,
+    /// The folder its entries are written to; emptied before the walk.
+    pub(crate) output_dir: PathBuf,
+}
+
+/// Expands each archive with `extract` and puts its audio entries into
+/// `fetch.parts` where the archive stood.
+///
+/// A fetch whose only audio is one archive holding a single M4B is the
+/// whole book in one file (a store's ZIP around a chaptered M4B), so that
+/// entry becomes `fetch.m4b_path` and keeps its own chapters.
+///
+/// # Arguments
+///
+/// * `fetch` - The host fetch mapped from the reply (archives left out).
+/// * `jobs` - The reply's archives, in list order.
+/// * `budget` - Most bytes all the expansions may write together, when the
+///   fetch is bounded.
+/// * `extract` - Runs one walk and returns its checked report: the confined
+///   worker in production.
+///
+/// # Errors
+///
+/// Returns a message when a folder cannot be emptied, the walk fails or
+/// stops early, an audio entry was refused (so the book would miss a part),
+/// or an archive holds no audio entry.
+pub(crate) async fn expand_archives<F, Fut>(
+    fetch: &mut SourceFetch,
+    jobs: Vec<ArchiveJob>,
+    budget: Option<u64>,
+    mut extract: F,
+) -> Result<(), String>
+where
+    F: FnMut(PathBuf, PathBuf, Limits) -> Fut,
+    Fut: std::future::Future<Output = Result<ExtractReport, String>>,
+{
+    let mut left = budget;
+    let only_archives = fetch.parts.is_empty() && fetch.m4b_path.is_none();
+    let mut expanded = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        empty_dir(&job.output_dir).map_err(|err| format!("archive `{}`: {err}", job.key))?;
+        let limits = match left {
+            Some(bytes) => Limits::UPLOAD_DEFAULTS.with_total_at_most(bytes),
+            None => Limits::UPLOAD_DEFAULTS,
+        };
+        let report = extract(job.input.clone(), job.output_dir.clone(), limits)
+            .await
+            .map_err(|err| format!("archive `{}`: {err}", job.key))?;
+        if let Some(reason) = report.stopped {
+            return Err(format!(
+                "archive `{}` could not be expanded: {reason:?}",
+                job.key
+            ));
+        }
+        if let Some(entry) = report
+            .refused
+            .iter()
+            .find(|entry| entry.reason != RefusalReason::SystemFile && is_audio_name(&entry.name))
+        {
+            return Err(format!(
+                "archive `{}` could not expand audio entry `{}`: {:?}",
+                job.key, entry.name, entry.reason
+            ));
+        }
+        let written: u64 = report
+            .written
+            .iter()
+            .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
+        left = left.map(|bytes| bytes.saturating_sub(written));
+        let parts = audio_parts(&report, &job.output_dir);
+        if parts.is_empty() {
+            return Err(format!("archive `{}` holds no audio", job.key));
+        }
+        expanded.push((job.parts_before, parts));
+    }
+    if only_archives {
+        if let [(_, parts)] = expanded.as_slice() {
+            if let [part] = parts.as_slice() {
+                if part
+                    .path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("m4b"))
+                {
+                    fetch.m4b_path = Some(part.path.clone());
+                    return Ok(());
+                }
+            }
+        }
+    }
+    // From the last archive back, so each insertion point still counts only
+    // the reply's own parts before it.
+    for (at, parts) in expanded.into_iter().rev() {
+        let at = at.min(fetch.parts.len());
+        fetch.parts.splice(at..at, parts);
+    }
+    Ok(())
+}
+
+/// The report's audio entries as parts, in entry-name order.
+///
+/// # Arguments
+///
+/// * `report` - A checked report.
+/// * `output_dir` - The folder the entries were written to.
+///
+/// # Returns
+///
+/// One part per written entry with an audio extension, titled by its file
+/// name without the extension.
+fn audio_parts(report: &ExtractReport, output_dir: &Path) -> Vec<PlainAudioPart> {
+    let mut entries: Vec<_> = report
+        .written
+        .iter()
+        .filter(|entry| is_audio_name(entry.path.as_str()))
+        .collect();
+    entries.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+    entries
+        .into_iter()
+        .map(|entry| {
+            let path = entry
+                .path
+                .components()
+                .fold(output_dir.to_path_buf(), |dir, part| dir.join(part));
+            let title = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_string);
+            PlainAudioPart {
+                path,
+                title,
+                duration_ms: None,
+            }
+        })
+        .collect()
+}
+
+/// Whether an entry name ends in an audio file extension.
+fn is_audio_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+/// Removes `dir` and everything in it, if it exists, so a walk starts in
+/// an empty folder (an earlier attempt may have expanded the same archive).
+fn empty_dir(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bookclerk_archive::fixtures::{zip_of, ZipEntry};
+    use bookclerk_archive::DirSink;
+
+    /// The walk in-process, as the worker runs it, for tests only.
+    async fn in_process(
+        input: PathBuf,
+        output_dir: PathBuf,
+        limits: Limits,
+    ) -> Result<ExtractReport, String> {
+        std::fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;
+        let file = std::fs::File::open(&input).map_err(|e| e.to_string())?;
+        let mut sink = DirSink::new(&output_dir);
+        let report = bookclerk_archive::extract(std::io::BufReader::new(file), &limits, &mut sink)
+            .map_err(|e| e.to_string())?;
+        bookclerk_media::check_archive_report(&report, &output_dir, &limits)
+            .map_err(|e| e.to_string())?;
+        Ok(report)
+    }
+
+    fn fetch_with(parts: &[&str]) -> SourceFetch {
+        SourceFetch {
+            parts: parts
+                .iter()
+                .map(|name| PlainAudioPart {
+                    path: PathBuf::from(name),
+                    title: None,
+                    duration_ms: None,
+                })
+                .collect(),
+            m4b_path: None,
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Tracks,
+            pdf_url: None,
+            store_records: bookclerk_source::StoreRecords::default(),
+        }
+    }
+
+    fn write_zip(dir: &Path, name: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+        let entries: Vec<ZipEntry> = entries
+            .iter()
+            .map(|(name, bytes)| ZipEntry::Stored(name, bytes))
+            .collect();
+        let path = dir.join(name);
+        std::fs::write(&path, zip_of(&entries)).unwrap();
+        path
+    }
+
+    fn file(key: &str, role: FetchedFileRole) -> bookclerk_plugin_abi::FetchedStream {
+        bookclerk_plugin_abi::FetchedStream {
+            key: key.into(),
+            role,
+            content_type: None,
+            title: None,
+            duration_ms: None,
+            size: None,
+            start_offset: 0,
+            body: bookclerk_plugin_abi::FetchBody::bytes(Vec::new()),
+            validator: None,
+        }
+    }
+
+    #[test]
+    fn archives_are_placed_after_the_parts_before_them() {
+        let plain = WireFetch {
+            files: vec![
+                file("part-1", FetchedFileRole::Part),
+                file("zip-1", FetchedFileRole::Archive),
+                file("cover", FetchedFileRole::Cover),
+                file("part-2", FetchedFileRole::Part),
+                file("zip-2", FetchedFileRole::Archive),
+            ],
+            ..WireFetch::default()
+        };
+        assert_eq!(
+            pending_archives(&plain),
+            vec![
+                PendingArchive {
+                    key: "zip-1".into(),
+                    parts_before: 1
+                },
+                PendingArchive {
+                    key: "zip-2".into(),
+                    parts_before: 2
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn audio_entries_take_the_archives_place_in_name_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = write_zip(
+            dir.path(),
+            "zip-1",
+            &[
+                ("Book/02 Two.mp3", b"two"),
+                ("Book/01 One.MP3", b"one"),
+                ("Book/cover.jpg", b"jpg"),
+                ("readme.txt", b"hi"),
+            ],
+        );
+        let second = write_zip(dir.path(), "zip-2", &[("03 Three.mp3", b"three")]);
+        let mut fetch = fetch_with(&["a.mp3", "b.mp3"]);
+        let jobs = vec![
+            ArchiveJob {
+                key: "zip-1".into(),
+                parts_before: 1,
+                input: first,
+                output_dir: dir.path().join("zip-1.unpacked"),
+            },
+            ArchiveJob {
+                key: "zip-2".into(),
+                parts_before: 2,
+                input: second,
+                output_dir: dir.path().join("zip-2.unpacked"),
+            },
+        ];
+        expand_archives(&mut fetch, jobs, None, in_process)
+            .await
+            .unwrap();
+        let names: Vec<_> = fetch
+            .parts
+            .iter()
+            .map(|part| {
+                part.title
+                    .clone()
+                    .unwrap_or_else(|| part.path.display().to_string())
+            })
+            .collect();
+        assert_eq!(names, ["a.mp3", "01 One", "02 Two", "b.mp3", "03 Three"]);
+        let one = &fetch.parts[1].path;
+        assert!(one.starts_with(dir.path().join("zip-1.unpacked")));
+        assert_eq!(std::fs::read(one).unwrap(), b"one");
+    }
+
+    #[tokio::test]
+    async fn an_archive_without_audio_or_over_budget_fails_the_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = write_zip(dir.path(), "text", &[("notes.txt", b"hello")]);
+        let job = |input: PathBuf| ArchiveJob {
+            key: "zip".into(),
+            parts_before: 0,
+            input,
+            output_dir: dir.path().join("zip.unpacked"),
+        };
+        let err = expand_archives(&mut fetch_with(&[]), vec![job(text)], None, in_process)
+            .await
+            .unwrap_err();
+        assert!(err.contains("holds no audio"), "{err}");
+
+        let big = write_zip(dir.path(), "big", &[("01.mp3", &[7u8; 4096])]);
+        let err = expand_archives(&mut fetch_with(&[]), vec![job(big)], Some(100), in_process)
+            .await
+            .unwrap_err();
+        assert!(err.contains("could not be expanded"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_audio_entry_fails_the_fetch_but_bookkeeping_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(dir.path(), "zip", &[("01.mp3", b"one")]);
+        let job = || ArchiveJob {
+            key: "zip".into(),
+            parts_before: 0,
+            input: zip.clone(),
+            output_dir: dir.path().join("zip.unpacked"),
+        };
+        // The walk wrote one part and refused these entries.
+        let refusing = |refused: &'static [(&'static str, RefusalReason)]| {
+            move |input: PathBuf, output_dir: PathBuf, limits: Limits| async move {
+                let mut report = in_process(input, output_dir, limits).await?;
+                for (name, reason) in refused {
+                    report.refuse(name.as_bytes(), *reason);
+                }
+                Ok(report)
+            }
+        };
+
+        let err = expand_archives(
+            &mut fetch_with(&[]),
+            vec![job()],
+            None,
+            refusing(&[("02.MP3", RefusalReason::Corrupt)]),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("could not expand audio entry `02.MP3`"),
+            "{err}"
+        );
+
+        let mut fetch = fetch_with(&[]);
+        expand_archives(
+            &mut fetch,
+            vec![job()],
+            None,
+            refusing(&[
+                ("__MACOSX/._02.mp3", RefusalReason::SystemFile),
+                ("notes.txt", RefusalReason::Corrupt),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fetch.parts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lone_m4b_in_the_only_archive_is_the_whole_book() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(
+            dir.path(),
+            "zip",
+            &[("Book.M4B", b"m4b"), ("cover.jpg", b"jpg")],
+        );
+        let job = |key: &str| ArchiveJob {
+            key: key.into(),
+            parts_before: 0,
+            input: zip.clone(),
+            output_dir: dir.path().join(format!("{key}.unpacked")),
+        };
+        let mut fetch = fetch_with(&[]);
+        expand_archives(&mut fetch, vec![job("zip")], None, in_process)
+            .await
+            .unwrap();
+        assert!(fetch.parts.is_empty());
+        let whole = fetch.m4b_path.expect("whole book");
+        assert_eq!(std::fs::read(whole).unwrap(), b"m4b");
+
+        // Beside other parts it stays a part.
+        let mut fetch = fetch_with(&["a.mp3"]);
+        expand_archives(&mut fetch, vec![job("zip-2")], None, in_process)
+            .await
+            .unwrap();
+        assert_eq!(fetch.parts.len(), 2);
+        assert!(fetch.m4b_path.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_earlier_expansion_is_cleared_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(dir.path(), "zip", &[("01.mp3", b"new")]);
+        let out = dir.path().join("zip.unpacked");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("00.mp3"), b"old").unwrap();
+        let mut fetch = fetch_with(&[]);
+        let job = ArchiveJob {
+            key: "zip".into(),
+            parts_before: 0,
+            input: zip,
+            output_dir: out.clone(),
+        };
+        expand_archives(&mut fetch, vec![job], None, in_process)
+            .await
+            .unwrap();
+        assert_eq!(fetch.parts.len(), 1);
+        assert!(!out.join("00.mp3").exists());
+    }
+}

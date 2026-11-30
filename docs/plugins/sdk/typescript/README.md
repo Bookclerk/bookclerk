@@ -134,7 +134,25 @@ resumably; see
 [Working within database limits](../../database-limits.md).
 A storefront's `scan` can hand its paging to `scanPage(params, fetch)`,
 which slices the store's own pages into replies the host accepts; see
-[Paged scans](../../abi.md#paged-scans).
+[Paged scans](../../abi.md#paged-scans). A store with no "changed since"
+query can still send only what changed: declare a `SCAN_STATE` database,
+return `scanDeltaMigrations()` from `databaseMigrations`, open
+`ScanDelta.open(env.SCAN_STATE, params)` and pass each store page through
+`delta.page(...)` inside `scanPage`. Its tokens match the Rust
+`bookclerk-scan-delta` crate and the Python SDK, so a plugin keeps them when
+it changes language. The record helpers (`creditsFromDisplay`,
+`splitDisplayNames`, `decodeHtmlEntities`, `identifier`,
+`normalizeIdentifier`, `seriesEntries`, `sampleUrl`, `normalizeLanguage`,
+`languageRank`, `abridgementFromFlag`) build listings the way the
+first-party storefronts do.
+A storefront that scrapes HTML reads the page with `parseHtml(text)`, which
+gives a tree of `HtmlElement`s (`attr`, `classes`, `text`, `elements`,
+`ancestors`) and never throws, and finds things in it with
+`select(selector)` / `selectFirst(selector)`. Selectors cover tags, `*`,
+`.class`, `#id`, `[attr]`, `[attr=v]`, `[attr*=v]`, `[attr^=v]`,
+`[attr$=v]` and `[attr~=v]`, the descendant and `>` combinators and comma
+lists; `parseSelector` parses one once for reuse and throws a `SyntaxError`
+outside that subset.
 A storage plugin can build its entrypoint from `ObjectStoreDestination`
 over a small backend, follow bucket notifications with `QueueFeed` and
 `webhookQueue(env.WEBHOOKS, name)`, and answer the `stream_copy` job with
@@ -260,6 +278,40 @@ if (res.headers.get("x-bookclerk-error") === "network_not_granted") {
   // The grant does not cover it: report it, don't retry.
 }
 ```
+
+## TCP sockets
+
+`connect()` from `@bookclerk/plugin-sdk/workerd` opens a socket to a host
+the `tcp` grant names (or an approved setting destination, such as the
+email notifier's `server`), with Workers' `connect()` signature. It is a
+raw stream for a protocol the plugin speaks itself during one call, such
+as SMTP; for a long-lived WebSocket or TLS feed that stays open while the
+plugin sleeps, use the `SOCKETS` binding above instead (see
+[Workerd egress matching](../../capabilities.md#workerd-egress-matching)). Use it instead
+of `cloudflare:sockets`: its `startTls()` works under Bookclerk, where the
+pinned workerd's doesn't (the launcher starts TLS and checks the
+certificate; see
+[STARTTLS through the relay](../../../internals/workerd-bridge.md#starttls-through-the-relay)).
+
+```ts
+import { connect } from "@bookclerk/plugin-sdk/workerd";
+
+const plain = connect({ hostname: "smtp.example.com", port: 587 }, { secureTransport: "starttls" });
+// ... read the greeting, send EHLO and STARTTLS, read "220" ...
+const secure = plain.startTls(); // the plain socket is spent
+await secure.opened; // rejects when the certificate doesn't verify
+```
+
+`secureTransport: "on"` starts in TLS. A refused grant rejects `opened`
+with `network_not_granted`. After an upgrade, the readable ends cleanly only
+when the server ends TLS with `close_notify`; a connection that is cut
+instead errors the read, because the reply may be truncated.
+
+In tests, `createTestConnect` from `@bookclerk/plugin-sdk/testkit` stands in
+for `connect()`: a scripted server behind a fake relay that speaks the same
+frames, with `allows` to refuse a grant and `tlsFailure` to fail a
+handshake. The server's `close()` ends TLS cleanly and `cut()` drops the
+connection instead. `connect.dials` lists what the plugin opened.
 
 ## Testing database code
 

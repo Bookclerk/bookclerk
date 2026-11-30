@@ -71,15 +71,50 @@ the `http` feature puts an HTTPS client on top. Only hosts the plugin's
 A protocol that starts in the clear and upgrades (SMTP's `STARTTLS`) or
 speaks TLS without HTTP takes the socket with `Socket::into_stream` and
 calls `http::start_tls(hostname, stream)`, which checks the server's
-certificate against the Mozilla roots. A destination the operator types
+certificate against the Mozilla roots. Workerd plugins get the same
+behavior from the TypeScript and Python SDKs' `connect()`. A destination the operator types
 into a `network = "tcp"` setting arrives in `Bindings::network`
 (`NetworkGrant`, with a `SettingGrantState` of approved, pending, unset or
 invalid for each setting); the first-party email notifier reads its mail
 server that way.
 
+### Returning fetched files
+
+`fetchTitle` returns files, not paths. Each `FetchedStream` has a stable
+`key` (`[a-z0-9-]`, 1 to 64 bytes, unique, never a Windows device name such
+as `con` or `com1`: `part-0001`, `whole`, `cover`),
+a `role`, and a lazy `FetchBody` the host drains into its own cache, one
+file at a time, in list order. `FetchBody::lazy` takes a function that
+opens an `AsyncRead` on the host's first read, so a body can stream
+straight from the store.
+
+A storefront that must finish a file before handing it back (unzip,
+decrypt, remux) works in `FetchScratch`, a per-title folder under the
+guest's `TMPDIR`:
+
+```rust
+use bookclerk_plugin_sdk::{FetchScratch, FetchedFileRole};
+
+let scratch = FetchScratch::open(&params)?;
+let path = scratch.dir().join("book.m4b");
+// ... download and decrypt into `path` ...
+let file = scratch.file("whole", FetchedFileRole::Whole, &path)?;
+```
+
+`file` sets `size` and a validator holding the SHA-256 of the file's
+contents, opens the file only when the host reads it, starts at the host's
+resume offset (`params.resume`) when the earlier attempt's file had the
+same contents, and removes the file after its last byte. The path must
+resolve inside the scratch folder; a link out of it is refused. A body dropped early leaves
+the file for the next attempt, and folders untouched for a day are swept.
+`bookclerk_storefront::abi::into_wire_fetch` turns a storefront's
+`PlainFetch` of finished files into the reply with the standard keys, and
+`bookclerk_plugin_sdk::fetch::drain_fetch` drains a reply like the host in
+tests, optionally cutting one file to exercise a resume.
+
 ### Large downloads
 
-A storefront that writes a title into the `fetchTitle` work folder should
+A storefront that writes a title into its fetch scratch folder should
 download it with `bookclerk_plugin_sdk::download::Download` (feature
 `http`) rather than reading the body into memory. It streams the body to
 `<dest>.part` and, when the connection drops, stalls (no data for the idle
@@ -94,7 +129,7 @@ use bookclerk_plugin_sdk::download::Download;
 
 let done = Download::new()
     .expected_size(store_size) // when the store states it
-    .to_file(&work_dir.join("book.m4b"), || http.get(&url))
+    .to_file(&scratch.dir().join("book.m4b"), || http.get(&url))
     .await?;
 ```
 
@@ -105,9 +140,10 @@ themselves are the sans-IO functions in `bookclerk_plugin_sdk::resume`,
 which a guest with its own HTTP stack can reuse.
 
 > [!NOTE]
-> The host clears the work folder after every `fetchTitle`, so a download
-> resumes within one call. A partial kept across failed attempts or a
-> host restart is not supported yet.
+> The scratch folder for a title survives between attempts, so a
+> `<dest>.part` left by a failed call resumes on the next one. The host
+> resumes its own copy of each streamed file separately, through
+> `params.resume`.
 
 Older SDKs that only opened a pathname or named-pipe proxy cannot reach
 the host and fail closed; rebuild guests against this SDK. Pathname,

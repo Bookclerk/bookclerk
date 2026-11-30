@@ -127,7 +127,8 @@ CUSTOM_HARNESS_TESTS: tuple[tuple[str, str], ...] = (("bookclerk-plugin-catalog"
 # Staged-installation targets of the e2e crate. `native_gateway*` is its own
 # check (three OSes) and must not run again here. `cold_start` only
 # measures (its one test is ignored); listing it keeps it compiling.
-# `workerd_isolate_egress` spawns a jailed isolate through the same helpers.
+# `workerd_isolate_egress` spawns a jailed isolate through the same helpers,
+# and `workerd_email_notifier` the email notifier's committed bundle.
 E2E_STAGED_TARGETS = (
     "--lib",
     "--test",
@@ -138,6 +139,8 @@ E2E_STAGED_TARGETS = (
     "cold_start",
     "--test",
     "workerd_isolate_egress",
+    "--test",
+    "workerd_email_notifier",
 )
 NATIVE_GATEWAY_TESTS = (
     "native_gateway",
@@ -878,6 +881,7 @@ def _workerd_guest_commands(ctx: "Context") -> list[Command]:
                 "--experimental-test-module-mocks",
                 "--experimental-test-coverage",
                 "--test-coverage-include=crates/bookclerk-plugins/*/*/src/**",
+                "--test-coverage-include=packages/email/src/**",
                 *reporters,
                 *tests,
             ],
@@ -1156,9 +1160,13 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             "test:db-value",
             "test:db-stream",
             "test:scan-page",
+            "test:storefront",
+            "test:html",
             "test:stream-copy",
+            "test:fetch-stream",
             "test:object-store",
             "test:testkit-bindings",
+            "test:tcp",
             "test:webhooks",
             "test:db-adapter",
             "test:plugin-migrations",
@@ -1171,6 +1179,9 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         # `createTestDatabase` spawns the kit executable.
         cmds.append(kit_build)
         cmds.append(Command("npm run test:testkit", ["npm", "run", "test:testkit"], cwd=sdk, env=kit_env))
+        cmds.append(
+            Command("npm run test:scan-delta", ["npm", "run", "test:scan-delta"], cwd=sdk, env=kit_env)
+        )
         return cmds
     if check == "python_sdk":
         kit_build, kit_env = _db_testkit(ctx)

@@ -1,0 +1,9 @@
+{
+  "status": 206,
+  "contentRange": "bytes 100-199/*",
+  "answerValidator": null,
+  "startOffset": 100,
+  "validator": null,
+  "step": "body",
+  "length": 100
+}

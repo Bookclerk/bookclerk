@@ -10,7 +10,8 @@
 //! | Need | Entry point |
 //! | --- | --- |
 //! | Native guest (`runtime = "native"`) | [`PluginWorker`] / [`serve`] (`api_version = 3`) |
-//! | Fetch / upload work paths | [`fetch_work_dir`], [`upload_file_path`] |
+//! | Streamed `fetchTitle` files from a scratch folder | [`fetch::FetchScratch`] |
+//! | Legacy upload path | [`upload_file_path`] |
 //! | Mediated TCP sockets | [`connect_socket`] / [`net`] (Workers `connect()` equivalent) |
 //! | Host-held WebSockets that let the plugin sleep (`[sockets]`) | [`sockets`] / [`HostWebSocket`] |
 //! | Native HTTPS through the socket proxy | feature `http` → `http::Client` |
@@ -22,7 +23,7 @@
 //! | Author CLI (`check` / `fmt` / `sync-embed` / `package` / `smoke`) | separate crate `bookclerk-plugin-tools` (`cargo plugin`) |
 //!
 //! Crate-root `pub use` items are the stable import surface for guests
-//! (describe-metadata DTOs, [`PluginError`], fetch path helpers, tunnel
+//! (describe-metadata DTOs, [`PluginError`], fetch scratch helpers, tunnel
 //! types). Prefer `use bookclerk_plugin_sdk::…` over reaching into
 //! submodules unless you need module-level docs.
 
@@ -44,6 +45,7 @@ mod db_binding;
 #[cfg(feature = "http")]
 pub mod download;
 mod error;
+pub mod fetch;
 mod fetch_dir;
 #[cfg(feature = "http")]
 pub mod http;
@@ -58,6 +60,8 @@ mod scan_page;
 pub mod sockets;
 pub mod workerd;
 
+pub use bookclerk_plugin_abi::genre_labels;
+pub use bookclerk_plugin_abi::{GenreLabel, GenreLabelPiece};
 pub use callback_tunnel::{TunnelGuest, TunnelHost, TunnelStream};
 #[cfg(feature = "db")]
 pub use db::{db_value_from_sea, proxy_rows_from_typed};
@@ -68,7 +72,8 @@ pub use db_binding::{
     WriteProgress, MAX_WRITE_KEY_BYTES,
 };
 pub use error::{Result, SdkError};
-pub use fetch_dir::{fetch_work_dir, upload_file_path, FetchWorkDir, UploadFile};
+pub use fetch::FetchScratch;
+pub use fetch_dir::{upload_file_path, UploadFile};
 pub use json::{decode as decode_json, encode as encode_json, encode_atomic_result, page_rows};
 pub use manifest_caps::{manifest_capabilities, manifest_media};
 pub use net::{
@@ -85,16 +90,16 @@ pub use protocol::{
     CatalogDetail, CatalogDetailParams, CatalogField, CatalogHit, CatalogHits, CatalogSort,
     ChapterKind, ChapterMarker, CliArg, CliArgKind, CliArgSpec, CliCommandSpec, CliInvokeParams,
     CliInvokeResult, CliSchema, ConfigOption, ConfigOptionValue, Credit, CreditLevel, CreditRole,
-    EventPollResult, ExpandCandidatesParams, Explicitness, ExpressionKind, ExternalUser,
-    FetchOptions, FetchTitleParams, FetchedFile, FetchedFileRole, Identifier, IdentifierScheme,
-    ListDealsParams, ListeningProgress, LoginCompleteParams, LoginParams, LoginResult,
-    LoginStartResult, MediaKind, MediaSupport, OfferedAacProfile, OfferedCodec,
-    OutputLocalContextDto, OutputS3ContextDto, PlainFetch, PortalAuthMode, PurchaseHint,
-    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult, QualityOffer,
-    QualityOffersParams, QualityOffersResult, RevokeAccountParams, S3CredentialsDto, ScanBook,
-    ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SourceAccount,
-    SourceAccounts, SyncListeningResult, TitleQualityOffer, WorkKind, MAX_RPC_LINE_BYTES,
-    PROTOCOL_NAME,
+    EventPollResult, ExpandCandidatesParams, Explicitness, ExpressionKind, ExternalUser, FetchBody,
+    FetchOptions, FetchReader, FetchResume, FetchTitleParams, FetchedFileRole, FetchedStream,
+    Identifier, IdentifierScheme, ListDealsParams, ListeningProgress, LoginCompleteParams,
+    LoginParams, LoginResult, LoginStartResult, MediaKind, MediaSupport, OfferedAacProfile,
+    OfferedCodec, OutputLocalContextDto, OutputS3ContextDto, PlainFetch, PortalAuthMode,
+    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult,
+    QualityOffer, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
+    RefreshCredentialsResult, RevokeAccountParams, S3CredentialsDto, ScanBook, ScanLibraryParams,
+    ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SourceAccount, SourceAccounts,
+    SyncListeningResult, TitleQualityOffer, WorkKind, MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
 };
 pub use scan_page::{scan_page, StorePage};
 pub use sockets::{

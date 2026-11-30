@@ -119,7 +119,21 @@ batches resumably; see
 storefront's `scan` can hand its paging to `scan_page(params, fetch)`
 (`from bookclerk_plugin_sdk.scan_page import scan_page`, which also works
 inside a workerd isolate), which slices the store's own pages into replies
-the host accepts; see [Paged scans](../../abi.md#paged-scans). A storage
+the host accepts; see [Paged scans](../../abi.md#paged-scans). The same
+module's `ScanDelta` sends only what changed for a store with no "changed
+since" query: declare a `SCAN_STATE` database, return
+`scan_delta_migrations()` from `databaseMigrations`, open
+`await ScanDelta.open(env.SCAN_STATE, params)` and pass each store page
+through `delta.page(...)` inside `scan_page`; its tokens match the Rust crate
+and the TypeScript SDK. `bookclerk_plugin_sdk.storefront` (injected into
+isolates too) holds the record helpers (`credits_from_display`,
+`split_display_names`, `decode_html_entities`, `identifier`,
+`normalize_identifier`, `series_entries`, `sample_url`,
+`normalize_language`, `language_rank`, `abridgement_from_flag`).
+`bookclerk_plugin_sdk.html_tree` (injected too) is the TypeScript SDK's HTML
+reader ported line by line: `parse_html(text)` gives a tree of
+`HtmlElement`s and never raises, `select` / `select_first` take the same
+selector subset, and `parse_selector` raises `ValueError` outside it. A storage
 plugin can build its entrypoint from `ObjectStoreDestination` over a small
 backend, follow bucket notifications with `QueueFeed` and
 `webhook_queue(env.WEBHOOKS, name)` (all from
@@ -209,6 +223,36 @@ if row and row["state"] == "pending":
 
 A refused fetch answers `403` with an `x-bookclerk-error:
 network_not_granted` header; report it rather than retrying.
+
+## TCP sockets
+
+`bookclerk_plugin_sdk.tcp.connect()` opens a socket to a host the `tcp`
+grant names, and its `start_tls()` works under Bookclerk: the launcher
+starts TLS and checks the certificate (see
+[STARTTLS through the relay](../../../internals/workerd-bridge.md#starttls-through-the-relay)).
+Reads and writes are plaintext bytes.
+
+```python
+from bookclerk_plugin_sdk.tcp import connect
+
+sock = await connect(("smtp.example.com", 587), secure_transport="starttls")
+# ... read the greeting, send EHLO and STARTTLS, read "220" ...
+sock = await sock.start_tls()  # raises ConnectionError when the certificate doesn't verify
+```
+
+`secure_transport="on"` starts in TLS. After an upgrade, `read()` returns
+`None` only when the server ends TLS with `close_notify`; a connection that
+is cut instead raises `ConnectionError`, because the reply may be truncated.
+`close_write()` half-closes, and `start_tls()` refuses while another task's
+`read()` is still waiting for the server.
+
+In tests, `TestConnect` from `bookclerk_plugin_sdk.testkit` is a scripted
+server behind a fake relay that speaks the same frames: pass `fake.dial` as
+`connect(..., dial=fake.dial)` or call `fake.connect(...)`. `allows` refuses
+a grant, `tls_failure` fails a handshake, the server's `close()` ends TLS
+cleanly and `cut()` drops the connection, and `fake.dials` lists what the
+plugin opened. The TypeScript testkit's `createTestConnect` behaves the same
+way.
 
 ## Testing database code
 

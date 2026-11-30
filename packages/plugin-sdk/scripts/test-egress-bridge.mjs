@@ -134,6 +134,77 @@ for (const { seed, policy, probes: list } of seeds) {
   }
 }
 
+// The connect gate: the STARTTLS suffix comes off before the grant is
+// checked, goes back on the dial, and never appears in a refusal.
+{
+  const source = fs.readFileSync(bridgePath, "utf8");
+  const dials = [];
+  const body = source
+    .replace(
+      'import { connect } from "cloudflare:sockets";',
+      "const connect = (address) => { __dials.push(address); return __outbound(); };",
+    )
+    .replace("export default {", "const bridgeDefault = {");
+  const outbound = () => ({
+    opened: Promise.resolve({}),
+    readable: new ReadableStream({ start: (c) => c.close() }),
+    writable: new WritableStream(),
+  });
+  const bridge = new Function("__dials", "__outbound", `${body}\nreturn bridgeDefault;`)(
+    dials,
+    outbound,
+  );
+  const env = {
+    EGRESS_POLICY: {
+      mode: "outbound",
+      tcp: [{ host: "mail.example.com", ports: [587] }],
+    },
+  };
+  const inbound = (authority) => ({
+    opened: Promise.resolve({ localAddress: authority }),
+    readable: new ReadableStream({ start: (c) => c.close() }),
+    writable: new WritableStream(),
+    close: async () => undefined,
+  });
+  const suffix = ".starttls.bookclerk.invalid";
+  for (const [authority, want] of [
+    [`mail.example.com${suffix}:587`, `mail.example.com${suffix}`],
+    [`Mail.Example.com.STARTTLS.Bookclerk.Invalid:587`, `mail.example.com${suffix}`],
+    [`mail.example.com:587`, "mail.example.com"],
+  ]) {
+    dials.length = 0;
+    await bridge.connect(inbound(authority), env);
+    probes += 1;
+    if (dials.length !== 1 || dials[0].hostname !== want || dials[0].port !== 587) {
+      fail(authority, "connect dialed the wrong host", dials);
+    }
+  }
+  // A host that is only the suffix, or has an empty label before it, is not
+  // framed: it is judged (and named) as written.
+  for (const [authority, pattern, framed] of [
+    [`other.example.com${suffix}:587`, /`other\.example\.com:587` is not in/, true],
+    [`mail.example.com${suffix}:25`, /`mail\.example\.com:25` is not in/, true],
+    [`${suffix.slice(1)}:587`, /not in capabilities/, false],
+    [`mail.example.com.${suffix}:587`, /not in capabilities/, false],
+    [`::1${suffix}:587`, /TLS to an IPv6 literal/, true],
+    [`127.0.0.1${suffix}:587`, /`127\.0\.0\.1:587` is not in/, true],
+  ]) {
+    dials.length = 0;
+    probes += 1;
+    try {
+      await bridge.connect(inbound(authority), env);
+      fail(authority, "connect was allowed", dials);
+    } catch (err) {
+      const message = String(err?.message ?? err);
+      if (!pattern.test(message)) fail(authority, "unexpected refusal", message);
+      if (framed && message.toLowerCase().includes(suffix)) {
+        fail(authority, "refusal names the suffix", message);
+      }
+      if (dials.length !== 0) fail(authority, "refused connect still dialed", dials);
+    }
+  }
+}
+
 if (seeds.length === 0 || probes === 0) throw new Error("empty egress_bridge_vectors.json");
 if (failures > 0) {
   console.error(`${failures} of ${probes} egress bridge probes disagree with the Rust policy`);

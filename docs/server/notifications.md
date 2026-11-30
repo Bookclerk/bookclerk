@@ -191,9 +191,9 @@ server, or your own). Each message has a plain text part and a branded
 HTML part, both quoted-printable so they stay readable in any mail
 client.
 
-The HTML part is laid out with [MJML](https://mjml.io), compiled inside
-the plugin, so it renders the same in mail clients that strip styles
-from the document head. It shows the Bookclerk mark and name, then a card
+The HTML part is laid out with [React Email](https://react.email),
+rendered inside the plugin with inline styles and tables, so it renders
+the same in mail clients that strip styles from the document head. It shows the Bookclerk mark and name, then a card
 with the From name, the title, the body and the link as a button labelled
 "Open" followed by the From name ("Open your library" when the From name
 is `Bookclerk`). The mark travels inside the message as an inline image,
@@ -233,8 +233,10 @@ Until `server` is set, the plugin reports itself healthy with "no mail
 server set yet" and every send fails. Its health check reads the settings
 only and never connects to the server.
 
-The plugin checks the server's certificate against the usual public
-roots, signs in only after TLS (`AUTH PLAIN`, or `AUTH LOGIN` when that is
+The plugin is a workerd plugin: its connection to the server goes
+through Bookclerk, which allows only the approved `server` destination and
+runs TLS for it, checking the server's certificate for its name against
+the usual public roots. The plugin signs in only after TLS (`AUTH PLAIN`, or `AUTH LOGIN` when that is
 all the server offers), and marks every message `Auto-Submitted:
 auto-generated` so mail clients do not answer it.
 
@@ -258,11 +260,13 @@ most urgent first:
   It uses one of the account's test credits.
 
 Each checker's host is a network grant you approve in the plugin's network
-settings; a checker whose grant is not approved is shown as not run. The
+settings; a checker whose grant is not approved is shown as not run.
+Version 0.2.0 of the plugin reaches the checkers over HTTPS instead of raw
+sockets, so after upgrading from 0.1 an administrator approves those three
+hosts again. The
 check uses the saved settings and takes at most about 100 seconds; when
 mail-tester has not scored the message by then, the report links its
-page so you can read the score there. The instance handles one call at a
-time, so sends and patrons' address checks wait while a check runs. An
+page so you can read the score there. An
 invalid `mail_tester_account` never stops mail: only the check reports
 it. Only administrators can run it.
 

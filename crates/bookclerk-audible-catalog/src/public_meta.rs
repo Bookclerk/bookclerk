@@ -125,6 +125,16 @@ fn build_public_http_client() -> Result<Client> {
         .map_err(|err| CatalogError::Http(format!("{err:#}")))
 }
 
+/// One rung of an Audible genre ladder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenreRung {
+    /// Audible's category node id for the rung, when the catalog gave one.
+    pub id: Option<String>,
+    /// The rung's name as Audible prints it ("Epic"), trimmed and never
+    /// empty.
+    pub name: String,
+}
+
 /// One Audible catalog product (public search hit).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatalogProduct {
@@ -162,6 +172,9 @@ pub struct CatalogProduct {
     /// [`Self::categories`], which joins every rung, this tells an adult
     /// "Action & Adventure" from a children's one.
     pub genre_roots: Vec<String>,
+    /// The title's genre ladders whole, each broadest first, with Audible's
+    /// category node ids; empty when the catalog gave no ladders.
+    pub genre_ladders: Vec<Vec<GenreRung>>,
     /// BCP-47 / storefront language code (`en`, `de`, …) when known.
     pub language: Option<String>,
     /// The edition's ISBN as the catalog's `isbn` attribute (in
@@ -1264,6 +1277,7 @@ fn parse_catalog_product(p: &Value) -> Option<CatalogProduct> {
         .and_then(isbn_from_catalog);
     let categories = categories_from_catalog_product(p);
     let genre_roots = genre_roots_from_catalog_product(p);
+    let genre_ladders = genre_ladders(p);
     let (price_cents, currency, price_label) = price_from_catalog_product(p);
     let rating = parse_catalog_rating(p);
     let rating_overall = rating.as_ref().and_then(|r| r.overall);
@@ -1284,6 +1298,7 @@ fn parse_catalog_product(p: &Value) -> Option<CatalogProduct> {
         published_at,
         categories,
         genre_roots,
+        genre_ladders,
         language,
         isbn,
         is_abridged,
@@ -1370,6 +1385,61 @@ fn categories_from_catalog_product(p: &Value) -> Option<String> {
     } else {
         Some(names.join("; "))
     }
+}
+
+/// Reads a product's or library item's `category_ladders` whole.
+///
+/// Each ladder is either `{"ladder": [rung, …]}` or a bare rung array; a
+/// rung is `{"id": "…", "name": "…"}`. Rungs without a name are skipped,
+/// ladders left empty are dropped, and a ladder repeating an earlier one is
+/// dropped.
+///
+/// # Arguments
+///
+/// * `p` - The product or library item JSON.
+///
+/// # Returns
+///
+/// The ladders, each broadest first, in the order Audible lists them.
+pub fn genre_ladders(p: &Value) -> Vec<Vec<GenreRung>> {
+    let mut out: Vec<Vec<GenreRung>> = Vec::new();
+    let Some(ladders) = p.get("category_ladders").and_then(Value::as_array) else {
+        return out;
+    };
+    for ladder in ladders {
+        let Some(rungs) = ladder
+            .get("ladder")
+            .and_then(Value::as_array)
+            .or_else(|| ladder.as_array())
+        else {
+            continue;
+        };
+        let path: Vec<GenreRung> = rungs
+            .iter()
+            .filter_map(|rung| {
+                let name = rung.get("name").and_then(Value::as_str)?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                let id = rung
+                    .get("id")
+                    .and_then(|id| match id {
+                        Value::String(s) => Some(s.trim().to_string()),
+                        Value::Number(n) => Some(n.to_string()),
+                        _ => None,
+                    })
+                    .filter(|id| !id.is_empty());
+                Some(GenreRung {
+                    id,
+                    name: name.to_string(),
+                })
+            })
+            .collect();
+        if !path.is_empty() && !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// The first rung's name of each of a product's genre ladders, each once,
@@ -2059,6 +2129,36 @@ mod tests {
             ]
         );
         assert!(genre_roots_from_catalog_product(&serde_json::json!({})).is_empty());
+    }
+
+    /// Ladders come back whole with their node ids, in either shape, with
+    /// nameless rungs, empty ladders and repeats left out.
+    #[test]
+    fn genre_ladders_keep_every_rung_and_id() {
+        let product = serde_json::json!({ "category_ladders": [
+            { "ladder": [{ "id": "18580606011", "name": "Science Fiction & Fantasy" },
+                         { "id": 18580607011_u64, "name": " Fantasy " },
+                         { "name": "Epic" }] },
+            [{ "name": "Romance" }, { "name": "" }],
+            { "ladder": [{ "name": "  " }] },
+            [{ "name": "Romance" }]
+        ]});
+        let rung = |id: Option<&str>, name: &str| GenreRung {
+            id: id.map(str::to_string),
+            name: name.to_string(),
+        };
+        assert_eq!(
+            genre_ladders(&product),
+            vec![
+                vec![
+                    rung(Some("18580606011"), "Science Fiction & Fantasy"),
+                    rung(Some("18580607011"), "Fantasy"),
+                    rung(None, "Epic"),
+                ],
+                vec![rung(None, "Romance")],
+            ]
+        );
+        assert!(genre_ladders(&serde_json::json!({})).is_empty());
     }
 
     #[test]

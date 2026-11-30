@@ -1,0 +1,30 @@
+{
+  "name": "bookclerk-plugin-notifier-email",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Email notifier for Bookclerk over SMTP, laid out with React Email (workerd guest)",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "node --test --experimental-test-module-mocks --experimental-test-coverage \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@bookclerk/email": "file:../../../../packages/email",
+    "@react-email/render": "2.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-email": "6.11.16"
+  },
+  "devDependencies": {
+    "@bookclerk/plugin-sdk": "file:../../../../packages/plugin-sdk",
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "license": "AGPL-3.0-or-later"
+}

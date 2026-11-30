@@ -78,10 +78,7 @@ RUN set -eu; \
     platform="$(printf '%s\n' "$packages" | sed 's/^/-p /')"; \
     cargo build --release $platform -p bookclerk-demo-seed; \
     cargo build --release \
-      -p bookclerk-plugin-source-audible \
-      -p bookclerk-plugin-source-libro \
-      -p bookclerk-plugin-source-chirp \
-      -p bookclerk-plugin-source-graphicaudio; \
+      -p bookclerk-plugin-source-audible; \
     cargo stage-plugins --release --skip-build --plugin audible --plugin libro --plugin chirp --plugin graphicaudio --plugin media_download \
     && mkdir -p /out \
     && cp -a target/plugin-artifacts/. /out/ \

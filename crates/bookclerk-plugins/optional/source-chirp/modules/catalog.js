@@ -1,0 +1,354 @@
+/**
+ * Chirp's public catalog: search, title detail, related titles for
+ * Discover, purchase lookups with prices, and deals. None of these need the
+ * account's token.
+ */
+import { normalizeLanguage, } from "@bookclerk/plugin-sdk/workerd";
+import { RateLimited, asciiEqualIgnoreCase, readCatalogAudiobook, } from "./client.js";
+import { pointer, shapeError, trim } from "./parse.js";
+import { WEB_ORIGIN, applyPricing, catalogHit, languageMatches, listingHint, primaryAuthor, purchaseTitleMatches, } from "./records.js";
+/** This store's plugin id, which seeds from Chirp itself carry as `source`. */
+export const ID = "chirp";
+/** Titles a search returns when the host asks for `0`. */
+export const DEFAULT_SEARCH_LIMIT = 20;
+/** Deals returned when the host names no limit. */
+export const DEFAULT_LIST_DEALS_LIMIT = 20;
+/** Most product ids priced in one aliased query. */
+export const PRICE_BATCH_IDS = 50;
+/** Most search matches a title lookup returns as priced records. */
+export const TITLE_RECORDS = 10;
+/** How long a batch of title lookups may spend searching, in milliseconds. */
+export const RESOLVE_BUDGET_MS = 5_000;
+/** Longest product id the detail lookup asks Chirp about. */
+const MAX_PRODUCT_ID_DIGITS = 20;
+/**
+ * How many titles to ask for when a language filter will drop some: a few
+ * more, never fewer than the page, at most 40 unless the page is larger.
+ *
+ * @param limit - Titles wanted.
+ * @param filtered - Whether a language filter applies.
+ * @returns Titles to fetch.
+ */
+export function languageFetchLimit(limit, filtered) {
+    return filtered ? Math.min(limit + 8, Math.max(limit, 40)) : limit;
+}
+/**
+ * Catalog search: a series page for a series search, else typeahead (first
+ * page only) topped up with full search results, filtered by language.
+ *
+ * @param client - The API client.
+ * @param params - The host's search.
+ * @returns At most the asked-for number of hits.
+ */
+export async function searchCatalog(client, params) {
+    const q = trim(params.query);
+    if (q === "")
+        return [];
+    const limit = params.limit === 0 ? DEFAULT_SEARCH_LIMIT : params.limit;
+    const preferred = params.language === undefined ? undefined : normalizeLanguage(params.language);
+    const fetchLimit = languageFetchLimit(limit, preferred !== undefined);
+    const keep = (hits) => hits.filter((hit) => languageMatches(hit.language, preferred)).slice(0, limit);
+    if (params.field === "series") {
+        const catalog = await client.resolveSeriesCatalog(q).catch(() => undefined);
+        if (catalog !== undefined) {
+            const origin = `chirp series (“${catalog.series.name}”)`;
+            return keep(catalog.audiobooks.map((book) => catalogHit(book, origin)));
+        }
+        // A missed slug falls through to typeahead and search.
+    }
+    const page = Math.max(1, params.page);
+    let books = [];
+    // Typeahead answers the first page only; deeper pages use full search.
+    if (page <= 1) {
+        books = (await client.typeahead(q).catch(() => undefined))?.audiobooks ?? [];
+    }
+    if (books.length < fetchLimit) {
+        const more = await client.searchCatalog(q, page, fetchLimit).catch(() => undefined);
+        for (const book of more ?? []) {
+            // The search row carries the description typeahead leaves out, so it
+            // replaces the typeahead row in place (keeping typeahead's order).
+            const at = books.findIndex((row) => row.id === book.id);
+            if (at >= 0)
+                books[at] = book;
+            else
+                books.push(book);
+        }
+    }
+    return keep(books.map((book) => catalogHit(book, "search")));
+}
+/**
+ * One title's catalog record from a detail answer.
+ *
+ * @param answer - Chirp's whole answer to the detail query.
+ * @returns The record, or `null` when the answer names no audiobook.
+ * @throws `unavailable` when the audiobook is not the documented shape or
+ * has a blank id.
+ */
+export function audiobookDetailRecord(answer) {
+    const book = pointer(answer, "data", "audiobook");
+    if (book === undefined || book === null)
+        return null;
+    const parsed = readCatalogAudiobook(book);
+    // A blank id names no product, and the title falls back to it.
+    if (trim(parsed.id) === "")
+        throw shapeError("blank audiobook id");
+    return catalogHit(parsed, "details");
+}
+/**
+ * One title's catalog record by product id.
+ *
+ * @param client - The API client.
+ * @param productId - Chirp's numeric product id.
+ * @returns The record, or `null` for an id that is not one or Chirp does not know.
+ */
+export async function catalogDetail(client, productId) {
+    const id = trim(productId);
+    if (id === "" || id.length > MAX_PRODUCT_ID_DIGITS || !/^[0-9]+$/.test(id))
+        return null;
+    const answer = await client.audiobookDetail(id);
+    return answer === undefined ? null : audiobookDetailRecord(answer);
+}
+/**
+ * Titles to suggest beside a seed title: Chirp's related titles and series
+ * for its own titles, then the seed's series, its first author's page, and
+ * for other stores' seeds a catalog search.
+ *
+ * @param client - The API client.
+ * @param seed - The seed title and how many hits to return.
+ * @returns At most `seed.limit` hits, each product once.
+ */
+export async function expandCandidates(client, seed) {
+    const limit = seed.limit;
+    if (limit === 0)
+        return [];
+    const hits = [];
+    const seen = new Set();
+    const push = (books, origin) => {
+        for (const book of books) {
+            if (hits.length >= limit || seen.has(book.id))
+                continue;
+            seen.add(book.id);
+            hits.push(catalogHit(book, origin));
+        }
+    };
+    const ours = asciiEqualIgnoreCase(seed.source, ID);
+    if (ours && seed.productId !== "") {
+        try {
+            const related = await client.relatedAudiobooks(seed.productId);
+            push(related.related, `chirp related to “${seed.title}”`);
+            if (related.series !== undefined && hits.length < limit) {
+                const catalog = await client.seriesCatalog(related.series.slug).catch(() => undefined);
+                if (catalog !== undefined)
+                    push(catalog.audiobooks, `chirp series (“${catalog.series.name}”)`);
+            }
+        }
+        catch {
+            // No related titles: the other routes still run.
+        }
+    }
+    const series = seed.series === undefined ? "" : trim(seed.series);
+    if (hits.length < limit && series !== "") {
+        const catalog = await client.resolveSeriesCatalog(series).catch(() => undefined);
+        if (catalog !== undefined)
+            push(catalog.audiobooks, `chirp series (“${catalog.series.name}”)`);
+    }
+    const author = primaryAuthor(seed.authors);
+    if (hits.length < limit && author !== undefined) {
+        const slug = await client.resolveAuthorSlug(author).catch(() => undefined);
+        if (slug !== undefined) {
+            const catalog = await client.authorSummary(slug).catch(() => undefined);
+            if (catalog !== undefined)
+                push(catalog.audiobooks, `chirp author (${catalog.author.name})`);
+        }
+    }
+    if (hits.length < limit && !ours) {
+        const q = author === undefined ? seed.title : `${seed.title} ${author}`;
+        const books = await client.searchCatalog(q, 1, 8).catch(() => undefined);
+        if (books !== undefined)
+            push(books, `chirp catalog search (“${seed.title}”)`);
+    }
+    return hits.slice(0, limit);
+}
+/**
+ * The product a query names, when it names one.
+ *
+ * @param query - The lookup.
+ * @returns The trimmed product id, or `undefined`.
+ */
+function knownProduct(query) {
+    const id = query.productId === undefined ? "" : trim(query.productId);
+    return id === "" ? undefined : id;
+}
+/**
+ * Finds the listings for one lookup: the named product, or typeahead matches
+ * for the title and authors, the first whose title matches as the pick.
+ *
+ * @param client - The API client.
+ * @param query - The lookup.
+ * @returns The pick and the records.
+ * @throws {RateLimited} when Chirp asks to slow down, so the host pauses the store.
+ */
+async function findListings(client, query) {
+    const pid = knownProduct(query);
+    if (pid !== undefined) {
+        const hint = { productId: pid, url: `${WEB_ORIGIN}/audiobooks/${pid}` };
+        if (query.title !== undefined)
+            hint.title = query.title;
+        return { hint, records: [] };
+    }
+    const title = trim(query.title ?? "");
+    if (title === "")
+        return { hint: null, records: [] };
+    const authors = query.authors === undefined ? "" : trim(query.authors);
+    const q = authors === "" ? title : `${title} ${authors}`;
+    let tip;
+    try {
+        tip = await client.typeahead(q);
+    }
+    catch (err) {
+        if (err instanceof RateLimited)
+            throw err;
+        tip = { audiobooks: [], authors: [] };
+    }
+    const records = [];
+    let hint = null;
+    for (const book of tip.audiobooks) {
+        if (records.length >= TITLE_RECORDS)
+            break;
+        if (trim(book.id) === "" || records.some((r) => r.productId === book.id))
+            continue;
+        const record = catalogHit(book, "purchase search");
+        if (hint === null && purchaseTitleMatches(title, book.displayTitle ?? "")) {
+            hint = listingHint(record);
+        }
+        records.push(record);
+    }
+    return { hint, records };
+}
+/**
+ * Prices what the lookups found that asked for prices, in batches of
+ * {@link PRICE_BATCH_IDS} ids per query.
+ *
+ * @param client - The API client.
+ * @param found - What each lookup found.
+ * @param queries - The lookups, in the same order.
+ * @returns One answer per lookup.
+ * @throws {RateLimited} when Chirp asks to slow down.
+ */
+async function priceFound(client, found, queries) {
+    const ids = [];
+    found.forEach((f, i) => {
+        if (!queries[i]?.withPrice)
+            return;
+        for (const id of [
+            ...(f.hint ? [f.hint.productId] : []),
+            ...f.records.map((r) => r.productId),
+        ]) {
+            if (!ids.includes(id))
+                ids.push(id);
+        }
+    });
+    const prices = new Map();
+    for (let at = 0; at < ids.length; at += PRICE_BATCH_IDS) {
+        try {
+            for (const [id, pricing] of await client.audiobookPricings(ids.slice(at, at + PRICE_BATCH_IDS))) {
+                prices.set(id, pricing);
+            }
+        }
+        catch (err) {
+            if (err instanceof RateLimited)
+                throw err;
+            // A failed pricing query leaves the rest unpriced.
+            break;
+        }
+    }
+    return found.map((f, i) => {
+        const withPrice = queries[i]?.withPrice ?? false;
+        const priced = (hint) => {
+            const pricing = withPrice ? prices.get(hint.productId) : undefined;
+            if (pricing !== undefined)
+                applyPricing(hint, pricing);
+            return hint;
+        };
+        const records = f.records.map((record) => ({
+            record,
+            hint: priced(listingHint(record)),
+        }));
+        return { hint: f.hint === null ? null : priced(f.hint), records };
+    });
+}
+/**
+ * Answers a batch of purchase lookups: lookups naming a product first, then
+ * title searches while the {@link RESOLVE_BUDGET_MS} budget lasts, then one
+ * pricing pass over everything found.
+ *
+ * @param client - The API client.
+ * @param queries - The lookups.
+ * @param budgetMs - How long title searches may take, in milliseconds.
+ * @returns One answer per lookup; lookups past the budget find nothing.
+ * @throws {RateLimited} when Chirp asks to slow down.
+ */
+export async function purchaseAnswers(client, queries, budgetMs = RESOLVE_BUDGET_MS) {
+    const deadline = Date.now() + budgetMs;
+    const found = queries.map(() => ({ hint: null, records: [] }));
+    // Known products first, so a slow lookup never costs them a price.
+    const order = queries
+        .map((query, i) => ({ i, known: knownProduct(query) !== undefined }))
+        .sort((a, b) => Number(b.known) - Number(a.known));
+    for (const { i, known } of order) {
+        const query = queries[i];
+        if (query === undefined)
+            continue;
+        if (known) {
+            found[i] = await findListings(client, query);
+            continue;
+        }
+        const left = deadline - Date.now();
+        if (left <= 0)
+            break;
+        let timer;
+        const timeout = new Promise((resolve) => {
+            timer = setTimeout(() => resolve("timeout"), left);
+        });
+        try {
+            const result = await Promise.race([findListings(client, query), timeout]);
+            // Out of lookup time: the rest stay untried.
+            if (result === "timeout")
+                break;
+            found[i] = result;
+        }
+        finally {
+            clearTimeout(timer);
+        }
+    }
+    return priceFound(client, found, queries);
+}
+/**
+ * Chirp's deals: top deals, topped up with free titles.
+ *
+ * @param client - The API client.
+ * @param limit - Most hits to return.
+ * @returns The hits, each product once.
+ */
+export async function listDeals(client, limit) {
+    if (limit === 0)
+        return [];
+    const hits = [];
+    const seen = new Set();
+    const take = (books, origin) => {
+        for (const book of books) {
+            if (hits.length >= limit)
+                break;
+            // Free titles often repeat a top deal; skip the repeat, keep going.
+            if (seen.has(book.id))
+                continue;
+            seen.add(book.id);
+            hits.push(catalogHit(book, origin));
+        }
+    };
+    take((await client.topDeals(Math.min(limit, 40)).catch(() => undefined)) ?? [], "chirp top deals");
+    if (hits.length < limit) {
+        take((await client.freeDeals().catch(() => undefined)) ?? [], "chirp free deals");
+    }
+    return hits;
+}

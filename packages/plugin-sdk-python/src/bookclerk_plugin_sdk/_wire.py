@@ -2707,17 +2707,19 @@ _login_start_reply_codec = _Codec(1, 1, _write_login_start_reply, _read_login_st
 def _write_account_credential(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["accountId"])
     s.set_data(1, v["credentials"])
+    s.set_bool(0, v["refreshKeptElsewhere"])
 
 
 def _read_account_credential(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "accountId": s.get_text(0),
         "credentials": s.get_data(1),
+        "refreshKeptElsewhere": s.get_bool(0),
     }
 
 
-_account_credential_codec = _Codec(0, 2, _write_account_credential, _read_account_credential)
-"""Wire codec for ``AccountCredential`` (0 data words, 2 pointers)."""
+_account_credential_codec = _Codec(1, 2, _write_account_credential, _read_account_credential)
+"""Wire codec for ``AccountCredential`` (1 data words, 2 pointers)."""
 
 
 def _write_scan_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -2727,7 +2729,7 @@ def _write_scan_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(32, v["importEpisodes"])
     s.set_bool(33, v["importPlusTitles"])
     if v.get("credential") is not None:
-        _account_credential_codec.write(s.init_struct(2, 0, 2), v["credential"], caps)
+        _account_credential_codec.write(s.init_struct(2, 1, 2), v["credential"], caps)
     s.set_text(3, v["cursor"])
     s.set_text(4, v["syncToken"])
 
@@ -2739,7 +2741,7 @@ def _read_scan_params(s: _StructReader, caps: _CapTable) -> Any:
         "pageSize": s.get_u32(0),
         "importEpisodes": s.get_bool(32),
         "importPlusTitles": s.get_bool(33),
-        "credential": _account_credential_codec.read(s.get_struct(2, 0, 2), caps),
+        "credential": _account_credential_codec.read(s.get_struct(2, 1, 2), caps),
         "cursor": s.get_text(3),
         "syncToken": s.get_text(4),
     }
@@ -2807,6 +2809,42 @@ _credit_codec = _Codec(1, 1, _write_credit, _read_credit)
 """Wire codec for ``Credit`` (1 data words, 1 pointers)."""
 
 
+def _write_genre_label_piece(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["name"])
+    if v.get("sourceId") is not None:
+        s.set_text(1, v["sourceId"])
+
+
+def _read_genre_label_piece(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "name": s.get_text(0),
+    }
+    source_id = s.get_text(1)
+    if not (source_id == ""):
+        out["sourceId"] = source_id
+    return out
+
+
+_genre_label_piece_codec = _Codec(0, 2, _write_genre_label_piece, _read_genre_label_piece)
+"""Wire codec for ``GenreLabelPiece`` (0 data words, 2 pointers)."""
+
+
+def _write_genre_label(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["path"]), 0, 2)
+    for item, elem in zip(items, v["path"], strict=True):
+        _genre_label_piece_codec.write(item, elem, caps)
+
+
+def _read_genre_label(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "path": [_genre_label_piece_codec.read(item, caps) for item in s.get_struct_list(0, 0, 2)],
+    }
+
+
+_genre_label_codec = _Codec(0, 1, _write_genre_label, _read_genre_label)
+"""Wire codec for ``GenreLabel`` (0 data words, 1 pointers)."""
+
+
 def _write_series_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["name"])
     if v.get("position") is not None:
@@ -2865,8 +2903,9 @@ def _write_scan_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(11, v["publishedAt"])
     if v.get("purchasedAt") is not None:
         s.set_text(12, v["purchasedAt"])
-    if v.get("categories") is not None:
-        s.set_text(13, v["categories"])
+    items = s.init_struct_list(13, len(v["genres"]), 0, 1)
+    for item, elem in zip(items, v["genres"], strict=True):
+        _genre_label_codec.write(item, elem, caps)
     s.set_u16(8, _ord(A.EXPLICITNESSS, v["explicitness"], "Explicitness"))
 
 
@@ -2882,6 +2921,7 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
         "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(7, 1, 1)],
         "seriesEntries": [_series_entry_codec.read(item, caps) for item in s.get_struct_list(8, 0, 3)],
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(7), "Abridgement"),
+        "genres": [_genre_label_codec.read(item, caps) for item in s.get_struct_list(13, 0, 1)],
         "explicitness": _from_ord(A.EXPLICITNESSS, s.get_u16(8), "Explicitness"),
     }
     marketplace = s.get_text(3)
@@ -2908,9 +2948,6 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
     purchased_at = s.get_text(12)
     if not (purchased_at == ""):
         out["purchasedAt"] = purchased_at
-    categories = s.get_text(13)
-    if not (categories == ""):
-        out["categories"] = categories
     return out
 
 
@@ -3024,13 +3061,16 @@ def _write_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["pluginDataDir"])
     s.set_text(1, v["accountId"])
     s.set_text(2, v["titleId"])
-    s.set_text(3, v["cacheDir"])
     if v.get("credentials") is not None:
-        s.set_data(4, v["credentials"])
+        s.set_data(3, v["credentials"])
     if v.get("sourceConfig") is not None:
-        _extensible_config_codec.write(s.init_struct(5, 1, 2), v["sourceConfig"], caps)
+        _extensible_config_codec.write(s.init_struct(4, 1, 2), v["sourceConfig"], caps)
     if v.get("fetch") is not None:
-        _fetch_options_codec.write(s.init_struct(6, 1, 4), v["fetch"], caps)
+        _fetch_options_codec.write(s.init_struct(5, 1, 4), v["fetch"], caps)
+    s.set_bool(0, v["refreshKeptElsewhere"])
+    items = s.init_struct_list(6, len(v["resume"]), 1, 2)
+    for item, elem in zip(items, v["resume"], strict=True):
+        _fetch_resume_codec.write(item, elem, caps)
 
 
 def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -3038,50 +3078,41 @@ def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
         "pluginDataDir": s.get_text(0),
         "accountId": s.get_text(1),
         "titleId": s.get_text(2),
-        "cacheDir": s.get_text(3),
-        "sourceConfig": _extensible_config_codec.read(s.get_struct(5, 1, 2), caps),
-        "fetch": _fetch_options_codec.read(s.get_struct(6, 1, 4), caps),
+        "sourceConfig": _extensible_config_codec.read(s.get_struct(4, 1, 2), caps),
+        "fetch": _fetch_options_codec.read(s.get_struct(5, 1, 4), caps),
+        "refreshKeptElsewhere": s.get_bool(0),
+        "resume": [_fetch_resume_codec.read(item, caps) for item in s.get_struct_list(6, 1, 2)],
     }
-    credentials = s.get_data(4)
+    credentials = s.get_data(3)
     if not (len(credentials) == 0):
         out["credentials"] = credentials
     return out
 
 
-_fetch_title_params_codec = _Codec(0, 7, _write_fetch_title_params, _read_fetch_title_params)
-"""Wire codec for ``FetchTitleParams`` (0 data words, 7 pointers)."""
+_fetch_title_params_codec = _Codec(1, 7, _write_fetch_title_params, _read_fetch_title_params)
+"""Wire codec for ``FetchTitleParams`` (1 data words, 7 pointers)."""
 
 
-def _write_fetched_file(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    s.set_text(0, v["path"])
-    s.set_u16(0, _ord(A.FETCHED_FILE_ROLES, v["role"], "FetchedFileRole"))
-    if v.get("contentType") is not None:
-        s.set_text(1, v["contentType"])
-    if v.get("title") is not None:
-        s.set_text(2, v["title"])
-    if v.get("durationMs") is not None:
-        s.set_u64(1, v["durationMs"])
+def _write_fetch_resume(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["key"])
+    s.set_u64(0, v["offset"])
+    if v.get("validator") is not None:
+        s.set_text(1, v["validator"])
 
 
-def _read_fetched_file(s: _StructReader, caps: _CapTable) -> Any:
+def _read_fetch_resume(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "path": s.get_text(0),
-        "role": _from_ord(A.FETCHED_FILE_ROLES, s.get_u16(0), "FetchedFileRole"),
+        "key": s.get_text(0),
+        "offset": s.get_u64(0),
     }
-    content_type = s.get_text(1)
-    if not (content_type == ""):
-        out["contentType"] = content_type
-    title = s.get_text(2)
-    if not (title == ""):
-        out["title"] = title
-    duration_ms = s.get_u64(1)
-    if not (duration_ms == 0):
-        out["durationMs"] = duration_ms
+    validator = s.get_text(1)
+    if not (validator == ""):
+        out["validator"] = validator
     return out
 
 
-_fetched_file_codec = _Codec(2, 3, _write_fetched_file, _read_fetched_file)
-"""Wire codec for ``FetchedFile`` (2 data words, 3 pointers)."""
+_fetch_resume_codec = _Codec(1, 2, _write_fetch_resume, _read_fetch_resume)
+"""Wire codec for ``FetchResume`` (1 data words, 2 pointers)."""
 
 
 def _write_chapter_marker(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -3098,66 +3129,6 @@ def _read_chapter_marker(s: _StructReader, caps: _CapTable) -> Any:
 
 _chapter_marker_codec = _Codec(1, 1, _write_chapter_marker, _read_chapter_marker)
 """Wire codec for ``ChapterMarker`` (1 data words, 1 pointers)."""
-
-
-def _write_plain_fetch(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    s.set_u16(0, _ord(A.MEDIA_KINDS, v["mediaKind"], "MediaKind"))
-    items = s.init_struct_list(0, len(v["files"]), 2, 3)
-    for item, elem in zip(items, v["files"], strict=True):
-        _fetched_file_codec.write(item, elem, caps)
-    items = s.init_struct_list(1, len(v["chapters"]), 1, 1)
-    for item, elem in zip(items, v["chapters"], strict=True):
-        _chapter_marker_codec.write(item, elem, caps)
-    if v.get("pdfUrl") is not None:
-        s.set_text(2, v["pdfUrl"])
-    if v.get("refreshedCredentials") is not None:
-        s.set_data(3, v["refreshedCredentials"])
-    s.set_u16(1, _ord(A.CHAPTER_KINDS, v["chapterKind"], "ChapterKind"))
-
-
-def _read_plain_fetch(s: _StructReader, caps: _CapTable) -> Any:
-    out: dict[str, Any] = {
-        "mediaKind": _from_ord(A.MEDIA_KINDS, s.get_u16(0), "MediaKind"),
-        "files": [_fetched_file_codec.read(item, caps) for item in s.get_struct_list(0, 2, 3)],
-        "chapters": [_chapter_marker_codec.read(item, caps) for item in s.get_struct_list(1, 1, 1)],
-        "chapterKind": _from_ord(A.CHAPTER_KINDS, s.get_u16(1), "ChapterKind"),
-    }
-    pdf_url = s.get_text(2)
-    if not (pdf_url == ""):
-        out["pdfUrl"] = pdf_url
-    refreshed_credentials = s.get_data(3)
-    if not (len(refreshed_credentials) == 0):
-        out["refreshedCredentials"] = refreshed_credentials
-    return out
-
-
-_plain_fetch_codec = _Codec(1, 4, _write_plain_fetch, _read_plain_fetch)
-"""Wire codec for ``PlainFetch`` (1 data words, 4 pointers)."""
-
-
-def _write_fetch_title_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    kind = v["kind"]
-    if kind == "ok":
-        s.set_u16(0, 0)
-        _plain_fetch_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
-    elif kind == "err":
-        s.set_u16(0, 1)
-        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
-    else:
-        raise ValueError(f"unknown FetchTitleReply union member: {kind}")
-
-
-def _read_fetch_title_reply(s: _StructReader, caps: _CapTable) -> Any:
-    disc = s.get_u16(0)
-    if disc == 0:
-        return {"kind": "ok", "value": _plain_fetch_codec.read(s.get_struct(0, 1, 4), caps)}
-    elif disc == 1:
-        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
-    raise ValueError(f"unknown FetchTitleReply union member: {disc}")
-
-
-_fetch_title_reply_codec = _Codec(1, 1, _write_fetch_title_reply, _read_fetch_title_reply)
-"""Wire codec for ``FetchTitleReply`` (1 data words, 1 pointers)."""
 
 
 def _write_source_accounts(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -3404,8 +3375,9 @@ def _write_catalog_hit(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_i64(0, v["lengthMinutes"])
     if v.get("publishedAt") is not None:
         s.set_text(8, v["publishedAt"])
-    if v.get("categories") is not None:
-        s.set_text(9, v["categories"])
+    items = s.init_struct_list(9, len(v["genres"]), 0, 1)
+    for item, elem in zip(items, v["genres"], strict=True):
+        _genre_label_codec.write(item, elem, caps)
     if v.get("language") is not None:
         s.set_text(10, v["language"])
     if v.get("priceCents") is not None:
@@ -3445,6 +3417,7 @@ def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
         "productId": s.get_text(0),
         "title": s.get_text(1),
         "origin": s.get_text(4),
+        "genres": [_genre_label_codec.read(item, caps) for item in s.get_struct_list(9, 0, 1)],
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(16), "Abridgement"),
         "workKind": _from_ord(A.WORK_KINDS, s.get_u16(17), "WorkKind"),
         "expressionKind": _from_ord(A.EXPRESSION_KINDS, s.get_u16(18), "ExpressionKind"),
@@ -3475,9 +3448,6 @@ def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
     published_at = s.get_text(8)
     if not (published_at == ""):
         out["publishedAt"] = published_at
-    categories = s.get_text(9)
-    if not (categories == ""):
-        out["categories"] = categories
     language = s.get_text(10)
     if not (language == ""):
         out["language"] = language
@@ -3817,6 +3787,7 @@ def _write_quality_offers_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> No
     s.set_text_list(3, v["titleIds"])
     if v.get("fetch") is not None:
         _fetch_options_codec.write(s.init_struct(4, 1, 4), v["fetch"], caps)
+    s.set_bool(0, v["refreshKeptElsewhere"])
 
 
 def _read_quality_offers_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -3825,6 +3796,7 @@ def _read_quality_offers_params(s: _StructReader, caps: _CapTable) -> Any:
         "sourceConfig": _extensible_config_codec.read(s.get_struct(2, 1, 2), caps),
         "titleIds": s.get_text_list(3),
         "fetch": _fetch_options_codec.read(s.get_struct(4, 1, 4), caps),
+        "refreshKeptElsewhere": s.get_bool(0),
     }
     credentials = s.get_data(1)
     if not (len(credentials) == 0):
@@ -3832,8 +3804,8 @@ def _read_quality_offers_params(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_quality_offers_params_codec = _Codec(0, 5, _write_quality_offers_params, _read_quality_offers_params)
-"""Wire codec for ``QualityOffersParams`` (0 data words, 5 pointers)."""
+_quality_offers_params_codec = _Codec(1, 5, _write_quality_offers_params, _read_quality_offers_params)
+"""Wire codec for ``QualityOffersParams`` (1 data words, 5 pointers)."""
 
 
 def _write_title_quality_offer(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -4743,8 +4715,9 @@ def _write_metadata_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_u32(0, v["lengthMinutes"])
     if v.get("publishedAt") is not None:
         s.set_text(6, v["publishedAt"])
-    if v.get("categories") is not None:
-        s.set_text(7, v["categories"])
+    items = s.init_struct_list(7, len(v["genres"]), 0, 1)
+    for item, elem in zip(items, v["genres"], strict=True):
+        _genre_label_codec.write(item, elem, caps)
     if v.get("language") is not None:
         s.set_text(8, v["language"])
     s.set_u16(2, _ord(A.ABRIDGEMENTS, v["abridgement"], "Abridgement"))
@@ -4769,6 +4742,7 @@ def _write_metadata_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_metadata_record(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "title": s.get_text(0),
+        "genres": [_genre_label_codec.read(item, caps) for item in s.get_struct_list(7, 0, 1)],
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(2), "Abridgement"),
         "workKind": _from_ord(A.WORK_KINDS, s.get_u16(3), "WorkKind"),
         "expressionKind": _from_ord(A.EXPRESSION_KINDS, s.get_u16(4), "ExpressionKind"),
@@ -4798,9 +4772,6 @@ def _read_metadata_record(s: _StructReader, caps: _CapTable) -> Any:
     published_at = s.get_text(6)
     if not (published_at == ""):
         out["publishedAt"] = published_at
-    categories = s.get_text(7)
-    if not (categories == ""):
-        out["categories"] = categories
     language = s.get_text(8)
     if not (language == ""):
         out["language"] = language
@@ -5008,6 +4979,8 @@ def _write_download_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(7, v["date"])
     if v.get("age") is not None:
         s.set_text(8, v["age"])
+    if v.get("status") is not None:
+        s.set_u16(1, v["status"])
 
 
 def _read_download_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -5040,6 +5013,9 @@ def _read_download_result(s: _StructReader, caps: _CapTable) -> Any:
     age = s.get_text(8)
     if not (age == ""):
         out["age"] = age
+    status = s.get_u16(1)
+    if not (status == 0):
+        out["status"] = status
     return out
 
 
@@ -6660,6 +6636,75 @@ _provision_reply_codec = _Codec(1, 1, _write_provision_reply, _read_provision_re
 """Wire codec for ``ProvisionReply`` (1 data words, 1 pointers)."""
 
 
+def _write_refresh_credentials_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["accountId"])
+    s.set_data(1, v["credentials"])
+    if v.get("sourceConfig") is not None:
+        _extensible_config_codec.write(s.init_struct(2, 1, 2), v["sourceConfig"], caps)
+    s.set_u64(0, v["refreshWithinMs"])
+
+
+def _read_refresh_credentials_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "accountId": s.get_text(0),
+        "credentials": s.get_data(1),
+        "sourceConfig": _extensible_config_codec.read(s.get_struct(2, 1, 2), caps),
+        "refreshWithinMs": s.get_u64(0),
+    }
+
+
+_refresh_credentials_params_codec = _Codec(1, 3, _write_refresh_credentials_params, _read_refresh_credentials_params)
+"""Wire codec for ``RefreshCredentialsParams`` (1 data words, 3 pointers)."""
+
+
+def _write_refresh_credentials_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("refreshedCredentials") is not None:
+        s.set_data(0, v["refreshedCredentials"])
+    if v.get("validUntilUnixMs") is not None:
+        s.set_u64(0, v["validUntilUnixMs"])
+
+
+def _read_refresh_credentials_result(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    refreshed_credentials = s.get_data(0)
+    if not (len(refreshed_credentials) == 0):
+        out["refreshedCredentials"] = refreshed_credentials
+    valid_until_unix_ms = s.get_u64(0)
+    if not (valid_until_unix_ms == 0):
+        out["validUntilUnixMs"] = valid_until_unix_ms
+    return out
+
+
+_refresh_credentials_result_codec = _Codec(1, 1, _write_refresh_credentials_result, _read_refresh_credentials_result)
+"""Wire codec for ``RefreshCredentialsResult`` (1 data words, 1 pointers)."""
+
+
+def _write_refresh_credentials_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _refresh_credentials_result_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown RefreshCredentialsReply union member: {kind}")
+
+
+def _read_refresh_credentials_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _refresh_credentials_result_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown RefreshCredentialsReply union member: {disc}")
+
+
+_refresh_credentials_reply_codec = _Codec(1, 1, _write_refresh_credentials_reply, _read_refresh_credentials_reply)
+"""Wire codec for ``RefreshCredentialsReply`` (1 data words, 1 pointers)."""
+
+
 def _write_deprovision_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("grant") is not None:
         _provision_grant_codec.write(s.init_struct(0, 2, 1), v["grant"], caps)
@@ -6701,6 +6746,116 @@ def _read_event_ack_params(s: _StructReader, caps: _CapTable) -> Any:
 
 _event_ack_params_codec = _Codec(0, 1, _write_event_ack_params, _read_event_ack_params)
 """Wire codec for ``EventAckParams`` (0 data words, 1 pointers)."""
+
+
+def _write_fetched_stream(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["key"])
+    s.set_u16(0, _ord(A.FETCHED_FILE_ROLES, v["role"], "FetchedFileRole"))
+    if v.get("contentType") is not None:
+        s.set_text(1, v["contentType"])
+    if v.get("title") is not None:
+        s.set_text(2, v["title"])
+    if v.get("durationMs") is not None:
+        s.set_u64(1, v["durationMs"])
+    if v.get("size") is not None:
+        s.set_u64(2, v["size"])
+    s.set_u64(3, v["startOffset"])
+    if v.get("body") is not None:
+        if v["body"] is not None:
+            s.set_cap(3, caps.export_cap(v["body"]))
+    if v.get("validator") is not None:
+        s.set_text(4, v["validator"])
+
+
+def _read_fetched_stream(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "key": s.get_text(0),
+        "role": _from_ord(A.FETCHED_FILE_ROLES, s.get_u16(0), "FetchedFileRole"),
+        "startOffset": s.get_u64(3),
+    }
+    content_type = s.get_text(1)
+    if not (content_type == ""):
+        out["contentType"] = content_type
+    title = s.get_text(2)
+    if not (title == ""):
+        out["title"] = title
+    duration_ms = s.get_u64(1)
+    if not (duration_ms == 0):
+        out["durationMs"] = duration_ms
+    size = s.get_u64(2)
+    if not (size == 0):
+        out["size"] = size
+    body = caps.import_cap(s.get_cap_index(3))
+    if not (body is None):
+        out["body"] = body
+    validator = s.get_text(4)
+    if not (validator == ""):
+        out["validator"] = validator
+    return out
+
+
+_fetched_stream_codec = _Codec(4, 5, _write_fetched_stream, _read_fetched_stream)
+"""Wire codec for ``FetchedStream`` (4 data words, 5 pointers)."""
+
+
+def _write_plain_fetch(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.MEDIA_KINDS, v["mediaKind"], "MediaKind"))
+    items = s.init_struct_list(0, len(v["files"]), 4, 5)
+    for item, elem in zip(items, v["files"], strict=True):
+        _fetched_stream_codec.write(item, elem, caps)
+    items = s.init_struct_list(1, len(v["chapters"]), 1, 1)
+    for item, elem in zip(items, v["chapters"], strict=True):
+        _chapter_marker_codec.write(item, elem, caps)
+    if v.get("pdfUrl") is not None:
+        s.set_text(2, v["pdfUrl"])
+    if v.get("refreshedCredentials") is not None:
+        s.set_data(3, v["refreshedCredentials"])
+    s.set_u16(1, _ord(A.CHAPTER_KINDS, v["chapterKind"], "ChapterKind"))
+
+
+def _read_plain_fetch(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "mediaKind": _from_ord(A.MEDIA_KINDS, s.get_u16(0), "MediaKind"),
+        "files": [_fetched_stream_codec.read(item, caps) for item in s.get_struct_list(0, 4, 5)],
+        "chapters": [_chapter_marker_codec.read(item, caps) for item in s.get_struct_list(1, 1, 1)],
+        "chapterKind": _from_ord(A.CHAPTER_KINDS, s.get_u16(1), "ChapterKind"),
+    }
+    pdf_url = s.get_text(2)
+    if not (pdf_url == ""):
+        out["pdfUrl"] = pdf_url
+    refreshed_credentials = s.get_data(3)
+    if not (len(refreshed_credentials) == 0):
+        out["refreshedCredentials"] = refreshed_credentials
+    return out
+
+
+_plain_fetch_codec = _Codec(1, 4, _write_plain_fetch, _read_plain_fetch)
+"""Wire codec for ``PlainFetch`` (1 data words, 4 pointers)."""
+
+
+def _write_fetch_title_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _plain_fetch_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown FetchTitleReply union member: {kind}")
+
+
+def _read_fetch_title_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _plain_fetch_codec.read(s.get_struct(0, 1, 4), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown FetchTitleReply union member: {disc}")
+
+
+_fetch_title_reply_codec = _Codec(1, 1, _write_fetch_title_reply, _read_fetch_title_reply)
+"""Wire codec for ``FetchTitleReply`` (1 data words, 1 pointers)."""
 
 
 def _write_db_value(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -9215,12 +9370,12 @@ _content_source_scan_results_codec = _Codec(0, 1, _write_content_source_scan_res
 
 def _write_content_source_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _fetch_title_params_codec.write(s.init_struct(0, 0, 7), v["params"], caps)
+        _fetch_title_params_codec.write(s.init_struct(0, 1, 7), v["params"], caps)
 
 
 def _read_content_source_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _fetch_title_params_codec.read(s.get_struct(0, 0, 7), caps),
+        "params": _fetch_title_params_codec.read(s.get_struct(0, 1, 7), caps),
     }
 
 
@@ -9596,12 +9751,12 @@ _content_source_purchase_hints_results_codec = _Codec(0, 1, _write_content_sourc
 
 def _write_content_source_quality_offers_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _quality_offers_params_codec.write(s.init_struct(0, 0, 5), v["params"], caps)
+        _quality_offers_params_codec.write(s.init_struct(0, 1, 5), v["params"], caps)
 
 
 def _read_content_source_quality_offers_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _quality_offers_params_codec.read(s.get_struct(0, 0, 5), caps),
+        "params": _quality_offers_params_codec.read(s.get_struct(0, 1, 5), caps),
     }
 
 
@@ -9622,6 +9777,36 @@ def _read_content_source_quality_offers_results(s: _StructReader, caps: _CapTabl
 
 _content_source_quality_offers_results_codec = _Codec(0, 1, _write_content_source_quality_offers_results, _read_content_source_quality_offers_results)
 """Wire codec for ``ContentSourceQualityOffersResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_refresh_credentials_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _refresh_credentials_params_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
+
+
+def _read_content_source_refresh_credentials_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _refresh_credentials_params_codec.read(s.get_struct(0, 1, 3), caps),
+    }
+
+
+_content_source_refresh_credentials_params_codec = _Codec(0, 1, _write_content_source_refresh_credentials_params, _read_content_source_refresh_credentials_params)
+"""Wire codec for ``ContentSourceRefreshCredentialsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_refresh_credentials_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _refresh_credentials_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_refresh_credentials_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _refresh_credentials_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_refresh_credentials_results_codec = _Codec(0, 1, _write_content_source_refresh_credentials_results, _read_content_source_refresh_credentials_results)
+"""Wire codec for ``ContentSourceRefreshCredentialsResults`` (0 data words, 1 pointers)."""
 
 
 def _write_remote_library_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

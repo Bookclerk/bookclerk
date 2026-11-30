@@ -54,6 +54,26 @@ export class Storefront extends StorefrontEntrypoint {
   async login(params) {
     throw PluginError.fromWire("unauthorized", `no credentials for ${params.marketplace}`);
   }
+
+  // One file that streams, then one whose body fails as a throttled store
+  // would, on the host's first read of it.
+  async fetchTitle() {
+    return {
+      mediaKind: "audio",
+      chapters: [],
+      chapterKind: "tracks",
+      files: [
+        { key: "part-0001", role: "part", body: new TextEncoder().encode("ok") },
+        {
+          key: "part-0002",
+          role: "part",
+          body: () => {
+            throw new PluginError("rate_limited", "slow down", { retryAfterMs: 30000 });
+          },
+        },
+      ],
+    };
+  }
 }
 
 export class Cli extends CliEntrypoint {

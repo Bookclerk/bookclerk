@@ -158,8 +158,10 @@ fn is_platform_guest(guest: &DiscoveredGuest) -> bool {
 /// Canonical PluginKey used when staging/installing `guest`.
 ///
 /// Platform artifacts use `platform:bookclerk/{package}`. Workspace
-/// Cargo packages use the crates.io `cargo:` form so dest leaves stay stable.
-/// Other trees use a path key of the source directory.
+/// Cargo packages, and workerd guests ported from one that opt in from
+/// `package.json`, use the crates.io `cargo:` form so dest leaves stay stable
+/// and a guest ported between languages keeps its key. Other trees use a path
+/// key of the source directory.
 ///
 /// # Errors
 ///
@@ -678,6 +680,10 @@ fn try_discover_guest(root: &Path, dir: &Path) -> Result<Option<DiscoveredGuest>
             let bin = read_cargo_bin_name(dir, &pkg)?.unwrap_or_else(|| pkg.clone());
             (Some(pkg), Some(bin))
         }
+        // A TypeScript workerd guest ported from a crate opts in from
+        // `package.json` to keep its plugin key, install leaf and archive name;
+        // other workerd guests keep their path keys.
+        None if runtime == "workerd" => (read_ported_crate_package(dir)?, None),
         None => (None, None),
     };
 
@@ -712,6 +718,41 @@ fn read_cargo_package(dir: &Path) -> Result<Option<String>> {
         .get("package")
         .and_then(|p| p.get("name"))
         .and_then(|v| v.as_str())
+        .map(str::to_string))
+}
+
+/// `name` from `dir/package.json` when the guest was ported from the crate of
+/// that name and says so with `"bookclerk": { "pluginKey": "crate" }`, so it
+/// keeps the crate's plugin key.
+///
+/// # Returns
+///
+/// The package name, or `None` when the file, the opt-in or the name is
+/// missing.
+///
+/// # Errors
+///
+/// Returns when the file exists but cannot be read or is not JSON.
+fn read_ported_crate_package(dir: &Path) -> Result<Option<String>> {
+    let path = dir.join("package.json");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    let keeps_crate_key = value
+        .get("bookclerk")
+        .and_then(|v| v.get("pluginKey"))
+        .and_then(|v| v.as_str())
+        == Some("crate");
+    if !keeps_crate_key {
+        return Ok(None);
+    }
+    Ok(value
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|name| !name.is_empty())
         .map(str::to_string))
 }
 
@@ -1364,6 +1405,28 @@ mode = "deny"
         assert!(ids.contains("d1"), "{ids:?}");
         assert!(ids.contains("postgres"), "{ids:?}");
         assert!(!ids.contains("sqlite"));
+        // A storefront ported to TypeScript keeps the key it had as a crate,
+        // so accounts keyed by it survive the port.
+        for (id, package) in [
+            ("chirp", "bookclerk-plugin-source-chirp"),
+            ("libro", "bookclerk-plugin-source-libro"),
+            ("graphicaudio", "bookclerk-plugin-source-graphicaudio"),
+        ] {
+            let guest = guests.iter().find(|g| g.id == id).unwrap();
+            assert_eq!(guest.package.as_deref(), Some(package));
+            assert_eq!(guest.bin_name, None);
+            assert_eq!(
+                guest_plugin_key(guest).unwrap().to_string(),
+                format!("cargo:https://crates.io#{package}")
+            );
+        }
+        // A guest that was always TypeScript keeps its path key.
+        let abs = guests.iter().find(|g| g.id == "audiobookshelf").unwrap();
+        assert_eq!(abs.package, None);
+        assert!(guest_plugin_key(abs)
+            .unwrap()
+            .to_string()
+            .starts_with("path:"));
     }
 
     #[test]
@@ -1466,14 +1529,14 @@ mode = "deny"
     #[test]
     fn guests_by_id_resolves_across_tiers_in_request_order() {
         let root = workspace_root();
-        let ids = ["libro", "echo_workerd_ts", "sqlite", "libro"].map(String::from);
+        let ids = ["audible", "echo_workerd_ts", "sqlite", "audible"].map(String::from);
         let guests = guests_by_id(&root, &ids).expect("resolve");
         let got: Vec<_> = guests.iter().map(|g| g.id.as_str()).collect();
-        assert_eq!(got, ["libro", "echo_workerd_ts", "sqlite"]);
+        assert_eq!(got, ["audible", "echo_workerd_ts", "sqlite"]);
         assert_eq!(
             packages_for_guests(&guests),
             [
-                "bookclerk-plugin-source-libro",
+                "bookclerk-plugin-source-audible",
                 "bookclerk-plugin-database-sqlite"
             ],
             "workerd guests contribute no Cargo package"

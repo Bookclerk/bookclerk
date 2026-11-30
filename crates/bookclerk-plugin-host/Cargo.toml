@@ -17,11 +17,13 @@ anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 bookclerk-acquire.workspace = true
+bookclerk-archive.workspace = true
 bookclerk-config.workspace = true
 bookclerk-db-exec.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-integrations.workspace = true
 bookclerk-library.workspace = true
+bookclerk-media.workspace = true
 bookclerk-plugin-manifest.workspace = true
 bookclerk-plugin-catalog.workspace = true
 bookclerk-plugin-abi = { workspace = true, features = ["host"] }
@@ -59,6 +61,7 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 # The model delivery tests download from a registry on loopback.
 bookclerk-plugin-catalog = { workspace = true, features = ["test-support"] }
+bookclerk-archive = { workspace = true, features = ["fixtures"] }
 # The on-demand storage tests drive a live local change feed.
 bookclerk-storage = { workspace = true, features = ["watch"] }
 bookclerk-node-proto.workspace = true

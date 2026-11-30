@@ -1,6 +1,6 @@
 # ADR: Notifications are routed by the host and sent by plugins
 
-- **Status:** Accepted; partly built (routing, delivery log, inbox, web API, the generic webhook provider, the SMTP email provider, and account mail's emailed invites, verified email, self-service password reset, recovery codes, and recovery by administrator approval or delay; no other providers yet). Amended 2026-11-23: the SMTP provider is a native Rust guest (decision 11). Amended 2026-11-23: account mail's send job mints each link's token when it sends, so no link is stored, sealed or erased; only the token's hash is kept (decision 5).
+- **Status:** Accepted; partly built (routing, delivery log, inbox, web API, the generic webhook provider, the SMTP email provider, and account mail's emailed invites, verified email, self-service password reset, recovery codes, and recovery by administrator approval or delay; no other providers yet). Amended 2026-11-23: the SMTP provider is a native Rust guest (decision 11); amended again 2026-11-29: it is a TypeScript workerd guest once more, now that the host runs TLS for workerd sockets (decision 11). Amended 2026-11-23: account mail's send job mints each link's token when it sends, so no link is stored, sealed or erased; only the token's hash is kept (decision 5).
 - **Date:** 2026-11-20
 - **Related:** [Event delivery model](event-delivery-model.md),
   [First-party identity](first-party-identity.md),
@@ -165,6 +165,26 @@ third-party binary.
     reaches the mail server through the same CONNECT tunnel, checked
     against the approved `server` setting, and does TLS itself with the
     Rust SDK's `http::start_tls`.
+
+    *Amendment (2026-11-29):* email over SMTP is a TypeScript workerd
+    guest again, as first decided. The SDK's `connect()` now runs
+    `startTls()` and `secureTransport: "on"`: the socket is a framed
+    tunnel and the launcher's egress relay runs TLS, verifying the
+    server's certificate for the dialed name against Mozilla's roots. The
+    guest keeps the native guest's sans-I/O session, reply parser, address
+    rules, deliverability readers and MIME writer, ported line for line
+    and checked against the native guest's answers (shared vectors and its
+    fuzz corpora) before the Rust code was removed. Its HTML is React
+    Email rendered with the edge renderer inside the isolate, from
+    components in a shared build-time library (`packages/email`,
+    `@bookclerk/email`) rather than a renderer plugin, so other email
+    providers can reuse them. Raw `connect()` is the right tool here
+    because SMTP needs a plaintext exchange before TLS and the guest owns
+    the protocol; the `SOCKETS` binding (host-brokered streams with
+    operator trust anchors) stays for integrations and ingress. The
+    deliverability checkers now go through `fetch` (`domains` grants)
+    instead of TLS over raw sockets, so an upgrade asks the operator to
+    approve those three hosts again.
 
 ## Consequences
 

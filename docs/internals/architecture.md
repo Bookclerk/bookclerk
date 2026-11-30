@@ -63,8 +63,8 @@ RPC) on stdio (native Cap'n Proto) or via `bookclerk-workerd` (script isolates
 keep `RpcTarget` stubs). Each guest is started by
 `bookclerk-jail`, which confines it to its own install directory (read-only),
 `$FILES_DIR/plugin-state/<PluginKey fs-id>/data`,
-`$FILES_DIR/plugin-state/<PluginKey fs-id>/tmp` (fetch scratch lives under that
-`tmp`),
+`$FILES_DIR/plugin-state/<PluginKey fs-id>/tmp` (its own scratch; fetched files
+stream back to the host, which writes them where no guest can reach),
 and — for the sqlite guest — file-level grants for `library.db` and its journal
 sidecars (never the files-dir parent / `master.key`). See [plugins.md](../plugins/README.md).
 Database backends are selected via `[database].plugin` (see [database.md](../server/database.md));
@@ -81,7 +81,7 @@ PostgreSQL 16+, or Cloudflare D1
 | Config / paths / logging | `bookclerk-config` |
 | Source trait + registry (host side) | `bookclerk-source` (re-exports `bookclerk-storefront`) |
 | Storefront guest types | `bookclerk-storefront` (DTOs, ABI conversions, listing helpers; no database, ORM, config or OpenAPI) |
-| Store adapters (plugins) | `bookclerk-plugins/optional/source-{audible,libro,chirp,graphicaudio}` (lib + guest bin; each links only the SDK, `bookclerk-storefront` and its own store crates, Audible adding `bookclerk-audible-catalog` and `bookclerk-mp4`, Libro.fm, Chirp and GraphicAudio adding `bookclerk-scan-delta`) |
+| Store adapters (plugins) | `bookclerk-plugins/optional/source-audible` (lib + guest bin; links only the SDK, `bookclerk-storefront`, `bookclerk-audible-catalog` and `bookclerk-mp4`); `source-chirp`, `source-libro` and `source-graphicaudio` are TypeScript workerd guests on the SDK's storefront helpers, HTML reader and `ScanDelta` |
 | Scan deltas for stores with no change feed (plugins) | `bookclerk-scan-delta` (fingerprints in the plugin's own `SCAN_STATE` database, read through a keyed reader; links only the SDK) |
 | ABS integration (plugin) | `bookclerk-plugins/optional/integration-audiobookshelf` (TypeScript workerd guest, no Cargo package; user watch and listening memory in its own `LISTENING_STATE` database) |
 | Clear-media packaging | `bookclerk-media` (remux / fixup / MP3; no DRM) |

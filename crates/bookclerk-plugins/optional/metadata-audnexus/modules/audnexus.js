@@ -18,7 +18,7 @@ export const DEFAULT_LIMIT = 1;
 export const MAX_LIMIT = 5;
 /** Most authors and most narrators copied into a record's credits. */
 export const MAX_PEOPLE = 20;
-/** Most genre and tag names copied into `categories`. */
+/** Most genre and tag labels copied into a record's `genres`. */
 export const MAX_GENRES = 24;
 /** Most chapters kept from one layout, nested ones included. */
 export const MAX_CHAPTERS = 2000;
@@ -200,37 +200,22 @@ function people(value) {
     return out;
 }
 /**
- * Joins names with `; `, keeping only the leading names that fit in
- * `MAX_TEXT` code units together.
- *
- * @param names - Names, each already within `MAX_TEXT`.
- * @returns The joined names, or `undefined` when there are none.
- */
-function joinCapped(names) {
-    let out = "";
-    for (const name of names) {
-        const next = out === "" ? name : `${out}; ${name}`;
-        if (next.length > MAX_TEXT)
-            break;
-        out = next;
-    }
-    return out === "" ? undefined : out;
-}
-/**
- * Genre and tag names, genres first, deduplicated and capped.
+ * Genre and tag labels, genres first, deduplicated and capped. Each is a
+ * one-piece label carrying Audible's category id (Audnexus's `asin`) as its
+ * source id; the host matches labels to the library's genres.
  *
  * @param value - Untrusted `genres` value.
- * @returns The names joined with `; `, or `undefined` when there are none.
+ * @returns The labels; empty when there are none.
  */
 function genres(value) {
     if (!Array.isArray(value))
-        return undefined;
+        return [];
     // A set and per-kind caps keep a huge list linear and bounded.
     const seen = new Set();
-    const genreNames = [];
-    const tagNames = [];
+    const genreLabels = [];
+    const tagLabels = [];
     for (const entry of value) {
-        if (genreNames.length >= MAX_GENRES)
+        if (genreLabels.length >= MAX_GENRES)
             break;
         const e = object(entry);
         const name = text(e?.name);
@@ -238,11 +223,15 @@ function genres(value) {
         if (name === undefined || (kind !== "genre" && kind !== "tag") || seen.has(name))
             continue;
         seen.add(name);
-        const bucket = kind === "genre" ? genreNames : tagNames;
+        const piece = { name };
+        const id = text(e?.asin);
+        if (id !== undefined)
+            piece.sourceId = id;
+        const bucket = kind === "genre" ? genreLabels : tagLabels;
         if (bucket.length < MAX_GENRES)
-            bucket.push(name);
+            bucket.push({ path: [piece] });
     }
-    return joinCapped([...genreNames, ...tagNames].slice(0, MAX_GENRES));
+    return [...genreLabels, ...tagLabels].slice(0, MAX_GENRES);
 }
 /**
  * One series entry from a `seriesPrimary` / `seriesSecondary` object.
@@ -315,6 +304,7 @@ export function recordFromBook(body, request) {
         identifiers,
         credits,
         seriesEntries,
+        genres: genres(b.genres),
     };
     const subtitle = text(b.subtitle);
     if (subtitle !== undefined && subtitle !== title)
@@ -334,9 +324,6 @@ export function recordFromBook(body, request) {
     const released = text(b.releaseDate);
     if (released !== undefined && /^\d{4}-\d{2}-\d{2}/.test(released))
         record.publishedAt = released.slice(0, 10);
-    const categories = genres(b.genres);
-    if (categories !== undefined)
-        record.categories = categories;
     const language = text(b.language);
     if (language !== undefined)
         record.language = language.toLowerCase();

@@ -111,20 +111,22 @@ def http(
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RUST_STR_CONST_RE = re.compile(
-    r'^\s*(?:pub(?:\([^)]*\))?\s+)?const\s+(?P<name>[A-Z0-9_]+)\s*:\s*&str\s*=\s*"(?P<value>[^"]*)"\s*;',
+# A string constant in a Rust client (`pub const NAME: &str = "...";`) or a
+# TypeScript one (`export const NAME = "...";`).
+CLIENT_STR_CONST_RE = re.compile(
+    r'^\s*(?:pub(?:\([^)]*\))?\s+|export\s+)?const\s+(?P<name>[A-Z0-9_]+)\s*(?::\s*&str\s*)?=\s*"(?P<value>[^"]*)"\s*;',
     re.MULTILINE,
 )
 
 
-def rust_consts(relative: str) -> dict[str, str]:
-    """Return the `&str` constants declared in a Rust client file.
+def client_consts(relative: str) -> dict[str, str]:
+    """Return the string constants declared in a Rust or TypeScript client file.
 
     Probes read endpoints from the client instead of repeating them, so a run
     after `apply_apk_updates.py` exercises exactly what the client will call.
     """
     text = (ROOT / relative).read_text(encoding="utf-8")
-    return {m.group("name"): m.group("value") for m in RUST_STR_CONST_RE.finditer(text)}
+    return {m.group("name"): m.group("value") for m in CLIENT_STR_CONST_RE.finditer(text)}
 
 
 def json_or_text(raw: bytes) -> Any:
@@ -163,7 +165,7 @@ def probe_librivox(report: Report) -> None:
 
 
 def probe_graphicaudio(report: Report) -> None:
-    consts = rust_consts("crates/bookclerk-plugins/optional/source-graphicaudio/src/client.rs")
+    consts = client_consts("crates/bookclerk-plugins/optional/source-graphicaudio/src/client.ts")
     base = consts["DEFAULT_BASE_URL"].rstrip("/")
     login_url = base + consts["LOGIN_PATH"]
     products_url = base + consts["PRODUCTS_PATH"]
@@ -342,7 +344,7 @@ def probe_graphicaudio(report: Report) -> None:
 
 
 def probe_chirp(report: Report) -> None:
-    gql = rust_consts("crates/bookclerk-plugins/optional/source-chirp/src/client.rs")[
+    gql = client_consts("crates/bookclerk-plugins/optional/source-chirp/src/client.ts")[
         "DEFAULT_GRAPHQL_URL"
     ]
     status, _, body = http(

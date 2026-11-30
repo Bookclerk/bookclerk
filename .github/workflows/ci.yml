@@ -59,7 +59,7 @@ env:
   # its own; test_ci_contract.py fails until they match the planner
   # (docs/contributing/ci.md#caches).
   CI_BUILD_PLAN_LINT: "f0db76a66f23e946"
-  CI_BUILD_PLAN_DEBUG: "ccbf610d819d6ea5"
+  CI_BUILD_PLAN_DEBUG: "83f4f28cde6db81a"
   CI_BUILD_PLAN_RELEASE: "065d3a2b38c07a3a"
   # A failing test's panic prints its backtrace. Library backtraces stay off:
   # with RUST_BACKTRACE alone, every error built by an error library such as
@@ -444,23 +444,25 @@ jobs:
             crates/bookclerk-plugins/optional/metadata-audnexus/package-lock.json
             crates/bookclerk-plugins/optional/metadata-files/package-lock.json
             crates/bookclerk-plugins/optional/metadata-openlibrary/package-lock.json
+            crates/bookclerk-plugins/optional/notifier-email/package-lock.json
             crates/bookclerk-plugins/optional/notifier-webhook/package-lock.json
+            crates/bookclerk-plugins/optional/source-chirp/package-lock.json
+            crates/bookclerk-plugins/optional/source-graphicaudio/package-lock.json
+            crates/bookclerk-plugins/optional/source-libro/package-lock.json
 
       # The Python SDK check and its API docs install from
       # packages/plugin-sdk-python/uv.lock. No uv cache: nothing from an
       # unpublished OSV remediation bump may be saved.
       - name: Install uv
         if: needs.plan.outputs.check_needs_uv == 'true'
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version-file: .tool-versions
           enable-cache: false
 
       - name: Install capnproto
         if: needs.plan.outputs.check_needs_cargo == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       # Build-only main push: the dependency cache key covers Cargo.lock, the
       # manifests, the toolchain and the CI env, not this repository's
@@ -636,20 +638,18 @@ jobs:
         run: python3 scripts/tool_versions.py prune-rust
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
       - name: Install cargo-llvm-cov
         if: env.CI_BUILD_ONLY != 'true'
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov@0.9.1
 
       - name: Install capnproto
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       # A full-suite coverage build plus a partial cache restore once ran
       # merge groups out of space on runners with about 20 GiB free. Drop the
@@ -828,7 +828,7 @@ jobs:
         run: python scripts/tool_versions.py prune-rust
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -961,9 +961,7 @@ jobs:
         run: python3 scripts/tool_versions.py prune-rust
 
       - name: Install capnproto
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -1056,9 +1054,7 @@ jobs:
           cache-dependency-path: ui/package-lock.json
 
       - name: Install capnproto
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       # Build-only main push: the dependency cache key covers Cargo.lock, the
       # manifests, the toolchain and the CI env, not this repository's
@@ -1291,9 +1287,7 @@ jobs:
 
       - name: Install capnproto (Linux)
         if: runner.os == 'Linux' && env.CI_SAVED_CACHE_CURRENT != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       # FFmpeg's `configure` for the media worker's decoders runs under the
       # runner's MSYS2, which has no `make` until it is added
@@ -1667,9 +1661,7 @@ jobs:
         run: python3 scripts/tool_versions.py prune-rust
 
       - name: Install capnproto
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
+        uses: ./.github/actions/install-capnproto
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

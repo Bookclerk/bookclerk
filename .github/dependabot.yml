@@ -119,8 +119,10 @@ updates:
     cooldown:
       default-days: 7
 
-  # Type-check and test tooling of the first-party workerd guests; their
-  # shipped modules/ import nothing from npm.
+  # Type-check, build and test tooling of the first-party workerd guests.
+  # Their shipped modules/ import nothing from npm at run time; the email
+  # guest's bundle carries React and React Email, so an update to those
+  # needs `npm run build` there before the modules drift check passes.
   - package-ecosystem: npm
     directories:
       - "/crates/bookclerk-plugins/optional/destination-b2"
@@ -133,7 +135,11 @@ updates:
       - "/crates/bookclerk-plugins/optional/metadata-audnexus"
       - "/crates/bookclerk-plugins/optional/metadata-files"
       - "/crates/bookclerk-plugins/optional/metadata-openlibrary"
+      - "/crates/bookclerk-plugins/optional/notifier-email"
       - "/crates/bookclerk-plugins/optional/notifier-webhook"
+      - "/crates/bookclerk-plugins/optional/source-chirp"
+      - "/crates/bookclerk-plugins/optional/source-graphicaudio"
+      - "/crates/bookclerk-plugins/optional/source-libro"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

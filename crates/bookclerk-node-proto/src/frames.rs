@@ -702,6 +702,24 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sealed: Option<String>,
     },
+    /// Branch → library: which of the single-keeper accounts this branch
+    /// keeps for the library the library wants refreshed now (one of its
+    /// own guest calls found the sign-in expired and was told not to
+    /// refresh it there). Answered with [`Body::AccountsRefreshWanted`] or
+    /// `error`.
+    #[serde(rename = "accounts.refresh_requests")]
+    AccountsRefreshRequests {},
+    /// Library → branch: the accounts asked for by
+    /// [`Body::AccountsRefreshRequests`], oldest request first, at most
+    /// [`crate::MAX_REFRESH_WANTED`] (checked by
+    /// [`crate::refresh_wanted_problem`]). The branch refreshes each one it
+    /// keeps there and pushes the result (`accounts.update`), which clears
+    /// the request.
+    #[serde(rename = "accounts.refresh_wanted")]
+    AccountsRefreshWanted {
+        /// The accounts to refresh.
+        accounts: Vec<crate::KeptAccountRef>,
+    },
     /// Branch → library: send the catalog questions waiting for this
     /// branch (see [`crate::LookupWork`]). Answered with
     /// [`Body::CatalogAsk`], or `error {code: "refused"}` when the node is

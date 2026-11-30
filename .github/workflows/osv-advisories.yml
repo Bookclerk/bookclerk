@@ -74,7 +74,7 @@ jobs:
 
       - name: Mint alert-read token
         id: read
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
@@ -194,12 +194,14 @@ jobs:
           # installs them on the first cargo call, racing parallel calls.
           components: rustfmt, clippy
 
+      - name: Install capnproto
+        if: needs.fetch.outputs.call-analysis == 'true'
+        uses: ./.github/actions/install-capnproto
+
       - name: Prepare the call-analysis build
         if: needs.fetch.outputs.call-analysis == 'true'
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto
           # Fat-LTO builds with debug info of every shipped binary need more
           # disk than the runner leaves free.
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
@@ -249,7 +251,7 @@ jobs:
 
       - name: Mint advisory token
         id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}

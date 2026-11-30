@@ -1,8 +1,8 @@
-//! Receive host-passed work paths for fetch and (legacy) upload helpers.
+//! Receive a host-passed file path for the legacy upload helper.
 //!
-//! Audience: source plugin authors implementing `fetch_title`. Prefer
-//! [`FetchWorkDir::open`] so a guest writes into the `cache_dir` the host put
-//! on the RPC (a subdirectory of the guest's jail `TMPDIR`).
+//! Audience: destination plugin authors with a path-based `putFile`. Fetches
+//! do not use paths: `fetch_title` returns streamed file bodies (see
+//! [`crate::fetch`]).
 //!
 //! [`crate::PLUGIN_FD_CHANNEL_ENV`] is **not** set by current hosts. If it is
 //! set, these helpers still block on `recvmsg` for a future native SCM_RIGHTS
@@ -19,89 +19,10 @@ use crate::error::{Result, SdkError};
 use crate::pass_fd::PLUGIN_FD_CHANNEL_ENV;
 #[cfg(unix)]
 use crate::pass_fd::{fd_proc_path, recv_passed_fd};
-use crate::protocol::FetchTitleParams;
-
-/// An open fetch work directory received from the host for one `fetchTitle` call.
-///
-/// Holds the descriptor open for its lifetime so `/proc/self/fd/N` (or
-/// `/dev/fd/N`) stays valid for the duration of the call. When the side channel
-/// is not armed, falls back to the `cache_dir` field on
-/// [`FetchTitleParams`] from the RPC params (absolute path string the host
-/// already prepared inside the guest jail).
-pub struct FetchWorkDir {
-    #[cfg(unix)]
-    /// Kept open so `/proc/self/fd/N` stays valid for the `fetchTitle` call.
-    _fd: Option<std::os::fd::OwnedFd>,
-    /// Absolute work directory (FD proc path, or `cache_dir` from RPC params).
-    path: PathBuf,
-}
-
-impl FetchWorkDir {
-    /// Resolves the directory a `fetchTitle` call should write downloaded audio into.
-    ///
-    /// Uses the `cache_dir` field on `params` (hosts pass a jail-granted
-    /// directory under the guest `TMPDIR`). When [`PLUGIN_FD_CHANNEL_ENV`] is
-    /// set, receives one SCM_RIGHTS directory FD instead — hosts do not set
-    /// this env; do not arm it without a matching host send.
-    ///
-    /// # Arguments
-    ///
-    /// * `params` - Host `fetchTitle` params; `cache_dir` is the work directory
-    ///   unless the unused FD side channel is armed.
-    ///
-    /// # Returns
-    ///
-    /// A [`FetchWorkDir`] whose [`Self::path`] is valid for the rest of the RPC.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SdkError`] when the side channel env is set but
-    /// [`recv_passed_fd`] fails, or when FD → path mapping fails on this OS.
-    pub fn open(params: &FetchTitleParams) -> Result<Self> {
-        if std::env::var(PLUGIN_FD_CHANNEL_ENV).is_ok() {
-            #[cfg(unix)]
-            {
-                let fd = recv_passed_fd()?;
-                return owned_fd_path(fd).map(|(owned, path)| Self {
-                    _fd: Some(owned),
-                    path,
-                });
-            }
-            #[cfg(not(unix))]
-            {
-                return Err(SdkError::message(
-                    "descriptor side channel is not supported on this platform",
-                ));
-            }
-        }
-        Ok(Self {
-            #[cfg(unix)]
-            _fd: None,
-            path: PathBuf::from(&params.cache_dir),
-        })
-    }
-
-    /// Absolute filesystem path of the fetch work directory.
-    ///
-    /// On Unix with a passed FD this is typically `/proc/self/fd/N` (Linux) or
-    /// `/dev/fd/N` (macOS/BSD). Keep `self` alive while writing under this path.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Deref for FetchWorkDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.path
-    }
-}
 
 /// An open upload file received from the host for one `putFile` call.
 ///
-/// Same FD-lifetime rules as [`FetchWorkDir`]: keep the value alive while
+/// Keep the value alive while
 /// reading the path so the `/proc/self/fd/N` symlink remains valid.
 pub struct UploadFile {
     #[cfg(unix)]
@@ -180,25 +101,6 @@ impl Deref for UploadFile {
     fn deref(&self) -> &Self::Target {
         &self.path
     }
-}
-
-/// Resolves the directory a `fetchTitle` call should write into.
-///
-/// Thin wrapper around [`FetchWorkDir::open`].
-///
-/// # Arguments
-///
-/// * `params` - Host `fetchTitle` params (see [`FetchWorkDir::open`]).
-///
-/// # Returns
-///
-/// Open work directory for this RPC.
-///
-/// # Errors
-///
-/// Propagates [`FetchWorkDir::open`] failures.
-pub fn fetch_work_dir(params: &FetchTitleParams) -> Result<FetchWorkDir> {
-    FetchWorkDir::open(params)
 }
 
 /// Resolves the local file path for a `putFile` call.

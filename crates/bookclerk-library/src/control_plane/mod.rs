@@ -240,8 +240,9 @@ pub use job_routing::{
 };
 pub use keeper::{
     adopt_library_sign_in, apply_keeper_update, confirmed_keeping_branch, keeper_reconcile,
-    keeping_branch, keeps_for_link, kept_shares, record_pushed_revision, sign_in_revision,
-    still_as_received, KeeperUpdate, KeptShare, SignIn,
+    keeping_branch, keeps_for_link, kept_shares, record_pushed_revision, refreshes_wanted_from,
+    request_keeper_refresh, sign_in_revision, still_as_received, KeeperUpdate, KeptShare,
+    RefreshWanted, SignIn,
 };
 pub use leases::{
     acquire_lease, acquire_lease_on, list_leases, load_lease, load_lease_on, release_lease,
