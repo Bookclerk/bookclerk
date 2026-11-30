@@ -46056,7 +46056,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Most recoveries to return (default 100). A value below 1 counts as\n1 and one above 100 as 100; the database may return fewer.",
+            "description": "Most recoveries to return (default 100). 0 counts as 1 and a\nvalue above 100 as 100; the database may return fewer.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -46073,6 +46073,17 @@
                 "schema": {
                   "$ref": "#/components/schemas/PendingRecoveryPage"
                 }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is malformed: `after` or `limit` is not a non-negative integer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize query string: invalid digit found in string"
               }
             }
           },
@@ -46216,6 +46227,17 @@
                 "schema": {
                   "$ref": "#/components/schemas/RecoveryApproved"
                 }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is malformed: `started_at` is missing or not an RFC 3339 time.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize query string: missing field `started_at`"
               }
             }
           },
@@ -46384,6 +46406,17 @@
         "responses": {
           "204": {
             "description": "The recovery was refused."
+          },
+          "400": {
+            "description": "The query is malformed: `started_at` is missing or not an RFC 3339 time.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize query string: missing field `started_at`"
+              }
+            }
           },
           "401": {
             "description": "The caller is not signed in.",
@@ -69484,7 +69517,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When it becomes due to complete on its own. From then on a sweep\n(they run every minute, up to 100 due recoveries each) may\ncomplete it, while the account is enabled and still has the\nverified address the recovery started from; it may stay pending\nafter this time. `null` while only an approval completes it,\nincluding when the account changed role since the recovery\nstarted: its wait was computed for the old role, so it then waits\nfor an approval.",
+            "description": "When it becomes due to complete on its own. From then on a sweep\n(they run every minute, up to 100 due recoveries each) may\ncomplete it, while the account is enabled and still has the\nverified address the recovery started from; it may stay pending\nafter this time. `null` while only an approval completes it,\nincluding while the account's current role differs from the role\nthe recovery started as, whose wait this is; should the account\nreturn to that role, the wait applies again.",
             "example": "2026-11-29T09:30:00Z"
           },
           "actionable": {
@@ -69498,7 +69531,8 @@
         "type": "object",
         "description": "One page of pending recoveries.",
         "required": [
-          "recoveries"
+          "recoveries",
+          "next_after"
         ],
         "properties": {
           "recoveries": {
@@ -74201,7 +74235,7 @@
           "revoked_sessions": {
             "type": "integer",
             "format": "int64",
-            "description": "How many of the account's browser (portal) sessions were signed\nout. Elevated sessions and OpenID tokens are revoked too but not\ncounted.",
+            "description": "How many of the account's portal sessions were signed out:\nbrowser, clerk and player sessions alike. Elevated sessions and\nOpenID tokens are revoked too but not counted.",
             "example": 2,
             "minimum": 0
           }

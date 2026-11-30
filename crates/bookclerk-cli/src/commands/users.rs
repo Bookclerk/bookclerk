@@ -499,8 +499,9 @@ async fn run_recovery(
                 .await?
             else {
                 anyhow::bail!(
-                    "the recovery of user {} can no longer complete: the account is disabled \
-                     or no longer has the address it started from; refuse it instead",
+                    "the recovery of user {} was not completed: it was cancelled or started \
+                     again meanwhile, or the account is disabled, changed role or no longer has \
+                     the address it started from; list the recoveries again before acting",
                     user.id
                 );
             };

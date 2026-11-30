@@ -3040,6 +3040,12 @@ pub(crate) async fn issue_portal_session(
         .ensure_local_portal_identity(user.id, user.display_name.as_deref())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // A successful sign-in shows the patron still has the account, so it
+    // cancels a recovery someone started for it, before the session is
+    // issued: a sign-in that cannot cancel it fails.
+    crate::recovery::cancel_on_sign_in(library, user.id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let session_raw = Uuid::new_v4().to_string();
     let ttl_hours = {
         let cfg = state.config.read().await;
@@ -3059,9 +3065,6 @@ pub(crate) async fn issue_portal_session(
     let _ = library
         .insert_security_audit_event(&format!("user:{}", user.id), audit_action, None)
         .await;
-    // A successful sign-in shows the patron still has the account, so it
-    // cancels a recovery someone started for it.
-    crate::recovery::cancel_on_sign_in(library, user.id).await;
     let flags = {
         let cfg = state.config.read().await;
         session_cookie_flags(cfg.integrations.effective_public_origin())

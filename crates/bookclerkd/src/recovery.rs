@@ -134,9 +134,9 @@ pub(crate) struct PendingRecovery {
     /// complete it, while the account is enabled and still has the
     /// verified address the recovery started from; it may stay pending
     /// after this time. `null` while only an approval completes it,
-    /// including when the account changed role since the recovery
-    /// started: its wait was computed for the old role, so it then waits
-    /// for an approval.
+    /// including while the account's current role differs from the role
+    /// the recovery started as, whose wait this is; should the account
+    /// return to that role, the wait applies again.
     #[schema(example = "2026-11-29T09:30:00Z")]
     completes_at: Option<DateTime<Utc>>,
     /// Whether the caller may approve or refuse it: the provisioning rules
@@ -158,7 +158,7 @@ pub(crate) struct PendingRecoveryPage {
     /// found nothing more. Keep asking until it is `null`: a page may be
     /// empty with a cursor, and a page shorter than `limit` does not mean
     /// the list ended, since the database may cap a page.
-    #[schema(example = 7)]
+    #[schema(required = true, example = 7)]
     next_after: Option<i64>,
 }
 
@@ -168,8 +168,8 @@ pub(crate) struct PendingRecoveryPage {
 pub(crate) struct RecoveryPageQuery {
     /// The `next_after` of the previous page; omit for the first.
     after: Option<i64>,
-    /// Most recoveries to return (default 100). A value below 1 counts as
-    /// 1 and one above 100 as 100; the database may return fewer.
+    /// Most recoveries to return (default 100). 0 counts as 1 and a
+    /// value above 100 as 100; the database may return fewer.
     limit: Option<u64>,
 }
 
@@ -188,9 +188,9 @@ pub(crate) struct RecoveryApproved {
     /// Always true.
     #[schema(example = true)]
     ok: bool,
-    /// How many of the account's browser (portal) sessions were signed
-    /// out. Elevated sessions and OpenID tokens are revoked too but not
-    /// counted.
+    /// How many of the account's portal sessions were signed out:
+    /// browser, clerk and player sessions alike. Elevated sessions and
+    /// OpenID tokens are revoked too but not counted.
     #[schema(example = 2)]
     revoked_sessions: u64,
 }
@@ -353,16 +353,9 @@ async fn queue_owner_alerts(
     library: &LibraryStore,
     request: &RecoveryRequest,
 ) -> bool {
-    let role = match library.get_user(request.user_id).await {
-        Ok(Some(user)) => user.role,
-        // The account is gone; its recovery goes with it.
-        Ok(None) => return true,
-        Err(err) => {
-            warn!(user_id = request.user_id, error = %err, "could not read a recovering user");
-            return false;
-        }
-    };
-    if role == UserRole::Member {
+    // Whether the recovery owes alerts follows the role it started as, so
+    // a role change before a retry does not drop them.
+    if request.started_as == UserRole::Member {
         return true;
     }
     let mut sent = true;
@@ -430,23 +423,26 @@ async fn completed(state: &AppState, library: &LibraryStore, user_id: i64, addre
     }
 }
 
-/// Cancels the user's pending recovery after a successful sign-in; a
-/// failure is logged, since the sign-in itself succeeded.
-pub(crate) async fn cancel_on_sign_in(library: &LibraryStore, user_id: i64) {
-    match library.recovery_request(user_id).await {
-        Ok(None) => {}
-        Ok(Some(_)) => {
-            if let Err(err) = library
-                .cancel_recovery(user_id, &format!("user:{user_id}"), RecoveryCancel::SignIn)
-                .await
-            {
+/// Cancels the user's pending recovery for a sign-in, before its session
+/// is issued.
+///
+/// # Errors
+///
+/// An error when the recovery could not be read or cancelled; the
+/// sign-in then fails, so a sign-in never leaves a recovery pending.
+pub(crate) async fn cancel_on_sign_in(
+    library: &LibraryStore,
+    user_id: i64,
+) -> bookclerk_library::Result<()> {
+    if library.recovery_request(user_id).await?.is_some() {
+        library
+            .cancel_recovery(user_id, &format!("user:{user_id}"), RecoveryCancel::SignIn)
+            .await
+            .inspect_err(|err| {
                 warn!(user_id, error = %err, "a sign-in could not cancel a pending recovery");
-            }
-        }
-        Err(err) => {
-            warn!(user_id, error = %err, "a sign-in could not read a pending recovery");
-        }
+            })?;
     }
+    Ok(())
 }
 
 /// One pass of the recovery sweep, run with the notification sweep:
@@ -604,6 +600,7 @@ fn no_recovery() -> Response {
     params(RecoveryPageQuery),
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
+        (status = 400, description = "The query is malformed: `after` or `limit` is not a non-negative integer.", body = String, content_type = "text/plain", example = json!("Failed to deserialize query string: invalid digit found in string")),
         (status = 200, description = "One page of pending recoveries.", body = PendingRecoveryPage),
         (status = 401, description = "The caller is not signed in.", body = crate::http_error::ErrorJson),
         (status = 403, description = "The caller is a Member.", body = crate::http_error::ErrorJson),
@@ -671,6 +668,7 @@ pub(crate) async fn get_recoveries(
     params(("id" = i64, Path, description = "User id."), RecoveryReviewQuery),
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
+        (status = 400, description = "The query is malformed: `started_at` is missing or not an RFC 3339 time.", body = String, content_type = "text/plain", example = json!("Failed to deserialize query string: missing field `started_at`")),
         (status = 200, description = "The recovery completed.", body = RecoveryApproved),
         (status = 401, description = "The caller is not signed in.", body = crate::http_error::ErrorJson),
         (status = 403, description = "The caller may not approve this user's recovery.", body = crate::http_error::ErrorJson),
@@ -749,6 +747,7 @@ pub(crate) async fn post_recovery_approve(
     params(("id" = i64, Path, description = "User id."), RecoveryReviewQuery),
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
+        (status = 400, description = "The query is malformed: `started_at` is missing or not an RFC 3339 time.", body = String, content_type = "text/plain", example = json!("Failed to deserialize query string: missing field `started_at`")),
         (status = 204, description = "The recovery was refused."),
         (status = 401, description = "The caller is not signed in.", body = crate::http_error::ErrorJson),
         (status = 403, description = "The caller may not refuse this user's recovery.", body = crate::http_error::ErrorJson),
