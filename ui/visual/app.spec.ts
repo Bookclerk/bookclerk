@@ -80,6 +80,20 @@ const PAGES: AppPage[] = [
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
+  {
+    name: "book-details-store-genres",
+    viewer: "owner",
+    path: "/library",
+    prepare: async (page) => {
+      await page
+        .getByRole("button", { name: /Moby-Dick/ })
+        .first()
+        .click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText("What the stores say").click();
+      await expect(dialog.locator("details[open]")).toContainText("Sea Stories");
+    },
+  },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
   { name: "accounts", viewer: "owner", path: "/accounts" },
   { name: "status", viewer: "owner", path: "/library-status" },

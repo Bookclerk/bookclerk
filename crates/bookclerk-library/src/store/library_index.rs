@@ -200,7 +200,7 @@ pub fn facet_key(value: &str) -> String {
 /// the value when it carries any of them.
 ///
 /// A genre value is read as a vocabulary concept, by id or by label
-/// ("Epic fantasy" and `epic-fantasy` both key `epic-fantasy`), since the
+/// ("Epic Fantasy" and `epic-fantasy` both key `epic-fantasy`), since the
 /// index keys genres by concept id. A value that is neither is matched as a
 /// store label would be (aliases and codes included), so a scope rule saved
 /// with a store's word keeps its meaning: "Kids" keys `children`, a
@@ -2281,7 +2281,7 @@ mod tests {
         ]);
         let keys: Vec<&str> = values.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["epic-fantasy", "fantasy"]);
-        assert_eq!(values[0].1, "Epic fantasy");
+        assert_eq!(values[0].1, "Epic Fantasy");
         assert!(genre_facet_values([None::<&str>].into_iter().flatten()).is_empty());
         assert_eq!(
             facet_filter_keys(WorkFacet::Genre, "Epic Fantasy"),

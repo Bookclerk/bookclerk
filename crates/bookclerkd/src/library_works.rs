@@ -620,7 +620,7 @@ pub(crate) struct WorkGenreJson {
     #[schema(example = "epic-fantasy")]
     id: String,
     /// The concept's name.
-    #[schema(example = "Epic fantasy")]
+    #[schema(example = "Epic Fantasy")]
     label: String,
     /// The vocabulary facet the concept belongs to.
     facet: GenreFacetJson,

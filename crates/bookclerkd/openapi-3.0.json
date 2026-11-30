@@ -80551,7 +80551,7 @@
           "label": {
             "type": "string",
             "description": "The concept's name.",
-            "example": "Epic fantasy"
+            "example": "Epic Fantasy"
           },
           "facet": {
             "allOf": [

@@ -638,10 +638,16 @@ function workDetail(id: string) {
     },
     can_edit_state: true,
     genres: [
-      { id: "literary-fiction", label: "Literary fiction", facet: "genre" },
+      { id: "literary-fiction", label: "Literary Fiction", facet: "genre" },
       { id: "classics", label: "Classics", facet: "form" },
     ],
-    store_genres: [{ plugin_key: b.store, labels: ["Literature & Fiction > Classics"] }],
+    store_genres: [
+      {
+        plugin_key: b.store,
+        labels: ["Literature & Fiction > Classics", "Literature & Fiction > Literary Fiction"],
+      },
+      { plugin_key: null, labels: ["Fiction", "Sea Stories"] },
+    ],
   };
 }
 

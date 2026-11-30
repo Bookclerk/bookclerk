@@ -15,7 +15,7 @@ impl Vocabulary {
     /// Each path is matched on its own first. A one-piece path nothing
     /// matched is then tried again with the concepts the record's other
     /// paths matched as context, so a flat "Epic" beside "Fantasy" (a store
-    /// that sends a ladder as separate tags) finds Epic fantasy. Concepts
+    /// that sends a ladder as separate tags) finds Epic Fantasy. Concepts
     /// another resolved concept sits below are left out.
     ///
     /// # Arguments
@@ -99,7 +99,7 @@ impl Vocabulary {
     /// # Arguments
     ///
     /// * `value` - A concept id, or a concept's label in any case and
-    ///   punctuation ("Epic fantasy", "epic-fantasy").
+    ///   punctuation ("Epic Fantasy", "epic-fantasy").
     ///
     /// # Returns
     ///
@@ -124,7 +124,7 @@ impl Vocabulary {
     /// or label; else whatever the value matches as a flat store label
     /// (aliases, codes and composite labels, which name several); else
     /// every concept the value names under some ancestor ("Epic" names
-    /// Epic fantasy, since a store says it under "Fantasy").
+    /// Epic Fantasy, since a store says it under "Fantasy").
     ///
     /// # Arguments
     ///

@@ -589,7 +589,7 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
         }],
         genres: vec![WorkGenre {
             id: "epic-fantasy".into(),
-            label: "Epic fantasy".into(),
+            label: "Epic Fantasy".into(),
             facet: "genre",
         }],
         store_genres: vec![StoreGenres {

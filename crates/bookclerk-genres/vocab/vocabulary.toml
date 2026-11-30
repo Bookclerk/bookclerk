@@ -3,9 +3,10 @@
 #
 # Each concept has a stable `id`, a `facet` (genre, audience, form, theme),
 # at most one `parent` in the same facet (genre trees are at most three
-# levels deep), an English `label`, the Thema codes it stands for (`thema`,
-# matched by prefix: a code under one listed here maps here unless a deeper
-# concept lists it), `aliases` (labels that name it wherever they appear) and
+# levels deep), an English `label` in Title Case ("Science Fiction", with
+# short joining words such as "and" or "of" lowercase), the Thema codes it
+# stands for (`thema`, matched by prefix: a code under one listed here maps
+# here unless a deeper concept lists it), `aliases` (labels that name it wherever they appear) and
 # `local_aliases` (labels that name it only under a label that matched its
 # parent, such as "Epic" under "Fantasy").
 #
@@ -72,7 +73,7 @@ aliases = ["adult", "adults"]
 [[concept]]
 id = "short-stories"
 facet = "form"
-label = "Short stories"
+label = "Short Stories"
 thema = ["FYB", "YFU"]
 aliases = ["short stories", "short story", "flash fiction"]
 
@@ -99,14 +100,14 @@ aliases = ["dramatized", "dramatised", "dramatization", "dramatisation", "audio 
 [[concept]]
 id = "graphic-novel"
 facet = "form"
-label = "Graphic novel"
+label = "Graphic Novel"
 thema = ["X"]
 aliases = ["graphic novels", "graphic novel", "comics", "comics & graphic novels", "manga"]
 
 [[concept]]
 id = "light-novel"
 facet = "form"
-label = "Light novel"
+label = "Light Novel"
 thema = ["FYS", "YFZS"]
 aliases = ["light novel", "light novels", "ranobe"]
 
@@ -120,14 +121,14 @@ aliases = ["classics", "classic", "classic fiction", "literary classics"]
 [[concept]]
 id = "epistolary"
 facet = "form"
-label = "Letters and diaries"
+label = "Letters and Diaries"
 thema = ["FYD", "YFZD", "DND"]
 aliases = ["epistolary", "epistolary fiction", "diaries & letters", "letters & diaries"]
 
 [[concept]]
 id = "translated"
 facet = "form"
-label = "In translation"
+label = "In Translation"
 thema = ["FYT", "YFZT"]
 aliases = ["fiction in translation", "translated fiction", "literature in translation"]
 
@@ -140,7 +141,7 @@ aliases = ["podcast", "podcasts", "podcast fiction"]
 [[concept]]
 id = "lectures"
 facet = "form"
-label = "Lectures and courses"
+label = "Lectures and Courses"
 aliases = ["lectures", "courses", "the great courses", "great courses", "education & learning"]
 
 [[concept]]
@@ -162,69 +163,69 @@ aliases = ["lgbtq+", "lgbtq", "lgbt", "lgbtqia+", "lgbt+", "queer", "gay", "lesb
 [[concept]]
 id = "coming-of-age"
 facet = "theme"
-label = "Coming of age"
+label = "Coming of Age"
 thema = ["FXB"]
 aliases = ["coming of age"]
 
 [[concept]]
 id = "found-family"
 facet = "theme"
-label = "Found family"
+label = "Found Family"
 aliases = ["found family", "found families"]
 
 [[concept]]
 id = "enemies-to-lovers"
 facet = "theme"
-label = "Enemies to lovers"
+label = "Enemies to Lovers"
 thema = ["FRLE"]
 aliases = ["enemies to lovers", "enemies-to-lovers"]
 
 [[concept]]
 id = "friends-to-lovers"
 facet = "theme"
-label = "Friends to lovers"
+label = "Friends to Lovers"
 thema = ["FRLC"]
 aliases = ["friends to lovers", "friends-to-lovers"]
 
 [[concept]]
 id = "fake-relationship"
 facet = "theme"
-label = "Fake relationship"
+label = "Fake Relationship"
 thema = ["FRLF"]
 aliases = ["fake relationship", "fake dating", "pretend relationship"]
 
 [[concept]]
 id = "second-chance"
 facet = "theme"
-label = "Second chance"
+label = "Second Chance"
 thema = ["FRLG"]
 aliases = ["second chance", "second chance romance"]
 
 [[concept]]
 id = "forced-proximity"
 facet = "theme"
-label = "Forced proximity"
+label = "Forced Proximity"
 thema = ["FRLH"]
 aliases = ["forced proximity"]
 
 [[concept]]
 id = "love-triangle"
 facet = "theme"
-label = "Love triangle"
+label = "Love Triangle"
 thema = ["FRK"]
 aliases = ["love triangle", "love triangles"]
 
 [[concept]]
 id = "fated-mates"
 facet = "theme"
-label = "Fated mates"
+label = "Fated Mates"
 thema = ["FRY"]
 aliases = ["fated mates", "fated love"]
 
 [[concept]]
 id = "time-travel"
 facet = "theme"
-label = "Time travel"
+label = "Time Travel"
 thema = ["FLG", "FRU"]
 aliases = ["time travel", "time slip"]
 
@@ -245,7 +246,7 @@ aliases = ["animals", "animal stories", "nature & animals", "animals & nature", 
 [[concept]]
 id = "school"
 facet = "theme"
-label = "School and academia"
+label = "School and Academia"
 thema = ["FXH", "YFS", "FBAF"]
 aliases = ["school", "school stories", "dark academia", "college", "campus"]
 
@@ -259,28 +260,28 @@ aliases = ["family", "family life", "family saga", "family sagas", "domestic fic
 [[concept]]
 id = "grief"
 facet = "theme"
-label = "Death and grief"
+label = "Death and Grief"
 thema = ["FXL"]
 aliases = ["death & grief", "grief", "death, grief & loss", "grief & loss"]
 
 [[concept]]
 id = "mental-health"
 facet = "theme"
-label = "Mental health"
+label = "Mental Health"
 thema = ["FXM", "VFJ"]
 aliases = ["mental health", "psychological fiction"]
 
 [[concept]]
 id = "identity"
 facet = "theme"
-label = "Identity and belonging"
+label = "Identity and Belonging"
 thema = ["FXN", "FXT", "JBSL"]
 aliases = ["identity", "multicultural", "cultural heritage", "diversity"]
 
 [[concept]]
 id = "climate"
 facet = "theme"
-label = "Climate and nature"
+label = "Climate and Nature"
 thema = ["FXE", "FKN"]
 aliases = ["climate fiction", "cli-fi", "environmental fiction", "eco-fiction"]
 
@@ -301,14 +302,14 @@ aliases = ["retellings", "retelling", "fairy tale retellings", "myth retellings"
 [[concept]]
 id = "based-on-true-story"
 facet = "theme"
-label = "Based on a true story"
+label = "Based on a True Story"
 thema = ["FYP", "YFY"]
 aliases = ["based on a true story", "inspired by true events"]
 
 [[concept]]
 id = "games"
 facet = "theme"
-label = "Games and gaming"
+label = "Games and Gaming"
 thema = ["WDHW", "WDM"]
 aliases = ["gaming", "video games", "games"]
 
@@ -350,7 +351,7 @@ aliases = ["gothic", "gothic fiction"]
 [[concept]]
 id = "multiple-timelines"
 facet = "theme"
-label = "Multiple timelines"
+label = "Multiple Timelines"
 thema = ["FYJ"]
 aliases = ["dual timeline", "multiple timelines"]
 
@@ -359,7 +360,7 @@ aliases = ["dual timeline", "multiple timelines"]
 [[concept]]
 id = "literary-fiction"
 facet = "genre"
-label = "Literary fiction"
+label = "Literary Fiction"
 thema = ["FB", "FBA", "YFB"]
 aliases = ["literary fiction", "literary", "contemporary fiction", "general fiction", "fiction: literary / general", "literature"]
 
@@ -367,7 +368,7 @@ aliases = ["literary fiction", "literary", "contemporary fiction", "general fict
 id = "womens-fiction"
 facet = "genre"
 parent = "literary-fiction"
-label = "Women's fiction"
+label = "Women's Fiction"
 thema = ["FQ"]
 aliases = ["women's fiction", "womens fiction", "contemporary women", "chick lit"]
 
@@ -375,7 +376,7 @@ aliases = ["women's fiction", "womens fiction", "contemporary women", "chick lit
 id = "religious-fiction"
 facet = "genre"
 parent = "literary-fiction"
-label = "Religious fiction"
+label = "Religious Fiction"
 thema = ["FW", "YFK"]
 aliases = ["religious fiction", "christian fiction", "inspirational fiction", "religious & inspirational"]
 
@@ -383,7 +384,7 @@ aliases = ["religious fiction", "christian fiction", "inspirational fiction", "r
 id = "urban-fiction"
 facet = "genre"
 parent = "literary-fiction"
-label = "Urban fiction"
+label = "Urban Fiction"
 thema = ["FBAN"]
 aliases = ["urban fiction", "street fiction", "african american fiction"]
 
@@ -391,7 +392,7 @@ aliases = ["urban fiction", "street fiction", "african american fiction"]
 id = "biographical-fiction"
 facet = "genre"
 parent = "literary-fiction"
-label = "Biographical fiction"
+label = "Biographical Fiction"
 thema = ["FC", "YFX"]
 aliases = ["biographical fiction", "autobiographical fiction"]
 
@@ -399,7 +400,7 @@ aliases = ["biographical fiction", "autobiographical fiction"]
 id = "sports-fiction"
 facet = "genre"
 parent = "literary-fiction"
-label = "Sports fiction"
+label = "Sports Fiction"
 thema = ["FG", "YFR"]
 aliases = ["sports fiction", "sports stories"]
 local_aliases = ["sports"]
@@ -407,7 +408,7 @@ local_aliases = ["sports"]
 [[concept]]
 id = "science-fiction"
 facet = "genre"
-label = "Science fiction"
+label = "Science Fiction"
 thema = ["FL", "YFG"]
 aliases = ["science fiction", "sci-fi", "scifi", "sf", "science-fiction", "science fiction (general)"]
 
@@ -415,7 +416,7 @@ aliases = ["science fiction", "sci-fi", "scifi", "sf", "science-fiction", "scien
 id = "space-opera"
 facet = "genre"
 parent = "science-fiction"
-label = "Space opera"
+label = "Space Opera"
 thema = ["FLS", "YFGR"]
 aliases = ["space opera"]
 
@@ -423,7 +424,7 @@ aliases = ["space opera"]
 id = "hard-science-fiction"
 facet = "genre"
 parent = "science-fiction"
-label = "Hard science fiction"
+label = "Hard Science Fiction"
 thema = ["FLH"]
 aliases = ["hard science fiction", "hard sci-fi", "hard sf"]
 
@@ -431,7 +432,7 @@ aliases = ["hard science fiction", "hard sci-fi", "hard sf"]
 id = "military-science-fiction"
 facet = "genre"
 parent = "science-fiction"
-label = "Military science fiction"
+label = "Military Science Fiction"
 thema = ["FLR"]
 aliases = ["military science fiction", "military sci-fi", "military sf"]
 local_aliases = ["military"]
@@ -449,7 +450,7 @@ local_aliases = ["dystopian"]
 id = "post-apocalyptic"
 facet = "genre"
 parent = "science-fiction"
-label = "Post-apocalyptic"
+label = "Post-Apocalyptic"
 thema = ["FLQ", "YFEB"]
 aliases = ["post-apocalyptic", "apocalyptic", "post apocalyptic", "post-apocalyptic fiction"]
 
@@ -473,7 +474,7 @@ aliases = ["steampunk", "retrofuturism"]
 id = "first-contact"
 facet = "genre"
 parent = "science-fiction"
-label = "Aliens and first contact"
+label = "Aliens and First Contact"
 thema = ["FLU"]
 aliases = ["first contact", "alien invasion", "aliens"]
 
@@ -481,7 +482,7 @@ aliases = ["first contact", "alien invasion", "aliens"]
 id = "space-exploration"
 facet = "genre"
 parent = "science-fiction"
-label = "Space exploration"
+label = "Space Exploration"
 thema = ["FLW"]
 aliases = ["space exploration"]
 
@@ -489,7 +490,7 @@ aliases = ["space exploration"]
 id = "alternate-history"
 facet = "genre"
 parent = "science-fiction"
-label = "Alternate history"
+label = "Alternate History"
 thema = ["FDK"]
 aliases = ["alternate history", "alternative history"]
 
@@ -497,7 +498,7 @@ aliases = ["alternate history", "alternative history"]
 id = "near-future"
 facet = "genre"
 parent = "science-fiction"
-label = "Near future"
+label = "Near Future"
 thema = ["FLP"]
 aliases = ["near future"]
 
@@ -520,7 +521,7 @@ aliases = ["fantasy", "fantasy fiction"]
 id = "epic-fantasy"
 facet = "genre"
 parent = "fantasy"
-label = "Epic fantasy"
+label = "Epic Fantasy"
 thema = ["FMB", "YFHB"]
 aliases = ["epic fantasy", "high fantasy"]
 local_aliases = ["epic"]
@@ -529,7 +530,7 @@ local_aliases = ["epic"]
 id = "sword-and-sorcery"
 facet = "genre"
 parent = "fantasy"
-label = "Sword and sorcery"
+label = "Sword and Sorcery"
 thema = ["FMBN"]
 aliases = ["sword & sorcery", "sword and sorcery", "heroic fantasy"]
 
@@ -537,7 +538,7 @@ aliases = ["sword & sorcery", "sword and sorcery", "heroic fantasy"]
 id = "urban-fantasy"
 facet = "genre"
 parent = "fantasy"
-label = "Urban fantasy"
+label = "Urban Fantasy"
 thema = ["FMX", "FMW", "YFHW"]
 aliases = ["urban fantasy", "contemporary fantasy", "low fantasy"]
 local_aliases = ["urban", "contemporary"]
@@ -554,7 +555,7 @@ local_aliases = ["paranormal"]
 id = "historical-fantasy"
 facet = "genre"
 parent = "fantasy"
-label = "Historical fantasy"
+label = "Historical Fantasy"
 thema = ["FMH", "YFHH"]
 aliases = ["historical fantasy"]
 local_aliases = ["historical"]
@@ -563,7 +564,7 @@ local_aliases = ["historical"]
 id = "progression-fantasy"
 facet = "genre"
 parent = "fantasy"
-label = "Progression fantasy"
+label = "Progression Fantasy"
 thema = ["FMQ"]
 aliases = ["progression fantasy", "cultivation", "xianxia", "wuxia", "progression"]
 
@@ -571,7 +572,7 @@ aliases = ["progression fantasy", "cultivation", "xianxia", "wuxia", "progressio
 id = "magical-realism"
 facet = "genre"
 parent = "fantasy"
-label = "Magical realism"
+label = "Magical Realism"
 thema = ["FMM", "YFHD"]
 aliases = ["magical realism"]
 
@@ -579,7 +580,7 @@ aliases = ["magical realism"]
 id = "humorous-fantasy"
 facet = "genre"
 parent = "fantasy"
-label = "Humorous fantasy"
+label = "Humorous Fantasy"
 thema = ["FMK", "YFHK"]
 aliases = ["humorous fantasy", "comic fantasy"]
 local_aliases = ["humorous", "comedy"]
@@ -588,7 +589,7 @@ local_aliases = ["humorous", "comedy"]
 id = "romantasy"
 facet = "genre"
 parent = "fantasy"
-label = "Romantic fantasy"
+label = "Romantic Fantasy"
 thema = ["FMR", "YFHR"]
 aliases = ["romantasy", "romantic fantasy", "fantasy romance"]
 
@@ -603,7 +604,7 @@ aliases = ["mystery", "mysteries", "crime fiction", "crime", "crime & mystery", 
 id = "cozy-mystery"
 facet = "genre"
 parent = "mystery"
-label = "Cozy mystery"
+label = "Cozy Mystery"
 thema = ["FFJ"]
 aliases = ["cozy mystery", "cozy mysteries", "cosy mystery", "cosy crime"]
 local_aliases = ["cozy", "cosy"]
@@ -612,7 +613,7 @@ local_aliases = ["cozy", "cosy"]
 id = "police-procedural"
 facet = "genre"
 parent = "mystery"
-label = "Police procedural"
+label = "Police Procedural"
 thema = ["FFP"]
 aliases = ["police procedural", "police procedurals"]
 local_aliases = ["police procedurals"]
@@ -621,7 +622,7 @@ local_aliases = ["police procedurals"]
 id = "private-investigator"
 facet = "genre"
 parent = "mystery"
-label = "Private investigators"
+label = "Private Investigators"
 thema = ["FFD"]
 aliases = ["private investigators", "private investigator", "amateur sleuths", "amateur sleuth"]
 local_aliases = ["private investigators", "amateur sleuths"]
@@ -638,7 +639,7 @@ aliases = ["noir", "hard-boiled", "hardboiled"]
 id = "historical-mystery"
 facet = "genre"
 parent = "mystery"
-label = "Historical mystery"
+label = "Historical Mystery"
 thema = ["FFH"]
 aliases = ["historical mystery", "historical mysteries"]
 local_aliases = ["historical"]
@@ -646,7 +647,7 @@ local_aliases = ["historical"]
 [[concept]]
 id = "thriller"
 facet = "genre"
-label = "Thriller and suspense"
+label = "Thriller and Suspense"
 thema = ["FH", "YFCB"]
 aliases = ["thriller", "thrillers", "suspense", "thriller & suspense", "thrillers & suspense", "suspense fiction"]
 
@@ -654,7 +655,7 @@ aliases = ["thriller", "thrillers", "suspense", "thriller & suspense", "thriller
 id = "psychological-thriller"
 facet = "genre"
 parent = "thriller"
-label = "Psychological thriller"
+label = "Psychological Thriller"
 thema = ["FHX"]
 aliases = ["psychological thriller", "psychological thrillers", "domestic thriller", "domestic thrillers"]
 local_aliases = ["psychological"]
@@ -671,7 +672,7 @@ aliases = ["espionage", "spy", "spies", "spy thriller", "spy thrillers"]
 id = "legal-thriller"
 facet = "genre"
 parent = "thriller"
-label = "Legal and political thriller"
+label = "Legal and Political Thriller"
 thema = ["FHP"]
 aliases = ["legal thriller", "legal thrillers", "political thriller", "political thrillers"]
 local_aliases = ["legal", "political"]
@@ -689,7 +690,7 @@ local_aliases = ["technothrillers"]
 id = "crime-thriller"
 facet = "genre"
 parent = "thriller"
-label = "Crime thriller"
+label = "Crime Thriller"
 thema = ["FHR", "FHS", "FHT"]
 aliases = ["crime thriller", "crime thrillers", "serial killers", "organized crime", "terrorism thrillers"]
 local_aliases = ["crime"]
@@ -698,7 +699,7 @@ local_aliases = ["crime"]
 id = "medical-thriller"
 facet = "genre"
 parent = "thriller"
-label = "Medical thriller"
+label = "Medical Thriller"
 thema = ["FHM"]
 aliases = ["medical thriller", "medical thrillers"]
 local_aliases = ["medical"]
@@ -714,7 +715,7 @@ aliases = ["horror", "horror fiction", "ghost stories", "supernatural", "horror 
 id = "cosmic-horror"
 facet = "genre"
 parent = "horror"
-label = "Cosmic horror"
+label = "Cosmic Horror"
 thema = ["FKR"]
 aliases = ["cosmic horror", "lovecraftian", "eldritch horror"]
 
@@ -722,7 +723,7 @@ aliases = ["cosmic horror", "lovecraftian", "eldritch horror"]
 id = "occult-horror"
 facet = "genre"
 parent = "horror"
-label = "Occult and paranormal horror"
+label = "Occult and Paranormal Horror"
 thema = ["FKW"]
 aliases = ["occult", "occult fiction", "paranormal horror"]
 local_aliases = ["occult", "paranormal"]
@@ -738,7 +739,7 @@ aliases = ["romance", "romance fiction", "love stories", "romantic fiction"]
 id = "contemporary-romance"
 facet = "genre"
 parent = "romance"
-label = "Contemporary romance"
+label = "Contemporary Romance"
 thema = ["FRD"]
 aliases = ["contemporary romance"]
 local_aliases = ["contemporary"]
@@ -747,7 +748,7 @@ local_aliases = ["contemporary"]
 id = "historical-romance"
 facet = "genre"
 parent = "romance"
-label = "Historical romance"
+label = "Historical Romance"
 thema = ["FRH"]
 aliases = ["historical romance", "regency romance", "regency"]
 local_aliases = ["historical", "regency"]
@@ -756,7 +757,7 @@ local_aliases = ["historical", "regency"]
 id = "paranormal-romance"
 facet = "genre"
 parent = "romance"
-label = "Paranormal romance"
+label = "Paranormal Romance"
 thema = ["FRT"]
 aliases = ["paranormal romance"]
 local_aliases = ["paranormal", "fantasy"]
@@ -765,7 +766,7 @@ local_aliases = ["paranormal", "fantasy"]
 id = "romantic-suspense"
 facet = "genre"
 parent = "romance"
-label = "Romantic suspense"
+label = "Romantic Suspense"
 thema = ["FRM"]
 aliases = ["romantic suspense"]
 local_aliases = ["suspense"]
@@ -774,7 +775,7 @@ local_aliases = ["suspense"]
 id = "romantic-comedy"
 facet = "genre"
 parent = "romance"
-label = "Romantic comedy"
+label = "Romantic Comedy"
 thema = ["FRB"]
 aliases = ["romantic comedy", "romantic comedies", "romcom", "rom-com"]
 local_aliases = ["romantic comedy", "comedy"]
@@ -783,7 +784,7 @@ local_aliases = ["romantic comedy", "comedy"]
 id = "clean-romance"
 facet = "genre"
 parent = "romance"
-label = "Clean and wholesome romance"
+label = "Clean and Wholesome Romance"
 thema = ["FRF"]
 aliases = ["clean romance", "wholesome romance", "clean & wholesome"]
 local_aliases = ["clean & wholesome"]
@@ -792,7 +793,7 @@ local_aliases = ["clean & wholesome"]
 id = "dark-romance"
 facet = "genre"
 parent = "romance"
-label = "Dark romance"
+label = "Dark Romance"
 thema = ["FRV"]
 aliases = ["dark romance"]
 
@@ -800,7 +801,7 @@ aliases = ["dark romance"]
 id = "erotic-romance"
 facet = "genre"
 parent = "romance"
-label = "Erotic romance"
+label = "Erotic Romance"
 thema = ["FRX"]
 aliases = ["erotic romance"]
 
@@ -808,7 +809,7 @@ aliases = ["erotic romance"]
 id = "sports-romance"
 facet = "genre"
 parent = "romance"
-label = "Sports romance"
+label = "Sports Romance"
 thema = ["FRN"]
 aliases = ["sports romance"]
 local_aliases = ["sports"]
@@ -816,7 +817,7 @@ local_aliases = ["sports"]
 [[concept]]
 id = "historical-fiction"
 facet = "genre"
-label = "Historical fiction"
+label = "Historical Fiction"
 thema = ["FV", "YFT"]
 aliases = ["historical fiction", "historical", "historical novels"]
 
@@ -824,14 +825,14 @@ aliases = ["historical fiction", "historical", "historical novels"]
 id = "war-fiction"
 facet = "genre"
 parent = "historical-fiction"
-label = "War fiction"
+label = "War Fiction"
 thema = ["FJMC", "FJMF", "FJMS", "FJMV"]
 aliases = ["world war ii fiction", "world war i fiction", "war novels"]
 
 [[concept]]
 id = "action-adventure"
 facet = "genre"
-label = "Action and adventure"
+label = "Action and Adventure"
 thema = ["FJ", "YFC"]
 aliases = ["action & adventure", "action and adventure", "adventure", "action", "adventure stories", "action adventure"]
 
@@ -847,7 +848,7 @@ aliases = ["western", "westerns", "western fiction"]
 id = "sea-stories"
 facet = "genre"
 parent = "action-adventure"
-label = "Sea stories"
+label = "Sea Stories"
 thema = ["FJN"]
 aliases = ["sea stories", "nautical fiction", "sea adventures"]
 
@@ -855,7 +856,7 @@ aliases = ["sea stories", "nautical fiction", "sea adventures"]
 id = "military-fiction"
 facet = "genre"
 parent = "action-adventure"
-label = "Military fiction"
+label = "Military Fiction"
 thema = ["FJM"]
 aliases = ["military fiction"]
 local_aliases = ["military", "war & military"]
@@ -870,7 +871,7 @@ aliases = ["humor", "humour", "comedy", "comedy & humor", "comedy & humour", "hu
 [[concept]]
 id = "myths-folklore"
 facet = "genre"
-label = "Myths, legends and folklore"
+label = "Myths, Legends and Folklore"
 thema = ["FN", "YFJ"]
 aliases = ["myths & legends", "mythology", "folklore", "fairy tales", "fairy tales, folk tales, legends & mythology", "folk tales", "mythic fiction", "fairy tales, folk tales & myths", "myths & folklore"]
 
@@ -886,7 +887,7 @@ aliases = ["erotica", "erotic fiction"]
 [[concept]]
 id = "biography-memoir"
 facet = "genre"
-label = "Biographies and memoirs"
+label = "Biographies and Memoirs"
 thema = ["DN", "DNB", "DNC"]
 aliases = ["biographies & memoirs", "biography & autobiography", "biography", "biographies", "memoir", "memoirs", "autobiography", "autobiographies", "biography & memoir", "biographies & memoir"]
 
@@ -894,7 +895,7 @@ aliases = ["biographies & memoirs", "biography & autobiography", "biography", "b
 id = "historical-biography"
 facet = "genre"
 parent = "biography-memoir"
-label = "Historical and political figures"
+label = "Historical and Political Figures"
 thema = ["DNBH", "DNBR"]
 aliases = ["historical figures", "political figures", "royalty"]
 local_aliases = ["historical", "politics & activism", "military"]
@@ -903,7 +904,7 @@ local_aliases = ["historical", "politics & activism", "military"]
 id = "entertainment-biography"
 facet = "genre"
 parent = "biography-memoir"
-label = "Entertainment and celebrities"
+label = "Entertainment and Celebrities"
 thema = ["DNBF", "DNBG"]
 aliases = ["entertainment & celebrities", "celebrity memoirs", "music biographies"]
 local_aliases = ["art & literature", "entertainment & celebrities"]
@@ -912,7 +913,7 @@ local_aliases = ["art & literature", "entertainment & celebrities"]
 id = "sports-biography"
 facet = "genre"
 parent = "biography-memoir"
-label = "Sports figures"
+label = "Sports Figures"
 thema = ["DNBS"]
 aliases = ["sports biographies"]
 local_aliases = ["sports"]
@@ -920,21 +921,21 @@ local_aliases = ["sports"]
 [[concept]]
 id = "true-crime"
 facet = "genre"
-label = "True crime"
+label = "True Crime"
 thema = ["DNXC"]
 aliases = ["true crime", "true crime stories"]
 
 [[concept]]
 id = "true-stories"
 facet = "genre"
-label = "True stories and adventure"
+label = "True Stories and Adventure"
 thema = ["DNX", "DNXH", "DNXP", "DNXR"]
 aliases = ["true stories", "true accounts", "survival", "adventurers & explorers", "exploration"]
 
 [[concept]]
 id = "essays"
 facet = "genre"
-label = "Essays and journalism"
+label = "Essays and Journalism"
 thema = ["DNL", "DNP"]
 aliases = ["essays", "journalism", "essays & correspondence", "reportage"]
 
@@ -948,7 +949,7 @@ aliases = ["poetry", "poems"]
 [[concept]]
 id = "drama"
 facet = "genre"
-label = "Plays and drama"
+label = "Plays and Drama"
 thema = ["DD"]
 aliases = ["plays", "drama", "drama & plays", "plays & drama", "theater", "theatre"]
 
@@ -963,7 +964,7 @@ aliases = ["history", "world history"]
 id = "ancient-history"
 facet = "genre"
 parent = "history"
-label = "Ancient history"
+label = "Ancient History"
 thema = ["NHC"]
 aliases = ["ancient history", "ancient civilizations", "classical antiquity"]
 local_aliases = ["ancient", "ancient history"]
@@ -972,7 +973,7 @@ local_aliases = ["ancient", "ancient history"]
 id = "military-history"
 facet = "genre"
 parent = "history"
-label = "Military history"
+label = "Military History"
 thema = ["NHW"]
 aliases = ["military history"]
 local_aliases = ["military", "war"]
@@ -981,7 +982,7 @@ local_aliases = ["military", "war"]
 id = "american-history"
 facet = "genre"
 parent = "history"
-label = "American history"
+label = "American History"
 thema = ["NHK"]
 aliases = ["american history", "us history", "united states history"]
 local_aliases = ["americas", "united states", "americas history"]
@@ -990,7 +991,7 @@ local_aliases = ["americas", "united states", "americas history"]
 id = "european-history"
 facet = "genre"
 parent = "history"
-label = "European history"
+label = "European History"
 thema = ["NHD"]
 aliases = ["european history"]
 local_aliases = ["europe"]
@@ -1006,7 +1007,7 @@ aliases = ["science", "science & engineering", "science & technology", "popular 
 id = "space-science"
 facet = "genre"
 parent = "science"
-label = "Space and astronomy"
+label = "Space and Astronomy"
 thema = ["PG"]
 aliases = ["astronomy", "astronomy & space science", "space science", "cosmology"]
 local_aliases = ["astronomy & space science", "space"]
@@ -1015,7 +1016,7 @@ local_aliases = ["astronomy & space science", "space"]
 id = "biology"
 facet = "genre"
 parent = "science"
-label = "Biology and life sciences"
+label = "Biology and Life Sciences"
 thema = ["PS"]
 aliases = ["biology", "life sciences", "biological sciences", "evolution"]
 local_aliases = ["biological sciences"]
@@ -1040,14 +1041,14 @@ aliases = ["mathematics", "math", "maths"]
 id = "technology"
 facet = "genre"
 parent = "science"
-label = "Technology and computing"
+label = "Technology and Computing"
 thema = ["U", "T"]
 aliases = ["computers & technology", "technology", "computers", "computing", "computer science", "engineering", "artificial intelligence"]
 
 [[concept]]
 id = "society"
 facet = "genre"
-label = "Politics and society"
+label = "Politics and Society"
 thema = ["J", "JB", "JH", "JK", "JP"]
 aliases = ["politics & social sciences", "social science", "social sciences", "politics", "political science", "sociology", "current affairs", "politics & government"]
 
@@ -1063,21 +1064,21 @@ local_aliases = ["psychology"]
 [[concept]]
 id = "business"
 facet = "genre"
-label = "Business and money"
+label = "Business and Money"
 thema = ["K", "KJ", "KF", "KC"]
 aliases = ["business & careers", "business", "money & finance", "business & economics", "economics", "personal finance", "finance", "careers", "management & leadership", "entrepreneurship", "investing"]
 
 [[concept]]
 id = "self-help"
 facet = "genre"
-label = "Self-help and personal growth"
+label = "Self-Help and Personal Growth"
 thema = ["VS", "VX"]
 aliases = ["self-help", "self help", "personal development", "personal success", "relationships, parenting & personal development", "motivation", "mind, body, spirit"]
 
 [[concept]]
 id = "health"
 facet = "genre"
-label = "Health and wellness"
+label = "Health and Wellness"
 thema = ["V", "VF", "M"]
 aliases = ["health & wellness", "health & fitness", "health", "wellness", "fitness", "nutrition", "medicine", "diet & nutrition"]
 
@@ -1085,14 +1086,14 @@ aliases = ["health & wellness", "health & fitness", "health", "wellness", "fitne
 id = "relationships"
 facet = "genre"
 parent = "self-help"
-label = "Relationships and parenting"
+label = "Relationships and Parenting"
 thema = ["VFV", "VFX"]
 aliases = ["relationships", "parenting", "parenting & families", "marriage", "family & relationships"]
 
 [[concept]]
 id = "religion"
 facet = "genre"
-label = "Religion and spirituality"
+label = "Religion and Spirituality"
 thema = ["QR", "QRA"]
 aliases = ["religion & spirituality", "religion", "spirituality", "christianity", "buddhism", "islam", "judaism", "religious"]
 
@@ -1107,14 +1108,14 @@ aliases = ["philosophy"]
 [[concept]]
 id = "arts"
 facet = "genre"
-label = "Arts and entertainment"
+label = "Arts and Entertainment"
 thema = ["A"]
 aliases = ["arts & entertainment", "art", "arts", "music", "film", "movies", "performing arts", "art & photography", "entertainment & performing arts"]
 
 [[concept]]
 id = "lifestyle"
 facet = "genre"
-label = "Home and lifestyle"
+label = "Home and Lifestyle"
 thema = ["W", "WB", "WF", "WJ", "WK", "WM"]
 aliases = ["home & garden", "cooking", "food & wine", "crafts & hobbies", "gardening", "home improvement", "lifestyle", "hobbies", "crafts"]
 
@@ -1129,21 +1130,21 @@ aliases = ["travel & tourism", "travel", "travel writing", "travel & adventure"]
 id = "nature"
 facet = "genre"
 parent = "science"
-label = "Nature and environment"
+label = "Nature and Environment"
 thema = ["WN", "RN"]
 aliases = ["nature", "environment", "nature writing", "the environment"]
 
 [[concept]]
 id = "sports"
 facet = "genre"
-label = "Sports and outdoors"
+label = "Sports and Outdoors"
 thema = ["S"]
 aliases = ["sports & outdoors", "sports & recreation", "sports"]
 
 [[concept]]
 id = "language-learning"
 facet = "genre"
-label = "Language and education"
+label = "Language and Education"
 thema = ["C", "JN", "4"]
 aliases = ["language learning", "foreign language study", "language arts", "languages", "education", "study aids", "reference"]
 
