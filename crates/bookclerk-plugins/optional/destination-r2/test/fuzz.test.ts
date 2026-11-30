@@ -3,7 +3,7 @@
  * of boundaries outside the Rust workspace (docs/adr/untrusted-input-fuzzing.md,
  * decision 6).
  *
- * Three targets, each with a seed corpus under `fuzz/`:
+ * Four targets, each with a seed corpus under `fuzz/`:
  *
  * - `s3_reply`: byte 0 picks a reader (`% 6`: listing, upload id, completion,
  *   copy result, part copy result, error document; bit 6 asks a listing for
@@ -15,6 +15,9 @@
  *   bucket create, permission groups, minted token, bucket name), the rest
  *   is the reply (the guided-setup seeds of the Rust `cloudflare_api`
  *   target, same framing).
+ * - `sidecar`: byte 0 picks the ETag the object has now (`% 4`: a multipart
+ *   ETag, another quoted one, an empty one, an unquoted one), the rest is
+ *   an integrity sidecar as R2 hands it back.
  *
  * Each seed is replayed, then seeded mutations of the seeds (byte edits,
  * and edits to the parsed JSON tree or the XML text) are checked against
@@ -69,6 +72,12 @@ const {
   parseEnvelope,
   parseMintedToken,
 } = api;
+
+const store = await import("../src/store.ts");
+const { parseSidecar } = store;
+
+/** The ETags the `sidecar` target's byte 0 picks from. */
+const SIDECAR_ETAGS = ['"3858f62230ac3c915f300c664312c11f-2"', '"other"', "", "abc"] as const;
 
 /** PRNG seed for this run. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 0x5232);
@@ -795,6 +804,30 @@ function hexOf(bytes: Uint8Array): string {
 }
 
 /**
+ * The `sidecar` oracle: the reader never throws, and keeps a record exactly
+ * when the body is UTF-8 JSON for an object naming the object's current
+ * ETag, with the two optional fields only when they are strings.
+ *
+ * @param data - Selector byte and sidecar body.
+ */
+function checkSidecar(data: Uint8Array): void {
+  const etag = SIDECAR_ETAGS[(data[0] ?? 0) % SIDECAR_ETAGS.length] as string;
+  const rest = data.subarray(1);
+  const got = parseSidecar(rest, etag);
+  const value = json(rest);
+  if (!isObject(value) || value["etag"] !== etag) {
+    assert.equal(got, null, "a record for another body or a malformed one is kept");
+    return;
+  }
+  const want: Record<string, string> = { etag };
+  for (const field of ["sha256_hex", "commit_token"]) {
+    const v = value[field];
+    if (typeof v === "string") want[field] = v;
+  }
+  assert.deepEqual(got, want);
+}
+
+/**
  * Replays the seeds and their mutations through an oracle.
  *
  * @param target - The corpus.
@@ -859,6 +892,10 @@ function seedReads(target: string, name: string): boolean {
         return parseErrorReply(rest).code !== "";
     }
   }
+  if (target === "sidecar") {
+    const etag = SIDECAR_ETAGS[selector % SIDECAR_ETAGS.length] as string;
+    return parseSidecar(rest, etag) !== null;
+  }
   if (target === "r2_event") {
     const prefix = (selector & 2) === 0 ? "" : "library/";
     return selector % 2 === 0
@@ -895,6 +932,23 @@ test("r2_event seeds and their mutations hold the oracle", () => {
 
 test("cloudflare_reply seeds and their mutations hold the oracle", () => {
   fuzz("cloudflare_reply", checkCloudflareReply);
+});
+
+test("sidecar seeds and their mutations hold the oracle", () => {
+  fuzz("sidecar", checkSidecar);
+});
+
+test("sidecars written as the store writes them read back exactly", () => {
+  const random = prng(SEED ^ 0x51dec);
+  for (let iteration = 0; iteration < ITERATIONS; iteration++) {
+    const etag = randomKey(random);
+    const record: Record<string, string> = { etag };
+    if (random() < 0.7) record["sha256_hex"] = randomKey(random);
+    if (random() < 0.7) record["commit_token"] = randomKey(random);
+    const body = ENCODER.encode(JSON.stringify(record));
+    assert.deepEqual(parseSidecar(body, etag), record);
+    assert.equal(parseSidecar(body, `${etag}x`), null, "a record names only its own body");
+  }
 });
 
 test("listings written from random models read back exactly", () => {
@@ -965,6 +1019,15 @@ test("named seeds keep their meaning", () => {
     "pull_plain_json_body",
     "put_object",
     "unknown_action",
+  ]);
+  assert.deepEqual(accepted("sidecar"), [
+    "empty_etag",
+    "extra_fields",
+    "native_full",
+    "native_null_token",
+    "plain_etag",
+    "token_only",
+    "wrong_types",
   ]);
   assert.deepEqual(accepted("cloudflare_reply"), [
     "accounts_one",

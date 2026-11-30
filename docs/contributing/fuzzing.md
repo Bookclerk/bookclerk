@@ -2165,6 +2165,15 @@ oracles, in `npm test` (the `workerd_guests` check). `FUZZ_SEED` and
   passes exactly when the oracle's own reading of the naming rules
   accepts it. Readers in `src/cloudflare-api.ts`; corpus
   `fuzz/cloudflare_reply/`.
+- **`sidecar`** (`r2`): byte 0 modulo 4 picks the ETag the object has
+  now (a multipart ETag, another quoted one, an empty one or an unquoted
+  one); the rest is the integrity sidecar R2 returns for it, as the native
+  guest or this one wrote it. The reader never throws. It keeps a record
+  exactly when the body is UTF-8 JSON for an object naming that ETag, and
+  then keeps `sha256_hex` and `commit_token` only when they are strings.
+  Records written as the store writes them read back exactly and are
+  dropped under any other ETag. Reader `parseSidecar` in `src/store.ts`;
+  corpus `fuzz/sidecar/`.
 
 ### Storefront guests
 
