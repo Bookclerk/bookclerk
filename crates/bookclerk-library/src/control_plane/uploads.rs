@@ -201,11 +201,15 @@ impl UploadDestination {
     }
 
     /// True when `key` may be the title's primary audio key here: in scope
-    /// ([`Self::admits`]) and, in a shared folder, one of the title's
-    /// planned audio keys with any extension ([`TitleNames::admits_audio`]).
+    /// ([`Self::admits`]), named as audio (an audio extension, the
+    /// [`FileRole::Audio`] that [`FileRole::for_key`] gives it) and, in a
+    /// shared folder, one of the title's planned audio keys
+    /// ([`TitleNames::admits_audio`]). The extension may differ from the
+    /// planned one, since a better copy may change the format (#314).
     #[must_use]
     pub fn admits_primary(&self, key: &str) -> bool {
-        self.admits(key)
+        FileRole::for_key(key, None) == FileRole::Audio
+            && self.admits(key)
             && self
                 .title_names
                 .as_ref()

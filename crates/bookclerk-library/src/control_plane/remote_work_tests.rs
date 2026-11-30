@@ -3311,11 +3311,44 @@ fn an_upload_into_a_shared_folder_admits_only_the_titles_planned_names() {
             !scope.admits_primary(&at("One [B00ONE].m4b.bookclerk-meta.json")),
             "{folder:?}: a sidecar is not the audio"
         );
+        // The title's own stem, but not an audio file (#314).
+        for name in ["One [B00ONE].jpg", "One [B00ONE].pdf", "One [B00ONE].cue"] {
+            assert!(!scope.admits_primary(&at(name)), "{folder:?}: {name}");
+        }
     }
     assert!(
         !shared_scope("Ann Author").admits("Ann Author Two/One [B00ONE].m4b"),
         "still bound to the folder"
     );
+}
+
+/// In a folder of the title's own, any name under it is the title's, but
+/// only an audio file may be the primary key (#314).
+#[test]
+fn the_primary_in_a_titles_own_folder_must_be_audio() {
+    let scope = UploadDestination {
+        id: "local".into(),
+        title_folders: vec!["Ann Author/One [B00ONE]".into()],
+        title_names: None,
+        config_revision: 0,
+    };
+    for name in ["One.m4b", "Part 1.mp3", "any.flac", "x.OPUS"] {
+        assert!(
+            scope.admits_primary(&format!("Ann Author/One [B00ONE]/{name}")),
+            "{name}"
+        );
+    }
+    for name in [
+        "cover.jpg",
+        "One.pdf",
+        "One.cue",
+        "One.m4b.bookclerk-meta.json",
+        "One",
+    ] {
+        let key = format!("Ann Author/One [B00ONE]/{name}");
+        assert!(scope.admits(&key), "{name} is in scope");
+        assert!(!scope.admits_primary(&key), "{name} is not audio");
+    }
 }
 
 /// A Host trusted with one title cannot claim another title's not yet
