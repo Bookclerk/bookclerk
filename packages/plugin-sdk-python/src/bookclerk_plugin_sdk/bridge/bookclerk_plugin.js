@@ -18752,10 +18752,24 @@ var Selector = class {
    * @returns Whether it matches.
    */
   matches(el) {
-    return this.alternatives.some((steps) => matchesFrom(el, steps, steps.length - 1));
+    return this.alternatives.some((steps) => matchesFrom(el, steps, steps.length - 1, /* @__PURE__ */ new Map()));
   }
 };
-function matchesFrom(el, steps, at) {
+function matchesFrom(el, steps, at, failed) {
+  let known = failed.get(at);
+  if (known?.has(el) === true)
+    return false;
+  const matched = stepMatches(el, steps, at, failed);
+  if (!matched) {
+    if (known === void 0) {
+      known = /* @__PURE__ */ new Set();
+      failed.set(at, known);
+    }
+    known.add(el);
+  }
+  return matched;
+}
+function stepMatches(el, steps, at, failed) {
   const step = steps[at];
   if (step === void 0 || !matchesCompound(el, step.compound))
     return false;
@@ -18763,10 +18777,10 @@ function matchesFrom(el, steps, at) {
     return true;
   if (step.combinator === "child") {
     const parent = el.parent;
-    return parent !== null && parent.name !== "#document" && matchesFrom(parent, steps, at - 1);
+    return parent !== null && parent.name !== "#document" && matchesFrom(parent, steps, at - 1, failed);
   }
   for (let up = el.parent; up !== null && up.name !== "#document"; up = up.parent) {
-    if (matchesFrom(up, steps, at - 1))
+    if (matchesFrom(up, steps, at - 1, failed))
       return true;
   }
   return false;

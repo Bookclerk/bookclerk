@@ -898,14 +898,40 @@ impl Selector {
     /// Whether `el` matches any alternative.
     #[must_use]
     pub fn matches(&self, el: HtmlElement<'_>) -> bool {
-        self.alternatives
-            .iter()
-            .any(|steps| !steps.is_empty() && matches_from(el, steps, steps.len() - 1))
+        self.alternatives.iter().any(|steps| {
+            !steps.is_empty() && matches_from(el, steps, steps.len() - 1, &mut HashSet::new())
+        })
     }
 }
 
 /// Whether `el` matches steps `0..=at`, with step `at` on `el` itself.
-fn matches_from(el: HtmlElement<'_>, steps: &[Step], at: usize) -> bool {
+///
+/// `failed` holds the `(step, element)` pairs already known not to match,
+/// so a descendant chain tries each pair once rather than every ancestor
+/// combination.
+fn matches_from(
+    el: HtmlElement<'_>,
+    steps: &[Step],
+    at: usize,
+    failed: &mut HashSet<(usize, usize)>,
+) -> bool {
+    if failed.contains(&(at, el.id)) {
+        return false;
+    }
+    let matched = step_matches(el, steps, at, failed);
+    if !matched {
+        failed.insert((at, el.id));
+    }
+    matched
+}
+
+/// [`matches_from`] without the lookup in `failed`.
+fn step_matches(
+    el: HtmlElement<'_>,
+    steps: &[Step],
+    at: usize,
+    failed: &mut HashSet<(usize, usize)>,
+) -> bool {
     let Some(step) = steps.get(at) else {
         return false;
     };
@@ -917,7 +943,7 @@ fn matches_from(el: HtmlElement<'_>, steps: &[Step], at: usize) -> bool {
     }
     if step.combinator == Some(Combinator::Child) {
         return el.parent().is_some_and(|parent| {
-            parent.name() != ROOT_NAME && matches_from(parent, steps, at - 1)
+            parent.name() != ROOT_NAME && matches_from(parent, steps, at - 1, failed)
         });
     }
     let mut up = el.parent();
@@ -925,7 +951,7 @@ fn matches_from(el: HtmlElement<'_>, steps: &[Step], at: usize) -> bool {
         if ancestor.name() == ROOT_NAME {
             break;
         }
-        if matches_from(ancestor, steps, at - 1) {
+        if matches_from(ancestor, steps, at - 1, failed) {
             return true;
         }
         up = ancestor.parent();
@@ -1259,6 +1285,12 @@ mod tests {
         let p = many.root().elements()[0];
         assert_eq!(p.attrs().len(), 100_000);
         assert_eq!(p.attr("a0"), Some(""));
+        let nested = parse_html(&"<div>".repeat(400));
+        let chain = nested
+            .root()
+            .select(".missing div div div div div div div div")
+            .expect("selector");
+        assert!(chain.is_empty());
     }
 
     #[test]

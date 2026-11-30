@@ -15,6 +15,7 @@ import {
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
 
+import { fnv1a64Hex } from "./hash.ts";
 import { R2Provisioning, endpointFor, parseJurisdiction } from "./provision.ts";
 import { CloudflareQueue, isApiToken, isHexId } from "./queue.ts";
 import { parseR2Event } from "./r2-events.ts";
@@ -117,7 +118,9 @@ export function destinationFrom(env: Env, fetcher: Fetcher = isolateFetch): Obje
     ),
     parse: (body) => parseR2Event(body, scope),
     kv: env.KV,
-    stateKey: `r2-feed:${queueId.toLowerCase()}:${store.bucket}:${scope.prefix}`,
+    // The prefix may run to hundreds of bytes and KV keys stop at 512, so
+    // the bucket and prefix go in as a fixed-length hash.
+    stateKey: `r2-feed:${queueId.toLowerCase()}:${fnv1a64Hex(`${store.bucket}\u0000${scope.prefix}`)}`,
   });
   return new ObjectStoreDestination(store, feed);
 }

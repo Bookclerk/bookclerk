@@ -29,6 +29,24 @@ export function hex(bytes: Uint8Array): string {
 }
 
 /**
+ * The 64-bit FNV-1a hash of `text`'s UTF-8 bytes, for naming state by a
+ * bounded key. Not a cryptographic digest: callers use it only where the
+ * inputs are their own configuration.
+ *
+ * @param text - Any text.
+ * @returns 16 lower-case hex digits.
+ */
+export function fnv1a64Hex(text: string): string {
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of ENCODER.encode(text)) {
+    hash = ((hash ^ BigInt(byte)) * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, "0");
+}
+
+/**
  * Reads 64 hex digits (either case, surrounding spaces ignored) as a
  * SHA-256 digest.
  *

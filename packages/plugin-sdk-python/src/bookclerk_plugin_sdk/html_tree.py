@@ -733,16 +733,46 @@ class Selector:
         Returns:
             Whether it matches.
         """
-        return any(_matches_from(el, steps, len(steps) - 1) for steps in self._alternatives)
+        return any(_matches_from(el, steps, len(steps) - 1, set()) for steps in self._alternatives)
 
 
-def _matches_from(el: HtmlElement, steps: list[_Step], at: int) -> bool:
+def _matches_from(
+    el: HtmlElement, steps: list[_Step], at: int, failed: set[tuple[int, int]]
+) -> bool:
     """Whether ``el`` matches steps ``0..=at``, with step ``at`` on ``el`` itself.
+
+    ``failed`` holds the ``(step, element)`` pairs already known not to match,
+    so a descendant chain tries each pair once rather than every ancestor
+    combination.
 
     Args:
         el: The element.
         steps: The alternative's steps.
         at: The step ``el`` must match.
+        failed: The pairs known not to match, as ``(step, id(element))``.
+
+    Returns:
+        Whether it matches.
+    """
+    key = (at, id(el))
+    if key in failed:
+        return False
+    matched = _step_matches(el, steps, at, failed)
+    if not matched:
+        failed.add(key)
+    return matched
+
+
+def _step_matches(
+    el: HtmlElement, steps: list[_Step], at: int, failed: set[tuple[int, int]]
+) -> bool:
+    """``_matches_from`` without the lookup in ``failed``.
+
+    Args:
+        el: The element.
+        steps: The alternative's steps.
+        at: The step ``el`` must match.
+        failed: The pairs known not to match, as ``(step, id(element))``.
 
     Returns:
         Whether it matches.
@@ -757,11 +787,11 @@ def _matches_from(el: HtmlElement, steps: list[_Step], at: int) -> bool:
         return (
             parent is not None
             and parent.name != "#document"
-            and _matches_from(parent, steps, at - 1)
+            and _matches_from(parent, steps, at - 1, failed)
         )
     up = el.parent
     while up is not None and up.name != "#document":
-        if _matches_from(up, steps, at - 1):
+        if _matches_from(up, steps, at - 1, failed):
             return True
         up = up.parent
     return False

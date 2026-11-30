@@ -95,6 +95,9 @@ console.log("ok shared html vectors");
   );
   assert.equal(parseHtml("a<!---->".repeat(200000)).text().length, 200000);
   assert.equal(parseHtml(`<i>${"a</x>".repeat(200000)}`).text().length, 200000);
+  // A descendant chain whose first step never matches tries each pair once.
+  const chain = ".missing div div div div div div div div";
+  assert.equal(parseHtml("<div>".repeat(400)).select(chain).length, 0);
   // The depth cap: the 512th open element closes before the next opens.
   const capped = parseHtml("<div>".repeat(600)).select("div");
   assert.equal(capped[510].ancestors().length, 511);

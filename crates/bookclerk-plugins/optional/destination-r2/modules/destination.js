@@ -6,6 +6,7 @@
  * classes.
  */
 import { FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, ObjectStoreDestination, PluginError, QueueFeed, } from "@bookclerk/plugin-sdk/workerd";
+import { fnv1a64Hex } from "./hash.js";
 import { R2Provisioning, endpointFor, parseJurisdiction } from "./provision.js";
 import { CloudflareQueue, isApiToken, isHexId } from "./queue.js";
 import { parseR2Event } from "./r2-events.js";
@@ -102,7 +103,9 @@ export function destinationFrom(env, fetcher = isolateFetch) {
         queue: new CloudflareQueue({ account: lowerAccount, queue: queueId.toLowerCase(), token: queueToken }, fetcher),
         parse: (body) => parseR2Event(body, scope),
         kv: env.KV,
-        stateKey: `r2-feed:${queueId.toLowerCase()}:${store.bucket}:${scope.prefix}`,
+        // The prefix may run to hundreds of bytes and KV keys stop at 512, so
+        // the bucket and prefix go in as a fixed-length hash.
+        stateKey: `r2-feed:${queueId.toLowerCase()}:${fnv1a64Hex(`${store.bucket}\u0000${scope.prefix}`)}`,
     });
     return new ObjectStoreDestination(store, feed);
 }

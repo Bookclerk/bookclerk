@@ -222,6 +222,16 @@ test("the feed reads the queue, acknowledges confirmed pages and hands back the 
   assert.equal(next.complete, true);
 });
 
+test("a long prefix keeps the feed's state key under the KV limit", async () => {
+  const prefix = `${"p".repeat(500)}/`;
+  const dest = destinationFrom(
+    env({ prefix, notification_queue_id: QUEUE }, { queue_api_token: QUEUE_TOKEN }),
+    r2.fetch,
+  );
+  const start = await dest.changes({});
+  assert.equal(start.complete, false, "the first page only gives the position");
+});
+
 test("the queue client reports refusals and checks its settings", async () => {
   const queue = new CloudflareQueue({ account: ACCOUNT, queue: QUEUE, token: "wrong" }, r2.fetch);
   await rejectsWith(queue.receive(5), "forbidden", /HTTP 401 .*Authentication error/);
