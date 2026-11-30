@@ -175,3 +175,13 @@ Override anytime with `collector_url` or runtime `BOOKCLERK_DIAGNOSTICS_COLLECTO
 `DOMAIN` is unset.
 
 See [`docs/server/diagnostics.md`](../../docs/server/diagnostics.md).
+
+## Dependency overrides
+
+`package.json` overrides `formdata-node` under wrangler's `cloudflare`
+SDK (5.2.0, which asks for 4.x) to 6.0.3. The 4.x line depends on the
+deprecated `node-domexception`, which fails the pull-request OSV scan; 6.x
+has no dependencies and exports the same `FormData`, `File`, `Blob` and
+`fileFromPath`. Wrangler selects the SDK's web shims, so this code only
+loads and never sends a request. Drop the override once wrangler moves to an
+SDK without `formdata-node` 4.

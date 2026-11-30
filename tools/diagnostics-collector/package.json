@@ -24,5 +24,10 @@
     "typescript": "^7.0.2",
     "vitest": "^5.1.1",
     "wrangler": "^4.166.0"
+  },
+  "overrides": {
+    "cloudflare": {
+      "formdata-node": "6.0.3"
+    }
   }
 }
