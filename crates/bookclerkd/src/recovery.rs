@@ -22,8 +22,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_library::control_plane::AdminControl;
 use bookclerk_library::notifications::{
-    AccountMailKind, RecoveryCancel, RecoveryCancelLink, RecoveryPolicy, RecoveryPolicyRequest,
-    RecoveryRequest, MAX_RECOVERY_DELAY_DAYS,
+    AccountMailKind, RecoveryCancelLink, RecoveryPolicy, RecoveryPolicyRequest, RecoveryRequest,
+    MAX_RECOVERY_DELAY_DAYS,
 };
 use bookclerk_library::{LibraryStore, RecoveryCompletion, RecoveryRefusal, UserRecord, UserRole};
 use chrono::{DateTime, Utc};
@@ -434,14 +434,12 @@ pub(crate) async fn cancel_on_sign_in(
     library: &LibraryStore,
     user_id: i64,
 ) -> bookclerk_library::Result<()> {
-    if library.recovery_request(user_id).await?.is_some() {
-        library
-            .cancel_recovery(user_id, &format!("user:{user_id}"), RecoveryCancel::SignIn)
-            .await
-            .inspect_err(|err| {
-                warn!(user_id, error = %err, "a sign-in could not cancel a pending recovery");
-            })?;
-    }
+    library
+        .cancel_recovery_on_sign_in(user_id)
+        .await
+        .inspect_err(|err| {
+            warn!(user_id, error = %err, "a sign-in could not cancel a pending recovery");
+        })?;
     Ok(())
 }
 

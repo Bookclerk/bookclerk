@@ -158,8 +158,9 @@ A recovery is cancelled, and the account left as it was, when:
 - someone opens a cancel link and selects **Cancel the recovery** (the
   link needs no sign-in, works once, and the page asks for a click so a
   mail scanner that opens it cancels nothing);
-- the account signs in to the web app (a clerk app signing in with a
-  library card does not cancel it; a sign-in that cannot cancel it fails
+- the account signs in to the web app, by any means, including an invite
+  or reset link (a clerk app signing in with a library card does not
+  cancel it; a sign-in that cannot cancel it fails
   rather than leave it pending);
 - the password is reset with the second factor or a recovery code; or
 - an administrator refuses it.

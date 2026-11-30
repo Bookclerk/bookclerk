@@ -878,6 +878,34 @@ impl LibraryStore {
             .await
     }
 
+    /// Cancels the user's pending recovery because the user signed in to
+    /// the web app (`recovery_cancelled_sign_in`, by `user:<id>`), reading
+    /// first so a sign-in with nothing pending writes nothing.
+    ///
+    /// Every path that issues a web-app session calls this before the
+    /// session reaches the browser and fails the sign-in when it errors,
+    /// so a successful sign-in never leaves a recovery pending. Library
+    /// card sign-ins from clerk apps do not call it.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The user who signed in.
+    ///
+    /// # Returns
+    ///
+    /// Whether a recovery was cancelled.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read or the batch fails.
+    pub async fn cancel_recovery_on_sign_in(&self, user_id: i64) -> Result<bool> {
+        if self.recovery_request(user_id).await?.is_none() {
+            return Ok(false);
+        }
+        self.cancel_recovery(user_id, &format!("user:{user_id}"), RecoveryCancel::SignIn)
+            .await
+    }
+
     /// Refuses a user's pending recovery (`recovery_denied`), only while it
     /// is the one the administrator reviewed and the account still has the
     /// role the refusal was authorized against: one the patron started
