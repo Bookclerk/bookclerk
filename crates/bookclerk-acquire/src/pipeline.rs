@@ -8004,6 +8004,68 @@ mod tests {
             .any(|(name, _)| name.ends_with(".metadata.json")));
     }
 
+    /// Of the destinations that hold a title, the one that also keeps the
+    /// store's catalog record is read for a missing destination that wants
+    /// it, even when another holder comes first.
+    #[tokio::test]
+    async fn the_holder_with_the_catalog_record_fills_a_destination_that_wants_it() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        for id in ["second", "third"] {
+            let mut item = title_named_destinations(&tmp.path().join(id), Arc::default())
+                .items
+                .remove(0);
+            item.id = DestinationId::new(id).unwrap();
+            destinations.items.push(item);
+        }
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Only the second destination keeps the record at first.
+        destinations.items[1].options.save_metadata_json = true;
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00PICK", "user-1", "Pick", None).await;
+        let third_root = tmp.path().join("third");
+        std::fs::remove_dir_all(&third_root).unwrap();
+        std::fs::write(&third_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00PICK", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+        let records = |root: &Path| {
+            walk(root)
+                .iter()
+                .filter(|path| path.to_string_lossy().ends_with(".metadata.json"))
+                .count()
+        };
+        assert_eq!(records(&primary_root), 0);
+        assert_eq!(records(&tmp.path().join("second")), 1);
+
+        // The third comes back wanting the record: it is read from the
+        // second destination, and the store is not asked.
+        std::fs::remove_file(&third_root).unwrap();
+        std::fs::create_dir_all(&third_root).unwrap();
+        destinations.items[2].options.save_metadata_json = true;
+        let req = edition_req(&cache, job, "B00PICK", "user-1");
+        let again = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1, "the store is not asked");
+        assert_eq!(again.store_fetches, 0);
+        assert_eq!(records(&third_root), 1, "the record was filled");
+    }
+
     /// A node's own stored copy whose audio does not package for the
     /// missing destination's output falls back to the store, as a
     /// library's copy does, rather than failing every retry on the same

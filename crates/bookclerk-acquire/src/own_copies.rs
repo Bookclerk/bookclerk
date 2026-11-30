@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bookclerk_library::control_plane::{stored_copy_files, StoredCopyFile};
-use bookclerk_library::{FileProbe, LibraryStore};
+use bookclerk_library::{FileProbe, FileRole, LibraryStore};
 use bookclerk_storage::StorageBackend;
 
 use crate::library_copies::{
@@ -68,6 +68,9 @@ impl OwnCopies {
 #[async_trait::async_trait]
 impl LibraryCopies for OwnCopies {
     async fn copy_of(&self, listing: LibraryCopyListing<'_>) -> Option<Box<dyn LibraryCopy>> {
+        // The first complete copy, kept while a later holder may still
+        // carry the store's catalog record beside the same audio.
+        let mut first: Option<OwnCopy> = None;
         for holder in &self.holders {
             let files = match stored_copy_files(
                 &self.library,
@@ -118,7 +121,11 @@ impl LibraryCopies for OwnCopies {
             if listed.is_empty() {
                 continue;
             }
-            return Some(Box::new(OwnCopy {
+            let with_record = files.iter().any(|file| {
+                file.role == FileRole::Sidecar
+                    && crate::library_copies::is_catalog_record(&file.name)
+            });
+            let copy = OwnCopy {
                 // The node's own acquired copy of this title stands for
                 // the title's own store, so it is taken without asking the
                 // store; where its audio really came from stays on its
@@ -128,9 +135,16 @@ impl LibraryCopies for OwnCopies {
                 listed,
                 files,
                 backend: holder.backend.clone_box(),
-            }));
+            };
+            // Every holder offers the main output's same copy, so the one
+            // that also keeps the catalog record is taken: a destination
+            // that wants the record then gets it.
+            if with_record {
+                return Some(Box::new(copy));
+            }
+            first.get_or_insert(copy);
         }
-        None
+        first.map(|copy| Box::new(copy) as Box<dyn LibraryCopy>)
     }
 }
 
