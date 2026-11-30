@@ -775,16 +775,172 @@ def _validate_own_user_agent(net: dict[str, Any]) -> None:
                 f"{field}.hosts entry `{host}` is not a valid hostname or `*.` wildcard "
                 "(`*` is not allowed)"
             )
-    reason = own.get("reason")
-    reason = reason.strip() if isinstance(reason, str) else ""
+    _validate_consent_reason(field, own.get("reason"))
+
+
+MAX_HOST_ENV_NAMES = 32
+"""Most variables one ``[capabilities.host_env]`` table may list."""
+
+MAX_HOST_ENV_NAME_LEN = 64
+"""Longest ``host_env`` variable name, in bytes."""
+
+MAX_HOST_FILE_PATHS = 8
+"""Most paths one ``[capabilities.host_files]`` table may list."""
+
+MAX_HOST_FILE_PATH_LEN = 200
+"""Longest ``host_files`` path, in bytes."""
+
+RESERVED_HOST_ENV_PREFIX = "BOOKCLERK_"
+"""Variable-name prefix a ``host_env`` entry may never start with."""
+
+HOST_ENV_PLUGIN_PREFIX = "BOOKCLERK_PLUGIN_"
+"""Prefix of the host variables that carry ``host_env`` values."""
+
+
+def host_env_variable(plugin_id: str, name: str) -> str:
+    """Return the host variable that carries ``name`` for ``plugin_id``.
+
+    Args:
+        plugin_id: The manifest ``id``.
+        name: A ``[capabilities.host_env].names`` entry.
+
+    Returns:
+        ``BOOKCLERK_PLUGIN_<ID>_<NAME>`` with the id upper-cased.
+    """
+    return f"{HOST_ENV_PLUGIN_PREFIX}{plugin_id.upper()}_{name}"
+
+
+def is_valid_host_env_name(name: str) -> bool:
+    """Return whether ``name`` may be listed in ``[capabilities.host_env]``.
+
+    Args:
+        name: Variable name as written in ``plugin.toml``.
+
+    Returns:
+        True for ``[A-Z_][A-Z0-9_]*`` of at most 64 bytes not starting with
+        ``BOOKCLERK_``.
+    """
+    return (
+        0 < len(name) <= MAX_HOST_ENV_NAME_LEN
+        and (name[0] == "_" or "A" <= name[0] <= "Z")
+        and all(c == "_" or "A" <= c <= "Z" or "0" <= c <= "9" for c in name)
+        and not name.startswith(RESERVED_HOST_ENV_PREFIX)
+    )
+
+
+def is_valid_host_file_path(path: str) -> bool:
+    """Return whether ``path`` may be listed in ``[capabilities.host_files]``.
+
+    Args:
+        path: Path as written in ``plugin.toml``.
+
+    Returns:
+        True for ``~/`` and one or more ``/``-separated components, none
+        empty, ``.`` or ``..``, with no backslash, colon or control
+        character, at most 200 bytes.
+    """
+    if not path.startswith("~/") or len(path.encode()) > MAX_HOST_FILE_PATH_LEN:
+        return False
+    rest = path[2:]
+    if not rest or any(c in "\\:" or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in rest):
+        return False
+    return all(part not in ("", ".", "..") for part in rest.split("/"))
+
+
+def _validate_consent_reason(field: str, reason: Any) -> None:
+    """Validate a consent ``reason``: one line of 1 to 300 characters.
+
+    Args:
+        field: Table path for the error message.
+        reason: The raw value.
+
+    Raises:
+        ValueError: When the reason is missing, empty, too long or has a
+            control character.
+    """
+    text = reason.strip() if isinstance(reason, str) else ""
     if (
-        not reason
-        or len(reason) > MAX_OWN_USER_AGENT_REASON_CHARS
-        or any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in reason)
+        not text
+        or len(text) > MAX_OWN_USER_AGENT_REASON_CHARS
+        or any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in text)
     ):
         raise ValueError(
             f"{field}.reason must be one line of 1 to {MAX_OWN_USER_AGENT_REASON_CHARS} characters"
         )
+
+
+def _validate_host_list(
+    caps: dict[str, Any],
+    table: str,
+    key: str,
+    limit: int,
+    valid: Any,
+    rule: str,
+) -> None:
+    """Validate ``[capabilities.host_env]`` or ``[capabilities.host_files]``.
+
+    Args:
+        caps: The ``[capabilities]`` table.
+        table: ``host_env`` or ``host_files``.
+        key: The list key, ``names`` or ``paths``.
+        limit: Most entries the list may hold.
+        valid: Predicate for one entry.
+        rule: What a valid entry looks like, for the error message.
+
+    Raises:
+        ValueError: When the table is present and malformed.
+    """
+    src = caps.get(table)
+    if src is None:
+        return
+    field = f"plugin.toml: capabilities.{table}"
+    if not isinstance(src, dict):
+        raise ValueError(f"{field} must be a table")
+    unknown = sorted(set(src) - {key, "reason"})
+    if unknown:
+        raise ValueError(f"{field}: unknown field `{unknown[0]}` (expected {key}, reason)")
+    entries = src.get(key)
+    noun = "variables" if key == "names" else "paths"
+    if not isinstance(entries, list) or not 1 <= len(entries) <= limit:
+        raise ValueError(f"{field}.{key} must list between 1 and {limit} {noun}")
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, str) or not valid(entry):
+            raise ValueError(f"{field}.{key} entry `{entry}` must be {rule}")
+        if entry in seen:
+            raise ValueError(f"{field}.{key} lists `{entry}` more than once")
+        seen.add(entry)
+    _validate_consent_reason(field, src.get("reason"))
+
+
+def _validate_host_grants(m: dict[str, Any]) -> None:
+    """Validate ``[capabilities.host_env]`` and ``[capabilities.host_files]``.
+
+    Args:
+        m: Parsed manifest.
+
+    Raises:
+        ValueError: When either table is present and malformed.
+    """
+    caps = m.get("capabilities") or {}
+    _validate_host_list(
+        caps,
+        "host_env",
+        "names",
+        MAX_HOST_ENV_NAMES,
+        is_valid_host_env_name,
+        f"`[A-Z_][A-Z0-9_]*`, at most {MAX_HOST_ENV_NAME_LEN} bytes, "
+        f"and not start with `{RESERVED_HOST_ENV_PREFIX}`",
+    )
+    _validate_host_list(
+        caps,
+        "host_files",
+        "paths",
+        MAX_HOST_FILE_PATHS,
+        is_valid_host_file_path,
+        "`~/` and a relative path with no empty, `.` or `..` part, "
+        f"at most {MAX_HOST_FILE_PATH_LEN} bytes",
+    )
 
 
 _MEDIA_WORK_KINDS = ("unspecified", "book", "podcast")
@@ -1512,6 +1668,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
         )
     _validate_network_grants(net)
     _validate_own_user_agent(net)
+    _validate_host_grants(m)
     _validate_surface(m)
     if m.get("cli") is not None and "cli" not in entrypoints:
         raise ValueError('plugin.toml: `[cli]` requires `"cli"` in `entrypoints`')
@@ -1608,6 +1765,10 @@ def _validate_bindings(m: dict[str, Any]) -> None:
             raise ValueError(
                 "plugin.toml: [[databases]] binding `NETWORK` is reserved for the network grant"
             )
+        if name in ("HOST_ENV", "HOST_FILES"):
+            raise ValueError(
+                f"plugin.toml: [[databases]] binding `{name}` is reserved for the host grants"
+            )
         if name in bindings:
             raise ValueError(f"plugin.toml: [[databases]] binding `{name}` is duplicated")
         bindings.add(name)
@@ -1648,7 +1809,7 @@ def _validate_bindings(m: dict[str, Any]) -> None:
             raise ValueError(
                 f"plugin.toml: [{table}][{index}] binding collides with another binding"
             )
-        if name in ("CONFIG", "NETWORK") or name in bindings:
+        if name in ("CONFIG", "NETWORK", "HOST_ENV", "HOST_FILES") or name in bindings:
             raise ValueError(
                 f"plugin.toml: [{table}][{index}] binding collides with another binding"
             )
@@ -2888,7 +3049,18 @@ TYPES_OUTPUT_FILE = "bookclerk_configuration.py"
 """Default ``types`` output filename next to ``plugin.toml``."""
 
 _RESERVED_BINDINGS = frozenset(
-    {"CONFIG", _SEALED_ENV, "EVENTS", "WORK_FS", "KV", _LOOPBACK_ENV, "SOCKETS", "NETWORK"}
+    {
+        "CONFIG",
+        _SEALED_ENV,
+        "EVENTS",
+        "WORK_FS",
+        "KV",
+        _LOOPBACK_ENV,
+        "SOCKETS",
+        "NETWORK",
+        "HOST_ENV",
+        "HOST_FILES",
+    }
 )
 
 
@@ -2938,6 +3110,25 @@ def env_properties_for(m: dict[str, Any]) -> list[tuple[str, str, str]]:
                 str(sealed.get("binding") or _SEALED_ENV),
                 "dict[str, str]",
                 f"`[{_SEALED_TABLE}]` values sealed by the operator (present only when granted).",
+            )
+        )
+    caps = m.get("capabilities") or {}
+    if isinstance(caps.get("host_env"), dict):
+        props.append(
+            (
+                "HOST_ENV",
+                "dict[str, str]",
+                "`[capabilities.host_env]` values the operator set as "
+                "`BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent.",
+            )
+        )
+    if isinstance(caps.get("host_files"), dict):
+        props.append(
+            (
+                "HOST_FILES",
+                "dict[str, str]",
+                "`[capabilities.host_files]` file contents the host read, keyed `~/<path>`; "
+                "unreadable or unapproved files are absent.",
             )
         )
     producers = (m.get("events") or {}).get("producers") or []

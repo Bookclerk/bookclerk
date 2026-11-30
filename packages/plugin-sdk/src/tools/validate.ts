@@ -213,6 +213,13 @@ export type Manifest = {
        */
       own_user_agent?: { hosts: string[]; reason: string };
     };
+    /**
+     * Values the operator sets for this plugin as
+     * `BOOKCLERK_PLUGIN_<ID>_<NAME>`, delivered as `env.HOST_ENV`.
+     */
+    host_env?: { names: string[]; reason: string };
+    /** Files or folders under the host user's home, delivered as `env.HOST_FILES`. */
+    host_files?: { paths: string[]; reason: string };
   };
   /** Optional CLI schema block (`[[cli.commands]]`) mirrored into describe metadata. */
   cli?: unknown;
@@ -1702,6 +1709,7 @@ export function validateManifest(m: Manifest): void {
   }
   validateNetworkGrants(m);
   validateOwnUserAgent(m);
+  validateHostGrants(m);
   validateSurface(m);
   if (m.cli != null && !entrypoints.includes("cli")) {
     throw new Error('plugin.toml: `[cli]` requires `"cli"` in `entrypoints`');
@@ -1936,7 +1944,19 @@ function validateOwnUserAgent(m: Manifest): void {
       );
     }
   }
-  const reason = typeof own.reason === "string" ? own.reason.trim() : "";
+  validateConsentReason(field, own.reason);
+}
+
+/**
+ * Validates a consent `reason` the way the host does: one line of 1 to
+ * {@link MAX_OWN_USER_AGENT_REASON_CHARS} characters.
+ *
+ * @param field - Table path for the error message.
+ * @param raw - The raw value.
+ * @throws {Error} When the reason is missing, empty, too long or has a control character.
+ */
+function validateConsentReason(field: string, raw: unknown): void {
+  const reason = typeof raw === "string" ? raw.trim() : "";
   // eslint-disable-next-line no-control-regex
   const hasControl = /[\u0000-\u001f\u007f-\u009f]/.test(reason);
   if (!reason || [...reason].length > MAX_OWN_USER_AGENT_REASON_CHARS || hasControl) {
@@ -1944,6 +1964,134 @@ function validateOwnUserAgent(m: Manifest): void {
       `${field}.reason must be one line of 1 to ${MAX_OWN_USER_AGENT_REASON_CHARS} characters`,
     );
   }
+}
+
+/** Most variables one `[capabilities.host_env]` table may list. */
+export const MAX_HOST_ENV_NAMES = 32;
+
+/** Longest `host_env` variable name, in bytes. */
+export const MAX_HOST_ENV_NAME_LEN = 64;
+
+/** Most paths one `[capabilities.host_files]` table may list. */
+export const MAX_HOST_FILE_PATHS = 8;
+
+/** Longest `host_files` path, in bytes. */
+export const MAX_HOST_FILE_PATH_LEN = 200;
+
+/** Variable-name prefix a `host_env` entry may never start with. */
+export const RESERVED_HOST_ENV_PREFIX = "BOOKCLERK_";
+
+/** Prefix of the host variables that carry `host_env` values. */
+export const HOST_ENV_PLUGIN_PREFIX = "BOOKCLERK_PLUGIN_";
+
+/**
+ * The host variable that carries `name` for plugin `pluginId`.
+ *
+ * @param pluginId - The manifest `id`.
+ * @param name - A `[capabilities.host_env].names` entry.
+ * @returns `BOOKCLERK_PLUGIN_<ID>_<NAME>` with the id upper-cased.
+ */
+export function hostEnvVariable(pluginId: string, name: string): string {
+  return `${HOST_ENV_PLUGIN_PREFIX}${pluginId.toUpperCase()}_${name}`;
+}
+
+/**
+ * True when `name` may be listed in `[capabilities.host_env]`.
+ *
+ * @param name - Variable name as written in `plugin.toml`.
+ * @returns Whether it is `[A-Z_][A-Z0-9_]*`, at most 64 bytes, and not under `BOOKCLERK_`.
+ */
+export function isValidHostEnvName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name.length <= MAX_HOST_ENV_NAME_LEN &&
+    /^[A-Z_][A-Z0-9_]*$/.test(name) &&
+    !name.startsWith(RESERVED_HOST_ENV_PREFIX)
+  );
+}
+
+/**
+ * True when `path` may be listed in `[capabilities.host_files]`.
+ *
+ * @param path - Path as written in `plugin.toml`.
+ * @returns Whether it is `~/` and one or more `/`-separated parts, none empty,
+ *   `.` or `..`, with no backslash, colon or control character, at most 200 bytes.
+ */
+export function isValidHostFilePath(path: string): boolean {
+  if (!path.startsWith("~/") || new TextEncoder().encode(path).length > MAX_HOST_FILE_PATH_LEN) {
+    return false;
+  }
+  const rest = path.slice(2);
+  // eslint-disable-next-line no-control-regex
+  if (!rest || /[\\:\u0000-\u001f\u007f-\u009f]/.test(rest)) return false;
+  return rest.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+
+/**
+ * Validates one of `[capabilities.host_env]` / `[capabilities.host_files]`.
+ *
+ * @param src - The table, when present.
+ * @param table - `host_env` or `host_files`.
+ * @param key - The list key, `names` or `paths`.
+ * @param limit - Most entries the list may hold.
+ * @param valid - Predicate for one entry.
+ * @param rule - What a valid entry looks like, for the error message.
+ * @throws {Error} When the table is present and malformed.
+ */
+function validateHostList(
+  src: Record<string, unknown> | undefined,
+  table: string,
+  key: string,
+  limit: number,
+  valid: (entry: string) => boolean,
+  rule: string,
+): void {
+  if (src === undefined) return;
+  const field = `plugin.toml: capabilities.${table}`;
+  const unknown = Object.keys(src).filter((k) => k !== key && k !== "reason");
+  if (unknown.length > 0) {
+    throw new Error(`${field}: unknown field \`${unknown[0]}\` (expected ${key}, reason)`);
+  }
+  const entries = Array.isArray(src[key]) ? (src[key] as unknown[]) : [];
+  const noun = key === "names" ? "variables" : "paths";
+  if (entries.length === 0 || entries.length > limit) {
+    throw new Error(`${field}.${key} must list between 1 and ${limit} ${noun}`);
+  }
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (typeof entry !== "string" || !valid(entry)) {
+      throw new Error(`${field}.${key} entry \`${String(entry)}\` must be ${rule}`);
+    }
+    if (seen.has(entry)) throw new Error(`${field}.${key} lists \`${entry}\` more than once`);
+    seen.add(entry);
+  }
+  validateConsentReason(field, src.reason);
+}
+
+/**
+ * Validates `[capabilities.host_env]` and `[capabilities.host_files]` the way
+ * the host does.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When either table is present and malformed.
+ */
+function validateHostGrants(m: Manifest): void {
+  validateHostList(
+    m.capabilities?.host_env as Record<string, unknown> | undefined,
+    "host_env",
+    "names",
+    MAX_HOST_ENV_NAMES,
+    isValidHostEnvName,
+    `\`[A-Z_][A-Z0-9_]*\`, at most ${MAX_HOST_ENV_NAME_LEN} bytes, and not start with \`${RESERVED_HOST_ENV_PREFIX}\``,
+  );
+  validateHostList(
+    m.capabilities?.host_files as Record<string, unknown> | undefined,
+    "host_files",
+    "paths",
+    MAX_HOST_FILE_PATHS,
+    isValidHostFilePath,
+    `\`~/\` and a relative path with no empty, \`.\` or \`..\` part, at most ${MAX_HOST_FILE_PATH_LEN} bytes`,
+  );
 }
 
 /**

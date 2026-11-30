@@ -628,6 +628,8 @@ def _capabilities(m: Table) -> Table:
     """
     network = _table_at(_table_at(m, "capabilities") or {}, "network") or {}
     own = _table_at(network, "own_user_agent")
+    host_env = _table_at(_table_at(m, "capabilities") or {}, "host_env")
+    host_files = _table_at(_table_at(m, "capabilities") or {}, "host_files")
 
     def tcp(t: Table) -> Table:
         """Project one ``[[capabilities.network.tcp]]`` row; ``ports`` keeps its integers."""
@@ -651,7 +653,26 @@ def _capabilities(m: Table) -> Table:
                     else {"hosts": _strings(own, "hosts"), "reason": _str(own, "reason")},
                 ),
             ]
-        )
+        ),
+        **_table(
+            [
+                (
+                    "host_env",
+                    _SKIP
+                    if host_env is None
+                    else {"names": _strings(host_env, "names"), "reason": _str(host_env, "reason")},
+                ),
+                (
+                    "host_files",
+                    _SKIP
+                    if host_files is None
+                    else {
+                        "paths": _strings(host_files, "paths"),
+                        "reason": _str(host_files, "reason"),
+                    },
+                ),
+            ]
+        ),
     }
 
 

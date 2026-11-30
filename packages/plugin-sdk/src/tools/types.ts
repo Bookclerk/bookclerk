@@ -32,6 +32,8 @@ const RESERVED_BINDINGS: ReadonlySet<string> = new Set([
   "SOCKETS",
   "ORIGIN",
   "NETWORK",
+  "HOST_ENV",
+  "HOST_FILES",
 ]);
 
 /**
@@ -46,6 +48,8 @@ const RESERVED_QUEUE_BINDINGS: ReadonlySet<string> = new Set([
   "WORK_FS",
   "OAUTH",
   "NETWORK",
+  "HOST_ENV",
+  "HOST_FILES",
 ]);
 
 /**
@@ -185,6 +189,21 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
       name: m.secrets.binding ?? "SECRETS",
       type: "Record<string, string>",
       doc: "`[secrets]` values sealed by the operator (present only when granted).",
+    });
+  }
+  if (m.capabilities?.host_env) {
+    const names = m.capabilities.host_env.names ?? [];
+    props.push({
+      name: "HOST_ENV",
+      type: `Partial<Record<${names.map((n) => JSON.stringify(n)).join(" | ") || "string"}, string>>`,
+      doc: "`[capabilities.host_env]` values the operator set as `BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent.",
+    });
+  }
+  if (m.capabilities?.host_files) {
+    props.push({
+      name: "HOST_FILES",
+      type: "Record<string, string>",
+      doc: "`[capabilities.host_files]` file contents the host read, keyed `~/<path>`; unreadable or unapproved files are absent.",
     });
   }
   if ((m.events?.producers?.length ?? 0) > 0) {

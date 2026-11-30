@@ -472,6 +472,8 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
   ]);
   const network = tableAt(tableAt(m, "capabilities") ?? {}, "network") ?? {};
   const ownUserAgent = tableAt(network, "own_user_agent");
+  const hostEnv = tableAt(tableAt(m, "capabilities") ?? {}, "host_env");
+  const hostFiles = tableAt(tableAt(m, "capabilities") ?? {}, "host_files");
   const cli = tableAt(m, "cli");
   const oidc = tableAt(m, "oidc") ?? {};
   const oidcClients = nonEmptyTables(oidc, "clients", (c) =>
@@ -673,6 +675,24 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
                 : undefined,
             ],
           ]),
+        ],
+        [
+          "host_env",
+          hostEnv
+            ? table([
+                ["names", strings(hostEnv, "names")],
+                ["reason", str(hostEnv, "reason")],
+              ])
+            : undefined,
+        ],
+        [
+          "host_files",
+          hostFiles
+            ? table([
+                ["paths", strings(hostFiles, "paths")],
+                ["reason", str(hostFiles, "reason")],
+              ])
+            : undefined,
         ],
       ]),
     ],

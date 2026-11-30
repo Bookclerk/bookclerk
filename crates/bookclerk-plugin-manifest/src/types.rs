@@ -3258,6 +3258,12 @@ impl PluginManifest {
                          grant",
                     ));
                 }
+                if name == HOST_ENV_BINDING || name == HOST_FILES_BINDING {
+                    return Err(Error::message(format!(
+                        "plugin.toml: [[databases]] binding `{name}` is reserved for the host \
+                         grants"
+                    )));
+                }
                 if !seen.insert(name) {
                     return Err(Error::message(format!(
                         "plugin.toml: [[databases]] binding `{name}` is duplicated"
@@ -3317,7 +3323,12 @@ impl PluginManifest {
                         "plugin.toml: [{table}][{index}] binding collides with another binding"
                     )));
                 }
-                if name == CONFIG_BINDING || name == NETWORK_BINDING || seen.contains(name) {
+                if name == CONFIG_BINDING
+                    || name == NETWORK_BINDING
+                    || name == HOST_ENV_BINDING
+                    || name == HOST_FILES_BINDING
+                    || seen.contains(name)
+                {
                     return Err(Error::message(format!(
                         "plugin.toml: [{table}][{index}] binding collides with another binding"
                     )));
