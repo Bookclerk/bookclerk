@@ -261,14 +261,6 @@ pub fn is_first_party_local_output_key(key: &PluginKey) -> bool {
         && key.package() == "bookclerk-plugin-destination-local"
 }
 
-/// True when this install is the verified Bookclerk S3 destination.
-#[must_use]
-pub fn is_first_party_s3_output(plugin: &DiscoveredPlugin) -> bool {
-    plugin.identity.provenance.is_verified_artifact()
-        && bookclerk_plugin_catalog::is_first_party_destination(plugin.plugin_key())
-        && plugin.plugin_key().package() == "bookclerk-plugin-destination-s3"
-}
-
 /// Path-only identity used when an install tree cannot be hashed (test fixtures).
 fn local_identity(root: &Path, manifest: &PluginManifest) -> PluginInstallIdentity {
     let plugin_key = PluginKey::from_install_path(root, &manifest.id)
@@ -1333,10 +1325,6 @@ binding = "DB"
             assert!(
                 !is_first_party_local_output(plugin),
                 "{id} must not inherit local output privilege"
-            );
-            assert!(
-                !is_first_party_s3_output(plugin),
-                "{id} must not inherit s3 privilege"
             );
             let table = settings_table(&cfg, plugin);
             let dump = toml::to_string(&toml::Value::Table(table)).unwrap();

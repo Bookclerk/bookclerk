@@ -307,11 +307,9 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-storage"
-# The S3 notification oracle and the Cloudflare API oracle are shared with
-# the replay test through `#[path]`.
+# The Cloudflare API oracle is shared with the replay test through
+# `#[path]`.
 paths = [
-    "fuzz/corpus/s3_event/**",
-    "fuzz/oracles/s3_event.rs",
     "fuzz/corpus/cloudflare_api/**",
     "fuzz/oracles/cloudflare_api.rs",
 ]
@@ -623,7 +621,6 @@ build = [
     "bookclerk-plugin-database-sqlite",
     "bookclerk-plugin-database-postgres",
     "bookclerk-plugin-destination-local",
-    "bookclerk-plugin-destination-s3",
     "bookclerk-plugin-source-audible",
     "bookclerk-jail",
     "bookclerk-workerd",

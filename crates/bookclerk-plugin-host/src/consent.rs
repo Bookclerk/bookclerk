@@ -3092,7 +3092,6 @@ pub fn inject_workerd_grant_env(cmd: &mut Command, grant: &PluginGrant) {
 ///
 /// - active Postgres `[database.postgres].url`
 /// - active D1 `[database.d1].api_base`
-/// - S3 `[output.s3].endpoint` (custom/MinIO)
 ///
 /// Occupancy is uniquified with [`crate::resolve_plugin_slot`]: a bare alias
 /// overlays only the unique occupant, and a PluginKey never overlays a twin.
@@ -3111,36 +3110,18 @@ pub fn overlay_host_implied_network(
     config: &Config,
     discovered: &[crate::discover::DiscoveredPlugin],
 ) {
-    overlay_host_implied_network_with(grant, plugin, config, discovered, None);
-}
-
-/// [`overlay_host_implied_network`] with a deployed instance document
-/// endpoint.
-///
-/// `deployed_endpoint` of `Some` means this spawn is a deployed instance
-/// whose document names a host to reach (the S3 `endpoint`); the inner
-/// value is `None` when the document
-/// names none. There is no `config.toml` fallback for plugin endpoints.
-pub(crate) fn overlay_host_implied_network_with(
-    grant: &mut PluginGrant,
-    plugin: &crate::discover::DiscoveredPlugin,
-    config: &Config,
-    discovered: &[crate::discover::DiscoveredPlugin],
-    deployed_endpoint: Option<Option<&str>>,
-) {
     if !grant.network_mode.eq_ignore_ascii_case("outbound") {
         return;
     }
     overlay_postgres_url(grant, plugin, config, discovered);
     overlay_d1_api_base(grant, plugin, config, discovered);
-    overlay_deployed_endpoint(grant, deployed_endpoint);
 }
 
 /// SHA-256 of host config that participates in implied network overlays.
 ///
 /// Changing a Postgres URL or D1 API origin must mint a new executor
-/// `configuration_revision` and fence live sessions. Plugin endpoints (the
-/// S3 `endpoint`) come from instance documents, not `config.toml`.
+/// `configuration_revision` and fence live sessions. Plugin endpoints are
+/// network settings the operator approves, not host overlays.
 #[must_use]
 pub fn host_overlay_config_digest(config: &Config) -> String {
     let mut hasher = Sha256::new();
@@ -3176,14 +3157,9 @@ pub fn host_overlay_config_digest(config: &Config) -> String {
 /// Host-config destination changes do not touch `plugin-grants.json`, so the
 /// grant watcher cannot see them. Config reload must call this.
 ///
-/// A deployed S3 session is recomputed with the document endpoint recorded at
-/// registration. That path does not read `[output.s3].endpoint`, so a settings
-/// reload cannot cancel an in-flight upload because the TOML endpoint differs
-/// or is unset. Transitional sessions still overlay the TOML endpoint.
-///
 /// A revision mismatch fences that session only. Several vats may share one
 /// PluginKey with different effective revisions, and cancelling the key would
-/// kill a deployed upload when a transitional session's TOML endpoint changes.
+/// kill a sibling whose authority did not change.
 pub fn reconcile_host_overlay_authority(config: &Config) {
     let discovered = match crate::discover_plugins(config) {
         Ok(found) => found,
@@ -3212,17 +3188,7 @@ pub fn reconcile_host_overlay_authority(config: &Config) {
             continue;
         };
         let mut effective = persisted.clone();
-        let deployed_endpoint = session
-            .deployed_endpoint
-            .as_ref()
-            .map(|endpoint| endpoint.as_deref());
-        overlay_host_implied_network_with(
-            &mut effective,
-            plugin,
-            config,
-            &discovered,
-            deployed_endpoint,
-        );
+        overlay_host_implied_network(&mut effective, plugin, config, &discovered);
         let current = crate::authority::authority_revision(&effective);
         if current != session.revision {
             crate::authority::fence_session(&session.cancelled);
@@ -3328,17 +3294,6 @@ fn overlay_database_slot_matches(
     }
     let kind_id = DatabasePluginKind::parse(spec).map(DatabasePluginKind::as_str);
     overlay_unique_occupant(plugin, kind_id.unwrap_or(spec), discovered)
-}
-
-/// Grants TCP to the host a deployed instance document names (the S3
-/// `endpoint`). Default AWS hosts come from
-/// the S3 guest manifest `tcp` list.
-fn overlay_deployed_endpoint(grant: &mut PluginGrant, deployed_endpoint: Option<Option<&str>>) {
-    if let Some(Some(endpoint)) = deployed_endpoint {
-        if !endpoint.trim().is_empty() {
-            overlay_http_url(grant, endpoint, 443);
-        }
-    }
 }
 
 /// Parses an HTTP(S) URL or bare host and grants TCP + implied CIDRs.
@@ -4287,116 +4242,7 @@ mode = "outbound"
         assert!(postgres_tcp_target("postgres://ignored/db?host=/var/run/postgresql").is_none());
     }
 
-    #[test]
-    fn overlay_loopback_endpoint_implies_cidrs() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = discovered(
-            dir.path(),
-            r#"
-api_version = 3
-id = "s3"
-runtime = "native"
-command = "./guest"
-entrypoints = ["storage"]
-
-[capabilities.network]
-mode = "outbound"
-
-[vars]
-"#,
-        );
-        let config = Config::default();
-        let mut grant = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network_with(
-            &mut grant,
-            &plugin,
-            &config,
-            std::slice::from_ref(&plugin),
-            Some(Some("http://127.0.0.1:13378")),
-        );
-        assert!(grant.egress_policy().allows_tcp("127.0.0.1", 13378));
-        assert!(grant.address_cidrs.contains("127.0.0.1/32"));
-    }
-
-    #[test]
-    fn overlay_s3_custom_endpoint_implies_tcp() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = discovered(
-            dir.path(),
-            r#"
-api_version = 3
-id = "s3"
-runtime = "native"
-command = "./guest"
-entrypoints = ["storage"]
-
-[capabilities.network]
-mode = "outbound"
-
-[vars]
-"#,
-        );
-        let config = Config::default();
-        let mut grant = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network_with(
-            &mut grant,
-            &plugin,
-            &config,
-            std::slice::from_ref(&plugin),
-            Some(Some("http://127.0.0.1:9000")),
-        );
-        assert!(grant.egress_policy().allows_tcp("127.0.0.1", 9000));
-        assert!(grant.address_cidrs.contains("127.0.0.1/32"));
-    }
-
-    #[test]
-    fn deployed_s3_document_host_is_the_network_grant() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = discovered(
-            dir.path(),
-            r#"
-api_version = 3
-id = "s3"
-runtime = "native"
-command = "./guest"
-entrypoints = ["storage"]
-
-[capabilities.network]
-mode = "outbound"
-
-[vars]
-"#,
-        );
-        let config = Config::default();
-        let mut grant = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network_with(
-            &mut grant,
-            &plugin,
-            &config,
-            std::slice::from_ref(&plugin),
-            Some(Some("http://minio.lan:9000")),
-        );
-        let policy = grant.egress_policy();
-        assert!(
-            policy.allows_tcp("minio.lan", 9000),
-            "document endpoint must be in the spawn network grant: {policy:?}"
-        );
-
-        let mut bare = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network_with(
-            &mut bare,
-            &plugin,
-            &config,
-            std::slice::from_ref(&plugin),
-            Some(None),
-        );
-        assert!(
-            bare.tcp.is_empty(),
-            "a document with no endpoint grants no extra host: {bare:?}"
-        );
-    }
-
-    const S3_PLUGIN_TOML: &str = r#"
+    const STORAGE_PLUGIN_TOML: &str = r#"
 api_version = 3
 id = "s3"
 runtime = "native"
@@ -4449,32 +4295,27 @@ mode = "outbound"
         }
     }
 
-    fn register_s3(
-        plugin_key: &str,
-        persisted: &PluginGrant,
-        revision: &str,
-        deployed_endpoint: Option<Option<String>>,
-    ) -> RegisteredSession {
-        RegisteredSession(
-            crate::authority::register_session_revisions_on_with_deployed_endpoint(
-                plugin_key,
-                &grant_revision(persisted),
-                revision,
-                std::sync::Arc::new(|| {}),
-                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                deployed_endpoint,
-            ),
-        )
+    fn register(plugin_key: &str, persisted: &PluginGrant, revision: &str) -> RegisteredSession {
+        RegisteredSession(crate::authority::register_session_revisions_on(
+            plugin_key,
+            &grant_revision(persisted),
+            revision,
+            std::sync::Arc::new(|| {}),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ))
     }
 
     #[test]
-    fn reload_fence_keeps_a_deployed_endpoint() {
+    fn reload_fences_only_the_stale_session() {
         let _live = crate::authority::test_live_lock();
         let _env = bookclerk_config::ProcessEnvGuard::enter();
         let _dirs = PluginDirsGuard::clear();
 
         let files = tempfile::tempdir().unwrap();
-        let _staged = discovered(&files.path().join("plugins").join("s3"), S3_PLUGIN_TOML);
+        let _staged = discovered(
+            &files.path().join("plugins").join("s3"),
+            STORAGE_PLUGIN_TOML,
+        );
         let mut config = Config {
             paths: Some(bookclerk_config::Paths::from_files_dir(
                 files.path().to_path_buf(),
@@ -4492,70 +4333,38 @@ mode = "outbound"
         store.save(files.path()).expect("grant store");
         let key = plugin.plugin_key().canonical();
 
-        let mut deployed = persisted.clone();
-        overlay_host_implied_network_with(
-            &mut deployed,
-            plugin,
-            &config,
-            &found,
-            Some(Some("http://minio.lan:9000")),
-        );
-        let deployed_rev = crate::authority::authority_revision(&deployed);
-        let deployed_flag = register_s3(
+        let mut effective = persisted.clone();
+        overlay_host_implied_network(&mut effective, plugin, &config, &found);
+        let current = register(
             key,
             &persisted,
-            &deployed_rev,
-            Some(Some("http://minio.lan:9000".into())),
+            &crate::authority::authority_revision(&effective),
         );
         config.library.auto_acquire = true;
         reconcile_host_overlay_authority(&config);
         assert!(
-            !crate::authority::is_fenced(&deployed_flag.0),
-            "a deployed document endpoint must survive an unrelated reload"
+            !crate::authority::is_fenced(&current.0),
+            "a current session must survive an unrelated reload"
         );
 
-        let mut bare = persisted.clone();
-        overlay_host_implied_network_with(&mut bare, plugin, &config, &found, Some(None));
-        let bare_rev = crate::authority::authority_revision(&bare);
-        let bare_flag = register_s3(key, &persisted, &bare_rev, Some(None));
-        reconcile_host_overlay_authority(&config);
-        assert!(
-            !crate::authority::is_fenced(&bare_flag.0),
-            "a deployed instance with no document endpoint stays live across a reload"
-        );
-        assert!(
-            !crate::authority::is_fenced(&deployed_flag.0),
-            "the document-endpoint session must stay live beside the bare deployed session"
-        );
-
-        let stale_sibling = register_s3(
-            key,
-            &persisted,
-            "not-the-document-revision",
-            Some(Some("http://minio.lan:9000".into())),
-        );
+        let stale_sibling = register(key, &persisted, "not-the-current-revision");
         reconcile_host_overlay_authority(&config);
         assert!(
             crate::authority::is_fenced(&stale_sibling.0),
-            "a deployed session whose revision no longer matches must fence"
+            "a session whose revision no longer matches must fence"
         );
         assert!(
-            !crate::authority::is_fenced(&deployed_flag.0),
-            "fencing one deployed session must not cancel its sibling"
-        );
-        assert!(
-            !crate::authority::is_fenced(&bare_flag.0),
-            "fencing one deployed session must not cancel the other deployed instance"
+            !crate::authority::is_fenced(&current.0),
+            "fencing one session must not cancel its sibling"
         );
         drop(stale_sibling);
 
         config.database.postgres.url = Some("postgres://u:p@10.0.0.8:5432/db".into());
         reconcile_host_overlay_authority(&config);
         assert!(
-            !crate::authority::is_fenced(&deployed_flag.0),
-            "a database overlay change must not cancel a deployed S3 session"
+            !crate::authority::is_fenced(&current.0),
+            "a database overlay change must not cancel a storage session"
         );
-        assert!(!crate::authority::is_fenced(&bare_flag.0));
     }
 
     #[test]

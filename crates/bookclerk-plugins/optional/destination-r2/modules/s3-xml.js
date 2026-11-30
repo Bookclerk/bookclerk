@@ -8,6 +8,9 @@
  * characters, sizes are safe integers, ETags and upload ids are bounded.
  * A reply that breaks a rule is a {@link S3ReplyError}; nothing here
  * throws anything else. The `s3_reply` fuzz target drives these readers.
+ *
+ * The R2 and S3 guests carry byte-identical copies of this module; the S3
+ * guest's tests check that they stay so.
  */
 /** Largest reply body read, in bytes (a 1000-key listing is well under). */
 export const MAX_S3_REPLY_BYTES = 4 * 1024 * 1024;

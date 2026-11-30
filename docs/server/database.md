@@ -345,8 +345,9 @@ Store credentials and other runtime secrets are stored in the
 - store credentials for Audible, Libro.fm, Chirp and GraphicAudio;
 - Widevine CDMs;
 - S3 destination keys, which are `secret` settings of the `s3` plugin
-  instance. With none set, the guest falls back to the AWS SDK default
-  provider chain.
+  instance. With none set, the guest uses the AWS credentials the operator
+  shares with it (see
+  [Credentials](output.md#credentials)).
 - R2 destination keys and its queue API token, which are `secret`
   settings of the `r2` plugin instance.
 - The B2 destination's application key, which is a pair of `secret`

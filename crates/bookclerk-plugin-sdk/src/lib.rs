@@ -96,12 +96,12 @@ pub use protocol::{
     FetchOptions, FetchReader, FetchResume, FetchTitleParams, FetchedFileRole, FetchedStream,
     Identifier, IdentifierScheme, ListDealsParams, ListeningProgress, LoginCompleteParams,
     LoginParams, LoginResult, LoginStartResult, MediaKind, MediaSupport, OfferedAacProfile,
-    OfferedCodec, OutputLocalContextDto, OutputS3ContextDto, PlainFetch, PortalAuthMode,
-    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult,
-    QualityOffer, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
-    RefreshCredentialsResult, RevokeAccountParams, S3CredentialsDto, ScanBook, ScanLibraryParams,
-    ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SourceAccount, SourceAccounts,
-    SyncListeningResult, TitleQualityOffer, WorkKind, MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
+    OfferedCodec, OutputLocalContextDto, PlainFetch, PortalAuthMode, PurchaseHint,
+    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult, QualityOffer,
+    QualityOffersParams, QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult,
+    RevokeAccountParams, ScanBook, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
+    SeriesEntry, SourceAccount, SourceAccounts, SyncListeningResult, TitleQualityOffer, WorkKind,
+    MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
 };
 pub use scan_page::{scan_page, StorePage};
 pub use sockets::{

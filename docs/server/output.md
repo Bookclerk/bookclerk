@@ -20,7 +20,7 @@ files.
 | Destination | Package | Credentials | On by default |
 | --- | --- | --- | --- |
 | Local filesystem | `local` (platform) | none | Yes, on every host at enrollment |
-| S3 / MinIO | `s3` (optional) | Sealed keys, or the AWS SDK chain | No, until `bookclerk plugins deploy s3` |
+| S3 / MinIO | `s3` (optional) | Sealed keys, or AWS credentials the host shares | No, until `bookclerk plugins deploy s3` |
 | Cloudflare R2 | `r2` (optional) | Sealed R2 keys | No, until `bookclerk plugins deploy r2` |
 | Backblaze B2 | `b2` (optional) | A sealed B2 application key | No, until `bookclerk plugins deploy b2` |
 
@@ -152,14 +152,16 @@ the same size within that window can look alike.
 
 ## S3 and MinIO
 
-The `s3` plugin writes to an S3 bucket or any S3-compatible service.
+The `s3` plugin writes to an S3 bucket or any S3-compatible service. It
+runs in a workerd isolate, like `r2` and `b2`, and talks to the bucket over
+the S3 API itself.
 
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `bucket` | none | Required |
 | `region` | `us-east-1` | |
-| `endpoint` | none | MinIO or another S3-compatible host; a bare hostname gets `https://` |
-| `force_path_style` | `false` | |
+| `endpoint` | none | MinIO or another S3-compatible host; a bare hostname gets `https://`. You approve the host on the consent form |
+| `force_path_style` | `false` | Amazon S3 only; a custom `endpoint` is always addressed path style |
 | `prefix` | `library/` | |
 | `notification_queue_url` | none | Amazon SQS queue that receives the bucket's object events (see [Following changes in the bucket](#following-changes-in-the-bucket)) |
 | `naming_profile`, `folder_template`, `file_template`, `chapter_file_template` | from `core.output` | Naming for this destination only |
@@ -173,13 +175,18 @@ The `s3` plugin writes to an S3 bucket or any S3-compatible service.
    bookclerk plugins config set s3 bucket my-audiobooks
    ```
 
-2. For MinIO or another S3-compatible service, set its address and path
-   style:
+2. For MinIO or another S3-compatible service, set its address:
 
    ```sh
    bookclerk plugins config set s3 endpoint http://minio:9000
-   bookclerk plugins config set s3 force_path_style true
    ```
+
+   The plugin reaches exactly that host and port, once you approve it on
+   the plugin's consent form. A host on your own network, or on this
+   machine, also needs its address range approved there. Requests to a
+   custom endpoint always use path-style addresses
+   (`http://minio:9000/<bucket>/<key>`), because `<bucket>.minio` is not
+   the host you approved.
 
 3. Enter the keys. Each command reads the value from stdin:
 
@@ -196,38 +203,64 @@ The `s3` plugin writes to an S3 bucket or any S3-compatible service.
 
 ### Credentials
 
-When both keys are set, the plugin uses them. Otherwise it falls back to
-the AWS SDK's **default provider chain** inside its jail: shared config
-files, SSO, and EC2, ECS or EKS roles.
+The plugin looks for keys in this order and uses the first it finds:
 
-The `endpoint` setting is granted to the plugin as a network endpoint.
-Nothing is read from `BOOKCLERK_S3_*` or `BOOKCLERK_AWS_*` variables.
+1. The `access_key_id` and `secret_access_key` secrets (with
+   `session_token` for temporary keys), sealed in the database.
+2. Variables you set for the plugin in the host's environment, named
+   with the plugin's prefix: `BOOKCLERK_PLUGIN_S3_AWS_ACCESS_KEY_ID`,
+   `BOOKCLERK_PLUGIN_S3_AWS_SECRET_ACCESS_KEY` and
+   `BOOKCLERK_PLUGIN_S3_AWS_SESSION_TOKEN`. Bookclerk never reads the bare
+   `AWS_*` names.
+3. A profile in `~/.aws/credentials` and `~/.aws/config`: the one
+   `BOOKCLERK_PLUGIN_S3_AWS_PROFILE` names, or `default`. The host reads
+   the files and hands the plugin their contents; the plugin cannot write
+   to them.
+4. ECS task credentials, when `BOOKCLERK_PLUGIN_S3_AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`
+   or `…_FULL_URI` is set (with `…_AWS_CONTAINER_AUTHORIZATION_TOKEN` when
+   the endpoint needs one). The full URI must be on `169.254.170.2`.
+5. The EC2 instance role, read over IMDSv2, unless
+   `BOOKCLERK_PLUGIN_S3_AWS_EC2_METADATA_DISABLED` is `true`.
+
+Steps 2 to 4 use [values from the host](../plugins/capabilities.md#values-from-the-host): the plugin's
+consent form lists every variable and file it asks for, and it gets only
+the ones you approve. Temporary keys from steps 4 and 5 are fetched again
+five minutes before they expire.
+
+> [!NOTE]
+> ECS sets `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` in the task's
+> environment, not the prefixed name. Copy it in the task definition or the
+> container's entrypoint, for example
+> `BOOKCLERK_PLUGIN_S3_AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`.
+
+A profile that assumes a role (`role_arn`), uses IAM Identity Center
+(SSO), runs a `credential_process` or reads a web identity token is
+refused with a message naming it. Give the plugin static or temporary keys
+for those setups instead.
 
 ### Moves and conditional writes
 
 S3 has no rename, so a move copies the object inside the bucket and then
-deletes the original. Some S3-compatible services accept the `If-None-Match`
-and `If-Match` headers but ignore them, sometimes on only some kinds of
-request. So the first time the plugin needs them it checks the bucket once,
-with scratch objects under `.bookclerk-probe/`: it tries a plain upload, a
-multipart upload, a copy, a copy in parts and a delete that should each be
-refused, and then removes the scratch objects. Each kind of request is trusted only if
-the bucket refused it. The plugin remembers the answer until it restarts.
+deletes the original. The copy names the original's ETag, so if something
+rewrites the original during the copy, the copy fails and the move reports
+a conflict instead of mixing two versions.
 
-When the bucket enforces the headers on every request an operation sends:
+A write that must not replace an object, or must replace only the object
+Bookclerk last read, sends `If-None-Match` or `If-Match` with the upload,
+and the service refuses it if another writer got there first. Amazon S3
+enforces both headers. Some S3-compatible services accept them but ignore
+them, so on a custom `endpoint` the plugin checks the bucket once, the
+first time it needs them: with a scratch object under `.bookclerk-probe/`,
+it tries a plain upload and the completion of an upload in parts with each
+header, all of which should be refused, and then removes the scratch
+object. When the bucket does not refuse all four, Bookclerk checks each
+condition just before the write instead, and a writer outside Bookclerk
+can slip into that moment.
 
-- A write that must not replace an object, or must replace only the object
-  Bookclerk last read, sends the condition with the upload, and S3 refuses
-  it if another writer got there first.
-- A move copies only while the original is unchanged, and with
-  `noOverwrite` only while nothing is at the new name. It deletes the
-  original only while that is still the object it copied; if something
-  rewrote it meanwhile, the original is kept and the move reports a
-  conflict.
-
-When it does not, Bookclerk checks each condition just before the write or
-copy instead, and reports the result as not atomic. A writer outside
-Bookclerk can slip into that moment.
+Large files go up in parts. A failed upload is cancelled, but one the
+plugin was stopped in the middle of stays in the bucket until a lifecycle
+rule removes it, so give the bucket a rule that aborts incomplete
+multipart uploads after a few days.
 
 Listings carry each object's ETag and modification time, so Bookclerk can
 tell which objects changed without reading them.

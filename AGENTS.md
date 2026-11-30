@@ -486,9 +486,11 @@ When exercising real store credentials in this cloud environment:
   `master.key`, `node-identity.json`, and `daemon.listen` stay bootstrap.
 - S3/MinIO: `bucket`, `region`, `endpoint`, `force_path_style`, `prefix` and
   the `access_key_id` / `secret_access_key` / `session_token` secrets are the
-  `s3` plugin's settings. With no sealed keys the guest uses the AWS SDK
-  default provider chain. `endpoint` may be host-only; `https://` is
-  prepended for a bare hostname. Local output root is the `local` plugin's
+  `s3` plugin's settings (a TypeScript workerd guest). With no sealed keys
+  it reads consented host values (`BOOKCLERK_PLUGIN_S3_AWS_*` variables,
+  `~/.aws/credentials` and `~/.aws/config`), then ECS and EC2 metadata.
+  `endpoint` may be host-only; `https://` is prepended for a bare hostname,
+  and a custom endpoint is always addressed path style. Local output root is the `local` plugin's
   `root` setting. Every destination deployed on the host receives each
   acquire.
 - Accounts are keyed `(plugin_key, account_id)` and are not tied to a plugin

@@ -10,7 +10,7 @@ import { fnv1a64Hex } from "./hash.js";
 import { R2Provisioning, endpointFor, parseJurisdiction } from "./provision.js";
 import { CloudflareQueue, isApiToken, isHexId } from "./queue.js";
 import { parseR2Event } from "./r2-events.js";
-import { R2Store, normalizePrefix } from "./store.js";
+import { BucketStore, normalizePrefix } from "./store.js";
 /** What every R2 destination does natively, whatever its settings. */
 export const RPC_FEATURES = [
     FEATURE_SCALAR_LIMITS,
@@ -81,11 +81,12 @@ export function destinationFrom(env, fetcher = isolateFetch) {
     const lowerAccount = account.toLowerCase();
     let store;
     try {
-        store = new R2Store({
+        store = new BucketStore({
             endpoint: endpointFor(lowerAccount, jurisdiction),
             bucket,
             prefix,
             credentials: { accessKeyId, secretAccessKey },
+            label: "R2",
         }, { fetch: fetcher });
     }
     catch (err) {

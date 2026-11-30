@@ -6,6 +6,9 @@
  * One-shot digests use Web Crypto. The streaming digest uses workerd's
  * `crypto.DigestStream`, so a large upload is hashed as it is read rather
  * than held in memory.
+ *
+ * The R2 and S3 guests carry byte-identical copies of this module; the S3
+ * guest's tests check that they stay so.
  */
 
 /** Lower-case hex digits. */

@@ -59,13 +59,6 @@ struct LiveSession {
     grant_revision: String,
     /// [`authority_revision`] of the effective runtime grant at spawn.
     revision: String,
-    /// Deployed S3 document endpoint captured at registration.
-    ///
-    /// `None` is a transitional session: overlay reads `[output.s3].endpoint`.
-    /// `Some(endpoint)` is a deployed instance. `Some(None)` means the document
-    /// has no custom endpoint, so a later TOML endpoint must not be granted
-    /// and must not change this session's authority revision.
-    deployed_endpoint: Option<Option<String>>,
     /// Set when a later grant for this key no longer matches `revision`.
     cancelled: Arc<AtomicBool>,
     /// Proactively stop the vat / child / mediated resources.
@@ -159,8 +152,7 @@ pub fn register_session_revisions(
 ///
 /// Authority revocation stores `true` on `cancelled` before the shutdown hook
 /// runs, so describe, ordinary RPCs, and the host proxy observe it without
-/// waiting for the vat work queue. The session is transitional: config reload
-/// overlays `[output.s3].endpoint`.
+/// waiting for the vat work queue.
 #[must_use]
 pub fn register_session_revisions_on(
     plugin_key: &str,
@@ -169,46 +161,11 @@ pub fn register_session_revisions_on(
     shutdown: SessionShutdown,
     cancelled: Arc<AtomicBool>,
 ) -> Arc<AtomicBool> {
-    register_session_revisions_on_with_deployed_endpoint(
-        plugin_key,
-        grant_revision,
-        revision,
-        shutdown,
-        cancelled,
-        None,
-    )
-}
-
-/// [`register_session_revisions_on`] that records the deployed S3 endpoint.
-///
-/// `deployed_endpoint` matches the spawn-time value. `None` overlays
-/// `[output.s3].endpoint` on config reload. `Some` overlays only the document
-/// endpoint (`Some(None)` when the document has none), so a TOML edit cannot
-/// rewrite this session's authority revision.
-///
-/// # Arguments
-///
-/// * `plugin_key` - Canonical PluginKey for the vat.
-/// * `grant_revision` - Digest of the persisted operator grant.
-/// * `revision` - Effective [`authority_revision`] at spawn.
-/// * `shutdown` - Hook invoked when this session is fenced.
-/// * `cancelled` - Flag the proxy already holds.
-/// * `deployed_endpoint` - Document endpoint for a deployed S3 instance.
-#[must_use]
-pub(crate) fn register_session_revisions_on_with_deployed_endpoint(
-    plugin_key: &str,
-    grant_revision: &str,
-    revision: &str,
-    shutdown: SessionShutdown,
-    cancelled: Arc<AtomicBool>,
-    deployed_endpoint: Option<Option<String>>,
-) -> Arc<AtomicBool> {
     if let Ok(mut guard) = live().lock() {
         guard.push(LiveSession {
             plugin_key: plugin_key.to_string(),
             grant_revision: grant_revision.to_string(),
             revision: revision.to_string(),
-            deployed_endpoint,
             cancelled: Arc::clone(&cancelled),
             shutdown,
         });
@@ -337,13 +294,11 @@ pub(crate) struct LiveOverlaySession {
     pub plugin_key: String,
     /// Effective [`authority_revision`] recorded at spawn.
     pub revision: String,
-    /// Deployed S3 document endpoint, or `None` for a transitional session.
-    pub deployed_endpoint: Option<Option<String>>,
     /// Cancel flag for this vat. Overlay fencing uses this, not the PluginKey.
     pub cancelled: Arc<AtomicBool>,
 }
 
-/// Live sessions for overlay reconciliation, including each deployed S3 endpoint.
+/// Live sessions for overlay reconciliation.
 #[must_use]
 pub(crate) fn live_overlay_sessions() -> Vec<LiveOverlaySession> {
     match live().lock() {
@@ -352,7 +307,6 @@ pub(crate) fn live_overlay_sessions() -> Vec<LiveOverlaySession> {
             .map(|session| LiveOverlaySession {
                 plugin_key: session.plugin_key.clone(),
                 revision: session.revision.clone(),
-                deployed_endpoint: session.deployed_endpoint.clone(),
                 cancelled: Arc::clone(&session.cancelled),
             })
             .collect(),

@@ -2,6 +2,9 @@
  * Body plumbing for the store: bounded reply reads, fixed-size parts read
  * from a write's body, a running length and digest checked against what
  * the caller declared, and a download body cut to exactly its length.
+ *
+ * The R2 and S3 guests carry byte-identical copies of this module; the S3
+ * guest's tests check that they stay so.
  */
 import { PluginError } from "@bookclerk/plugin-sdk/workerd";
 import { Sha256Stream } from "./hash.js";
@@ -16,7 +19,7 @@ export const BODY_IDLE_MS = 60_000;
  */
 export function remote(what, detail) {
     const text = detail instanceof Error ? detail.message : String(detail);
-    return PluginError.fromWire("internal", `r2 ${what}: ${text}`);
+    return PluginError.fromWire("internal", `object store ${what}: ${text}`);
 }
 /**
  * Waits for a body's next chunk, at most {@link BODY_IDLE_MS}.
@@ -136,10 +139,10 @@ export class BodyTally {
     async take(bytes) {
         const next = this.total + bytes.length;
         if (this.#expected !== undefined && next > this.#expected) {
-            throw PluginError.fromWire("internal", `integrity: R2 upload exceeded declared length ${this.#expected}`);
+            throw PluginError.fromWire("internal", `integrity: upload exceeded declared length ${this.#expected}`);
         }
         if (next > this.#cap) {
-            throw PluginError.fromWire("payload_too_large", `R2 upload exceeded ${this.#cap} bytes`);
+            throw PluginError.fromWire("payload_too_large", `upload exceeded ${this.#cap} bytes`);
         }
         await this.#hasher.update(bytes);
         this.total = next;
@@ -154,10 +157,10 @@ export class BodyTally {
     async finish(expectedSha) {
         const digest = await this.#hasher.finish();
         if (expectedSha !== undefined && expectedSha !== digest) {
-            throw PluginError.fromWire("internal", "integrity: R2 upload sha256 does not match the body");
+            throw PluginError.fromWire("internal", "integrity: upload sha256 does not match the body");
         }
         if (this.#expected !== undefined && this.total !== this.#expected) {
-            throw PluginError.fromWire("internal", `integrity: R2 upload body was ${this.total} bytes, declared ${this.#expected}`);
+            throw PluginError.fromWire("internal", `integrity: upload body was ${this.total} bytes, declared ${this.#expected}`);
         }
         return digest;
     }

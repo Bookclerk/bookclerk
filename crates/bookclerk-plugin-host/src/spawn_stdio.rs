@@ -271,7 +271,6 @@ pub(crate) async fn spawn_stdio_guest(
     config_table: Value,
     extra_env: &[(&str, OsString)],
     local_output_root: Option<&std::path::Path>,
-    deployed_endpoint: Option<Option<&str>>,
 ) -> Result<SpawnedStdio> {
     if let Some(message) = plugin.manifest.unimplemented_surface() {
         return Err(PluginError::message(message));
@@ -282,7 +281,7 @@ pub(crate) async fn spawn_stdio_guest(
     let alias = plugin.manifest.id.clone();
     let persisted_grant = spawn_grant(&config.paths().files_dir, plugin)?;
     let spawn_config = spawn_config_for_grant(&persisted_grant, config_table);
-    let mut grant = effective_spawn_grant(&persisted_grant, plugin, config, deployed_endpoint);
+    let mut grant = effective_spawn_grant(&persisted_grant, plugin, config);
     // Network settings reach the policy only once their destination is
     // approved; the guest sees the same values in `CONFIG`.
     let setting_statuses = crate::setting_grants::apply_setting_destinations(
@@ -3489,22 +3488,17 @@ pub(crate) fn with_spawn_detail(err: PluginError, extra: String) -> PluginError 
 }
 
 /// Applies host-implied network overlays to a persisted spawn grant.
-///
-/// `deployed_endpoint` is `Some` for a deployed S3 instance. That value
-/// replaces `[output.s3].endpoint` on the grant this spawn injects.
 pub(crate) fn effective_spawn_grant(
     persisted: &PluginGrant,
     plugin: &DiscoveredPlugin,
     config: &Config,
-    deployed_endpoint: Option<Option<&str>>,
 ) -> PluginGrant {
     let mut grant = persisted.clone();
-    crate::consent::overlay_host_implied_network_with(
+    crate::consent::overlay_host_implied_network(
         &mut grant,
         plugin,
         config,
         &overlay_discovered_plugins(config, plugin),
-        deployed_endpoint,
     );
     grant
 }

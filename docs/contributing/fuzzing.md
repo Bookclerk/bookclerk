@@ -66,7 +66,6 @@ boundary extends it.
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies and the hinted `list` page, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
-| `s3_event` | Messages on an S3 bucket's notification queue, which the `s3` guest turns into change-feed entries: S3 event notifications, SNS envelopes and EventBridge events, the percent-encoded keys of S3 and SNS records, buckets and prefixes | `bookclerk-storage::s3_events` |
 | `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send | `bookclerk-storage::cloudflare_api` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
 | `origin_request` | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports | `bookclerk-plugin-abi::origin` |
@@ -643,19 +642,6 @@ only that. The others check:
   per-key error whose code is unreadable decodes as an `unknown` failure,
   never as success. The shared oracle is `fuzz/oracles/storage_reply.rs`,
   replayed from `bookclerk-plugin-abi`.
-- **`s3_event`**: byte 0 picks the destination's key prefix (even: none,
-  odd: `library/`) and the rest is one queue message. Parsing never panics
-  and answers the same twice; a body over 1 MiB is refused as too large;
-  every reported change has a non-empty key without NUL, within 1,024
-  bytes, with listing fields only on an upsert. Whenever the parser accepts
-  a message, an independent walk of the same JSON, with its own
-  percent-decoder, finds exactly the same changes in the same order. Keys
-  are form-decoded only in S3 event records (direct or inside an SNS
-  envelope); EventBridge keys arrive decoded. A key outside the bucket or
-  prefix is skipped before it is checked, so a broken key elsewhere in the
-  bucket does not fail the message. The
-  shared oracle is `fuzz/oracles/s3_event.rs`, replayed from
-  `bookclerk-storage`.
 - **`cloudflare_api`**: byte 0 modulo 10 picks the reader: the bare
   envelope (0), an account list (1), a bucket create reply (2), a
   permission group list searched for the bucket item group (3), a token
@@ -2085,14 +2071,18 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts` and
 
 ### Storage guests
 
-The `b2` and `r2` guests read their store's replies and notification
-bodies inside the jailed isolate. What reaches the host is the storage
+The `b2`, `r2` and `s3` guests read their store's replies, notification
+bodies and (for `s3`) the AWS credentials the operator shares inside the
+jailed isolate. What reaches the host is the storage
 reply that `storage_reply` already covers, so these readers guard what the
 guest stores, lists and reports. Each guest's `test/fuzz.test.ts` replays
 its corpora under `fuzz/` and runs seeded mutation fuzzing, on the bytes
 and on the parsed JSON tree (or the XML text), against independent
 oracles, in `npm test` (the `workerd_guests` check). `FUZZ_SEED` and
-`FUZZ_ITERATIONS` pick another run.
+`FUZZ_ITERATIONS` pick another run. The `r2` and `s3` guests keep
+byte-identical copies of the S3 protocol modules (`s3-xml.ts`,
+`store.ts`, `sigv4.ts`, `body.ts`, `hash.ts`), which the `s3` guest's
+`test/shared.test.ts` holds equal, so the `r2` targets below cover both.
 
 - **`b2_reply`**: byte 0 modulo 9 picks the reader: an authorization (0),
   a bucket list (1), an upload URL (2), one file version (3), a file-name
@@ -2180,6 +2170,42 @@ oracles, in `npm test` (the `workerd_guests` check). `FUZZ_SEED` and
   Records written as the store writes them read back exactly and are
   dropped under any other ETag. Reader `parseSidecar` in `src/store.ts`;
   corpus `fuzz/sidecar/`.
+
+- **`s3_event`** (`s3`): byte 0 picks the destination's key prefix
+  (even: none, odd: `library/`) and the rest is one message from the
+  bucket's notification queue (the framing and seeds of the Rust target
+  this guest replaced). Parsing throws only its own parse error and
+  answers the same twice; a body over 1 MiB is refused as too large; every
+  reported change has a non-empty key without NUL, within 1,024 bytes,
+  with listing fields only on an upsert. Whenever the parser accepts a
+  message, an independent walk of the same JSON, with its own
+  percent-decoder, finds exactly the same changes in the same order. Keys
+  are form-decoded only in S3 event records (direct or inside one SNS
+  envelope); EventBridge keys arrive decoded. A key outside the bucket or
+  prefix is skipped before it is checked, so a broken key elsewhere in the
+  bucket does not fail the message. Reader `parseS3Event` in
+  `src/s3-events.ts`; corpus `fuzz/s3_event/`.
+- **`sqs_reply`** (`s3`): byte 0 picks the reader (even: an SQS
+  `ReceiveMessage` reply, odd: the error an SQS reply names). An accepted
+  reply lists at most 10 messages, and agrees with an independent walk of
+  the same JSON: each message's body as sent and its receipt handle,
+  non-empty, printable and within 4,096 bytes; a reply that walk accepts
+  is never refused. The error text never throws, holds no control
+  characters, is cut to 512 characters and is exactly the reply's code
+  (without its namespace) and message. Readers in `src/s3-events.ts`;
+  corpus `fuzz/sqs_reply/`.
+- **`aws_config`** (`s3`): byte 0 modulo 4 picks the reader: a shared
+  credentials file (0), a shared config file (1), the instance or
+  container credentials JSON (2), or the instance's role list (3); bit 4
+  resolves the `work` profile instead of `default`. The files' reader
+  agrees with a character-by-character restatement (sections, lower-case
+  keys, inline comments only after white space, indented lines dropped,
+  a 64 KiB, 256-section and 256-key cap, and the same refusals), and the
+  profile resolves to the same key, refusal or unsupported source as the
+  restatement's. A credentials reply gives the same key and expiry as an
+  independent walk, or the same refusal; every key part is printable
+  ASCII within its cap. Files written from random models read back
+  exactly. Readers in `src/aws-config.ts`; corpus `fuzz/aws_config/`.
 
 ### Storefront guests
 

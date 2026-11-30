@@ -1,0 +1,340 @@
+/**
+ * Where the S3 guest's access key comes from: the AWS default credential
+ * chain, run inside the isolate over what the host hands it.
+ *
+ * The sources, in order (the first that answers wins, as in the AWS SDKs):
+ *
+ * 1. The destination's own `access_key_id` / `secret_access_key` /
+ *    `session_token` secrets.
+ * 2. `HOST_ENV` `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` /
+ *    `AWS_SESSION_TOKEN` (the host reads them from
+ *    `BOOKCLERK_PLUGIN_S3_<NAME>`, never from the bare AWS names).
+ * 3. The profile `HOST_ENV.AWS_PROFILE` names (else `default`) in
+ *    `HOST_FILES` `~/.aws/credentials` and `~/.aws/config`. A profile that
+ *    `AWS_PROFILE` names must exist.
+ * 4. The ECS container credentials endpoint, when
+ *    `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (or a `..._FULL_URI` on the
+ *    endpoint's link-local address) is set.
+ * 5. The EC2 instance metadata service (IMDSv2), unless
+ *    `AWS_EC2_METADATA_DISABLED` is `true`.
+ *
+ * Temporary credentials (from the session token's source, ECS or IMDS) are
+ * kept until five minutes before they expire and then fetched again. The
+ * host re-reads `HOST_ENV` and `HOST_FILES` on every open, so rotated keys
+ * reach a new chain without a restart.
+ */
+import { PluginError } from "@bookclerk/plugin-sdk/workerd";
+import { readReply } from "./body.js";
+import { AwsConfigError, MAX_INSTANCE_REPLY_BYTES, checkedKey, isProfileName, parseIni, parseInstanceCredentials, parseRoleList, resolveProfile, } from "./aws-config.js";
+/** The EC2 instance metadata service. */
+export const IMDS_ORIGIN = "http://169.254.169.254";
+/** The ECS container credentials endpoint. */
+export const ECS_ORIGIN = "http://169.254.170.2";
+/** How long before expiry temporary credentials are fetched again. */
+export const REFRESH_BEFORE_MS = 5 * 60 * 1000;
+/** How long one metadata call may take. */
+const METADATA_DEADLINE_MS = 2_000;
+/** The IMDSv2 session token's lifetime, in seconds. */
+const IMDS_TOKEN_TTL_SECONDS = 21_600;
+/** The shared credentials file's `HOST_FILES` key. */
+export const CREDENTIALS_FILE = "~/.aws/credentials";
+/** The shared config file's `HOST_FILES` key. */
+export const CONFIG_FILE = "~/.aws/config";
+/** Builds the error the destination reports for missing or broken credentials. */
+const invalid = (message) => PluginError.fromWire("invalid_params", `s3 destination: ${message}`);
+/**
+ * A setting's text, trimmed, when it is set and not empty.
+ *
+ * @param value - The raw value.
+ * @returns The text, or `undefined`.
+ */
+function text(value) {
+    const trimmed = value?.trim();
+    return trimmed === undefined || trimmed === "" ? undefined : trimmed;
+}
+/**
+ * The key from an id, secret and token, as a destination error when broken.
+ *
+ * @param source - Where they came from, for the error.
+ * @param id - The access key id.
+ * @param secret - The secret access key.
+ * @param token - The session token.
+ * @returns The key.
+ * @throws {PluginError} `invalid_params` when they are broken.
+ */
+function keyFrom(source, id, secret, token) {
+    try {
+        return checkedKey(id, secret, token);
+    }
+    catch (err) {
+        if (err instanceof AwsConfigError)
+            throw invalid(`${source}: ${err.message}`);
+        throw err;
+    }
+}
+/**
+ * Parses one approved host file, as a destination error when broken.
+ *
+ * @param files - The approved host files.
+ * @param name - The `HOST_FILES` key.
+ * @returns The file, or `null` when it was not handed over.
+ * @throws {PluginError} `invalid_params` for a file that does not parse.
+ */
+function iniFile(files, name) {
+    const contents = files[name];
+    if (contents === undefined)
+        return null;
+    try {
+        return parseIni(contents);
+    }
+    catch (err) {
+        if (err instanceof AwsConfigError)
+            throw invalid(`${name}: ${err.message}`);
+        throw err;
+    }
+}
+/**
+ * Fetches with a deadline, as `unavailable` when no reply comes.
+ *
+ * @param fetcher - Sends the request.
+ * @param url - Where to.
+ * @param init - The request.
+ * @param what - The source, for errors.
+ * @returns The reply.
+ */
+async function call(fetcher, url, init, what) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+        abort.abort();
+    }, METADATA_DEADLINE_MS);
+    try {
+        return await fetcher(url, { ...init, signal: abort.signal, redirect: "manual" });
+    }
+    catch (err) {
+        throw PluginError.fromWire("unavailable", `s3 destination: ${what}: ${abort.signal.aborted ? "no reply before the deadline" : String(err)}`);
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+/**
+ * Reads a metadata reply's body, as `unavailable` for a failed status.
+ *
+ * @param reply - The reply.
+ * @param what - The source, for errors.
+ * @returns The body.
+ */
+async function body(reply, what) {
+    const bytes = await readReply(reply, MAX_INSTANCE_REPLY_BYTES);
+    if (!reply.ok) {
+        throw PluginError.fromWire("unavailable", `s3 destination: ${what}: HTTP ${reply.status}`);
+    }
+    return bytes;
+}
+/**
+ * Reads instance credentials JSON, as `unavailable` when it is broken.
+ *
+ * @param bytes - The reply body.
+ * @param what - The source, for errors.
+ * @returns The temporary key.
+ */
+function instanceKey(bytes, what) {
+    try {
+        return parseInstanceCredentials(bytes);
+    }
+    catch (err) {
+        if (err instanceof AwsConfigError) {
+            throw PluginError.fromWire("unavailable", `s3 destination: ${what}: ${err.message}`);
+        }
+        throw err;
+    }
+}
+/**
+ * The URL of the ECS credentials endpoint the host variables name, or
+ * `null` when they name none.
+ *
+ * @param env - The approved host variables.
+ * @returns The URL.
+ * @throws {PluginError} `invalid_params` for a full URI off the endpoint's
+ *   address or a relative URI that is not a path.
+ */
+export function containerCredentialsUrl(env) {
+    const relative = text(env["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]);
+    if (relative !== undefined) {
+        if (!relative.startsWith("/") || relative.startsWith("//") || /[\s#]/.test(relative)) {
+            throw invalid("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI must be a path");
+        }
+        return `${ECS_ORIGIN}${relative}`;
+    }
+    const full = text(env["AWS_CONTAINER_CREDENTIALS_FULL_URI"]);
+    if (full === undefined)
+        return null;
+    let url;
+    try {
+        url = new URL(full);
+    }
+    catch {
+        throw invalid("AWS_CONTAINER_CREDENTIALS_FULL_URI is not a URL");
+    }
+    // Only the endpoint the network grant covers.
+    if (url.origin !== ECS_ORIGIN || url.username !== "" || url.password !== "") {
+        throw invalid(`AWS_CONTAINER_CREDENTIALS_FULL_URI must be on ${ECS_ORIGIN}`);
+    }
+    return url.toString();
+}
+/**
+ * Picks the source of the chain that answers first (without network for
+ * every source but the last two).
+ *
+ * @param inputs - What the chain reads.
+ * @returns How to fetch the key: a fixed key, or a fetch from a metadata
+ *   endpoint whose key carries its expiry.
+ * @throws {PluginError} `invalid_params` for a broken or unsupported
+ *   source, or none at all.
+ */
+function pick(inputs) {
+    const { secrets, hostEnv, hostFiles } = inputs;
+    const ownId = text(secrets["access_key_id"]);
+    const ownSecret = text(secrets["secret_access_key"]);
+    if (ownId !== undefined || ownSecret !== undefined) {
+        if (ownId === undefined || ownSecret === undefined) {
+            throw invalid("set both the access key id and the secret access key, or neither");
+        }
+        const key = keyFrom("access key", ownId, ownSecret, text(secrets["session_token"]));
+        return () => Promise.resolve(key);
+    }
+    const envId = text(hostEnv["AWS_ACCESS_KEY_ID"]);
+    const envSecret = text(hostEnv["AWS_SECRET_ACCESS_KEY"]);
+    if (envId !== undefined && envSecret !== undefined) {
+        const key = keyFrom("AWS_ACCESS_KEY_ID", envId, envSecret, text(hostEnv["AWS_SESSION_TOKEN"]));
+        return () => Promise.resolve(key);
+    }
+    const named = text(hostEnv["AWS_PROFILE"]);
+    if (named !== undefined && !isProfileName(named))
+        throw invalid("AWS_PROFILE is not a profile name");
+    const profile = named ?? "default";
+    const credentials = iniFile(hostFiles, CREDENTIALS_FILE);
+    const config = iniFile(hostFiles, CONFIG_FILE);
+    let answer;
+    try {
+        answer = resolveProfile(credentials, config, profile);
+    }
+    catch (err) {
+        if (err instanceof AwsConfigError)
+            throw invalid(`profile ${profile}: ${err.message}`);
+        throw err;
+    }
+    switch (answer.kind) {
+        case "key": {
+            const key = answer.key;
+            return () => Promise.resolve(key);
+        }
+        case "unsupported":
+            throw invalid(`profile ${profile} uses ${answer.what}, which this destination cannot run`);
+        case "missing":
+            if (named !== undefined) {
+                throw invalid(`AWS_PROFILE names ${profile}, which no approved ~/.aws file has`);
+            }
+            break;
+    }
+    const container = containerCredentialsUrl(hostEnv);
+    if (container !== null) {
+        const token = text(hostEnv["AWS_CONTAINER_AUTHORIZATION_TOKEN"]);
+        if (token !== undefined && !/^[\x20-\x7e]{1,4096}$/.test(token)) {
+            throw invalid("AWS_CONTAINER_AUTHORIZATION_TOKEN is not a header value");
+        }
+        return async () => {
+            const headers = {};
+            if (token !== undefined)
+                headers["authorization"] = token;
+            const reply = await call(inputs.fetch, container, { headers }, "container credentials");
+            return instanceKey(await body(reply, "container credentials"), "container credentials");
+        };
+    }
+    if (text(hostEnv["AWS_EC2_METADATA_DISABLED"])?.toLowerCase() === "true") {
+        throw invalid("no AWS credentials: set an access key, or approve the AWS variables or ~/.aws files the host shares");
+    }
+    return () => imdsKey(inputs.fetch);
+}
+/**
+ * Fetches the instance role's temporary key from IMDSv2.
+ *
+ * @param fetcher - Sends the requests.
+ * @returns The key.
+ */
+async function imdsKey(fetcher) {
+    const what = "instance metadata";
+    let tokenReply;
+    try {
+        tokenReply = await call(fetcher, `${IMDS_ORIGIN}/latest/api/token`, {
+            method: "PUT",
+            headers: { "x-aws-ec2-metadata-token-ttl-seconds": String(IMDS_TOKEN_TTL_SECONDS) },
+        }, what);
+    }
+    catch (err) {
+        if (err instanceof PluginError) {
+            throw invalid(`no AWS credentials: set an access key, approve the AWS variables or ~/.aws files the host shares, or run on an instance with a role (${err.message})`);
+        }
+        throw err;
+    }
+    const token = new TextDecoder().decode(await body(tokenReply, what)).trim();
+    if (!/^[\x21-\x7e]{1,4096}$/.test(token)) {
+        throw PluginError.fromWire("unavailable", `s3 destination: ${what}: unusable session token`);
+    }
+    const headers = { "x-aws-ec2-metadata-token": token };
+    const base = `${IMDS_ORIGIN}/latest/meta-data/iam/security-credentials/`;
+    const listed = await call(fetcher, base, { headers }, what);
+    if (listed.status === 404) {
+        await listed.body?.cancel();
+        throw invalid("no AWS credentials: the instance has no IAM role");
+    }
+    let role;
+    try {
+        role = parseRoleList(new TextDecoder().decode(await body(listed, what)));
+    }
+    catch (err) {
+        if (err instanceof AwsConfigError)
+            throw invalid(`${what}: ${err.message}`);
+        throw err;
+    }
+    const reply = await call(fetcher, `${base}${encodeURIComponent(role)}`, { headers }, what);
+    return instanceKey(await body(reply, what), what);
+}
+/**
+ * The chain as the store's credential source.
+ *
+ * The source is picked now, so a broken or missing setting is reported
+ * when the destination is built; a metadata source is only asked on the
+ * first request.
+ *
+ * @param inputs - What the chain reads.
+ * @returns The source: it hands out the cached key, and fetches a new one
+ *   when none is cached or the cached one expires within
+ *   {@link REFRESH_BEFORE_MS}. Concurrent callers share one fetch.
+ * @throws {PluginError} `invalid_params` for a broken, unsupported or
+ *   missing source.
+ */
+export function credentialChain(inputs) {
+    const fetchKey = pick(inputs);
+    const now = inputs.now ?? Date.now;
+    let cached = null;
+    let pending = null;
+    return async () => {
+        const fresh = cached !== null &&
+            (cached.expiresAtMs === undefined || cached.expiresAtMs - REFRESH_BEFORE_MS > now());
+        if (!fresh) {
+            pending ??= fetchKey().finally(() => {
+                pending = null;
+            });
+            cached = await pending;
+        }
+        const key = cached;
+        const out = {
+            accessKeyId: key.accessKeyId,
+            secretAccessKey: key.secretAccessKey,
+        };
+        if (key.sessionToken !== undefined)
+            out.sessionToken = key.sessionToken;
+        return out;
+    };
+}

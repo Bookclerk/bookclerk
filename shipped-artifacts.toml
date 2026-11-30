@@ -21,6 +21,7 @@ not_shipped = [
   { path = "examples/plugins-echo-workerd-ts/package-lock.json", why = "reference example, never packaged" },
   { path = "crates/bookclerk-plugins/optional/destination-b2/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/destination-r2/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
+  { path = "crates/bookclerk-plugins/optional/destination-s3/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/media-download/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/ingress-cloudflare/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/ingress-cloudflare-dns/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },

@@ -1,12 +1,17 @@
 /**
- * AWS Signature Version 4 for the bucket's S3 API, without I/O.
+ * AWS Signature Version 4, without I/O.
  *
  * {@link signRequest} takes a method, URL, headers and the payload's
  * SHA-256 and returns the headers to send: the given ones plus
- * `x-amz-date`, `x-amz-content-sha256` and `authorization`. Every header
- * passed in is signed, so a header added later cannot change what the
- * signature covers. Paths are encoded once per segment, as S3 expects
- * (not twice, as the other AWS services do).
+ * `x-amz-date`, `x-amz-content-sha256`, `x-amz-security-token` for
+ * temporary credentials, and `authorization`. Every header passed in is
+ * signed, so a header added later cannot change what the signature covers.
+ * Paths are encoded once per segment, as S3 expects (not twice, as the
+ * other AWS services do); the other services this signs for (SQS) post to
+ * `/`, where the two agree.
+ *
+ * The R2 and S3 guests carry byte-identical copies of this module; the S3
+ * guest's tests check that they stay so.
  */
 
 import { hex, hmacSha256, sha256Hex } from "./hash.ts";
@@ -17,12 +22,17 @@ export const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca49
 /** Shared encoder for text. */
 const ENCODER = new TextEncoder();
 
-/** The S3 access key a request is signed with. */
+/** The access key a request is signed with. */
 export interface S3Credentials {
   /** The access key id (sent in the clear, in `authorization`). */
   accessKeyId: string;
   /** The secret access key (never sent). */
   secretAccessKey: string;
+  /**
+   * The session token of temporary credentials (sent, and signed, as
+   * `x-amz-security-token`); absent for a long-term key.
+   */
+  sessionToken?: string;
 }
 
 /** What one request signs. */
@@ -37,6 +47,8 @@ export interface SigningInput {
   payloadSha256: string;
   /** The region in the credential scope (`auto` on R2). */
   region: string;
+  /** The service in the credential scope; `s3` when absent. */
+  service?: string;
   /** When the request is signed. */
   now: Date;
 }
@@ -167,12 +179,16 @@ export async function signRequest(
   headers["host"] = input.url.host;
   headers["x-amz-date"] = date;
   headers["x-amz-content-sha256"] = input.payloadSha256;
+  if (credentials.sessionToken !== undefined && credentials.sessionToken !== "") {
+    headers["x-amz-security-token"] = credentials.sessionToken;
+  }
+  const service = input.service ?? "s3";
   const { request, signedHeaders } = canonicalRequest(input, headers);
-  const scope = `${day}/${input.region}/s3/aws4_request`;
+  const scope = `${day}/${input.region}/${service}/aws4_request`;
   const toSign = ["AWS4-HMAC-SHA256", date, scope, await sha256Hex(request)].join("\n");
   let key = await hmacSha256(ENCODER.encode(`AWS4${credentials.secretAccessKey}`), day);
   key = await hmacSha256(key, input.region);
-  key = await hmacSha256(key, "s3");
+  key = await hmacSha256(key, service);
   key = await hmacSha256(key, "aws4_request");
   const signature = hex(await hmacSha256(key, toSign));
   headers["authorization"] =

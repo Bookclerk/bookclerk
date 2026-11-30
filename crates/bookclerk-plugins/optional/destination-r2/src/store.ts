@@ -1,9 +1,10 @@
 /**
- * The R2 bucket as an SDK `ObjectStore`, over its S3 API.
+ * A bucket behind an S3 API as an SDK `ObjectStore`: Cloudflare R2, Amazon
+ * S3, or an S3-compatible store such as MinIO.
  *
  * Requests are signed with {@link signRequest} and replies read with the
- * `s3-xml` readers. Objects keep what the native guest wrote, so a bucket
- * moves between the two without a rewrite:
+ * `s3-xml` readers. Objects keep what the native guests wrote, so a bucket
+ * moves between them without a rewrite:
  *
  * - The body's SHA-256 and the commit token ride as `x-amz-meta-sha256`
  *   and `x-amz-meta-commit-token`.
@@ -12,10 +13,18 @@
  *   which a read trusts only while the object still has that ETag. Sidecars
  *   are hidden from listings and removed with their object.
  *
- * R2 enforces `If-Match` and `If-None-Match` on `PutObject` and
- * `CompleteMultipartUpload` atomically, so conditional writes are atomic.
- * A multipart upload left behind by an isolate that stopped mid-write is
- * aborted by R2's default lifecycle rule after seven days.
+ * R2 and Amazon S3 enforce `If-Match` and `If-None-Match` on `PutObject`
+ * and `CompleteMultipartUpload` atomically. Some S3-compatible stores accept
+ * the headers and ignore them, so a store built with `conditions: "probe"`
+ * trusts them only after it has seen the store refuse both on a scratch
+ * object; until then, and on a store that does not, a conditional write
+ * checks the object first and is not atomic. A failed multipart upload is
+ * aborted; one left behind by an isolate that stopped mid-write is removed
+ * by the bucket's lifecycle rule (R2 has one by default, aborting after
+ * seven days).
+ *
+ * The R2 and S3 guests carry byte-identical copies of this module; the S3
+ * guest's tests check that they stay so.
  */
 
 import {
@@ -52,7 +61,7 @@ import {
   parseUploadId,
   quoted,
 } from "./s3-xml.ts";
-import { EMPTY_SHA256, objectPath, signRequest, type S3Credentials } from "./sigv4.ts";
+import { EMPTY_SHA256, objectPath, signRequest, uriEncode, type S3Credentials } from "./sigv4.ts";
 
 /** Tries per retryable request. */
 const ATTEMPTS = 4;
@@ -79,23 +88,62 @@ const MAX_SIDECAR_BYTES = 4096;
 /** Folder under each object that holds its integrity sidecars. */
 const SIDECAR_FOLDER = ".bookclerk-integrity/";
 
+/** The `If-Match` value the condition probe sends, which no real ETag equals. */
+const PROBE_MISMATCH = '"bookclerk-probe-mismatch"';
+
 /** The `fetch` the store sends with (the isolate's own, or a test double). */
 export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
 
+/**
+ * Hands out the access key for the next request. A source of temporary
+ * credentials caches them and refreshes them before they expire.
+ */
+export type CredentialSource = () => Promise<S3Credentials>;
+
+/** How requests name the bucket. */
+export type Addressing = "path" | "virtual";
+
+/** How far the store trusts the service with write conditions. */
+export type ConditionTrust = "enforced" | "probe";
+
 /** How to reach one bucket. */
-export interface R2Settings {
-  /** The S3 endpoint origin, such as `https://<account>.r2.cloudflarestorage.com`. */
+export interface BucketSettings {
+  /**
+   * The S3 endpoint origin, such as `https://<account>.r2.cloudflarestorage.com`
+   * or `https://s3.us-east-1.amazonaws.com`.
+   */
   endpoint: string;
   /** The bucket's name. */
   bucket: string;
   /** Prefix under which every key is stored (may be empty). */
   prefix: string;
-  /** The S3 access key. */
-  credentials: S3Credentials;
+  /** The access key, or where to get it before each request. */
+  credentials: S3Credentials | CredentialSource;
+  /** The region requests are signed for; `auto` when absent (R2). */
+  region?: string;
+  /**
+   * `path` sends `/<bucket>/<key>` to the endpoint (the default); `virtual`
+   * sends `/<key>` to `<bucket>.<endpoint host>`. A bucket name that is not
+   * a plain DNS label (dots, upper case) always uses `path`, because a
+   * dotted host breaks the endpoint's TLS wildcard.
+   */
+  addressing?: Addressing;
+  /**
+   * `enforced` (the default) when the service is known to refuse failed
+   * write conditions; `probe` to check once before trusting them.
+   */
+  conditions?: ConditionTrust;
+  /** The service's name in errors, such as `R2` or `S3`; `S3` when absent. */
+  label?: string;
+  /**
+   * Whether an `http://` endpoint is accepted (a store on the operator's
+   * own network); only `https://` when absent.
+   */
+  allowHttp?: boolean;
 }
 
 /** What the store runs on; tests replace each. */
-export interface R2Runtime {
+export interface BucketRuntime {
   /** Sends requests. */
   fetch: Fetcher;
   /** Waits between retries; `setTimeout` when absent. */
@@ -256,11 +304,35 @@ function conditionHeaders(condition: WriteCondition | null): Record<string, stri
     : { "if-match": condition.etag };
 }
 
-/** The R2 bucket; see the module docs. */
-export class R2Store implements ObjectStore {
-  /** Copies run on R2. */
+/**
+ * Whether a bucket name may lead a virtual-hosted host name: lower-case
+ * letters, digits and hyphens, 3 to 63 characters, no dots.
+ *
+ * @param bucket - The bucket's name.
+ * @returns `true` when it may.
+ */
+export function virtualHostable(bucket: string): boolean {
+  return /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket);
+}
+
+/**
+ * Whether a probe request was refused for its precondition.
+ *
+ * @param reply - The reply.
+ * @returns `true` for 412, or 409 (a conditional request conflict).
+ */
+function refusedPrecondition(reply: Response): boolean {
+  return reply.status === 412 || reply.status === 409;
+}
+
+/** A bucket; see the module docs. */
+export class BucketStore implements ObjectStore {
+  /** Copies run on the service. */
   readonly serverCopy = true;
-  /** R2 decides write conditions atomically. */
+  /**
+   * Conditional writes are atomic where the service enforces them; on a
+   * store a probe finds does not, each checks first (see the module docs).
+   */
   readonly conditionalWrites = "atomic" as const;
   /** UTF-8 bytes of the prefix. */
   readonly prefixBytes: number;
@@ -268,52 +340,78 @@ export class R2Store implements ObjectStore {
   readonly bucket: string;
   /** The normalized prefix (empty or ending in `/`). */
   readonly prefix: string;
-  /** The endpoint origin. */
-  readonly #endpoint: string;
-  /** The access key. */
-  readonly #credentials: S3Credentials;
+  /** The origin requests go to (with the bucket in front when virtual). */
+  readonly #origin: string;
+  /** Whether the bucket is in the host name rather than the path. */
+  readonly #virtual: boolean;
+  /** Where the access key comes from. */
+  readonly #credentials: CredentialSource;
+  /** The region requests are signed for. */
+  readonly #region: string;
+  /** The service's name in errors. */
+  readonly #label: string;
+  /** Whether write conditions need the probe first. */
+  readonly #probeConditions: boolean;
+  /** The probe's answer, once asked. */
+  #conditionsHold: Promise<boolean> | null = null;
   /** What the store runs on. */
-  readonly #runtime: R2Runtime;
+  readonly #runtime: BucketRuntime;
 
   /**
    * A store for a bucket. Nothing is sent until the first call.
    *
-   * @param settings - Endpoint, bucket, prefix and key.
+   * @param settings - Endpoint, bucket, prefix, key and how to address it.
    * @param runtime - `fetch` and the test knobs.
-   * @throws {PluginError} `invalid_params` for an endpoint that is not plain
-   *   https, an empty bucket or key, or a prefix no key could be stored
-   *   under.
+   * @throws {PluginError} `invalid_params` for an endpoint that is not a
+   *   plain https origin (or http, with `allowHttp`), an empty bucket or
+   *   key, or a prefix no key could be stored under.
    */
-  constructor(settings: R2Settings, runtime: R2Runtime) {
+  constructor(settings: BucketSettings, runtime: BucketRuntime) {
+    const label = settings.label ?? "S3";
     let endpoint: URL;
     try {
       endpoint = new URL(settings.endpoint);
     } catch {
-      throw fail("invalid_params", "the R2 endpoint is not a URL");
+      throw fail("invalid_params", `the ${label} endpoint is not a URL`);
     }
     if (
-      endpoint.protocol !== "https:" ||
+      (endpoint.protocol !== "https:" &&
+        (endpoint.protocol !== "http:" || settings.allowHttp !== true)) ||
       endpoint.username !== "" ||
       endpoint.password !== "" ||
       endpoint.search !== "" ||
       endpoint.hash !== "" ||
       (endpoint.pathname !== "/" && endpoint.pathname !== "")
     ) {
-      throw fail("invalid_params", "the R2 endpoint must be a plain https origin");
+      throw fail(
+        "invalid_params",
+        `the ${label} endpoint must be a plain ${settings.allowHttp === true ? "http(s)" : "https"} origin`,
+      );
     }
-    if (settings.bucket.trim() === "") throw fail("invalid_params", "the R2 bucket is empty");
-    if (settings.credentials.accessKeyId === "" || settings.credentials.secretAccessKey === "") {
-      throw fail("invalid_params", "the R2 access key is empty");
+    const bucket = settings.bucket.trim();
+    if (bucket === "") throw fail("invalid_params", `the ${label} bucket is empty`);
+    const credentials = settings.credentials;
+    if (typeof credentials !== "function") {
+      if (credentials.accessKeyId === "" || credentials.secretAccessKey === "") {
+        throw fail("invalid_params", `the ${label} access key is empty`);
+      }
     }
     const prefix = normalizePrefix(settings.prefix);
     if (prefix !== "") {
       const problem = keyProblem(prefix);
-      if (problem !== null) throw fail("invalid_params", `R2 prefix: ${problem}`);
+      if (problem !== null) throw fail("invalid_params", `${label} prefix: ${problem}`);
     }
-    this.#endpoint = endpoint.origin;
-    this.#credentials = settings.credentials;
+    this.#virtual = settings.addressing === "virtual" && virtualHostable(bucket);
+    this.#origin = this.#virtual
+      ? `${endpoint.protocol}//${bucket}.${endpoint.host}`
+      : endpoint.origin;
+    this.#credentials =
+      typeof credentials === "function" ? credentials : () => Promise.resolve(credentials);
+    this.#region = settings.region ?? "auto";
+    this.#label = label;
+    this.#probeConditions = settings.conditions === "probe";
     this.#runtime = runtime;
-    this.bucket = settings.bucket.trim();
+    this.bucket = bucket;
     this.prefix = prefix;
     this.prefixBytes = new TextEncoder().encode(prefix).length;
   }
@@ -344,8 +442,8 @@ export class R2Store implements ObjectStore {
    *
    * @param key - The host key.
    * @returns The prefixed key.
-   * @throws {PluginError} `invalid_params` for a key R2 cannot hold or a
-   *   reply could not carry back.
+   * @throws {PluginError} `invalid_params` for a key the service cannot
+   *   hold or a reply could not carry back.
    */
   #full(key: string): string {
     const full = `${this.prefix}${key}`;
@@ -365,20 +463,32 @@ export class R2Store implements ObjectStore {
    * @returns The last reply.
    */
   async #send(call: Call): Promise<Response> {
-    const url = new URL(`${this.#endpoint}${objectPath(this.bucket, call.key)}`);
+    const path = this.#virtual
+      ? call.key === ""
+        ? "/"
+        : `/${uriEncode(call.key, true)}`
+      : objectPath(this.bucket, call.key);
+    const url = new URL(`${this.#origin}${path}`);
     for (const [name, value] of call.query ?? []) url.searchParams.append(name, value);
     const payload = call.body === undefined ? EMPTY_SHA256 : await sha256Hex(call.body);
     for (let attempt = 1; ; attempt++) {
+      let credentials: S3Credentials;
+      try {
+        credentials = await this.#credentials();
+      } catch (err) {
+        if (err instanceof PluginError) throw err;
+        throw remote(call.what, err);
+      }
       const headers = await signRequest(
         {
           method: call.method,
           url,
           headers: call.headers ?? {},
           payloadSha256: payload,
-          region: "auto",
+          region: this.#region,
           now: (this.#runtime.now ?? (() => new Date()))(),
         },
-        this.#credentials,
+        credentials,
       );
       const abort = new AbortController();
       const timer = setTimeout(() => {
@@ -421,7 +531,7 @@ export class R2Store implements ObjectStore {
    */
   async #failure(reply: Response, what: string, key?: string): Promise<PluginError> {
     const error = parseErrorReply(await readReply(reply, MAX_S3_REPLY_BYTES));
-    const said = `R2 ${what}: ${reply.status}${error.code === "" ? "" : ` ${error.code}`}${
+    const said = `${this.#label} ${what}: ${reply.status}${error.code === "" ? "" : ` ${error.code}`}${
       error.message === "" ? "" : ` ${error.message}`
     }`;
     if (reply.status === 404 && error.code === "NoSuchBucket") {
@@ -623,7 +733,10 @@ export class R2Store implements ObjectStore {
       const expectedSha = write.sha256 === undefined ? undefined : hex(write.sha256);
       const declared = write.contentLength;
       if (declared !== undefined && declared > MAX_OBJECT_BYTES) {
-        throw fail("payload_too_large", `object length ${declared} is too large for R2`);
+        throw fail(
+          "payload_too_large",
+          `object length ${declared} is too large for ${this.#label}`,
+        );
       }
       const headers: Record<string, string> = {};
       if (write.contentType !== undefined && write.contentType !== "") {
@@ -683,7 +796,7 @@ export class R2Store implements ObjectStore {
   }
 
   /**
-   * The multipart half of {@link R2Store.#write}.
+   * The multipart half of {@link BucketStore.#write}.
    *
    * @param key - The host key.
    * @param full - Its full key.
@@ -722,7 +835,10 @@ export class R2Store implements ObjectStore {
       const upload = async (part: Uint8Array<ArrayBuffer>): Promise<void> => {
         const number = etags.length + 1;
         if (number > MAX_PARTS || number > PART_REQUEST_BUDGET) {
-          throw fail("payload_too_large", `R2 upload exceeded ${PART_REQUEST_BUDGET} parts`);
+          throw fail(
+            "payload_too_large",
+            `${this.#label} upload exceeded ${PART_REQUEST_BUDGET} parts`,
+          );
         }
         const reply = await this.#send({
           method: "PUT",
@@ -774,8 +890,8 @@ export class R2Store implements ObjectStore {
   }
 
   /**
-   * Aborts an unfinished upload, best effort (R2's lifecycle rule removes
-   * one that stays).
+   * Aborts an unfinished upload, best effort (the bucket's lifecycle rule
+   * removes one that stays).
    *
    * @param full - The full key.
    * @param uploadId - The upload.
@@ -879,7 +995,7 @@ export class R2Store implements ObjectStore {
       }
       const listed = await this.#parse(reply, "list", (bytes) => parseListResult(bytes, limit));
       if (listed.nextToken !== undefined && listed.nextToken === token) {
-        throw fail("invalid_cursor", "the R2 continuation token did not advance");
+        throw fail("invalid_cursor", `the ${this.#label} continuation token did not advance`);
       }
       const objects: ObjectInfo[] = [];
       for (const object of listed.objects) {
@@ -1006,8 +1122,9 @@ export class R2Store implements ObjectStore {
   }
 
   /**
-   * Stores `body` at `key` only while `condition` holds; R2 decides it as
-   * part of the write.
+   * Stores `body` at `key` only while `condition` holds. Where the service
+   * enforces conditions it decides as part of the write; otherwise the
+   * object is checked first and the write is not atomic.
    *
    * @param key - The host key.
    * @param body - The bytes.
@@ -1015,13 +1132,150 @@ export class R2Store implements ObjectStore {
    * @param condition - The precondition.
    * @returns What was stored; `conflict` when the condition failed.
    */
-  putConditional(
+  async putConditional(
     key: string,
     body: ReadableStream<Uint8Array>,
     write: ObjectWrite,
     condition: WriteCondition,
   ): Promise<WrittenObject> {
-    return this.#write(key, body, write, condition);
+    let enforced: boolean;
+    try {
+      enforced = await this.#conditionsEnforced();
+    } catch (err) {
+      await discard(body);
+      throw err;
+    }
+    if (enforced) return this.#write(key, body, write, condition);
+    let current: StoredObject | null;
+    try {
+      current = await this.head(key);
+    } catch (err) {
+      await discard(body);
+      throw err;
+    }
+    if (condition.kind === "ifNoneMatch" && current !== null) {
+      await discard(body);
+      throw fail("conflict", `${key} already exists`);
+    }
+    if (condition.kind === "ifMatch" && current?.etag !== condition.etag) {
+      await discard(body);
+      throw fail("conflict", `${key} changed since it was read`);
+    }
+    return this.#write(key, body, write, null);
+  }
+
+  /**
+   * Whether the service refuses failed write conditions: always for a
+   * store built with `conditions: "enforced"`, otherwise as the probe
+   * found, asked once per store.
+   *
+   * @returns `true` when conditional writes may go to the service.
+   */
+  #conditionsEnforced(): Promise<boolean> {
+    if (!this.#probeConditions) return Promise.resolve(true);
+    this.#conditionsHold ??= this.#probe().catch((err: unknown) => {
+      // A probe that could not finish is asked again next time.
+      this.#conditionsHold = null;
+      throw err;
+    });
+    return this.#conditionsHold;
+  }
+
+  /**
+   * Checks on a scratch object that `PutObject` and
+   * `CompleteMultipartUpload` refuse `If-None-Match: *` on an existing key
+   * and a mismatched `If-Match`, then removes the scratch object.
+   *
+   * @returns `true` when all four were refused.
+   * @throws {PluginError} When the scratch object cannot be written.
+   */
+  async #probe(): Promise<boolean> {
+    const full = this.#full(`.bookclerk-probe/conditional-${crypto.randomUUID()}`);
+    const body = new TextEncoder().encode("probe");
+    const put = (headers: Record<string, string>): Promise<Response> =>
+      this.#send({ method: "PUT", key: full, headers, body, retry: false, what: "probe" });
+    const refused = async (reply: Response): Promise<boolean> => {
+      await discard(reply.body);
+      return refusedPrecondition(reply);
+    };
+    try {
+      const created = await put({});
+      if (!created.ok) throw await this.#failure(created, "probe");
+      await discard(created.body);
+      if (!(await refused(await put({ "if-none-match": "*" })))) return false;
+      if (!(await refused(await put({ "if-match": PROBE_MISMATCH })))) return false;
+      if (!(await this.#probeComplete(full, body, { "if-none-match": "*" }, refused))) {
+        return false;
+      }
+      return await this.#probeComplete(full, body, { "if-match": PROBE_MISMATCH }, refused);
+    } finally {
+      await this.#deleteFull(full).catch(() => undefined);
+    }
+  }
+
+  /**
+   * The multipart half of {@link BucketStore.#probe}: one upload of one
+   * part completed under `condition`, aborted whatever happened (a store
+   * may drop an upload whose completion it refused, so each condition gets
+   * its own).
+   *
+   * @param full - The scratch object's full key (it exists).
+   * @param body - The one part's bytes.
+   * @param condition - The precondition header.
+   * @param refused - Reads a reply and says whether it refused its
+   *   precondition.
+   * @returns `true` when the completion was refused.
+   */
+  async #probeComplete(
+    full: string,
+    body: Uint8Array<ArrayBuffer>,
+    condition: Record<string, string>,
+    refused: (reply: Response) => Promise<boolean>,
+  ): Promise<boolean> {
+    const created = await this.#send({
+      method: "POST",
+      key: full,
+      query: [["uploads", ""]],
+      retry: false,
+      what: "probe",
+    });
+    if (!created.ok) {
+      await discard(created.body);
+      return false;
+    }
+    const uploadId = await this.#parse(created, "probe", parseUploadId);
+    try {
+      const part = await this.#send({
+        method: "PUT",
+        key: full,
+        query: [
+          ["partNumber", "1"],
+          ["uploadId", uploadId],
+        ],
+        body,
+        retry: false,
+        what: "probe",
+      });
+      if (!part.ok) {
+        await discard(part.body);
+        return false;
+      }
+      const etag = this.#etagOf(part, "probe");
+      await discard(part.body);
+      return await refused(
+        await this.#send({
+          method: "POST",
+          key: full,
+          query: [["uploadId", uploadId]],
+          headers: { "content-type": "application/xml", ...condition },
+          body: new TextEncoder().encode(completeBody([etag])),
+          retry: false,
+          what: "probe",
+        }),
+      );
+    } finally {
+      await this.#abort(full, uploadId);
+    }
   }
 
   /**

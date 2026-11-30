@@ -2477,10 +2477,18 @@ its state in a `[[kv_namespaces]]` binding. Its replies are read by
 `src/b2-events.ts`, both fuzzed boundaries
 ([Storage guests](../contributing/fuzzing.md#storage-guests)).
 
-First-party S3 ships as `bookclerk-plugin-destination-s3`
-(`api_version = 3`). Its bucket, region, endpoint, prefix, naming
-overrides and credentials are `[[settings]]`. The host runs it wherever
-its instance has a present deployment, and has no in-process S3 backend.
+First-party S3 is the TypeScript workerd guest
+`crates/bookclerk-plugins/optional/destination-s3` (`api_version = 3`),
+built on the same bucket store as `r2`. Its bucket, region, endpoint,
+prefix, naming overrides and credentials are `[[settings]]`; `endpoint` is
+a `network = "fetch"` setting the operator approves. With no sealed keys it
+reads AWS credentials from consented host values (`HOST_ENV`,
+`HOST_FILES`) or the ECS and EC2 metadata endpoints its manifest grants.
+With `notification_queue_url` set it serves `changes` from an Amazon SQS
+queue, keeping the feed's state in a `[[kv_namespaces]]` binding. Its
+notification, SQS and AWS config readers are fuzzed boundaries
+([Storage guests](../contributing/fuzzing.md#storage-guests)). The host
+gives it nothing a third-party storage guest would not get.
 
 A second install that reuses `id = "s3"` is a separate PluginKey with its
 own instances.
