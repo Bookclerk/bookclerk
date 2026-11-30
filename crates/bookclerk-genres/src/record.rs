@@ -119,6 +119,51 @@ impl Vocabulary {
     }
 }
 
+impl Vocabulary {
+    /// The concepts a filter or rule value names: the concept with that id
+    /// or label; else whatever the value matches as a flat store label
+    /// (aliases, codes and composite labels, which name several); else
+    /// every concept the value names under some ancestor ("Epic" names
+    /// Epic fantasy, since a store says it under "Fantasy").
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The value as a client or a saved rule wrote it.
+    ///
+    /// # Returns
+    ///
+    /// The concepts, most specific first and without duplicates; empty when
+    /// the value names none.
+    #[must_use]
+    pub fn value_concepts(&self, value: &str) -> Vec<&Concept> {
+        if let Some(concept) = self.find(value) {
+            return vec![concept];
+        }
+        let name = value.trim();
+        let flat = vec![LabelPiece {
+            name,
+            source_id: None,
+        }];
+        let found = self.record_concepts(&[flat]);
+        if !found.is_empty() {
+            return found;
+        }
+        let mut out: Vec<&Concept> = Vec::new();
+        for &c in self
+            .local_aliases
+            .get(&label_key(name))
+            .into_iter()
+            .flatten()
+        {
+            let concept = &self.concepts[c];
+            if !out.iter().any(|o| o.id == concept.id) {
+                out.push(concept);
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +199,27 @@ mod tests {
         assert_eq!(by_label, Some("epic-fantasy"));
         assert_eq!(by_id, by_label);
         assert!(vocabulary.find("Not a genre at all").is_none());
+    }
+
+    #[test]
+    fn values_name_concepts_by_label_alias_or_context() {
+        let vocabulary = Vocabulary::bundled();
+        let ids = |value: &str| -> Vec<String> {
+            vocabulary
+                .value_concepts(value)
+                .iter()
+                .map(|c| c.id.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(ids("epic-fantasy"), ["epic-fantasy"]);
+        assert_eq!(ids("Kids"), ["children"]);
+        let composite = ids("Science Fiction & Fantasy");
+        assert!(
+            composite.contains(&"science-fiction".to_owned()),
+            "{composite:?}"
+        );
+        assert!(composite.contains(&"fantasy".to_owned()), "{composite:?}");
+        assert!(ids("Epic").contains(&"epic-fantasy".to_owned()));
+        assert!(ids("Not a genre at all").is_empty());
     }
 }

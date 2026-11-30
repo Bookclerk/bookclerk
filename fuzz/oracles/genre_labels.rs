@@ -17,7 +17,14 @@
 //! - matching each bounded path against the bundled vocabulary gives one
 //!   outcome per piece, names only concepts the vocabulary defines, never
 //!   names a concept together with one of its ancestors, attributes each
-//!   concept to a piece that matched it, and is deterministic.
+//!   concept to a piece that matched it, and is deterministic;
+//! - resolving the whole record (`record_concepts`) is deterministic, keeps
+//!   every concept a path matched or a descendant of it, adds only concepts
+//!   a path or an ancestor named (a flat tag read with the record as
+//!   context), never keeps a concept beside its ancestor, and finds each
+//!   result again by its id; expanding it (`with_ancestors`) adds each
+//!   result's ancestors once and nothing else; and every piece name read
+//!   as a filter value (`value_concepts`) names known concepts once each.
 
 use bookclerk_genres::{ConceptId, LabelPiece, PieceOutcome, Vocabulary};
 use bookclerk_plugin_abi::genre_labels::{
@@ -175,6 +182,118 @@ pub fn check(data: &[u8]) {
                 assert!(
                     !ancestors.contains(&other),
                     "{other} kept beside its descendant {id}"
+                );
+            }
+        }
+    }
+
+    check_record(vocabulary, &bounded);
+}
+
+/// Checks resolving every label of one record together, as the library
+/// index does, against the per-path matches.
+fn check_record(vocabulary: &Vocabulary, bounded: &[GenreLabel]) {
+    let paths: Vec<Vec<LabelPiece<'_>>> = bounded
+        .iter()
+        .map(|label| {
+            label
+                .path
+                .iter()
+                .map(|piece| LabelPiece {
+                    name: &piece.name,
+                    source_id: piece.source_id.as_deref(),
+                })
+                .collect()
+        })
+        .collect();
+    let per_path: Vec<ConceptId> = paths
+        .iter()
+        .flat_map(|path| vocabulary.match_path(path).concepts)
+        .map(|(id, _, _)| id)
+        .collect();
+    let ancestors_of = |id: &ConceptId| -> Vec<ConceptId> {
+        vocabulary
+            .ancestors(id)
+            .into_iter()
+            .map(|c| c.id.clone())
+            .collect()
+    };
+    let record: Vec<ConceptId> = vocabulary
+        .record_concepts(&paths)
+        .into_iter()
+        .map(|c| c.id.clone())
+        .collect();
+    let again: Vec<ConceptId> = vocabulary
+        .record_concepts(&paths)
+        .into_iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert_eq!(record, again, "record resolution is not deterministic");
+    for (i, id) in record.iter().enumerate() {
+        assert!(!record[i + 1..].contains(id), "{id} resolved twice");
+        let above = ancestors_of(id);
+        assert!(
+            per_path.contains(id) || above.iter().any(|a| per_path.contains(a)),
+            "{id} resolved with no path or ancestor naming it"
+        );
+        for other in &record {
+            assert!(
+                !above.contains(other),
+                "{other} kept beside its descendant {id}"
+            );
+        }
+        assert_eq!(
+            vocabulary
+                .value_concepts(id.as_str())
+                .first()
+                .map(|c| &c.id),
+            Some(id),
+            "{id} is not found by its own id"
+        );
+    }
+    for id in &per_path {
+        assert!(
+            record.contains(id) || record.iter().any(|r| ancestors_of(r).contains(id)),
+            "{id} matched a path but was lost"
+        );
+    }
+
+    let concepts = vocabulary.record_concepts(&paths);
+    let expanded: Vec<ConceptId> = vocabulary
+        .with_ancestors(&concepts)
+        .into_iter()
+        .map(|c| c.id.clone())
+        .collect();
+    for (i, id) in expanded.iter().enumerate() {
+        assert!(!expanded[i + 1..].contains(id), "{id} expanded twice");
+        for a in ancestors_of(id) {
+            assert!(
+                expanded.contains(&a),
+                "{id} expanded without its ancestor {a}"
+            );
+        }
+        assert!(
+            record.contains(id) || record.iter().any(|r| ancestors_of(r).contains(id)),
+            "{id} expanded from nothing"
+        );
+    }
+    for id in &record {
+        assert!(expanded.contains(id), "{id} dropped by expansion");
+    }
+
+    for label in bounded {
+        for piece in &label.path {
+            let named = vocabulary.value_concepts(&piece.name);
+            for (i, c) in named.iter().enumerate() {
+                assert!(
+                    vocabulary.concept(&c.id).is_some(),
+                    "unknown concept {}",
+                    c.id
+                );
+                assert!(
+                    !named[i + 1..].iter().any(|o| o.id == c.id),
+                    "{} named twice",
+                    c.id
                 );
             }
         }

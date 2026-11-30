@@ -452,7 +452,9 @@ with its name, so filtering by *Fantasy* also finds *Epic Fantasy*. A
 label that matches no concept is left out of the filter. A genre filter
 value (and a patron scope's genre rule) may be a concept id, a concept
 name, or any label the matcher files under a concept (a composite label
-such as *Science Fiction & Fantasy* matches any of its concepts). The row write, the removal of
+such as *Science Fiction & Fantasy* matches any of its concepts, and a
+word stores use only under a parent, such as *Epic*, matches what it names
+there). The row write, the removal of
 the old values and as many new values as fit share one atomic batch; the
 rest follow in further batches, each checking that the row still carries
 this refresh's stamp, so a later refresh's values are never mixed with an

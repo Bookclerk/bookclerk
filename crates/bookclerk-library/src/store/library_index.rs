@@ -195,9 +195,11 @@ pub fn facet_key(value: &str) -> String {
 /// ("Epic fantasy" and `epic-fantasy` both key `epic-fantasy`), since the
 /// index keys genres by concept id. A value that is neither is matched as a
 /// store label would be (aliases and codes included), so a scope rule saved
-/// with a store's word keeps its meaning: "Kids" keys `children`, and a
+/// with a store's word keeps its meaning: "Kids" keys `children`, a
 /// composite label such as "Science Fiction & Fantasy" keys every concept
-/// it names. A value matching no concept, and every other facet's value,
+/// it names, and a word stores use only under a parent ("Epic", under
+/// "Fantasy") keys every concept it names there (see
+/// `Vocabulary::value_concepts`). A value matching no concept, and every other facet's value,
 /// has the one key [`facet_key`].
 ///
 /// # Arguments
@@ -211,16 +213,8 @@ pub fn facet_key(value: &str) -> String {
 #[must_use]
 pub fn facet_filter_keys(facet: WorkFacet, value: &str) -> Vec<String> {
     if facet == WorkFacet::Genre {
-        let vocabulary = bookclerk_genres::Vocabulary::bundled();
-        if let Some(concept) = vocabulary.find(value) {
-            return vec![concept.id.as_str().to_string()];
-        }
-        let label = vec![bookclerk_genres::LabelPiece {
-            name: value.trim(),
-            source_id: None,
-        }];
-        let keys: Vec<String> = vocabulary
-            .record_concepts(&[label])
+        let keys: Vec<String> = bookclerk_genres::Vocabulary::bundled()
+            .value_concepts(value)
             .into_iter()
             .map(|concept| concept.id.as_str().to_string())
             .collect();
@@ -2281,6 +2275,7 @@ mod tests {
         assert!(composite.len() >= 2, "{composite:?}");
         assert!(composite.iter().any(|k| k == "science-fiction"));
         assert!(composite.iter().any(|k| k == "fantasy"));
+        assert!(facet_filter_keys(WorkFacet::Genre, "Epic").contains(&"epic-fantasy".to_owned()));
         assert_eq!(
             facet_filter_keys(WorkFacet::Genre, "Mystery-ish"),
             ["mystery-ish"]
