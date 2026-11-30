@@ -73,7 +73,7 @@ measured.
 | Score shift | The most a book's score moves when half of the other candidates are taken away |
 | Similar: own kind | The share of books of the taste's kinds that read as similar (a score above 0.25) |
 | Similar: other kind | The share of books of other kinds that do |
-| Given an axis | The share of tastes whose profile has an axis at all. Without one a ranking falls back to the one centroid |
+| Given an axis | The share of tastes whose profile has an axis at all. Without one a ranking gives no similarity points |
 
 ## The methods
 

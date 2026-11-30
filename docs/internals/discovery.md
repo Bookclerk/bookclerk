@@ -591,13 +591,25 @@ the reader's taste has [axes](#taste-axes).
   person's smaller interest on the first row; see
   [Taste evaluation](taste-evaluation.md) and
   [the scale of an axis](#the-scale-of-an-axis).
-- **Model, profile without axes**: a model's cosines sit in a narrow, high
-  band (unrelated books often score above 0.5), so a fixed threshold
-  does not work. The ranking takes the mean and standard deviation of
-  the similarities of all its candidates to the one seed centroid. A
-  candidate more than 0.5 deviations above the mean adds 2.5 points per
-  deviation, up to 3 deviations. A ranking of fewer than 12 texts gets
-  no similarity score.
+- **Model, taste without axes**: no similarity points. A taste has no
+  axis in a model's space when it has no seed work with a vector, one,
+  or a few that are not alike enough to be an interest. A model's
+  cosines sit in a narrow, high band that differs from model to model
+  (unrelated books often score above 0.5), so a cosine to one book or to
+  a centroid means nothing without a scale, and such a taste has no works
+  to take one from. No evidence means general discovery. One known book
+  still counts: its author, narrator, series and genres score as always,
+  and it is one of the books the stores are asked about, which is where
+  books like it come from. Similarity is measured from the first axis
+  on, which takes two works that share an interest. Candidate texts are
+  embedded all the same, so that ranking has their vectors.
+
+> [!NOTE]
+> Until this was so, a taste without axes was judged against the other
+> candidates of the same ranking (points for standing above their mean),
+> and only in a ranking of 12 texts or more. The same book then scored
+> differently beside different candidates, and a ranking of 11 differed
+> from one of 12. No score now depends on what else is ranked.
 
 > [!NOTE]
 > The weights are a first setting, chosen so that similarity counts for
@@ -696,7 +708,7 @@ the taste's one centroid.
 | Of two splits that hold together as well | The one with fewer groups |
 | Works that do not split (best score under 0.05), or fewer than 4 works | One group |
 | Works a group needs | 2; a smaller group is dissolved into the others |
-| Fewer than 2 seed works with a vector | No axes; the ranking uses the one centroid |
+| Fewer than 2 seed works with a vector | No axes; a model's ranking gives no similarity points |
 | Order | The group with the most weight first |
 
 Measured on the default model with the demo library, this grouping kept
@@ -822,8 +834,8 @@ so installs no longer embed or store them. What changed for a reader:
 - The limit is a number in cosines, so it suits some models better than
   others. It was measured on two.
 - Every group of seed works is an axis. Seed works in no group go to
-  `unplaced` and score nothing on an axis; a profile with no axis ranks
-  by the one seed centroid.
+  `unplaced` and score nothing on an axis; a profile with no axis gets
+  no similarity points from a model's vectors.
 
 **Strength.** An axis also has a strength, used when ranking: the square
 root of its works' mean weight over that of the taste's heaviest axis.

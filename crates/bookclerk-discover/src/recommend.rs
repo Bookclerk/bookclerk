@@ -966,7 +966,8 @@ struct TasteProfile {
     /// The taste's stored profile, when it has axes and this ranking can
     /// measure against them: similarity is on, the space is a model's
     /// (hash vectors do not group by meaning) and it is the profile's.
-    /// Otherwise the ranking measures against the one seed centroid.
+    /// Otherwise only the stand-in measures, against the one seed
+    /// centroid ([`TasteSimilarity`]).
     semantic: Option<SemanticProfile>,
 }
 
@@ -1305,20 +1306,6 @@ const STAND_IN_MIN_SIMILARITY: f32 = 0.15;
 /// Points per unit of cosine similarity between hash vectors.
 const STAND_IN_SIMILARITY_WEIGHT: f64 = 12.0;
 
-/// Fewest texts in one ranking for a model's similarities to be judged
-/// against each other; a smaller ranking gets no similarity score.
-const MODEL_MIN_POOL: usize = 12;
-
-/// How far above the ranking's mean similarity, in standard deviations, a
-/// text must be to count as similar.
-const MODEL_MIN_STANDING: f32 = 0.5;
-
-/// Standing past which more similarity adds nothing.
-const MODEL_MAX_STANDING: f32 = 3.0;
-
-/// Points per standard deviation above the mean.
-const MODEL_STANDING_WEIGHT: f64 = 2.5;
-
 /// Least fit to a taste's axes ([`crate::taste_axes::taste_fit`]) for a
 /// text to count as similar: a quarter of the way from a book that does
 /// not fit to an axis's own.
@@ -1334,36 +1321,39 @@ const TEXT_EMBED_BUDGET: std::time::Duration = std::time::Duration::from_secs(45
 
 /// How close each text of one ranking is to a taste's seed works.
 ///
-/// A model's vectors all point roughly the same way, so their cosine
-/// similarities sit in a narrow band well above zero and a fixed threshold
-/// means nothing across models. The texts of one ranking are therefore
-/// judged against each other: a text counts as similar when it stands
-/// above the ranking's mean by [`MODEL_MIN_STANDING`] deviations. The
-/// stand-in's hash vectors are near zero unless texts share words, and
-/// keep their fixed threshold.
+/// A taste with a profile ([`crate::taste_profile`]) is measured against
+/// every axis of the profile: each axis carries the scale stored with it,
+/// an axis of wishes or finished books counts for more than one of books
+/// only in the library, and a text scores by the axis it fits best
+/// ([`crate::taste_axes::taste_fit`]). Nothing of that depends on the
+/// other texts of the ranking: a text's fit is the same in a ranking of
+/// ten as in one of a thousand, and the same the radar and the search
+/// read.
 ///
-/// A taste with a profile ([`crate::taste_profile`]) is not one direction,
-/// so its texts are measured against every axis of the profile instead:
-/// each axis carries the scale stored with it, an axis of wishes or
-/// finished books counts for more than one of books only in the library,
-/// and a text scores by the axis it fits best
-/// ([`crate::taste_axes::taste_fit`]). Nothing of
-/// that depends on the other texts of the ranking: a text's fit is the
-/// same in a ranking of ten as in one of a thousand, and the same the
-/// radar and the search read.
+/// A taste **without axes** in a model's space (no embedded seed work,
+/// one, or a few that are not alike enough to be an interest) gets no
+/// similarity points at all. A model's vectors all point roughly the same
+/// way, so a cosine to one book or to a centroid means nothing without a
+/// scale, the scale differs from model to model, and such a taste has no
+/// works to take one from. Until this was so, these texts were judged
+/// against the other texts of the same ranking, which made a book's
+/// score depend on what else was ranked with it. Such a taste is still
+/// served: its liked authors, narrators, series and genres score as
+/// always, its books and wishes are what the stores are asked about
+/// (which is where books like its one book come from), and the rest is
+/// general discovery. An interest is measured once two works share one.
+///
+/// The stand-in's hash vectors are near zero unless texts share words,
+/// so a fixed threshold on the cosine to the seed centroid is a scale of
+/// its own; it does not depend on the ranking either.
 struct TasteSimilarity {
     /// Fit to the taste's axes, cosine to the closest axis and the
     /// position of the best axis, by [`text_hash`]; empty for a taste
     /// without axes.
     fits: HashMap<String, (f32, f32, Option<usize>)>,
-    /// Similarity to the seed centroid by [`text_hash`]; a text without a
-    /// vector has none.
+    /// The stand-in's similarity to the seed centroid by [`text_hash`]; a
+    /// text without a vector has none. Empty in a model's space.
     similarities: HashMap<String, f32>,
-    /// Mean and standard deviation of `similarities`, for a model's space
-    /// with at least [`MODEL_MIN_POOL`] texts; `None` otherwise.
-    spread: Option<(f32, f32)>,
-    /// Whether the vectors are the stand-in's.
-    stand_in: bool,
 }
 
 impl TasteSimilarity {
@@ -1372,8 +1362,6 @@ impl TasteSimilarity {
         Self {
             fits: HashMap::new(),
             similarities: HashMap::new(),
-            spread: None,
-            stand_in: true,
         }
     }
 
@@ -1426,11 +1414,12 @@ impl TasteSimilarity {
             return Ok(Self {
                 fits,
                 similarities: HashMap::new(),
-                spread: None,
-                stand_in,
             });
         }
-        let Some(centroid) = profile.seed_centroid.as_deref() else {
+        // A model's space and no axes: nothing to measure a cosine by.
+        // The texts were still embedded above, for the ranking that
+        // follows the taste's first axis.
+        let Some(centroid) = profile.seed_centroid.as_deref().filter(|_| stand_in) else {
             return Ok(Self::none());
         };
         let similarities: HashMap<String, f32> = vectors
@@ -1438,14 +1427,9 @@ impl TasteSimilarity {
             .filter(|(_, vector)| vector.len() == centroid.len())
             .map(|(hash, vector)| (hash, cosine(centroid, &vector)))
             .collect();
-        let spread = (!stand_in && similarities.len() >= MODEL_MIN_POOL)
-            .then(|| mean_and_deviation(similarities.values().copied()))
-            .filter(|(_, deviation)| *deviation > 1e-6);
         Ok(Self {
             fits: HashMap::new(),
             similarities,
-            spread,
-            stand_in,
         })
     }
 
@@ -1469,37 +1453,14 @@ impl TasteSimilarity {
                 axis,
             });
         }
+        // Only the stand-in has these.
         let similarity = *self.similarities.get(&hash)?;
-        if self.stand_in {
-            return (similarity > STAND_IN_MIN_SIMILARITY).then(|| SimilarityBoost {
-                score: f64::from(similarity) * STAND_IN_SIMILARITY_WEIGHT,
-                similarity,
-                axis: None,
-            });
-        }
-        let (mean, deviation) = self.spread?;
-        let standing = (similarity - mean) / deviation;
-        (standing > MODEL_MIN_STANDING).then(|| SimilarityBoost {
-            score: f64::from(standing.min(MODEL_MAX_STANDING)) * MODEL_STANDING_WEIGHT,
+        (similarity > STAND_IN_MIN_SIMILARITY).then(|| SimilarityBoost {
+            score: f64::from(similarity) * STAND_IN_SIMILARITY_WEIGHT,
             similarity,
             axis: None,
         })
     }
-}
-
-/// Mean and (population) standard deviation of `values`; zeros when empty.
-fn mean_and_deviation(values: impl Iterator<Item = f32> + Clone) -> (f32, f32) {
-    let (sum, count) = values.clone().fold((0.0f64, 0u32), |(sum, count), v| {
-        (sum + f64::from(v), count + 1)
-    });
-    if count == 0 {
-        return (0.0, 0.0);
-    }
-    let mean = sum / f64::from(count);
-    let variance = values.map(|v| (f64::from(v) - mean).powi(2)).sum::<f64>() / f64::from(count);
-    // Narrowing a mean and a deviation of f32 values back to f32.
-    #[allow(clippy::cast_possible_truncation)]
-    (mean as f32, variance.sqrt() as f32)
 }
 
 /// The text embedded for a storefront candidate.
@@ -3216,8 +3177,7 @@ mod tests {
             .await
             .unwrap();
         let score = |text: &str| similarity.boost(text).map(|boost| boost.score);
-        // Four texts are fewer than a model's ranking needs to be judged
-        // against each other; an axis carries its own scale.
+        // An axis carries its own scale.
         let on_x = score("on x").unwrap();
         assert!((on_x - AXIS_FIT_WEIGHT).abs() < 1e-6, "{on_x}");
         // 0.707 on both: a book scores as its best axis, so near two
@@ -3270,8 +3230,7 @@ mod tests {
         let crowded = among.boost("crowd 0").unwrap();
         assert!((crowded.score - 0.6 * AXIS_FIT_WEIGHT).abs() < 1e-5);
 
-        // A profile of another space is not measured against at all: the
-        // ranking falls back to the one centroid.
+        // A profile of another space is not measured against at all.
         let other = bookclerk_library::VectorSpace {
             revision: "r2".into(),
             ..space.clone()
@@ -3307,6 +3266,133 @@ mod tests {
             .await
             .unwrap();
         assert!(none.fits.is_empty());
+    }
+
+    /// The same text scores the same in a ranking of 11, of 12 and of
+    /// 40, and beside texts of any composition; a taste without axes in a
+    /// model's space (no seed, one seed, or seeds that share no interest)
+    /// gets no similarity points in any of them.
+    #[tokio::test]
+    async fn a_texts_similarity_does_not_depend_on_the_pool() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let model = bookclerk_library::VectorSpace {
+            model: "@embedder/pool".into(),
+            revision: "r1".into(),
+            packs: String::new(),
+        };
+        let hash_space = VectorSource::stand_in().space;
+        // The candidate, then others: `near` like it, `far` unlike it.
+        let name = |kind: &str, at: usize| format!("{kind} {at}");
+        let mut texts: Vec<(String, [f32; 4])> = vec![("candidate".into(), [0.9, 0.1, 0.0, 0.0])];
+        for at in 0..40 {
+            texts.push((name("near", at), [0.8, 0.2, 0.0, 0.0]));
+            texts.push((name("far", at), [0.0, 0.1, 0.9, 0.2]));
+        }
+        for space in [&model, &hash_space] {
+            let rows: Vec<(String, Vec<u8>)> = texts
+                .iter()
+                .map(|(text, vector)| (text_hash(text), crate::embed::vector_to_bytes(vector)))
+                .collect();
+            let new: Vec<bookclerk_library::NewVector<'_>> = rows
+                .iter()
+                .map(|(hash, bytes)| bookclerk_library::NewVector {
+                    target_id: hash,
+                    vector: bytes,
+                    text_hash: hash,
+                })
+                .collect();
+            library
+                .put_vectors(bookclerk_library::VECTOR_KIND_TEXT, space, 4, &new)
+                .await
+                .unwrap();
+        }
+        let profile =
+            |seed_centroid: Option<Vec<f32>>, semantic: Option<SemanticProfile>| TasteProfile {
+                liked_authors: HashMap::new(),
+                liked_narrators: HashMap::new(),
+                liked_categories: HashMap::new(),
+                series_affinity: HashMap::new(),
+                seed_centroid,
+                semantic,
+            };
+        // Pools of the candidate and 10, 11 or 39 others, all like it,
+        // all unlike it, or half of each.
+        let pools: Vec<Vec<String>> = [11usize, 12, 40]
+            .into_iter()
+            .flat_map(|size| {
+                let others = size - 1;
+                let of = move |kind: &'static str| {
+                    std::iter::once(String::from("candidate"))
+                        .chain((0..others).map(move |at| format!("{kind} {at}")))
+                        .collect::<Vec<String>>()
+                };
+                let mixed = std::iter::once(String::from("candidate"))
+                    .chain((0..others).map(|at| {
+                        let kind = if at % 2 == 0 { "near" } else { "far" };
+                        format!("{kind} {at}")
+                    }))
+                    .collect::<Vec<String>>();
+                [of("near"), of("far"), mixed]
+            })
+            .collect();
+        let in_model = RecommendOptions {
+            vectors: VectorSource::new(model.clone(), None),
+            ..RecommendOptions::default()
+        };
+        let in_stand_in = RecommendOptions {
+            vectors: VectorSource::stand_in(),
+            ..RecommendOptions::default()
+        };
+
+        // No evidence, one seed (the centroid is that seed) and a few
+        // seeds with no axis between them: nothing is similar in a
+        // model's space, in any pool.
+        let one_seed = vec![1.0, 0.0, 0.0, 0.0];
+        let scattered = vec![0.5, 0.5, 0.5, 0.5];
+        for tiny in [
+            profile(None, None),
+            profile(Some(one_seed.clone()), None),
+            profile(Some(scattered), None),
+        ] {
+            for pool in &pools {
+                let similarity = TasteSimilarity::load(&library, &tiny, &in_model, pool)
+                    .await
+                    .unwrap();
+                for text in pool {
+                    assert_eq!(similarity.boost(text), None, "{text} of {}", pool.len());
+                    assert_eq!(similarity.person_share(text), None);
+                }
+            }
+        }
+
+        // A taste with an axis, and the stand-in's one centroid: the
+        // candidate scores, and scores the same in every pool.
+        let with_axis = profile(
+            Some(one_seed.clone()),
+            Some(SemanticProfile::measured(
+                &model,
+                &[(&[1.0, 0.0, 0.0, 0.0], 1.0, 0.0, 1.0)],
+            )),
+        );
+        for (taste, opts) in [
+            (&with_axis, &in_model),
+            (&profile(Some(one_seed), None), &in_stand_in),
+        ] {
+            let alone = TasteSimilarity::load(&library, taste, opts, &pools[0][..1])
+                .await
+                .unwrap()
+                .boost("candidate");
+            assert!(alone.is_some());
+            for pool in &pools {
+                let similarity = TasteSimilarity::load(&library, taste, opts, pool)
+                    .await
+                    .unwrap();
+                assert_eq!(similarity.boost("candidate"), alone, "{}", pool.len());
+                assert_eq!(similarity.boost("far 1"), None);
+            }
+        }
     }
 
     #[test]
