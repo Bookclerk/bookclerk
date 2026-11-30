@@ -1802,7 +1802,7 @@ export interface ContentSource {
    */
   scan(params: ScanParams): Promise<ScanReply>;
   /**
-   * Download and decrypt one title into `cacheDir`.
+   * Download and decrypt one title, streaming each file to the host.
    *
    * @param params - Title, credentials, and fetch options.
    * @returns {@link FetchTitleReply}
@@ -1904,6 +1904,17 @@ export interface ContentSource {
    * @returns {@link QualityOffersReply}
    */
   qualityOffers(params: QualityOffersParams): Promise<QualityOffersReply>;
+  /**
+   * Refresh one account's sign-in now when its access token expires within
+   * `refreshWithinMs`, and say until when it is good. The install that keeps
+   * a single-keeper account calls this ahead of expiry, so the libraries it
+   * shares the account with get the new sign-in before the old one lapses.
+   * It must not download or license. The SDK default answers `unsupported`.
+   *
+   * @param params - Account, credentials, and window.
+   * @returns {@link RefreshCredentialsReply}
+   */
+  refreshCredentials(params: RefreshCredentialsParams): Promise<RefreshCredentialsReply>;
 }
 
 /**
@@ -2617,6 +2628,14 @@ export interface AccountCredential {
   accountId: string;
   /** Opaque credential bytes exactly as the guest returned them at login. */
   credentials: Uint8Array;
+  /**
+   * True when another install keeps this account's sign-in (a branch keeps a
+   * `credentials = "single_keeper"` account for this library): use the
+   * access token as it is and never refresh it at the store. When it has
+   * expired, fail with `unauthorized` and `details.reason =
+   * "refresh_kept_elsewhere"`; the host then asks the keeper to refresh.
+   */
+  refreshKeptElsewhere: boolean;
 }
 
 /**
@@ -2695,6 +2714,33 @@ export interface Credit {
   role: CreditRole;
   /** Level the credit attaches to. */
   level: CreditLevel;
+}
+
+/** One piece of a genre label path, as the source names it. */
+export interface GenreLabelPiece {
+  /**
+   * The piece's display text as the source prints it ("Epic", "Fantasy",
+   * "FIC009000"). Never translated or mapped by the plugin.
+   */
+  name: string;
+  /**
+   * The source's own id for this node when it has one (an Audible category
+   * id, a Thema or BISAC code an ONIX feed carried).
+   * Omitted when absent (wire zero value).
+   */
+  sourceId?: string;
+}
+
+/**
+ * One genre label as the source gives it. A store with a category tree sends
+ * the whole ladder, broadest first ("Science Fiction & Fantasy" > "Fantasy" >
+ * "Epic"); a flat tag is a one-piece path. Plugins split combined strings
+ * into labels but never map them: the host matches every label to the
+ * library's genre vocabulary (docs/adr/genre-vocabulary.md).
+ */
+export interface GenreLabel {
+  /** The path's pieces, broadest first; never empty. */
+  path: GenreLabelPiece[];
 }
 
 /** A work's place in one series. */
@@ -2779,11 +2825,8 @@ export interface ScanBook {
    * Omitted when absent (wire zero value).
    */
   purchasedAt?: string;
-  /**
-   * Category / genre labels as a single string when known.
-   * Omitted when absent (wire zero value).
-   */
-  categories?: string;
+  /** Genre labels as the source gives them, ladders whole. */
+  genres: GenreLabel[];
   /** Whether the storefront marks the edition explicit (adult) content. */
   explicitness: Explicitness;
 }
@@ -2888,9 +2931,10 @@ export interface FetchOptions {
 }
 
 /**
- * Params of `ContentSource.fetchTitle`. The plugin writes media under
- * `cacheDir` and returns plain (DRM-free) paths. The host injects
- * credentials; guests must not open `library.db` or `master.key`.
+ * Params of `ContentSource.fetchTitle`. The plugin answers with plain
+ * (DRM-free) streams, which the host drains into its own work folder. The
+ * host injects credentials; guests must not open `library.db` or
+ * `master.key`.
  */
 export interface FetchTitleParams {
   /** Scoped plugin data directory. */
@@ -2899,8 +2943,6 @@ export interface FetchTitleParams {
   accountId: string;
   /** Library / storefront title id to download. */
   titleId: string;
-  /** Absolute path the guest should write media into (jail-granted TMPDIR). */
-  cacheDir: string;
   /**
    * Host-loaded credential blob for this account; empty when unavailable.
    * Omitted when absent (wire zero value).
@@ -2910,30 +2952,28 @@ export interface FetchTitleParams {
   sourceConfig: ExtensibleConfig;
   /** Fetch-relevant acquire options. */
   fetch: FetchOptions;
+  /** As `AccountCredential.refreshKeptElsewhere`, for `credentials`. */
+  refreshKeptElsewhere: boolean;
+  /**
+   * Bytes the host already holds from an earlier attempt at this title, per
+   * file key. Empty on a fresh start. The guest may begin those files'
+   * bodies at the given offsets (`FetchedStream.startOffset`).
+   */
+  resume: FetchResume[];
 }
 
-/** One file `fetchTitle` wrote under the cache directory. */
-export interface FetchedFile {
-  /** Absolute path to the file under `cacheDir`. */
-  path: string;
-  /** What the file is to the edition. */
-  role: FetchedFileRole;
+/** How far an earlier attempt got with one file (`FetchTitleParams.resume`). */
+export interface FetchResume {
+  /** The file's `FetchedStream.key` from the earlier attempt. */
+  key: string;
+  /** Bytes of the file the host holds, from the start of the file. */
+  offset: number;
   /**
-   * MIME type when the guest knows it (`audio/mp4`, `application/epub+zip`,
-   * `image/jpeg`); the host sniffs the file either way.
+   * The earlier attempt's `FetchedStream.validator`, echoed; empty when it
+   * had none. A guest whose current validator differs restarts the file.
    * Omitted when absent (wire zero value).
    */
-  contentType?: string;
-  /**
-   * Part title (disc or chapter label), for a `part`.
-   * Omitted when absent (wire zero value).
-   */
-  title?: string;
-  /**
-   * Playing time of the file in milliseconds, for audio, when known.
-   * Omitted when absent (wire zero value).
-   */
-  durationMs?: number;
+  validator?: string;
 }
 
 /** One chapter marker of a fetched title. */
@@ -2943,48 +2983,6 @@ export interface ChapterMarker {
   /** Chapter start offset in milliseconds from the beginning of the title. */
   startMs: number;
 }
-
-/**
- * Plain (DRM-free) fetch result. Sources always return decrypted media; DRM
- * guests decrypt before responding.
- */
-export interface PlainFetch {
-  /**
-   * Carrier of what was fetched. Must be one of the storefront's declared
-   * `MediaSupport.fetches`; `unspecified` is refused.
-   */
-  mediaKind: MediaKind;
-  /**
-   * The files the guest wrote under the cache directory: the edition's
-   * ordered `part`s or one `whole` file, plus an optional `cover`.
-   */
-  files: FetchedFile[];
-  /** Chapter markers; empty when unknown. */
-  chapters: ChapterMarker[];
-  /**
-   * Companion PDF download URL when the store exposes one; the host
-   * downloads it itself.
-   * Omitted when absent (wire zero value).
-   */
-  pdfUrl?: string;
-  /**
-   * The account's credentials as the guest holds them after refreshing them
-   * during the fetch, as in `ScanPage.refreshedCredentials`. Empty when
-   * nothing changed.
-   * Omitted when absent (wire zero value).
-   */
-  refreshedCredentials?: Uint8Array;
-  /**
-   * What `chapters` marks. The host ranks literary chapters above track
-   * boundaries when it decides an edition's chapters.
-   */
-  chapterKind: ChapterKind;
-}
-
-/** Result union of `ContentSource.fetchTitle`. */
-export type FetchTitleReply =
-  | { kind: "ok"; value: PlainFetch } // Success: plain media paths.
-  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Success payload of `ContentSource.listAccounts`. */
 export interface SourceAccounts {
@@ -3188,11 +3186,8 @@ export interface CatalogHit {
    * Omitted when absent (wire zero value).
    */
   publishedAt?: string;
-  /**
-   * Category / genre labels as a single string when known.
-   * Omitted when absent (wire zero value).
-   */
-  categories?: string;
+  /** Genre labels as the source gives them, ladders whole. */
+  genres: GenreLabel[];
   /**
    * Content language code when known.
    * Omitted when absent (wire zero value).
@@ -3438,6 +3433,8 @@ export interface QualityOffersParams {
    * answer names what that download would get.
    */
   fetch: FetchOptions;
+  /** As `AccountCredential.refreshKeptElsewhere`, for `credentials`. */
+  refreshKeptElsewhere: boolean;
 }
 
 /** One title's answer in `QualityOffersResult`. */
@@ -3947,11 +3944,8 @@ export interface MetadataRecord {
    * Omitted when absent (wire zero value).
    */
   publishedAt?: string;
-  /**
-   * Category / genre labels as a single string when known.
-   * Omitted when absent (wire zero value).
-   */
-  categories?: string;
+  /** Genre labels as the source gives them, ladders whole. */
+  genres: GenreLabel[];
   /**
    * Content language code when known.
    * Omitted when absent (wire zero value).
@@ -4142,6 +4136,16 @@ export interface DownloadResult {
    * Omitted when absent (wire zero value).
    */
   age?: string;
+  /**
+   * HTTP status of the final response when the server answered but nothing
+   * was stored because of that answer (for example `404` for an image that
+   * does not exist). Absent when something else stopped the download (a
+   * timeout, a refused host, the size cap) or a body was stored. The host
+   * answers its own clients `404` for a `404` or `410` here instead of a
+   * gateway failure.
+   * Omitted when absent (wire zero value).
+   */
+  status?: number;
 }
 
 /** Success payload of `MediaDownloader.downloadMedia`. */
@@ -5070,6 +5074,44 @@ export type ProvisionReply =
   | { kind: "ok"; value: Provisioned } // Success: what to store.
   | { kind: "err"; value: PluginError }; // Typed failure: `invalid_params` for a refused choice, `unauthorized` or `forbidden` when the grant cannot do what is needed.
 
+/** Params of `ContentSource.refreshCredentials`. */
+export interface RefreshCredentialsParams {
+  /** Account whose sign-in to refresh. */
+  accountId: string;
+  /** Decrypted credential blob for this account; never log it. */
+  credentials: Uint8Array;
+  /** The instance's settings as `application/json`. */
+  sourceConfig: ExtensibleConfig;
+  /**
+   * Refresh when the access token expires within this many milliseconds
+   * (`0` refreshes only an expired token; the largest value always
+   * refreshes).
+   */
+  refreshWithinMs: number;
+}
+
+/** Success payload of `ContentSource.refreshCredentials`. */
+export interface RefreshCredentialsResult {
+  /**
+   * The account's credentials after the refresh, as in
+   * `ScanPage.refreshedCredentials`; empty when nothing changed. At most
+   * `maxRefreshedCredentialBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  refreshedCredentials?: Uint8Array;
+  /**
+   * When the access token the guest now holds expires, UTC Unix
+   * milliseconds; absent when the store does not say.
+   * Omitted when absent (wire zero value).
+   */
+  validUntilUnixMs?: number;
+}
+
+/** Result union of `ContentSource.refreshCredentials`. */
+export type RefreshCredentialsReply =
+  | { kind: "ok"; value: RefreshCredentialsResult } // Success: the refreshed credentials, if any, and their expiry.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
 /** Arguments of `Provisioning.deprovision`. */
 export interface DeprovisionRequest {
   /** The operator's grant, or kind `none` to use the stored secrets. */
@@ -5091,6 +5133,109 @@ export interface EventAckParams {
   /** `ExternalUser.externalUserId` of each user the host passed on. */
   externalUserIds: string[];
 }
+
+/**
+ * One file of a fetched title, streamed to the host. The host drains the
+ * files one at a time in list order, each to `done`, so a guest holds at
+ * most one open transfer.
+ */
+export interface FetchedStream {
+  /**
+   * Stable name of the file across attempts at the same title (`part-003`,
+   * `cover`): 1 to `maxFetchKeyBytes` of `[a-z0-9-]`, unique in the list,
+   * never a path, and not a name Windows keeps for a device (`con`, `prn`,
+   * `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`). The host names its own
+   * files and refuses the whole reply on a bad or repeated key.
+   */
+  key: string;
+  /** What the file is to the edition. */
+  role: FetchedFileRole;
+  /**
+   * MIME type when the guest knows it (`audio/mp4`, `application/epub+zip`,
+   * `image/jpeg`); the host sniffs the file either way.
+   * Omitted when absent (wire zero value).
+   */
+  contentType?: string;
+  /**
+   * Part title (disc or chapter label), for a `part`.
+   * Omitted when absent (wire zero value).
+   */
+  title?: string;
+  /**
+   * Playing time of the file in milliseconds, for audio, when known.
+   * Omitted when absent (wire zero value).
+   */
+  durationMs?: number;
+  /**
+   * Total length of the file in bytes, when known. The host refuses a file
+   * larger than its remaining scratch budget before reading it, and treats
+   * a body that ends short of it as a retryable failure.
+   * Omitted when absent (wire zero value).
+   */
+  size?: number;
+  /**
+   * Byte offset of the file where `body` begins: `0`, or the offset the
+   * host asked for in `FetchTitleParams.resume`. The host refuses any other
+   * value; `0` for a file it asked to resume restarts that file.
+   */
+  startOffset: number;
+  /**
+   * The file's bytes from `startOffset` to the end. Lazy: the guest starts
+   * the transfer on the first `pull`.
+   * Null when the guest does not export this capability.
+   */
+  body?: ByteSource | null;
+  /**
+   * Version of the file at the store (an ETag, a Last-Modified value, or a
+   * guest-chosen token), at most `maxFetchValidatorBytes`; empty when
+   * unknown. Echoed in the next attempt's `FetchResume.validator`. Without
+   * one, the host resumes only when `size` matches the earlier attempt's.
+   * Omitted when absent (wire zero value).
+   */
+  validator?: string;
+}
+
+/**
+ * Plain (DRM-free) fetch result. Sources always return decrypted media; DRM
+ * guests decrypt before responding.
+ */
+export interface PlainFetch {
+  /**
+   * Carrier of what was fetched. Must be one of the storefront's declared
+   * `MediaSupport.fetches`; `unspecified` is refused.
+   */
+  mediaKind: MediaKind;
+  /**
+   * The title's files, streamed: the edition's ordered `part`s or one
+   * `whole` file, plus an optional `cover`, at most `maxFetchedFiles`.
+   */
+  files: FetchedStream[];
+  /** Chapter markers; empty when unknown. */
+  chapters: ChapterMarker[];
+  /**
+   * Companion PDF download URL when the store exposes one; the host
+   * downloads it itself.
+   * Omitted when absent (wire zero value).
+   */
+  pdfUrl?: string;
+  /**
+   * The account's credentials as the guest holds them after refreshing them
+   * during the fetch, as in `ScanPage.refreshedCredentials`. Empty when
+   * nothing changed.
+   * Omitted when absent (wire zero value).
+   */
+  refreshedCredentials?: Uint8Array;
+  /**
+   * What `chapters` marks. The host ranks literary chapters above track
+   * boundaries when it decides an edition's chapters.
+   */
+  chapterKind: ChapterKind;
+}
+
+/** Result union of `ContentSource.fetchTitle`. */
+export type FetchTitleReply =
+  | { kind: "ok"; value: PlainFetch } // Success: plain media streams.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** One typed SQL cell or bind parameter. */
 export type DbValue =

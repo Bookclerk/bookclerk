@@ -190,6 +190,25 @@ class ApplyUpdates(unittest.TestCase):
             '/// Doc.\npub const LOGIN_PATH: &str = "/v2/activation/login";\nconst USER_AGENT_VALUE: &str = "okhttp/5.0.1 X";\n',
         )
 
+    def test_rewrite_const_reads_a_typescript_client(self) -> None:
+        text = '/** Doc. */\nexport const USER_AGENT_VALUE = "okhttp/4.12.0 X";\nconst OTHER = "y";\n'
+        text, old = apply_mod.rewrite_const(text, "USER_AGENT_VALUE", "okhttp/5.0.1 X")
+        self.assertEqual(old, "okhttp/4.12.0 X")
+        self.assertEqual(text, '/** Doc. */\nexport const USER_AGENT_VALUE = "okhttp/5.0.1 X";\nconst OTHER = "y";\n')
+        consts = {m.group("name"): m.group("value") for m in extract.CONST_RE.finditer(text)}
+        self.assertEqual(consts, {"USER_AGENT_VALUE": "okhttp/5.0.1 X", "OTHER": "y"})
+
+    def test_a_typescript_client_names_its_emitted_module(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            guest = Path(tmp)
+            (guest / "src").mkdir()
+            (guest / "src" / "client.ts").write_text("", encoding="utf-8")
+            self.assertIsNone(apply_mod.emitted_module(guest / "src" / "client.ts"))
+            (guest / "modules").mkdir()
+            (guest / "modules" / "client.js").write_text("", encoding="utf-8")
+            self.assertEqual(apply_mod.emitted_module(guest / "src" / "client.ts"), guest / "modules" / "client.js")
+            self.assertIsNone(apply_mod.emitted_module(guest / "src" / "client.rs"))
+
     def test_missing_const_reports_none(self) -> None:
         _, old = apply_mod.rewrite_const("const A: &str = \"x\";\n", "B", "y")
         self.assertIsNone(old)

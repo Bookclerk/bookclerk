@@ -196,16 +196,13 @@ pub(crate) const BROAD_GENRES: [&str; 8] = [
 ];
 
 /// The genre labels of one title, each once, as (label as written,
-/// lowercase key): the comma-, semicolon- or `>`-separated parts of its
-/// genres, without the empty ones and those in [`BROAD_GENRES`].
+/// lowercase key): its genres as [`bookclerk_library::genre_labels`]
+/// splits them, without those in [`BROAD_GENRES`].
 pub(crate) fn genre_labels(genres: &str) -> Vec<(String, String)> {
     let mut labels: Vec<(String, String)> = Vec::new();
-    for label in genres.split([',', ';', '>']).map(str::trim) {
+    for label in bookclerk_library::genre_labels(genres) {
         let key = label.to_lowercase();
-        if key.is_empty()
-            || BROAD_GENRES.contains(&key.as_str())
-            || labels.iter().any(|(_, seen)| *seen == key)
-        {
+        if BROAD_GENRES.contains(&key.as_str()) || labels.iter().any(|(_, seen)| *seen == key) {
             continue;
         }
         labels.push((label.to_string(), key));
@@ -216,10 +213,11 @@ pub(crate) fn genre_labels(genres: &str) -> Vec<(String, String)> {
 /// The genres a person's taste leans to, most common first: the labels
 /// their seeds (books and wishes) carry, counted, at most [`TASTE_GENRES`].
 ///
-/// A label is one comma-, semicolon- or `>`-separated part of a seed's
-/// genres. Labels that differ only in case count as one, a label in
-/// [`BROAD_GENRES`] is left out, and equal counts keep the order the seeds
-/// name them in, so the newest wish and the strongest book lead.
+/// A label is one part of a seed's genres as
+/// [`bookclerk_library::genre_labels`] splits them. Labels that differ only
+/// in case count as one, a label in [`BROAD_GENRES`] is left out, and equal
+/// counts keep the order the seeds name them in, so the newest wish and the
+/// strongest book lead.
 ///
 /// # Arguments
 ///

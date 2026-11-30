@@ -286,6 +286,58 @@ pub(crate) fn decode_html_entities(credits: &mut [Credit], series: &mut [SeriesE
 mod tests {
     use super::*;
 
+    /// Text vectors shared with the TypeScript and Python SDKs' storefront
+    /// helpers, so a store listed by a plugin in any language yields the same
+    /// names, identifiers and languages. `UPDATE_STOREFRONT_TEXT_VECTORS=1`
+    /// rewrites the expected values from this implementation.
+    #[test]
+    fn shared_text_vectors_match_this_implementation() {
+        use serde_json::Value;
+        const PATH: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/plugin-sdk/scripts/fixtures/storefront-text-vectors.json"
+        );
+        let text = std::fs::read_to_string(PATH).unwrap();
+        let mut doc: Value = serde_json::from_str(&text).unwrap();
+        let update = std::env::var_os("UPDATE_STOREFRONT_TEXT_VECTORS").is_some();
+        let opt = |v: Option<String>| v.map_or(Value::Null, Value::String);
+        let mut check = |section: &str, got: &dyn Fn(&Value) -> Value| {
+            for case in doc[section].as_array_mut().unwrap() {
+                let value = got(case);
+                if update {
+                    case["expected"] = value;
+                } else {
+                    assert_eq!(value, case["expected"], "{section}: {case}");
+                }
+            }
+        };
+        let input = |case: &Value| case["input"].as_str().unwrap().to_owned();
+        check("decode", &|case| {
+            Value::String(crate::text::decode_html_entities(&input(case)))
+        });
+        check("split", &|case| {
+            Value::Array(
+                split_display_names(&input(case))
+                    .into_iter()
+                    .map(Value::String)
+                    .collect(),
+            )
+        });
+        check("identifiers", &|case| {
+            let scheme: IdentifierScheme = serde_json::from_value(case["scheme"].clone()).unwrap();
+            opt(normalize_identifier(scheme, &input(case)))
+        });
+        check("languages", &|case| {
+            opt(crate::normalize_language(&input(case)))
+        });
+        check("sampleUrls", &|case| opt(sample_url(&input(case))));
+        if update {
+            let mut out = serde_json::to_string_pretty(&doc).unwrap();
+            out.push('\n');
+            std::fs::write(PATH, out).unwrap();
+        }
+    }
+
     #[test]
     fn sample_urls_are_absolute_https_links() {
         assert_eq!(

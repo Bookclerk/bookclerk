@@ -1,0 +1,217 @@
+{
+  "_comment": "Shared storefront text vectors. Regenerate the expected values with UPDATE_STOREFRONT_TEXT_VECTORS=1 cargo test -p bookclerk-storefront shared_text_vectors; the TS and Python SDK tests read the same file.",
+  "decode": [
+    {
+      "expected": "Memory's Blade",
+      "input": "Memory&#39;s Blade"
+    },
+    {
+      "expected": "Memory's Blade",
+      "input": "Memory&apos;s Blade"
+    },
+    {
+      "expected": "Tom & Jerry: \"Chase\"",
+      "input": "Tom &amp; Jerry: &quot;Chase&quot;"
+    },
+    {
+      "expected": "&&",
+      "input": "&&amp;"
+    },
+    {
+      "expected": "''A",
+      "input": "&#x27;&#X27;&#0065;"
+    },
+    {
+      "expected": "&#xD800;",
+      "input": "&#xD800;"
+    },
+    {
+      "expected": "&#1;\t\n",
+      "input": "&#1;&#9;&#x0A;"
+    },
+    {
+      "expected": "&#99999999999;",
+      "input": "&#99999999999;"
+    },
+    {
+      "expected": "&unknown; Á &aacute",
+      "input": "&unknown; &Aacute; &aacute"
+    },
+    {
+      "expected": "&#;&#x;&;",
+      "input": "&#;&#x;&;"
+    },
+    {
+      "expected": "AT&T",
+      "input": "AT&T"
+    },
+    {
+      "expected": "𝔄𝔄",
+      "input": "&#x1D504;&Afr;"
+    },
+    {
+      "expected": " &NBSP;",
+      "input": "&nbsp;&NBSP;"
+    }
+  ],
+  "identifiers": [
+    {
+      "expected": "9780306406157",
+      "input": "0-306-40615-2",
+      "scheme": "isbn"
+    },
+    {
+      "expected": "030640615X",
+      "input": "030640615X",
+      "scheme": "isbn"
+    },
+    {
+      "expected": "9780306406157",
+      "input": "978-0-306-40615-7",
+      "scheme": "isbn"
+    },
+    {
+      "expected": "0306406153",
+      "input": " 0306406153 ",
+      "scheme": "isbn"
+    },
+    {
+      "expected": "ABCDEF",
+      "input": "abc‐def",
+      "scheme": "isbn"
+    },
+    {
+      "expected": "B00ABC",
+      "input": "b00abc",
+      "scheme": "asin"
+    },
+    {
+      "expected": null,
+      "input": "   ",
+      "scheme": "isbn"
+    },
+    {
+      "expected": "OL1W",
+      "input": "OL1W ",
+      "scheme": "openLibraryWork"
+    }
+  ],
+  "languages": [
+    {
+      "expected": "en",
+      "input": "en-US"
+    },
+    {
+      "expected": "en",
+      "input": "EN"
+    },
+    {
+      "expected": "en",
+      "input": "english"
+    },
+    {
+      "expected": "es",
+      "input": "Spanish"
+    },
+    {
+      "expected": "fr",
+      "input": "fre"
+    },
+    {
+      "expected": "de",
+      "input": "ger"
+    },
+    {
+      "expected": null,
+      "input": "  "
+    },
+    {
+      "expected": null,
+      "input": "unknown-lang"
+    },
+    {
+      "expected": null,
+      "input": "ESPAÑOL"
+    },
+    {
+      "expected": "es",
+      "input": "Español"
+    },
+    {
+      "expected": "zh",
+      "input": "chinese_simplified"
+    },
+    {
+      "expected": "ja",
+      "input": "日本語"
+    },
+    {
+      "expected": null,
+      "input": "x"
+    },
+    {
+      "expected": null,
+      "input": "abcd"
+    },
+    {
+      "expected": "zh",
+      "input": "zh_Hant"
+    }
+  ],
+  "sampleUrls": [
+    {
+      "expected": "https://x.test/a.mp3",
+      "input": "https://x.test/a.mp3"
+    },
+    {
+      "expected": null,
+      "input": " https://x.test/a b"
+    },
+    {
+      "expected": null,
+      "input": "http://x.test/a"
+    },
+    {
+      "expected": null,
+      "input": "https:///path"
+    },
+    {
+      "expected": "https://x.test/",
+      "input": "https://x.test/"
+    },
+    {
+      "expected": null,
+      "input": "https://x.test/a\u0000"
+    }
+  ],
+  "split": [
+    {
+      "expected": ["Jane Doe", "John Roe", "Ann Poe", "Bo Li", "Martin King, Jr."],
+      "input": "Jane Doe, John Roe & Ann Poe and  Bo Li; Martin King, Jr."
+    },
+    {
+      "expected": [],
+      "input": " , "
+    },
+    {
+      "expected": ["Tom", "Jerry"],
+      "input": "Tom &amp; Jerry"
+    },
+    {
+      "expected": ["Dick Hill", "Peter Giles"],
+      "input": "Dick Hill, Peter Giles"
+    },
+    {
+      "expected": ["A", "B", "C"],
+      "input": "A AND B and\tC"
+    },
+    {
+      "expected": ["Smith, Ph.D.", "Jones, III"],
+      "input": "Smith, Ph.D., Jones, III"
+    },
+    {
+      "expected": ["﻿Name"],
+      "input": "﻿Name"
+    }
+  ]
+}

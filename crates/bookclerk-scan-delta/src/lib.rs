@@ -687,6 +687,45 @@ mod tests {
         assert!(!column.contains("account"));
     }
 
+    /// Generation and key vectors shared with the TypeScript and Python
+    /// SDKs' scan deltas, so a plugin keeps its tokens when it changes
+    /// language. `UPDATE_SCAN_DELTA_VECTORS=1` rewrites the expected values
+    /// from this implementation.
+    #[test]
+    fn shared_vectors_match_this_implementation() {
+        const PATH: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/plugin-sdk/scripts/fixtures/scan-delta-vectors.json"
+        );
+        let text = std::fs::read_to_string(PATH).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let update = std::env::var_os("UPDATE_SCAN_DELTA_VECTORS").is_some();
+        for case in doc["generations"].as_array_mut().unwrap() {
+            let got = generation(
+                case["account"].as_str().unwrap(),
+                case["syncToken"].as_str().unwrap(),
+            );
+            if update {
+                case["generation"] = serde_json::Value::String(got);
+            } else {
+                assert_eq!(got, case["generation"].as_str().unwrap(), "{case}");
+            }
+        }
+        for case in doc["keys"].as_array_mut().unwrap() {
+            let got = key_segment(case["raw"].as_str().unwrap().as_bytes());
+            if update {
+                case["key"] = serde_json::Value::String(got);
+            } else {
+                assert_eq!(got, case["key"].as_str().unwrap(), "{case}");
+            }
+        }
+        if update {
+            let mut out = serde_json::to_string_pretty(&doc).unwrap();
+            out.push('\n');
+            std::fs::write(PATH, out).unwrap();
+        }
+    }
+
     #[test]
     fn the_migrations_answer_for_the_scan_state_binding_only() {
         assert_eq!(migrations_for(SCAN_STATE_BINDING).len(), 1);

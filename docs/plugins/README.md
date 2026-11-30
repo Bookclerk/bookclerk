@@ -364,32 +364,40 @@ Audible, Libro.fm, Chirp, GraphicAudio and Audiobookshelf ship as
 The Audiobookshelf integration, the Open Library and Audnexus metadata
 providers, the `media_download` downloader, the `metadata_files` reader, the
 `cloudflare_relay`, `ngrok`, `cloudflare_tunnel` and `cloudflare_dns`
-ingresses, the `b2` destination and the
-`webhook` notifier are
+ingresses, the `b2` destination, the
+`webhook` and `email` notifiers and the `chirp`, `libro` and `graphicaudio`
+storefronts are
 first-party **workerd TypeScript** guests in the same tree
 (`crates/bookclerk-plugins/optional/integration-audiobookshelf`,
 `metadata-openlibrary`, `metadata-audnexus`, `media-download`, `metadata-files`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
-`ingress-cloudflare-dns`, `destination-b2` and
-`notifier-webhook`). The
-`email` notifier (`notifier-email`) is a native Rust guest instead,
-because a workerd socket cannot start TLS. The workerd guests have no
-Cargo package:
+`ingress-cloudflare-dns`, `destination-b2`, `notifier-webhook`,
+`notifier-email`, `source-chirp`, `source-libro` and `source-graphicaudio`).
+The workerd guests have no Cargo package:
 
 - Their source is in `src/`. `npm run build` compiles it with TypeScript
-  into the `modules/` that ships, and both are committed. CI's
+  into the `modules/` that ships, and both are committed. The `email`
+  guest bundles instead (esbuild), since its `modules/index.js` carries
+  React Email, React and the shared email library `packages/email`
+  (`@bookclerk/email`: the branded layout's components, the theme, the
+  logo and the MIME writer), which future email providers can reuse. CI's
   `workerd_guests` check rebuilds `modules/` and fails when it differs from
   the committed copy.
 - The parsing and request planning sit apart from the network call, so the
   unit tests (`npm test`, Node's test runner) drive the same code the
   guest runs. The entrypoint module is tested with the SDK's isolate module
   replaced, because the real one only loads inside `workerd`.
-- A guest with a plugin database (Audiobookshelf's `LISTENING_STATE`)
+- A guest with a plugin database (Audiobookshelf's `LISTENING_STATE`,
+  the `SCAN_STATE` of Chirp, Libro.fm and GraphicAudio)
   tests it under every `bookclerk-db-testkit` profile through the SDK's
   `createTestDatabase`, so its tests need `BOOKCLERK_DB_TESTKIT` set to
   the built kit (or the kit on `PATH`).
 - The root `Cargo.toml` excludes each of them from the plugin-tree member
   globs by name.
+- A guest's plugin key is a path key of its folder, except for a guest
+  ported from a Rust crate (Chirp, Libro.fm, GraphicAudio): its
+  `package.json` sets `"bookclerk": { "pluginKey": "crate" }`, so it keeps
+  the crate's `cargo:` key and the accounts and settings keyed by it.
 
 CI builds and stages plugin artifacts with `cargo stage-plugins`, as local
 development does. Artifacts are **not** published to crates.io or GitHub

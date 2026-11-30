@@ -2213,6 +2213,10 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // keeper branch (`peer = node:<id>`) last pushed and this library
     // applied; on the keeper branch, the revision it last pushed up the
     // link (`peer = link:<library_id>`). A push applies only above it.
+    // On a library's `node:` row, `refresh_wanted_at` is when one of its
+    // own guest calls found the kept sign-in expired and could not refresh
+    // it there (`refresh_kept_elsewhere`): the keeper reads it over the
+    // link and refreshes at once. A push that applies clears it.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS account_credential_revisions (
         plugin_key TEXT NOT NULL,
@@ -2220,6 +2224,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         peer TEXT NOT NULL,
         revision INTEGER NOT NULL,
         observed INTEGER NOT NULL DEFAULT 0,
+        refresh_wanted_at TEXT,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (plugin_key, account_id, peer),
         FOREIGN KEY(plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE

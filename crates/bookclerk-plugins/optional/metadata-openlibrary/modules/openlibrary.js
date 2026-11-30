@@ -20,7 +20,7 @@ export const COVERS_ORIGIN = "https://covers.openlibrary.org";
 export const DEFAULT_LIMIT = 5;
 /** Most records one call returns, whatever `limit` asks for. */
 export const MAX_LIMIT = 20;
-/** Most subject headings copied into `categories`. */
+/** Most subject headings copied into a record's `genres`. */
 export const MAX_SUBJECTS = 24;
 /** Most ISBNs and edition ids copied into a record's identifiers. */
 export const MAX_IDS_PER_SCHEME = 10;
@@ -259,23 +259,6 @@ function texts(value, max) {
     return out;
 }
 /**
- * Joins names with `; `, keeping only the leading names that fit in
- * `MAX_TEXT` code units together.
- *
- * @param names - Names, each already within `MAX_TEXT`.
- * @returns The joined names, or `undefined` when there are none.
- */
-function joinCapped(names) {
-    let out = "";
-    for (const name of names) {
-        const next = out === "" ? name : `${out}; ${name}`;
-        if (next.length > MAX_TEXT)
-            break;
-        out = next;
-    }
-    return out === "" ? undefined : out;
-}
-/**
  * Returns `value` when it is a finite number in `min..=max`.
  *
  * @param value - Untrusted JSON value.
@@ -375,6 +358,8 @@ export function recordFromDoc(doc) {
         identifiers,
         credits,
         seriesEntries: [],
+        // Each subject heading is a one-piece label; the host matches them.
+        genres: texts(d.subject, MAX_SUBJECTS).map((name) => ({ path: [{ name }] })),
     };
     const subtitle = ed !== undefined ? text(ed.subtitle) : text(d.subtitle);
     if (subtitle !== undefined && subtitle !== title)
@@ -399,9 +384,6 @@ export function recordFromDoc(doc) {
             : undefined;
     if (published !== undefined)
         record.publishedAt = published;
-    const categories = joinCapped(texts(d.subject, MAX_SUBJECTS));
-    if (categories !== undefined)
-        record.categories = categories;
     const language = texts(ed?.language, 1)[0];
     if (language !== undefined)
         record.language = language;

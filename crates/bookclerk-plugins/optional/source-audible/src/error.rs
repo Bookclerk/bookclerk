@@ -49,6 +49,11 @@ pub enum AudibleError {
     #[error("download error: {0}")]
     Download(String),
 
+    /// The access token has expired and another install keeps the account's
+    /// sign-in, so this call may not refresh it (`refreshKeptElsewhere`).
+    #[error("the Audible sign-in has expired and is kept fresh elsewhere: {0}")]
+    RefreshKeptElsewhere(String),
+
     /// Local filesystem I/O while reading or writing cache files.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -80,6 +85,13 @@ impl AudibleError {
     #[must_use]
     pub fn is_throttled(&self) -> bool {
         matches!(self, Self::Throttled(_))
+    }
+
+    /// True when the call refused an expired sign-in it may not refresh
+    /// ([`Self::RefreshKeptElsewhere`]).
+    #[must_use]
+    pub fn is_refresh_kept_elsewhere(&self) -> bool {
+        matches!(self, Self::RefreshKeptElsewhere(_))
     }
 
     /// Returns true when this error is [`Self::NoAaxcAsset`] (retry via Widevine).
@@ -133,6 +145,9 @@ impl From<audible_rs::api::client::ApiError> for AudibleError {
             }
             ApiError::LicenseDenied(message) => {
                 Self::license_refused(&message, format!("license denied: {message}"))
+            }
+            ApiError::TokenRefreshForbidden => {
+                Self::RefreshKeptElsewhere(ApiError::TokenRefreshForbidden.to_string())
             }
             other => Self::Sync(other.to_string()),
         }

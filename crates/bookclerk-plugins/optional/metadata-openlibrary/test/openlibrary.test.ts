@@ -182,7 +182,12 @@ test("an ISBN hit describes the matched edition", () => {
     coverUrl: "https://covers.openlibrary.org/b/id/14624642-L.jpg",
     publisher: "Mariner Books",
     publishedAt: "1966",
-    categories: "Fantasy; Arkenstone; Battle of Five Armies; eagles",
+    genres: [
+      { path: [{ name: "Fantasy" }] },
+      { path: [{ name: "Arkenstone" }] },
+      { path: [{ name: "Battle of Five Armies" }] },
+      { path: [{ name: "eagles" }] },
+    ],
     language: "eng",
     abridgement: "unknown",
     workKind: "book",
@@ -271,13 +276,13 @@ test("recordFromDoc ignores fields of the wrong type or range", () => {
     "description",
     "coverUrl",
     "publishedAt",
-    "categories",
     "ratingOverall",
     "ratingCount",
     "language",
   ] as const) {
     assert.equal(record[key], undefined, key);
   }
+  assert.deepEqual(record.genres, []);
 });
 
 test("recordFromDoc caps long text and long lists", () => {
@@ -298,7 +303,7 @@ test("recordFromDoc caps long text and long lists", () => {
   assert.ok(record);
   assert.equal(record.title.length, MAX_TEXT);
   assert.equal(record.credits.length, MAX_AUTHORS);
-  assert.equal(record.categories?.split("; ").length, MAX_SUBJECTS);
+  assert.equal(record.genres.length, MAX_SUBJECTS);
   assert.equal(record.identifiers.filter((i) => i.scheme === "isbn").length, 10);
 });
 

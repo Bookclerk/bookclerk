@@ -52,7 +52,11 @@
     "test:db-value": "node scripts/test-db-value.mjs",
     "test:db-stream": "node scripts/test-db-stream.mjs",
     "test:scan-page": "node scripts/test-scan-page.mjs",
+    "test:scan-delta": "node scripts/test-scan-delta.mjs",
+    "test:storefront": "node scripts/test-storefront.mjs",
+    "test:html": "node scripts/test-html.mjs",
     "test:stream-copy": "node scripts/test-stream-copy.mjs",
+    "test:fetch-stream": "node scripts/test-fetch-stream.mjs",
     "test:object-store": "node scripts/test-object-store.mjs",
     "test:webhooks": "node scripts/test-webhooks.mjs",
     "test:db-adapter": "node scripts/test-db-adapter.mjs",
@@ -64,6 +68,7 @@
     "test:egress-bridge": "node scripts/test-egress-bridge.mjs",
     "test:testkit": "node scripts/test-testkit.mjs",
     "test:testkit-bindings": "node scripts/test-testkit-bindings.mjs",
+    "test:tcp": "node scripts/test-tcp.mjs",
     "build:embed": "node scripts/build-embed.mjs"
   },
   "engines": {

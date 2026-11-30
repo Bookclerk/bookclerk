@@ -1146,7 +1146,7 @@ pub(crate) fn build_taste_scores(
             }
         }
         if let Some(cats) = book.categories.as_ref().or(book.subjects.as_ref()) {
-            for c in split_tokens_display(cats) {
+            for c in genre_tokens(cats) {
                 *liked_categories.entry(c.to_lowercase()).or_default() += weight;
             }
         }
@@ -2026,7 +2026,7 @@ pub(crate) fn shelf_taste(
             }
         }
         if let Some(cats) = book.categories.as_ref().or(book.subjects.as_ref()) {
-            for c in split_tokens_display(cats) {
+            for c in genre_tokens(cats) {
                 let key = c.to_lowercase();
                 let entry = taste.categories.entry(key).or_insert((c.clone(), 0.0));
                 entry.0 = c;
@@ -2328,10 +2328,10 @@ struct GenreMatch {
 /// * `seed` - Genres of the taste seed the store was asked about.
 /// * `liked` - Lowercased genre → how much the person likes it.
 fn genre_match(own: Option<&str>, seed: Option<&str>, liked: &HashMap<String, f64>) -> GenreMatch {
-    let own = own.map(split_tokens_display).unwrap_or_default();
+    let own = own.map(genre_tokens).unwrap_or_default();
     let (genres, weight) = if own.is_empty() {
         (
-            seed.map(split_tokens_display).unwrap_or_default(),
+            seed.map(genre_tokens).unwrap_or_default(),
             SEED_GENRE_WEIGHT,
         )
     } else {
@@ -2351,6 +2351,15 @@ fn genre_match(own: Option<&str>, seed: Option<&str>, liked: &HashMap<String, f6
         }
     }
     out
+}
+
+/// Splits a genre / category line into its labels
+/// ([`bookclerk_library::genre_labels`]), so "Mystery, Thriller & Suspense"
+/// stays one genre.
+fn genre_tokens(s: &str) -> Vec<String> {
+    bookclerk_library::genre_labels(s)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Splits a display list on `,; /|&` and trims empty tokens.

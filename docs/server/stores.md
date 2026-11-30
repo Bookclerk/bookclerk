@@ -245,6 +245,12 @@ A purchase link points at the matching ISBN on Libro.fm, or else at the
 best title-and-author match. A book that the details call reports as not
 for sale never gets a link, even through the title match.
 
+The plugin runs as a workerd guest that reaches only `libro.fm` and its
+subdomains. Downloads stream to the host, which resumes an interrupted
+file where it stopped. With `container = "zip"`, or when Libro.fm offers
+no M4B, the title arrives as the store's MP3 ZIP parts; the host expands
+them in the confined media worker and keeps their audio files in order.
+
 ## Chirp
 
 Connect Chirp from **Accounts** with your email and password. Then:
@@ -258,7 +264,10 @@ bookclerk library scan --source chirp
 | `graphql_url` | the store's | Overrides the GraphQL address for sign-in, scans, downloads and the catalog, for testing |
 
 The plugin signs in with Chirp's GraphQL `signIn` mutation, not a browser
-cookie session.
+cookie session. It runs as a workerd guest that reaches only
+`*.chirpbooks.com`; cover or audio links Chirp hands out on another host
+need that host added to the plugin's network grant. Downloads stream to
+the host, which resumes an interrupted track where it stopped.
 
 > [!TIP]
 > Some networks get Cloudflare challenges from Chirp. If probes fail, try
@@ -291,7 +300,17 @@ bookclerk library scan --source graphicaudio
   addresses, for testing. Catalog search, details, related titles and
   prices use `store_url` too.
 
-The Magento paths use the password stored when the account was connected.
+The Magento paths (`web` and `zip`) sign in again for each job with the
+password stored, sealed, when the account was connected. An account
+connected before GraphicAudio moved to a workerd guest has no stored
+password: its scans read the Access App library, and `web` or `zip`
+downloads fail until you reconnect it from **Accounts**.
+
+The plugin runs as a workerd guest that reaches only `www.graphicaudio.net`,
+`media.graphicaudio.net` and CloudFront. Downloads stream to the host,
+which resumes an interrupted file where it stopped. With `zip` access the
+title arrives as the store's ZIP; the host expands it in the confined
+media worker and keeps its audio files in order.
 
 Catalog search and Discover read GraphicAudio's public store, which needs no
 account. Search and series pages only list a title, a link and a cover. The

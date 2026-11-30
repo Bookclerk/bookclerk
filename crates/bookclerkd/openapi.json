@@ -34184,7 +34184,7 @@
             }
           },
           "404": {
-            "description": "The token was not issued by this node, or the size is unknown.",
+            "description": "The token was not issued by this node, the size is unknown, or the image host says the image does not exist.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34358,7 +34358,7 @@
             }
           },
           "404": {
-            "description": "The token was not issued by this node.",
+            "description": "The token was not issued by this node, or the image host says the image does not exist.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34532,7 +34532,7 @@
             }
           },
           "404": {
-            "description": "The hash is not 64 lowercase hex digits.",
+            "description": "The hash is not 64 lowercase hex digits, or the email has no Gravatar.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34547,7 +34547,7 @@
             }
           },
           "502": {
-            "description": "The email has no Gravatar, or the image is not a supported image.",
+            "description": "Gravatar could not be reached, or the image is not a supported image.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34706,7 +34706,7 @@
             }
           },
           "404": {
-            "description": "No deployed storefront or integration has this id, or it names no icon.",
+            "description": "No deployed storefront or integration has this id, it names no icon, or the image host says the icon does not exist.",
             "content": {
               "application/json": {
                 "schema": {

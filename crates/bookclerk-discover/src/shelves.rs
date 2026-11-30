@@ -741,7 +741,7 @@ fn category_overlap(r: &Recommendation, liked_category: &str) -> bool {
     r.seed_categories
         .as_deref()
         .map(|cats| {
-            split_people(cats).iter().any(|c| {
+            bookclerk_library::genre_labels(cats).any(|c| {
                 c.eq_ignore_ascii_case(liked_category) || c.to_ascii_lowercase().contains(&want)
             })
         })

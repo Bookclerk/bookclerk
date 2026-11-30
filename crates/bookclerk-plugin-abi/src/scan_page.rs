@@ -197,6 +197,13 @@ pub fn validate_scan_page(
 /// blob is the wire's "nothing changed" and is accepted; the host stores
 /// nothing for it.
 ///
+/// The object is read as a typed map, so the answer does not depend on
+/// which `serde_json` features the build enables. A top-level key that
+/// starts with [`RESERVED_JSON_KEY_PREFIX`] is refused: with `raw_value` or
+/// `arbitrary_precision` on, `serde_json::Value` reads such an object as
+/// one of its own internal markers rather than an object, and the host
+/// reads stored credentials back as a `Value`.
+///
 /// # Arguments
 ///
 /// * `bytes` - The blob the guest answered (untrusted).
@@ -213,11 +220,21 @@ pub fn validate_refreshed_credentials(bytes: &[u8]) -> Result<(), ScanPageError>
     if bytes.is_empty() {
         return Ok(());
     }
-    match serde_json::from_slice::<serde_json::Value>(bytes) {
-        Ok(serde_json::Value::Object(_)) => Ok(()),
-        _ => Err(ScanPageError::RefreshedCredentialsNotObject),
+    match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(bytes) {
+        Ok(object)
+            if !object
+                .keys()
+                .any(|key| key.starts_with(RESERVED_JSON_KEY_PREFIX)) =>
+        {
+            Ok(())
+        }
+        Ok(_) | Err(_) => Err(ScanPageError::RefreshedCredentialsNotObject),
     }
 }
+
+/// Prefix of the object keys `serde_json` reserves for its own markers
+/// (`$serde_json::private::RawValue`, `$serde_json::private::Number`).
+pub const RESERVED_JSON_KEY_PREFIX: &str = "$serde_json::private::";
 
 /// Decodes an unpacked single-segment Cap'n Proto message whose root is a
 /// `ScanPage`, with a traversal budget derived from the input size.
@@ -330,7 +347,14 @@ mod tests {
             validate_refreshed_credentials(&object_of(cap + 1)),
             Err(ScanPageError::RefreshedCredentialsTooLarge { bytes: cap + 1 })
         );
-        for refused in [&b"[]"[..], b"\"token\"", b"{", b"null"] {
+        for refused in [
+            &b"[]"[..],
+            b"\"token\"",
+            b"{",
+            b"null",
+            br#"{"$serde_json::private::RawValue":"1"}"#,
+            br#"{"a":1,"$serde_json::private::Number":"1"}"#,
+        ] {
             assert_eq!(
                 validate_refreshed_credentials(refused),
                 Err(ScanPageError::RefreshedCredentialsNotObject),

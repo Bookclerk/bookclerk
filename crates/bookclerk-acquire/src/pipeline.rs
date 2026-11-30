@@ -863,7 +863,89 @@ async fn acquire_book_recorded(
     };
     let work_dir = req.cache_dir.join("acquire").join(status_key(&req));
     cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
+    if result.is_ok() {
+        // The title is stored: nothing is left to resume. A failed attempt
+        // keeps the folder for the next one.
+        remove_resume_dir(&resume_dir_for(&req)).await;
+    }
     result
+}
+
+/// Folder under the download cache holding one resume folder per title
+/// ([`FetchOptions::resume_dir`]).
+const RESUME_ROOT: &str = "acquire-resume";
+
+/// How long a title's resume folder is kept when no attempt touches it.
+const RESUME_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The folder where `req`'s fetched files are kept between attempts.
+///
+/// One folder per job and title: a job's retries resume what its earlier
+/// attempts drained, and two acquires of one title (another job, another
+/// payload) never share, so neither removes or rewrites the other's files.
+fn resume_dir_for(req: &AcquireRequest) -> PathBuf {
+    let name = match req.job_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(job) => format!("{}-{job}", status_key(req)),
+        None => status_key(req).to_string(),
+    };
+    req.cache_dir.join(RESUME_ROOT).join(name)
+}
+
+/// Removes a title's resume folder; a missing folder is fine.
+async fn remove_resume_dir(dir: &Path) {
+    match tokio::fs::remove_dir_all(dir).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            tracing::warn!(path = %dir.display(), error = %err, "failed to remove a fetch resume folder");
+        }
+    }
+}
+
+/// When anything in a resume folder last changed: the newest modification
+/// time of the folder and the files in it.
+///
+/// Writes into a file a drain is still filling update only that file's
+/// time, so the files count too: a single file that takes longer than
+/// [`RESUME_MAX_AGE`] to drain keeps its folder fresh.
+async fn resume_dir_touched(dir: &Path) -> Option<std::time::SystemTime> {
+    let mut newest = tokio::fs::metadata(dir).await.ok()?.modified().ok()?;
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return Some(newest);
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if let Ok(at) = entry.metadata().await.and_then(|meta| meta.modified()) {
+            newest = newest.max(at);
+        }
+    }
+    Some(newest)
+}
+
+/// Removes the resume folders under `root` that no attempt has touched for
+/// `max_age`, except `keep`, so an acquire that never comes back does not
+/// hold scratch for good.
+///
+/// A folder is as old as its newest change ([`resume_dir_touched`]): every
+/// attempt rewrites its manifest, and a drain in progress keeps writing
+/// its current file.
+async fn prune_stale_resume_dirs(root: &Path, keep: &Path, max_age: Duration) {
+    let Ok(mut entries) = tokio::fs::read_dir(root).await else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        let stale = resume_dir_touched(&path)
+            .await
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > max_age);
+        if stale {
+            remove_resume_dir(&path).await;
+        }
+    }
 }
 
 /// The request's key for logs and scratch paths: its account holding when
@@ -939,14 +1021,36 @@ async fn record_pdf_status(
 const INITIAL_TEMP_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Enforces the job temp quota, creates `work_dir`, and reserves it on the job.
+///
+/// Resume folders no attempt has touched for [`RESUME_MAX_AGE`] are removed
+/// first, so abandoned downloads cannot hold the quota and refuse every later
+/// acquire, and this title's own resume folder does not count here: its fetch
+/// takes those bytes back ([`fetch_title_enforcing_quota`]), so a retry that
+/// holds the whole quota can still continue.
 async fn prepare_work_dir(
     library: &LibraryStore,
     req: &AcquireRequest,
     work_dir: &Path,
 ) -> Result<()> {
+    let resume_dir = resume_dir_for(req);
+    prune_stale_resume_dirs(
+        &req.cache_dir.join(RESUME_ROOT),
+        &resume_dir,
+        RESUME_MAX_AGE,
+    )
+    .await;
     let quota = req.temp_quota_bytes.unwrap_or(u64::MAX);
+    let own = if quota == u64::MAX {
+        0
+    } else {
+        dir_size(&resume_dir).await
+    };
     let remaining = remaining_temp_budget(library, req, work_dir).await?;
-    if remaining == 0 {
+    // The title's own resume folder is left out of the used total before
+    // the remainder is taken, so a retry may replace its own bytes even at
+    // the quota, never more.
+    let headroom = remaining_temp_budget_beside(library, req, work_dir, own).await?;
+    if headroom == 0 {
         return Err(AcquireError::Other(anyhow::anyhow!(
             "acquire scratch quota exceeded (0 bytes remaining)"
         )));
@@ -960,7 +1064,7 @@ async fn prepare_work_dir(
         return Ok(());
     }
     if quota != u64::MAX {
-        let used = scratch_usage(&req.cache_dir).await;
+        let used = scratch_usage(&req.cache_dir).await.saturating_sub(own);
         if used >= quota {
             return Err(AcquireError::Other(anyhow::anyhow!(
                 "acquire scratch quota exceeded ({used} >= {quota} bytes)"
@@ -996,16 +1100,18 @@ async fn enforce_work_dir_quota(
     Ok(())
 }
 
-/// Best-effort size of `{cache}/acquire` and `{cache}/acquire-pdf`.
+/// Best-effort size of `{cache}/acquire`, `{cache}/acquire-pdf` and the
+/// fetch resume folders (`{cache}/acquire-resume`).
 async fn scratch_usage(cache_dir: &Path) -> u64 {
     let mut total = 0u64;
-    for name in ["acquire", "acquire-pdf"] {
+    for name in ["acquire", "acquire-pdf", RESUME_ROOT] {
         total = total.saturating_add(dir_size(&cache_dir.join(name)).await);
     }
     total
 }
 
-/// Recursive directory size; missing paths count as zero.
+/// Recursive directory size; missing paths count as zero, and resume
+/// manifests ([`bookclerk_source::RESUME_MANIFEST`]) are left out.
 async fn dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
@@ -1019,7 +1125,13 @@ async fn dir_size(path: &Path) -> u64 {
             };
             if meta.is_dir() {
                 stack.push(entry.path());
-            } else {
+            } else if !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(bookclerk_source::RESUME_MANIFEST)
+            {
+                // A resume folder's manifest is left out, as the fetch
+                // drain's budget leaves it out, so both count the same bytes.
                 total = total.saturating_add(meta.len());
             }
         }
@@ -1033,16 +1145,46 @@ async fn dir_size(path: &Path) -> u64 {
 /// paths (its reservation on a job, its size on disk without one), because
 /// every caller compares the remainder with `dir_size(work_dir)`: counting
 /// them in both places would fail a work directory over half the quota.
+/// Fetch resume folders count as used on both paths (on disk, since no job
+/// reserves them): they hold a fetch's input until packaging is done.
 async fn remaining_temp_budget(
     library: &LibraryStore,
     req: &AcquireRequest,
     work_dir: &Path,
 ) -> Result<u64> {
+    remaining_temp_budget_beside(library, req, work_dir, 0).await
+}
+
+/// [`remaining_temp_budget`] with `own` more bytes left out of the used
+/// total: the title's own resume folder, which its fetch may replace. The
+/// bytes are left out before the remainder is taken, so the result is the
+/// quota less what everything else uses, never more.
+///
+/// # Arguments
+///
+/// * `library` - Store holding job reservations.
+/// * `req` - The acquire.
+/// * `work_dir` - The acquire's work directory.
+/// * `own` - Bytes of the title's own resume folder, counted in the used
+///   total on disk.
+///
+/// # Errors
+///
+/// Returns a store error reading reservations.
+async fn remaining_temp_budget_beside(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    work_dir: &Path,
+    own: u64,
+) -> Result<u64> {
     let Some(quota) = req.temp_quota_bytes else {
         return Ok(u64::MAX);
     };
     if let Some(job_id) = req.job_id.as_deref() {
-        let used = library.reserved_temp_bytes().await?;
+        // Resume folders (every acquire's, kept or still filling) hold the
+        // streamed input until packaging is done, in no job's reservation.
+        let held = dir_size(&req.cache_dir.join(RESUME_ROOT)).await;
+        let used = library.reserved_temp_bytes().await?.saturating_add(held);
         let this = library
             .list_job_temp_paths(job_id)
             .await?
@@ -1050,7 +1192,8 @@ async fn remaining_temp_budget(
             .find(|row| row.path == work_dir.to_string_lossy())
             .map(|row| row.reserved_bytes)
             .unwrap_or(0);
-        return Ok(quota.saturating_sub(used.saturating_sub(this)));
+        let others = used.saturating_sub(this).saturating_sub(own);
+        return Ok(quota.saturating_sub(others));
     }
     let used = scratch_usage(&req.cache_dir).await;
     let this = if counted_in_scratch(&req.cache_dir, work_dir) {
@@ -1058,7 +1201,7 @@ async fn remaining_temp_budget(
     } else {
         0
     };
-    Ok(quota.saturating_sub(used.saturating_sub(this)))
+    Ok(quota.saturating_sub(used.saturating_sub(this).saturating_sub(own)))
 }
 
 /// Bytes a new file written into `work_dir` may take: the remaining budget
@@ -1090,11 +1233,12 @@ fn counted_in_scratch(cache_dir: &Path, work_dir: &Path) -> bool {
 /// Fetches a title while a watchdog cancels the source if the cache exceeds
 /// quota or the acquire is cancelled ([`AcquireRequest::cancel`]).
 ///
-/// The source gets the remaining budget and a cancel flag
-/// ([`FetchOptions`]): a source whose download lands elsewhere (an external
-/// guest writes its jail-granted scratch, not `work_dir`) enforces both on
-/// its own directory and stops the call in flight. The watchdog here covers
-/// a source that writes into `work_dir`.
+/// The source gets the remaining budget, a cancel flag and the title's
+/// resume folder ([`FetchOptions`]): a plugin host drains the guest's
+/// streamed files into that folder, charging the bytes against the budget
+/// and stopping on the flag itself, and keeps them there for a retry. What
+/// an earlier attempt left there counts against the budget. The watchdog
+/// here covers a source that writes into `work_dir`.
 ///
 /// # Errors
 ///
@@ -1106,7 +1250,25 @@ async fn fetch_title_enforcing_quota(
     source: &dyn ContentSource,
     work_dir: &Path,
 ) -> Result<PlainFetch> {
-    let remaining = remaining_temp_budget(library, req, work_dir).await?;
+    let resume_dir = resume_dir_for(req);
+    prune_stale_resume_dirs(
+        &req.cache_dir.join(RESUME_ROOT),
+        &resume_dir,
+        RESUME_MAX_AGE,
+    )
+    .await;
+    // The fetch's budget covers its own resume folder (what it holds and
+    // what the drain adds; a file the guest starts over gives its bytes
+    // back), so those bytes are left out of the used total rather than
+    // counted twice, before the remainder is taken: the budget is the quota
+    // less what everything else uses. That lets a retry with no other
+    // headroom restart a file without ever passing the quota.
+    let own = if req.temp_quota_bytes.is_some() {
+        dir_size(&resume_dir).await
+    } else {
+        0
+    };
+    let remaining = remaining_temp_budget_beside(library, req, work_dir, own).await?;
     if remaining == 0 {
         return Err(AcquireError::Other(anyhow::anyhow!(
             "acquire scratch quota exceeded (0 bytes remaining)"
@@ -1131,6 +1293,7 @@ async fn fetch_title_enforcing_quota(
         files_dir: req.files_dir.clone(),
         max_cache_bytes: bounded.then_some(remaining),
         cancel: watched.then(|| cancel.clone()),
+        resume_dir: Some(resume_dir),
     };
     let scope = bookclerk_source::source_scope(library, source);
     let fetch_fut = source.fetch_title(&scope, &req.account_id, &req.asin, &opts);
@@ -1180,6 +1343,11 @@ fn stopped_fetch(cancelled: bool, remaining: u64) -> AcquireError {
 ///
 /// A 50 ms watchdog cancels the stage when growth is incremental. A post-check
 /// catches a single write that overshoots the budget before the next poll.
+///
+/// A budget of 0 still runs the stage: a fetch that filled the quota exactly
+/// holds its files in the resume folder, and a stage that stores them
+/// without writing scratch (an Original copy) fits. Any byte it writes into
+/// `work_dir` then fails the stage.
 async fn run_stage_enforcing_quota<T, F>(
     library: &LibraryStore,
     req: &AcquireRequest,
@@ -1190,11 +1358,6 @@ where
     F: std::future::Future<Output = Result<T>>,
 {
     let remaining = remaining_temp_budget(library, req, work_dir).await?;
-    if remaining == 0 {
-        return Err(AcquireError::Other(anyhow::anyhow!(
-            "acquire scratch quota exceeded (0 bytes remaining)"
-        )));
-    }
     if remaining == u64::MAX {
         return fut.await;
     }
@@ -5233,6 +5396,9 @@ async fn acquire_pdf_only_recorded(
         download_and_store_companion_pdf(library, destinations, &primary_req, source, &work_dir)
             .await;
     cleanup_work_dir(library, primary_req.job_id.as_deref(), &work_dir).await;
+    // The fetch drained the audio too; only the PDF was wanted, so nothing
+    // there is worth resuming.
+    remove_resume_dir(&resume_dir_for(&primary_req)).await;
     result
 }
 
@@ -5575,6 +5741,141 @@ mod tests {
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
     }
 
+    /// Resume folders count against a job's budget through packaging; the
+    /// fetch gets its own title's held bytes back (its drain charges them),
+    /// another title's not. Each job has its own folder, and only untouched
+    /// folders of others are pruned.
+    #[tokio::test]
+    async fn resume_folders_count_against_the_fetch_and_stale_ones_go() {
+        let store = test_store().await;
+        let id = job_id(&store).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let work_dir = cache.join("acquire").join("B00TEST");
+        let req = dummy_req(cache, Some(id.clone()), Some(40));
+        let resume = resume_dir_for(&req);
+        assert_eq!(
+            resume,
+            cache.join(RESUME_ROOT).join(format!("B00TEST-{id}"))
+        );
+        assert_eq!(
+            resume_dir_for(&dummy_req(cache, None, None)),
+            cache.join(RESUME_ROOT).join("B00TEST")
+        );
+        tokio::fs::create_dir_all(&resume).await.unwrap();
+        tokio::fs::write(resume.join("whole"), vec![0u8; 30])
+            .await
+            .unwrap();
+        prepare_work_dir(&store, &req, &work_dir).await.unwrap();
+        assert_eq!(
+            remaining_temp_budget(&store, &req, &work_dir)
+                .await
+                .unwrap(),
+            10,
+            "the held input counts while it is packaged"
+        );
+        let source = QuotaBurstSource {
+            chunk: 16,
+            chunks: 1,
+        };
+        fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
+            .await
+            .expect("the title's own held bytes are the fetch's to spend");
+        assert!(resume.join("whole").exists(), "a recent folder is kept");
+
+        // Another acquire's resume folder counts against this job's fetch.
+        remove_resume_dir(&resume).await;
+        remove_resume_dir(&resume).await;
+        assert!(!resume.exists());
+        let other = cache.join(RESUME_ROOT).join("B00OTHER");
+        tokio::fs::create_dir_all(&other).await.unwrap();
+        tokio::fs::write(other.join("whole"), vec![0u8; 30])
+            .await
+            .unwrap();
+        tokio::fs::remove_dir_all(&work_dir).await.unwrap();
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        let err = fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
+            .await
+            .expect_err("another title's 30 held bytes leave 10 of the 40");
+        assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+        remove_resume_dir(&other).await;
+
+        let root = cache.join(RESUME_ROOT);
+        let old = root.join("B00OLD");
+        tokio::fs::create_dir_all(&old).await.unwrap();
+        tokio::fs::write(old.join("part-0001"), b"x").await.unwrap();
+        tokio::fs::create_dir_all(&resume).await.unwrap();
+        prune_stale_resume_dirs(&root, &resume, Duration::from_secs(3600)).await;
+        assert!(old.exists(), "a folder tried within the hour stays");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        prune_stale_resume_dirs(&root, &resume, Duration::ZERO).await;
+        assert!(!old.exists(), "an untouched folder goes");
+        assert!(resume.exists(), "this title's folder stays");
+        prune_stale_resume_dirs(&cache.join("missing"), &resume, Duration::ZERO).await;
+    }
+
+    /// Sets a directory's modification time, which Windows only allows
+    /// through a handle with attribute-write access and backup semantics.
+    fn set_dir_modified(dir: &Path, when: std::time::SystemTime) {
+        let mut opts = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS, which
+            // opening a directory requires.
+            opts.access_mode(0x0100).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        opts.read(true);
+        opts.open(dir).unwrap().set_modified(when).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_resume_folders_never_block_a_new_acquire() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let req = dummy_req(cache, None, Some(40));
+        let work_dir = cache.join("acquire").join("B00TEST");
+
+        // An abandoned title's download holds the whole quota.
+        let old = cache.join(RESUME_ROOT).join("B00OLD");
+        tokio::fs::create_dir_all(&old).await.unwrap();
+        tokio::fs::write(old.join("part-0001.mp3"), vec![0u8; 40])
+            .await
+            .unwrap();
+        let fresh = prepare_work_dir(&store, &req, &work_dir).await;
+        assert!(fresh.is_err(), "a folder tried within the day still counts");
+        let day_ago = std::time::SystemTime::now() - RESUME_MAX_AGE - Duration::from_secs(60);
+        set_dir_modified(&old, day_ago);
+        // A drain still filling its file after a day keeps the folder.
+        let still = prepare_work_dir(&store, &req, &work_dir).await;
+        assert!(
+            still.is_err(),
+            "a file written within the day keeps its folder"
+        );
+        assert!(old.exists());
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(old.join("part-0001.mp3"))
+            .unwrap()
+            .set_modified(day_ago)
+            .unwrap();
+        prepare_work_dir(&store, &req, &work_dir).await.unwrap();
+        assert!(!old.exists(), "the stale folder was removed first");
+
+        // This title's own resume folder filling the quota leaves its retry
+        // room: the fetch takes those bytes back.
+        let own = resume_dir_for(&req);
+        tokio::fs::create_dir_all(&own).await.unwrap();
+        tokio::fs::write(own.join("part-0001.mp3"), vec![0u8; 40])
+            .await
+            .unwrap();
+        remove_resume_dir(&work_dir).await;
+        prepare_work_dir(&store, &req, &work_dir).await.unwrap();
+        assert!(own.exists(), "this title's folder stays");
+    }
+
     #[tokio::test]
     async fn packaging_stage_fails_when_work_dir_crosses_quota() {
         let store = test_store().await;
@@ -5591,6 +5892,74 @@ mod tests {
         .await
         .expect_err("quota must fail after an oversized packaging write");
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn a_fetch_that_fills_the_quota_exactly_still_packages() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let work_dir = cache.join("acquire").join("B00TEST");
+        let req = dummy_req(cache, None, Some(100));
+        prepare_work_dir(&store, &req, &work_dir).await.unwrap();
+        let own = resume_dir_for(&req);
+        tokio::fs::create_dir_all(&own).await.unwrap();
+        tokio::fs::write(own.join("whole"), vec![0u8; 100])
+            .await
+            .unwrap();
+        assert_eq!(
+            remaining_temp_budget(&store, &req, &work_dir)
+                .await
+                .unwrap(),
+            0
+        );
+
+        // A stage that writes no scratch fits at 0 bytes remaining; one
+        // that writes a single byte does not.
+        run_stage_enforcing_quota(&store, &req, &work_dir, async { Ok(()) })
+            .await
+            .expect("a stage writing no scratch runs at the exact quota");
+        let err = run_stage_enforcing_quota(&store, &req, &work_dir, async {
+            tokio::fs::write(work_dir.join("packaged.m4b"), [0u8]).await?;
+            Ok(())
+        })
+        .await
+        .expect_err("a scratch byte past the exact quota must fail");
+        assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn a_titles_own_resume_bytes_never_raise_the_budget_past_the_quota() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let work_dir = cache.join("acquire").join("B00TEST");
+        let req = dummy_req(cache, None, Some(100));
+        let other = cache.join("acquire").join("B00OTHER");
+        tokio::fs::create_dir_all(&other).await.unwrap();
+        tokio::fs::write(other.join("fetched.mp3"), vec![0u8; 90])
+            .await
+            .unwrap();
+        let own = resume_dir_for(&req);
+        tokio::fs::create_dir_all(&own).await.unwrap();
+        tokio::fs::write(own.join("whole"), vec![0u8; 30])
+            .await
+            .unwrap();
+
+        // 90 bytes elsewhere of a 100-byte quota leave this title 10 bytes,
+        // however much of its own it holds.
+        assert_eq!(
+            remaining_temp_budget(&store, &req, &work_dir)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            remaining_temp_budget_beside(&store, &req, &work_dir, 30)
+                .await
+                .unwrap(),
+            10
+        );
     }
 
     #[tokio::test]

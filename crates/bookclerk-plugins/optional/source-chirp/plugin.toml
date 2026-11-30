@@ -1,14 +1,63 @@
 api_version = 3
 id = "chirp"
 name = "Chirp"
-version = "0.1.0"
+version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=chirpbooks.com&sz=128"
-runtime = "native"
-command = "./bookclerk-plugin-source-chirp"
+runtime = "workerd"
 entrypoints = ["storefront"]
 # The Chirp session token is not refreshed or rotated, so every instance
 # the person connects may hold a copy.
 credentials = "shareable"
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 30000
+# A purchase batch prices every card in one request, but a page of title
+# lookups searches once per title, and Discover candidates ask for related
+# titles, series and author pages.
+subrequests = 200
+
+# Emitted from `src/` by `npm run build`; CI fails when they drift.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "catalog.js"
+path = "catalog.js"
+type = "js"
+
+[[modules]]
+name = "library.js"
+path = "library.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "records.js"
+path = "records.js"
+type = "js"
+
+[[modules]]
+name = "queries.js"
+path = "queries.js"
+type = "js"
+
+[[modules]]
+name = "parse.js"
+path = "parse.js"
+type = "js"
 
 [media]
 works = ["book"]
@@ -23,16 +72,13 @@ cooldown_seconds = 3600
 
 [capabilities.network]
 mode = "outbound"
-tcp = [
-    { host = "*.chirpbooks.com", ports = [443] },
-]
+# The GraphQL API, the listen API and the storefront. Cover and audio URLs
+# the API hands out on another CDN need an operator-added host.
+domains = ["*.chirpbooks.com"]
 
 [capabilities.network.own_user_agent]
 hosts = ["*.chirpbooks.com"]
 reason = "Chirp's API expects the HTTP client of the Chirp Android app."
-# GraphQL API, listen-api, and storefront subdomains. Cover/media URLs from
-# the API that land on a different CDN still need a matching `tcp` grant
-# (operator additions). Fetch `domains` are workerd-only.
 
 [vars]
 
@@ -44,9 +90,7 @@ description = "Override the Chirp GraphQL endpoint (testing only)."
 
 [secrets]
 
-[work_fs]
-
 # Fingerprints of the titles the last scan listed, so a scan sends the host
-# only what changed (see the `bookclerk-scan-delta` crate).
+# only what changed (the SDK's `ScanDelta`).
 [[databases]]
 binding = "SCAN_STATE"

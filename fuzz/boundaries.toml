@@ -84,6 +84,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.egress_starttls_frames]
+crate = "bookclerk-workerd"
+boundary = "Frames a plugin writes on a STARTTLS-capable tunnel through the launcher's egress relay"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.egress_policy]
 crate = "bookclerk-plugin-manifest"
 boundary = "Guest egress allowlist (EgressPolicy JSON wire form)"
@@ -109,6 +116,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-plugin-manifest"
 boundary = "[triggers] crons parse and fire-time search"
 input_from = "plugin package"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.genre_labels]
+crate = "bookclerk-genres"
+boundary = "Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary"
+input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -140,9 +154,30 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.fetch_format]
+crate = "bookclerk-plugin-abi"
+boundary = "A streamed fetched file's contentType and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.fetch_resume]
+crate = "bookclerk-plugin-abi"
+boundary = "A streamed fetched file's start offset, validator, declared size and byte count: when the host appends guest bytes to a file it kept"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.plain_fetch]
 crate = "bookclerk-plugin-abi"
 boundary = "A storefront's fetchTitle reply: the declared carrier, file roles, parts or one whole file, and at most one cover"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.bridge_error]
+crate = "bookclerk-workerd"
+boundary = "The bridge's error envelope for a failed streamed body: code, message and details from the isolate"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
@@ -665,13 +700,6 @@ input_from = "web page"
 side = "host"
 artifacts = ["bookclerk"]
 
-[targets.libro_catalog]
-crate = "bookclerk-plugin-source-libro"
-boundary = "Libro.fm catalog search pages and audiobook details from the store's app API"
-input_from = "store"
-side = "guest"
-artifacts = ["bookclerk"]
-
 [targets.audible_catalog]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible public catalog answers: search results and a title's similar titles"
@@ -695,20 +723,6 @@ crate = "bookclerk-storefront"
 boundary = "A store's refusal text, classified as a throttle or a plain refusal"
 input_from = "store"
 # The audible guest classifies refused license requests with it.
-side = "guest"
-artifacts = ["bookclerk"]
-
-[targets.graphicaudio_catalog]
-crate = "bookclerk-plugin-source-graphicaudio"
-boundary = "GraphicAudio product pages from the public Magento store"
-input_from = "store"
-side = "guest"
-artifacts = ["bookclerk"]
-
-[targets.chirp_catalog_detail]
-crate = "bookclerk-plugin-source-chirp"
-boundary = "Chirp title detail answers from its public GraphQL catalog"
-input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 
@@ -755,25 +769,9 @@ input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
-[targets.smtp_session]
-crate = "bookclerk-plugin-notifier-email"
-boundary = "A mail server's SMTP replies to the email notifier, and a patron's email address document"
-input_from = "the operator's mail server; any signed-in patron (address)"
-# Only the email guest reads them.
-side = "guest"
-artifacts = ["bookclerk"]
-
 [targets.shared_branch_bootstrap]
 crate = "bookclerk-node-proto"
 boundary = "The opened shared-branch bootstrap a joining node reads from its library: the [database] section, the database credential and its id, and the data key"
 input_from = "peer"
 side = "host"
-artifacts = ["bookclerk"]
-
-[targets.checker_answers]
-crate = "bookclerk-plugin-notifier-email"
-boundary = "What the email notifier's deliverability check reads from Postmark's spam check, Cloudflare's DNS-over-HTTPS resolver and mail-tester.com"
-input_from = "outside services the operator approved (Postmark, Cloudflare, mail-tester.com)"
-# Only the email guest reads them.
-side = "guest"
 artifacts = ["bookclerk"]

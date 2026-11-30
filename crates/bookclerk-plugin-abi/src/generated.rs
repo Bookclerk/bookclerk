@@ -748,6 +748,13 @@ pub enum FetchedFileRole {
     /// host asked for them (`FetchOptions.downloadClipsBookmarks`). The host
     /// stores it beside the audio as `<name>.clips.json` and never parses it.
     Annotations,
+    /// A ZIP or tar archive of ordered parts, as the store hands it out. The
+    /// host expands it in its confined media worker, under the fetch's byte
+    /// budget, and the archive's audio entries, in entry-name order, become
+    /// `part`s in its place (each titled by its file name without the
+    /// extension). Other entries are dropped; an archive with no audio entry
+    /// fails the fetch. Counts as a part: a reply may not also carry `whole`.
+    Archive,
 }
 
 impl FetchedFileRole {
@@ -761,6 +768,7 @@ impl FetchedFileRole {
             Self::Cover => "cover",
             Self::CatalogRecord => "catalogRecord",
             Self::Annotations => "annotations",
+            Self::Archive => "archive",
         }
     }
 
@@ -774,6 +782,7 @@ impl FetchedFileRole {
             "cover" => Some(Self::Cover),
             "catalogRecord" => Some(Self::CatalogRecord),
             "annotations" => Some(Self::Annotations),
+            "archive" => Some(Self::Archive),
             _ => None,
         }
     }
@@ -788,6 +797,7 @@ impl From<FetchedFileRole> for plugin_capnp::FetchedFileRole {
             FetchedFileRole::Cover => Self::Cover,
             FetchedFileRole::CatalogRecord => Self::CatalogRecord,
             FetchedFileRole::Annotations => Self::Annotations,
+            FetchedFileRole::Archive => Self::Archive,
         }
     }
 }
@@ -801,6 +811,7 @@ impl From<plugin_capnp::FetchedFileRole> for FetchedFileRole {
             plugin_capnp::FetchedFileRole::Cover => Self::Cover,
             plugin_capnp::FetchedFileRole::CatalogRecord => Self::CatalogRecord,
             plugin_capnp::FetchedFileRole::Annotations => Self::Annotations,
+            plugin_capnp::FetchedFileRole::Archive => Self::Archive,
         }
     }
 }
@@ -2446,6 +2457,13 @@ pub struct AccountCredential {
     /// Opaque credential bytes exactly as the guest returned them at login.
     #[serde(default, with = "crate::json_bytes::b64")]
     pub credentials: Vec<u8>,
+    /// True when another install keeps this account's sign-in (a branch keeps a
+    /// `credentials = "single_keeper"` account for this library): use the
+    /// access token as it is and never refresh it at the store. When it has
+    /// expired, fail with `unauthorized` and `details.reason =
+    /// "refresh_kept_elsewhere"`; the host then asks the keeper to refresh.
+    #[serde(default)]
+    pub refresh_kept_elsewhere: bool,
 }
 
 /// Params of `ContentSource.scan`: one page of one account's scan pass. The
@@ -2537,6 +2555,34 @@ pub struct Credit {
     pub level: CreditLevel,
 }
 
+/// One piece of a genre label path, as the source names it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenreLabelPiece {
+    /// The piece's display text as the source prints it ("Epic", "Fantasy",
+    /// "FIC009000"). Never translated or mapped by the plugin.
+    #[serde(default)]
+    pub name: String,
+    /// The source's own id for this node when it has one (an Audible category
+    /// id, a Thema or BISAC code an ONIX feed carried).
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+}
+
+/// One genre label as the source gives it. A store with a category tree sends
+/// the whole ladder, broadest first ("Science Fiction & Fantasy" > "Fantasy" >
+/// "Epic"); a flat tag is a one-piece path. Plugins split combined strings
+/// into labels but never map them: the host matches every label to the
+/// library's genre vocabulary (docs/adr/genre-vocabulary.md).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenreLabel {
+    /// The path's pieces, broadest first; never empty.
+    #[serde(default)]
+    pub path: Vec<GenreLabelPiece>,
+}
+
 /// A work's place in one series.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2622,10 +2668,9 @@ pub struct ScanBook {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purchased_at: Option<String>,
-    /// Category / genre labels as a single string when known.
-    /// `None` when absent (wire zero value).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub categories: Option<String>,
+    /// Genre labels as the source gives them, ladders whole.
+    #[serde(default)]
+    pub genres: Vec<GenreLabel>,
     /// Whether the storefront marks the edition explicit (adult) content.
     #[serde(default)]
     pub explicitness: Explicitness,
@@ -2729,9 +2774,10 @@ pub struct FetchOptions {
     pub save_metadata_json: bool,
 }
 
-/// Params of `ContentSource.fetchTitle`. The plugin writes media under
-/// `cacheDir` and returns plain (DRM-free) paths. The host injects
-/// credentials; guests must not open `library.db` or `master.key`.
+/// Params of `ContentSource.fetchTitle`. The plugin answers with plain
+/// (DRM-free) streams, which the host drains into its own work folder. The
+/// host injects credentials; guests must not open `library.db` or
+/// `master.key`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchTitleParams {
@@ -2744,9 +2790,6 @@ pub struct FetchTitleParams {
     /// Library / storefront title id to download.
     #[serde(default)]
     pub title_id: String,
-    /// Absolute path the guest should write media into (jail-granted TMPDIR).
-    #[serde(default)]
-    pub cache_dir: String,
     /// Host-loaded credential blob for this account; empty when unavailable.
     /// `None` when absent (wire zero value).
     #[serde(
@@ -2761,31 +2804,31 @@ pub struct FetchTitleParams {
     /// Fetch-relevant acquire options.
     #[serde(default)]
     pub fetch: FetchOptions,
+    /// As `AccountCredential.refreshKeptElsewhere`, for `credentials`.
+    #[serde(default)]
+    pub refresh_kept_elsewhere: bool,
+    /// Bytes the host already holds from an earlier attempt at this title, per
+    /// file key. Empty on a fresh start. The guest may begin those files'
+    /// bodies at the given offsets (`FetchedStream.startOffset`).
+    #[serde(default)]
+    pub resume: Vec<FetchResume>,
 }
 
-/// One file `fetchTitle` wrote under the cache directory.
+/// How far an earlier attempt got with one file (`FetchTitleParams.resume`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FetchedFile {
-    /// Absolute path to the file under `cacheDir`.
+pub struct FetchResume {
+    /// The file's `FetchedStream.key` from the earlier attempt.
     #[serde(default)]
-    pub path: String,
-    /// What the file is to the edition.
+    pub key: String,
+    /// Bytes of the file the host holds, from the start of the file.
     #[serde(default)]
-    pub role: FetchedFileRole,
-    /// MIME type when the guest knows it (`audio/mp4`, `application/epub+zip`,
-    /// `image/jpeg`); the host sniffs the file either way.
+    pub offset: u64,
+    /// The earlier attempt's `FetchedStream.validator`, echoed; empty when it
+    /// had none. A guest whose current validator differs restarts the file.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_type: Option<String>,
-    /// Part title (disc or chapter label), for a `part`.
-    /// `None` when absent (wire zero value).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// Playing time of the file in milliseconds, for audio, when known.
-    /// `None` when absent (wire zero value).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<u64>,
+    pub validator: Option<String>,
 }
 
 /// One chapter marker of a fetched title.
@@ -2798,43 +2841,6 @@ pub struct ChapterMarker {
     /// Chapter start offset in milliseconds from the beginning of the title.
     #[serde(default)]
     pub start_ms: u64,
-}
-
-/// Plain (DRM-free) fetch result. Sources always return decrypted media; DRM
-/// guests decrypt before responding.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlainFetch {
-    /// Carrier of what was fetched. Must be one of the storefront's declared
-    /// `MediaSupport.fetches`; `unspecified` is refused.
-    #[serde(default)]
-    pub media_kind: MediaKind,
-    /// The files the guest wrote under the cache directory: the edition's
-    /// ordered `part`s or one `whole` file, plus an optional `cover`.
-    #[serde(default)]
-    pub files: Vec<FetchedFile>,
-    /// Chapter markers; empty when unknown.
-    #[serde(default)]
-    pub chapters: Vec<ChapterMarker>,
-    /// Companion PDF download URL when the store exposes one; the host
-    /// downloads it itself.
-    /// `None` when absent (wire zero value).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pdf_url: Option<String>,
-    /// The account's credentials as the guest holds them after refreshing them
-    /// during the fetch, as in `ScanPage.refreshedCredentials`. Empty when
-    /// nothing changed.
-    /// `None` when absent (wire zero value).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::json_bytes::opt_b64"
-    )]
-    pub refreshed_credentials: Option<Vec<u8>>,
-    /// What `chapters` marks. The host ranks literary chapters above track
-    /// boundaries when it decides an edition's chapters.
-    #[serde(default)]
-    pub chapter_kind: ChapterKind,
 }
 
 /// Success payload of `ContentSource.listAccounts`.
@@ -3042,10 +3048,9 @@ pub struct CatalogHit {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published_at: Option<String>,
-    /// Category / genre labels as a single string when known.
-    /// `None` when absent (wire zero value).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub categories: Option<String>,
+    /// Genre labels as the source gives them, ladders whole.
+    #[serde(default)]
+    pub genres: Vec<GenreLabel>,
     /// Content language code when known.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3285,6 +3290,9 @@ pub struct QualityOffersParams {
     /// answer names what that download would get.
     #[serde(default)]
     pub fetch: FetchOptions,
+    /// As `AccountCredential.refreshKeptElsewhere`, for `credentials`.
+    #[serde(default)]
+    pub refresh_kept_elsewhere: bool,
 }
 
 /// One title's answer in `QualityOffersResult`.
@@ -3814,10 +3822,9 @@ pub struct MetadataRecord {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published_at: Option<String>,
-    /// Category / genre labels as a single string when known.
-    /// `None` when absent (wire zero value).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub categories: Option<String>,
+    /// Genre labels as the source gives them, ladders whole.
+    #[serde(default)]
+    pub genres: Vec<GenreLabel>,
     /// Content language code when known.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4000,6 +4007,15 @@ pub struct DownloadResult {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age: Option<String>,
+    /// HTTP status of the final response when the server answered but nothing
+    /// was stored because of that answer (for example `404` for an image that
+    /// does not exist). Absent when something else stopped the download (a
+    /// timeout, a refused host, the size cap) or a body was stored. The host
+    /// answers its own clients `404` for a `404` or `410` here instead of a
+    /// gateway failure.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
 }
 
 /// Success payload of `MediaDownloader.downloadMedia`.
@@ -4954,6 +4970,47 @@ pub struct Provisioned {
     pub summary: Vec<String>,
 }
 
+/// Params of `ContentSource.refreshCredentials`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshCredentialsParams {
+    /// Account whose sign-in to refresh.
+    #[serde(default)]
+    pub account_id: String,
+    /// Decrypted credential blob for this account; never log it.
+    #[serde(default, with = "crate::json_bytes::b64")]
+    pub credentials: Vec<u8>,
+    /// The instance's settings as `application/json`.
+    #[serde(default)]
+    pub source_config: crate::ExtensibleConfig,
+    /// Refresh when the access token expires within this many milliseconds
+    /// (`0` refreshes only an expired token; the largest value always
+    /// refreshes).
+    #[serde(default)]
+    pub refresh_within_ms: u64,
+}
+
+/// Success payload of `ContentSource.refreshCredentials`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshCredentialsResult {
+    /// The account's credentials after the refresh, as in
+    /// `ScanPage.refreshedCredentials`; empty when nothing changed. At most
+    /// `maxRefreshedCredentialBytes`.
+    /// `None` when absent (wire zero value).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::json_bytes::opt_b64"
+    )]
+    pub refreshed_credentials: Option<Vec<u8>>,
+    /// When the access token the guest now holds expires, UTC Unix
+    /// milliseconds; absent when the store does not say.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until_unix_ms: Option<u64>,
+}
+
 /// Arguments of `Provisioning.deprovision`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -5895,6 +5952,7 @@ pub fn write_account_credential(
 ) -> capnp::Result<()> {
     b.set_account_id(&v.account_id);
     b.set_credentials(&v.credentials);
+    b.set_refresh_kept_elsewhere(v.refresh_kept_elsewhere);
     Ok(())
 }
 
@@ -5909,6 +5967,7 @@ pub fn read_account_credential(
     Ok(AccountCredential {
         account_id: r.get_account_id()?.to_string()?,
         credentials: r.get_credentials()?.to_vec(),
+        refresh_kept_elsewhere: r.get_refresh_kept_elsewhere(),
     })
 }
 
@@ -6062,6 +6121,69 @@ pub fn read_credit(r: plugin_capnp::credit::Reader<'_>) -> capnp::Result<Credit>
     })
 }
 
+/// Encode a [`GenreLabelPiece`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_genre_label_piece(
+    mut b: plugin_capnp::genre_label_piece::Builder<'_>,
+    v: &GenreLabelPiece,
+) -> capnp::Result<()> {
+    b.set_name(&v.name);
+    if let Some(value) = &v.source_id {
+        b.set_source_id(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`GenreLabelPiece`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_genre_label_piece(
+    r: plugin_capnp::genre_label_piece::Reader<'_>,
+) -> capnp::Result<GenreLabelPiece> {
+    Ok(GenreLabelPiece {
+        name: r.get_name()?.to_string()?,
+        source_id: opt_text(r.get_source_id()?)?,
+    })
+}
+
+/// Encode a [`GenreLabel`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_genre_label(
+    mut b: plugin_capnp::genre_label::Builder<'_>,
+    v: &GenreLabel,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_path(list_len(v.path.len())?);
+        for (i, item) in v.path.iter().enumerate() {
+            write_genre_label_piece(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    Ok(())
+}
+
+/// Decode a [`GenreLabel`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_genre_label(r: plugin_capnp::genre_label::Reader<'_>) -> capnp::Result<GenreLabel> {
+    Ok(GenreLabel {
+        path: r
+            .get_path()?
+            .iter()
+            .map(|item| read_genre_label_piece(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+    })
+}
+
 /// Encode a [`SeriesEntry`] onto a Cap'n Proto builder.
 ///
 /// # Errors
@@ -6156,8 +6278,11 @@ pub fn write_scan_book(
     if let Some(value) = &v.purchased_at {
         b.set_purchased_at(value);
     }
-    if let Some(value) = &v.categories {
-        b.set_categories(value);
+    {
+        let mut items = b.reborrow().init_genres(list_len(v.genres.len())?);
+        for (i, item) in v.genres.iter().enumerate() {
+            write_genre_label(items.reborrow().get(list_len(i)?), item)?;
+        }
     }
     b.set_explicitness(v.explicitness.into());
     Ok(())
@@ -6200,7 +6325,11 @@ pub fn read_scan_book(r: plugin_capnp::scan_book::Reader<'_>) -> capnp::Result<S
         abridgement: r.get_abridgement()?.into(),
         published_at: opt_text(r.get_published_at()?)?,
         purchased_at: opt_text(r.get_purchased_at()?)?,
-        categories: opt_text(r.get_categories()?)?,
+        genres: r
+            .get_genres()?
+            .iter()
+            .map(|item| read_genre_label(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
         explicitness: r.get_explicitness()?.into(),
     })
 }
@@ -6355,12 +6484,18 @@ pub fn write_fetch_title_params(
     b.set_plugin_data_dir(&v.plugin_data_dir);
     b.set_account_id(&v.account_id);
     b.set_title_id(&v.title_id);
-    b.set_cache_dir(&v.cache_dir);
     if let Some(value) = &v.credentials {
         b.set_credentials(value);
     }
     crate::rpc::write_extensible_config(b.reborrow().init_source_config(), &v.source_config);
     write_fetch_options(b.reborrow().init_fetch(), &v.fetch)?;
+    b.set_refresh_kept_elsewhere(v.refresh_kept_elsewhere);
+    {
+        let mut items = b.reborrow().init_resume(list_len(v.resume.len())?);
+        for (i, item) in v.resume.iter().enumerate() {
+            write_fetch_resume(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
     Ok(())
 }
 
@@ -6376,48 +6511,45 @@ pub fn read_fetch_title_params(
         plugin_data_dir: r.get_plugin_data_dir()?.to_string()?,
         account_id: r.get_account_id()?.to_string()?,
         title_id: r.get_title_id()?.to_string()?,
-        cache_dir: r.get_cache_dir()?.to_string()?,
         credentials: opt_data(r.get_credentials()?),
         source_config: crate::rpc::read_extensible_config(r.get_source_config()?),
         fetch: read_fetch_options(r.get_fetch()?)?,
+        refresh_kept_elsewhere: r.get_refresh_kept_elsewhere(),
+        resume: r
+            .get_resume()?
+            .iter()
+            .map(|item| read_fetch_resume(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
     })
 }
 
-/// Encode a [`FetchedFile`] onto a Cap'n Proto builder.
+/// Encode a [`FetchResume`] onto a Cap'n Proto builder.
 ///
 /// # Errors
 ///
 /// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
-pub fn write_fetched_file(
-    mut b: plugin_capnp::fetched_file::Builder<'_>,
-    v: &FetchedFile,
+pub fn write_fetch_resume(
+    mut b: plugin_capnp::fetch_resume::Builder<'_>,
+    v: &FetchResume,
 ) -> capnp::Result<()> {
-    b.set_path(&v.path);
-    b.set_role(v.role.into());
-    if let Some(value) = &v.content_type {
-        b.set_content_type(value);
-    }
-    if let Some(value) = &v.title {
-        b.set_title(value);
-    }
-    if let Some(value) = v.duration_ms {
-        b.set_duration_ms(value);
+    b.set_key(&v.key);
+    b.set_offset(v.offset);
+    if let Some(value) = &v.validator {
+        b.set_validator(value);
     }
     Ok(())
 }
 
-/// Decode a [`FetchedFile`] from a Cap'n Proto reader.
+/// Decode a [`FetchResume`] from a Cap'n Proto reader.
 ///
 /// # Errors
 ///
 /// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
-pub fn read_fetched_file(r: plugin_capnp::fetched_file::Reader<'_>) -> capnp::Result<FetchedFile> {
-    Ok(FetchedFile {
-        path: r.get_path()?.to_string()?,
-        role: r.get_role()?.into(),
-        content_type: opt_text(r.get_content_type()?)?,
-        title: opt_text(r.get_title()?)?,
-        duration_ms: opt_num(r.get_duration_ms()),
+pub fn read_fetch_resume(r: plugin_capnp::fetch_resume::Reader<'_>) -> capnp::Result<FetchResume> {
+    Ok(FetchResume {
+        key: r.get_key()?.to_string()?,
+        offset: r.get_offset(),
+        validator: opt_text(r.get_validator()?)?,
     })
 }
 
@@ -6447,94 +6579,6 @@ pub fn read_chapter_marker(
         title: r.get_title()?.to_string()?,
         start_ms: r.get_start_ms(),
     })
-}
-
-/// Encode a [`PlainFetch`] onto a Cap'n Proto builder.
-///
-/// # Errors
-///
-/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
-pub fn write_plain_fetch(
-    mut b: plugin_capnp::plain_fetch::Builder<'_>,
-    v: &PlainFetch,
-) -> capnp::Result<()> {
-    b.set_media_kind(v.media_kind.into());
-    {
-        let mut items = b.reborrow().init_files(list_len(v.files.len())?);
-        for (i, item) in v.files.iter().enumerate() {
-            write_fetched_file(items.reborrow().get(list_len(i)?), item)?;
-        }
-    }
-    {
-        let mut items = b.reborrow().init_chapters(list_len(v.chapters.len())?);
-        for (i, item) in v.chapters.iter().enumerate() {
-            write_chapter_marker(items.reborrow().get(list_len(i)?), item)?;
-        }
-    }
-    if let Some(value) = &v.pdf_url {
-        b.set_pdf_url(value);
-    }
-    if let Some(value) = &v.refreshed_credentials {
-        b.set_refreshed_credentials(value);
-    }
-    b.set_chapter_kind(v.chapter_kind.into());
-    Ok(())
-}
-
-/// Decode a [`PlainFetch`] from a Cap'n Proto reader.
-///
-/// # Errors
-///
-/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
-pub fn read_plain_fetch(r: plugin_capnp::plain_fetch::Reader<'_>) -> capnp::Result<PlainFetch> {
-    Ok(PlainFetch {
-        media_kind: r.get_media_kind()?.into(),
-        files: r
-            .get_files()?
-            .iter()
-            .map(|item| read_fetched_file(item))
-            .collect::<capnp::Result<Vec<_>>>()?,
-        chapters: r
-            .get_chapters()?
-            .iter()
-            .map(|item| read_chapter_marker(item))
-            .collect::<capnp::Result<Vec<_>>>()?,
-        pdf_url: opt_text(r.get_pdf_url()?)?,
-        refreshed_credentials: opt_data(r.get_refreshed_credentials()?),
-        chapter_kind: r.get_chapter_kind()?.into(),
-    })
-}
-
-/// Encode a `FetchTitleReply` union from a typed result.
-///
-/// # Errors
-///
-/// Returns a Cap'n Proto error when a nested field cannot be encoded.
-pub fn write_fetch_title_reply(
-    b: plugin_capnp::fetch_title_reply::Builder<'_>,
-    v: &Result<PlainFetch, crate::PluginError>,
-) -> capnp::Result<()> {
-    match v {
-        Ok(ok) => write_plain_fetch(b.init_ok(), ok),
-        Err(err) => {
-            crate::rpc::write_error(b.init_err(), err);
-            Ok(())
-        }
-    }
-}
-
-/// Decode a `FetchTitleReply` union into a typed result.
-///
-/// # Errors
-///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
-pub fn read_fetch_title_reply(
-    r: plugin_capnp::fetch_title_reply::Reader<'_>,
-) -> capnp::Result<Result<PlainFetch, crate::PluginError>> {
-    match r.which()? {
-        plugin_capnp::fetch_title_reply::Ok(ok) => Ok(Ok(read_plain_fetch(ok?)?)),
-        plugin_capnp::fetch_title_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
-    }
 }
 
 /// Encode a [`SourceAccounts`] onto a Cap'n Proto builder.
@@ -6873,8 +6917,11 @@ pub fn write_catalog_hit(
     if let Some(value) = &v.published_at {
         b.set_published_at(value);
     }
-    if let Some(value) = &v.categories {
-        b.set_categories(value);
+    {
+        let mut items = b.reborrow().init_genres(list_len(v.genres.len())?);
+        for (i, item) in v.genres.iter().enumerate() {
+            write_genre_label(items.reborrow().get(list_len(i)?), item)?;
+        }
     }
     if let Some(value) = &v.language {
         b.set_language(value);
@@ -6950,7 +6997,11 @@ pub fn read_catalog_hit(r: plugin_capnp::catalog_hit::Reader<'_>) -> capnp::Resu
         publisher: opt_text(r.get_publisher()?)?,
         length_minutes: opt_num(r.get_length_minutes()),
         published_at: opt_text(r.get_published_at()?)?,
-        categories: opt_text(r.get_categories()?)?,
+        genres: r
+            .get_genres()?
+            .iter()
+            .map(|item| read_genre_label(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
         language: opt_text(r.get_language()?)?,
         price_cents: opt_num(r.get_price_cents()),
         currency: opt_text(r.get_currency()?)?,
@@ -7432,6 +7483,7 @@ pub fn write_quality_offers_params(
         }
     }
     write_fetch_options(b.reborrow().init_fetch(), &v.fetch)?;
+    b.set_refresh_kept_elsewhere(v.refresh_kept_elsewhere);
     Ok(())
 }
 
@@ -7449,6 +7501,7 @@ pub fn read_quality_offers_params(
         source_config: crate::rpc::read_extensible_config(r.get_source_config()?),
         title_ids: read_text_list(r.get_title_ids()?)?,
         fetch: read_fetch_options(r.get_fetch()?)?,
+        refresh_kept_elsewhere: r.get_refresh_kept_elsewhere(),
     })
 }
 
@@ -8814,8 +8867,11 @@ pub fn write_metadata_record(
     if let Some(value) = &v.published_at {
         b.set_published_at(value);
     }
-    if let Some(value) = &v.categories {
-        b.set_categories(value);
+    {
+        let mut items = b.reborrow().init_genres(list_len(v.genres.len())?);
+        for (i, item) in v.genres.iter().enumerate() {
+            write_genre_label(items.reborrow().get(list_len(i)?), item)?;
+        }
     }
     if let Some(value) = &v.language {
         b.set_language(value);
@@ -8872,7 +8928,11 @@ pub fn read_metadata_record(
         publisher: opt_text(r.get_publisher()?)?,
         length_minutes: opt_num(r.get_length_minutes()),
         published_at: opt_text(r.get_published_at()?)?,
-        categories: opt_text(r.get_categories()?)?,
+        genres: r
+            .get_genres()?
+            .iter()
+            .map(|item| read_genre_label(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
         language: opt_text(r.get_language()?)?,
         abridgement: r.get_abridgement()?.into(),
         work_kind: r.get_work_kind()?.into(),
@@ -9196,6 +9256,9 @@ pub fn write_download_result(
     if let Some(value) = &v.age {
         b.set_age(value);
     }
+    if let Some(value) = v.status {
+        b.set_status(value);
+    }
     Ok(())
 }
 
@@ -9219,6 +9282,7 @@ pub fn read_download_result(
         expires: opt_text(r.get_expires()?)?,
         date: opt_text(r.get_date()?)?,
         age: opt_text(r.get_age()?)?,
+        status: opt_num(r.get_status()),
     })
 }
 
@@ -11781,6 +11845,104 @@ pub fn read_provision_reply(
     }
 }
 
+/// Encode a [`RefreshCredentialsParams`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_refresh_credentials_params(
+    mut b: plugin_capnp::refresh_credentials_params::Builder<'_>,
+    v: &RefreshCredentialsParams,
+) -> capnp::Result<()> {
+    b.set_account_id(&v.account_id);
+    b.set_credentials(&v.credentials);
+    crate::rpc::write_extensible_config(b.reborrow().init_source_config(), &v.source_config);
+    b.set_refresh_within_ms(v.refresh_within_ms);
+    Ok(())
+}
+
+/// Decode a [`RefreshCredentialsParams`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_refresh_credentials_params(
+    r: plugin_capnp::refresh_credentials_params::Reader<'_>,
+) -> capnp::Result<RefreshCredentialsParams> {
+    Ok(RefreshCredentialsParams {
+        account_id: r.get_account_id()?.to_string()?,
+        credentials: r.get_credentials()?.to_vec(),
+        source_config: crate::rpc::read_extensible_config(r.get_source_config()?),
+        refresh_within_ms: r.get_refresh_within_ms(),
+    })
+}
+
+/// Encode a [`RefreshCredentialsResult`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_refresh_credentials_result(
+    mut b: plugin_capnp::refresh_credentials_result::Builder<'_>,
+    v: &RefreshCredentialsResult,
+) -> capnp::Result<()> {
+    if let Some(value) = &v.refreshed_credentials {
+        b.set_refreshed_credentials(value);
+    }
+    if let Some(value) = v.valid_until_unix_ms {
+        b.set_valid_until_unix_ms(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`RefreshCredentialsResult`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_refresh_credentials_result(
+    r: plugin_capnp::refresh_credentials_result::Reader<'_>,
+) -> capnp::Result<RefreshCredentialsResult> {
+    Ok(RefreshCredentialsResult {
+        refreshed_credentials: opt_data(r.get_refreshed_credentials()?),
+        valid_until_unix_ms: opt_num(r.get_valid_until_unix_ms()),
+    })
+}
+
+/// Encode a `RefreshCredentialsReply` union from a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_refresh_credentials_reply(
+    b: plugin_capnp::refresh_credentials_reply::Builder<'_>,
+    v: &Result<RefreshCredentialsResult, crate::PluginError>,
+) -> capnp::Result<()> {
+    match v {
+        Ok(ok) => write_refresh_credentials_result(b.init_ok(), ok),
+        Err(err) => {
+            crate::rpc::write_error(b.init_err(), err);
+            Ok(())
+        }
+    }
+}
+
+/// Decode a `RefreshCredentialsReply` union into a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+pub fn read_refresh_credentials_reply(
+    r: plugin_capnp::refresh_credentials_reply::Reader<'_>,
+) -> capnp::Result<Result<RefreshCredentialsResult, crate::PluginError>> {
+    match r.which()? {
+        plugin_capnp::refresh_credentials_reply::Ok(ok) => {
+            Ok(Ok(read_refresh_credentials_result(ok?)?))
+        }
+        plugin_capnp::refresh_credentials_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
+    }
+}
+
 /// Encode a [`DeprovisionRequest`] onto a Cap'n Proto builder.
 ///
 /// # Errors
@@ -11868,7 +12030,7 @@ pub fn read_event_ack_params(
 
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u8 = 186;
+pub const READ_ANY_COUNT: u8 = 189;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -12017,42 +12179,42 @@ pub fn read_any_message(selector: u8, bytes: &[u8]) -> capnp::Result<()> {
             let _ = read_credit(reader.get_root::<plugin_capnp::credit::Reader<'_>>()?)?;
         }
         29 => {
+            let _ = read_genre_label_piece(
+                reader.get_root::<plugin_capnp::genre_label_piece::Reader<'_>>()?,
+            )?;
+        }
+        30 => {
+            let _ = read_genre_label(reader.get_root::<plugin_capnp::genre_label::Reader<'_>>()?)?;
+        }
+        31 => {
             let _ =
                 read_series_entry(reader.get_root::<plugin_capnp::series_entry::Reader<'_>>()?)?;
         }
-        30 => {
+        32 => {
             let _ = read_scan_book(reader.get_root::<plugin_capnp::scan_book::Reader<'_>>()?)?;
         }
-        31 => {
+        33 => {
             let _ = read_scan_page(reader.get_root::<plugin_capnp::scan_page::Reader<'_>>()?)?;
         }
-        32 => {
+        34 => {
             let _ = read_scan_reply(reader.get_root::<plugin_capnp::scan_reply::Reader<'_>>()?)?;
         }
-        33 => {
+        35 => {
             let _ =
                 read_fetch_options(reader.get_root::<plugin_capnp::fetch_options::Reader<'_>>()?)?;
         }
-        34 => {
+        36 => {
             let _ = read_fetch_title_params(
                 reader.get_root::<plugin_capnp::fetch_title_params::Reader<'_>>()?,
             )?;
         }
-        35 => {
-            let _ =
-                read_fetched_file(reader.get_root::<plugin_capnp::fetched_file::Reader<'_>>()?)?;
-        }
-        36 => {
-            let _ = read_chapter_marker(
-                reader.get_root::<plugin_capnp::chapter_marker::Reader<'_>>()?,
-            )?;
-        }
         37 => {
-            let _ = read_plain_fetch(reader.get_root::<plugin_capnp::plain_fetch::Reader<'_>>()?)?;
+            let _ =
+                read_fetch_resume(reader.get_root::<plugin_capnp::fetch_resume::Reader<'_>>()?)?;
         }
         38 => {
-            let _ = read_fetch_title_reply(
-                reader.get_root::<plugin_capnp::fetch_title_reply::Reader<'_>>()?,
+            let _ = read_chapter_marker(
+                reader.get_root::<plugin_capnp::chapter_marker::Reader<'_>>()?,
             )?;
         }
         39 => {
@@ -12717,16 +12879,31 @@ pub fn read_any_message(selector: u8, bytes: &[u8]) -> capnp::Result<()> {
             )?;
         }
         183 => {
+            let _ = read_refresh_credentials_params(
+                reader.get_root::<plugin_capnp::refresh_credentials_params::Reader<'_>>()?,
+            )?;
+        }
+        184 => {
+            let _ = read_refresh_credentials_result(
+                reader.get_root::<plugin_capnp::refresh_credentials_result::Reader<'_>>()?,
+            )?;
+        }
+        185 => {
+            let _ = read_refresh_credentials_reply(
+                reader.get_root::<plugin_capnp::refresh_credentials_reply::Reader<'_>>()?,
+            )?;
+        }
+        186 => {
             let _ = read_deprovision_request(
                 reader.get_root::<plugin_capnp::deprovision_request::Reader<'_>>()?,
             )?;
         }
-        184 => {
+        187 => {
             let _ = read_event_poll_params(
                 reader.get_root::<plugin_capnp::event_poll_params::Reader<'_>>()?,
             )?;
         }
-        185 => {
+        188 => {
             let _ = read_event_ack_params(
                 reader.get_root::<plugin_capnp::event_ack_params::Reader<'_>>()?,
             )?;
@@ -14010,6 +14187,91 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
             }
         }
         29 => {
+            let first = read_genre_label_piece(
+                reader.get_root::<plugin_capnp::genre_label_piece::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_genre_label_piece(
+                message.init_root::<plugin_capnp::genre_label_piece::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_genre_label_piece(
+                    again.get_root::<plugin_capnp::genre_label_piece::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_genre_label_piece(
+                    message.init_root::<plugin_capnp::genre_label_piece::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded GenreLabelPiece value".to_string(),
+                    ));
+                }
+            }
+        }
+        30 => {
+            let first =
+                read_genre_label(reader.get_root::<plugin_capnp::genre_label::Reader<'_>>()?)?;
+            let mut message = capnp::message::Builder::new_default();
+            write_genre_label(
+                message.init_root::<plugin_capnp::genre_label::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_genre_label(again.get_root::<plugin_capnp::genre_label::Reader<'_>>()?)
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_genre_label(
+                    message.init_root::<plugin_capnp::genre_label::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded GenreLabel value".to_string(),
+                    ));
+                }
+            }
+        }
+        31 => {
             let first =
                 read_series_entry(reader.get_root::<plugin_capnp::series_entry::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -14050,7 +14312,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        30 => {
+        32 => {
             let first = read_scan_book(reader.get_root::<plugin_capnp::scan_book::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_scan_book(
@@ -14090,7 +14352,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        31 => {
+        33 => {
             let first = read_scan_page(reader.get_root::<plugin_capnp::scan_page::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_scan_page(
@@ -14130,7 +14392,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        32 => {
+        34 => {
             let first =
                 read_scan_reply(reader.get_root::<plugin_capnp::scan_reply::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -14171,7 +14433,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        33 => {
+        35 => {
             let first =
                 read_fetch_options(reader.get_root::<plugin_capnp::fetch_options::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -14212,7 +14474,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        34 => {
+        36 => {
             let first = read_fetch_title_params(
                 reader.get_root::<plugin_capnp::fetch_title_params::Reader<'_>>()?,
             )?;
@@ -14256,12 +14518,12 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        35 => {
+        37 => {
             let first =
-                read_fetched_file(reader.get_root::<plugin_capnp::fetched_file::Reader<'_>>()?)?;
+                read_fetch_resume(reader.get_root::<plugin_capnp::fetch_resume::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
-            write_fetched_file(
-                message.init_root::<plugin_capnp::fetched_file::Builder<'_>>(),
+            write_fetch_resume(
+                message.init_root::<plugin_capnp::fetch_resume::Builder<'_>>(),
                 &first,
             )
             .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
@@ -14271,7 +14533,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 capnp::message::ReaderOptions::new(),
             )
             .and_then(|again| {
-                read_fetched_file(again.get_root::<plugin_capnp::fetched_file::Reader<'_>>()?)
+                read_fetch_resume(again.get_root::<plugin_capnp::fetch_resume::Reader<'_>>()?)
             })
             .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
             if first != again {
@@ -14280,8 +14542,8 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 // byte check also covers fields whose `Debug` redacts (credential
                 // DTOs), which the rendering alone would hide.
                 let mut message = capnp::message::Builder::new_default();
-                write_fetched_file(
-                    message.init_root::<plugin_capnp::fetched_file::Builder<'_>>(),
+                write_fetch_resume(
+                    message.init_root::<plugin_capnp::fetch_resume::Builder<'_>>(),
                     &again,
                 )
                 .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
@@ -14292,12 +14554,12 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                     // credential fields, and the failing input is what a harness
                     // needs to reproduce the difference.
                     return Err(RoundTripFailure::Codec(
-                        "round trip changed the decoded FetchedFile value".to_string(),
+                        "round trip changed the decoded FetchResume value".to_string(),
                     ));
                 }
             }
         }
-        36 => {
+        38 => {
             let first = read_chapter_marker(
                 reader.get_root::<plugin_capnp::chapter_marker::Reader<'_>>()?,
             )?;
@@ -14335,91 +14597,6 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                     // needs to reproduce the difference.
                     return Err(RoundTripFailure::Codec(
                         "round trip changed the decoded ChapterMarker value".to_string(),
-                    ));
-                }
-            }
-        }
-        37 => {
-            let first =
-                read_plain_fetch(reader.get_root::<plugin_capnp::plain_fetch::Reader<'_>>()?)?;
-            let mut message = capnp::message::Builder::new_default();
-            write_plain_fetch(
-                message.init_root::<plugin_capnp::plain_fetch::Builder<'_>>(),
-                &first,
-            )
-            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
-            let encoded = capnp::serialize::write_message_to_words(&message);
-            let again = capnp::serialize::read_message(
-                &mut std::io::Cursor::new(&encoded),
-                capnp::message::ReaderOptions::new(),
-            )
-            .and_then(|again| {
-                read_plain_fetch(again.get_root::<plugin_capnp::plain_fetch::Reader<'_>>()?)
-            })
-            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
-            if first != again {
-                // `NaN != NaN`: the values still round-trip when they print
-                // alike field by field AND re-encode to the same bytes. The
-                // byte check also covers fields whose `Debug` redacts (credential
-                // DTOs), which the rendering alone would hide.
-                let mut message = capnp::message::Builder::new_default();
-                write_plain_fetch(
-                    message.init_root::<plugin_capnp::plain_fetch::Builder<'_>>(),
-                    &again,
-                )
-                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
-                if format!("{first:?}") != format!("{again:?}")
-                    || capnp::serialize::write_message_to_words(&message) != encoded
-                {
-                    // The values stay out of the message: a decoded DTO may carry
-                    // credential fields, and the failing input is what a harness
-                    // needs to reproduce the difference.
-                    return Err(RoundTripFailure::Codec(
-                        "round trip changed the decoded PlainFetch value".to_string(),
-                    ));
-                }
-            }
-        }
-        38 => {
-            let first = read_fetch_title_reply(
-                reader.get_root::<plugin_capnp::fetch_title_reply::Reader<'_>>()?,
-            )?;
-            let mut message = capnp::message::Builder::new_default();
-            write_fetch_title_reply(
-                message.init_root::<plugin_capnp::fetch_title_reply::Builder<'_>>(),
-                &first,
-            )
-            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
-            let encoded = capnp::serialize::write_message_to_words(&message);
-            let again = capnp::serialize::read_message(
-                &mut std::io::Cursor::new(&encoded),
-                capnp::message::ReaderOptions::new(),
-            )
-            .and_then(|again| {
-                read_fetch_title_reply(
-                    again.get_root::<plugin_capnp::fetch_title_reply::Reader<'_>>()?,
-                )
-            })
-            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
-            if first != again {
-                // `NaN != NaN`: the values still round-trip when they print
-                // alike field by field AND re-encode to the same bytes. The
-                // byte check also covers fields whose `Debug` redacts (credential
-                // DTOs), which the rendering alone would hide.
-                let mut message = capnp::message::Builder::new_default();
-                write_fetch_title_reply(
-                    message.init_root::<plugin_capnp::fetch_title_reply::Builder<'_>>(),
-                    &again,
-                )
-                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
-                if format!("{first:?}") != format!("{again:?}")
-                    || capnp::serialize::write_message_to_words(&message) != encoded
-                {
-                    // The values stay out of the message: a decoded DTO may carry
-                    // credential fields, and the failing input is what a harness
-                    // needs to reproduce the difference.
-                    return Err(RoundTripFailure::Codec(
-                        "round trip changed the decoded FetchTitleReply value".to_string(),
                     ));
                 }
             }
@@ -20603,6 +20780,138 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
             }
         }
         183 => {
+            let first = read_refresh_credentials_params(
+                reader.get_root::<plugin_capnp::refresh_credentials_params::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_refresh_credentials_params(
+                message.init_root::<plugin_capnp::refresh_credentials_params::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_refresh_credentials_params(
+                    again.get_root::<plugin_capnp::refresh_credentials_params::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_refresh_credentials_params(
+                    message.init_root::<plugin_capnp::refresh_credentials_params::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded RefreshCredentialsParams value".to_string(),
+                    ));
+                }
+            }
+        }
+        184 => {
+            let first = read_refresh_credentials_result(
+                reader.get_root::<plugin_capnp::refresh_credentials_result::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_refresh_credentials_result(
+                message.init_root::<plugin_capnp::refresh_credentials_result::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_refresh_credentials_result(
+                    again.get_root::<plugin_capnp::refresh_credentials_result::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_refresh_credentials_result(
+                    message.init_root::<plugin_capnp::refresh_credentials_result::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded RefreshCredentialsResult value".to_string(),
+                    ));
+                }
+            }
+        }
+        185 => {
+            let first = read_refresh_credentials_reply(
+                reader.get_root::<plugin_capnp::refresh_credentials_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_refresh_credentials_reply(
+                message.init_root::<plugin_capnp::refresh_credentials_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_refresh_credentials_reply(
+                    again.get_root::<plugin_capnp::refresh_credentials_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_refresh_credentials_reply(
+                    message.init_root::<plugin_capnp::refresh_credentials_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded RefreshCredentialsReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        186 => {
             let first = read_deprovision_request(
                 reader.get_root::<plugin_capnp::deprovision_request::Reader<'_>>()?,
             )?;
@@ -20646,7 +20955,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        184 => {
+        187 => {
             let first = read_event_poll_params(
                 reader.get_root::<plugin_capnp::event_poll_params::Reader<'_>>()?,
             )?;
@@ -20690,7 +20999,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        185 => {
+        188 => {
             let first = read_event_ack_params(
                 reader.get_root::<plugin_capnp::event_ack_params::Reader<'_>>()?,
             )?;

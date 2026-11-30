@@ -1804,6 +1804,63 @@ async fn workerd_author_storefront_vectors() {
         .await;
 }
 
+/// A fetched file's body opens in the isolate on the host's first read, and
+/// one that fails there reaches the host with its own code and details, so
+/// a throttled store keeps its retry delay through the launcher.
+#[tokio::test(flavor = "current_thread")]
+async fn workerd_fetched_files_stream_and_keep_their_errors() {
+    let workerd = require_workerd();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/storefront");
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (mut child, client) =
+                spawn_author(&workerd, &fixture, tmp.path(), "storefront_fixture").await;
+            let opened = client
+                .open(
+                    &Invocation {
+                        id: "storefront".into(),
+                        ..Default::default()
+                    },
+                    HostBindings::default(),
+                )
+                .await
+                .expect("open");
+            let storefront = opened.storefront.expect("storefront entrypoint");
+            let mut fetched = storefront
+                .fetch_title(bookclerk_plugin_abi::FetchTitleParams::default())
+                .await
+                .expect("fetchTitle");
+            assert_eq!(fetched.files.len(), 2);
+            let mut first = std::mem::take(&mut fetched.files[0].body)
+                .open()
+                .await
+                .expect("open part-0001");
+            let mut bytes = Vec::new();
+            first.read_to_end(&mut bytes).await.expect("read part-0001");
+            assert_eq!(bytes, b"ok");
+
+            let mut second = std::mem::take(&mut fetched.files[1].body)
+                .open()
+                .await
+                .expect("open part-0002");
+            let err = second
+                .read_to_end(&mut Vec::new())
+                .await
+                .expect_err("part-0002 fails");
+            let err = err
+                .into_inner()
+                .expect("an error with a source")
+                .downcast::<PluginError>()
+                .expect("the isolate's error");
+            assert_eq!(err.code, PluginErrorCode::RateLimited, "{err}");
+            assert_eq!(err.retry_after(), Some(Duration::from_secs(30)));
+            let _ = child.kill().await;
+        })
+        .await;
+}
+
 /// The same storefront / CLI vectors through the launcher's typed Cap'n
 /// Proto passthrough to the native fixture (no JavaScript on the path).
 #[tokio::test(flavor = "current_thread")]

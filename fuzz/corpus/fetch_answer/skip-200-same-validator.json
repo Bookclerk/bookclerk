@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "contentRange": null,
+  "answerValidator": "\"abc\"",
+  "startOffset": 100,
+  "validator": "\"abc\"",
+  "step": "skip",
+  "count": 100
+}

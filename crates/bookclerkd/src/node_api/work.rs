@@ -604,6 +604,9 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
             super::host_accounts::update(library, host, id.clone(), &sealed, revision, keeps_own)
                 .await
         }
+        Body::AccountsRefreshRequests {} => {
+            super::host_accounts::refresh_requests(library, host, id.clone()).await
+        }
         Body::CatalogQuestions {} => super::host_lookup::questions(library, host, id.clone()).await,
         Body::CatalogFound { answers, missing } => {
             super::host_lookup::found(library, host, id.clone(), &answers, &missing).await

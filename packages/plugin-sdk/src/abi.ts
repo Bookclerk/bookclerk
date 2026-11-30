@@ -41,7 +41,8 @@ export const MAX_SCAN_CURSOR_BYTES = 4096 as const;
 /**
  * Maximum bytes of refreshed credentials a storefront hands back
  * (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
- * `QualityOffersResult.refreshedCredentials`).
+ * `QualityOffersResult.refreshedCredentials`,
+ * `RefreshCredentialsResult.refreshedCredentials`).
  */
 export const MAX_REFRESHED_CREDENTIAL_BYTES = 65536 as const;
 
@@ -65,6 +66,15 @@ export const MAX_EVENT_PAYLOAD_BYTES = 65536 as const;
  * its own cap but never raise it past this.
  */
 export const MAX_KV_VALUE_BYTES = 1048576 as const;
+
+/** Most files in one `PlainFetch.files` list; the host refuses more. */
+export const MAX_FETCHED_FILES = 512 as const;
+
+/** Longest `FetchedStream.key` / `FetchResume.key`, in bytes. */
+export const MAX_FETCH_KEY_BYTES = 64 as const;
+
+/** Longest `FetchedStream.validator` / `FetchResume.validator`, in bytes. */
+export const MAX_FETCH_VALIDATOR_BYTES = 256 as const;
 
 /** Most URLs in one `MediaDownloader.downloadMedia` call. */
 export const MAX_DOWNLOAD_URLS = 32 as const;
@@ -148,6 +158,24 @@ export const MAX_DELIVERABILITY_ADVICE = 32 as const;
  * that read a delivered message need time for it to arrive.
  */
 export const DELIVERABILITY_CHECK_DEADLINE_MS = 120000 as const;
+
+/**
+ * Most `GenreLabel` paths one title record carries; the host keeps the first
+ * this many.
+ */
+export const MAX_GENRE_LABELS = 64 as const;
+
+/**
+ * Most pieces one `GenreLabel` path holds; the host keeps the broadest this
+ * many.
+ */
+export const MAX_GENRE_LABEL_PIECES = 8 as const;
+
+/**
+ * Longest `GenreLabelPiece.name` or `sourceId`, in UTF-8 bytes; the host
+ * drops a longer piece.
+ */
+export const MAX_GENRE_LABEL_PIECE_BYTES = 256 as const;
 
 /** Longest `AiModel.name`, in UTF-8 bytes (`@<plugin id>/<model id>`). */
 export const MAX_AI_MODEL_NAME_BYTES = 192 as const;
@@ -493,7 +521,7 @@ export type CreditLevel = (typeof CREDIT_LEVELS)[number];
  *
  * Ordinal-ordered `FetchedFileRole` wire names (index = Cap'n Proto ordinal).
  */
-export const FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations"] as const;
+export const FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive"] as const;
 
 /** Union of `FETCHED_FILE_ROLES` wire names. */
 export type FetchedFileRole = (typeof FETCHED_FILE_ROLES)[number];

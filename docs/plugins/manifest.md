@@ -190,7 +190,10 @@ credentials = "shareable"   # or "single_keeper" (the default)
   keeps and refreshes the sign-in, so a copy refreshing on its own would
   break it. Audible is a single keeper. A branch keeps such an account for
   each library it shares it with and pushes its newer sign-ins there (see
-  [One refresh keeper](../server/branches.md#one-refresh-keeper)).
+  [One refresh keeper](../server/branches.md#one-refresh-keeper)). Such a
+  storefront should honor `refreshKeptElsewhere` and answer
+  `refreshCredentials` (see
+  [Refreshed credentials](abi.md#refreshed-credentials)).
 
 A plugin counts as shareable only when every copy of it the install knows
 says `shareable`.

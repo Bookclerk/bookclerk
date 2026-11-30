@@ -188,7 +188,7 @@ pub fn scan_book_to_new(plugin_id: &str, book: abi::ScanBook) -> Option<NewBook>
         length_minutes: book.length_minutes,
         is_abridged: book.abridgement == abi::Abridgement::Abridged,
         content_kind: content_kind.to_string(),
-        categories: book.categories,
+        categories: bookclerk_plugin_abi::genre_labels::genre_labels_text(&book.genres),
         subtitle: book.subtitle,
         published_at: book.published_at.as_deref().and_then(parse_rfc3339),
         product_id: book.product_id,
@@ -275,7 +275,10 @@ mod tests {
             abridgement: abi::Abridgement::Abridged,
             published_at: Some("2020-01-02T00:00:00Z".into()),
             purchased_at: Some("not a date".into()),
-            categories: Some("Fantasy".into()),
+            genres: vec![abi::GenreLabel::ladder([
+                "Science Fiction & Fantasy",
+                "Fantasy",
+            ])],
             ..audio_book()
         };
         let new = scan_book_to_new("echo", book).expect("audiobook row");
@@ -294,7 +297,10 @@ mod tests {
             Some("2020-01-02T00:00:00Z")
         );
         assert_eq!(new.purchased_at, None);
-        assert_eq!(new.categories.as_deref(), Some("Fantasy"));
+        assert_eq!(
+            new.categories.as_deref(),
+            Some("Science Fiction & Fantasy > Fantasy")
+        );
     }
 
     /// A scan record's explicit flag reaches the scanned title.

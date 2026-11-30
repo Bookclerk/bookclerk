@@ -12,4 +12,5 @@
 **/fuzz/** -text
 **/corpus/** -text
 **/*_corpus/** -text
+crates/bookclerk-plugins/optional/notifier-email/test/fixtures/*.eml -text
 **/fonts/OFL-*.txt -text

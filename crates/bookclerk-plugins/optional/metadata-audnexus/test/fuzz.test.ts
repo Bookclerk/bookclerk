@@ -319,7 +319,7 @@ function checkBook(body: unknown): void {
   assert.deepEqual(recordFromBook(body, REQUEST), record, "mapping is not deterministic");
 
   checkText(record.title, "title");
-  for (const key of ["subtitle", "description", "publisher", "language", "categories"] as const) {
+  for (const key of ["subtitle", "description", "publisher", "language"] as const) {
     const v = record[key];
     if (v !== undefined) checkText(v, key);
   }
@@ -355,8 +355,13 @@ function checkBook(body: unknown): void {
     if (s.position !== undefined) checkText(s.position, "series position");
     if (s.storeSeriesId !== undefined) assert.match(s.storeSeriesId, /^[A-Z0-9]{10}$/);
   }
-  if (record.categories !== undefined) {
-    assert.ok(record.categories.split("; ").length <= MAX_GENRES);
+  assert.ok(record.genres.length <= MAX_GENRES);
+  for (const label of record.genres) {
+    assert.equal(label.path.length, 1);
+    for (const piece of label.path) {
+      checkText(piece.name, "genre name");
+      if (piece.sourceId !== undefined) checkText(piece.sourceId, "genre source id");
+    }
   }
   if (record.coverUrl !== undefined) {
     checkText(record.coverUrl, "coverUrl");

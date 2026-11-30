@@ -23,7 +23,11 @@ paths = [
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_wire.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/plugin_migration.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/scan_page.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/storefront.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/html_tree.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/object_store.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/tcp.py",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/fetch_stream.py",
 ]
 # Injected into every workerd isolate: check the workerd-runtime guests,
 # not the whole installation.
@@ -103,6 +107,10 @@ paths = [
     "fuzz/oracles/scan_page.rs",
     "fuzz/corpus/quality_offers/**",
     "fuzz/oracles/quality_offers.rs",
+    "fuzz/corpus/fetch_format/**",
+    "fuzz/oracles/fetch_format.rs",
+    "fuzz/corpus/fetch_resume/**",
+    "fuzz/oracles/fetch_resume.rs",
     "fuzz/corpus/plain_fetch/**",
     "fuzz/oracles/plain_fetch.rs",
     "fuzz/corpus/metadata_file_record/**",
@@ -131,15 +139,12 @@ paths = [
     "fuzz/oracles/origin_request.rs",
 ]
 
-# The SMTP session and checker answer oracles are shared by their fuzz
-# targets and the email notifier's replay tests through `#[path]`.
+# The email notifier's end-to-end test spawns its committed bundle.
 [[test_input]]
-package = "bookclerk-plugin-notifier-email"
+package = "bookclerk-plugin-e2e"
 paths = [
-    "fuzz/corpus/smtp_session/**",
-    "fuzz/oracles/smtp_session.rs",
-    "fuzz/corpus/checker_answers/**",
-    "fuzz/oracles/checker_answers.rs",
+    "crates/bookclerk-plugins/optional/notifier-email/plugin.toml",
+    "crates/bookclerk-plugins/optional/notifier-email/modules/**",
 ]
 
 # The guest SQL authorizer oracle is shared by the fuzz target and the
@@ -220,17 +225,21 @@ paths = ["fuzz/corpus/mp4_parse/**"]
 
 [[test_input]]
 package = "bookclerk-workerd"
-# The workerd_control, socket_broker, socket_route, webhook_route,
-# webhook_request, egress_relay_head and egress_bridge oracles are shared with the replay tests through `#[path]`;
+# The bridge_error, workerd_control, socket_broker, socket_route, webhook_route,
+# webhook_request, egress_relay_head, egress_starttls_frames and egress_bridge oracles are shared with the replay tests through `#[path]`;
 # the egress_bridge replay compares its result with the SDK's committed
 # vectors.
 paths = [
     "fuzz/corpus/egress_relay_head/**",
     "fuzz/oracles/egress_relay_head.rs",
+    "fuzz/corpus/egress_starttls_frames/**",
+    "fuzz/oracles/egress_starttls_frames.rs",
     "fuzz/corpus/granted_http/**",
     "fuzz/corpus/egress_bridge/**",
     "fuzz/oracles/egress_bridge.rs",
     "packages/plugin-sdk/scripts/egress_bridge_vectors.json",
+    "fuzz/corpus/bridge_error/**",
+    "fuzz/oracles/bridge_error.rs",
     "fuzz/corpus/workerd_control/**",
     "fuzz/oracles/workerd_control.rs",
     "fuzz/corpus/socket_broker/**",
@@ -311,6 +320,14 @@ package = "bookclerk-intake"
 paths = [
     "fuzz/corpus/intake_items/**",
     "fuzz/oracles/intake_items.rs",
+]
+
+[[test_input]]
+package = "bookclerk-genres"
+# The genre_labels oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/genre_labels/**",
+    "fuzz/oracles/genre_labels.rs",
 ]
 
 [[test_input]]
@@ -406,11 +423,6 @@ package = "bookclerk-resolve"
 paths = ["fuzz/corpus/library_resolve/**"]
 
 [[test_input]]
-package = "bookclerk-plugin-source-libro"
-# The catalog oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/libro_catalog/**", "fuzz/oracles/libro_catalog.rs"]
-
-[[test_input]]
 package = "bookclerk-audible-catalog"
 # The catalog oracle is shared with the replay test through `#[path]`.
 paths = ["fuzz/corpus/audible_catalog/**", "fuzz/oracles/audible_catalog.rs"]
@@ -419,16 +431,6 @@ paths = ["fuzz/corpus/audible_catalog/**", "fuzz/oracles/audible_catalog.rs"]
 package = "bookclerk-storefront"
 # The throttle classifier oracle is shared with the replay test through `#[path]`.
 paths = ["fuzz/corpus/throttle_reason/**", "fuzz/oracles/throttle_reason.rs"]
-
-[[test_input]]
-package = "bookclerk-plugin-source-graphicaudio"
-# The product page oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/graphicaudio_catalog/**", "fuzz/oracles/graphicaudio_catalog.rs"]
-
-[[test_input]]
-package = "bookclerk-plugin-source-chirp"
-# The title detail oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/chirp_catalog_detail/**", "fuzz/oracles/chirp_catalog_detail.rs"]
 
 [[test_input]]
 package = "bookclerk-node-proto"
@@ -532,7 +534,7 @@ package = "bookclerkd"
 # Daemon reconcile and reload tests read these manifests to build grants
 # and package those guests as local archives.
 paths = [
-    "crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml",
+    "crates/bookclerk-plugins/optional/source-audible/plugin.toml",
     "crates/bookclerk-plugins/platform/destination-local/plugin.toml",
 ]
 
@@ -570,6 +572,25 @@ paths = ["crates/bookclerk-plugins/**/plugin.toml", "examples/**/plugin.toml"]
 checks = ["plugin_sdk_abi", "python_sdk"]
 
 [[check_input]]
+# The store-answer seeds (`fetch_answer`) are replayed by the TS SDK's
+# `test:fetch-stream` and the Python SDK's `test_fetch_stream.py`; no crate
+# reads them.
+paths = ["fuzz/corpus/fetch_answer/**"]
+checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
+# The store-page seeds (`html_parse`) are replayed and mutated by the TS
+# SDK's `test:html` and the Python SDK's `test_html.py`; no crate reads them.
+paths = ["fuzz/corpus/html_parse/**"]
+checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
+# The shared email library (`@bookclerk/email`) is bundled into the email
+# guest and tested by its suite.
+paths = ["packages/email/**"]
+checks = ["workerd_guests"]
+
+[[check_input]]
 # `bookclerk-plugin test` runs each database example's suite per profile.
 paths = ["crates/bookclerk-plugin-tools/**"]
 checks = ["plugin_examples"]
@@ -600,7 +621,7 @@ build = [
     "bookclerk-plugin-database-postgres",
     "bookclerk-plugin-destination-local",
     "bookclerk-plugin-destination-s3",
-    "bookclerk-plugin-source-graphicaudio",
+    "bookclerk-plugin-source-audible",
     "bookclerk-jail",
     "bookclerk-workerd",
 ]
@@ -608,7 +629,7 @@ ensure_workerd = true
 
 [test_guests.bookclerkd]
 build = [
-    "bookclerk-plugin-source-graphicaudio",
+    "bookclerk-plugin-source-audible",
     "bookclerk-plugin-destination-local",
     "bookclerk-jail",
     "bookclerk-workerd",

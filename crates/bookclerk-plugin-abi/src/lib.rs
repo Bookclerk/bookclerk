@@ -78,7 +78,11 @@ pub mod db_value;
 pub mod error;
 pub mod event_read;
 mod features;
+pub mod fetch_format;
+pub mod fetch_resume;
+pub mod fetch_stream;
 pub mod generated;
+pub mod genre_labels;
 pub mod guest_sql;
 pub(crate) mod host_envelope;
 #[cfg(feature = "host")]
@@ -176,12 +180,17 @@ pub use db_execute::{
     SQL_CONTRACT_VERSION,
 };
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
-pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result};
+pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};
 pub use event_read::{
     is_cursor_event_id, parse_event_read_json, validate_event_read_request, EventCursor,
     EventReadPage, EventReadQuery, EventReadRequest, EventReadStart, MAX_CURSOR_CREATED_AT_BYTES,
     MAX_CURSOR_EVENT_ID_BYTES,
 };
+pub use fetch_format::{extension_for, sniff_extension, FETCHED_EXTENSIONS, SNIFF_HEAD_BYTES};
+pub use fetch_resume::{
+    check_resume_start, BodyLength, BodyStart, HeldFile, LengthBroken, StartRefused,
+};
+pub use fetch_stream::{FetchBody, FetchOpenFuture, FetchReader, FetchedStream, PlainFetch};
 pub use generated::*;
 pub use guest_sql::{
     authorize_guest_sql_policy, guest_statement_kind, is_reserved_binding_name,
@@ -269,15 +278,16 @@ pub use limits::{
     MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES, MAX_AI_LANGUAGES,
     MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES, MAX_AUDIO_BYTES, MAX_CRON_BYTES,
     MAX_DELIVERABILITY_ADVICE, MAX_DELIVERABILITY_CHECKS, MAX_DOWNLOAD_HEADER_BYTES,
-    MAX_DOWNLOAD_URLS, MAX_EVENT_CURSOR_BYTES, MAX_EVENT_PAYLOAD_BYTES, MAX_IMAGE_BYTES,
-    MAX_INGRESS_ORIGIN_BYTES, MAX_KV_KEY_BYTES, MAX_KV_METADATA_BYTES, MAX_KV_VALUE_BYTES,
-    MAX_LIST_PAGE, MAX_METADATA_AUDIO_FILES, MAX_METADATA_FILE_BYTES, MAX_METADATA_FILE_CHAPTERS,
-    MAX_METADATA_FILE_DESCRIPTION_BYTES, MAX_METADATA_FILE_LIST_ENTRIES,
-    MAX_METADATA_FILE_TEXT_BYTES, MAX_NOTIFICATION_FIELDS, MAX_NOTIFICATION_FIELD_BYTES,
-    MAX_NOTIFICATION_HTML_BYTES, MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES,
-    MAX_NOTIFIER_ADDRESS_BYTES, MAX_ORIGIN_HEADERS, MAX_ORIGIN_HEADER_BYTES,
-    MAX_ORIGIN_REFUSAL_BODY_BYTES, MAX_ORIGIN_SOCKETS_PER_INSTANCE, MAX_ORIGIN_TARGET_BYTES,
-    MAX_PLUGIN_MIGRATION_OPS, MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
+    MAX_DOWNLOAD_URLS, MAX_EVENT_CURSOR_BYTES, MAX_EVENT_PAYLOAD_BYTES, MAX_FETCHED_FILES,
+    MAX_FETCH_KEY_BYTES, MAX_FETCH_VALIDATOR_BYTES, MAX_GENRE_LABELS, MAX_GENRE_LABEL_PIECES,
+    MAX_GENRE_LABEL_PIECE_BYTES, MAX_IMAGE_BYTES, MAX_INGRESS_ORIGIN_BYTES, MAX_KV_KEY_BYTES,
+    MAX_KV_METADATA_BYTES, MAX_KV_VALUE_BYTES, MAX_LIST_PAGE, MAX_METADATA_AUDIO_FILES,
+    MAX_METADATA_FILE_BYTES, MAX_METADATA_FILE_CHAPTERS, MAX_METADATA_FILE_DESCRIPTION_BYTES,
+    MAX_METADATA_FILE_LIST_ENTRIES, MAX_METADATA_FILE_TEXT_BYTES, MAX_NOTIFICATION_FIELDS,
+    MAX_NOTIFICATION_FIELD_BYTES, MAX_NOTIFICATION_HTML_BYTES, MAX_NOTIFICATION_TEXT_BYTES,
+    MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES, MAX_ORIGIN_HEADERS,
+    MAX_ORIGIN_HEADER_BYTES, MAX_ORIGIN_REFUSAL_BODY_BYTES, MAX_ORIGIN_SOCKETS_PER_INSTANCE,
+    MAX_ORIGIN_TARGET_BYTES, MAX_PLUGIN_MIGRATION_OPS, MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
     MAX_PLUGIN_MIGRATION_TOTAL_OPS, MAX_PROVISION_SECRETS, MAX_PROVISION_SECRET_BYTES,
     MAX_PROVISION_SETTINGS_BYTES, MAX_PROVISION_SUMMARY_LINES, MAX_PROVISION_SUMMARY_LINE_BYTES,
     MAX_PROVISION_TOKEN_BYTES, MAX_REFRESHED_CREDENTIAL_BYTES, MAX_SCALAR_BYTES,
@@ -291,8 +301,8 @@ pub use limits::{
 };
 pub use media::{
     check_record_kinds, decode_plain_fetch_bytes, encode_plain_fetch_bytes, media_support_is_empty,
-    same_media_support, validate_fetched_paths, validate_media_support, validate_plain_fetch,
-    FetchError, MediaError,
+    same_media_support, valid_fetch_key, validate_media_support, validate_plain_fetch, FetchError,
+    MediaError,
 };
 pub use metadata_files::{
     check_parse_params, check_record_against_dialect, check_render_against_dialect,
@@ -341,7 +351,7 @@ pub use rpc_types::{
 };
 pub use scan_page::{
     decode_scan_page_bytes, encode_scan_page_bytes, validate_refreshed_credentials,
-    validate_scan_page, ScanPageError,
+    validate_scan_page, ScanPageError, RESERVED_JSON_KEY_PREFIX,
 };
 pub use settings_schema::{
     is_valid_setting_key, EffectiveConfig, SettingKind, SettingNetwork, SettingSpec,

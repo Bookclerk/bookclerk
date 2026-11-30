@@ -1,7 +1,8 @@
 # ADR: Library catalog network
 
 - **Status:** Accepted (2026-11-11), amended 2026-11-13 (clerks are
-  not nodes; see [Kinds of install](#kinds-of-install)). Step 1,
+  not nodes; see [Kinds of install](#kinds-of-install)) and 2026-11-23
+  (the keeper refreshes ahead of expiry; see [Accounts](#accounts)). Step 1,
   per-library plugin state on a branch, step 2, own library first, step 3,
   accounts that follow the person (with one refresh keeper per
   single-keeper account), step 4,
@@ -129,6 +130,15 @@ explicitly for a copy.
   `single_keeper`. A single-keeper account has one instance holding its
   refresh lease, the person's branch when there is one, which pushes new
   tokens to the others over the person's links.
+- Amended 2026-11-23: the other instances' own scans, downloads and
+  quality checks never refresh a single-keeper account at the store; the
+  host tells the storefront so (`refreshKeptElsewhere`). Jobs handed to
+  another host with the sign-in (`remote_bindings`) are not flagged yet
+  (issue 1454). The keeper refreshes ahead of expiry
+  (`refreshCredentials`), and when an instance finds the sign-in expired
+  anyway it marks the account and the keeper, reading the marks over its
+  link, refreshes at once. There is no lock or check-in, since instances
+  may be offline or out of reach at any time.
 
 ### Capacity
 

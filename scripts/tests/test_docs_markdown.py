@@ -146,8 +146,8 @@ class IndexTest(unittest.TestCase):
         )
         self.assertEqual(
             dm.rust_group(
-                "bookclerk_plugin_source_libro",
-                "crates/bookclerk-plugins/optional/source-libro",
+                "bookclerk_plugin_source_audible",
+                "crates/bookclerk-plugins/optional/source-audible",
             ),
             "Plugins",
         )

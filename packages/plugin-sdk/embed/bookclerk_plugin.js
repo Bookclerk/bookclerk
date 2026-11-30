@@ -8,8 +8,514 @@
  * relative embed path. Native guests use Rust `serve` / `PluginWorker` instead.
  */
 
-// dist/plugin.js
-import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
+// dist/workerd.js
+import { connect as workersConnect } from "cloudflare:sockets";
+
+// dist/tcp.js
+var STARTTLS_HOST_SUFFIX = ".starttls.bookclerk.invalid";
+var MAX_TCP_FRAME_PAYLOAD = 16 * 1024;
+var MAX_TLS_FAILURE_REASON_BYTES = 512;
+var KIND_DATA = 0;
+var KIND_TLS = 1;
+var KIND_TLS_FAILED = 2;
+var KIND_TLS_CLOSED = 3;
+var HEADER_BYTES = 3;
+var RelayFrameDecoder = class {
+  /**
+   * Backing store; bytes in `[#start, #end)` are buffered and not yet
+   * consumed. It grows geometrically, so delivery split into small reads
+   * stays linear.
+   */
+  #buf = new Uint8Array(0);
+  /** Offset of the first unconsumed byte. */
+  #start = 0;
+  /** Offset just past the last buffered byte. */
+  #end = 0;
+  /**
+   * Appends bytes read from the relay. Consumed bytes are dropped only when
+   * room is needed, and the store at least doubles when it grows, so each
+   * byte is copied a bounded number of times however the stream is split.
+   *
+   * @param bytes - The next bytes, in order.
+   */
+  push(bytes) {
+    if (this.#end + bytes.length > this.#buf.length) {
+      const held = this.#end - this.#start;
+      const need = held + bytes.length;
+      if (need <= this.#buf.length && held <= this.#buf.length / 2) {
+        this.#buf.copyWithin(0, this.#start, this.#end);
+      } else {
+        const next = new Uint8Array(Math.max(need, this.#buf.length * 2, 64));
+        next.set(this.#buf.subarray(this.#start, this.#end), 0);
+        this.#buf = next;
+      }
+      this.#start = 0;
+      this.#end = held;
+    }
+    this.#buf.set(bytes, this.#end);
+    this.#end += bytes.length;
+  }
+  /**
+   * Bytes buffered that do not yet make a whole frame.
+   *
+   * @returns The byte count.
+   */
+  get buffered() {
+    return this.#end - this.#start;
+  }
+  /**
+   * Takes the next complete frame, if one is buffered.
+   *
+   * @returns The frame, or `null` when more bytes are needed.
+   * @throws TypeError when the header shows a malformed frame.
+   */
+  next() {
+    const buf = this.#buf;
+    const at = this.#start;
+    if (this.#end - at < HEADER_BYTES)
+      return null;
+    const kind = buf[at];
+    const len = buf[at + 1] << 8 | buf[at + 2];
+    if (kind === KIND_DATA) {
+      if (len === 0 || len > MAX_TCP_FRAME_PAYLOAD) {
+        throw new TypeError(`relay sent a data frame of ${len} bytes`);
+      }
+    } else if (kind === KIND_TLS) {
+      if (len !== 0)
+        throw new TypeError(`relay sent a TLS-ready frame with ${len} bytes`);
+    } else if (kind === KIND_TLS_FAILED) {
+      if (len > MAX_TLS_FAILURE_REASON_BYTES) {
+        throw new TypeError(`relay sent a TLS-failed reason of ${len} bytes`);
+      }
+    } else if (kind === KIND_TLS_CLOSED) {
+      if (len !== 0)
+        throw new TypeError(`relay sent a TLS-closed frame with ${len} bytes`);
+    } else {
+      throw new TypeError(`relay sent unknown frame kind ${kind}`);
+    }
+    if (this.#end - at < HEADER_BYTES + len)
+      return null;
+    const payload = buf.slice(at + HEADER_BYTES, at + HEADER_BYTES + len);
+    this.#start = at + HEADER_BYTES + len;
+    if (this.#start === this.#end) {
+      this.#start = 0;
+      this.#end = 0;
+    }
+    if (kind === KIND_DATA)
+      return { kind: "data", bytes: payload };
+    if (kind === KIND_TLS)
+      return { kind: "tlsReady" };
+    if (kind === KIND_TLS_CLOSED)
+      return { kind: "tlsClosed" };
+    return { kind: "tlsFailed", reason: new TextDecoder().decode(payload) };
+  }
+};
+function encodeDataFrames(bytes) {
+  const count = Math.ceil(bytes.length / MAX_TCP_FRAME_PAYLOAD);
+  const out = new Uint8Array(bytes.length + count * HEADER_BYTES);
+  let at = 0;
+  for (let start = 0; start < bytes.length; start += MAX_TCP_FRAME_PAYLOAD) {
+    const chunk = bytes.subarray(start, start + MAX_TCP_FRAME_PAYLOAD);
+    out[at] = KIND_DATA;
+    out[at + 1] = chunk.length >> 8;
+    out[at + 2] = chunk.length & 255;
+    out.set(chunk, at + HEADER_BYTES);
+    at += HEADER_BYTES + chunk.length;
+  }
+  return out;
+}
+function encodeStartTlsFrame() {
+  return Uint8Array.of(KIND_TLS, 0, 0);
+}
+function parseTcpAddress(address) {
+  let hostname;
+  let port;
+  if (typeof address === "string") {
+    const idx = address.lastIndexOf(":");
+    if (idx <= 0)
+      throw new TypeError(`connect address ${address} has no port`);
+    hostname = address.slice(0, idx);
+    if (hostname.startsWith("[") && hostname.endsWith("]"))
+      hostname = hostname.slice(1, -1);
+    port = Number(address.slice(idx + 1));
+  } else {
+    hostname = address.hostname;
+    port = address.port;
+  }
+  if (typeof hostname !== "string" || hostname.length === 0) {
+    throw new TypeError("connect address has no host");
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new TypeError(`connect port ${String(port)} is not 1 to 65535`);
+  }
+  return { hostname, port };
+}
+function withoutSuffix(text2) {
+  if (text2 === void 0)
+    return void 0;
+  const at = text2.toLowerCase().indexOf(STARTTLS_HOST_SUFFIX);
+  return at === -1 ? text2 : text2.slice(0, at) + text2.slice(at + STARTTLS_HOST_SUFFIX.length);
+}
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  promise.catch(() => void 0);
+  return { promise, resolve, reject };
+}
+var FramedTunnel = class {
+  /** The raw socket to the relay. */
+  #raw;
+  /** Reader on the raw socket; only {@link FramedTunnel.#nextFrame} reads it. */
+  #reader;
+  /** Writer on the raw socket, shared by every view in order. */
+  #writer;
+  /** Frames from the relay. */
+  #decoder = new RelayFrameDecoder();
+  /** Info the raw socket reported, with the suffix removed. */
+  #info;
+  /** Writes queued so far, so frames go out in order. */
+  #writes = Promise.resolve();
+  /** Frame reads queued so far, so one read of the raw socket runs at a time. */
+  #reads = Promise.resolve();
+  /** Where the tunnel is. */
+  #state = "plain";
+  /** Which view is current: 0 for the plain view, 1 for the secure one. */
+  #generation = 0;
+  /** Controller of the current view's readable, to end it with the tunnel. */
+  #sink = null;
+  /** The upgrade, settled by the relay's answer. */
+  #upgrade = deferred();
+  /** Set once the tunnel failed; later reads and writes report it. */
+  #failure = null;
+  /** Whether the raw writer has been closed (a half-close). */
+  #writerClosed = false;
+  /** Whether the relay reported the server's authenticated end of TLS. */
+  #tlsClosed = false;
+  /** Resolves when the raw socket closes. */
+  closed;
+  /**
+   * @param raw - The raw socket to the relay.
+   */
+  constructor(raw) {
+    this.#raw = raw;
+    this.#reader = raw.readable.getReader();
+    this.#writer = raw.writable.getWriter();
+    this.#info = raw.opened.then((info) => ({
+      remoteAddress: withoutSuffix(info?.remoteAddress),
+      localAddress: withoutSuffix(info?.localAddress)
+    }));
+    this.#info.catch(() => void 0);
+    this.closed = raw.closed;
+    this.closed.catch(() => void 0);
+  }
+  /**
+   * Runs `task` after every earlier frame read, so only one reads the raw
+   * socket at a time.
+   *
+   * @param task - The read to run.
+   * @returns What `task` returns.
+   */
+  #serialRead(task) {
+    const next = this.#reads.then(task);
+    this.#reads = next.then(() => void 0, () => void 0);
+    return next;
+  }
+  /**
+   * The next frame from the relay, reading the raw socket when the decoder
+   * holds no whole frame. Call only inside {@link FramedTunnel.#serialRead}.
+   *
+   * @returns The frame, or `null` once the relay ended on a frame boundary.
+   * @throws TypeError for a malformed frame or an end inside a frame.
+   */
+  async #nextFrame() {
+    for (; ; ) {
+      const frame2 = this.#decoder.next();
+      if (frame2)
+        return frame2;
+      const { value, done } = await this.#reader.read();
+      if (done) {
+        if (this.#decoder.buffered > 0)
+          throw new TypeError("relay ended inside a frame");
+        return null;
+      }
+      this.#decoder.push(value);
+    }
+  }
+  /**
+   * Applies one control frame, or refuses a data frame that arrived while
+   * the upgrade waits.
+   *
+   * @param frame - A frame read while the tunnel was upgrading, or a control
+   *   frame read at any time.
+   * @throws TypeError or Error for a frame the state does not allow.
+   */
+  #control(frame2) {
+    switch (frame2.kind) {
+      case "data":
+        throw new TypeError("the server sent data while TLS was starting");
+      case "tlsReady":
+        if (this.#state !== "upgrading")
+          throw new TypeError("relay sent TLS ready unasked");
+        this.#state = "secure";
+        this.#upgrade.resolve();
+        return;
+      case "tlsFailed":
+        if (this.#state !== "upgrading")
+          throw new TypeError("relay sent TLS failed unasked");
+        throw new Error(`TLS handshake failed: ${frame2.reason}`);
+      case "tlsClosed":
+        if (this.#state !== "secure" || this.#tlsClosed) {
+          throw new TypeError("relay sent TLS closed unasked");
+        }
+        this.#tlsClosed = true;
+        return;
+    }
+  }
+  /**
+   * Reads the next plaintext for the view of `generation`.
+   *
+   * @param generation - The view asking.
+   * @returns The bytes, or `null` when the view's stream has ended.
+   */
+  #readData(generation) {
+    const read = this.#serialRead(async () => {
+      for (; ; ) {
+        if (this.#failure !== null)
+          throw this.#failure;
+        if (generation !== this.#generation || this.#state === "closed")
+          return null;
+        if (this.#tlsClosed)
+          return null;
+        const frame2 = await this.#nextFrame();
+        if (frame2 === null) {
+          if (this.#state === "secure") {
+            throw new Error("the TLS session ended without close_notify; the reply may be truncated");
+          }
+          this.#ended();
+          return null;
+        }
+        if (frame2.kind === "data" && this.#state !== "upgrading") {
+          if (generation === this.#generation)
+            return frame2.bytes;
+          throw new TypeError("the server sent data while TLS was starting");
+        }
+        this.#control(frame2);
+      }
+    });
+    read.catch((err) => this.#fail(err));
+    return read;
+  }
+  /** Reads relay frames until the upgrade is answered. */
+  #driveUpgrade() {
+    this.#serialRead(async () => {
+      while (this.#state === "upgrading") {
+        const frame2 = await this.#nextFrame();
+        if (frame2 === null) {
+          this.#ended();
+          return;
+        }
+        this.#control(frame2);
+      }
+    }).catch((err) => this.#fail(err));
+  }
+  /** Handles the relay ending on a frame boundary. */
+  #ended() {
+    if (this.#state === "upgrading") {
+      this.#fail(new Error("the connection closed before TLS was ready"));
+    }
+  }
+  /**
+   * Ends the tunnel with `err`.
+   *
+   * @param err - Why the tunnel ended.
+   */
+  #fail(err) {
+    if (this.#failure !== null || this.#state === "closed")
+      return;
+    this.#failure = err;
+    this.#state = "failed";
+    this.#upgrade.reject(err);
+    try {
+      this.#sink?.error(err);
+    } catch {
+    }
+    void this.#raw.close().catch(() => void 0);
+  }
+  /** Closes the tunnel on purpose: both directions and any upgrade. */
+  async #close() {
+    if (this.#state === "closed" || this.#state === "failed")
+      return;
+    if (this.#state === "upgrading") {
+      this.#upgrade.reject(new Error("the socket closed before TLS was ready"));
+    }
+    this.#state = "closed";
+    try {
+      this.#sink?.close();
+    } catch {
+    }
+    await this.#raw.close();
+  }
+  /**
+   * Queues `bytes` (already framed) behind earlier writes.
+   *
+   * @param bytes - Framed bytes for the relay.
+   * @returns Settles when the bytes are written.
+   */
+  #write(bytes) {
+    const next = this.#writes.then(() => {
+      if (this.#failure !== null)
+        throw this.#failure;
+      if (this.#state === "closed")
+        throw new TypeError("the socket is closed");
+      if (this.#writerClosed)
+        throw new TypeError("the socket's writable is closed");
+      return this.#writer.write(bytes);
+    });
+    this.#writes = next.catch(() => void 0);
+    return next;
+  }
+  /**
+   * Half-closes the tunnel after queued writes: the relay keeps the reply
+   * coming until the server ends.
+   */
+  async #closeWriter() {
+    await this.#writes;
+    if (this.#writerClosed || this.#failure !== null || this.#state === "closed")
+      return;
+    this.#writerClosed = true;
+    await this.#writer.close();
+  }
+  /**
+   * A socket view that is current from now on.
+   *
+   * A view stops being current when it upgrades. A stale view's readable
+   * has ended, its writes reject, and closing or aborting it does nothing:
+   * the secure view owns the connection.
+   *
+   * @param opened - What the view's `opened` resolves to.
+   * @param canUpgrade - Whether the view offers `startTls()`.
+   * @returns The view.
+   */
+  view(opened, canUpgrade) {
+    const generation = this.#generation;
+    const current = () => generation === this.#generation;
+    const readable = new ReadableStream({
+      start: (controller) => {
+        this.#sink = controller;
+      },
+      pull: async (controller) => {
+        await opened;
+        const bytes = await this.#readData(generation);
+        try {
+          if (bytes === null)
+            controller.close();
+          else
+            controller.enqueue(bytes);
+        } catch {
+        }
+      },
+      cancel: async (reason) => {
+        if (current())
+          await this.#reader.cancel(reason);
+      }
+    }, { highWaterMark: 0 });
+    const writable = new WritableStream({
+      write: async (chunk) => {
+        if (!current())
+          throw new TypeError("the socket upgraded; write to the secure socket");
+        await opened;
+        if (!current())
+          throw new TypeError("the socket upgraded; write to the secure socket");
+        if (chunk.length > 0)
+          await this.#write(encodeDataFrames(chunk));
+      },
+      close: async () => {
+        if (current())
+          await this.#closeWriter();
+      },
+      abort: async () => {
+        if (current())
+          await this.#close();
+      }
+    });
+    const socket = {
+      readable,
+      writable,
+      opened,
+      closed: this.closed,
+      close: async () => {
+        if (current())
+          await this.#close();
+      },
+      startTls: () => {
+        if (!canUpgrade || !current() || this.#state !== "plain") {
+          throw new TypeError('startTls() needs a socket opened with secureTransport: "starttls"');
+        }
+        return this.startTls();
+      }
+    };
+    return socket;
+  }
+  /**
+   * Sends the start-TLS frame and returns the secure view.
+   *
+   * Plaintext the plain view never read fails the upgrade: the plugin
+   * decided to upgrade without seeing it, so it may be injected.
+   *
+   * @returns The view whose `opened` settles with the relay's answer.
+   */
+  startTls() {
+    const previous = this.#sink;
+    this.#state = "upgrading";
+    this.#generation += 1;
+    const secure = this.view(Promise.all([this.#info, this.#upgrade.promise]).then(([info]) => info), false);
+    try {
+      previous?.close();
+    } catch {
+    }
+    if (this.#decoder.buffered > 0) {
+      this.#fail(new TypeError("the server sent data the plugin did not read before TLS"));
+      return secure;
+    }
+    this.#write(encodeStartTlsFrame()).catch((err) => this.#fail(err));
+    this.#driveUpgrade();
+    return secure;
+  }
+  /**
+   * What the plain view's `opened` resolves to.
+   *
+   * @returns The connection info promise.
+   */
+  get info() {
+    return this.#info;
+  }
+};
+function createConnect(dial) {
+  return (address, options = {}) => {
+    const target = parseTcpAddress(address);
+    const mode = options.secureTransport ?? "off";
+    const allowHalfOpen = options.allowHalfOpen ?? false;
+    if (mode === "off") {
+      return dial(target, { secureTransport: "off", allowHalfOpen });
+    }
+    if (mode !== "on" && mode !== "starttls") {
+      throw new TypeError(`secureTransport ${String(mode)} is not off, on or starttls`);
+    }
+    if (target.hostname.includes(":")) {
+      throw new TypeError("TLS sockets need a host name or IPv4 address, not IPv6");
+    }
+    if (target.hostname.toLowerCase().endsWith(STARTTLS_HOST_SUFFIX)) {
+      throw new TypeError(`connect host may not end in ${STARTTLS_HOST_SUFFIX}`);
+    }
+    const raw = dial({ hostname: `${target.hostname}${STARTTLS_HOST_SUFFIX}`, port: target.port }, { secureTransport: "off", allowHalfOpen });
+    const tunnel = new FramedTunnel(raw);
+    return mode === "on" ? tunnel.startTls() : tunnel.view(tunnel.info, true);
+  };
+}
 
 // dist/abi.js
 var PRODUCT_API_VERSION = 3;
@@ -24,6 +530,9 @@ var MAX_SCAN_PAGE_BOOKS = 500;
 var MAX_SCAN_CURSOR_BYTES = 4096;
 var MAX_EVENT_PAYLOAD_BYTES = 65536;
 var MAX_KV_VALUE_BYTES = 1048576;
+var MAX_FETCHED_FILES = 512;
+var MAX_FETCH_KEY_BYTES = 64;
+var MAX_FETCH_VALIDATOR_BYTES = 256;
 var MAX_KV_KEY_BYTES = 512;
 var MAX_SOCKET_FRAME_BYTES = 262144;
 var MAX_SOCKET_ATTACHMENT_BYTES = 2048;
@@ -56,7 +565,7 @@ var MEDIA_KINDS = ["unspecified", "audio", "ebook", "print"];
 var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork"];
 var CREDIT_ROLES = ["author", "narrator", "translator", "editor", "illustrator", "publisher", "host", "cast", "adaptor"];
 var CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"];
-var FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations"];
+var FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive"];
 var CHAPTER_KINDS = ["unknown", "chapters", "tracks"];
 var CATALOG_SORTS = ["relevance", "popularity", "rating", "title", "author"];
 var CATALOG_FIELDS = ["any", "author", "narrator", "series", "genre"];
@@ -80,6 +589,547 @@ var DB_RESULT_SELECTIONS = ["discard", "affectedRows", "rows"];
 var ISOLATION_REQS = ["atomicBatch", "nestedSavepoint", "consistentSnapshot"];
 var RESOLVED_SQL_TYPES = ["integer", "real", "text", "blob", "boolean", "null"];
 var INTEGER_ARITH_KINDS = ["add", "sub", "mul", "abs"];
+
+// dist/errors.js
+var KNOWN_ERROR_CODES = new Set(PLUGIN_ERROR_CODES);
+var MAX_DETAILS_BYTES = MAX_SCALAR_BYTES;
+var LIMIT_NAME = /^[A-Za-z0-9_]+$/;
+var UTF8 = new TextEncoder();
+function isCount(n) {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+}
+var LIMIT_MESSAGE_PREFIX = "limit exceeded: ";
+function limitExceededMessage(limit) {
+  return `${LIMIT_MESSAGE_PREFIX}${limit.limit} is ${limit.cap}; used ${limit.used}`;
+}
+function parseLimitExceeded(message) {
+  const start = message.indexOf(LIMIT_MESSAGE_PREFIX);
+  if (start < 0)
+    return void 0;
+  const match = /^([A-Za-z0-9_]+) is (\d+); used (\d+)/.exec(message.slice(start + LIMIT_MESSAGE_PREFIX.length));
+  if (!match)
+    return void 0;
+  const cap = Number(match[2]);
+  const used = Number(match[3]);
+  if (!Number.isSafeInteger(cap) || !Number.isSafeInteger(used))
+    return void 0;
+  return { limit: match[1] ?? "", cap, used };
+}
+function limitFromDetails(details) {
+  const { limit, cap, used } = details;
+  if (typeof limit !== "string" || !LIMIT_NAME.test(limit) || !isCount(cap) || !isCount(used)) {
+    return void 0;
+  }
+  return { limit, cap, used };
+}
+function parseDetails(text2) {
+  if (text2 === "" || UTF8.encode(text2).byteLength > MAX_DETAILS_BYTES)
+    return void 0;
+  try {
+    const parsed = JSON.parse(text2);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return Object.freeze({ ...parsed });
+    }
+  } catch {
+  }
+  return void 0;
+}
+var PluginError = class _PluginError extends Error {
+  /** Known `PluginErrorCode` wire string, or `unknown`. */
+  code;
+  /** Raw wire code, including codes this SDK does not know. */
+  wireCode;
+  /** Structured detail object from the wire (`details` JSON), when the error carries one. */
+  details;
+  /**
+   * @param code - Wire error code.
+   * @param message - Operator-facing error text.
+   * @param details - Detail object, or its JSON text as carried on the wire.
+   */
+  constructor(code, message, details) {
+    super(message);
+    this.name = "PluginError";
+    this.wireCode = code;
+    this.code = KNOWN_ERROR_CODES.has(code) ? code : "unknown";
+    this.details = typeof details === "string" ? parseDetails(details) : details === void 0 ? void 0 : Object.freeze({ ...details });
+  }
+  /**
+   * Construct a {@link PluginError} from a Cap'n Proto / JSON wire code.
+   *
+   * Unknown codes become `unknown` on {@link PluginError.code} while
+   * {@link PluginError.wireCode} keeps the raw value.
+   *
+   * @param code - Wire error code (known or unknown).
+   * @param message - Operator-facing error text.
+   * @param details - `details` JSON text from the wire (empty when none).
+   * @returns Typed plugin error.
+   */
+  static fromWire(code, message, details = "") {
+    return new _PluginError(code, message, details);
+  }
+  /**
+   * Builds a `limit_exceeded` error whose message and `details` both carry
+   * the exceeded cap.
+   *
+   * @param limit - Exceeded cap.
+   * @returns Typed plugin error.
+   */
+  static limitExceeded(limit) {
+    return new _PluginError("limit_exceeded", limitExceededMessage(limit), { ...limit });
+  }
+  /**
+   * The exceeded cap when this is a `limit_exceeded` error.
+   *
+   * @returns The cap from `details` first, then from the canonical message;
+   * `undefined` for every other code.
+   */
+  get limit() {
+    if (this.wireCode !== "limit_exceeded")
+      return void 0;
+    return (this.details && limitFromDetails(this.details)) ?? parseLimitExceeded(this.message);
+  }
+  /**
+   * `details` as the JSON text the wire carries.
+   *
+   * @returns JSON object text, or an empty string when the error has none.
+   */
+  get detailsText() {
+    if (this.details === void 0)
+      return "";
+    try {
+      return JSON.stringify(this.details) ?? "";
+    } catch {
+      return "";
+    }
+  }
+};
+
+// dist/fetch-stream.js
+var FetchStreamRef = class {
+  id;
+  /**
+   * @param id - Registry id the host's `GET /fetch/stream?id=` names.
+   */
+  constructor(id) {
+    this.id = id;
+  }
+};
+var FETCH_STREAM_TTL_MS = 60 * 60 * 1e3;
+var MAX_PENDING_FETCH_STREAMS = 4 * MAX_FETCHED_FILES;
+var pending = /* @__PURE__ */ new Map();
+var replies = /* @__PURE__ */ new Set();
+function forget(id, entry) {
+  pending.delete(id);
+  entry.reply.ids.delete(id);
+  if (entry.reply.ids.size === 0)
+    replies.delete(entry.reply);
+}
+function forgetReply(reply) {
+  for (const id of [...reply.ids]) {
+    const entry = pending.get(id);
+    if (!entry)
+      continue;
+    forget(id, entry);
+    queueRelease(id, entry);
+  }
+  replies.delete(reply);
+}
+var MAX_UNCONFIRMED_RELEASES = MAX_PENDING_FETCH_STREAMS;
+var unconfirmed = /* @__PURE__ */ new Map();
+function queueRelease(id, entry) {
+  const release = entry.reply.releaseRemote;
+  if (entry.remoteId && release) {
+    unconfirmed.set(id, { release, remoteId: entry.remoteId });
+  }
+}
+async function flushReleases() {
+  const groups = /* @__PURE__ */ new Map();
+  for (const [id, queued] of unconfirmed) {
+    const group = groups.get(queued.release);
+    if (group)
+      group.push([id, queued]);
+    else
+      groups.set(queued.release, [[id, queued]]);
+  }
+  for (const [release, group] of groups) {
+    try {
+      await release(group.map(([, queued]) => queued.remoteId));
+    } catch {
+      continue;
+    }
+    for (const [id, queued] of group) {
+      if (unconfirmed.get(id) === queued)
+        unconfirmed.delete(id);
+    }
+  }
+}
+function flushReleasesLater() {
+  if (unconfirmed.size > 0)
+    void flushReleases();
+}
+function sweep(now) {
+  for (const [id, entry] of pending) {
+    if (entry.expires <= now)
+      forget(id, entry);
+  }
+}
+function registerFetchReply(entries, release, keep) {
+  const now = Date.now();
+  sweep(now);
+  flushReleasesLater();
+  if (release && unconfirmed.size >= MAX_UNCONFIRMED_RELEASES) {
+    throw PluginError.fromWire("unavailable", `the storefront has not confirmed releasing ${unconfirmed.size} fetched files`);
+  }
+  const droppableReply = (old) => !old.reading && !(keep && [...old.ids].some((id) => keep.has(id)));
+  if (pending.size + entries.length > MAX_PENDING_FETCH_STREAMS) {
+    let droppable = 0;
+    for (const old of replies)
+      if (droppableReply(old))
+        droppable += old.ids.size;
+    if (pending.size - droppable + entries.length > MAX_PENDING_FETCH_STREAMS) {
+      throw PluginError.fromWire("unavailable", `more than ${MAX_PENDING_FETCH_STREAMS} fetched files are waiting for the host`);
+    }
+    const drop = [];
+    let left = pending.size;
+    let queued = 0;
+    for (const old of replies) {
+      if (left + entries.length <= MAX_PENDING_FETCH_STREAMS)
+        break;
+      if (!droppableReply(old))
+        continue;
+      drop.push(old);
+      left -= old.ids.size;
+      if (old.releaseRemote) {
+        for (const id of old.ids)
+          if (pending.get(id)?.remoteId)
+            queued += 1;
+      }
+    }
+    if (queued > 0 && unconfirmed.size + queued > MAX_UNCONFIRMED_RELEASES) {
+      throw PluginError.fromWire("unavailable", `the storefront has not confirmed releasing ${unconfirmed.size} fetched files`);
+    }
+    for (const old of drop)
+      forgetReply(old);
+    flushReleasesLater();
+  }
+  const reply = { reading: false, ids: /* @__PURE__ */ new Set() };
+  if (release)
+    reply.releaseRemote = release;
+  const refs = entries.map((body) => {
+    const id = crypto.randomUUID();
+    pending.set(id, { ...body, reply, expires: now + FETCH_STREAM_TTL_MS });
+    reply.ids.add(id);
+    return new FetchStreamRef(id);
+  });
+  if (reply.ids.size > 0)
+    replies.add(reply);
+  return refs;
+}
+async function openFetchStream(id) {
+  sweep(Date.now());
+  flushReleasesLater();
+  const entry = pending.get(id);
+  if (!entry) {
+    throw PluginError.fromWire("not_found", "no such fetched file stream");
+  }
+  forget(id, entry);
+  const { reply } = entry;
+  if (!reply.reading) {
+    reply.reading = true;
+    for (const other of reply.ids) {
+      const sibling = pending.get(other);
+      if (sibling)
+        sibling.expires = Number.POSITIVE_INFINITY;
+    }
+  }
+  try {
+    const value = await entry.open();
+    return bodyStream(value, entry.startOffset, entry.validator);
+  } catch (err) {
+    queueRelease(id, entry);
+    forgetReply(reply);
+    await flushReleases();
+    throw err;
+  }
+}
+function settledFailure(err) {
+  const e = err;
+  const code = e && typeof e === "object" ? typeof e.wireCode === "string" ? e.wireCode : typeof e.code === "string" ? e.code : "internal" : "internal";
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : String(err);
+  let details = "";
+  if (err instanceof PluginError) {
+    details = err.detailsText;
+  } else {
+    const raw = e && typeof e === "object" ? e.details : void 0;
+    if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+      try {
+        details = JSON.stringify(raw) ?? "";
+      } catch {
+        details = "";
+      }
+    }
+  }
+  return { code, message, details };
+}
+async function settleOpenFetchStream(id) {
+  try {
+    return { ok: await openFetchStream(id) };
+  } catch (err) {
+    return { err: settledFailure(err) };
+  }
+}
+function openedFetchBody(reply) {
+  const settled = reply;
+  if (settled && typeof settled === "object" && settled.err && typeof settled.err === "object") {
+    const { code, message, details } = settled.err;
+    throw PluginError.fromWire(typeof code === "string" && code ? code : "internal", typeof message === "string" ? message : "", typeof details === "string" ? details : "");
+  }
+  if (settled && typeof settled === "object" && "ok" in settled && settled.ok != null) {
+    return settled.ok;
+  }
+  throw PluginError.fromWire("internal", "openFetchStream answered neither a body nor an error");
+}
+async function releaseFetchStream(id) {
+  const entry = pending.get(id);
+  if (entry) {
+    forget(id, entry);
+    queueRelease(id, entry);
+  }
+  if (unconfirmed.size > 0)
+    await flushReleases();
+}
+function bodyStream(value, startOffset, validator) {
+  if (value instanceof Uint8Array) {
+    return new Response(value).body ?? emptyStream();
+  }
+  if (value instanceof Response) {
+    const step = answerStep({
+      status: value.status,
+      contentRange: value.headers.get("content-range"),
+      validator: responseValidator(value)
+    }, startOffset, validator);
+    switch (step.kind) {
+      case "body":
+        if (step.length === void 0)
+          return value.body ?? emptyStream();
+        return trimmedStream(value.body ?? emptyStream(), 0, step.length);
+      case "skip":
+        return trimmedStream(value.body ?? emptyStream(), step.count, step.length);
+      case "empty":
+        void value.body?.cancel();
+        return emptyStream();
+      case "fail":
+        void value.body?.cancel();
+        throw PluginError.fromWire("unavailable", step.message);
+    }
+  }
+  return value;
+}
+function emptyStream() {
+  return new ReadableStream({
+    type: "bytes",
+    start(controller) {
+      controller.close();
+    }
+  });
+}
+function answerStep(answer, startOffset, validator) {
+  if (startOffset > 0 && answer.validator !== void 0 && validator !== void 0 && answer.validator !== validator) {
+    return { kind: "fail", message: "store answered another version of the file" };
+  }
+  if (answer.status === 416 && startOffset > 0) {
+    const held = parseUnsatisfiedRange(answer.contentRange);
+    if (held === startOffset)
+      return { kind: "empty" };
+  }
+  let range;
+  if (answer.status === 206) {
+    range = parseContentRange(answer.contentRange);
+    if (range === void 0) {
+      return { kind: "fail", message: "store answered HTTP 206 with a bad Content-Range" };
+    }
+    if (range.total !== void 0 && range.end + 1 !== range.total) {
+      return {
+        kind: "fail",
+        message: `store answered ${answer.contentRange ?? ""}, not the rest of the file`
+      };
+    }
+  } else if (answer.status !== 200) {
+    return { kind: "fail", message: `store answered HTTP ${answer.status}` };
+  }
+  const begins = range?.start ?? 0;
+  const length = range === void 0 ? void 0 : range.end - range.start + 1;
+  if (begins === 0 && startOffset > 0 && answer.validator === validator) {
+    if (length === void 0)
+      return { kind: "skip", count: startOffset };
+    if (length < startOffset) {
+      return {
+        kind: "fail",
+        message: `store answered ${length} bytes, fewer than the ${startOffset} the host holds`
+      };
+    }
+    return { kind: "skip", count: startOffset, length: length - startOffset };
+  }
+  if (begins !== startOffset) {
+    return {
+      kind: "fail",
+      message: `store answered from byte ${begins}, not the promised ${startOffset}`
+    };
+  }
+  return length === void 0 ? { kind: "body" } : { kind: "body", length };
+}
+function trimOws(value) {
+  return value.replace(/^[ \t]+|[ \t]+$/g, "");
+}
+function parseContentRange(value) {
+  if (!value)
+    return void 0;
+  const m = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15}|\*)$/i.exec(trimOws(value));
+  if (!m)
+    return void 0;
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  if (end < start)
+    return void 0;
+  const total = m[3] === "*" ? void 0 : Number(m[3]);
+  if (total !== void 0 && end >= total)
+    return void 0;
+  return { start, end, total };
+}
+function parseUnsatisfiedRange(value) {
+  const m = /^bytes \*\/([0-9]{1,15})$/i.exec(trimOws(value ?? ""));
+  return m ? Number(m[1]) : void 0;
+}
+function responseValidator(response) {
+  const etag = response.headers.get("etag");
+  const candidate = etag && !etag.startsWith("W/") ? etag : response.headers.get("last-modified") ?? void 0;
+  if (!candidate)
+    return void 0;
+  return new TextEncoder().encode(candidate).length <= MAX_FETCH_VALIDATOR_BYTES ? candidate : void 0;
+}
+function isValidFetchKey(key) {
+  return key.length >= 1 && key.length <= MAX_FETCH_KEY_BYTES && /^[a-z0-9-]+$/.test(key) && !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(key);
+}
+function fetchResume(params, key) {
+  return (params.resume ?? []).find((entry) => entry.key === key);
+}
+function resumableBody(params, key, url, init = {}, validator) {
+  const held = fetchResume(params, key);
+  const same = (held?.validator ?? void 0) === validator;
+  const startOffset = held && held.offset > 0 && same ? held.offset : 0;
+  const body = async () => {
+    const headers = new Headers(init.headers);
+    headers.delete("range");
+    headers.delete("if-range");
+    if (startOffset > 0) {
+      headers.set("range", `bytes=${startOffset}-`);
+      if (validator)
+        headers.set("if-range", validator);
+    }
+    return fetch(url, { ...init, headers });
+  };
+  return validator === void 0 ? { startOffset, body } : { startOffset, body, validator };
+}
+function trimmedStream(source, skip, length) {
+  const reader = source.getReader();
+  let skipLeft = skip;
+  let sent = 0;
+  return new ReadableStream({
+    type: "bytes",
+    async pull(controller) {
+      for (; ; ) {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (skipLeft > 0) {
+            throw PluginError.fromWire("unavailable", `store sent ${skip - skipLeft} of the ${skip} bytes the host holds`);
+          }
+          if (length !== void 0 && sent < length) {
+            throw PluginError.fromWire("unavailable", `store sent ${sent} of the ${length} bytes it promised`);
+          }
+          controller.close();
+          controller.byobRequest?.respond(0);
+          return;
+        }
+        let chunk = value;
+        if (skipLeft > 0) {
+          const dropped = Math.min(skipLeft, chunk.length);
+          skipLeft -= dropped;
+          chunk = chunk.subarray(dropped);
+        }
+        if (chunk.length === 0)
+          continue;
+        if (length !== void 0 && sent + chunk.length > length) {
+          void reader.cancel();
+          throw PluginError.fromWire("unavailable", `store sent more than the ${length} bytes it promised`);
+        }
+        sent += chunk.length;
+        controller.enqueue(chunk.slice());
+        return;
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    }
+  });
+}
+function prepareFetchReply(fetched) {
+  const files = Array.isArray(fetched.files) ? fetched.files : [];
+  if (files.length > MAX_FETCHED_FILES) {
+    throw PluginError.fromWire("invalid_params", `fetch returned ${files.length} files, more than ${MAX_FETCHED_FILES}`);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const checked = files.map((file) => {
+    if (!isValidFetchKey(file.key) || seen.has(file.key)) {
+      throw PluginError.fromWire("invalid_params", `bad or repeated fetched file key ${file.key}`);
+    }
+    seen.add(file.key);
+    const { body, ...meta } = file;
+    if (body instanceof Response || body instanceof ReadableStream) {
+      throw PluginError.fromWire("invalid_params", `fetched file ${file.key}: return a function that makes the body, so it is opened when the host reads the file`);
+    }
+    const startOffset = file.startOffset ?? 0;
+    const open = typeof body === "function" ? body : () => body;
+    return { meta, startOffset, open, validator: file.validator ?? void 0 };
+  });
+  const refs = registerFetchReply(checked);
+  const marked = checked.map(({ meta, startOffset }, i) => ({
+    ...meta,
+    startOffset,
+    body: { fetchStream: refs[i]?.id ?? "" }
+  }));
+  return { ...fetched, files: marked };
+}
+function adoptFetchReply(marked, open, release) {
+  const listed = Array.isArray(marked?.files) ? marked.files : [];
+  const ids = listed.map((file) => {
+    const id = file.body?.fetchStream;
+    if (typeof id !== "string" || !id) {
+      throw PluginError.fromWire("internal", `fetched file ${file.key} has no body`);
+    }
+    return id;
+  });
+  const refs = registerFetchReply(listed.map((file, i) => ({
+    open: () => open(ids[i] ?? ""),
+    startOffset: file.startOffset,
+    validator: file.validator ?? void 0,
+    remoteId: ids[i] ?? ""
+  })), release, new Set(ids));
+  const files = listed.map((file, i) => ({
+    ...file,
+    body: refs[i]
+  }));
+  return { ...marked, files };
+}
+function releaseFetchStreams(ids) {
+  for (const id of ids) {
+    const entry = pending.get(id);
+    if (entry)
+      forget(id, entry);
+  }
+}
+
+// dist/plugin.js
+import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 
 // dist/db-capnp.js
 var WORD = 8;
@@ -770,120 +1820,6 @@ var StructReader = class _StructReader {
   }
 };
 
-// dist/errors.js
-var KNOWN_ERROR_CODES = new Set(PLUGIN_ERROR_CODES);
-var MAX_DETAILS_BYTES = MAX_SCALAR_BYTES;
-var LIMIT_NAME = /^[A-Za-z0-9_]+$/;
-var UTF8 = new TextEncoder();
-function isCount(n) {
-  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-}
-var LIMIT_MESSAGE_PREFIX = "limit exceeded: ";
-function limitExceededMessage(limit) {
-  return `${LIMIT_MESSAGE_PREFIX}${limit.limit} is ${limit.cap}; used ${limit.used}`;
-}
-function parseLimitExceeded(message) {
-  const start = message.indexOf(LIMIT_MESSAGE_PREFIX);
-  if (start < 0)
-    return void 0;
-  const match = /^([A-Za-z0-9_]+) is (\d+); used (\d+)/.exec(message.slice(start + LIMIT_MESSAGE_PREFIX.length));
-  if (!match)
-    return void 0;
-  const cap = Number(match[2]);
-  const used = Number(match[3]);
-  if (!Number.isSafeInteger(cap) || !Number.isSafeInteger(used))
-    return void 0;
-  return { limit: match[1] ?? "", cap, used };
-}
-function limitFromDetails(details) {
-  const { limit, cap, used } = details;
-  if (typeof limit !== "string" || !LIMIT_NAME.test(limit) || !isCount(cap) || !isCount(used)) {
-    return void 0;
-  }
-  return { limit, cap, used };
-}
-function parseDetails(text) {
-  if (text === "" || UTF8.encode(text).byteLength > MAX_DETAILS_BYTES)
-    return void 0;
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return Object.freeze({ ...parsed });
-    }
-  } catch {
-  }
-  return void 0;
-}
-var PluginError = class _PluginError extends Error {
-  /** Known `PluginErrorCode` wire string, or `unknown`. */
-  code;
-  /** Raw wire code, including codes this SDK does not know. */
-  wireCode;
-  /** Structured detail object from the wire (`details` JSON), when the error carries one. */
-  details;
-  /**
-   * @param code - Wire error code.
-   * @param message - Operator-facing error text.
-   * @param details - Detail object, or its JSON text as carried on the wire.
-   */
-  constructor(code, message, details) {
-    super(message);
-    this.name = "PluginError";
-    this.wireCode = code;
-    this.code = KNOWN_ERROR_CODES.has(code) ? code : "unknown";
-    this.details = typeof details === "string" ? parseDetails(details) : details === void 0 ? void 0 : Object.freeze({ ...details });
-  }
-  /**
-   * Construct a {@link PluginError} from a Cap'n Proto / JSON wire code.
-   *
-   * Unknown codes become `unknown` on {@link PluginError.code} while
-   * {@link PluginError.wireCode} keeps the raw value.
-   *
-   * @param code - Wire error code (known or unknown).
-   * @param message - Operator-facing error text.
-   * @param details - `details` JSON text from the wire (empty when none).
-   * @returns Typed plugin error.
-   */
-  static fromWire(code, message, details = "") {
-    return new _PluginError(code, message, details);
-  }
-  /**
-   * Builds a `limit_exceeded` error whose message and `details` both carry
-   * the exceeded cap.
-   *
-   * @param limit - Exceeded cap.
-   * @returns Typed plugin error.
-   */
-  static limitExceeded(limit) {
-    return new _PluginError("limit_exceeded", limitExceededMessage(limit), { ...limit });
-  }
-  /**
-   * The exceeded cap when this is a `limit_exceeded` error.
-   *
-   * @returns The cap from `details` first, then from the canonical message;
-   * `undefined` for every other code.
-   */
-  get limit() {
-    if (this.wireCode !== "limit_exceeded")
-      return void 0;
-    return (this.details && limitFromDetails(this.details)) ?? parseLimitExceeded(this.message);
-  }
-  /**
-   * `details` as the JSON text the wire carries.
-   *
-   * @returns JSON object text, or an empty string when the error has none.
-   */
-  get detailsText() {
-    if (this.details === void 0)
-      return "";
-    try {
-      return JSON.stringify(this.details) ?? "";
-    } catch {
-      return "";
-    }
-  }
-};
-
 // dist/generated-wire.js
 function encodeMessage(codec, value, caps = NO_CAPS) {
   const msg = new CapnpMessage();
@@ -893,22 +1829,22 @@ function encodeMessage(codec, value, caps = NO_CAPS) {
 function decodeMessage(codec, bytes, caps = NO_CAPS) {
   return codec.read(new CapnpReader(bytes).root(codec.dataWords, codec.pointerCount), caps);
 }
-function ord(table, name, enumName) {
-  const i = table.indexOf(name);
+function ord(table2, name, enumName) {
+  const i = table2.indexOf(name);
   if (i < 0) {
     throw new Error(`unknown ${enumName} value: ${name}`);
   }
   return i;
 }
-function fromOrd(table, ordinal, enumName) {
-  const v = table[ordinal];
+function fromOrd(table2, ordinal, enumName) {
+  const v = table2[ordinal];
   if (v === void 0) {
     throw new Error(`unknown ${enumName} ordinal: ${ordinal}`);
   }
   return v;
 }
-function fromOrdOr(table, ordinal, fallback) {
-  return table[ordinal] ?? fallback;
+function fromOrdOr(table2, ordinal, fallback) {
+  return table2[ordinal] ?? fallback;
 }
 function unknownUnion(struct, member) {
   return new Error(`unknown ${struct} union member: ${String(member)}`);
@@ -2856,18 +3792,20 @@ var LoginStartReplyCodec = {
   }
 };
 var AccountCredentialCodec = {
-  dataWords: 0,
+  dataWords: 1,
   pointerCount: 2,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.accountId ?? "");
     s.setData(1, v.credentials ?? EMPTY_BYTES);
+    s.setBool(0, v.refreshKeptElsewhere ?? false);
   },
   read(s, caps) {
     void caps;
     return {
       accountId: s.getText(0),
-      credentials: s.getData(1)
+      credentials: s.getData(1),
+      refreshKeptElsewhere: s.getBool(0)
     };
   }
 };
@@ -2881,7 +3819,7 @@ var ScanParamsCodec = {
     s.setBool(32, v.importEpisodes ?? false);
     s.setBool(33, v.importPlusTitles ?? false);
     if (v.credential != null) {
-      AccountCredentialCodec.write(s.initStruct(2, 0, 2), v.credential, caps);
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
     }
     s.setText(3, v.cursor ?? "");
     s.setText(4, v.syncToken ?? "");
@@ -2893,7 +3831,7 @@ var ScanParamsCodec = {
       pageSize: s.getUint32(0),
       importEpisodes: s.getBool(32),
       importPlusTitles: s.getBool(33),
-      credential: AccountCredentialCodec.read(s.getStruct(2, 0, 2), caps),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps),
       cursor: s.getText(3),
       syncToken: s.getText(4)
     };
@@ -2938,6 +3876,46 @@ var CreditCodec = {
       name: s.getText(0),
       role: fromOrd(CREDIT_ROLES, s.getUint16(0), "CreditRole"),
       level: fromOrd(CREDIT_LEVELS, s.getUint16(1), "CreditLevel")
+    };
+  }
+};
+var GenreLabelPieceCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.name ?? "");
+    if (v.sourceId !== void 0) {
+      s.setText(1, v.sourceId ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      name: s.getText(0)
+    };
+    const sourceIdValue = s.getText(1);
+    if (!(sourceIdValue === "")) {
+      out.sourceId = sourceIdValue;
+    }
+    return out;
+  }
+};
+var GenreLabelCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.path ?? [];
+      const items = s.initStructList(0, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelPieceCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      path: s.getStructList(0, 0, 2).map((item) => GenreLabelPieceCodec.read(item, caps))
     };
   }
 };
@@ -3026,8 +4004,12 @@ var ScanBookCodec = {
     if (v.purchasedAt !== void 0) {
       s.setText(12, v.purchasedAt ?? "");
     }
-    if (v.categories !== void 0) {
-      s.setText(13, v.categories ?? "");
+    {
+      const list = v.genres ?? [];
+      const items = s.initStructList(13, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelCodec.write(items[i], list[i], caps);
+      }
     }
     s.setUint16(8, ord(EXPLICITNESSS, v.explicitness ?? EXPLICITNESSS[0], "Explicitness"));
   },
@@ -3043,6 +4025,7 @@ var ScanBookCodec = {
       credits: s.getStructList(7, 1, 1).map((item) => CreditCodec.read(item, caps)),
       seriesEntries: s.getStructList(8, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(7), "Abridgement"),
+      genres: s.getStructList(13, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       explicitness: fromOrd(EXPLICITNESSS, s.getUint16(8), "Explicitness")
     };
     const marketplaceValue = s.getText(3);
@@ -3076,10 +4059,6 @@ var ScanBookCodec = {
     const purchasedAtValue = s.getText(12);
     if (!(purchasedAtValue === "")) {
       out.purchasedAt = purchasedAtValue;
-    }
-    const categoriesValue = s.getText(13);
-    if (!(categoriesValue === "")) {
-      out.categories = categoriesValue;
     }
     return out;
   }
@@ -3203,21 +4182,28 @@ var FetchOptionsCodec = {
   }
 };
 var FetchTitleParamsCodec = {
-  dataWords: 0,
+  dataWords: 1,
   pointerCount: 7,
   write(s, v, caps) {
     s.setText(0, v.pluginDataDir ?? "");
     s.setText(1, v.accountId ?? "");
     s.setText(2, v.titleId ?? "");
-    s.setText(3, v.cacheDir ?? "");
     if (v.credentials !== void 0) {
-      s.setData(4, v.credentials ?? EMPTY_BYTES);
+      s.setData(3, v.credentials ?? EMPTY_BYTES);
     }
     if (v.sourceConfig != null) {
-      ExtensibleConfigCodec.write(s.initStruct(5, 1, 2), v.sourceConfig, caps);
+      ExtensibleConfigCodec.write(s.initStruct(4, 1, 2), v.sourceConfig, caps);
     }
     if (v.fetch != null) {
-      FetchOptionsCodec.write(s.initStruct(6, 1, 4), v.fetch, caps);
+      FetchOptionsCodec.write(s.initStruct(5, 1, 4), v.fetch, caps);
+    }
+    s.setBool(0, v.refreshKeptElsewhere ?? false);
+    {
+      const list = v.resume ?? [];
+      const items = s.initStructList(6, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        FetchResumeCodec.write(items[i], list[i], caps);
+      }
     }
   },
   read(s, caps) {
@@ -3225,51 +4211,38 @@ var FetchTitleParamsCodec = {
       pluginDataDir: s.getText(0),
       accountId: s.getText(1),
       titleId: s.getText(2),
-      cacheDir: s.getText(3),
-      sourceConfig: ExtensibleConfigCodec.read(s.getStruct(5, 1, 2), caps),
-      fetch: FetchOptionsCodec.read(s.getStruct(6, 1, 4), caps)
+      sourceConfig: ExtensibleConfigCodec.read(s.getStruct(4, 1, 2), caps),
+      fetch: FetchOptionsCodec.read(s.getStruct(5, 1, 4), caps),
+      refreshKeptElsewhere: s.getBool(0),
+      resume: s.getStructList(6, 1, 2).map((item) => FetchResumeCodec.read(item, caps))
     };
-    const credentialsValue = s.getData(4);
+    const credentialsValue = s.getData(3);
     if (!(credentialsValue.length === 0)) {
       out.credentials = credentialsValue;
     }
     return out;
   }
 };
-var FetchedFileCodec = {
-  dataWords: 2,
-  pointerCount: 3,
+var FetchResumeCodec = {
+  dataWords: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     void caps;
-    s.setText(0, v.path ?? "");
-    s.setUint16(0, ord(FETCHED_FILE_ROLES, v.role ?? FETCHED_FILE_ROLES[0], "FetchedFileRole"));
-    if (v.contentType !== void 0) {
-      s.setText(1, v.contentType ?? "");
-    }
-    if (v.title !== void 0) {
-      s.setText(2, v.title ?? "");
-    }
-    if (v.durationMs !== void 0) {
-      s.setUint64(1, BigInt(v.durationMs ?? 0));
+    s.setText(0, v.key ?? "");
+    s.setUint64(0, BigInt(v.offset ?? 0));
+    if (v.validator !== void 0) {
+      s.setText(1, v.validator ?? "");
     }
   },
   read(s, caps) {
     void caps;
     const out = {
-      path: s.getText(0),
-      role: fromOrd(FETCHED_FILE_ROLES, s.getUint16(0), "FetchedFileRole")
+      key: s.getText(0),
+      offset: Number(s.getUint64(0))
     };
-    const contentTypeValue = s.getText(1);
-    if (!(contentTypeValue === "")) {
-      out.contentType = contentTypeValue;
-    }
-    const titleValue = s.getText(2);
-    if (!(titleValue === "")) {
-      out.title = titleValue;
-    }
-    const durationMsValue = Number(s.getUint64(1));
-    if (!(durationMsValue === 0)) {
-      out.durationMs = durationMsValue;
+    const validatorValue = s.getText(1);
+    if (!(validatorValue === "")) {
+      out.validator = validatorValue;
     }
     return out;
   }
@@ -3288,84 +4261,6 @@ var ChapterMarkerCodec = {
       title: s.getText(0),
       startMs: Number(s.getUint64(0))
     };
-  }
-};
-var PlainFetchCodec = {
-  dataWords: 1,
-  pointerCount: 4,
-  write(s, v, caps) {
-    s.setUint16(0, ord(MEDIA_KINDS, v.mediaKind ?? MEDIA_KINDS[0], "MediaKind"));
-    {
-      const list = v.files ?? [];
-      const items = s.initStructList(0, list.length, 2, 3);
-      for (let i = 0; i < items.length; i++) {
-        FetchedFileCodec.write(items[i], list[i], caps);
-      }
-    }
-    {
-      const list = v.chapters ?? [];
-      const items = s.initStructList(1, list.length, 1, 1);
-      for (let i = 0; i < items.length; i++) {
-        ChapterMarkerCodec.write(items[i], list[i], caps);
-      }
-    }
-    if (v.pdfUrl !== void 0) {
-      s.setText(2, v.pdfUrl ?? "");
-    }
-    if (v.refreshedCredentials !== void 0) {
-      s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
-    }
-    s.setUint16(1, ord(CHAPTER_KINDS, v.chapterKind ?? CHAPTER_KINDS[0], "ChapterKind"));
-  },
-  read(s, caps) {
-    const out = {
-      mediaKind: fromOrd(MEDIA_KINDS, s.getUint16(0), "MediaKind"),
-      files: s.getStructList(0, 2, 3).map((item) => FetchedFileCodec.read(item, caps)),
-      chapters: s.getStructList(1, 1, 1).map((item) => ChapterMarkerCodec.read(item, caps)),
-      chapterKind: fromOrd(CHAPTER_KINDS, s.getUint16(1), "ChapterKind")
-    };
-    const pdfUrlValue = s.getText(2);
-    if (!(pdfUrlValue === "")) {
-      out.pdfUrl = pdfUrlValue;
-    }
-    const refreshedCredentialsValue = s.getData(3);
-    if (!(refreshedCredentialsValue.length === 0)) {
-      out.refreshedCredentials = refreshedCredentialsValue;
-    }
-    return out;
-  }
-};
-var FetchTitleReplyCodec = {
-  dataWords: 1,
-  pointerCount: 1,
-  write(s, v, caps) {
-    switch (v.kind) {
-      case "ok":
-        s.setUint16(0, 0);
-        if (v.value != null) {
-          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
-        }
-        break;
-      case "err":
-        s.setUint16(0, 1);
-        if (v.value != null) {
-          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
-        }
-        break;
-      default:
-        throw unknownUnion("FetchTitleReply", v.kind);
-    }
-  },
-  read(s, caps) {
-    const disc = s.getUint16(0);
-    switch (disc) {
-      case 0:
-        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
-      case 1:
-        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
-      default:
-        throw unknownUnion("FetchTitleReply", disc);
-    }
   }
 };
 var SourceAccountsCodec = {
@@ -3661,8 +4556,12 @@ var CatalogHitCodec = {
     if (v.publishedAt !== void 0) {
       s.setText(8, v.publishedAt ?? "");
     }
-    if (v.categories !== void 0) {
-      s.setText(9, v.categories ?? "");
+    {
+      const list = v.genres ?? [];
+      const items = s.initStructList(9, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelCodec.write(items[i], list[i], caps);
+      }
     }
     if (v.language !== void 0) {
       s.setText(10, v.language ?? "");
@@ -3723,6 +4622,7 @@ var CatalogHitCodec = {
       productId: s.getText(0),
       title: s.getText(1),
       origin: s.getText(4),
+      genres: s.getStructList(9, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(16), "Abridgement"),
       workKind: fromOrd(WORK_KINDS, s.getUint16(17), "WorkKind"),
       expressionKind: fromOrd(EXPRESSION_KINDS, s.getUint16(18), "ExpressionKind"),
@@ -3759,10 +4659,6 @@ var CatalogHitCodec = {
     const publishedAtValue = s.getText(8);
     if (!(publishedAtValue === "")) {
       out.publishedAt = publishedAtValue;
-    }
-    const categoriesValue = s.getText(9);
-    if (!(categoriesValue === "")) {
-      out.categories = categoriesValue;
     }
     const languageValue = s.getText(10);
     if (!(languageValue === "")) {
@@ -4164,7 +5060,7 @@ var QualityOfferCodec = {
   }
 };
 var QualityOffersParamsCodec = {
-  dataWords: 0,
+  dataWords: 1,
   pointerCount: 5,
   write(s, v, caps) {
     s.setText(0, v.accountId ?? "");
@@ -4178,13 +5074,15 @@ var QualityOffersParamsCodec = {
     if (v.fetch != null) {
       FetchOptionsCodec.write(s.initStruct(4, 1, 4), v.fetch, caps);
     }
+    s.setBool(0, v.refreshKeptElsewhere ?? false);
   },
   read(s, caps) {
     const out = {
       accountId: s.getText(0),
       sourceConfig: ExtensibleConfigCodec.read(s.getStruct(2, 1, 2), caps),
       titleIds: s.getTextList(3),
-      fetch: FetchOptionsCodec.read(s.getStruct(4, 1, 4), caps)
+      fetch: FetchOptionsCodec.read(s.getStruct(4, 1, 4), caps),
+      refreshKeptElsewhere: s.getBool(0)
     };
     const credentialsValue = s.getData(1);
     if (!(credentialsValue.length === 0)) {
@@ -4837,8 +5735,12 @@ var MetadataRecordCodec = {
     if (v.publishedAt !== void 0) {
       s.setText(6, v.publishedAt ?? "");
     }
-    if (v.categories !== void 0) {
-      s.setText(7, v.categories ?? "");
+    {
+      const list = v.genres ?? [];
+      const items = s.initStructList(7, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        GenreLabelCodec.write(items[i], list[i], caps);
+      }
     }
     if (v.language !== void 0) {
       s.setText(8, v.language ?? "");
@@ -4878,6 +5780,7 @@ var MetadataRecordCodec = {
   read(s, caps) {
     const out = {
       title: s.getText(0),
+      genres: s.getStructList(7, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(2), "Abridgement"),
       workKind: fromOrd(WORK_KINDS, s.getUint16(3), "WorkKind"),
       expressionKind: fromOrd(EXPRESSION_KINDS, s.getUint16(4), "ExpressionKind"),
@@ -4913,10 +5816,6 @@ var MetadataRecordCodec = {
     const publishedAtValue = s.getText(6);
     if (!(publishedAtValue === "")) {
       out.publishedAt = publishedAtValue;
-    }
-    const categoriesValue = s.getText(7);
-    if (!(categoriesValue === "")) {
-      out.categories = categoriesValue;
     }
     const languageValue = s.getText(8);
     if (!(languageValue === "")) {
@@ -5169,6 +6068,9 @@ var DownloadResultCodec = {
     if (v.age !== void 0) {
       s.setText(8, v.age ?? "");
     }
+    if (v.status !== void 0) {
+      s.setUint16(1, v.status ?? 0);
+    }
   },
   read(s, caps) {
     void caps;
@@ -5208,6 +6110,10 @@ var DownloadResultCodec = {
     const ageValue = s.getText(8);
     if (!(ageValue === "")) {
       out.age = ageValue;
+    }
+    const statusValue = s.getUint16(1);
+    if (!(statusValue === 0)) {
+      out.status = statusValue;
     }
     return out;
   }
@@ -6489,6 +7395,85 @@ var ProvisionReplyCodec = {
     }
   }
 };
+var RefreshCredentialsParamsCodec = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.accountId ?? "");
+    s.setData(1, v.credentials ?? EMPTY_BYTES);
+    if (v.sourceConfig != null) {
+      ExtensibleConfigCodec.write(s.initStruct(2, 1, 2), v.sourceConfig, caps);
+    }
+    s.setUint64(0, BigInt(v.refreshWithinMs ?? 0));
+  },
+  read(s, caps) {
+    return {
+      accountId: s.getText(0),
+      credentials: s.getData(1),
+      sourceConfig: ExtensibleConfigCodec.read(s.getStruct(2, 1, 2), caps),
+      refreshWithinMs: Number(s.getUint64(0))
+    };
+  }
+};
+var RefreshCredentialsResultCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.refreshedCredentials !== void 0) {
+      s.setData(0, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+    if (v.validUntilUnixMs !== void 0) {
+      s.setUint64(0, BigInt(v.validUntilUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {};
+    const refreshedCredentialsValue = s.getData(0);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    const validUntilUnixMsValue = Number(s.getUint64(0));
+    if (!(validUntilUnixMsValue === 0)) {
+      out.validUntilUnixMs = validUntilUnixMsValue;
+    }
+    return out;
+  }
+};
+var RefreshCredentialsReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          RefreshCredentialsResultCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("RefreshCredentialsReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: RefreshCredentialsResultCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("RefreshCredentialsReply", disc);
+    }
+  }
+};
 var DeprovisionRequestCodec = {
   dataWords: 0,
   pointerCount: 1,
@@ -6529,6 +7514,143 @@ var EventAckParamsCodec = {
     return {
       externalUserIds: s.getTextList(0)
     };
+  }
+};
+var FetchedStreamCodec = {
+  dataWords: 4,
+  pointerCount: 5,
+  write(s, v, caps) {
+    s.setText(0, v.key ?? "");
+    s.setUint16(0, ord(FETCHED_FILE_ROLES, v.role ?? FETCHED_FILE_ROLES[0], "FetchedFileRole"));
+    if (v.contentType !== void 0) {
+      s.setText(1, v.contentType ?? "");
+    }
+    if (v.title !== void 0) {
+      s.setText(2, v.title ?? "");
+    }
+    if (v.durationMs !== void 0) {
+      s.setUint64(1, BigInt(v.durationMs ?? 0));
+    }
+    if (v.size !== void 0) {
+      s.setUint64(2, BigInt(v.size ?? 0));
+    }
+    s.setUint64(3, BigInt(v.startOffset ?? 0));
+    if (v.body != null) {
+      s.setCap(3, caps.exportCap(v.body));
+    }
+    if (v.validator !== void 0) {
+      s.setText(4, v.validator ?? "");
+    }
+  },
+  read(s, caps) {
+    const out = {
+      key: s.getText(0),
+      role: fromOrd(FETCHED_FILE_ROLES, s.getUint16(0), "FetchedFileRole"),
+      startOffset: Number(s.getUint64(3))
+    };
+    const contentTypeValue = s.getText(1);
+    if (!(contentTypeValue === "")) {
+      out.contentType = contentTypeValue;
+    }
+    const titleValue = s.getText(2);
+    if (!(titleValue === "")) {
+      out.title = titleValue;
+    }
+    const durationMsValue = Number(s.getUint64(1));
+    if (!(durationMsValue === 0)) {
+      out.durationMs = durationMsValue;
+    }
+    const sizeValue = Number(s.getUint64(2));
+    if (!(sizeValue === 0)) {
+      out.size = sizeValue;
+    }
+    const bodyValue = caps.importCap(s.getCapIndex(3));
+    if (!(bodyValue == null)) {
+      out.body = bodyValue;
+    }
+    const validatorValue = s.getText(4);
+    if (!(validatorValue === "")) {
+      out.validator = validatorValue;
+    }
+    return out;
+  }
+};
+var PlainFetchCodec = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    s.setUint16(0, ord(MEDIA_KINDS, v.mediaKind ?? MEDIA_KINDS[0], "MediaKind"));
+    {
+      const list = v.files ?? [];
+      const items = s.initStructList(0, list.length, 4, 5);
+      for (let i = 0; i < items.length; i++) {
+        FetchedStreamCodec.write(items[i], list[i], caps);
+      }
+    }
+    {
+      const list = v.chapters ?? [];
+      const items = s.initStructList(1, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        ChapterMarkerCodec.write(items[i], list[i], caps);
+      }
+    }
+    if (v.pdfUrl !== void 0) {
+      s.setText(2, v.pdfUrl ?? "");
+    }
+    if (v.refreshedCredentials !== void 0) {
+      s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+    s.setUint16(1, ord(CHAPTER_KINDS, v.chapterKind ?? CHAPTER_KINDS[0], "ChapterKind"));
+  },
+  read(s, caps) {
+    const out = {
+      mediaKind: fromOrd(MEDIA_KINDS, s.getUint16(0), "MediaKind"),
+      files: s.getStructList(0, 4, 5).map((item) => FetchedStreamCodec.read(item, caps)),
+      chapters: s.getStructList(1, 1, 1).map((item) => ChapterMarkerCodec.read(item, caps)),
+      chapterKind: fromOrd(CHAPTER_KINDS, s.getUint16(1), "ChapterKind")
+    };
+    const pdfUrlValue = s.getText(2);
+    if (!(pdfUrlValue === "")) {
+      out.pdfUrl = pdfUrlValue;
+    }
+    const refreshedCredentialsValue = s.getData(3);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    return out;
+  }
+};
+var FetchTitleReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("FetchTitleReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("FetchTitleReply", disc);
+    }
   }
 };
 var DbValueCodec = {
@@ -8387,12 +9509,12 @@ var ContentSourceFetchTitleParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      FetchTitleParamsCodec.write(s.initStruct(0, 0, 7), v.params, caps);
+      FetchTitleParamsCodec.write(s.initStruct(0, 1, 7), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: FetchTitleParamsCodec.read(s.getStruct(0, 0, 7), caps)
+      params: FetchTitleParamsCodec.read(s.getStruct(0, 1, 7), caps)
     };
   }
 };
@@ -8751,12 +9873,12 @@ var ContentSourceQualityOffersParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      QualityOffersParamsCodec.write(s.initStruct(0, 0, 5), v.params, caps);
+      QualityOffersParamsCodec.write(s.initStruct(0, 1, 5), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: QualityOffersParamsCodec.read(s.getStruct(0, 0, 5), caps)
+      params: QualityOffersParamsCodec.read(s.getStruct(0, 1, 5), caps)
     };
   }
 };
@@ -8771,6 +9893,34 @@ var ContentSourceQualityOffersResultsCodec = {
   read(s, caps) {
     return {
       result: QualityOffersReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceRefreshCredentialsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      RefreshCredentialsParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: RefreshCredentialsParamsCodec.read(s.getStruct(0, 1, 3), caps)
+    };
+  }
+};
+var ContentSourceRefreshCredentialsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      RefreshCredentialsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: RefreshCredentialsReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -9966,11 +11116,11 @@ var PluginWorkerDatabaseMigrationsResultsCodec = {
 // dist/db-value.js
 var KINDS = /* @__PURE__ */ new Set(["null", "boolean", "int64", "float64", "text", "bytes"]);
 var TYPES = new Set(DB_TYPES);
-function requirePortableText(text) {
-  if (text.includes("\0")) {
+function requirePortableText(text2) {
+  if (text2.includes("\0")) {
     throw new Error("BookclerkSQL TEXT cannot contain U+0000 (use BYTES/BLOB for binary)");
   }
-  return text;
+  return text2;
 }
 var I64_MIN = -0x8000000000000000n;
 var I64_MAX = 0x7fffffffffffffffn;
@@ -10849,14 +11999,14 @@ var WriteChunksError = class extends PluginError {
 };
 async function writeChunksOperationId(key, offset) {
   const bytes = new TextEncoder().encode(`bookclerk-write-chunks\0${key}\0${String(offset)}`);
-  let hex;
+  let hex2;
   if (globalThis.crypto?.subtle) {
-    hex = hexBytes(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes)));
+    hex2 = hexBytes(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes)));
   } else {
     const { createHash } = await import("node:crypto");
-    hex = createHash("sha256").update(bytes).digest("hex");
+    hex2 = createHash("sha256").update(bytes).digest("hex");
   }
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  return `${hex2.slice(0, 8)}-${hex2.slice(8, 12)}-${hex2.slice(12, 16)}-${hex2.slice(16, 20)}-${hex2.slice(20, 32)}`;
 }
 function encodeExecuteRequest(request) {
   if (request.statements.length === 0) {
@@ -11832,7 +12982,27 @@ var METHODS = {
   ContentSource: {
     login: withParams("storefront", "login", ContentSourceLoginParamsCodec, ContentSourceLoginResultsCodec, okPass),
     scan: withParams("storefront", "scan", ContentSourceScanParamsCodec, ContentSourceScanResultsCodec, okPass),
-    fetchTitle: withParams("storefront", "fetchTitle", ContentSourceFetchTitleParamsCodec, ContentSourceFetchTitleResultsCodec, okPass),
+    fetchTitle: spec({
+      params: ContentSourceFetchTitleParamsCodec,
+      results: ContentSourceFetchTitleResultsCodec,
+      stub: "storefront",
+      call: async (s, p, cx) => {
+        const marked = await named(s, cx.host.bindContext(cx.ctx), "fetchTitle", [
+          p.params
+        ]);
+        const opener = {};
+        return adoptFetchReply(
+          marked,
+          // The storefront settles the open: its failure arrives as data, with
+          // its code and details, and is thrown again here.
+          async (id) => openedFetchBody(await named(s, opener, "openFetchStream", [id])),
+          async (ids) => {
+            await named(s, opener, "releaseFetchStreams", [ids]);
+          }
+        );
+      },
+      ok: okPass
+    }),
     listAccounts: withoutParams("storefront", "listAccounts", ContentSourceListAccountsParamsCodec, ContentSourceListAccountsResultsCodec, (value) => okValue({ accounts: asList(value) })),
     loginStart: withParams("storefront", "loginStart", ContentSourceLoginStartParamsCodec, ContentSourceLoginStartResultsCodec, okPass),
     loginComplete: withParams("storefront", "loginComplete", ContentSourceLoginCompleteParamsCodec, ContentSourceLoginCompleteResultsCodec, okPass),
@@ -11847,7 +13017,8 @@ var METHODS = {
     diagnose: withoutParams("storefront", "diagnose", ContentSourceDiagnoseParamsCodec, ContentSourceDiagnoseResultsCodec, okLines),
     catalogDetail: withParams("storefront", "catalogDetail", ContentSourceCatalogDetailParamsCodec, ContentSourceCatalogDetailResultsCodec, (value) => okValue({ found: value != null, hit: value ?? void 0 })),
     revokeAccount: withParams("storefront", "revokeAccount", ContentSourceRevokeAccountParamsCodec, ContentSourceRevokeAccountResultsCodec, okEmpty),
-    qualityOffers: withParams("storefront", "qualityOffers", ContentSourceQualityOffersParamsCodec, ContentSourceQualityOffersResultsCodec, okPass)
+    qualityOffers: withParams("storefront", "qualityOffers", ContentSourceQualityOffersParamsCodec, ContentSourceQualityOffersResultsCodec, okPass),
+    refreshCredentials: withParams("storefront", "refreshCredentials", ContentSourceRefreshCredentialsParamsCodec, ContentSourceRefreshCredentialsResultsCodec, okPass)
   },
   Destination: {
     head: spec({
@@ -12203,6 +13374,10 @@ function requestCapTable(caps, host, stop) {
 function replyCapTable(caps) {
   return {
     exportCap(value) {
+      if (value instanceof FetchStreamRef) {
+        caps.push({ kind: "fetchStream", id: value.id });
+        return caps.length - 1;
+      }
       if (typeof value !== "string" || !value) {
         throw PluginError.fromWire("internal", "reply capability is not an isolate object id");
       }
@@ -12268,8 +13443,8 @@ function resolveStub(entry, host) {
   return stub;
 }
 async function dispatchInvoke(iface, method, context, caps, target, body, host) {
-  const table = Object.hasOwn(METHODS, iface) ? METHODS[iface] : void 0;
-  const entry = table && Object.hasOwn(table, method) ? table[method] : void 0;
+  const table2 = Object.hasOwn(METHODS, iface) ? METHODS[iface] : void 0;
+  const entry = table2 && Object.hasOwn(table2, method) ? table2[method] : void 0;
   if (!entry) {
     throw new InvokeError(400, "invalid_params", `unknown /invoke method ${iface}.${method}`);
   }
@@ -12370,10 +13545,10 @@ function toBase64(bytes) {
     bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
-function fromBase64(text) {
-  if (typeof text !== "string" || text === "")
+function fromBase64(text2) {
+  if (typeof text2 !== "string" || text2 === "")
     return new Uint8Array();
-  const bin = atob(text);
+  const bin = atob(text2);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++)
     out[i] = bin.charCodeAt(i);
@@ -12406,16 +13581,16 @@ function socketMessageData(frame2) {
 function encodeAttachment(value) {
   if (value === null || value === void 0)
     return new Uint8Array();
-  let text;
+  let text2;
   try {
-    text = JSON.stringify(value);
+    text2 = JSON.stringify(value);
   } catch (err) {
     throw PluginError.fromWire("invalid_params", `socket attachment is not JSON: ${String(err)}`);
   }
-  if (text === void 0) {
+  if (text2 === void 0) {
     throw PluginError.fromWire("invalid_params", "socket attachment is not JSON");
   }
-  const bytes = new TextEncoder().encode(text);
+  const bytes = new TextEncoder().encode(text2);
   if (bytes.byteLength > MAX_SOCKET_ATTACHMENT_BYTES) {
     throw PluginError.fromWire("payload_too_large", `socket attachment of ${bytes.byteLength} bytes exceeds ${MAX_SOCKET_ATTACHMENT_BYTES}`);
   }
@@ -12424,11 +13599,11 @@ function encodeAttachment(value) {
 function decodeAttachment(bytes) {
   if (bytes.byteLength === 0)
     return null;
-  const text = new TextDecoder().decode(bytes);
+  const text2 = new TextDecoder().decode(bytes);
   try {
-    return JSON.parse(text);
+    return JSON.parse(text2);
   } catch {
-    return text;
+    return text2;
   }
 }
 async function call(transport, op, body) {
@@ -12556,10 +13731,10 @@ function requestHeaders(headers) {
   });
   return out;
 }
-function bytesOf(text) {
-  if (typeof text !== "string" || !text)
+function bytesOf(text2) {
+  if (typeof text2 !== "string" || !text2)
     return new Uint8Array();
-  const binary = atob(text);
+  const binary = atob(text2);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++)
     out[i] = binary.charCodeAt(i);
@@ -12707,10 +13882,10 @@ async function readOriginResponse(body) {
   });
   return { ...head, body: out };
 }
-function parseResponseHead(text) {
+function parseResponseHead(text2) {
   let value;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(text2);
   } catch {
     throw PluginError.fromWire("internal", "origin response head is not JSON");
   }
@@ -12798,11 +13973,11 @@ function messageOf(err) {
 // dist/webhooks.js
 var DEFAULT_WEBHOOK_PULL_BATCH = 10;
 function checkWebhookName(name) {
-  const text = String(name ?? "");
-  if (text.length === 0 || text.length > MAX_WEBHOOK_NAME_BYTES || !/^[a-z0-9][a-z0-9-]*$/.test(text)) {
+  const text2 = String(name ?? "");
+  if (text2.length === 0 || text2.length > MAX_WEBHOOK_NAME_BYTES || !/^[a-z0-9][a-z0-9-]*$/.test(text2)) {
     throw PluginError.fromWire("invalid_params", "malformed webhook name");
   }
-  return text;
+  return text2;
 }
 function checkLeases(leases) {
   const list = Array.isArray(leases) ? leases.map(String) : [];
@@ -12816,10 +13991,10 @@ function checkLeases(leases) {
   }
   return list;
 }
-function fromBase642(text) {
-  if (typeof text !== "string" || text === "")
+function fromBase642(text2) {
+  if (typeof text2 !== "string" || text2 === "")
     return new Uint8Array();
-  const bin = atob(text);
+  const bin = atob(text2);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++)
     out[i] = bin.charCodeAt(i);
@@ -13199,28 +14374,28 @@ function decodeExtensibleConfig(cfg) {
     return {};
   const record = cfg;
   const payload = record.payload;
-  let text = "";
+  let text2 = "";
   if (payload instanceof Uint8Array) {
-    text = new TextDecoder().decode(payload);
+    text2 = new TextDecoder().decode(payload);
   } else if (payload instanceof ArrayBuffer) {
-    text = new TextDecoder().decode(new Uint8Array(payload));
+    text2 = new TextDecoder().decode(new Uint8Array(payload));
   } else if (typeof payload === "string") {
-    text = payload;
+    text2 = payload;
   } else if (payload && typeof payload === "object" && !("schemaVersion" in record)) {
     return payload;
   }
   const mediaType = String(record.mediaType ?? "");
-  if (!text.trim())
+  if (!text2.trim())
     return {};
   if (mediaType === "" || /json/i.test(mediaType)) {
     try {
-      const parsed = JSON.parse(text);
+      const parsed = JSON.parse(text2);
       return parsed === null || typeof parsed !== "object" ? {} : parsed;
     } catch {
       return {};
     }
   }
-  return { mediaType, text };
+  return { mediaType, text: text2 };
 }
 function jsonPayload(value) {
   return {
@@ -13344,11 +14519,11 @@ function unixMs(value) {
 function checkpointText(checkpoint) {
   if (checkpoint === void 0 || checkpoint === null)
     return "";
-  const text = typeof checkpoint === "string" ? checkpoint : JSON.stringify(checkpoint);
-  if (utf8Bytes2(text) > MAX_CHECKPOINT_BYTES) {
-    throw PluginError.fromWire("payload_too_large", `checkpoint is ${utf8Bytes2(text)} bytes; exceeds maxCheckpointBytes (${MAX_CHECKPOINT_BYTES})`);
+  const text2 = typeof checkpoint === "string" ? checkpoint : JSON.stringify(checkpoint);
+  if (utf8Bytes2(text2) > MAX_CHECKPOINT_BYTES) {
+    throw PluginError.fromWire("payload_too_large", `checkpoint is ${utf8Bytes2(text2)} bytes; exceeds maxCheckpointBytes (${MAX_CHECKPOINT_BYTES})`);
   }
-  return text;
+  return text2;
 }
 var EventMessage = class {
   #result = null;
@@ -14022,11 +15197,37 @@ var STOREFRONT_METHODS = Object.freeze([
   "catalogDetail",
   "revokeAccount",
   "qualityOffers",
+  "refreshCredentials",
   "diagnose",
   "health"
 ]);
 var StorefrontEntrypoint = class extends NamedEntrypoint {
   static bookclerkMethods = STOREFRONT_METHODS;
+  /**
+   * Adapter dispatch with the streamed fetch hand-off: a `fetchTitle` reply's
+   * bodies stay in this isolate behind markers, and `openFetchStream` opens
+   * one when the host reads that file; `releaseFetchStreams` drops the ones
+   * the host let go of unopened.
+   *
+   * @param context - Granted bindings for this invocation.
+   * @param method - Method name from the static allowlist, `openFetchStream`
+   *   or `releaseFetchStreams`.
+   * @param args - Method arguments.
+   * @returns Method result.
+   * @internal
+   */
+  async bookclerkInvoke(context, method, ...args) {
+    if (method === "openFetchStream") {
+      return settleOpenFetchStream(String(args[0] ?? ""));
+    }
+    if (method === "releaseFetchStreams") {
+      const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
+      releaseFetchStreams(ids);
+      return null;
+    }
+    const result = await super.bookclerkInvoke(context, method, ...args);
+    return method === "fetchTitle" ? prepareFetchReply(result) : result;
+  }
   /**
    * Password or one-shot OAuth login. The host seals
    * `LoginResult.credentials` into `encrypted_secrets`.
@@ -14055,10 +15256,15 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
     return Promise.reject(unsupported("scan"));
   }
   /**
-   * Fetches one title into `params.cacheDir` and returns plain media paths.
+   * Fetches one title and returns its plain (DRM-free) files with streamed
+   * bodies, the way a Worker returns a `Response`. The host drains each body
+   * into its own cache, one file at a time, in list order; a body given as a
+   * function is called only when the host reads that file. On a retry,
+   * `params.resume` says how much of each file the host already holds (see
+   * `resumableBody`).
    *
-   * @param _params - Title identifiers, credentials, fetch options.
-   * @returns Plain media parts plus metadata.
+   * @param _params - Title identifiers, credentials, fetch options, resume offsets.
+   * @returns The files plus chapters and other metadata.
    */
   fetchTitle(_params) {
     return Promise.reject(unsupported("fetchTitle"));
@@ -14202,6 +15408,20 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   qualityOffers(_params) {
     return Promise.reject(unsupported("qualityOffers"));
+  }
+  /**
+   * Refresh one account's sign-in now when its access token expires within
+   * `refreshWithinMs`, and say until when it is good. The install that keeps
+   * a single-keeper account calls this ahead of expiry so the libraries it
+   * shares the account with get the new sign-in before the old one lapses.
+   * It must not license or download anything. The default rejects as
+   * unsupported.
+   *
+   * @param _params - Account, its credentials, settings and the refresh window.
+   * @returns The refreshed credentials (empty when nothing changed) and their expiry.
+   */
+  refreshCredentials(_params) {
+    return Promise.reject(unsupported("refreshCredentials"));
   }
   /**
    * Operator-facing diagnostic lines.
@@ -15093,8 +16313,8 @@ var GrantedAi = class {
     if (typeof model !== "string" || !model) {
       throw PluginError.fromWire("invalid_params", "run requires a model name");
     }
-    const text = input?.text;
-    const list = typeof text === "string" ? [text] : text;
+    const text2 = input?.text;
+    const list = typeof text2 === "string" ? [text2] : text2;
     if (!Array.isArray(list) || list.some((t) => typeof t !== "string")) {
       throw PluginError.fromWire("invalid_params", "run requires input.text as a string or strings");
     }
@@ -15376,11 +16596,11 @@ function checkKvKey(key) {
   }
   return key;
 }
-function parseKvMetadata(text) {
-  if (typeof text !== "string" || text === "")
+function parseKvMetadata(text2) {
+  if (typeof text2 !== "string" || text2 === "")
     return null;
   try {
-    return JSON.parse(text);
+    return JSON.parse(text2);
   } catch {
     return null;
   }
@@ -15389,10 +16609,10 @@ function decodeKvValue(bytes, type) {
   if (type === "arrayBuffer") {
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   }
-  const text = new TextDecoder().decode(bytes);
+  const text2 = new TextDecoder().decode(bytes);
   if (type === "json")
-    return JSON.parse(text);
-  return text;
+    return JSON.parse(text2);
+  return text2;
 }
 var GrantedKv = class {
   #granted;
@@ -15756,10 +16976,10 @@ function errFrame(err) {
 }
 async function grantedDatabaseBody(resp, method = "execute") {
   if (!resp.ok) {
-    const text = await resp.text().catch(() => "");
-    const message = `database grant: ${resp.status} ${text}`.trim();
+    const text2 = await resp.text().catch(() => "");
+    const message = `database grant: ${resp.status} ${text2}`.trim();
     if (resp.status === 413) {
-      const limit = parseLimitExceeded(text);
+      const limit = parseLimitExceeded(text2);
       throw limit === void 0 ? PluginError.fromWire("limit_exceeded", message) : new PluginError("limit_exceeded", message, { ...limit });
     }
     if (resp.status === 404 || resp.status === 405) {
@@ -15802,8 +17022,8 @@ function bytesToBase64(bytes) {
     bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
-function base64ToBytes(text) {
-  const bin = atob(text);
+function base64ToBytes(text2) {
+  const bin = atob(text2);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++)
     out[i] = bin.charCodeAt(i);
@@ -15844,11 +17064,11 @@ function toBridgeJson(value) {
   }
   return out;
 }
-function parseHeaderJson(text, name) {
-  if (text === null || text === void 0 || text === "")
+function parseHeaderJson(text2, name) {
+  if (text2 === null || text2 === void 0 || text2 === "")
     return void 0;
   try {
-    return JSON.parse(String(text));
+    return JSON.parse(String(text2));
   } catch (err) {
     throw new InvokeError(400, "invalid_params", `${name} header is not JSON: ${errorMessage(err)}`);
   }
@@ -16141,6 +17361,26 @@ function createInvocationAdapter() {
       }
     }
     /**
+     * `GET /fetch/stream` route: opens one file body a `fetchTitle` reply
+     * handed back. Each id opens once.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     * @returns The body stream, or the failure as data: a thrown error
+     *   loses its code and details on the RPC hop to the bridge.
+     */
+    async openFetchStream(id) {
+      return settleOpenFetchStream(String(id ?? ""));
+    }
+    /**
+     * `DELETE /fetch/stream` route: the host let go of one file body
+     * without opening it, so it is dropped here and in the storefront.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     */
+    async releaseFetchStream(id) {
+      await releaseFetchStream(String(id ?? ""));
+    }
+    /**
      * `/source/open` route → `storage.get`.
      *
      * @param ctx - Granted context.
@@ -16394,12 +17634,12 @@ function shouldSkipRemainingGuestWork(results, total, guestHash) {
 function guestReplayPayload(reply) {
   const statements = reply.statements.map(statementJson).join(",");
   const t = reply.timing;
-  const text = `{"operation_id":${JSON.stringify(reply.operationId)},"statements":[${statements}],"timing":{"attemptElapsedUs":${uint(t.attemptElapsedUs)},"dbExecutionUs":${uint(t.dbExecutionUs)},"dbTimingSource":${JSON.stringify(t.dbTimingSource)}}}`;
-  const bytes = new TextEncoder().encode(text).byteLength;
+  const text2 = `{"operation_id":${JSON.stringify(reply.operationId)},"statements":[${statements}],"timing":{"attemptElapsedUs":${uint(t.attemptElapsedUs)},"dbExecutionUs":${uint(t.dbExecutionUs)},"dbTimingSource":${JSON.stringify(t.dbTimingSource)}}}`;
+  const bytes = new TextEncoder().encode(text2).byteLength;
   if (bytes > GUEST_REPLAY_PAYLOAD_MAX_BYTES) {
     throw PluginError.fromWire("internal", `guest replay payload is ${bytes} bytes; max is ${GUEST_REPLAY_PAYLOAD_MAX_BYTES}`);
   }
-  return text;
+  return text2;
 }
 function encodeExecuteStream(reply, frameTargetBytes = STREAM_FRAME_TARGET_BYTES, maxBytes = Number.POSITIVE_INFINITY) {
   const parts = [];
@@ -16577,6 +17817,1132 @@ async function scanPage(params, fetchStorePage) {
   return reply;
 }
 
+// dist/scan-delta.js
+var SCAN_STATE_BINDING = "SCAN_STATE";
+var SCAN_DELTA_RETENTION_SECONDS = 21 * 24 * 60 * 60;
+var LAYOUT = "hd1";
+var FINGERPRINT_DOMAIN = "bookclerk-scan-delta-fingerprint-v1\0";
+var GENERATION_DOMAIN = "bookclerk-scan-delta-generation-v1\0";
+var KEY_DOMAIN = "bookclerk-scan-delta-key-v1\0";
+var UTF83 = new TextEncoder();
+function scanDeltaMigrations() {
+  return [
+    {
+      id: "scan-delta-v1",
+      operations: [
+        "CREATE TABLE IF NOT EXISTS scan_delta_titles (account TEXT NOT NULL, generation TEXT NOT NULL, page TEXT NOT NULL, product_id TEXT NOT NULL, fingerprint INTEGER NOT NULL, PRIMARY KEY (account, generation, product_id))",
+        "CREATE INDEX IF NOT EXISTS scan_delta_titles_page ON scan_delta_titles (account, generation, page, product_id)",
+        "CREATE TABLE IF NOT EXISTS scan_delta_passes (account TEXT NOT NULL, generation TEXT NOT NULL, finished INTEGER NOT NULL, touched_at INTEGER NOT NULL, PRIMARY KEY (account, generation))",
+        "CREATE INDEX IF NOT EXISTS scan_delta_passes_touched ON scan_delta_passes (touched_at)"
+      ].map((value) => ({ kind: "schema", value }))
+    }
+  ];
+}
+function scanDeltaMigrationsFor(binding) {
+  return binding === SCAN_STATE_BINDING ? scanDeltaMigrations() : [];
+}
+var ScanDelta = class _ScanDelta {
+  db;
+  account;
+  base;
+  generation;
+  /**
+   * @param db - The `SCAN_STATE` binding, or `undefined` when not granted.
+   * @param account - Hashed account column key (16 hex digits).
+   * @param base - Generation of the pass this one compares against, if any.
+   * @param generation - This pass's generation (32 hex digits).
+   */
+  constructor(db, account, base, generation) {
+    this.db = db;
+    this.account = account;
+    this.base = base;
+    this.generation = generation;
+  }
+  /**
+   * Opens the pass `params` names: records it on its first page and checks
+   * that its base pass finished.
+   *
+   * @param db - The `SCAN_STATE` binding, or `undefined` when not granted.
+   * @param params - The host's scan request.
+   * @returns The pass.
+   * @throws `PluginError` `invalid_cursor` when the sync token is not one this
+   * plugin can use (malformed, unfinished, expired, or issued while the
+   * binding was granted and it no longer is).
+   */
+  static async open(db, params) {
+    const base = params.syncToken === "" ? void 0 : parseScanDeltaToken(params.syncToken);
+    const delta = new _ScanDelta(db, await scanDeltaKey(UTF83.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
+    if (db === void 0) {
+      if (base !== void 0)
+        throw staleToken();
+      return delta;
+    }
+    if (params.cursor === "")
+      await delta.start(db);
+    if (base !== void 0) {
+      const row = await db.prepare("SELECT finished FROM scan_delta_passes WHERE account = ? AND generation = ?").bind(text(delta.account), text(base)).first();
+      if (!isFinished(row))
+        throw staleToken();
+    }
+    return delta;
+  }
+  /**
+   * Records one store page's titles and filters them to what changed.
+   *
+   * @param storeCursor - The store's own cursor for this page (`""` for the first).
+   * @param books - Every title the store listed on this page.
+   * @param last - True on the account's last store page.
+   * @returns The titles to send, and on the last page the removals and token.
+   * @throws `PluginError` `invalid_cursor` when another pass of the account
+   * started meanwhile and cleared this one.
+   */
+  async page(storeCursor, books, last) {
+    const db = this.db;
+    if (db === void 0)
+      return { books, removed: [], syncToken: "", complete: last };
+    const pageKey = await scanDeltaKey(UTF83.encode(storeCursor));
+    const inserts = [];
+    for (const book of books) {
+      inserts.push(db.prepare("INSERT OR IGNORE INTO scan_delta_titles (account, generation, page, product_id, fingerprint) VALUES (?, ?, ?, ?, ?)").bind(text(this.account), text(this.generation), text(pageKey), text(book.productId), int(await scanBookFingerprint(book))).asRun());
+    }
+    for await (const batch of db.chunk(inserts))
+      await db.batch(batch);
+    let sent = books;
+    if (this.base !== void 0) {
+      const changed = new Set(await readIds(db, "SELECT p.product_id AS product_id FROM scan_delta_titles p LEFT JOIN scan_delta_titles b ON b.account = p.account AND b.generation = ? AND b.product_id = p.product_id AND b.fingerprint = p.fingerprint WHERE p.account = ? AND p.generation = ? AND p.page = ? AND b.product_id IS NULL AND p.product_id > ? ORDER BY p.product_id LIMIT ?", [text(this.base), text(this.account), text(this.generation), text(pageKey)]));
+      sent = books.filter((book) => changed.has(book.productId));
+    }
+    const page = { books: sent, removed: [], syncToken: "", complete: false };
+    if (last)
+      await this.finish(db, page);
+    return page;
+  }
+  /**
+   * Drops the account's other passes and expired passes, then records this one.
+   *
+   * @param db - The scan-state binding.
+   */
+  async start(db) {
+    const now = nowSeconds();
+    const keep = text(this.base ?? "");
+    const expired = int(now - BigInt(SCAN_DELTA_RETENTION_SECONDS));
+    const statements = [
+      db.prepare("DELETE FROM scan_delta_titles WHERE account = ? AND generation <> ?").bind(text(this.account), keep).asRun(),
+      db.prepare("DELETE FROM scan_delta_passes WHERE account = ? AND generation <> ?").bind(text(this.account), keep).asRun(),
+      db.prepare("DELETE FROM scan_delta_titles WHERE generation IN (SELECT generation FROM scan_delta_passes WHERE touched_at < ?)").bind(expired).asRun(),
+      db.prepare("DELETE FROM scan_delta_passes WHERE touched_at < ?").bind(expired).asRun(),
+      db.prepare("INSERT OR IGNORE INTO scan_delta_passes (account, generation, finished, touched_at) VALUES (?, ?, 0, ?)").bind(text(this.account), text(this.generation), int(now)).asRun()
+    ];
+    for await (const batch of db.chunk(statements))
+      await db.batch(batch);
+  }
+  /**
+   * Works out the removals, marks the pass finished and issues its token.
+   *
+   * @param db - The scan-state binding.
+   * @param page - The last page's reply, completed in place.
+   */
+  async finish(db, page) {
+    page.complete = this.base === void 0;
+    const live = await db.prepare("SELECT finished FROM scan_delta_passes WHERE account = ? AND generation = ?").bind(text(this.account), text(this.generation)).first();
+    if (live === null)
+      throw clearedPass();
+    if (this.base !== void 0) {
+      page.removed = await readIds(db, "SELECT b.product_id AS product_id FROM scan_delta_titles b LEFT JOIN scan_delta_titles p ON p.account = b.account AND p.generation = ? AND p.product_id = b.product_id WHERE b.account = ? AND b.generation = ? AND p.product_id IS NULL AND b.product_id > ? ORDER BY b.product_id LIMIT ?", [text(this.generation), text(this.account), text(this.base)]);
+    }
+    const marked = await db.prepare("UPDATE scan_delta_passes SET finished = 1, touched_at = ? WHERE account = ? AND generation = ?").bind(int(nowSeconds()), text(this.account), text(this.generation)).run();
+    if (marked.meta.changes === 0)
+      throw clearedPass();
+    page.syncToken = `${LAYOUT}.${this.generation}`;
+  }
+};
+async function readKeyed(db, sql, binds, key) {
+  const caps = await db.limits();
+  const out = [];
+  if (streamsResults(caps)) {
+    const rows = db.prepare(sql).bind(...binds, text(""), int(BigInt("9223372036854775807"))).iterate();
+    for await (const row of rows)
+      out.push(row);
+    return out;
+  }
+  const maxPage = Math.max(1, caps.maxResultRows);
+  let pageSize = maxPage;
+  let after = "";
+  for (; ; ) {
+    let rows;
+    try {
+      const read = await db.prepare(sql).bind(...binds, text(after), int(BigInt(pageSize))).all();
+      rows = read.results ?? [];
+    } catch (err) {
+      if (err instanceof PluginError && err.limit?.limit === "maxResultBytes" && pageSize > 1) {
+        pageSize = Math.floor(pageSize / 2);
+        continue;
+      }
+      throw err;
+    }
+    for (const row of rows) {
+      const cell = row[key];
+      if (cell?.kind !== "text") {
+        throw new PluginError("internal", `keyed read row has no text ${key}`);
+      }
+      after = cell.value;
+      out.push(row);
+    }
+    if (rows.length < pageSize)
+      return out;
+    pageSize = Math.min(pageSize * 2, maxPage);
+  }
+}
+async function readIds(db, sql, binds) {
+  const rows = await readKeyed(db, sql, binds, "product_id");
+  return rows.map((row) => {
+    const cell = row["product_id"];
+    return cell?.kind === "text" ? cell.value : "";
+  });
+}
+function parseScanDeltaToken(token) {
+  const match = /^hd1\.([0-9a-f]{32})$/.exec(token);
+  if (match?.[1] === void 0)
+    throw staleToken();
+  return match[1];
+}
+async function scanDeltaGeneration(accountId, syncToken) {
+  const digest = await sha256(concat(UTF83.encode(GENERATION_DOMAIN), UTF83.encode(accountId), new Uint8Array([0]), UTF83.encode(syncToken)));
+  return hex(digest.subarray(0, 16));
+}
+async function scanDeltaKey(raw) {
+  const digest = await sha256(concat(UTF83.encode(KEY_DOMAIN), raw));
+  return hex(digest.subarray(0, 8));
+}
+async function scanBookFingerprint(book) {
+  const digest = await sha256(concat(UTF83.encode(FINGERPRINT_DOMAIN), UTF83.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
+  return new DataView(digest.buffer, digest.byteOffset, 8).getBigInt64(0, false);
+}
+async function sha256(bytes) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)));
+}
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+function hex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+function isFinished(row) {
+  if (row === null || "kind" in row)
+    return false;
+  const cell = row["finished"];
+  return cell?.kind === "int64" && cell.value === 1n;
+}
+function text(value) {
+  return { kind: "text", value };
+}
+function int(value) {
+  return { kind: "int64", value };
+}
+function nowSeconds() {
+  return BigInt(Math.floor(Date.now() / 1e3));
+}
+function clearedPass() {
+  return new PluginError("invalid_cursor", "another scan of this account replaced this one; start over");
+}
+function staleToken() {
+  return new PluginError("invalid_cursor", "scan sync token is not one this plugin can use");
+}
+
+// dist/html-entities.js
+var PACKED = '["AElig","Æ","AMP","&","Aacute","Á","Abreve","Ă","Acirc","Â","Acy","А","Afr","𝔄","Agrave","À","Alpha","Α","Amacr","Ā","And","⩓","Aogon","Ą","Aopf","𝔸","ApplyFunction","⁡","Aring","Å","Ascr","𝒜","Assign","≔","Atilde","Ã","Auml","Ä","Backslash","∖","Barv","⫧","Barwed","⌆","Bcy","Б","Because","∵","Bernoullis","ℬ","Beta","Β","Bfr","𝔅","Bopf","𝔹","Breve","˘","Bscr","ℬ","Bumpeq","≎","CHcy","Ч","COPY","©","Cacute","Ć","Cap","⋒","CapitalDifferentialD","ⅅ","Cayleys","ℭ","Ccaron","Č","Ccedil","Ç","Ccirc","Ĉ","Cconint","∰","Cdot","Ċ","Cedilla","¸","CenterDot","·","Cfr","ℭ","Chi","Χ","CircleDot","⊙","CircleMinus","⊖","CirclePlus","⊕","CircleTimes","⊗","ClockwiseContourIntegral","∲","CloseCurlyDoubleQuote","”","CloseCurlyQuote","’","Colon","∷","Colone","⩴","Congruent","≡","Conint","∯","ContourIntegral","∮","Copf","ℂ","Coproduct","∐","CounterClockwiseContourIntegral","∳","Cross","⨯","Cscr","𝒞","Cup","⋓","CupCap","≍","DD","ⅅ","DDotrahd","⤑","DJcy","Ђ","DScy","Ѕ","DZcy","Џ","Dagger","‡","Darr","↡","Dashv","⫤","Dcaron","Ď","Dcy","Д","Del","∇","Delta","Δ","Dfr","𝔇","DiacriticalAcute","´","DiacriticalDot","˙","DiacriticalDoubleAcute","˝","DiacriticalGrave","`","DiacriticalTilde","˜","Diamond","⋄","DifferentialD","ⅆ","Dopf","𝔻","Dot","¨","DotDot","⃜","DotEqual","≐","DoubleContourIntegral","∯","DoubleDot","¨","DoubleDownArrow","⇓","DoubleLeftArrow","⇐","DoubleLeftRightArrow","⇔","DoubleLeftTee","⫤","DoubleLongLeftArrow","⟸","DoubleLongLeftRightArrow","⟺","DoubleLongRightArrow","⟹","DoubleRightArrow","⇒","DoubleRightTee","⊨","DoubleUpArrow","⇑","DoubleUpDownArrow","⇕","DoubleVerticalBar","∥","DownArrow","↓","DownArrowBar","⤓","DownArrowUpArrow","⇵","DownBreve","̑","DownLeftRightVector","⥐","DownLeftTeeVector","⥞","DownLeftVector","↽","DownLeftVectorBar","⥖","DownRightTeeVector","⥟","DownRightVector","⇁","DownRightVectorBar","⥗","DownTee","⊤","DownTeeArrow","↧","Downarrow","⇓","Dscr","𝒟","Dstrok","Đ","ENG","Ŋ","ETH","Ð","Eacute","É","Ecaron","Ě","Ecirc","Ê","Ecy","Э","Edot","Ė","Efr","𝔈","Egrave","È","Element","∈","Emacr","Ē","EmptySmallSquare","◻","EmptyVerySmallSquare","▫","Eogon","Ę","Eopf","𝔼","Epsilon","Ε","Equal","⩵","EqualTilde","≂","Equilibrium","⇌","Escr","ℰ","Esim","⩳","Eta","Η","Euml","Ë","Exists","∃","ExponentialE","ⅇ","Fcy","Ф","Ffr","𝔉","FilledSmallSquare","◼","FilledVerySmallSquare","▪","Fopf","𝔽","ForAll","∀","Fouriertrf","ℱ","Fscr","ℱ","GJcy","Ѓ","GT",">","Gamma","Γ","Gammad","Ϝ","Gbreve","Ğ","Gcedil","Ģ","Gcirc","Ĝ","Gcy","Г","Gdot","Ġ","Gfr","𝔊","Gg","⋙","Gopf","𝔾","GreaterEqual","≥","GreaterEqualLess","⋛","GreaterFullEqual","≧","GreaterGreater","⪢","GreaterLess","≷","GreaterSlantEqual","⩾","GreaterTilde","≳","Gscr","𝒢","Gt","≫","HARDcy","Ъ","Hacek","ˇ","Hat","^","Hcirc","Ĥ","Hfr","ℌ","HilbertSpace","ℋ","Hopf","ℍ","HorizontalLine","─","Hscr","ℋ","Hstrok","Ħ","HumpDownHump","≎","HumpEqual","≏","IEcy","Е","IJlig","Ĳ","IOcy","Ё","Iacute","Í","Icirc","Î","Icy","И","Idot","İ","Ifr","ℑ","Igrave","Ì","Im","ℑ","Imacr","Ī","ImaginaryI","ⅈ","Implies","⇒","Int","∬","Integral","∫","Intersection","⋂","InvisibleComma","⁣","InvisibleTimes","⁢","Iogon","Į","Iopf","𝕀","Iota","Ι","Iscr","ℐ","Itilde","Ĩ","Iukcy","І","Iuml","Ï","Jcirc","Ĵ","Jcy","Й","Jfr","𝔍","Jopf","𝕁","Jscr","𝒥","Jsercy","Ј","Jukcy","Є","KHcy","Х","KJcy","Ќ","Kappa","Κ","Kcedil","Ķ","Kcy","К","Kfr","𝔎","Kopf","𝕂","Kscr","𝒦","LJcy","Љ","LT","<","Lacute","Ĺ","Lambda","Λ","Lang","⟪","Laplacetrf","ℒ","Larr","↞","Lcaron","Ľ","Lcedil","Ļ","Lcy","Л","LeftAngleBracket","⟨","LeftArrow","←","LeftArrowBar","⇤","LeftArrowRightArrow","⇆","LeftCeiling","⌈","LeftDoubleBracket","⟦","LeftDownTeeVector","⥡","LeftDownVector","⇃","LeftDownVectorBar","⥙","LeftFloor","⌊","LeftRightArrow","↔","LeftRightVector","⥎","LeftTee","⊣","LeftTeeArrow","↤","LeftTeeVector","⥚","LeftTriangle","⊲","LeftTriangleBar","⧏","LeftTriangleEqual","⊴","LeftUpDownVector","⥑","LeftUpTeeVector","⥠","LeftUpVector","↿","LeftUpVectorBar","⥘","LeftVector","↼","LeftVectorBar","⥒","Leftarrow","⇐","Leftrightarrow","⇔","LessEqualGreater","⋚","LessFullEqual","≦","LessGreater","≶","LessLess","⪡","LessSlantEqual","⩽","LessTilde","≲","Lfr","𝔏","Ll","⋘","Lleftarrow","⇚","Lmidot","Ŀ","LongLeftArrow","⟵","LongLeftRightArrow","⟷","LongRightArrow","⟶","Longleftarrow","⟸","Longleftrightarrow","⟺","Longrightarrow","⟹","Lopf","𝕃","LowerLeftArrow","↙","LowerRightArrow","↘","Lscr","ℒ","Lsh","↰","Lstrok","Ł","Lt","≪","Map","⤅","Mcy","М","MediumSpace"," ","Mellintrf","ℳ","Mfr","𝔐","MinusPlus","∓","Mopf","𝕄","Mscr","ℳ","Mu","Μ","NJcy","Њ","Nacute","Ń","Ncaron","Ň","Ncedil","Ņ","Ncy","Н","NegativeMediumSpace","​","NegativeThickSpace","​","NegativeThinSpace","​","NegativeVeryThinSpace","​","NestedGreaterGreater","≫","NestedLessLess","≪","NewLine","\\n","Nfr","𝔑","NoBreak","⁠","NonBreakingSpace"," ","Nopf","ℕ","Not","⫬","NotCongruent","≢","NotCupCap","≭","NotDoubleVerticalBar","∦","NotElement","∉","NotEqual","≠","NotEqualTilde","≂̸","NotExists","∄","NotGreater","≯","NotGreaterEqual","≱","NotGreaterFullEqual","≧̸","NotGreaterGreater","≫̸","NotGreaterLess","≹","NotGreaterSlantEqual","⩾̸","NotGreaterTilde","≵","NotHumpDownHump","≎̸","NotHumpEqual","≏̸","NotLeftTriangle","⋪","NotLeftTriangleBar","⧏̸","NotLeftTriangleEqual","⋬","NotLess","≮","NotLessEqual","≰","NotLessGreater","≸","NotLessLess","≪̸","NotLessSlantEqual","⩽̸","NotLessTilde","≴","NotNestedGreaterGreater","⪢̸","NotNestedLessLess","⪡̸","NotPrecedes","⊀","NotPrecedesEqual","⪯̸","NotPrecedesSlantEqual","⋠","NotReverseElement","∌","NotRightTriangle","⋫","NotRightTriangleBar","⧐̸","NotRightTriangleEqual","⋭","NotSquareSubset","⊏̸","NotSquareSubsetEqual","⋢","NotSquareSuperset","⊐̸","NotSquareSupersetEqual","⋣","NotSubset","⊂⃒","NotSubsetEqual","⊈","NotSucceeds","⊁","NotSucceedsEqual","⪰̸","NotSucceedsSlantEqual","⋡","NotSucceedsTilde","≿̸","NotSuperset","⊃⃒","NotSupersetEqual","⊉","NotTilde","≁","NotTildeEqual","≄","NotTildeFullEqual","≇","NotTildeTilde","≉","NotVerticalBar","∤","Nscr","𝒩","Ntilde","Ñ","Nu","Ν","OElig","Œ","Oacute","Ó","Ocirc","Ô","Ocy","О","Odblac","Ő","Ofr","𝔒","Ograve","Ò","Omacr","Ō","Omega","Ω","Omicron","Ο","Oopf","𝕆","OpenCurlyDoubleQuote","“","OpenCurlyQuote","‘","Or","⩔","Oscr","𝒪","Oslash","Ø","Otilde","Õ","Otimes","⨷","Ouml","Ö","OverBar","‾","OverBrace","⏞","OverBracket","⎴","OverParenthesis","⏜","PartialD","∂","Pcy","П","Pfr","𝔓","Phi","Φ","Pi","Π","PlusMinus","±","Poincareplane","ℌ","Popf","ℙ","Pr","⪻","Precedes","≺","PrecedesEqual","⪯","PrecedesSlantEqual","≼","PrecedesTilde","≾","Prime","″","Product","∏","Proportion","∷","Proportional","∝","Pscr","𝒫","Psi","Ψ","QUOT","\\"","Qfr","𝔔","Qopf","ℚ","Qscr","𝒬","RBarr","⤐","REG","®","Racute","Ŕ","Rang","⟫","Rarr","↠","Rarrtl","⤖","Rcaron","Ř","Rcedil","Ŗ","Rcy","Р","Re","ℜ","ReverseElement","∋","ReverseEquilibrium","⇋","ReverseUpEquilibrium","⥯","Rfr","ℜ","Rho","Ρ","RightAngleBracket","⟩","RightArrow","→","RightArrowBar","⇥","RightArrowLeftArrow","⇄","RightCeiling","⌉","RightDoubleBracket","⟧","RightDownTeeVector","⥝","RightDownVector","⇂","RightDownVectorBar","⥕","RightFloor","⌋","RightTee","⊢","RightTeeArrow","↦","RightTeeVector","⥛","RightTriangle","⊳","RightTriangleBar","⧐","RightTriangleEqual","⊵","RightUpDownVector","⥏","RightUpTeeVector","⥜","RightUpVector","↾","RightUpVectorBar","⥔","RightVector","⇀","RightVectorBar","⥓","Rightarrow","⇒","Ropf","ℝ","RoundImplies","⥰","Rrightarrow","⇛","Rscr","ℛ","Rsh","↱","RuleDelayed","⧴","SHCHcy","Щ","SHcy","Ш","SOFTcy","Ь","Sacute","Ś","Sc","⪼","Scaron","Š","Scedil","Ş","Scirc","Ŝ","Scy","С","Sfr","𝔖","ShortDownArrow","↓","ShortLeftArrow","←","ShortRightArrow","→","ShortUpArrow","↑","Sigma","Σ","SmallCircle","∘","Sopf","𝕊","Sqrt","√","Square","□","SquareIntersection","⊓","SquareSubset","⊏","SquareSubsetEqual","⊑","SquareSuperset","⊐","SquareSupersetEqual","⊒","SquareUnion","⊔","Sscr","𝒮","Star","⋆","Sub","⋐","Subset","⋐","SubsetEqual","⊆","Succeeds","≻","SucceedsEqual","⪰","SucceedsSlantEqual","≽","SucceedsTilde","≿","SuchThat","∋","Sum","∑","Sup","⋑","Superset","⊃","SupersetEqual","⊇","Supset","⋑","THORN","Þ","TRADE","™","TSHcy","Ћ","TScy","Ц","Tab","\\t","Tau","Τ","Tcaron","Ť","Tcedil","Ţ","Tcy","Т","Tfr","𝔗","Therefore","∴","Theta","Θ","ThickSpace","  ","ThinSpace"," ","Tilde","∼","TildeEqual","≃","TildeFullEqual","≅","TildeTilde","≈","Topf","𝕋","TripleDot","⃛","Tscr","𝒯","Tstrok","Ŧ","Uacute","Ú","Uarr","↟","Uarrocir","⥉","Ubrcy","Ў","Ubreve","Ŭ","Ucirc","Û","Ucy","У","Udblac","Ű","Ufr","𝔘","Ugrave","Ù","Umacr","Ū","UnderBar","_","UnderBrace","⏟","UnderBracket","⎵","UnderParenthesis","⏝","Union","⋃","UnionPlus","⊎","Uogon","Ų","Uopf","𝕌","UpArrow","↑","UpArrowBar","⤒","UpArrowDownArrow","⇅","UpDownArrow","↕","UpEquilibrium","⥮","UpTee","⊥","UpTeeArrow","↥","Uparrow","⇑","Updownarrow","⇕","UpperLeftArrow","↖","UpperRightArrow","↗","Upsi","ϒ","Upsilon","Υ","Uring","Ů","Uscr","𝒰","Utilde","Ũ","Uuml","Ü","VDash","⊫","Vbar","⫫","Vcy","В","Vdash","⊩","Vdashl","⫦","Vee","⋁","Verbar","‖","Vert","‖","VerticalBar","∣","VerticalLine","|","VerticalSeparator","❘","VerticalTilde","≀","VeryThinSpace"," ","Vfr","𝔙","Vopf","𝕍","Vscr","𝒱","Vvdash","⊪","Wcirc","Ŵ","Wedge","⋀","Wfr","𝔚","Wopf","𝕎","Wscr","𝒲","Xfr","𝔛","Xi","Ξ","Xopf","𝕏","Xscr","𝒳","YAcy","Я","YIcy","Ї","YUcy","Ю","Yacute","Ý","Ycirc","Ŷ","Ycy","Ы","Yfr","𝔜","Yopf","𝕐","Yscr","𝒴","Yuml","Ÿ","ZHcy","Ж","Zacute","Ź","Zcaron","Ž","Zcy","З","Zdot","Ż","ZeroWidthSpace","​","Zeta","Ζ","Zfr","ℨ","Zopf","ℤ","Zscr","𝒵","aacute","á","abreve","ă","ac","∾","acE","∾̳","acd","∿","acirc","â","acute","´","acy","а","aelig","æ","af","⁡","afr","𝔞","agrave","à","alefsym","ℵ","aleph","ℵ","alpha","α","amacr","ā","amalg","⨿","amp","&","and","∧","andand","⩕","andd","⩜","andslope","⩘","andv","⩚","ang","∠","ange","⦤","angle","∠","angmsd","∡","angmsdaa","⦨","angmsdab","⦩","angmsdac","⦪","angmsdad","⦫","angmsdae","⦬","angmsdaf","⦭","angmsdag","⦮","angmsdah","⦯","angrt","∟","angrtvb","⊾","angrtvbd","⦝","angsph","∢","angst","Å","angzarr","⍼","aogon","ą","aopf","𝕒","ap","≈","apE","⩰","apacir","⩯","ape","≊","apid","≋","apos","\'","approx","≈","approxeq","≊","aring","å","ascr","𝒶","ast","*","asymp","≈","asympeq","≍","atilde","ã","auml","ä","awconint","∳","awint","⨑","bNot","⫭","backcong","≌","backepsilon","϶","backprime","‵","backsim","∽","backsimeq","⋍","barvee","⊽","barwed","⌅","barwedge","⌅","bbrk","⎵","bbrktbrk","⎶","bcong","≌","bcy","б","bdquo","„","becaus","∵","because","∵","bemptyv","⦰","bepsi","϶","bernou","ℬ","beta","β","beth","ℶ","between","≬","bfr","𝔟","bigcap","⋂","bigcirc","◯","bigcup","⋃","bigodot","⨀","bigoplus","⨁","bigotimes","⨂","bigsqcup","⨆","bigstar","★","bigtriangledown","▽","bigtriangleup","△","biguplus","⨄","bigvee","⋁","bigwedge","⋀","bkarow","⤍","blacklozenge","⧫","blacksquare","▪","blacktriangle","▴","blacktriangledown","▾","blacktriangleleft","◂","blacktriangleright","▸","blank","␣","blk12","▒","blk14","░","blk34","▓","block","█","bne","=⃥","bnequiv","≡⃥","bnot","⌐","bopf","𝕓","bot","⊥","bottom","⊥","bowtie","⋈","boxDL","╗","boxDR","╔","boxDl","╖","boxDr","╓","boxH","═","boxHD","╦","boxHU","╩","boxHd","╤","boxHu","╧","boxUL","╝","boxUR","╚","boxUl","╜","boxUr","╙","boxV","║","boxVH","╬","boxVL","╣","boxVR","╠","boxVh","╫","boxVl","╢","boxVr","╟","boxbox","⧉","boxdL","╕","boxdR","╒","boxdl","┐","boxdr","┌","boxh","─","boxhD","╥","boxhU","╨","boxhd","┬","boxhu","┴","boxminus","⊟","boxplus","⊞","boxtimes","⊠","boxuL","╛","boxuR","╘","boxul","┘","boxur","└","boxv","│","boxvH","╪","boxvL","╡","boxvR","╞","boxvh","┼","boxvl","┤","boxvr","├","bprime","‵","breve","˘","brvbar","¦","bscr","𝒷","bsemi","⁏","bsim","∽","bsime","⋍","bsol","\\\\","bsolb","⧅","bsolhsub","⟈","bull","•","bullet","•","bump","≎","bumpE","⪮","bumpe","≏","bumpeq","≏","cacute","ć","cap","∩","capand","⩄","capbrcup","⩉","capcap","⩋","capcup","⩇","capdot","⩀","caps","∩︀","caret","⁁","caron","ˇ","ccaps","⩍","ccaron","č","ccedil","ç","ccirc","ĉ","ccups","⩌","ccupssm","⩐","cdot","ċ","cedil","¸","cemptyv","⦲","cent","¢","centerdot","·","cfr","𝔠","chcy","ч","check","✓","checkmark","✓","chi","χ","cir","○","cirE","⧃","circ","ˆ","circeq","≗","circlearrowleft","↺","circlearrowright","↻","circledR","®","circledS","Ⓢ","circledast","⊛","circledcirc","⊚","circleddash","⊝","cire","≗","cirfnint","⨐","cirmid","⫯","cirscir","⧂","clubs","♣","clubsuit","♣","colon",":","colone","≔","coloneq","≔","comma",",","commat","@","comp","∁","compfn","∘","complement","∁","complexes","ℂ","cong","≅","congdot","⩭","conint","∮","copf","𝕔","coprod","∐","copy","©","copysr","℗","crarr","↵","cross","✗","cscr","𝒸","csub","⫏","csube","⫑","csup","⫐","csupe","⫒","ctdot","⋯","cudarrl","⤸","cudarrr","⤵","cuepr","⋞","cuesc","⋟","cularr","↶","cularrp","⤽","cup","∪","cupbrcap","⩈","cupcap","⩆","cupcup","⩊","cupdot","⊍","cupor","⩅","cups","∪︀","curarr","↷","curarrm","⤼","curlyeqprec","⋞","curlyeqsucc","⋟","curlyvee","⋎","curlywedge","⋏","curren","¤","curvearrowleft","↶","curvearrowright","↷","cuvee","⋎","cuwed","⋏","cwconint","∲","cwint","∱","cylcty","⌭","dArr","⇓","dHar","⥥","dagger","†","daleth","ℸ","darr","↓","dash","‐","dashv","⊣","dbkarow","⤏","dblac","˝","dcaron","ď","dcy","д","dd","ⅆ","ddagger","‡","ddarr","⇊","ddotseq","⩷","deg","°","delta","δ","demptyv","⦱","dfisht","⥿","dfr","𝔡","dharl","⇃","dharr","⇂","diam","⋄","diamond","⋄","diamondsuit","♦","diams","♦","die","¨","digamma","ϝ","disin","⋲","div","÷","divide","÷","divideontimes","⋇","divonx","⋇","djcy","ђ","dlcorn","⌞","dlcrop","⌍","dollar","$","dopf","𝕕","dot","˙","doteq","≐","doteqdot","≑","dotminus","∸","dotplus","∔","dotsquare","⊡","doublebarwedge","⌆","downarrow","↓","downdownarrows","⇊","downharpoonleft","⇃","downharpoonright","⇂","drbkarow","⤐","drcorn","⌟","drcrop","⌌","dscr","𝒹","dscy","ѕ","dsol","⧶","dstrok","đ","dtdot","⋱","dtri","▿","dtrif","▾","duarr","⇵","duhar","⥯","dwangle","⦦","dzcy","џ","dzigrarr","⟿","eDDot","⩷","eDot","≑","eacute","é","easter","⩮","ecaron","ě","ecir","≖","ecirc","ê","ecolon","≕","ecy","э","edot","ė","ee","ⅇ","efDot","≒","efr","𝔢","eg","⪚","egrave","è","egs","⪖","egsdot","⪘","el","⪙","elinters","⏧","ell","ℓ","els","⪕","elsdot","⪗","emacr","ē","empty","∅","emptyset","∅","emptyv","∅","emsp"," ","emsp13"," ","emsp14"," ","eng","ŋ","ensp"," ","eogon","ę","eopf","𝕖","epar","⋕","eparsl","⧣","eplus","⩱","epsi","ε","epsilon","ε","epsiv","ϵ","eqcirc","≖","eqcolon","≕","eqsim","≂","eqslantgtr","⪖","eqslantless","⪕","equals","=","equest","≟","equiv","≡","equivDD","⩸","eqvparsl","⧥","erDot","≓","erarr","⥱","escr","ℯ","esdot","≐","esim","≂","eta","η","eth","ð","euml","ë","euro","€","excl","!","exist","∃","expectation","ℰ","exponentiale","ⅇ","fallingdotseq","≒","fcy","ф","female","♀","ffilig","ﬃ","fflig","ﬀ","ffllig","ﬄ","ffr","𝔣","filig","ﬁ","fjlig","fj","flat","♭","fllig","ﬂ","fltns","▱","fnof","ƒ","fopf","𝕗","forall","∀","fork","⋔","forkv","⫙","fpartint","⨍","frac12","½","frac13","⅓","frac14","¼","frac15","⅕","frac16","⅙","frac18","⅛","frac23","⅔","frac25","⅖","frac34","¾","frac35","⅗","frac38","⅜","frac45","⅘","frac56","⅚","frac58","⅝","frac78","⅞","frasl","⁄","frown","⌢","fscr","𝒻","gE","≧","gEl","⪌","gacute","ǵ","gamma","γ","gammad","ϝ","gap","⪆","gbreve","ğ","gcirc","ĝ","gcy","г","gdot","ġ","ge","≥","gel","⋛","geq","≥","geqq","≧","geqslant","⩾","ges","⩾","gescc","⪩","gesdot","⪀","gesdoto","⪂","gesdotol","⪄","gesl","⋛︀","gesles","⪔","gfr","𝔤","gg","≫","ggg","⋙","gimel","ℷ","gjcy","ѓ","gl","≷","glE","⪒","gla","⪥","glj","⪤","gnE","≩","gnap","⪊","gnapprox","⪊","gne","⪈","gneq","⪈","gneqq","≩","gnsim","⋧","gopf","𝕘","grave","`","gscr","ℊ","gsim","≳","gsime","⪎","gsiml","⪐","gt",">","gtcc","⪧","gtcir","⩺","gtdot","⋗","gtlPar","⦕","gtquest","⩼","gtrapprox","⪆","gtrarr","⥸","gtrdot","⋗","gtreqless","⋛","gtreqqless","⪌","gtrless","≷","gtrsim","≳","gvertneqq","≩︀","gvnE","≩︀","hArr","⇔","hairsp"," ","half","½","hamilt","ℋ","hardcy","ъ","harr","↔","harrcir","⥈","harrw","↭","hbar","ℏ","hcirc","ĥ","hearts","♥","heartsuit","♥","hellip","…","hercon","⊹","hfr","𝔥","hksearow","⤥","hkswarow","⤦","hoarr","⇿","homtht","∻","hookleftarrow","↩","hookrightarrow","↪","hopf","𝕙","horbar","―","hscr","𝒽","hslash","ℏ","hstrok","ħ","hybull","⁃","hyphen","‐","iacute","í","ic","⁣","icirc","î","icy","и","iecy","е","iexcl","¡","iff","⇔","ifr","𝔦","igrave","ì","ii","ⅈ","iiiint","⨌","iiint","∭","iinfin","⧜","iiota","℩","ijlig","ĳ","imacr","ī","image","ℑ","imagline","ℐ","imagpart","ℑ","imath","ı","imof","⊷","imped","Ƶ","in","∈","incare","℅","infin","∞","infintie","⧝","inodot","ı","int","∫","intcal","⊺","integers","ℤ","intercal","⊺","intlarhk","⨗","intprod","⨼","iocy","ё","iogon","į","iopf","𝕚","iota","ι","iprod","⨼","iquest","¿","iscr","𝒾","isin","∈","isinE","⋹","isindot","⋵","isins","⋴","isinsv","⋳","isinv","∈","it","⁢","itilde","ĩ","iukcy","і","iuml","ï","jcirc","ĵ","jcy","й","jfr","𝔧","jmath","ȷ","jopf","𝕛","jscr","𝒿","jsercy","ј","jukcy","є","kappa","κ","kappav","ϰ","kcedil","ķ","kcy","к","kfr","𝔨","kgreen","ĸ","khcy","х","kjcy","ќ","kopf","𝕜","kscr","𝓀","lAarr","⇚","lArr","⇐","lAtail","⤛","lBarr","⤎","lE","≦","lEg","⪋","lHar","⥢","lacute","ĺ","laemptyv","⦴","lagran","ℒ","lambda","λ","lang","⟨","langd","⦑","langle","⟨","lap","⪅","laquo","«","larr","←","larrb","⇤","larrbfs","⤟","larrfs","⤝","larrhk","↩","larrlp","↫","larrpl","⤹","larrsim","⥳","larrtl","↢","lat","⪫","latail","⤙","late","⪭","lates","⪭︀","lbarr","⤌","lbbrk","❲","lbrace","{","lbrack","[","lbrke","⦋","lbrksld","⦏","lbrkslu","⦍","lcaron","ľ","lcedil","ļ","lceil","⌈","lcub","{","lcy","л","ldca","⤶","ldquo","“","ldquor","„","ldrdhar","⥧","ldrushar","⥋","ldsh","↲","le","≤","leftarrow","←","leftarrowtail","↢","leftharpoondown","↽","leftharpoonup","↼","leftleftarrows","⇇","leftrightarrow","↔","leftrightarrows","⇆","leftrightharpoons","⇋","leftrightsquigarrow","↭","leftthreetimes","⋋","leg","⋚","leq","≤","leqq","≦","leqslant","⩽","les","⩽","lescc","⪨","lesdot","⩿","lesdoto","⪁","lesdotor","⪃","lesg","⋚︀","lesges","⪓","lessapprox","⪅","lessdot","⋖","lesseqgtr","⋚","lesseqqgtr","⪋","lessgtr","≶","lesssim","≲","lfisht","⥼","lfloor","⌊","lfr","𝔩","lg","≶","lgE","⪑","lhard","↽","lharu","↼","lharul","⥪","lhblk","▄","ljcy","љ","ll","≪","llarr","⇇","llcorner","⌞","llhard","⥫","lltri","◺","lmidot","ŀ","lmoust","⎰","lmoustache","⎰","lnE","≨","lnap","⪉","lnapprox","⪉","lne","⪇","lneq","⪇","lneqq","≨","lnsim","⋦","loang","⟬","loarr","⇽","lobrk","⟦","longleftarrow","⟵","longleftrightarrow","⟷","longmapsto","⟼","longrightarrow","⟶","looparrowleft","↫","looparrowright","↬","lopar","⦅","lopf","𝕝","loplus","⨭","lotimes","⨴","lowast","∗","lowbar","_","loz","◊","lozenge","◊","lozf","⧫","lpar","(","lparlt","⦓","lrarr","⇆","lrcorner","⌟","lrhar","⇋","lrhard","⥭","lrm","‎","lrtri","⊿","lsaquo","‹","lscr","𝓁","lsh","↰","lsim","≲","lsime","⪍","lsimg","⪏","lsqb","[","lsquo","‘","lsquor","‚","lstrok","ł","lt","<","ltcc","⪦","ltcir","⩹","ltdot","⋖","lthree","⋋","ltimes","⋉","ltlarr","⥶","ltquest","⩻","ltrPar","⦖","ltri","◃","ltrie","⊴","ltrif","◂","lurdshar","⥊","luruhar","⥦","lvertneqq","≨︀","lvnE","≨︀","mDDot","∺","macr","¯","male","♂","malt","✠","maltese","✠","map","↦","mapsto","↦","mapstodown","↧","mapstoleft","↤","mapstoup","↥","marker","▮","mcomma","⨩","mcy","м","mdash","—","measuredangle","∡","mfr","𝔪","mho","℧","micro","µ","mid","∣","midast","*","midcir","⫰","middot","·","minus","−","minusb","⊟","minusd","∸","minusdu","⨪","mlcp","⫛","mldr","…","mnplus","∓","models","⊧","mopf","𝕞","mp","∓","mscr","𝓂","mstpos","∾","mu","μ","multimap","⊸","mumap","⊸","nGg","⋙̸","nGt","≫⃒","nGtv","≫̸","nLeftarrow","⇍","nLeftrightarrow","⇎","nLl","⋘̸","nLt","≪⃒","nLtv","≪̸","nRightarrow","⇏","nVDash","⊯","nVdash","⊮","nabla","∇","nacute","ń","nang","∠⃒","nap","≉","napE","⩰̸","napid","≋̸","napos","ŉ","napprox","≉","natur","♮","natural","♮","naturals","ℕ","nbsp"," ","nbump","≎̸","nbumpe","≏̸","ncap","⩃","ncaron","ň","ncedil","ņ","ncong","≇","ncongdot","⩭̸","ncup","⩂","ncy","н","ndash","–","ne","≠","neArr","⇗","nearhk","⤤","nearr","↗","nearrow","↗","nedot","≐̸","nequiv","≢","nesear","⤨","nesim","≂̸","nexist","∄","nexists","∄","nfr","𝔫","ngE","≧̸","nge","≱","ngeq","≱","ngeqq","≧̸","ngeqslant","⩾̸","nges","⩾̸","ngsim","≵","ngt","≯","ngtr","≯","nhArr","⇎","nharr","↮","nhpar","⫲","ni","∋","nis","⋼","nisd","⋺","niv","∋","njcy","њ","nlArr","⇍","nlE","≦̸","nlarr","↚","nldr","‥","nle","≰","nleftarrow","↚","nleftrightarrow","↮","nleq","≰","nleqq","≦̸","nleqslant","⩽̸","nles","⩽̸","nless","≮","nlsim","≴","nlt","≮","nltri","⋪","nltrie","⋬","nmid","∤","nopf","𝕟","not","¬","notin","∉","notinE","⋹̸","notindot","⋵̸","notinva","∉","notinvb","⋷","notinvc","⋶","notni","∌","notniva","∌","notnivb","⋾","notnivc","⋽","npar","∦","nparallel","∦","nparsl","⫽⃥","npart","∂̸","npolint","⨔","npr","⊀","nprcue","⋠","npre","⪯̸","nprec","⊀","npreceq","⪯̸","nrArr","⇏","nrarr","↛","nrarrc","⤳̸","nrarrw","↝̸","nrightarrow","↛","nrtri","⋫","nrtrie","⋭","nsc","⊁","nsccue","⋡","nsce","⪰̸","nscr","𝓃","nshortmid","∤","nshortparallel","∦","nsim","≁","nsime","≄","nsimeq","≄","nsmid","∤","nspar","∦","nsqsube","⋢","nsqsupe","⋣","nsub","⊄","nsubE","⫅̸","nsube","⊈","nsubset","⊂⃒","nsubseteq","⊈","nsubseteqq","⫅̸","nsucc","⊁","nsucceq","⪰̸","nsup","⊅","nsupE","⫆̸","nsupe","⊉","nsupset","⊃⃒","nsupseteq","⊉","nsupseteqq","⫆̸","ntgl","≹","ntilde","ñ","ntlg","≸","ntriangleleft","⋪","ntrianglelefteq","⋬","ntriangleright","⋫","ntrianglerighteq","⋭","nu","ν","num","#","numero","№","numsp"," ","nvDash","⊭","nvHarr","⤄","nvap","≍⃒","nvdash","⊬","nvge","≥⃒","nvgt",">⃒","nvinfin","⧞","nvlArr","⤂","nvle","≤⃒","nvlt","<⃒","nvltrie","⊴⃒","nvrArr","⤃","nvrtrie","⊵⃒","nvsim","∼⃒","nwArr","⇖","nwarhk","⤣","nwarr","↖","nwarrow","↖","nwnear","⤧","oS","Ⓢ","oacute","ó","oast","⊛","ocir","⊚","ocirc","ô","ocy","о","odash","⊝","odblac","ő","odiv","⨸","odot","⊙","odsold","⦼","oelig","œ","ofcir","⦿","ofr","𝔬","ogon","˛","ograve","ò","ogt","⧁","ohbar","⦵","ohm","Ω","oint","∮","olarr","↺","olcir","⦾","olcross","⦻","oline","‾","olt","⧀","omacr","ō","omega","ω","omicron","ο","omid","⦶","ominus","⊖","oopf","𝕠","opar","⦷","operp","⦹","oplus","⊕","or","∨","orarr","↻","ord","⩝","order","ℴ","orderof","ℴ","ordf","ª","ordm","º","origof","⊶","oror","⩖","orslope","⩗","orv","⩛","oscr","ℴ","oslash","ø","osol","⊘","otilde","õ","otimes","⊗","otimesas","⨶","ouml","ö","ovbar","⌽","par","∥","para","¶","parallel","∥","parsim","⫳","parsl","⫽","part","∂","pcy","п","percnt","%","period",".","permil","‰","perp","⊥","pertenk","‱","pfr","𝔭","phi","φ","phiv","ϕ","phmmat","ℳ","phone","☎","pi","π","pitchfork","⋔","piv","ϖ","planck","ℏ","planckh","ℎ","plankv","ℏ","plus","+","plusacir","⨣","plusb","⊞","pluscir","⨢","plusdo","∔","plusdu","⨥","pluse","⩲","plusmn","±","plussim","⨦","plustwo","⨧","pm","±","pointint","⨕","popf","𝕡","pound","£","pr","≺","prE","⪳","prap","⪷","prcue","≼","pre","⪯","prec","≺","precapprox","⪷","preccurlyeq","≼","preceq","⪯","precnapprox","⪹","precneqq","⪵","precnsim","⋨","precsim","≾","prime","′","primes","ℙ","prnE","⪵","prnap","⪹","prnsim","⋨","prod","∏","profalar","⌮","profline","⌒","profsurf","⌓","prop","∝","propto","∝","prsim","≾","prurel","⊰","pscr","𝓅","psi","ψ","puncsp"," ","qfr","𝔮","qint","⨌","qopf","𝕢","qprime","⁗","qscr","𝓆","quaternions","ℍ","quatint","⨖","quest","?","questeq","≟","quot","\\"","rAarr","⇛","rArr","⇒","rAtail","⤜","rBarr","⤏","rHar","⥤","race","∽̱","racute","ŕ","radic","√","raemptyv","⦳","rang","⟩","rangd","⦒","range","⦥","rangle","⟩","raquo","»","rarr","→","rarrap","⥵","rarrb","⇥","rarrbfs","⤠","rarrc","⤳","rarrfs","⤞","rarrhk","↪","rarrlp","↬","rarrpl","⥅","rarrsim","⥴","rarrtl","↣","rarrw","↝","ratail","⤚","ratio","∶","rationals","ℚ","rbarr","⤍","rbbrk","❳","rbrace","}","rbrack","]","rbrke","⦌","rbrksld","⦎","rbrkslu","⦐","rcaron","ř","rcedil","ŗ","rceil","⌉","rcub","}","rcy","р","rdca","⤷","rdldhar","⥩","rdquo","”","rdquor","”","rdsh","↳","real","ℜ","realine","ℛ","realpart","ℜ","reals","ℝ","rect","▭","reg","®","rfisht","⥽","rfloor","⌋","rfr","𝔯","rhard","⇁","rharu","⇀","rharul","⥬","rho","ρ","rhov","ϱ","rightarrow","→","rightarrowtail","↣","rightharpoondown","⇁","rightharpoonup","⇀","rightleftarrows","⇄","rightleftharpoons","⇌","rightrightarrows","⇉","rightsquigarrow","↝","rightthreetimes","⋌","ring","˚","risingdotseq","≓","rlarr","⇄","rlhar","⇌","rlm","‏","rmoust","⎱","rmoustache","⎱","rnmid","⫮","roang","⟭","roarr","⇾","robrk","⟧","ropar","⦆","ropf","𝕣","roplus","⨮","rotimes","⨵","rpar",")","rpargt","⦔","rppolint","⨒","rrarr","⇉","rsaquo","›","rscr","𝓇","rsh","↱","rsqb","]","rsquo","’","rsquor","’","rthree","⋌","rtimes","⋊","rtri","▹","rtrie","⊵","rtrif","▸","rtriltri","⧎","ruluhar","⥨","rx","℞","sacute","ś","sbquo","‚","sc","≻","scE","⪴","scap","⪸","scaron","š","sccue","≽","sce","⪰","scedil","ş","scirc","ŝ","scnE","⪶","scnap","⪺","scnsim","⋩","scpolint","⨓","scsim","≿","scy","с","sdot","⋅","sdotb","⊡","sdote","⩦","seArr","⇘","searhk","⤥","searr","↘","searrow","↘","sect","§","semi",";","seswar","⤩","setminus","∖","setmn","∖","sext","✶","sfr","𝔰","sfrown","⌢","sharp","♯","shchcy","щ","shcy","ш","shortmid","∣","shortparallel","∥","shy","­","sigma","σ","sigmaf","ς","sigmav","ς","sim","∼","simdot","⩪","sime","≃","simeq","≃","simg","⪞","simgE","⪠","siml","⪝","simlE","⪟","simne","≆","simplus","⨤","simrarr","⥲","slarr","←","smallsetminus","∖","smashp","⨳","smeparsl","⧤","smid","∣","smile","⌣","smt","⪪","smte","⪬","smtes","⪬︀","softcy","ь","sol","/","solb","⧄","solbar","⌿","sopf","𝕤","spades","♠","spadesuit","♠","spar","∥","sqcap","⊓","sqcaps","⊓︀","sqcup","⊔","sqcups","⊔︀","sqsub","⊏","sqsube","⊑","sqsubset","⊏","sqsubseteq","⊑","sqsup","⊐","sqsupe","⊒","sqsupset","⊐","sqsupseteq","⊒","squ","□","square","□","squarf","▪","squf","▪","srarr","→","sscr","𝓈","ssetmn","∖","ssmile","⌣","sstarf","⋆","star","☆","starf","★","straightepsilon","ϵ","straightphi","ϕ","strns","¯","sub","⊂","subE","⫅","subdot","⪽","sube","⊆","subedot","⫃","submult","⫁","subnE","⫋","subne","⊊","subplus","⪿","subrarr","⥹","subset","⊂","subseteq","⊆","subseteqq","⫅","subsetneq","⊊","subsetneqq","⫋","subsim","⫇","subsub","⫕","subsup","⫓","succ","≻","succapprox","⪸","succcurlyeq","≽","succeq","⪰","succnapprox","⪺","succneqq","⪶","succnsim","⋩","succsim","≿","sum","∑","sung","♪","sup","⊃","sup1","¹","sup2","²","sup3","³","supE","⫆","supdot","⪾","supdsub","⫘","supe","⊇","supedot","⫄","suphsol","⟉","suphsub","⫗","suplarr","⥻","supmult","⫂","supnE","⫌","supne","⊋","supplus","⫀","supset","⊃","supseteq","⊇","supseteqq","⫆","supsetneq","⊋","supsetneqq","⫌","supsim","⫈","supsub","⫔","supsup","⫖","swArr","⇙","swarhk","⤦","swarr","↙","swarrow","↙","swnwar","⤪","szlig","ß","target","⌖","tau","τ","tbrk","⎴","tcaron","ť","tcedil","ţ","tcy","т","tdot","⃛","telrec","⌕","tfr","𝔱","there4","∴","therefore","∴","theta","θ","thetasym","ϑ","thetav","ϑ","thickapprox","≈","thicksim","∼","thinsp"," ","thkap","≈","thksim","∼","thorn","þ","tilde","˜","times","×","timesb","⊠","timesbar","⨱","timesd","⨰","tint","∭","toea","⤨","top","⊤","topbot","⌶","topcir","⫱","topf","𝕥","topfork","⫚","tosa","⤩","tprime","‴","trade","™","triangle","▵","triangledown","▿","triangleleft","◃","trianglelefteq","⊴","triangleq","≜","triangleright","▹","trianglerighteq","⊵","tridot","◬","trie","≜","triminus","⨺","triplus","⨹","trisb","⧍","tritime","⨻","trpezium","⏢","tscr","𝓉","tscy","ц","tshcy","ћ","tstrok","ŧ","twixt","≬","twoheadleftarrow","↞","twoheadrightarrow","↠","uArr","⇑","uHar","⥣","uacute","ú","uarr","↑","ubrcy","ў","ubreve","ŭ","ucirc","û","ucy","у","udarr","⇅","udblac","ű","udhar","⥮","ufisht","⥾","ufr","𝔲","ugrave","ù","uharl","↿","uharr","↾","uhblk","▀","ulcorn","⌜","ulcorner","⌜","ulcrop","⌏","ultri","◸","umacr","ū","uml","¨","uogon","ų","uopf","𝕦","uparrow","↑","updownarrow","↕","upharpoonleft","↿","upharpoonright","↾","uplus","⊎","upsi","υ","upsih","ϒ","upsilon","υ","upuparrows","⇈","urcorn","⌝","urcorner","⌝","urcrop","⌎","uring","ů","urtri","◹","uscr","𝓊","utdot","⋰","utilde","ũ","utri","▵","utrif","▴","uuarr","⇈","uuml","ü","uwangle","⦧","vArr","⇕","vBar","⫨","vBarv","⫩","vDash","⊨","vangrt","⦜","varepsilon","ϵ","varkappa","ϰ","varnothing","∅","varphi","ϕ","varpi","ϖ","varpropto","∝","varr","↕","varrho","ϱ","varsigma","ς","varsubsetneq","⊊︀","varsubsetneqq","⫋︀","varsupsetneq","⊋︀","varsupsetneqq","⫌︀","vartheta","ϑ","vartriangleleft","⊲","vartriangleright","⊳","vcy","в","vdash","⊢","vee","∨","veebar","⊻","veeeq","≚","vellip","⋮","verbar","|","vert","|","vfr","𝔳","vltri","⊲","vnsub","⊂⃒","vnsup","⊃⃒","vopf","𝕧","vprop","∝","vrtri","⊳","vscr","𝓋","vsubnE","⫋︀","vsubne","⊊︀","vsupnE","⫌︀","vsupne","⊋︀","vzigzag","⦚","wcirc","ŵ","wedbar","⩟","wedge","∧","wedgeq","≙","weierp","℘","wfr","𝔴","wopf","𝕨","wp","℘","wr","≀","wreath","≀","wscr","𝓌","xcap","⋂","xcirc","◯","xcup","⋃","xdtri","▽","xfr","𝔵","xhArr","⟺","xharr","⟷","xi","ξ","xlArr","⟸","xlarr","⟵","xmap","⟼","xnis","⋻","xodot","⨀","xopf","𝕩","xoplus","⨁","xotime","⨂","xrArr","⟹","xrarr","⟶","xscr","𝓍","xsqcup","⨆","xuplus","⨄","xutri","△","xvee","⋁","xwedge","⋀","yacute","ý","yacy","я","ycirc","ŷ","ycy","ы","yen","¥","yfr","𝔶","yicy","ї","yopf","𝕪","yscr","𝓎","yucy","ю","yuml","ÿ","zacute","ź","zcaron","ž","zcy","з","zdot","ż","zeetrf","ℨ","zeta","ζ","zfr","𝔷","zhcy","ж","zigrarr","⇝","zopf","𝕫","zscr","𝓏","zwj","‍","zwnj","‌"]';
+var table;
+function namedEntity(name) {
+  if (table === void 0) {
+    const flat = JSON.parse(PACKED);
+    const map = /* @__PURE__ */ new Map();
+    for (let i = 0; i + 1 < flat.length; i += 2)
+      map.set(flat[i] ?? "", flat[i + 1] ?? "");
+    table = map;
+  }
+  return table.get(name);
+}
+
+// dist/storefront.js
+var NAME_SEPARATOR = ", ";
+var NAME_SUFFIXES = /* @__PURE__ */ new Set([
+  "jr",
+  "jr.",
+  "sr",
+  "sr.",
+  "ii",
+  "iii",
+  "iv",
+  "phd",
+  "ph.d.",
+  "md",
+  "m.d.",
+  "esq",
+  "esq."
+]);
+var ENTITY = /&([^&;]*);/g;
+var WS = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+var WS_RUN = new RegExp(`[${WS}]+`, "u");
+var WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "gu");
+var WS_OR_CONTROL = new RegExp(`[${WS}\\p{Cc}]`, "u");
+var UTF84 = new TextEncoder();
+function decodeHtmlEntities(raw) {
+  if (!raw.includes("&"))
+    return raw;
+  return raw.replace(ENTITY, (whole, body) => decodeReference(body) ?? whole);
+}
+function decodeReference(body) {
+  if (body.startsWith("#x") || body.startsWith("#X")) {
+    const digits = body.slice(2);
+    return /^[0-9A-Fa-f]+$/.test(digits) ? character(parseInt(digits, 16)) : void 0;
+  }
+  if (body.startsWith("#")) {
+    const digits = body.slice(1);
+    return /^[0-9]+$/.test(digits) ? character(Number(digits)) : void 0;
+  }
+  return namedEntity(body);
+}
+function character(code) {
+  if (!Number.isSafeInteger(code) || code > 1114111)
+    return void 0;
+  if (code >= 55296 && code <= 57343)
+    return void 0;
+  if (code < 32 && code !== 9 && code !== 10 && code !== 12 && code !== 13) {
+    return void 0;
+  }
+  return String.fromCodePoint(code);
+}
+function splitDisplayNames(display) {
+  const text2 = decodeHtmlEntities(display).split(WS_RUN).filter(Boolean).join(" ");
+  const names = [];
+  for (const part of text2.split(/[,;&]/)) {
+    for (const raw of splitOnAnd(part)) {
+      const piece = trim(raw);
+      if (piece === "")
+        continue;
+      const last = names.length - 1;
+      if (last >= 0 && NAME_SUFFIXES.has(asciiLower(piece))) {
+        names[last] += NAME_SEPARATOR + piece;
+      } else {
+        names.push(piece);
+      }
+    }
+  }
+  return names;
+}
+function splitOnAnd(part) {
+  const lower = asciiLower(part);
+  const pieces = [];
+  let start = 0;
+  for (let at = lower.indexOf(" and "); at >= 0; at = lower.indexOf(" and ", start)) {
+    pieces.push(part.slice(start, at));
+    start = at + " and ".length;
+  }
+  pieces.push(part.slice(start));
+  return pieces;
+}
+function asciiLower(text2) {
+  return text2.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+function trim(text2) {
+  return text2.replace(WS_EDGES, "");
+}
+function credit(name, role) {
+  const trimmed = trim(name);
+  return trimmed === "" ? void 0 : { name: trimmed, role, level: "roleDefault" };
+}
+function creditsFromNames(names, role) {
+  const out = [];
+  for (const name of names) {
+    const made = credit(name, role);
+    if (made)
+      out.push(made);
+  }
+  return out;
+}
+function creditsFromDisplay(display, role) {
+  return display == null ? [] : creditsFromNames(splitDisplayNames(display), role);
+}
+function identifier(scheme, value, marketplace) {
+  const trimmed = trim(value);
+  if (trimmed === "")
+    return void 0;
+  const market = marketplace == null ? "" : trim(marketplace);
+  return market === "" ? { scheme, value: trimmed } : { scheme, value: trimmed, marketplace: market };
+}
+function normalizeIdentifier(scheme, raw) {
+  const value = trim(raw);
+  if (value === "")
+    return void 0;
+  let out;
+  switch (scheme) {
+    case "asin":
+      out = value.replace(/[a-z]/g, (c) => c.toUpperCase());
+      break;
+    case "isbn": {
+      const compact = value.replace(/[- ‐-―]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+      out = isbn10To13(compact) ?? compact;
+      break;
+    }
+    case "openLibraryEdition":
+    case "openLibraryWork":
+      out = value;
+      break;
+  }
+  return out === "" ? void 0 : out;
+}
+function isbn10To13(isbn10) {
+  if (!/^[0-9]{9}[0-9X]$/.test(isbn10))
+    return void 0;
+  let sum10 = 0;
+  for (let i = 0; i < 10; i++) {
+    const c = isbn10[i] ?? "";
+    sum10 += (10 - i) * (c === "X" ? 10 : Number(c));
+  }
+  if (sum10 % 11 !== 0)
+    return void 0;
+  const body = `978${isbn10.slice(0, 9)}`;
+  let sum13 = 0;
+  for (let i = 0; i < 12; i++)
+    sum13 += Number(body[i]) * (i % 2 === 0 ? 1 : 3);
+  return `${body}${(10 - sum13 % 10) % 10}`;
+}
+function seriesEntries(name, position) {
+  const series = name == null ? "" : trim(name);
+  if (series === "")
+    return [];
+  const place = position == null ? "" : trim(position);
+  return [place === "" ? { name: series } : { name: series, position: place }];
+}
+function sampleUrl(raw) {
+  const url = trim(raw);
+  if (!url.startsWith("https://"))
+    return void 0;
+  const host = url.slice("https://".length).split(/[/?#]/)[0] ?? "";
+  const clean = !WS_OR_CONTROL.test(url);
+  return clean && host !== "" ? url : void 0;
+}
+var LANGUAGE_NAMES = new Map([
+  ["en", "english eng"],
+  ["es", "spanish español espanol spa"],
+  ["fr", "french français francais fra fre"],
+  ["de", "german deutsch deu ger"],
+  ["it", "italian italiano ita"],
+  ["pt", "portuguese português portugues por"],
+  ["ja", "japanese 日本語 jpn"],
+  [
+    "zh",
+    "chinese 中文 chi zho mandarin cantonese chinese_simplified chinese_traditional simplified_chinese traditional_chinese"
+  ],
+  ["ko", "korean 한국어 kor"],
+  ["nl", "dutch nederlands nld dut"],
+  ["sv", "swedish svenska swe"],
+  ["da", "danish dansk dan"],
+  ["no", "norwegian norsk nor"],
+  ["fi", "finnish suomi fin"],
+  ["pl", "polish polski pol"],
+  ["ru", "russian русский rus"],
+  ["ar", "arabic العربية ara"],
+  ["hi", "hindi हिन्दी hin"],
+  ["tr", "turkish türkçe turkce tur"]
+].flatMap(([code, names]) => names.split(" ").map((name) => [name, code])));
+function normalizeLanguage(raw) {
+  const lower = asciiLower(trim(raw));
+  if (lower === "")
+    return void 0;
+  const primary = trim(lower.split(/[-_]/)[0] ?? "");
+  if (primary === "")
+    return void 0;
+  const named2 = LANGUAGE_NAMES.get(primary);
+  if (named2 !== void 0)
+    return named2;
+  const bytes = UTF84.encode(primary).length;
+  return bytes === 2 || bytes === 3 ? primary : void 0;
+}
+var DEFAULT_PREFERRED_LANGUAGE = "en";
+function languageRank(hitLanguage, preferred) {
+  const pref = normalizeLanguage(preferred) ?? DEFAULT_PREFERRED_LANGUAGE;
+  const code = hitLanguage == null ? void 0 : normalizeLanguage(hitLanguage);
+  if (code === void 0)
+    return 1;
+  return code === pref ? 0 : 2;
+}
+function abridgementFromFlag(isAbridged) {
+  if (isAbridged == null)
+    return "unknown";
+  return isAbridged ? "abridged" : "unabridged";
+}
+
+// dist/html.js
+var VOID = /* @__PURE__ */ new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "keygen",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr"
+]);
+var RAW_TEXT = /* @__PURE__ */ new Set([
+  "iframe",
+  "noembed",
+  "noframes",
+  "noscript",
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "xmp"
+]);
+var RCDATA = /* @__PURE__ */ new Set(["textarea", "title"]);
+var CLOSES_P = /* @__PURE__ */ new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "details",
+  "div",
+  "dl",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "hr",
+  "main",
+  "menu",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "section",
+  "table",
+  "ul"
+]);
+var SCOPE = /* @__PURE__ */ new Set(["#document", "html", "body", "table", "td", "th", "caption", "button"]);
+var MAX_OPEN = 512;
+var SPACE = /* @__PURE__ */ new Set(["	", "\n", "\f", "\r", " "]);
+var HtmlElement = class {
+  /** Always `"element"`. */
+  type = "element";
+  /** The lower-cased tag name; the root of a parsed page is `#document`. */
+  name;
+  /** The parent element; `null` only for the root. */
+  parent;
+  /** Attributes by lower-cased name, values decoded. */
+  attributes;
+  /** Child elements and text, in order. */
+  children = [];
+  /**
+   * Makes an element.
+   *
+   * @param name - The lower-cased tag name.
+   * @param attributes - Its attributes.
+   * @param parent - The parent element, or `null` for a root.
+   */
+  constructor(name, attributes, parent) {
+    this.name = name;
+    this.attributes = attributes;
+    this.parent = parent;
+  }
+  /**
+   * One attribute's value.
+   *
+   * @param name - The attribute name, any case.
+   * @returns The decoded value, or `undefined` when absent.
+   */
+  attr(name) {
+    return this.attributes.get(asciiLower2(name));
+  }
+  /**
+   * The element's class names.
+   *
+   * @returns The `class` attribute split on white space.
+   */
+  classes() {
+    return splitSpace(this.attr("class") ?? "");
+  }
+  /**
+   * All the text under the element, in order, as written (raw text such as
+   * a script's included).
+   *
+   * @returns The text.
+   */
+  text() {
+    let out = "";
+    const stack = [this];
+    for (let node = stack.pop(); node !== void 0; node = stack.pop()) {
+      if (node.type === "text")
+        out += node.text;
+      else
+        for (const child of [...node.children].reverse())
+          stack.push(child);
+    }
+    return out;
+  }
+  /**
+   * The child elements, without text.
+   *
+   * @returns The elements, in order.
+   */
+  elements() {
+    return this.children.filter((c) => c.type === "element");
+  }
+  /**
+   * The ancestors, nearest first, ending with the root.
+   *
+   * @returns The ancestors.
+   */
+  ancestors() {
+    const out = [];
+    for (let at = this.parent; at !== null; at = at.parent)
+      out.push(at);
+    return out;
+  }
+  /**
+   * Every descendant element matching `selector`, in document order, each
+   * once. Ancestors above this element count for descendant combinators,
+   * as in a browser's `querySelectorAll`.
+   *
+   * @param selector - A selector in the supported subset (see {@link parseSelector}).
+   * @returns The matching elements.
+   * @throws `SyntaxError` when the selector is outside the subset.
+   */
+  select(selector) {
+    const parsed = typeof selector === "string" ? parseSelector(selector) : selector;
+    const out = [];
+    const stack = this.elements().reverse();
+    for (let el = stack.pop(); el !== void 0; el = stack.pop()) {
+      if (parsed.matches(el))
+        out.push(el);
+      for (const child of el.elements().reverse())
+        stack.push(child);
+    }
+    return out;
+  }
+  /**
+   * The first descendant element matching `selector`.
+   *
+   * @param selector - A selector in the supported subset.
+   * @returns The element, or `undefined`.
+   * @throws `SyntaxError` when the selector is outside the subset.
+   */
+  selectFirst(selector) {
+    return this.select(selector)[0];
+  }
+};
+function splitSpace(text2) {
+  const out = [];
+  let piece = "";
+  for (const ch of text2) {
+    if (SPACE.has(ch)) {
+      if (piece !== "")
+        out.push(piece);
+      piece = "";
+    } else
+      piece += ch;
+  }
+  if (piece !== "")
+    out.push(piece);
+  return out;
+}
+function asciiLower2(text2) {
+  return text2.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+function isAsciiLetter(ch) {
+  return ch !== void 0 && (ch >= "a" && ch <= "z" || ch >= "A" && ch <= "Z");
+}
+var TreeBuilder = class {
+  /** The root. */
+  root = new HtmlElement("#document", /* @__PURE__ */ new Map(), null);
+  /** Open elements, root first; never longer than {@link MAX_OPEN}. */
+  open = [this.root];
+  /** Text read since the last tag that changed the tree, not yet added. */
+  pending = [];
+  /**
+   * The innermost open element.
+   *
+   * @returns It.
+   */
+  current() {
+    return this.open[this.open.length - 1] ?? this.root;
+  }
+  /**
+   * Queues text for the innermost open element. Runs between tags are
+   * joined once, when the next tag changes the tree, so a page cut into
+   * many runs costs linear time.
+   *
+   * @param text - The decoded text.
+   */
+  text(text2) {
+    if (text2 !== "")
+      this.pending.push(text2);
+  }
+  /** Adds the queued text to the innermost open element. */
+  settle() {
+    if (this.pending.length === 0)
+      return;
+    const text2 = this.pending.join("");
+    this.pending = [];
+    const parent = this.current();
+    const last = parent.children[parent.children.length - 1];
+    if (last !== void 0 && last.type === "text") {
+      parent.children[parent.children.length - 1] = {
+        type: "text",
+        text: last.text + text2,
+        parent
+      };
+    } else
+      parent.children.push({ type: "text", text: text2, parent });
+  }
+  /**
+   * Index of the nearest open element named in `names`, not looking past an
+   * element named in `stop`.
+   *
+   * @param names - Names to find.
+   * @param stop - Names that end the search.
+   * @returns The index in the open list, or `-1`.
+   */
+  find(names, stop) {
+    for (let i = this.open.length - 1; i > 0; i--) {
+      const name = this.open[i]?.name ?? "";
+      if (names.has(name))
+        return i;
+      if (stop.has(name))
+        return -1;
+    }
+    return -1;
+  }
+  /**
+   * Closes the open elements from index `at` inwards.
+   *
+   * @param at - The outermost element to close.
+   */
+  closeFrom(at) {
+    if (at > 0)
+      this.open.length = at;
+  }
+  /**
+   * Closes what a new `name` element implies.
+   *
+   * @param name - The new element's name.
+   */
+  implyEnds(name) {
+    if (CLOSES_P.has(name))
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["p"]), SCOPE));
+    if (name === "li") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["li"]), /* @__PURE__ */ new Set([...SCOPE, "ul", "ol", "menu"])));
+    } else if (name === "dt" || name === "dd") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["dt", "dd"]), /* @__PURE__ */ new Set([...SCOPE, "dl"])));
+    } else if (name === "option" || name === "optgroup") {
+      if (this.current().name === "option")
+        this.open.pop();
+      if (name === "optgroup" && this.current().name === "optgroup")
+        this.open.pop();
+    } else if (name === "tr") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["tr"]), /* @__PURE__ */ new Set(["#document", "table"])));
+    } else if (name === "td" || name === "th") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["td", "th"]), /* @__PURE__ */ new Set(["#document", "table", "tr"])));
+    } else if (name === "thead" || name === "tbody" || name === "tfoot") {
+      this.closeFrom(this.find(/* @__PURE__ */ new Set(["thead", "tbody", "tfoot"]), /* @__PURE__ */ new Set(["#document", "table"])));
+    }
+  }
+  /**
+   * Opens an element (or adds a void one).
+   *
+   * @param name - The lower-cased name.
+   * @param attributes - Its attributes.
+   * @returns The element.
+   */
+  start(name, attributes) {
+    this.settle();
+    this.implyEnds(name);
+    if (!VOID.has(name) && this.open.length >= MAX_OPEN)
+      this.open.pop();
+    const parent = this.current();
+    const el = new HtmlElement(name, attributes, parent);
+    parent.children.push(el);
+    if (!VOID.has(name))
+      this.open.push(el);
+    return el;
+  }
+  /**
+   * Closes the nearest open element named `name`; ignored when none is open.
+   *
+   * @param name - The lower-cased name.
+   */
+  end(name) {
+    for (let i = this.open.length - 1; i > 0; i--) {
+      if (this.open[i]?.name === name) {
+        this.settle();
+        this.open.length = i;
+        return;
+      }
+    }
+  }
+};
+function parseHtml(html) {
+  const tree = new TreeBuilder();
+  const n = html.length;
+  let i = 0;
+  let textStart = 0;
+  const flush = (end) => {
+    if (end > textStart)
+      tree.text(decodeHtmlEntities(html.slice(textStart, end)));
+  };
+  const pastGt = (from) => {
+    const gt = html.indexOf(">", from);
+    return gt < 0 ? n : gt + 1;
+  };
+  while (i < n) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0)
+      break;
+    i = lt;
+    const next = html[i + 1];
+    if (html.startsWith("<!--", i)) {
+      flush(i);
+      const close = html.indexOf("-->", i + 4);
+      i = close < 0 ? n : close + 3;
+      textStart = i;
+    } else if (next === "!" || next === "?") {
+      flush(i);
+      i = pastGt(i + 2);
+      textStart = i;
+    } else if (next === "/") {
+      flush(i);
+      if (isAsciiLetter(html[i + 2])) {
+        let j = i + 2;
+        while (j < n && !SPACE.has(html[j] ?? "") && html[j] !== "/" && html[j] !== ">")
+          j++;
+        const name = asciiLower2(html.slice(i + 2, j));
+        const end = html.indexOf(">", j);
+        if (end < 0) {
+          i = n;
+        } else {
+          tree.end(name);
+          i = end + 1;
+        }
+      } else {
+        i = pastGt(i + 2);
+      }
+      textStart = i;
+    } else if (isAsciiLetter(next)) {
+      const tag = readStartTag(html, i + 1);
+      if (tag === void 0) {
+        flush(i);
+        i = n;
+        textStart = n;
+        break;
+      }
+      flush(i);
+      tree.start(tag.name, tag.attributes);
+      i = tag.end;
+      textStart = i;
+      if (RAW_TEXT.has(tag.name) && !VOID.has(tag.name)) {
+        const close = rawTextEnd(html, i, tag.name);
+        const raw = html.slice(i, close);
+        tree.text(RCDATA.has(tag.name) ? decodeHtmlEntities(raw) : raw);
+        tree.end(tag.name);
+        i = close < n ? pastGt(close) : n;
+        textStart = i;
+      }
+    } else {
+      i++;
+    }
+  }
+  flush(n);
+  tree.settle();
+  return tree.root;
+}
+function rawTextEnd(html, from, name) {
+  let at = html.indexOf("</", from);
+  while (at >= 0) {
+    const after = html[at + 2 + name.length];
+    if (asciiLower2(html.slice(at + 2, at + 2 + name.length)) === name && (after === void 0 || after === ">" || after === "/" || SPACE.has(after))) {
+      return at;
+    }
+    at = html.indexOf("</", at + 2);
+  }
+  return html.length;
+}
+function readStartTag(html, from) {
+  const n = html.length;
+  let i = from;
+  while (i < n && !SPACE.has(html[i] ?? "") && html[i] !== "/" && html[i] !== ">")
+    i++;
+  const name = asciiLower2(html.slice(from, i));
+  const attributes = /* @__PURE__ */ new Map();
+  for (; ; ) {
+    while (i < n && (SPACE.has(html[i] ?? "") || html[i] === "/"))
+      i++;
+    if (i >= n)
+      return void 0;
+    if (html[i] === ">")
+      return { name, attributes, end: i + 1 };
+    const nameStart = i;
+    i++;
+    while (i < n && !SPACE.has(html[i] ?? "") && html[i] !== "/" && html[i] !== ">" && html[i] !== "=") {
+      i++;
+    }
+    const attr = asciiLower2(html.slice(nameStart, i));
+    let j = i;
+    while (j < n && SPACE.has(html[j] ?? ""))
+      j++;
+    let value = "";
+    if (html[j] === "=") {
+      j++;
+      while (j < n && SPACE.has(html[j] ?? ""))
+        j++;
+      const quote = html[j];
+      if (quote === '"' || quote === "'") {
+        const close = html.indexOf(quote, j + 1);
+        if (close < 0)
+          return void 0;
+        value = html.slice(j + 1, close);
+        i = close + 1;
+      } else {
+        const start = j;
+        while (j < n && !SPACE.has(html[j] ?? "") && html[j] !== ">")
+          j++;
+        value = html.slice(start, j);
+        i = j;
+      }
+    }
+    if (!attributes.has(attr))
+      attributes.set(attr, decodeHtmlEntities(value));
+  }
+}
+var Selector = class {
+  /** Each comma-separated alternative's steps, left to right. */
+  alternatives;
+  /**
+   * Wraps parsed alternatives.
+   *
+   * @param alternatives - The steps of each alternative.
+   */
+  constructor(alternatives) {
+    this.alternatives = alternatives;
+  }
+  /**
+   * Whether `el` matches any alternative.
+   *
+   * @param el - The element.
+   * @returns Whether it matches.
+   */
+  matches(el) {
+    return this.alternatives.some((steps) => matchesFrom(el, steps, steps.length - 1));
+  }
+};
+function matchesFrom(el, steps, at) {
+  const step = steps[at];
+  if (step === void 0 || !matchesCompound(el, step.compound))
+    return false;
+  if (at === 0)
+    return true;
+  if (step.combinator === "child") {
+    const parent = el.parent;
+    return parent !== null && parent.name !== "#document" && matchesFrom(parent, steps, at - 1);
+  }
+  for (let up = el.parent; up !== null && up.name !== "#document"; up = up.parent) {
+    if (matchesFrom(up, steps, at - 1))
+      return true;
+  }
+  return false;
+}
+function matchesCompound(el, c) {
+  if (c.tag !== void 0 && el.name !== c.tag)
+    return false;
+  if (c.classes.length > 0) {
+    const have = el.classes();
+    if (!c.classes.every((cls) => have.includes(cls)))
+      return false;
+  }
+  if (c.ids.some((id) => el.attr("id") !== id))
+    return false;
+  return c.attrs.every((test) => {
+    const value = el.attributes.get(test.name);
+    if (value === void 0)
+      return false;
+    switch (test.op) {
+      case "exists":
+        return true;
+      case "=":
+        return value === test.value;
+      case "*=":
+        return test.value !== "" && value.includes(test.value);
+      case "^=":
+        return test.value !== "" && value.startsWith(test.value);
+      case "$=":
+        return test.value !== "" && value.endsWith(test.value);
+      case "~=":
+        return splitSpace(value).includes(test.value);
+    }
+  });
+}
+function isNameChar(ch) {
+  return /^[A-Za-z0-9_-]$/.test(ch) || ch.charCodeAt(0) >= 128;
+}
+function parseSelector(text2) {
+  const chars = [...text2];
+  let i = 0;
+  const fail = (why) => {
+    throw new SyntaxError(`selector ${JSON.stringify(text2)}: ${why}`);
+  };
+  const skipSpace = () => {
+    const start = i;
+    while (i < chars.length && SPACE.has(chars[i] ?? ""))
+      i++;
+    return i > start;
+  };
+  const name = () => {
+    let out = "";
+    while (i < chars.length) {
+      const ch = chars[i] ?? "";
+      if (ch === "\\") {
+        const escaped = chars[i + 1];
+        if (escaped === void 0)
+          fail("a trailing backslash");
+        out += escaped;
+        i += 2;
+      } else if (isNameChar(ch)) {
+        out += ch;
+        i++;
+      } else
+        break;
+    }
+    if (out === "")
+      fail(`a name expected at ${i}`);
+    return out;
+  };
+  const attrTest = () => {
+    i++;
+    skipSpace();
+    const attr = asciiLower2(name());
+    skipSpace();
+    if (chars[i] === "]") {
+      i++;
+      return { name: attr, op: "exists", value: "" };
+    }
+    let op;
+    const two = (chars[i] ?? "") + (chars[i + 1] ?? "");
+    if (["*=", "^=", "$=", "~="].includes(two)) {
+      op = two;
+      i += 2;
+    } else if (chars[i] === "=") {
+      op = "=";
+      i++;
+    } else {
+      return fail(`an attribute operator expected at ${i}`);
+    }
+    skipSpace();
+    let value;
+    const quote = chars[i];
+    if (quote === '"' || quote === "'") {
+      i++;
+      value = "";
+      while (i < chars.length && chars[i] !== quote) {
+        if (chars[i] === "\\" && i + 1 < chars.length)
+          i++;
+        value += chars[i] ?? "";
+        i++;
+      }
+      if (i >= chars.length)
+        fail("an unterminated string");
+      i++;
+    } else {
+      value = name();
+    }
+    skipSpace();
+    if (chars[i] !== "]")
+      fail(`\`]\` expected at ${i}`);
+    i++;
+    return { name: attr, op, value };
+  };
+  const compound = () => {
+    let tag;
+    const classes = [];
+    const ids = [];
+    const attrs = [];
+    let any = false;
+    if (chars[i] === "*") {
+      i++;
+      any = true;
+    } else if (i < chars.length && isNameChar(chars[i] ?? "")) {
+      tag = asciiLower2(name());
+      any = true;
+    }
+    for (; ; ) {
+      const ch = chars[i];
+      if (ch === ".") {
+        i++;
+        classes.push(name());
+      } else if (ch === "#") {
+        i++;
+        ids.push(name());
+      } else if (ch === "[") {
+        attrs.push(attrTest());
+      } else
+        break;
+      any = true;
+    }
+    if (!any)
+      fail(`a selector expected at ${i}`);
+    return { tag, classes, ids, attrs };
+  };
+  const alternatives = [];
+  let steps = [];
+  let combinator;
+  skipSpace();
+  for (; ; ) {
+    steps.push({ compound: compound(), combinator });
+    const spaced = skipSpace();
+    const ch = chars[i];
+    if (ch === void 0)
+      break;
+    if (ch === ",") {
+      i++;
+      alternatives.push(steps);
+      steps = [];
+      combinator = void 0;
+      skipSpace();
+      continue;
+    }
+    if (ch === ">") {
+      i++;
+      skipSpace();
+      combinator = "child";
+    } else if (spaced) {
+      combinator = "descendant";
+    } else {
+      fail(`unexpected ${JSON.stringify(ch)} at ${i}`);
+    }
+  }
+  alternatives.push(steps);
+  return new Selector(alternatives);
+}
+
 // dist/stream-copy.js
 var STREAM_COPY_COMMAND = "stream_copy";
 var HEX_DIGITS = "0123456789abcdef";
@@ -16597,11 +18963,11 @@ async function streamCopyCommitToken(idempotencyKey, stepId, destKey) {
     at += part.length;
   });
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", input));
-  let hex = "";
+  let hex2 = "";
   for (const byte of digest.subarray(0, 16)) {
-    hex += HEX_DIGITS.charAt(byte >> 4) + HEX_DIGITS.charAt(byte & 15);
+    hex2 += HEX_DIGITS.charAt(byte >> 4) + HEX_DIGITS.charAt(byte & 15);
   }
-  return `sc-${hex}`;
+  return `sc-${hex2}`;
 }
 function parseSpec(payloadJson) {
   let value;
@@ -16678,8 +19044,8 @@ var MAX_HOST_KEY_BYTES = 1024;
 var MAX_OBJECT_KEY_BYTES = 1024;
 var MAX_KEPT_EXTENSION_BYTES = 16;
 var ENCODER = new TextEncoder();
-function utf8Length(text) {
-  return ENCODER.encode(text).length;
+function utf8Length(text2) {
+  return ENCODER.encode(text2).length;
 }
 function isControl(char) {
   const code = char.codePointAt(0) ?? 0;
@@ -16726,10 +19092,10 @@ function keptExtension(segment) {
   const ext = segment.slice(dot);
   return utf8Length(ext) <= MAX_KEPT_EXTENSION_BYTES ? ext : null;
 }
-function cut(text, limit) {
+function cut(text2, limit) {
   let used = 0;
   let out = "";
-  for (const char of text) {
+  for (const char of text2) {
     used += utf8Length(char);
     if (used > limit)
       break;
@@ -16741,7 +19107,7 @@ function cut(text, limit) {
   const trimmed = out.slice(0, end);
   if (trimmed.length > 0)
     return trimmed;
-  for (const char of text)
+  for (const char of text2)
     return char;
   return "";
 }
@@ -17299,12 +19665,12 @@ function readState(value) {
   if (typeof value !== "object" || value === null)
     return null;
   const v = value;
-  const pending = v["pending"];
-  if (typeof v["feed"] !== "string" || v["feed"] === "" || !Number.isSafeInteger(v["nextSeq"]) || !Array.isArray(pending)) {
+  const pending2 = v["pending"];
+  if (typeof v["feed"] !== "string" || v["feed"] === "" || !Number.isSafeInteger(v["nextSeq"]) || !Array.isArray(pending2)) {
     return null;
   }
   const pages = [];
-  for (const page of pending) {
+  for (const page of pending2) {
     if (typeof page !== "object" || page === null)
       return null;
     const p = page;
@@ -17403,11 +19769,11 @@ var QueueFeed = class {
    * @returns The state.
    */
   async #load() {
-    const text = await this.#options.kv.get(this.#options.stateKey);
+    const text2 = await this.#options.kv.get(this.#options.stateKey);
     let stored = null;
-    if (text !== null) {
+    if (text2 !== null) {
       try {
-        stored = JSON.parse(text);
+        stored = JSON.parse(text2);
       } catch {
         stored = null;
       }
@@ -17602,11 +19968,15 @@ var QueueFeed = class {
     return this.#handOut(state, events, receipts, full, complete);
   }
 };
+
+// dist/workerd.js
+var connect = createConnect(workersConnect);
 export {
   AdapterDatabaseSession,
   AiEntrypoint,
   BookclerkEntrypoint,
   CliEntrypoint,
+  DEFAULT_PREFERRED_LANGUAGE,
   DatabaseAdapterEntrypoint,
   Destination,
   ENTRYPOINT_BINDINGS,
@@ -17624,12 +19994,14 @@ export {
   FEATURE_STORAGE_MOVE,
   FEATURE_STORAGE_MOVE_MANY,
   FEATURE_STREAMS,
+  FETCH_STREAM_TTL_MS,
   GUEST_READ_ONLY_REPLAY_PAYLOAD,
   GUEST_RECEIPT_CLAIM_LOST,
   GUEST_RECEIPT_RESULT_LOST,
   GUEST_RECEIPT_STUB_SUFFIX,
   GUEST_RECEIPT_WRAP_PREFIX,
   GUEST_REPLAY_PAYLOAD_MAX_BYTES,
+  HtmlElement,
   IngressEntrypoint,
   InvokeError,
   JobController,
@@ -17641,15 +20013,19 @@ export {
   MAX_HOST_KEY_BYTES,
   MAX_LIST_PAGE,
   MAX_OBJECT_KEY_BYTES,
+  MAX_PENDING_FETCH_STREAMS,
   MAX_PLUGIN_MIGRATION_OPS,
   MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
   MAX_PLUGIN_MIGRATION_TOTAL_OPS,
   MAX_SCALAR_BYTES,
   MAX_STREAM_WINDOW_BYTES,
+  MAX_TCP_FRAME_PAYLOAD,
+  MAX_TLS_FAILURE_REASON_BYTES,
   MAX_WRITE_KEY_BYTES,
   MediaDownloadEntrypoint,
   MetadataEntrypoint,
   MetadataFilesEntrypoint,
+  NAME_SEPARATOR,
   NO_FEED_CURSOR,
   NamedEntrypoint,
   NotifierEntrypoint,
@@ -17663,15 +20039,22 @@ export {
   QueueBatch,
   QueueFeed,
   QueueMessage,
+  RelayFrameDecoder,
   RemoteLibraryEntrypoint,
+  SCAN_DELTA_RETENTION_SECONDS,
+  SCAN_STATE_BINDING,
   STAGE_FOLDER,
+  STARTTLS_HOST_SUFFIX,
   STREAM_COPY_COMMAND,
   STREAM_FRAME_TARGET_BYTES,
+  ScanDelta,
+  Selector,
   Source,
   StorageEntrypoint,
   StorefrontEntrypoint,
   TRIGGER_FAMILIES,
   WriteChunksError,
+  abridgementFromFlag,
   allowedEntrypointFamilies,
   canonicalExecuteRequestHash,
   checkByteRange,
@@ -17679,44 +20062,69 @@ export {
   clampPageLimit,
   cliArgs,
   collectExecuteStream,
+  connect,
+  createConnect,
   createDatabaseBinding,
+  credit,
+  creditsFromDisplay,
+  creditsFromNames,
   dataMigrationOp,
   decodeDbValue,
   decodeExecuteRequest,
   decodeExecuteResultReply,
   decodeExecuteStream,
   decodeExtensibleConfig,
+  decodeHtmlEntities,
   dispatchInvoke,
+  encodeDataFrames,
   encodeDbValue,
   encodeExecuteRequest,
   encodeExecuteResultReply,
   encodeExecuteStream,
+  encodeStartTlsFrame,
   eventBatchResults,
   executeAdapterBatch,
   executeAdapterBatchStreamed,
   executeReplyToD1Results,
   executeStreamLimits,
+  fetchResume,
   fromBridgeJson,
   guestBatchIsReadOnly,
   guestReceiptFinalizeStatements,
   guestReplayPayload,
+  identifier,
   invocationOf,
+  isValidFetchKey,
   jobOutcomeFor,
   jsonPayload,
+  languageRank,
+  normalizeIdentifier,
+  normalizeLanguage,
   orderChanges,
   packEmbeddingVectors,
   parseDbValue,
   parseHostKey,
+  parseHtml,
   parseQueueCursor,
+  parseSelector,
+  parseTcpAddress,
   provisioned,
   queueBatchResults,
   rawStreamCeiling,
+  readKeyed,
   requireDisjointPrefixes,
   requirePluginMigrationRegistration,
+  responseValidator,
+  resumableBody,
   runAdapterBatch,
+  sampleUrl,
+  scanDeltaMigrations,
+  scanDeltaMigrationsFor,
   scanPage,
   schemaMigrationOp,
+  seriesEntries,
   shouldSkipRemainingGuestWork,
+  splitDisplayNames,
   stageKey,
   statementResultToD1Result,
   streamCopy,

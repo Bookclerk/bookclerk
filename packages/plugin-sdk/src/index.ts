@@ -84,8 +84,73 @@ export {
   MAX_CHANGES_CURSOR_BYTES,
 } from "./plugin.js";
 export { scanPage } from "./scan-page.js";
+export {
+  SCAN_DELTA_RETENTION_SECONDS,
+  SCAN_STATE_BINDING,
+  ScanDelta,
+  parseScanDeltaToken,
+  readKeyed,
+  scanBookFingerprint,
+  scanDeltaGeneration,
+  scanDeltaKey,
+  scanDeltaMigrations,
+  scanDeltaMigrationsFor,
+} from "./scan-delta.js";
+export type { DeltaPage } from "./scan-delta.js";
+export {
+  DEFAULT_PREFERRED_LANGUAGE,
+  NAME_SEPARATOR,
+  abridgementFromFlag,
+  credit,
+  creditsFromDisplay,
+  creditsFromNames,
+  decodeHtmlEntities,
+  identifier,
+  languageRank,
+  normalizeIdentifier,
+  normalizeLanguage,
+  sampleUrl,
+  seriesEntries,
+  splitDisplayNames,
+} from "./storefront.js";
+export { HtmlElement, Selector, parseHtml, parseSelector } from "./html.js";
+export type { HtmlNode, HtmlText } from "./html.js";
+export {
+  MAX_TCP_FRAME_PAYLOAD,
+  MAX_TLS_FAILURE_REASON_BYTES,
+  RelayFrameDecoder,
+  STARTTLS_HOST_SUFFIX,
+  createConnect,
+  encodeDataFrames,
+  encodeStartTlsFrame,
+  parseTcpAddress,
+} from "./tcp.js";
+export type {
+  RelayFrame,
+  SecureTransport,
+  TcpConnect,
+  TcpDial,
+  TcpSocket,
+  TcpSocketAddress,
+  TcpSocketInfo,
+  TcpSocketOptions,
+} from "./tcp.js";
 export { STREAM_COPY_COMMAND, streamCopy, streamCopyCommitToken } from "./stream-copy.js";
 export type { StreamCopySpec } from "./stream-copy.js";
+export {
+  FETCH_STREAM_TTL_MS,
+  MAX_PENDING_FETCH_STREAMS,
+  fetchResume,
+  isValidFetchKey,
+  responseValidator,
+  resumableBody,
+} from "./fetch-stream.js";
+export type {
+  FetchBodySource,
+  FetchBodyValue,
+  FetchedFile,
+  StreamedFetch,
+} from "./fetch-stream.js";
 export {
   MAX_HOST_KEY_BYTES,
   MAX_OBJECT_KEY_BYTES,

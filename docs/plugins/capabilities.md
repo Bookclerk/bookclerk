@@ -217,12 +217,34 @@ Workerd egress is matched by the shared `EgressPolicy` and
   root list (`webpki-roots`), checked by the launcher's egress relay. The
   host's own trust store isn't consulted, so a guest sees the same roots on
   every platform.
-- **TCP.** `import { connect } from "cloudflare:sockets"` is forwarded to
-  the egress worker's inbound CONNECT handler
-  (`compatibilityFlags = ["experimental"]` plus
+- **TCP.** `connect()` reaches the egress worker's inbound CONNECT
+  handler (`compatibilityFlags = ["experimental"]` plus
   `workerd serve --experimental`; workerd#6059). Fetch grants never imply
-  TCP. Prefer `secureTransport: "starttls"` then `socket.startTls()`:
-  incoming CONNECT with TLS isn't supported by the pinned workerd.
+  TCP. Use the SDK's `connect()` (`@bookclerk/plugin-sdk/workerd`, or
+  `bookclerk_plugin_sdk.tcp` in Python) rather than `cloudflare:sockets`
+  directly: the pinned workerd can't start TLS on a relayed socket, so for
+  `secureTransport: "starttls"` and `"on"` the SDK opens a framed tunnel
+  and the launcher's egress relay starts TLS when the plugin calls
+  `startTls()`. The relay checks the certificate for the dialed name
+  against the same Mozilla roots as HTTPS, and a certificate that doesn't
+  verify rejects `startTls()` with the reason. TLS targets must be a host
+  name or IPv4 address, because the certificate is checked for a name: an
+  IPv6 literal such as `[2001:db8::1]` is refused before dialing, while a
+  host name that resolves only to IPv6 (AAAA) works as usual (see
+  [The egress relay](../internals/workerd-bridge.md#the-egress-relay)).
+  Call `startTls()` only after reading everything the server sent before
+  its go-ahead: unread plaintext, or data the server sends before TLS is
+  ready, fails the upgrade, since it could only be injected bytes. After
+  the upgrade, reads end cleanly only when the server ends TLS with
+  `close_notify`; a cut connection fails the read as possibly truncated. A
+  spent plain socket's `close()` does nothing; close the secure one.
+- **SDK `connect()` or `[sockets]`.** The SDK's `connect()` is a raw TCP
+  stream inside the isolate, shaped like Workers `connect()`: the plugin
+  speaks the protocol (SMTP, Postgres) and the relay only adds TLS. The
+  `[sockets]` binding (see [Pushed sockets](#pushed-sockets)) is a
+  host-brokered WebSocket or TLS stream that stays open while the plugin
+  sleeps and pushes messages to it. Use `connect()` for request-and-reply
+  protocols during one call, and `[sockets]` for long-lived feeds.
 - **Redirect headers.** Cross-origin redirects drop `Authorization`
   (Fetch CORS non-wildcard request-header), plus `Cookie`, `Cookie2` and
   `Proxy-Authorization` as defense in depth.

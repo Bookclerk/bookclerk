@@ -52,7 +52,7 @@ chrono = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "io-std", "macros", "rt", "sync", "time", "net"] }
+tokio = { workspace = true, features = ["fs", "io-util", "io-std", "macros", "rt", "sync", "time", "net"] }
 sha2.workspace = true
 toml.workspace = true
 tracing.workspace = true

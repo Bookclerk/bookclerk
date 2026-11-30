@@ -118,8 +118,16 @@ test("recordFromBook maps an Audnexus book", () => {
     publisher: "Brilliance Audio",
     lengthMinutes: 2046,
     publishedAt: "2008-10-15",
-    categories:
-      "Literature & Fiction; Science Fiction & Fantasy; Genre Fiction; Movie, TV & Video Game Tie-Ins; Sagas; Fantasy; Action & Adventure; Epic",
+    genres: [
+      { path: [{ name: "Literature & Fiction", sourceId: "18574426011" }] },
+      { path: [{ name: "Science Fiction & Fantasy", sourceId: "18580606011" }] },
+      { path: [{ name: "Genre Fiction", sourceId: "18574456011" }] },
+      { path: [{ name: "Movie, TV & Video Game Tie-Ins", sourceId: "18580621011" }] },
+      { path: [{ name: "Sagas", sourceId: "18574476011" }] },
+      { path: [{ name: "Fantasy", sourceId: "18580607011" }] },
+      { path: [{ name: "Action & Adventure", sourceId: "18580608011" }] },
+      { path: [{ name: "Epic", sourceId: "18580615011" }] },
+    ],
     language: "english",
     abridgement: "unabridged",
     workKind: "book",
@@ -168,7 +176,7 @@ test("recordFromBook falls back to the summary and orders genres first", () => {
   assert.equal(record.subtitle, undefined);
   assert.equal(record.description, "<p>Summary</p>");
   assert.equal(record.abridgement, "abridged");
-  assert.equal(record.categories, "Genre; Tagged");
+  assert.deepEqual(record.genres, [{ path: [{ name: "Genre" }] }, { path: [{ name: "Tagged" }] }]);
   assert.deepEqual(record.seriesEntries, [{ name: "Saga", position: "2" }]);
   assert.deepEqual(record.identifiers, [
     { scheme: "asin", value: "B000000001", marketplace: "uk" },
@@ -198,7 +206,7 @@ test("recordFromBook ignores fields of the wrong type", () => {
   assert.ok(record);
   assert.deepEqual(record.credits, [{ name: "N", role: "narrator", level: "roleDefault" }]);
   assert.equal(record.abridgement, "unknown");
-  assert.equal(record.categories, undefined);
+  assert.deepEqual(record.genres, []);
   assert.equal(record.identifiers.length, 1);
   assert.equal(record.ratingOverall, undefined);
   assert.equal(record.lengthMinutes, undefined);
@@ -217,7 +225,7 @@ test("recordFromBook caps long text and long lists", () => {
   assert.ok(record);
   assert.equal(record.title.length, MAX_TEXT);
   assert.equal(record.credits.length, MAX_PEOPLE);
-  assert.equal(record.categories?.split("; ").length, MAX_GENRES);
+  assert.equal(record.genres.length, MAX_GENRES);
 });
 
 test("recordFromBook drops bodies without an ASIN or title", () => {
@@ -311,7 +319,7 @@ test("recordFromBook keeps genres before tags within the cap, however many arriv
     },
     { asin: "B002V0QK4C", region: "us" },
   );
-  const names = record?.categories?.split("; ") ?? [];
+  const names = record?.genres.map((label) => label.path[0]?.name) ?? [];
   assert.equal(names.length, MAX_GENRES);
   assert.equal(names[0], "Fantasy");
   assert.equal(names[1], "T0");

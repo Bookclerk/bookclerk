@@ -444,7 +444,9 @@ fn apply_seed(mut c: StorefrontCandidate, seed: &TasteTitle) -> StorefrontCandid
     c
 }
 
-/// Dedupes comma/semicolon/pipe-separated category tokens into `into`.
+/// Dedupes the genre labels of `extra` into `into`, both split by
+/// [`bookclerk_library::genre_labels`] and written back joined with `"; "`,
+/// so a label holding a comma survives the merge.
 fn merge_category_strings(into: &mut Option<String>, extra: Option<&str>) {
     let Some(extra) = extra.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
@@ -452,17 +454,10 @@ fn merge_category_strings(into: &mut Option<String>, extra: Option<&str>) {
     match into {
         None => *into = Some(extra.to_string()),
         Some(existing) => {
-            let mut parts: Vec<String> = existing
-                .split([',', ';', '|'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let mut parts: Vec<String> = bookclerk_library::genre_labels(existing)
                 .map(str::to_string)
                 .collect();
-            for part in extra.split([',', ';', '|']) {
-                let t = part.trim();
-                if t.is_empty() {
-                    continue;
-                }
+            for t in bookclerk_library::genre_labels(extra) {
                 if !parts.iter().any(|p| p.eq_ignore_ascii_case(t)) {
                     parts.push(t.to_string());
                 }
@@ -806,6 +801,18 @@ pub fn select_taste_seeds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Merging genre lines keeps a category with a comma whole and writes
+    /// the result as a `; ` list the shared splitter reads back the same.
+    #[test]
+    fn merged_genres_keep_a_category_with_a_comma_whole() {
+        let mut into = Some("Classics, Fiction".to_string());
+        merge_category_strings(&mut into, Some("Mystery, Thriller & Suspense; fiction"));
+        assert_eq!(
+            into.as_deref(),
+            Some("Classics; Fiction; Mystery, Thriller & Suspense")
+        );
+    }
 
     #[test]
     fn a_wish_seeds_by_its_identifiers_and_lends_its_title() {

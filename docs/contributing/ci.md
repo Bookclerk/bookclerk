@@ -619,7 +619,8 @@ Every selected check lists what a clean runner needs, with a reason:
   `cargo stage-plugins --plugin <id>…` (or `--optional --examples` for the
   full installation). It runs `bookclerk-plugin-e2e`
   (`--lib --test staged_plugins --test installed_plugin_path --test
-  cold_start --test workerd_isolate_egress`; never `native_gateway`) with
+  cold_start --test workerd_isolate_egress --test workerd_email_notifier`;
+  never `native_gateway`) with
   `BOOKCLERK_REQUIRE_STAGED_PLUGINS=1`. The `cold_start` measurement is
   ignored, so the check only keeps it compiling.
 - **`postgres` `rpc_like`**: the postgres guest, the launcher, the jail and
@@ -770,6 +771,31 @@ Pinned nightlies (`docs-publish.yml`, ClusterFuzzLite) keep their own pins.
 > `crates/bookclerk-workerd/workerd-pin.json`. Base image
 > digests shared by several Dockerfiles stay with Dependabot's grouped
 > updates; `test_dev_env.py` checks they match.
+
+### capnproto on Linux runners
+
+Every Linux job that needs only the Cap'n Proto compiler installs it with
+[`.github/actions/install-capnproto`](../../.github/actions/install-capnproto/action.yml)
+instead of calling apt itself. Ubuntu's archive does go down: on 2026-11-29
+the runners' in-region mirror answered 503 for the capnproto packages, the
+fallback hosts timed out, and every such job failed for about an hour. The
+action:
+
+1. Restores the capnproto `.deb` files `main` cached this ISO week, or else
+   the newest older week's. The cache key names the distribution, release and
+   architecture, so a new runner image starts a new series.
+2. Installs this week's packages without touching apt when they are there.
+3. Otherwise fetches from apt with retries and installs that. On `main` it
+   saves what it fetched as this week's packages.
+4. When apt fails, installs the older week's packages with a warning, and
+   fails only when `main` has cached none.
+
+Only `main` saves, so a pull request can't plant packages that another run
+installs. `test_ci_contract.py` fails when a workflow installs capnproto alone
+with apt again. Jobs that install other apt packages too (the desktop jobs'
+WebKitGTK files) still call apt, and the containers that install their own
+packages (the small-VPS envelope's `ubuntu` image, ClusterFuzzLite's builder)
+reach Ubuntu's archive directly.
 
 ### Formatting and Markdown lint
 

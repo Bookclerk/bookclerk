@@ -41,7 +41,8 @@ MAX_SCAN_CURSOR_BYTES: int = 4096
 MAX_REFRESHED_CREDENTIAL_BYTES: int = 65536
 """Maximum bytes of refreshed credentials a storefront hands back
 (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
-`QualityOffersResult.refreshedCredentials`).
+`QualityOffersResult.refreshedCredentials`,
+`RefreshCredentialsResult.refreshedCredentials`).
 """
 
 MAX_EVENT_CURSOR_BYTES: int = 512
@@ -63,6 +64,15 @@ MAX_KV_VALUE_BYTES: int = 1048576
 """Largest `KvNamespace` value in bytes; a `[[kv_namespaces]]` row may lower
 its own cap but never raise it past this.
 """
+
+MAX_FETCHED_FILES: int = 512
+"""Most files in one `PlainFetch.files` list; the host refuses more."""
+
+MAX_FETCH_KEY_BYTES: int = 64
+"""Longest `FetchedStream.key` / `FetchResume.key`, in bytes."""
+
+MAX_FETCH_VALIDATOR_BYTES: int = 256
+"""Longest `FetchedStream.validator` / `FetchResume.validator`, in bytes."""
 
 MAX_DOWNLOAD_URLS: int = 32
 """Most URLs in one `MediaDownloader.downloadMedia` call."""
@@ -136,6 +146,21 @@ MAX_DELIVERABILITY_ADVICE: int = 32
 DELIVERABILITY_CHECK_DEADLINE_MS: int = 120000
 """Longest `Notifier.checkDeliverability` may run, in milliseconds: checkers
 that read a delivered message need time for it to arrive.
+"""
+
+MAX_GENRE_LABELS: int = 64
+"""Most `GenreLabel` paths one title record carries; the host keeps the first
+this many.
+"""
+
+MAX_GENRE_LABEL_PIECES: int = 8
+"""Most pieces one `GenreLabel` path holds; the host keeps the broadest this
+many.
+"""
+
+MAX_GENRE_LABEL_PIECE_BYTES: int = 256
+"""Longest `GenreLabelPiece.name` or `sourceId`, in UTF-8 bytes; the host
+drops a longer piece.
 """
 
 MAX_AI_MODEL_NAME_BYTES: int = 192
@@ -413,7 +438,7 @@ a guest sets this only when a credit departs from it.
 Ordinal-ordered ``CreditLevel`` wire names (index = Cap'n Proto ordinal).
 """
 
-FETCHED_FILE_ROLES: tuple[str, ...] = ("unspecified", "part", "whole", "cover", "catalogRecord", "annotations")
+FETCHED_FILE_ROLES: tuple[str, ...] = ("unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive")
 """What one fetched file is to the edition it belongs to.
 
 Ordinal-ordered ``FetchedFileRole`` wire names (index = Cap'n Proto ordinal).
@@ -596,6 +621,9 @@ __all__ = [
     "MAX_CONFIG_PAYLOAD_BYTES",
     "MAX_EVENT_PAYLOAD_BYTES",
     "MAX_KV_VALUE_BYTES",
+    "MAX_FETCHED_FILES",
+    "MAX_FETCH_KEY_BYTES",
+    "MAX_FETCH_VALIDATOR_BYTES",
     "MAX_DOWNLOAD_URLS",
     "MAX_IMAGE_BYTES",
     "MAX_AUDIO_BYTES",
@@ -614,6 +642,9 @@ __all__ = [
     "MAX_DELIVERABILITY_CHECKS",
     "MAX_DELIVERABILITY_ADVICE",
     "DELIVERABILITY_CHECK_DEADLINE_MS",
+    "MAX_GENRE_LABELS",
+    "MAX_GENRE_LABEL_PIECES",
+    "MAX_GENRE_LABEL_PIECE_BYTES",
     "MAX_AI_MODEL_NAME_BYTES",
     "MAX_AI_MODELS",
     "MAX_AI_EMBED_TEXTS",

@@ -197,6 +197,18 @@ pub const MAX_NOTIFIER_ADDRESS_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFIER_AD
 /// Most checks one notifier deliverability report lists.
 pub const MAX_DELIVERABILITY_CHECKS: u32 = crate::plugin_capnp::MAX_DELIVERABILITY_CHECKS;
 
+/// Most genre label paths one title record carries; the host keeps the first
+/// this many.
+pub const MAX_GENRE_LABELS: u32 = crate::plugin_capnp::MAX_GENRE_LABELS;
+
+/// Most pieces one genre label path holds; the host keeps the broadest this
+/// many.
+pub const MAX_GENRE_LABEL_PIECES: u32 = crate::plugin_capnp::MAX_GENRE_LABEL_PIECES;
+
+/// Longest genre label piece name or source id, in UTF-8 bytes; the host
+/// drops a longer piece.
+pub const MAX_GENRE_LABEL_PIECE_BYTES: u32 = crate::plugin_capnp::MAX_GENRE_LABEL_PIECE_BYTES;
+
 /// Most pieces of advice one notifier deliverability report lists.
 pub const MAX_DELIVERABILITY_ADVICE: u32 = crate::plugin_capnp::MAX_DELIVERABILITY_ADVICE;
 
@@ -344,6 +356,15 @@ impl ScalarLimits {
         requested.min(self.max_list_page).max(1)
     }
 }
+
+/// Most files in one `fetchTitle` reply (`PlainFetch.files`).
+pub const MAX_FETCHED_FILES: u32 = crate::plugin_capnp::MAX_FETCHED_FILES;
+
+/// Longest fetched-file key (`FetchedStream.key`, `FetchResume.key`), in bytes.
+pub const MAX_FETCH_KEY_BYTES: u32 = crate::plugin_capnp::MAX_FETCH_KEY_BYTES;
+
+/// Longest fetched-file validator (`FetchedStream.validator`), in bytes.
+pub const MAX_FETCH_VALIDATOR_BYTES: u32 = crate::plugin_capnp::MAX_FETCH_VALIDATOR_BYTES;
 
 #[cfg(test)]
 #[allow(clippy::missing_panics_doc)]

@@ -1,10 +1,32 @@
 api_version = 3
 id = "email"
 name = "Email (SMTP)"
-version = "0.1.0"
-runtime = "native"
-command = "./bookclerk-plugin-notifier-email"
+version = "0.2.0"
+runtime = "workerd"
 entrypoints = ["notifier"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+# Rendering the branded layout takes a few milliseconds; the rest is waiting
+# on the mail server and the checkers, which is not CPU time.
+cpu_ms = 5000
+# The deliverability check: Postmark, two DNS lookups and up to 12
+# mail-tester polls. A send makes no fetch (its socket is not a subrequest
+# the host counts against this).
+subrequests = 20
+
+# Bundled from `src/` and `@bookclerk/email` by `npm run build`; CI fails
+# when it drifts.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
 
 [notifier]
 destinations = ["channel", "personal"]
@@ -20,17 +42,13 @@ required = true
 [capabilities.network]
 mode = "outbound"
 # The mail server comes from the `server` setting, whose destination the
-# operator approves on the consent form. The guest is native because workerd
-# plugins can't run TLS on a raw TCP connection: it tunnels through the host
-# and runs TLS itself. The three hosts below are only for the operator's
-# deliverability check (Postmark's spam check, DNS-over-HTTPS for SPF and
-# DMARC records, mail-tester.com results); refusing them on the consent form
-# leaves sending untouched and marks those checks as not run.
-tcp = [
-  { host = "spamcheck.postmarkapp.com", ports = [443] },
-  { host = "cloudflare-dns.com", ports = [443] },
-  { host = "www.mail-tester.com", ports = [443] },
-]
+# operator approves on the consent form. The guest opens it with the SDK's
+# `connect()`; the host's egress relay runs STARTTLS or implicit TLS and
+# checks the server's certificate. The three hosts below are only for the
+# operator's deliverability check (Postmark's spam check, DNS-over-HTTPS for
+# SPF and DMARC records, mail-tester.com results); refusing them on the
+# consent form leaves sending untouched and marks those checks as not run.
+domains = ["spamcheck.postmarkapp.com", "cloudflare-dns.com", "www.mail-tester.com"]
 
 [vars]
 

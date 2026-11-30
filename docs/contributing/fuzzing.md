@@ -24,13 +24,16 @@ boundary extends it.
 | `sql_lower` | Adapter lowering of canonical SQL | `bookclerk-db-exec` |
 | `mp4_parse` | ISO-BMFF parse and remux of store downloads | `bookclerk-mp4` |
 | `granted_http` | The granted reverse channel | `bookclerk-workerd::granted_http` |
+| `bridge_error` | The isolate's error body when a fetched file fails to open on the bridge (`GET /fetch/stream`), which keeps its code and details on the host | `bookclerk-workerd::bridge_http` |
 | `workerd_control` | Lines on workerd's stdout, shared with plugin isolates, that report the bridge RPC port on Windows (`--control-fd`) | `bookclerk-workerd::control` |
 | `egress_policy` | The guest egress allowlist | `bookclerk-plugin-manifest::EgressPolicy` |
 | `egress_relay_head` | Request heads workerd sends the launcher's egress relay (plugin code) and response heads from the servers a plugin reached | `bookclerk-workerd::egress_relay` |
+| `egress_starttls_frames` | Frames a plugin sends the egress relay on a STARTTLS tunnel (plugin code) | `bookclerk-workerd::egress_starttls` |
 | `egress_bridge` | The workerd egress gate (`bridge/egress.js`) every workerd guest's `fetch()` and `connect()` goes through, run in an embedded JavaScript engine against `EgressPolicy` | `bookclerk-workerd` bridge |
 | `plugin_manifest` | `plugin.toml` parse, validation, derived egress and consent | `bookclerk-plugin-manifest` |
 | `setting_destination` | Operator-entered values of network settings: the one destination each grants | `bookclerk-plugin-manifest::derive_setting_destination` |
 | `cron_schedule` | `[triggers] crons` parse and fire-time search | `bookclerk-plugin-manifest::CronSchedule` |
+| `genre_labels` | Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary | `bookclerk-plugin-abi::genre_labels`, `bookclerk-genres` |
 | `abi_decode` | Every generated Cap'n Proto `read_*` codec, the database envelope decoders, and the reply helpers every payload-free guest reply and guest error goes through (`read_empty`, `read_error`) | `bookclerk-plugin-abi` |
 | `provision_reply` | A plugin's answer to its guided setup (`Provisioning.provision`): the Cap'n Proto reply, then the settings JSON, credentials and summary checked against the manifest's `[provisioning] outputs` before anything is stored or sealed | `bookclerk-plugin-abi::provision` |
 | `db_stream` | `executeStreamed` frames an adapter sends, reassembled by the host and the SDKs under the streamed result budget. The TypeScript and Python SDK tests replay the same corpus as shared vectors against their own decoders | `bookclerk-plugin-abi::ExecuteStreamDecoder` |
@@ -51,7 +54,9 @@ boundary extends it.
 | `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi` |
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
 | `quality_offers` | A storefront's `qualityOffers` reply: how many titles it answers, the stream bounds of each offer and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_quality_offers` |
-| `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it lists by role, and whether each lies inside the fetch's cache directory | `bookclerk-plugin-abi::validate_plain_fetch`, `validate_fetched_paths` |
+| `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
+| `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
+| `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
@@ -86,14 +91,9 @@ boundary extends it.
 | `relayed_log_line` | A jailed helper's or guest's stderr line, which the host relays into its own log at the level the line names (never above WARN) | `bookclerk-config::parse_relayed_line` |
 | `diagnostics_submit_reply` | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history | `bookclerk-config::parse_submit_reply` |
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
-| `libro_catalog` | Libro.fm catalog search pages and audiobook details, which the `libro` guest turns into Discover records, purchase links, prices and audio samples | `bookclerk-plugin-source-libro` |
 | `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `throttle_reason` | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal | `bookclerk-storefront::is_throttle_reason` |
-| `graphicaudio_catalog` | GraphicAudio product pages, which the `graphicaudio` guest turns into catalog records (credits, synopsis, ISBN, running time, price, audio sample) for title dialogs, the listing pool and the demo seed | `bookclerk-plugin-source-graphicaudio::parse_product_detail` |
-| `chirp_catalog_detail` | Chirp's answers to a title detail query, which the `chirp` guest turns into a catalog record whose audio sample the host downloads for title dialogs | `bookclerk-plugin-source-chirp::audiobook_detail_record` |
-| `smtp_session` | What the `email` guest reads from the operator's mail server (replies, multiline replies, EHLO capabilities, the STARTTLS answer) and the address documents and `to` setting it sends to | `bookclerk-plugin-notifier-email::smtp` (`read_reply`, `Session`, `parse_address`, `parse_recipients`) |
-| `checker_answers` | What the `email` guest's deliverability check reads from Postmark's spam check, Cloudflare's DNS-over-HTTPS resolver and mail-tester.com | `bookclerk-plugin-notifier-email::deliverability` (`parse_spamcheck`, `parse_doh_txt`, `parse_mail_tester`) |
 | `plan_authz` | Scan and acquire requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them | `bookclerk-library::control_plane::plan_scan` / `plan_acquire` |
 | `clerk_authorization` | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person | `bookclerk-node-proto::parse_clerk_authorization` |
 | `clerk_authorize` | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem` |
@@ -159,6 +159,24 @@ only that. The others check:
   and every other header intact. A final response head carries exactly one
   `connection: close`. The shared oracle is
   `fuzz/oracles/egress_relay_head.rs`, replayed from `bookclerk-workerd`.
+  A `CONNECT` to a host with the STARTTLS suffix becomes a framed tunnel to
+  the real host, and no plain tunnel keeps the suffix.
+- **`egress_starttls_frames`**: the input is fed to the frame decoder in
+  reads of varying size and must decode to the same frames and the same
+  error as a whole-buffer reference reading of the layout; every decoded
+  frame re-encodes to the bytes it came from. The oracle is
+  `fuzz/oracles/egress_starttls_frames.rs`, replayed from
+  `bookclerk-workerd`. The SDKs' side of the same frames is checked in
+  their own languages: `packages/plugin-sdk/scripts/test-tcp.mjs` and
+  `packages/plugin-sdk-python/tests/test_tcp.py` feed random streams to
+  the decoders against a whole-buffer reading, and random relay answers to
+  an upgrade against an oracle of the TLS-boundary rules.
+- **`bridge_error`**: an error the parser takes from a bridge body agrees
+  with an independent `serde_json::Value` reading (an `error` object with a
+  string `code` and `message` and an object, `null` or absent `details`),
+  and every envelope that reading accepts is accepted once re-encoded
+  canonically. The shared oracle is `fuzz/oracles/bridge_error.rs`,
+  replayed from `bookclerk-workerd`.
 - **`workerd_control`**: a port the parser accepts agrees with an
   independent `serde_json::Value` reading, every listen object that reading
   accepts is accepted once re-encoded canonically, and no structured log
@@ -218,16 +236,25 @@ only that. The others check:
   minute-by-minute scan of `matches`. The shared oracle is
   `fuzz/oracles/cron_schedule.rs`, replayed from
   `bookclerk-plugin-manifest`.
+- **`genre_labels`**: the input is a record's labels, one per line, pieces
+  split by `>`, source ids after `#`. Bounding keeps the ABI caps and is
+  idempotent, the stored text reads back to exactly the bounded paths
+  (names only, separators neutralized), and each matched path gives one
+  outcome per piece, known concepts only, never a concept beside its own
+  ancestor. The shared oracle is `fuzz/oracles/genre_labels.rs`, replayed
+  from `bookclerk-genres`.
 - **`abi_decode`**: the traversal budget is derived from the input size.
   Structured seeds cover the book records, the metadata replies and the
-  cover request and reply (`structured_*.bin`), plus the typed
-  `limit_exceeded` envelopes (`limit_error_reply.bin`, `caps_reply_*.bin`,
+  cover request and reply (`structured_*.bin`), the
+  `refreshCredentials` params, result and replies
+  (`refresh_credentials_*.bin`), plus the typed `limit_exceeded` envelopes (`limit_error_reply.bin`, `caps_reply_*.bin`,
   `empty_reply_*.bin`, `plugin_error_*.bin`). A guest error's `details`
   are kept only as one JSON object that serializes back to itself.
   Selectors 0 to 5 are the hand-written decoders and the generated table
   follows, so adding a hand-written decoder moves every generated seed's
-  selector byte (`structured_book_record_seeds_are_current` rewrites the
-  structured seeds with `UPDATE_FUZZ_SEEDS=1`).
+  selector byte (`structured_book_record_seeds_are_current` and
+  `refresh_credentials_seeds_are_current` rewrite their seeds with
+  `UPDATE_FUZZ_SEEDS=1`).
 - **`db_stream`**: decoding a frame stream in one push and in chunks of
   any size agree (both the same reply, or both refused), an accepted
   reply has no statement over the row cap, and it re-encodes to frames
@@ -480,15 +507,40 @@ only that. The others check:
   `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
-  that fetches audio: the carrier is audio, every file has a role and a
-  non-blank path, there is at most one `whole` file, `cover`,
-  `catalogRecord` and `annotations` file, and the reply lists `part`s or a
-  `whole` file but not both. The path check accepts the reply exactly when
-  every path, with repeated slashes folded, lies below the fixed cache
-  directory `/c` and has no `.` or `..` segment. An accepted reply
-  round-trips through the codec and is accepted again. The shared
-  oracle is `fuzz/oracles/plain_fetch.rs`, replayed from
-  `bookclerk-plugin-abi`.
+  that fetches audio: the carrier is audio, there are at most 512 files,
+  every file has a role, a key of 1 to 64 bytes of `[a-z0-9-]` that no other
+  file repeats, and a validator of at most 256 bytes; there is at most one
+  `whole` file, `cover`, `catalogRecord` and `annotations` file, and the
+  reply lists `part`s or `archive`s or a `whole` file but not both. An accepted reply
+  round-trips through the codec and is accepted again. The shared oracle is
+  `fuzz/oracles/plain_fetch.rs`, replayed from `bookclerk-plugin-abi`. The
+  file bodies are bytes the host copies without parsing; where a body may
+  start and how long it may run is `fetch_resume`, and the format its first
+  bytes name is `fetch_format`.
+- **`fetch_format`**: the input is a file's role, the guest's `contentType`
+  (or none) and the file's first bytes. The extension the host names the
+  file with is exactly what an independent table gives the content type's
+  essence (the text before any `;`, trimmed, compared ignoring ASCII case),
+  or, for an unknown type, what an independent list of magic numbers gives
+  the first 40 bytes; bytes past them never change it. MP4 audio is `m4b`
+  exactly for the whole edition, and every answer is one of the host's
+  fixed extensions, so acquire never reads a guest-chosen one. The shared
+  oracle is `fuzz/oracles/fetch_format.rs`, replayed from
+  `bookclerk-plugin-abi`; the host drain calls the same functions.
+- **`fetch_resume`**: the input describes one streamed body (its start
+  offset, validator and declared size), what the host offered and held for
+  the file, and the lengths of the chunks the body sends. A body may
+  continue a held file exactly when an independent truth table allows it:
+  it starts at 0, or it starts no further than its declared size, the host
+  offered that very offset, holds a record of
+  the file, and the validator (or, when the earlier file had none, a
+  declared size) is unchanged; a refusal names the first condition that
+  failed. A chunk is accepted exactly when the body's bytes, counted in
+  128-bit arithmetic from its start offset, stay within the declared size; a
+  refused chunk moves nothing, and a body is short exactly when it ends
+  before its size. So no guest byte lands past the size the guest declared.
+  The shared oracle is `fuzz/oracles/fetch_resume.rs`, replayed from
+  `bookclerk-plugin-abi`; the host drain calls the same functions.
 - **`metadata_file_record`**: the input is a `MetadataFileRecord` message.
   The host accepts it exactly when an independent restatement of every
   rule agrees: no field or credit role listed twice, a value only for a
@@ -798,7 +850,12 @@ only that. The others check:
   (at most 512 bytes, no `.` or `..` segment, backslash, control
   character or drive prefix), each at most 1 TiB, exactly one of them the
   primary audio. The `copy_*` seeds' names say whether the receiver takes
-  the frame, and the replay test checks each against its name. Seeds cover `accounts.update` (with and without `keeps_own`), `accounts.updated` (with a `reconcile` answer),
+  the frame, and the replay test checks each against its name. An
+  `accounts.refresh_wanted` that passes its validator names at most 256
+  accounts, each once, with a plugin key and account id of 1 to 256 bytes
+  free of control characters. Seeds cover `accounts.update` (with and without `keeps_own`), `accounts.updated` (with a `reconcile` answer),
+  `accounts.refresh_requests`, `accounts.refresh_wanted` (one with a
+  duplicate and one with a control character),
   `scan.removed`, `scan.pass_end`, a `work` frame with scan tokens,
   `deployments.list` and `acquire.plan` with and without a cursor, paged
   and out-of-order `deployments`, `release` with the old `resumed` flag
@@ -1211,34 +1268,6 @@ only that. The others check:
   Seeds named after a step (`append-*`, `replace-*`, `complete-*`,
   `startover-*`, `retry-*`, `fail-*`) must take it. The shared oracle is
   `fuzz/oracles/download_resume.rs`, replayed from `bookclerk-plugin-sdk`.
-- **`checker_answers`**: byte 0 modulo 3 picks Postmark's spam check (0),
-  a DNS-over-HTTPS TXT answer (1) or a mail-tester result (2); the rest is
-  the answer body. A spam check is read exactly when it is a JSON object
-  with `"success": true` and a finite score; it keeps at most 64 rules,
-  each named only with a word from the report table, and its findings
-  never carry `skipped` advice. A DNS answer is read exactly when its
-  `Status` is 0 or 3, with one record per TXT answer among the first 64,
-  none longer than its data, and SPF and DMARC verdicts that name only the
-  DNS check. A mail-tester answer with `"access": false` is refused, one
-  with `"status": false` waits, and a read mark lies in 0 to 10 with at
-  most 24 findings and a check that links the report page. Merged advice
-  stays within its cap. The shared oracle is
-  `fuzz/oracles/checker_answers.rs`, replayed from
-  `bookclerk-plugin-notifier-email`.
-- **`smtp_session`**: byte 0 picks the case. A server's byte stream is
-  read reply by reply against the oracle's own line splitter, which must
-  agree on every prefix (incomplete, refused, or the same code, lines and
-  length), and each reply drives a session in one of the three security
-  modes. Every write is ASCII ending in CRLF with no bare CR or LF in a
-  command; only `EHLO` and `STARTTLS` go out before TLS when the mode
-  needs it; `AUTH` and the password go out only over TLS; `MAIL`, `RCPT`
-  and `DATA` keep the protocol's order; the payload is the dot-stuffed
-  message; and the session ends at most once. An address document is
-  accepted exactly when the oracle's own address rules accept its one
-  `email` field, and the saved document parses back unchanged; the `to`
-  setting yields at most 10 valid addresses without repeats. The shared
-  oracle is `fuzz/oracles/smtp_session.rs`, replayed from
-  `bookclerk-plugin-notifier-email`.
 - **`throttle_reason`**: restates the throttle words byte by byte. Refusal
   text is a throttle exactly when it contains `throttl`, `rate limit`,
   `rate-limit`, `ratelimit`, `too many requests` or `429`, ignoring ASCII
@@ -2110,6 +2139,63 @@ run.
   as listed without B2's computed fields.
   Readers in `src/b2-events.ts`; corpus `fuzz/b2_event/`.
 
+### Storefront guests
+
+The `chirp`, `libro` and `graphicaudio` guests read their store's catalog
+answers inside the jailed isolate; the records they build reach Discover,
+purchase links, prices and title dialogs, and name the audio samples the
+host downloads. Each guest's `test/fuzz.test.ts` replays the corpus under
+its `fuzz/` and runs seeded mutation fuzzing (on the bytes, and on the
+parsed JSON tree or spliced page fragments) against an independent oracle, in `npm test` (the `workerd_guests` check).
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+- **`chirp_catalog_detail`**: the input is the whole answer, as JSON text.
+  An answer whose `data.audiobook` is missing or null names no record; any
+  other answer that does not read is refused as `unavailable`, and reading
+  answers the same twice. A record keeps the audiobook's string `id` as
+  its product id, which is not blank, and has a non-blank title. It has a
+  sample only when `sampleUrl` is a string, and then that string trimmed
+  (Unicode white space, by the oracle's own table): an absolute `https`
+  link with a host and no white space or control characters, and such a
+  string is always kept. Reader `audiobookDetailRecord` in
+  `source-chirp/src/catalog.ts`; corpus `fuzz/chirp_catalog_detail/`.
+- **`libro_catalog`**: one Libro.fm catalog answer from the app API. The
+  first byte picks the reader: an even byte is an `explore/search` page
+  (the second byte is the row limit), an odd byte an
+  `explore/audiobook_details` body; the rest is the body, read as text the
+  way `Response.text()` reads it. Text that is not JSON is refused, and an
+  answer is accepted exactly when its envelope has the documented shape
+  (objects where the API sends objects, a list or nothing where it sends
+  rows); every refusal is `unavailable`. An accepted page keeps exactly the
+  first `limit` rows with an ISBN (a string, or a safe integer, not blank)
+  and a title (`title`, or `name` when there is no `title`), in order, each
+  with its trimmed ISBN and title, a non-blank product id, a storefront URL
+  and never a scheme-relative cover. A details body's audiobook, related
+  titles and sale flag follow the same rows and `purchase_info.for_sale`
+  (missing means for sale); a price appears only when
+  `purchase_info.price` does, always in USD and, for the API's
+  `digits.dd` form, exactly that many cents; the sample is
+  `data.sample_url` trimmed when it is a usable `https` link, and nothing
+  otherwise. Readers `parseSearchPage` and `parseDetails` in
+  `source-libro/src/catalog.ts`; corpus `fuzz/libro_catalog/`.
+- **`graphicaudio_catalog`**: one product page as GraphicAudio's public
+  Magento store sends it, read as text the way `Response.text()` reads it.
+  The oracle reads the raw text, not the parsed tree. Reading never throws
+  and gives the same record twice. A page with neither Magento's
+  `catalog_product_view_id_` tag nor a `data-product-id` attribute (in any
+  case) has no record. When the tag is followed by digits, the record's id
+  is the first tag's digits; any id is 1 to 20 ASCII digits found in the
+  page, unless a character reference could decode to them. The title,
+  credit names and genre names are non-blank, trimmed and on one line; an
+  ISBN is 13 digits and the only identifier; the running time is 1 to
+  10,080 minutes, the date is `YYYY-MM-DD`, the score is 0 to 5 and a
+  review count comes only with a score; a price is 0 to 10,000,000 cents
+  in a three-letter currency, labelled in dollars only for USD; the
+  product link, cover and sample are absolute `https` links; the synopsis
+  has trimmed lines and no runs of blank lines. Reader
+  `parseProductDetail` in `source-graphicaudio/src/detail.ts`; corpus
+  `fuzz/graphicaudio_catalog/`.
+
 ### Metadata provider guests
 
 The `openlibrary` and `audnexus` guests parse upstream JSON inside the
@@ -2384,6 +2470,50 @@ Standard Webhooks reference secret is joined from two parts).
   unchanged (IMF-fixdate with the right weekday). The wait is capped at
   one hour and never negative.
 
+### Email notifier guest
+
+The `email` notifier reads the operator's mail server's replies, a
+patron's address document and the `to` setting, and its deliverability
+check reads answers from Postmark's spam check, Cloudflare's
+DNS-over-HTTPS resolver and mail-tester.com, in
+`crates/bookclerk-plugins/optional/notifier-email/src/smtp.ts` and
+`src/deliverability.ts`. Its `test/fuzz.test.ts` replays
+`fuzz/smtp_session/` and `fuzz/checker_answers/` (the seeds of the native
+guest's cargo-fuzz targets, which it replaced) and runs seeded byte
+mutations in `npm test` (the `workerd_guests` check); `FUZZ_SEED` and
+`FUZZ_ITERATIONS` pick another run. The parity suite,
+`test/vectors.test.ts`, also checks every answer against the one the
+native guest gave, from `test/fixtures/rust-vectors.json`.
+
+- **SMTP replies, sessions and addresses** (`readReply`, `Session`,
+  `parseAddress` and `parseRecipients`), corpus `fuzz/smtp_session/`. Byte
+  0 picks the case. A server's byte stream is read reply by reply against
+  the oracle's own line splitter, which must agree on every reply
+  (incomplete, refused, or the same code, lines and length), and each
+  reply drives a session in one of the three security modes. Every write
+  is ASCII ending in CRLF with no bare CR or LF in a command; only `EHLO`
+  and `STARTTLS` go out before TLS when the mode needs it; `AUTH` and the
+  password go out only over TLS; `MAIL`, `RCPT` and `DATA` keep the
+  protocol's order; the payload is the dot-stuffed message; and the
+  session ends at most once. An address document is accepted exactly when
+  the oracle's own address rules accept its one `email` field, and the
+  saved document parses back unchanged; the `to` setting yields at most 10
+  valid addresses without repeats.
+- **Checker answers** (`parseSpamcheck`, `parseDohTxt` and
+  `parseMailTester`), corpus `fuzz/checker_answers/`. Byte 0 modulo 3
+  picks Postmark's spam check (0), a DNS-over-HTTPS TXT answer (1) or a
+  mail-tester result (2); the rest is the answer body. A spam check is
+  read exactly when it is a JSON object with `"success": true` and a
+  finite score; it keeps at most 64 rules, each named only with a word
+  from the report, and its findings never carry `skipped` advice. A DNS
+  answer is read exactly when its `Status` is 0 or 3, with one record per
+  TXT answer among the first 64, none longer than its data, and SPF and
+  DMARC verdicts that name only the DNS check. A mail-tester answer with
+  `"access": false` or that is not JSON is refused, one with
+  `"status": false` waits, and a read mark lies in 0 to 10 with at most 24
+  findings and a check that links the report page. Merged advice stays
+  within its cap.
+
 ### Metadata file dialect guests
 
 Two guests read sidecar files from storage the host does not control: the
@@ -2446,6 +2576,57 @@ check); `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
   with its labels; any other pattern matches exactly. The guest's agent is
   sent only when it set one and the host matches; otherwise the policy's
   agent, or the bridge's fallback when the policy names none.
+
+### Plugin SDK store answers
+
+A storefront's streamed `fetchTitle` file body can be a store's `Response`.
+Before the host reads it, the TypeScript SDK (`answerStep` in
+`packages/plugin-sdk/src/fetch-stream.ts`, which also runs Python guests'
+bodies in workerd) decides from the store's status, `Content-Range` and
+validator whether the body is the promised rest of the file. The Python
+SDK's test kit (`answer_step` in `fetch_stream.py`) decides the same way.
+`packages/plugin-sdk/scripts/test-fetch-stream.mjs`
+(`npm run test:fetch-stream`, in the `plugin_sdk_abi` check) and
+`packages/plugin-sdk-python/tests/test_fetch_stream.py` both replay
+`fuzz/corpus/fetch_answer/` and run seeded mutations of statuses, ranges,
+offsets and validators; `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+- Oracle, written from the [streamed fetch](../plugins/abi.md#streamed-fetches) rules and
+  read by splitting the text rather than with a regular expression: only
+  spaces and tabs around a `Content-Range` are dropped, and its numbers are
+  1 to 15 ASCII digits. A `416` with `bytes */<offset>` for a resumed
+  request is empty. Only a `200`, or a `206` whose `bytes start-end/total`
+  range is well formed and runs to the end of the file (or has a total of
+  `*`), carries a body. A body from byte 0 for a resumed request whose
+  validator matches the reply's (or neither has one) skips the bytes the
+  host holds; otherwise it must start at the promised offset. Each seed's
+  file name names the step it must take (`body-*`, `skip-*`, `empty-*`,
+  `fail-*`), and the random runs must reach all four.
+
+### Plugin SDK store pages
+
+Guests that scrape a store's HTML read it with the SDKs' HTML reader:
+`parseHtml` and `parseSelector` in `packages/plugin-sdk/src/html.ts`, and
+their line-by-line port `parse_html` and `parse_selector` in the Python
+SDK's `html_tree.py`. Both read the page sans-IO and never throw on it.
+`packages/plugin-sdk/scripts/test-html.mjs` (`npm run test:html`, in the
+`plugin_sdk_abi` check) and `packages/plugin-sdk-python/tests/test_html_tree.py`
+check the shared vectors in
+`packages/plugin-sdk/scripts/fixtures/html-select-vectors.json`, then replay
+`fuzz/corpus/html_parse/` and run seeded mutations of it (inserted tags,
+comments, references and quotes, deleted runs and replaced bytes);
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+- Oracle: every node's parent is the element that lists it, void elements
+  hold nothing, text runs are never empty or adjacent, and tag and
+  attribute names hold no ASCII capitals. Writing the tree back out (text
+  escaped, attributes quoted, every element closed) and reading it again
+  gives the same tree. A single-compound selector built from the page
+  selects exactly the elements an independent check of tag, class and
+  attribute picks, in document order, and a selector list selects each
+  element once, in document order. Pages nested 200,000 deep, and patterns
+  that would rescan the open elements or re-copy a text run on every tag,
+  parse in linear time.
 
 ## Still to add
 
