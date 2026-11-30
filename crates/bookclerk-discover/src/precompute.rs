@@ -84,10 +84,11 @@ pub const OWN_TASTE_THRESHOLD: usize = 5;
 /// in, relative to one of their own ([`household_blend_weight`]).
 pub const HOUSEHOLD_BLEND_WEIGHT: f64 = 0.5;
 
-/// The most all of the household's books together count in a member's
-/// taste while they blend in: as much as eight books only held, however
-/// large the library. A big library then counts each book for less
-/// instead of outweighing the few books that are the member's own.
+/// The most all of the household's books together weigh as seeds of a
+/// member's taste while they blend in: as much as eight books only held,
+/// however large the library and whatever the household did with its
+/// books. A big library then counts each book for less instead of
+/// outweighing the few books and wishes that are the member's own.
 pub const HOUSEHOLD_PRIOR_MASS: f64 = 4.0;
 
 /// A member's rating below which a book is one they did not like: it is
@@ -157,19 +158,30 @@ fn wish_shapes_taste(
         || (!excluded.contains(&wish.work_id) && !barred.contains(&wish.work_id))
 }
 
-/// How much one of `others` household books counts in the taste of a
-/// member with `own` pieces of evidence of their own, relative to one of
-/// the member's books.
+/// What each household book's weight is multiplied by in the taste of a
+/// member with `own` pieces of evidence of their own.
 ///
-/// [`household_blend_weight`], or less when the household has so many
-/// books that together they would pass that share of
-/// [`HOUSEHOLD_PRIOR_MASS`].
+/// [`household_blend_weight`], or less when the household's books
+/// together would weigh more than that share of [`HOUSEHOLD_PRIOR_MASS`].
+/// The bound is on what the books weigh as seeds, not on how many there
+/// are: a household book someone finished and rated weighs eleven times
+/// one that is only held, so a count alone let a library of finished
+/// books outweigh a member's few wishes several times over.
+///
+/// # Arguments
+///
+/// * `own` - The member's books, listens and wishes.
+/// * `mass` - What the household's books weigh together as seeds, before
+///   any multiplier ([`crate::recommend::seed_weights`]).
 #[must_use]
-pub fn household_book_weight(own: usize, others: usize) -> f64 {
+pub fn household_book_weight(own: usize, mass: f64) -> f64 {
     let each = household_blend_weight(own);
     let share = each / HOUSEHOLD_BLEND_WEIGHT;
-    let count = f64::from(u32::try_from(others.max(1)).unwrap_or(u32::MAX));
-    each.min(HOUSEHOLD_PRIOR_MASS * share / count)
+    if mass > 0.0 {
+        each.min(HOUSEHOLD_PRIOR_MASS * share / mass)
+    } else {
+        each
+    }
 }
 
 /// How much a household book counts in the taste of a member with `own`
@@ -818,20 +830,26 @@ pub async fn load_subject_taste(
     }
     let mut books = own;
     let mut weights = TasteWeights::new();
-    let blend = household_book_weight(own_signal, rest.len());
+    // The household's listening to the blended books blends in with
+    // them, at their weight. The subject's own rows are for books in
+    // `own`, which carry no weight, so they still count in full.
+    let blended: HashSet<&str> = rest.iter().map(|book| book.work_id.as_str()).collect();
+    let rest_listening: Vec<ListeningSignal> = all_listening
+        .into_iter()
+        .filter(|r| r.work_id.as_deref().is_some_and(|u| blended.contains(u)))
+        .collect();
+    // What the household's books weigh together as seeds, listening
+    // included: the bound is on that.
+    let mass: f64 = crate::recommend::seed_weights(&rest, &TasteWeights::new(), &rest_listening)
+        .values()
+        .sum();
+    let blend = household_book_weight(own_signal, mass);
     if library_stands_in && blend > 0.0 {
         for book in rest {
             weights.insert(book.work_id.clone(), blend);
             books.push(book);
         }
-        // The household's listening to the blended books blends in with
-        // them, at their weight. The subject's own rows are for books in
-        // `own`, which carry no weight, so they still count in full.
-        listening.extend(
-            all_listening
-                .into_iter()
-                .filter(|r| r.work_id.as_ref().is_some_and(|u| weights.contains_key(u))),
-        );
+        listening.extend(rest_listening);
     }
     Ok(SubjectTaste {
         scope: SeedScope::Own,
@@ -2821,16 +2839,112 @@ mod tests {
     /// than a fixed prior beside a member's own.
     #[test]
     fn a_large_library_counts_each_book_for_less() {
-        // Up to eight books: the blend weight itself.
-        assert_eq!(household_book_weight(1, 2), 0.5);
-        assert_eq!(household_book_weight(1, 8), 0.5);
-        // Four hundred: the same four points in all.
-        let each = household_book_weight(1, 400);
-        assert!((each * 400.0 - HOUSEHOLD_PRIOR_MASS).abs() < 1e-9);
-        // The prior shrinks with what is known of the member.
-        let later = household_book_weight(3, 400);
-        assert!((later * 400.0 - HOUSEHOLD_PRIOR_MASS / 2.0).abs() < 1e-9);
-        assert_eq!(household_book_weight(5, 400), 0.0);
+        // Up to sixteen books only held (half a point each, eight in
+        // all): the blend weight itself.
+        assert_eq!(household_book_weight(1, 1.0), 0.5);
+        assert_eq!(household_book_weight(1, 8.0), 0.5);
+        assert_eq!(household_book_weight(1, 0.0), 0.5);
+        // Four hundred held books, or forty finished and rated ones:
+        // the same four points in all.
+        for mass in [200.0, 40.0 * 5.5] {
+            let each = household_book_weight(1, mass);
+            assert!((each * mass - HOUSEHOLD_PRIOR_MASS).abs() < 1e-9);
+            // The prior shrinks with what is known of the member.
+            let later = household_book_weight(3, mass);
+            assert!((later * mass - HOUSEHOLD_PRIOR_MASS / 2.0).abs() < 1e-9);
+            assert_eq!(household_book_weight(5, mass), 0.0);
+        }
+    }
+
+    /// The bound holds on the weights the profile is built from: a large
+    /// household that finished and rated every book weighs no more in a
+    /// member's taste than the prior, beside the member's few wishes.
+    #[tokio::test]
+    async fn a_large_household_stays_within_the_prior_beside_a_few_wishes() {
+        use crate::taste_profile::Evidence;
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        library
+            .upsert_account("libro", "home@example.com", "us", None, true, "libro")
+            .await
+            .unwrap();
+        let ben = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Ben"), None)
+            .await
+            .unwrap();
+        let household = 60_usize;
+        for at in 0..household {
+            let mut book = bookclerk_library::NewBook::minimal(
+                &format!("h{at}"),
+                "home@example.com",
+                "us",
+                &format!("Household Book {at}"),
+            );
+            book.source = "libro".into();
+            book.plugin_key = "libro".into();
+            book.asin = None;
+            book.isbn = Some(format!("97811111{at:05}"));
+            book.authors = Some(format!("Author {at}"));
+            let stored = library.upsert_book(&book).await.unwrap();
+            let work = work_of(&library, &stored.holding_id).await;
+            library
+                .set_user_title_state(
+                    ben.id,
+                    &work,
+                    &bookclerk_library::UserBookFields {
+                        is_finished: Some(true),
+                        rating_overall: Some(5.0),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let carol = library
+            .upsert_portal_identity("oidc", "carol", Some("Carol"))
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::Portal(carol.id);
+        let masses = |taste: &SubjectTaste| {
+            let seeds = profile_seeds(&subject, taste);
+            let of = |kind: Evidence| -> f64 {
+                seeds
+                    .values()
+                    .filter(|seed| seed.evidence.contains(&kind))
+                    .map(|seed| seed.weight)
+                    .sum()
+            };
+            (of(Evidence::Household), of(Evidence::Wished))
+        };
+        for wishes in 1..=3_usize {
+            wish_of(
+                &library,
+                carol.id,
+                &format!("Carol's Wish {wishes}"),
+                &format!("97822222222{wishes:02}"),
+            )
+            .await;
+            let taste = load_subject_taste(&library, &subject, &RecommendOptions::default())
+                .await
+                .unwrap();
+            assert_eq!(taste.scope, SeedScope::Own);
+            assert_eq!(taste.books.len(), household, "every book blends in");
+            let known = taste.wish_work_ids.len();
+            let prior =
+                HOUSEHOLD_PRIOR_MASS * household_blend_weight(known) / HOUSEHOLD_BLEND_WEIGHT;
+            let (library_mass, wished) = masses(&taste);
+            assert!(
+                (library_mass - prior).abs() < 1e-6,
+                "{wishes} wishes: the library weighs {library_mass}, the prior is {prior}"
+            );
+            // By count alone it weighed 5.5 times the prior: every book
+            // is finished and rated five stars.
+            assert!(library_mass < 0.2 * 5.5 * prior + 1e-6);
+            let each = crate::taste_axes::WISH_SEED_WEIGHT;
+            let wished_works = f64::from(u32::try_from(known).unwrap());
+            assert!((wished - each * wished_works).abs() < 1e-9);
+        }
     }
 
     /// A work a patron's scope hides is no part of their taste, on the
