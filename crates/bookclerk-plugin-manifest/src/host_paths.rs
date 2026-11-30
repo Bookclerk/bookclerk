@@ -229,6 +229,7 @@ fn starts_with_parts(parts: &[String], prefix: &str, ignore_case: bool) -> bool 
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
 
