@@ -243,9 +243,11 @@ const SSO_KEYS = ["sso_session", "sso_start_url", "sso_account_id", "sso_role_na
  * One profile's static keys, read from the shared credentials and config
  * files as the AWS SDKs read them: the credentials file's
  * `[<profile>]` first, then the config file's `[profile <profile>]` (or
- * `[default]`). A profile that assumes a role, uses SSO, runs a
- * `credential_process` or reads a web identity token is `unsupported`;
- * one with no credential settings at all (only a region) is `noKey`.
+ * `[default]`). A profile that assumes a role, uses SSO or reads a web
+ * identity token is `unsupported` even when it also holds static keys,
+ * since the AWS SDKs would not use those keys; one without keys that runs
+ * a `credential_process` is `unsupported` too, and one with no credential
+ * settings at all (only a region) is `noKey`.
  *
  * @param credentials - The parsed credentials file, or `null`.
  * @param config - The parsed config file, or `null`.
@@ -274,6 +276,18 @@ export function resolveProfile(
     }
     return undefined;
   };
+  // As in the AWS SDKs, a role, web identity or SSO setting wins over
+  // static keys in the same profile, so such a profile is refused rather
+  // than run under its base keys.
+  if (ROLE_KEYS.some((key) => read(key) !== undefined)) {
+    return { kind: "unsupported", what: "assuming a role (role_arn)" };
+  }
+  if (SSO_KEYS.some((key) => read(key) !== undefined)) {
+    return { kind: "unsupported", what: "IAM Identity Center (SSO)" };
+  }
+  if (read("web_identity_token_file") !== undefined) {
+    return { kind: "unsupported", what: "a web identity token" };
+  }
   const id = read("aws_access_key_id");
   const secret = read("aws_secret_access_key");
   if (id !== undefined && secret !== undefined) {
@@ -285,17 +299,8 @@ export function resolveProfile(
       `profile ${profile} has only one of aws_access_key_id and aws_secret_access_key`,
     );
   }
-  if (ROLE_KEYS.some((key) => read(key) !== undefined)) {
-    return { kind: "unsupported", what: "assuming a role (role_arn)" };
-  }
-  if (SSO_KEYS.some((key) => read(key) !== undefined)) {
-    return { kind: "unsupported", what: "IAM Identity Center (SSO)" };
-  }
   if (read("credential_process") !== undefined) {
     return { kind: "unsupported", what: "credential_process" };
-  }
-  if (read("web_identity_token_file") !== undefined) {
-    return { kind: "unsupported", what: "a web identity token" };
   }
   return { kind: "noKey" };
 }

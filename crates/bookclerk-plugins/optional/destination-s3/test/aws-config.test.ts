@@ -33,6 +33,24 @@ function throwsKind(run: () => unknown, kind: string): void {
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 
+test("a role profile is refused even with static keys beside it", () => {
+  const credentials = parseIni(
+    "[work]\naws_access_key_id = AKIABASE0000000001\naws_secret_access_key = base",
+  );
+  const config = parseIni(
+    "[profile work]\nrole_arn = arn:aws:iam::1:role/r\nsource_profile = base",
+  );
+  assert.equal(resolveProfile(credentials, config, "work").kind, "unsupported");
+  const processed = parseIni(
+    "[profile p]\naws_access_key_id = AKIABASE0000000001\naws_secret_access_key = s\ncredential_process = x",
+  );
+  assert.equal(
+    resolveProfile(null, processed, "p").kind,
+    "key",
+    "static keys come before a process",
+  );
+});
+
 test("keys indented under their section are ordinary keys", () => {
   const file = parseIni(
     [

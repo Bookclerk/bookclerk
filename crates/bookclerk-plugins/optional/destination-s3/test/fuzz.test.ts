@@ -644,14 +644,8 @@ function restateProfile(
     const value = section.get(key);
     return value === "" ? undefined : value;
   };
-  const id = read("aws_access_key_id");
-  const secret = read("aws_secret_access_key");
-  if (id !== undefined && secret !== undefined) {
-    const key = restateKey(id, secret, read("aws_session_token"));
-    return "error" in key ? key : { kind: "key", key: key.key };
-  }
-  if (id !== undefined || secret !== undefined) return { error: "malformed" };
-  const providers = [
+  const set = (key: string): boolean => read(key) !== undefined;
+  const winsOverKeys = [
     "role_arn",
     "source_profile",
     "credential_source",
@@ -659,12 +653,17 @@ function restateProfile(
     "sso_start_url",
     "sso_account_id",
     "sso_role_name",
-    "credential_process",
     "web_identity_token_file",
   ];
-  return providers.some((key) => read(key) !== undefined)
-    ? { kind: "unsupported" }
-    : { kind: "noKey" };
+  if (winsOverKeys.some(set)) return { kind: "unsupported" };
+  const id = read("aws_access_key_id");
+  const secret = read("aws_secret_access_key");
+  if (id !== undefined && secret !== undefined) {
+    const key = restateKey(id, secret, read("aws_session_token"));
+    return "error" in key ? key : { kind: "key", key: key.key };
+  }
+  if (id !== undefined || secret !== undefined) return { error: "malformed" };
+  return set("credential_process") ? { kind: "unsupported" } : { kind: "noKey" };
 }
 
 /**

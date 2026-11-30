@@ -382,6 +382,15 @@ function resolveProfile(credentials, config, profile) {
     }
     return void 0;
   };
+  if (ROLE_KEYS.some((key) => read(key) !== void 0)) {
+    return { kind: "unsupported", what: "assuming a role (role_arn)" };
+  }
+  if (SSO_KEYS.some((key) => read(key) !== void 0)) {
+    return { kind: "unsupported", what: "IAM Identity Center (SSO)" };
+  }
+  if (read("web_identity_token_file") !== void 0) {
+    return { kind: "unsupported", what: "a web identity token" };
+  }
   const id = read("aws_access_key_id");
   const secret = read("aws_secret_access_key");
   if (id !== void 0 && secret !== void 0) {
@@ -393,17 +402,8 @@ function resolveProfile(credentials, config, profile) {
       `profile ${profile} has only one of aws_access_key_id and aws_secret_access_key`
     );
   }
-  if (ROLE_KEYS.some((key) => read(key) !== void 0)) {
-    return { kind: "unsupported", what: "assuming a role (role_arn)" };
-  }
-  if (SSO_KEYS.some((key) => read(key) !== void 0)) {
-    return { kind: "unsupported", what: "IAM Identity Center (SSO)" };
-  }
   if (read("credential_process") !== void 0) {
     return { kind: "unsupported", what: "credential_process" };
-  }
-  if (read("web_identity_token_file") !== void 0) {
-    return { kind: "unsupported", what: "a web identity token" };
   }
   return { kind: "noKey" };
 }
