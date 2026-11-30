@@ -46,9 +46,40 @@ pub(crate) struct OwnCopies {
     main_key: String,
     /// Destinations that hold the edition, the preferred first.
     holders: Vec<Holder>,
-    /// True when a destination being filled keeps the store's catalog
-    /// record, so only a holder whose record is still there is offered.
-    wants_record: bool,
+    /// What the destinations being filled want beside the audio: only a
+    /// holder that still stores all of it is offered.
+    wants: Companions,
+    /// What the destinations being filled would take beside the audio: a
+    /// holder that stores all of it is preferred, though not required.
+    prefers: Companions,
+}
+
+/// The files beside the audio that a destination filled from a stored
+/// copy wants, which the copy must carry since nothing else brings them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Companions {
+    /// The store's catalog record (`save_metadata_json`).
+    pub record: bool,
+    /// The cover image (`download_cover`).
+    pub cover: bool,
+}
+
+impl Companions {
+    /// True when something beside the audio is wanted.
+    pub(crate) fn any(self) -> bool {
+        self.record || self.cover
+    }
+
+    /// True when a copy that carries a catalog record (`record`) and a
+    /// cover (`cover`) carries everything wanted.
+    pub(crate) fn met_by(self, record: bool, cover: bool) -> bool {
+        (!self.record || record) && (!self.cover || cover)
+    }
+
+    /// True when `file` is the store's catalog record.
+    pub(crate) fn is_record(role: FileRole, name: &str) -> bool {
+        role == FileRole::Sidecar && crate::library_copies::is_catalog_record(name)
+    }
 }
 
 impl OwnCopies {
@@ -64,17 +95,20 @@ impl OwnCopies {
             edition_id,
             main_key,
             holders,
-            wants_record: false,
+            wants: Companions::default(),
+            prefers: Companions::default(),
         }
     }
 
     /// The same source, offering a copy only from a holder that still
-    /// stores the catalog record when `wants_record`: a destination that
-    /// keeps the record would otherwise be filled without it. With no such
-    /// holder nothing is offered, and the title is downloaded instead.
+    /// stores everything in `wants`: a destination that keeps the record or
+    /// the cover would otherwise be filled without it. With no such holder
+    /// nothing is offered, and the title is downloaded instead. A holder
+    /// that also stores everything in `prefers` is taken first.
     #[must_use]
-    pub(crate) fn wanting_record(mut self, wants_record: bool) -> Self {
-        self.wants_record = wants_record;
+    pub(crate) fn wanting(mut self, wants: Companions, prefers: Companions) -> Self {
+        self.wants = wants;
+        self.prefers = prefers;
         self
     }
 }
@@ -82,8 +116,8 @@ impl OwnCopies {
 #[async_trait::async_trait]
 impl LibraryCopies for OwnCopies {
     async fn copy_of(&self, listing: LibraryCopyListing<'_>) -> Option<Box<dyn LibraryCopy>> {
-        // The first complete copy, kept while a later holder may still
-        // carry the store's catalog record beside the same audio.
+        // The first complete copy that carries what is required, kept
+        // while a later holder may also carry what is preferred.
         let mut first: Option<OwnCopy> = None;
         for holder in &self.holders {
             let files = match stored_copy_files(
@@ -135,13 +169,14 @@ impl LibraryCopies for OwnCopies {
             if listed.is_empty() {
                 continue;
             }
-            // An empty record is not taken from a copy, so it does not
-            // count as one.
-            let with_record = listed.iter().any(|file| {
-                file.role == FileRole::Sidecar
-                    && file.size > 0
-                    && crate::library_copies::is_catalog_record(&file.name)
-            });
+            // An empty record or cover is not taken from a copy, so it
+            // does not count as one.
+            let with_record = listed
+                .iter()
+                .any(|file| file.size > 0 && Companions::is_record(file.role, &file.name));
+            let with_cover = listed
+                .iter()
+                .any(|file| file.size > 0 && file.role == FileRole::Cover);
             let copy = OwnCopy {
                 // The node's own acquired copy of this title stands for
                 // the title's own store, so it is taken without asking the
@@ -154,19 +189,17 @@ impl LibraryCopies for OwnCopies {
                 backend: holder.backend.clone_box(),
             };
             // Every holder offers the main output's same copy, so the one
-            // that also keeps the catalog record is taken: a destination
-            // that wants the record then gets it.
-            if with_record {
+            // that also keeps what the filled destinations want is taken.
+            if self.prefers.any() && self.prefers.met_by(with_record, with_cover) {
                 return Some(Box::new(copy));
             }
-            first.get_or_insert(copy);
+            if self.wants.met_by(with_record, with_cover) {
+                first.get_or_insert(copy);
+            }
         }
-        // A holder whose recorded catalog record is gone was passed over as
-        // incomplete; a copy without the record does not fill a
-        // destination that keeps it.
-        if self.wants_record {
-            return None;
-        }
+        // A holder whose recorded record or cover is gone was passed over
+        // as incomplete, and one without them is not kept: a copy without
+        // them does not fill a destination that keeps them.
         first.map(|copy| Box::new(copy) as Box<dyn LibraryCopy>)
     }
 }
