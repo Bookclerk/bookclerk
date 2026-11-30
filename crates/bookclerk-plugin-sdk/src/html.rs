@@ -1001,6 +1001,11 @@ impl SelectorParser<'_> {
     }
 
     /// Reads a name, with backslash escapes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SelectorError`] when no name starts at the cursor or the
+    /// text ends in a lone backslash.
     fn name(&mut self) -> Result<String, SelectorError> {
         let mut out = String::new();
         while let Some(ch) = self.peek(0) {
@@ -1024,6 +1029,11 @@ impl SelectorParser<'_> {
     }
 
     /// Reads one `[…]` test, the cursor on its `[`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SelectorError`] for a missing name, an unknown operator, an
+    /// unterminated string or a missing `]`.
     fn attr_test(&mut self) -> Result<AttrTest, SelectorError> {
         self.i += 1;
         self.skip_space();
@@ -1081,6 +1091,11 @@ impl SelectorParser<'_> {
     }
 
     /// Reads one compound selector.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SelectorError`] when a part of the compound is malformed or
+    /// the compound is empty.
     fn compound(&mut self) -> Result<Compound, SelectorError> {
         let mut c = Compound {
             tag: None,
