@@ -360,9 +360,9 @@ desktop/player-nowplaying--with-chapters--dark.png 8d05420908dfd07e138cb0fc8cc82
 
 desktop/player-nowplaying--with-chapters--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/player-playerbar--failed--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-playerbar--failed--dark.png 767c5199e098610b4a0fdee2d91409e99706406f
 
-desktop/player-playerbar--failed--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/player-playerbar--failed--light.png 767c5199e098610b4a0fdee2d91409e99706406f
 
 desktop/player-playerbar--fast-with-sleep-timer--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -387,6 +387,18 @@ desktop/player-playerbar--playing--light.png 8d05420908dfd07e138cb0fc8cc825be243
 desktop/player-playerbar--unknown-length--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/player-playerbar--unknown-length--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+
+desktop/player-samplebar--failed--dark.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+desktop/player-samplebar--failed--light.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+desktop/player-samplebar--playing--dark.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+desktop/player-samplebar--playing--light.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+desktop/player-samplebar--still-cutting--dark.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+desktop/player-samplebar--still-cutting--light.png 767c5199e098610b4a0fdee2d91409e99706406f
 
 desktop/primitives-badge--plain--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -916,9 +928,9 @@ phone/player-nowplaying--with-chapters--dark.png 8d05420908dfd07e138cb0fc8cc825b
 
 phone/player-nowplaying--with-chapters--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/player-playerbar--failed--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+phone/player-playerbar--failed--dark.png 767c5199e098610b4a0fdee2d91409e99706406f
 
-phone/player-playerbar--failed--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+phone/player-playerbar--failed--light.png 767c5199e098610b4a0fdee2d91409e99706406f
 
 phone/player-playerbar--fast-with-sleep-timer--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -943,6 +955,18 @@ phone/player-playerbar--playing--light.png 8d05420908dfd07e138cb0fc8cc825be243b0
 phone/player-playerbar--unknown-length--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/player-playerbar--unknown-length--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+
+phone/player-samplebar--failed--dark.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+phone/player-samplebar--failed--light.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+phone/player-samplebar--playing--dark.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+phone/player-samplebar--playing--light.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+phone/player-samplebar--still-cutting--dark.png 767c5199e098610b4a0fdee2d91409e99706406f
+
+phone/player-samplebar--still-cutting--light.png 767c5199e098610b4a0fdee2d91409e99706406f
 
 phone/primitives-badge--plain--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
