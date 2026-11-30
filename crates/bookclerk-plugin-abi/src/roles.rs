@@ -1297,6 +1297,14 @@ pub struct BindingValues {
     /// destination and approval state. Read-only feedback for the guest.
     #[serde(default)]
     pub network: crate::NetworkGrant,
+    /// `HOST_ENV`: approved `[capabilities.host_env]` values that are set,
+    /// keyed by short name (see [`crate::host_values`]).
+    #[serde(default)]
+    pub host_env: crate::HostValues,
+    /// `HOST_FILES`: approved `[capabilities.host_files]` contents keyed by
+    /// `~/<path>` (see [`crate::host_values`]).
+    #[serde(default)]
+    pub host_files: crate::HostValues,
     /// Not a binding: why the host opens the entrypoints, carried to the
     /// guest as `Invocation.purpose`. A provision open may lack required
     /// settings and exports only `provisioning`.
@@ -1350,6 +1358,10 @@ pub struct Bindings {
     /// `NETWORK`: the network grant in effect (see
     /// [`BindingValues::network`]).
     pub network: crate::NetworkGrant,
+    /// `HOST_ENV`: approved host variables (see [`BindingValues::host_env`]).
+    pub host_env: crate::HostValues,
+    /// `HOST_FILES`: approved host files (see [`BindingValues::host_files`]).
+    pub host_files: crate::HostValues,
     /// `NOTIFY`: raises declared notification types; `None` unless the
     /// manifest declares `[[notifications.types]]`.
     pub notify: Option<Box<dyn NotificationRaiser>>,
@@ -1371,6 +1383,8 @@ impl Bindings {
             secrets: values.secrets,
             adapter: values.adapter,
             network: values.network,
+            host_env: values.host_env,
+            host_files: values.host_files,
             events: None,
             databases: Vec::new(),
             cancel: Box::new(NeverCancel),
@@ -1407,6 +1421,8 @@ impl Bindings {
             secrets: self.secrets.clone(),
             adapter: self.adapter.clone(),
             network: self.network.clone(),
+            host_env: self.host_env.clone(),
+            host_files: self.host_files.clone(),
             // The guest learns the purpose from `Invocation.purpose`.
             purpose: crate::InvocationPurpose::Serve,
         }

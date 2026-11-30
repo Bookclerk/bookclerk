@@ -223,6 +223,15 @@ const maxKvMetadataBytes :UInt32 = 1024;
 # Most entries in each list of a `NetworkGrant` (fetch hosts, TCP
 # destinations, network settings).
 const maxNetworkGrantEntries :UInt32 = 256;
+# Longest `Bindings.hostEnv` value, in bytes; a longer variable is left out.
+const maxHostEnvValueBytes :UInt32 = 8192;
+# Longest `Bindings.hostFiles` file, in bytes; a larger file is left out.
+const maxHostFileBytes :UInt32 = 32768;
+# Most bytes of all `Bindings.hostFiles` contents together; files past it
+# are left out.
+const maxHostFilesTotalBytes :UInt32 = 65536;
+# Most entries in `Bindings.hostFiles`.
+const maxHostFileEntries :UInt32 = 64;
 # Plugin `databaseMigrations` is a startup-time scalar (not a stream). Count is
 # `maxListPage`. Each SQL text is `maxScalarBytes`. Ops-per-migration, total
 # operations across the registration, and the aggregate UTF-8 bytes of ids +
@@ -715,6 +724,27 @@ struct Bindings {
   # deliveries the host stored; null unless `[[webhooks]]` is declared and
   # granted.
   webhooks @14 :Webhooks;
+  # `HOST_ENV`: the `[capabilities.host_env]` names the operator approved,
+  # each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>_<NAME>`;
+  # a name whose variable is unset (or longer than `maxHostEnvValueBytes`)
+  # is left out. Sorted by `key`; empty when none is declared or approved.
+  hostEnv @15 :List(HostValue);
+  # `HOST_FILES`: the contents of the `[capabilities.host_files]` files the
+  # operator approved, read by the host at open. `key` is the file's path as
+  # `~/<path>` (a granted folder contributes the regular UTF-8 files directly
+  # inside it). Unreadable, non-UTF-8 or oversized files are left out; see
+  # `maxHostFileBytes`, `maxHostFilesTotalBytes` and `maxHostFileEntries`.
+  # Sorted by `key`; empty when none is declared or approved.
+  hostFiles @16 :List(HostValue);
+}
+
+# One read-only value the host hands a guest: a `HOST_ENV` variable or a
+# `HOST_FILES` file.
+struct HostValue {
+  # The variable's short name, or the file's `~/<path>`.
+  key @0 :Text;
+  # The variable's value, or the file's UTF-8 contents.
+  value @1 :Text;
 }
 
 # The network grant in effect for one `PluginWorker.open`. Read-only

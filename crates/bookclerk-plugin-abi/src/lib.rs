@@ -96,6 +96,7 @@ mod limits;
 pub mod media;
 pub mod metadata_files;
 pub mod methods;
+pub mod host_values;
 pub mod network_grant;
 pub mod notifications;
 pub mod origin;
@@ -309,6 +310,10 @@ pub use metadata_files::{
     check_render_params, check_rendered, decode_metadata_file_record_bytes,
     encode_metadata_file_record_bytes, validate_metadata_file_record, MetadataFileDialect,
     MetadataFileError,
+};
+pub use host_values::{
+    bound_host_env, bound_host_files, HostValues, MAX_HOST_ENV_ENTRIES, MAX_HOST_ENV_VALUE_BYTES,
+    MAX_HOST_FILES_TOTAL_BYTES, MAX_HOST_FILE_BYTES, MAX_HOST_FILE_ENTRIES,
 };
 pub use network_grant::{
     NetworkGrant, SettingGrantState, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,

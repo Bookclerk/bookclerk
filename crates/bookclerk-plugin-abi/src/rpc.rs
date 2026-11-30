@@ -235,6 +235,41 @@ fn read_network_grant(
     Ok(grant)
 }
 
+/// Writes a bounded [`crate::HostValues`] map as a `List(HostValue)`.
+fn write_host_values(
+    mut list: capnp::struct_list::Builder<'_, crate::plugin_capnp::host_value::Owned>,
+    values: &crate::HostValues,
+) {
+    for (i, (key, value)) in (0u32..).zip(values) {
+        let mut row = list.reborrow().get(i);
+        row.set_key(key.as_str());
+        row.set_value(value.as_str());
+    }
+}
+
+/// Reads a `List(HostValue)`, then applies `bound` (the schema limits) so a
+/// peer that sent more gets the same entries the sender would keep.
+///
+/// # Errors
+///
+/// Returns a capnp error when a row is malformed or not UTF-8.
+fn read_host_values(
+    list: capnp::struct_list::Reader<'_, crate::plugin_capnp::host_value::Owned>,
+    bound: fn(crate::HostValues) -> crate::HostValues,
+) -> capnp::Result<crate::HostValues> {
+    let mut out = crate::HostValues::new();
+    // A well-behaved sender never exceeds the entry caps; reading past a
+    // generous multiple of them only wastes memory before `bound` drops it.
+    let cap = 2 * crate::MAX_HOST_FILE_ENTRIES.max(crate::MAX_HOST_ENV_ENTRIES);
+    for row in list.iter().take(cap) {
+        out.insert(
+            row.get_key()?.to_str()?.to_string(),
+            row.get_value()?.to_str()?.to_string(),
+        );
+    }
+    Ok(bound(out))
+}
+
 pub(super) fn write_error(mut b: plugin_error::Builder<'_>, err: &PluginError) {
     b.set_code(err.wire_str());
     b.set_message(&err.message);
@@ -2142,6 +2177,16 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
     } else {
         crate::NetworkGrant::default()
     };
+    let host_env = if b.has_host_env() {
+        read_host_values(b.get_host_env()?, crate::bound_host_env)?
+    } else {
+        crate::HostValues::new()
+    };
+    let host_files = if b.has_host_files() {
+        read_host_values(b.get_host_files()?, crate::bound_host_files)?
+    } else {
+        crate::HostValues::new()
+    };
     let notify: Option<Box<dyn NotificationRaiser>> = if b.has_notify() {
         Some(Box::new(NotificationRaiserClient::new(b.get_notify()?)))
     } else {
@@ -2165,6 +2210,8 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
         secrets,
         adapter,
         network,
+        host_env,
+        host_files,
         events,
         databases,
         cancel,
@@ -4469,6 +4516,16 @@ impl PluginClient {
             write_database_adapter_config(b.reborrow().init_adapter(), &bindings.values.adapter)
                 .map_err(from_capnp)?;
             write_network_grant(b.reborrow().init_network(), &bindings.values.network);
+            let host_env = crate::bound_host_env(bindings.values.host_env.clone());
+            if !host_env.is_empty() {
+                let len = u32::try_from(host_env.len()).unwrap_or(0);
+                write_host_values(b.reborrow().init_host_env(len), &host_env);
+            }
+            let host_files = crate::bound_host_files(bindings.values.host_files.clone());
+            if !host_files.is_empty() {
+                let len = u32::try_from(host_files.len()).unwrap_or(0);
+                write_host_values(b.reborrow().init_host_files(len), &host_files);
+            }
             if let Some(events) = bindings.events {
                 b.set_events(capnp_rpc::new_client(EventPublisherServer {
                     inner: events,
@@ -10167,6 +10224,15 @@ mod tests {
                             },
                         ],
                     },
+                    host_env: [("AWS_PROFILE".to_string(), "prod".to_string())]
+                        .into_iter()
+                        .collect(),
+                    host_files: [(
+                        "~/.aws/credentials".to_string(),
+                        "[prod]\naws_access_key_id = AKIA\n".to_string(),
+                    )]
+                    .into_iter()
+                    .collect(),
                     purpose: crate::InvocationPurpose::Serve,
                 };
                 let err = match client

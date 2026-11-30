@@ -1459,7 +1459,7 @@
       "name": "Bindings",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 15,
+      "pointerCount": 17,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -1621,6 +1621,32 @@
             "name": "Webhooks"
           },
           "offset": 14
+        },
+        {
+          "name": "hostEnv",
+          "codeOrder": 15,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "HostValue"
+            }
+          },
+          "offset": 15
+        },
+        {
+          "name": "hostFiles",
+          "codeOrder": 16,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "HostValue"
+            }
+          },
+          "offset": 16
         }
       ]
     },
@@ -7905,6 +7931,34 @@
             "name": "ExecuteResultReply"
           },
           "offset": 0
+        }
+      ]
+    },
+    "HostValue": {
+      "name": "HostValue",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "key",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "value",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
         }
       ]
     },
@@ -20393,6 +20447,26 @@
       "name": "maxGenreLabels",
       "file": "plugin.capnp",
       "value": 64
+    },
+    "maxHostEnvValueBytes": {
+      "name": "maxHostEnvValueBytes",
+      "file": "plugin.capnp",
+      "value": 8192
+    },
+    "maxHostFileBytes": {
+      "name": "maxHostFileBytes",
+      "file": "plugin.capnp",
+      "value": 32768
+    },
+    "maxHostFileEntries": {
+      "name": "maxHostFileEntries",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxHostFilesTotalBytes": {
+      "name": "maxHostFilesTotalBytes",
+      "file": "plugin.capnp",
+      "value": 65536
     },
     "maxIdentifierBytes": {
       "name": "maxIdentifierBytes",

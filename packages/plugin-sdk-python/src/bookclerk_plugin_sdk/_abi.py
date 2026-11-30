@@ -299,6 +299,20 @@ MAX_NETWORK_GRANT_ENTRIES: int = 256
 destinations, network settings).
 """
 
+MAX_HOST_ENV_VALUE_BYTES: int = 8192
+"""Longest `Bindings.hostEnv` value, in bytes; a longer variable is left out."""
+
+MAX_HOST_FILE_BYTES: int = 32768
+"""Longest `Bindings.hostFiles` file, in bytes; a larger file is left out."""
+
+MAX_HOST_FILES_TOTAL_BYTES: int = 65536
+"""Most bytes of all `Bindings.hostFiles` contents together; files past it
+are left out.
+"""
+
+MAX_HOST_FILE_ENTRIES: int = 64
+"""Most entries in `Bindings.hostFiles`."""
+
 MAX_PLUGIN_MIGRATION_OPS: int = 256
 """Maximum already-separated operations in one plugin-owned migration."""
 
@@ -684,6 +698,10 @@ __all__ = [
     "MAX_PROVISION_SUMMARY_LINE_BYTES",
     "MAX_KV_METADATA_BYTES",
     "MAX_NETWORK_GRANT_ENTRIES",
+    "MAX_HOST_ENV_VALUE_BYTES",
+    "MAX_HOST_FILE_BYTES",
+    "MAX_HOST_FILES_TOTAL_BYTES",
+    "MAX_HOST_FILE_ENTRIES",
     "MAX_PLUGIN_MIGRATION_OPS",
     "MAX_PLUGIN_MIGRATION_TOTAL_OPS",
     "MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES",

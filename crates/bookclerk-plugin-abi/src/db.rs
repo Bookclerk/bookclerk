@@ -126,6 +126,8 @@ pub fn binding_values_from_adapter_config(
         secrets: crate::ExtensibleConfig::default(),
         adapter: config.clone(),
         network: crate::NetworkGrant::default(),
+        host_env: crate::HostValues::new(),
+        host_files: crate::HostValues::new(),
         purpose: crate::InvocationPurpose::Serve,
     }
 }
