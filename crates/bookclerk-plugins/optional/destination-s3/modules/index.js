@@ -401,7 +401,7 @@ function resolveProfile(credentials, config, profile) {
   if (read("web_identity_token_file") !== void 0) {
     return { kind: "unsupported", what: "a web identity token" };
   }
-  return { kind: "unsupported", what: "no access key" };
+  return { kind: "noKey" };
 }
 function parseInstanceCredentials(bytes) {
   if (bytes.length > MAX_INSTANCE_REPLY_BYTES) {
@@ -570,6 +570,11 @@ function pick(inputs) {
     case "missing":
       if (named !== void 0) {
         throw invalid(`AWS_PROFILE names ${profile}, which no approved ~/.aws file has`);
+      }
+      break;
+    case "noKey":
+      if (named !== void 0) {
+        throw invalid(`profile ${profile} has no access key, role or other credentials`);
       }
       break;
   }
