@@ -819,6 +819,26 @@ async fn acquire_book_recorded(
 
     let result = match run_pipeline(library, copies, &req, source).await {
         Ok(mut result) => {
+            // A fill whose destinations take only other copies made no main
+            // output: the title stays at the main copy already stored.
+            let main = copies.first();
+            let main_written = req.write_destinations.as_deref().is_none_or(|only| {
+                only.is_empty()
+                    || main.is_none_or(|target| {
+                        target
+                            .destinations
+                            .items
+                            .iter()
+                            .any(|dest| only.contains(&dest.id))
+                    })
+            });
+            if !main_written {
+                if let Some((_, key)) = already_stored.iter().find(|(id, _)| {
+                    main.is_some_and(|target| target.destinations.destination(id).is_some())
+                }) {
+                    result.storage_key = key.clone();
+                }
+            }
             result.copies.extend(stored_outcomes(&already_stored));
             if let Some(idx) = index.as_mut() {
                 idx.insert_key(result.storage_key.clone());
@@ -1748,7 +1768,6 @@ async fn plan_existing_destinations(
                         &primary_key,
                         wants_record,
                         keeps_cover(&missing),
-                        keeps_cover(&present),
                     )
                     .await?
                 }
@@ -1921,9 +1940,9 @@ async fn stored_key_present<'a>(
 /// from that copy beside the audio, when one holder stores all of it.
 ///
 /// That is the store's catalog record when `record`, and the cover when
-/// `cover` (a filled destination keeps it) unless no holder records one
-/// though a holder keeps covers (`holders_keep_cover`): the store then has
-/// none to give.
+/// `cover` (a filled destination keeps it). Neither a holder's settings
+/// nor its missing cover shows the store has none, so a cover no holder
+/// stores is asked of the store.
 ///
 /// # Returns
 ///
@@ -1940,7 +1959,6 @@ async fn stored_companions(
     primary_key: &str,
     record: bool,
     cover: bool,
-    holders_keep_cover: bool,
 ) -> Result<Option<crate::own_copies::Companions>> {
     if !record && !cover {
         return Ok(Some(crate::own_copies::Companions::default()));
@@ -1967,11 +1985,7 @@ async fn stored_companions(
                 .any(|file| file.role == bookclerk_library::FileRole::Cover),
         ));
     }
-    let any_cover = held.iter().any(|(_, cover)| *cover);
-    let wants = crate::own_copies::Companions {
-        record,
-        cover: cover && (any_cover || !holders_keep_cover),
-    };
+    let wants = crate::own_copies::Companions { record, cover };
     Ok(held
         .iter()
         .any(|(record, cover)| wants.met_by(*record, *cover))
@@ -2670,6 +2684,19 @@ async fn store_copies_from(
     let several = copies.len() > 1;
     while let Some(target) = copies.get(progress.next) {
         let at = progress.next;
+        // A copy none of whose destinations is written (a fill of only the
+        // destinations that lack the title) is not made.
+        if req.write_destinations.as_deref().is_some_and(|only| {
+            !only.is_empty()
+                && !target
+                    .destinations
+                    .items
+                    .iter()
+                    .any(|dest| only.contains(&dest.id))
+        }) {
+            progress.next += 1;
+            continue;
+        }
         let mut copy_req = req.clone();
         copy_req.options = target.destinations.primary_destination().options.clone();
         copy_req.destination_keys = crate::keys::DestinationKeys::of(
@@ -8007,6 +8034,11 @@ mod tests {
         second.id = DestinationId::new("second").unwrap();
         destinations.items.push(second);
         destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Covers are not what this checks: none is kept, so the stored
+        // copy needs none.
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
         for item in &mut destinations.items {
             item.options.save_metadata_json = true;
         }
@@ -8197,6 +8229,66 @@ mod tests {
         assert_eq!(records(&fourth_root), 1, "the record came from the store");
     }
 
+    /// A missing destination that receives only another copy is filled
+    /// with it from the stored main copy, though the main output's copy
+    /// goes to no destination being written.
+    #[tokio::test]
+    async fn a_destination_of_only_another_copy_is_filled_from_the_stored_copy() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        destinations.items[0].options.copies = vec![output_copy("mp3:64k")];
+        destinations.items[0].filter =
+            format_filter("mp3", bookclerk_config::FilterEffect::Exclude);
+        let phone_root = tmp.path().join("phone");
+        let mut phone = title_named_destinations(&phone_root, Arc::default())
+            .items
+            .remove(0);
+        phone.id = DestinationId::new("phone").unwrap();
+        phone.options.copies = vec![output_copy("mp3:64k")];
+        phone.filter = format_filter("mp3", bookclerk_config::FilterEffect::Include);
+        destinations.items.push(phone);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00PHONE", "user-1", "Phone", None).await;
+        std::fs::remove_dir_all(&phone_root).unwrap();
+        std::fs::write(&phone_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00PHONE", "user-1");
+        let first = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        std::fs::remove_file(&phone_root).unwrap();
+        std::fs::create_dir_all(&phone_root).unwrap();
+        let req = edition_req(&cache, job, "B00PHONE", "user-1");
+        let again = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1, "the store is not asked");
+        assert_eq!(again.storage_key, first.storage_key);
+        assert!(
+            walk(&phone_root)
+                .iter()
+                .any(|path| path.extension().is_some_and(|ext| ext == "mp3")),
+            "the phone holds its MP3 copy"
+        );
+    }
+
     /// A missing destination filled from a stored copy that carries no
     /// companion PDF gets the PDF from the store on its own, as a title
     /// matched in storage does.
@@ -8322,6 +8414,9 @@ mod tests {
         assert_eq!(covers(&second_root), 0);
         back(&primary_root);
         destinations.items[0].options.download_cover = true;
+        // The holder now keeps covers too, yet has none: that shows nothing
+        // about the store, which is asked.
+        destinations.items[1].options.download_cover = true;
         let req = edition_req(&cache, job.clone(), "B00COV", "user-1");
         Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
@@ -9339,6 +9434,11 @@ mod tests {
         second.options.copies = vec![output_copy("mp3:64k")];
         destinations.items.push(second);
         destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Covers are not what this checks: none is kept, so the stored
+        // copy needs none.
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
         let run = crate::record::AcquireRun::new();
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
@@ -9422,6 +9522,11 @@ mod tests {
         second.filter = format_filter("mp3", bookclerk_config::FilterEffect::Exclude);
         destinations.items.push(second);
         destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Covers are not what this checks: none is kept, so the stored
+        // copy needs none.
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
         let run = crate::record::AcquireRun::new();
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
@@ -9542,6 +9647,11 @@ mod tests {
         );
         add("third", None);
         destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Covers are not what this checks: none is kept, so the stored
+        // copy needs none.
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
         let run = crate::record::AcquireRun::new();
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
