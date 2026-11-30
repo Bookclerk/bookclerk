@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { SKIP_MS, type Player, type PlayerState } from "@/lib/player";
+import { SKIP_MS } from "@/lib/player";
 
 /** The actions the binding answers. */
 export const MEDIA_ACTIONS = [
@@ -55,6 +55,54 @@ export interface MediaSessionLike {
   setPositionState?(state?: { duration: number; playbackRate: number; position: number }): void;
 }
 
+/** What the session shows: the book player's or the sample player's state. */
+export interface MediaSourceState {
+  /** Whether something is loaded, and whether it plays. */
+  status: "idle" | "loading" | "playing" | "paused" | "error";
+  /** What is loaded; `null` for nothing. */
+  target: { title: string; authors: string | null; coverPath: string | null } | null;
+  /** Position, in milliseconds. */
+  positionMs: number;
+  /** Length, in milliseconds; `null` while unknown. */
+  durationMs: number | null;
+  /** Playback speed; 1 when the source has none. */
+  speed?: number;
+}
+
+/**
+ * What the session drives: the book player, or the sample player
+ * while a sample is in the player bar.
+ */
+export interface MediaSource {
+  /** The current state. */
+  readonly state: MediaSourceState;
+  /**
+   * Listens for state changes.
+   *
+   * @param listener - Called after each change.
+   * @returns Stops listening.
+   */
+  subscribe(listener: () => void): () => void;
+  /** Plays, or carries on. */
+  resume(): void;
+  /** Pauses. */
+  pause(): void;
+  /** Stops and unloads. */
+  stop(): unknown;
+  /**
+   * Moves back or forward.
+   *
+   * @param deltaMs - Milliseconds; negative moves back.
+   */
+  skip(deltaMs: number): void;
+  /**
+   * Moves to a place.
+   *
+   * @param positionMs - Milliseconds from the start.
+   */
+  seek(positionMs: number): void;
+}
+
 /**
  * Keeps a Media Session in step with a player, and routes the session's
  * actions to it.
@@ -62,14 +110,14 @@ export interface MediaSessionLike {
  * Previous and next track skip thirty seconds, since headsets and car
  * buttons often send only those.
  *
- * @param player - The player.
+ * @param player - The player: the book player, or the sample player.
  * @param session - `navigator.mediaSession`; `undefined` where the browser has none.
  * @param describe - Turns a description into the session's metadata (`new MediaMetadata(...)`).
  * @param covers - The cover images for a same-origin cover path.
  * @returns Unbinds: clears the handlers and the metadata.
  */
 export function bindMediaSession(
-  player: Player,
+  player: MediaSource,
   session: MediaSessionLike | undefined,
   describe: (description: MediaDescription) => unknown,
   covers: (coverPath: string | null) => MediaDescription["artwork"],
@@ -95,10 +143,11 @@ export function bindMediaSession(
     }
   }
 
-  let shown: PlayerState["target"] = null;
+  let shown: MediaSourceState["target"] = null;
   let sent = { position: -1, duration: -1, rate: -1 };
   const update = () => {
     const state = player.state;
+    const speed = state.speed ?? 1;
     if (state.target !== shown) {
       shown = state.target;
       session.metadata = shown
@@ -128,14 +177,14 @@ export function bindMediaSession(
     const expected = state.status === "playing" ? 2 : 0.5;
     if (
       sent.duration === duration &&
-      sent.rate === state.speed &&
+      sent.rate === speed &&
       Math.abs(position - sent.position) < expected
     ) {
       return;
     }
-    sent = { position, duration, rate: state.speed };
+    sent = { position, duration, rate: speed };
     try {
-      session.setPositionState({ duration, playbackRate: state.speed, position });
+      session.setPositionState({ duration, playbackRate: speed, position });
     } catch {
       // A position past the duration is refused; the next update corrects it.
     }

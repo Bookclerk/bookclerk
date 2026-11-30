@@ -8,7 +8,13 @@ import { useSyncExternalStore } from "react";
 import { beforeSignOut, coverSrc, fetchWork, type WorkDetail } from "@/lib/api";
 import { isDesktopWindow } from "@/lib/desktop";
 import { tauriBridge } from "@/lib/desktopLive";
-import { bindMediaSession, type MediaDescription, type MediaSessionLike } from "@/lib/mediaSession";
+import {
+  bindMediaSession,
+  type MediaDescription,
+  type MediaSessionLike,
+  type MediaSource,
+  type MediaSourceState,
+} from "@/lib/mediaSession";
 import { NativeAudio, NativeBridge, NativeMediaSession, nativeProbe } from "@/lib/nativePlayer";
 import {
   addBookmark,
@@ -22,6 +28,8 @@ import {
 } from "@/lib/playback";
 import { Player, type PlayerState } from "@/lib/player";
 import { audioEditions, playableEdition, targetFor } from "@/lib/playTarget";
+import { pauseBookFor } from "@/lib/sample";
+import { SamplePlayer, type SampleState } from "@/lib/samplePlayer";
 
 /** Where the chosen speed is kept between visits. */
 const SPEED_KEY = "bookclerk.player.speed";
@@ -153,21 +161,32 @@ export function webPlayer(): Player {
       }
     },
   });
+  const sample = new SamplePlayer({
+    audio: () => {
+      const audio = new Audio();
+      audio.preload = "auto";
+      return audio;
+    },
+    pauseBook: () => pauseBookFor(player),
+  });
+  // The bar holds one recording at a time: starting the book (its button,
+  // a media key, Continue listening) puts the sample away.
+  player.subscribe(stopSampleWhenBookStarts(player, sample));
   if (native) {
     // The window's controls take the description itself and show no cover yet.
-    bindMediaSession(
-      player,
-      new NativeMediaSession(native),
-      (description) => description,
-      () => [],
+    const session = new NativeMediaSession(native);
+    followBarInSession(player, sample, (source, describe) =>
+      bindMediaSession(source, session, describe, () => []),
     );
   } else {
     const session = (navigator as { mediaSession?: MediaSessionLike }).mediaSession;
-    bindMediaSession(
-      player,
-      session,
-      (description) => new MediaMetadata(description),
-      coverArtwork,
+    followBarInSession(player, sample, (source, describe) =>
+      bindMediaSession(
+        source,
+        session,
+        (description) => new MediaMetadata(describe(description)),
+        coverArtwork,
+      ),
     );
   }
   // The last report must outlive the page, so it goes out as a keepalive
@@ -176,11 +195,100 @@ export function webPlayer(): Player {
   // Signing out revokes the session the close needs, so close first, and
   // start nothing until the identity has changed.
   beforeSignOut(
-    () => player.retire(),
+    () => {
+      sample.stop();
+      return player.retire();
+    },
     () => player.readmit(),
   );
   shared = player;
+  sharedSample = sample;
   return player;
+}
+
+/**
+ * A book player listener that stops the sample when the book starts: when
+ * its status moves into playing or loading from anything else. Changes
+ * while the book is already playing (a position tick before a pause the
+ * sample asked for lands) leave the sample alone.
+ *
+ * @param book - The book player.
+ * @param sample - The sample player.
+ * @returns The listener.
+ */
+export function stopSampleWhenBookStarts(
+  book: { readonly state: { status: MediaSourceState["status"] } },
+  sample: Pick<SamplePlayer, "state" | "stop">,
+): () => void {
+  const starting = (status: MediaSourceState["status"]) =>
+    status === "playing" || status === "loading";
+  let was = starting(book.state.status);
+  return () => {
+    const now = starting(book.state.status);
+    if (now && !was && sample.state.target) sample.stop();
+    was = now;
+  };
+}
+
+/**
+ * Keeps the system's media controls on whatever the player bar shows: the
+ * sample while one is loaded, else the book. Switching unbinds the one and
+ * binds the other, so the media keys always reach what is on screen.
+ *
+ * @param book - The book player.
+ * @param sample - The sample player.
+ * @param bind - Binds one of them to the session, with how to describe
+ *   what it plays; returns its unbinding.
+ */
+export function followBarInSession(
+  book: MediaSource,
+  sample: SamplePlayer,
+  bind: (
+    source: MediaSource,
+    describe: (description: MediaDescription) => MediaDescription,
+  ) => () => void,
+): void {
+  let bound: MediaSource | null = null;
+  let unbind = () => {};
+  const update = () => {
+    const wanted: MediaSource = sample.state.target ? sample : book;
+    if (wanted === bound) return;
+    unbind();
+    bound = wanted;
+    unbind = bind(
+      wanted,
+      wanted === sample
+        ? (description) => ({ ...description, title: `${description.title} (sample)` })
+        : (description) => description,
+    );
+  };
+  sample.subscribe(update);
+  update();
+}
+
+/** The page's sample player, made with the book player. */
+let sharedSample: SamplePlayer | null = null;
+
+/**
+ * The page's sample player, which plays a title's preview in the player
+ * bar. Made, with the book player, on first use.
+ *
+ * @returns The sample player.
+ */
+export function webSamplePlayer(): SamplePlayer {
+  if (!sharedSample) webPlayer();
+  // `webPlayer` always makes both.
+  return sharedSample as SamplePlayer;
+}
+
+/**
+ * The sample player's state, re-rendering the caller when it changes.
+ *
+ * @returns The current state.
+ */
+export function useSampleState(): SampleState {
+  const sample = webSamplePlayer();
+  return useSyncExternalStore(sample.subscribe, () => sample.state);
 }
 
 /**

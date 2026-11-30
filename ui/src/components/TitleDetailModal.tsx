@@ -1200,6 +1200,7 @@ export function TitleDetailModal({
           ) : null}
           <SampleButton
             key={identityKey}
+            sampleKey={identityKey}
             editionId={detail.library_edition_id}
             query={{
               title: detail.title,
@@ -1208,6 +1209,7 @@ export function TitleDetailModal({
               isbn: detail.isbn,
               store_editions: detail.store_editions ?? [],
             }}
+            coverPath={detail.cover_path}
           />
           {onPlay ? (
             <Button onClick={onPlay}>

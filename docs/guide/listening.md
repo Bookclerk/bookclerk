@@ -36,9 +36,18 @@ book offers: Audible, Libro.fm, Chirp and GraphicAudio publish one for
 most of their books. A book with no sample to play shows no **Sample**
 button.
 
+The sample plays in the player bar, marked **Sample**, so it keeps
+playing while you close the book and move between screens. The bar has
+back and forward 30 seconds, play or pause, a timeline and a cross that
+stops the sample. Your system's media controls (the lock screen, the
+desktop's media panel, the keyboard's media keys) show the book's cover,
+title and author while it plays.
+
 A sample is only a preview. It does not move your place in the book,
 does not mark anything finished and does not change what Discover
-suggests. Starting one pauses a book that is playing.
+suggests. Starting one pauses a book that is playing, and the bar goes
+back to that book when you stop the sample. Starting the book again puts
+the sample away.
 
 ## Continue listening
 

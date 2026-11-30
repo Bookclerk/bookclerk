@@ -2,20 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Headphones, Loader2, Pause, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { TitleMetaQuery } from "@/lib/api";
-import {
-  findSample,
-  pauseBookFor,
-  sampleSourceKey,
-  storeSampleFallback,
-  type FoundSample,
-} from "@/lib/sample";
-import { webPlayer } from "@/lib/webPlayer";
-
-/**
- * Where the sample control is: ready to play, starting, playing, paused,
- * or failed (the audio could not be loaded; pressing again retries).
- */
-type SampleStatus = "ready" | "loading" | "playing" | "paused" | "failed";
+import { findSample, sampleSourceKey, storeSampleFallback, type FoundSample } from "@/lib/sample";
+import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
 
 /**
  * The "Sample" control of a title's details: plays a short preview, cut
@@ -26,54 +14,57 @@ type SampleStatus = "ready" | "loading" | "playing" | "paused" | "failed";
  * played here; a title with none (no store offers one, or nothing here can
  * cut one) shows no control at all.
  *
- * The preview plays in this control's own audio element, never the book
- * player, so it reports no listening position and does not count toward
- * recommendations. Starting it pauses a book that is playing.
+ * The preview plays in the player bar, through the sample player, never
+ * the book player: it reports no listening position and does not count
+ * toward recommendations. Starting it pauses a book that is playing. It
+ * carries on when the details close, while the patron moves around the
+ * app; the bar's cross stops it.
  *
- * Key it by the open title's identity, so another title starts over. When
- * enrichment of the same title adds a held edition or an identifier, the
- * sample is looked up again, unless one is playing or paused.
+ * The control shows the sample as playing while the bar holds this
+ * title's sample (`sampleKey`), so details opened again find it as they
+ * left it. When enrichment of the same title adds a held edition or an
+ * identifier, the sample is looked up again, unless this title's is in
+ * the bar.
  *
- * @param props - `editionId` is the held edition, when there is one;
- *   `query` is the title as title-meta sees it.
+ * @param props - `sampleKey` names the title (the dialog's identity);
+ *   `editionId` is the held edition, when there is one; `query` is the
+ *   title as title-meta sees it; `coverPath` is its cover for the bar.
  */
 export function SampleButton({
+  sampleKey,
   editionId,
   query,
+  coverPath,
 }: {
+  sampleKey: string;
   editionId?: string | null;
   query: TitleMetaQuery;
+  coverPath?: string | null;
 }) {
   const sourceKey = sampleSourceKey(editionId, query);
   // The sample found for `sourceKey`; `null` while looking or when there
   // is none.
   const [found, setFound] = useState<{ key: string; sample: FoundSample } | null>(null);
-  const [status, setStatus] = useState<SampleStatus>("ready");
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  // The sample the audio element holds, and whether the store fallback was
-  // already tried for it.
-  const currentRef = useRef<FoundSample | null>(null);
-  const fellBackRef = useRef(false);
+  const sampleState = useSampleState();
+  const mine = sampleState.target?.key === sampleKey;
+  const status = mine ? sampleState.status : "ready";
   const queryRef = useRef(query);
-  const active = status === "playing" || status === "paused" || status === "loading";
-  const activeRef = useRef(active);
-  // The latest title and state, for the lookup and the audio handlers.
-  // Declared before the lookup effect, so it runs first.
+  const mineRef = useRef(mine);
+  // The latest title and state, for the lookup and the fallback. Declared
+  // before the lookup effect, so it runs first.
   useEffect(() => {
     queryRef.current = query;
-    activeRef.current = active;
+    mineRef.current = mine;
   });
 
-  // Looks the sample up when the title's sources change; a sample that is
-  // playing or paused carries on.
+  // Looks the sample up when the title's sources change; this title's
+  // sample in the bar carries on.
   useEffect(() => {
-    if (activeRef.current) return;
+    if (mineRef.current) return;
     let live = true;
     findSample(editionId, queryRef.current)
       .then((sample) => {
-        if (!live) return;
-        setFound(sample ? { key: sourceKey, sample } : null);
-        setStatus("ready");
+        if (live) setFound(sample ? { key: sourceKey, sample } : null);
       })
       .catch(() => {
         // Offline or a server error: offer nothing rather than a control
@@ -85,79 +76,25 @@ export function SampleButton({
     };
   }, [sourceKey, editionId]);
 
-  // Unmounting (closing the dialog, or another title: the parent keys this
-  // control by title) stops the sample.
-  useEffect(() => {
-    const audio = audioRef.current;
-    return () => {
-      if (audio) {
-        audio.pause();
-        audio.removeAttribute("src");
-        audio.load();
-      }
-    };
-  }, []);
-
-  /** Loads `sample` into the audio element and starts it. */
-  const start = async (sample: FoundSample) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    currentRef.current = sample;
-    setStatus("loading");
-    // The book may have resumed (a media key) meanwhile; pause it again so
-    // the two never play over each other.
-    pauseBookFor(webPlayer());
-    audio.src = sample.url;
-    try {
-      await audio.play();
-    } catch {
-      // A source that cannot play raises `error` too, which is handled
-      // there; a blocked autoplay leaves the control paused.
-      if (!audio.error) setStatus("paused");
-    }
-  };
-
-  /**
-   * The audio failed: a held edition's sample falls back once to a
-   * store's; anything else settles on "failed", which retries.
-   */
-  const onAudioError = async () => {
-    const current = currentRef.current;
-    if (!current) return;
-    if (current.kind === "edition" && !fellBackRef.current) {
-      fellBackRef.current = true;
-      try {
-        const store = await storeSampleFallback(queryRef.current);
-        if (store && currentRef.current === current) {
-          void start(store);
-          return;
-        }
-      } catch {
-        // Settles on "failed" below.
-      }
-    }
-    if (currentRef.current === current) setStatus("failed");
-  };
-
   const sample = found && found.key === sourceKey ? found.sample : null;
-  // Nothing to offer, and nothing playing: no control.
-  const shown = sample !== null || active;
+  // Nothing to offer, and nothing of this title's in the bar: no control.
+  const shown = sample !== null || mine;
 
   const onClick = () => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (status === "playing") {
-      audio.pause();
-      return;
-    }
-    pauseBookFor(webPlayer());
-    if (status === "paused" && currentRef.current) {
-      void audio.play().catch(() => setStatus("paused"));
+    const player = webSamplePlayer();
+    if (mine) {
+      player.toggle();
       return;
     }
     if (!sample) return;
-    fellBackRef.current = false;
-    void start(sample);
+    player.play({
+      key: sampleKey,
+      title: query.title,
+      authors: query.authors?.trim() || null,
+      coverPath: coverPath ?? null,
+      sample,
+      fallback: () => storeSampleFallback(queryRef.current),
+    });
   };
 
   const label =
@@ -165,45 +102,33 @@ export function SampleButton({
       ? "Pause sample"
       : status === "loading"
         ? "Loading sample…"
-        : status === "failed"
+        : status === "error"
           ? "Retry sample"
           : "Sample";
 
+  if (!shown) return null;
   return (
-    <>
-      {shown ? (
-        <Button
-          variant="secondary"
-          onClick={onClick}
-          disabled={status === "loading"}
-          aria-pressed={status === "playing"}
-          title={
-            status === "failed"
-              ? "The sample could not be loaded; press to try again"
-              : "A short preview; it does not count as listening"
-          }
-        >
-          {status === "playing" ? (
-            <Pause className="h-4 w-4" />
-          ) : status === "loading" ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : status === "failed" ? (
-            <RotateCcw className="h-4 w-4" />
-          ) : (
-            <Headphones className="h-4 w-4" />
-          )}
-          {label}
-        </Button>
-      ) : null}
-      <audio
-        ref={audioRef}
-        preload="none"
-        className="hidden"
-        onPlaying={() => setStatus("playing")}
-        onPause={() => setStatus((s) => (s === "playing" ? "paused" : s))}
-        onEnded={() => setStatus("paused")}
-        onError={() => void onAudioError()}
-      />
-    </>
+    <Button
+      variant="secondary"
+      onClick={onClick}
+      disabled={status === "loading"}
+      aria-pressed={status === "playing"}
+      title={
+        status === "error"
+          ? "The sample could not be loaded; press to try again"
+          : "A short preview in the player bar; it does not count as listening"
+      }
+    >
+      {status === "playing" ? (
+        <Pause className="h-4 w-4" />
+      ) : status === "loading" ? (
+        <Loader2 className="h-4 w-4 animate-spin" />
+      ) : status === "error" ? (
+        <RotateCcw className="h-4 w-4" />
+      ) : (
+        <Headphones className="h-4 w-4" />
+      )}
+      {label}
+    </Button>
   );
 }
