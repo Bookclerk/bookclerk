@@ -183,6 +183,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1"
 directories = "6"
+dunce = "1"
 
 # CLI / HTTP
 clap = { version = "4", features = ["derive", "env", "string"] }

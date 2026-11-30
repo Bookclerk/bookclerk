@@ -34,9 +34,9 @@ only its own `BOOKCLERK_` environment variables.
 ### 1. Two consent tables, read by the host
 
 A manifest may declare `[capabilities.host_env]` (exact variable names)
-and `[capabilities.host_files]` (paths under `~`), each with a one-line
+and `[capabilities.host_files]` (paths), each with a one-line
 reason. They mint consent tokens like any other binding
-(`host_env:<NAME>`, `host_file:~/<path>`), and the consent form shows the
+(`host_env:<NAME>`, `host_file:<path>`), and the consent form shows the
 names, the variables they come from, the paths and the reasons. The
 operator approves or clears each one.
 
@@ -62,7 +62,30 @@ subfolders. Sizes are capped (8 KiB per value, 16 KiB per file, 32 KiB
 and 64 entries in all) so the values fit beside the other bindings on
 every invocation.
 
-### 4. Fresh on every open, redacted in logs
+### 4. Paths beyond the home folder, protected folders never
+
+A path may start at `~`, at a named per-user folder (`xdg-config`,
+`xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download`, `xdg-music`,
+borrowed from Flatpak's filesystem permissions and resolved to each
+operating system's own folder), or be absolute (`/<path>`, `C:/<path>`),
+so a key on a mounted drive is reachable. A manifest names the same path
+on every host; a path for another operating system is not read.
+
+One protected list applies on every operating system and can't be
+approved past: Flatpak's reserved system folders extended to macOS and
+Windows (with the `/run/media` and `/var/home`-style holes removable
+media and immutable distributions need), other programs' keys in the
+home folder, and Bookclerk's own files-directory state. Manifests naming
+one are refused, and the host checks the resolved path again with every
+symlink followed on each read, so neither the path nor a link inside an
+approved folder can reach one. Path settings the host hands a plugin,
+such as the local destination's output root, go through the same check
+and may also not hold a protected folder.
+
+An operator who wants a requested path to read somewhere else links it
+there; the link is judged where it points.
+
+### 5. Fresh on every open, redacted in logs
 
 Values are read again on each `open`. A changed value reopens the guest
 with it, which is how rotated keys arrive, and a revoked grant removes

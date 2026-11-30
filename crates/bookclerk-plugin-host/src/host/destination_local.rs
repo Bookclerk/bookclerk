@@ -61,7 +61,16 @@ pub(crate) async fn spawn_local_prepared(
     Ok((PluginStorage::new(Arc::clone(&session)), session))
 }
 
-/// Root from the instance document (`root` setting; relative paths resolve under the files directory).
+/// Root from the instance document (`root` setting; relative paths resolve
+/// under the files directory), checked against [`crate::ProtectedPaths`]
+/// with symlinks followed.
+///
+/// # Errors
+///
+/// Returns an error when `root` is missing, or when it is, is inside or
+/// holds a protected folder (a system folder, another program's keys,
+/// Bookclerk's own state, or a folder such as `/` or the home folder that
+/// contains one).
 pub(crate) fn instance_local_root(config: &Config, granted: &Value) -> PluginResult<PathBuf> {
     let text = granted
         .get("root")
@@ -73,17 +82,49 @@ pub(crate) fn instance_local_root(config: &Config, granted: &Value) -> PluginRes
                 "local destination instance config is missing root; set it on the plugin instance",
             )
         })?;
+    let files_dir = &config.paths().files_dir;
     let root = PathBuf::from(text);
-    if root.is_absolute() {
-        Ok(root)
+    let root = if root.is_absolute() {
+        root
     } else {
-        Ok(config.paths().files_dir.join(root))
-    }
+        files_dir.join(root)
+    };
+    let home = std::env::home_dir();
+    crate::ProtectedPaths::for_host(files_dir, home.as_deref())
+        .check_tree(&root)
+        .map_err(|refusal| {
+            crate::PluginError::message(format!("local destination root refused: {refusal}"))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use crate::protocol::OutputLocalContextDto;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_is_or_holds_a_protected_folder_is_refused() {
+        let files = tempfile::tempdir().expect("files");
+        let config = bookclerk_config::Config::load(
+            Some(files.path().to_path_buf()),
+            Some(files.path().join("config.toml")),
+        )
+        .expect("config");
+        let root =
+            |text: &str| super::instance_local_root(&config, &serde_json::json!({ "root": text }));
+        assert_eq!(
+            root("Audiobooks").expect("default root"),
+            dunce::canonicalize(files.path())
+                .expect("real")
+                .join("Audiobooks")
+        );
+        assert!(root("/mnt/library").is_ok());
+        for refused in ["/", "/etc", ".", "plugin-state/x"] {
+            assert!(root(refused).is_err(), "{refused}");
+        }
+        let files_text = files.path().display().to_string();
+        assert!(root(&files_text).is_err(), "the files directory itself");
+    }
 
     #[test]
     fn local_destination_json_omits_filesystem_paths() {

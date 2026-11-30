@@ -1,12 +1,13 @@
 /**
  * Consent-form wording for the host values a plugin asks to read: the
- * `host_env:<NAME>` and `host_file:~/<path>` binding tokens minted from
+ * `host_env:<NAME>` and `host_file:<path>` binding tokens minted from
  * `[capabilities.host_env]` and `[capabilities.host_files]`.
  *
  * A `host_env` name `N` is never read from `N` itself: the host reads only
  * `BOOKCLERK_PLUGIN_<ID>_N`, which the operator sets for that plugin. A
- * `host_file` path is read by the host under its user's home and handed to
- * the plugin read-only.
+ * `host_file` path (`~/…`, a named folder such as `xdg-config/…`, or an
+ * absolute path) is read by the host, never inside a protected system
+ * folder, and handed to the plugin read-only.
  */
 
 /** Grant token prefix for one `[capabilities.host_env]` name. */

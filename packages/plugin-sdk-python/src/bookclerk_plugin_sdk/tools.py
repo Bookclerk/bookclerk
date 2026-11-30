@@ -828,6 +828,91 @@ def is_valid_host_env_name(name: str) -> bool:
     )
 
 
+HOST_PATH_ROOTS = (
+    "xdg-config",
+    "xdg-data",
+    "xdg-cache",
+    "xdg-documents",
+    "xdg-download",
+    "xdg-music",
+)
+"""Named folders a ``host_files`` path may start with."""
+
+PROTECTED_UNIX_PATHS = (
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/usr",
+    "/boot",
+    "/etc",
+    "/root",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run",
+    "/var",
+    "/app",
+    "/efi",
+    "/System",
+    "/Library",
+    "/private",
+    "/cores",
+)
+"""System folders on Linux and macOS no plugin may read."""
+
+UNPROTECTED_UNIX_HOLES = ("/run/media", "/var/home", "/var/mnt", "/var/media")
+"""Folders inside ``PROTECTED_UNIX_PATHS`` that stay readable."""
+
+PROTECTED_WINDOWS_PATHS = (
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+    "System Volume Information",
+    "$Recycle.Bin",
+    "Recovery",
+)
+"""Folders on a Windows drive no plugin may read, compared without case."""
+
+PROTECTED_HOME_PATHS = (
+    ".ssh",
+    ".gnupg",
+    ".pki",
+    ".password-store",
+    ".local/share/keyrings",
+    "Library/Keychains",
+)
+"""Folders under the home folder no plugin may read: other programs' keys."""
+
+_HOST_FILE_RULE = (
+    "`~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` "
+    "or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most "
+    f"{MAX_HOST_FILE_PATH_LEN} bytes, and not inside a protected system folder"
+)
+
+
+def _starts_with_parts(parts: list[str], prefix: str, ignore_case: bool) -> bool:
+    """Return whether ``parts`` starts with the ``/``-separated parts of ``prefix``.
+
+    Args:
+        parts: Path parts.
+        prefix: A protected path without its leading ``/``.
+        ignore_case: Compare ASCII without case (Windows).
+
+    Returns:
+        True when it does.
+    """
+    wanted = prefix.split("/")
+    if len(wanted) > len(parts):
+        return False
+    if ignore_case:
+        return all(w.lower() == p.lower() for w, p in zip(wanted, parts, strict=False))
+    return all(w == p for w, p in zip(wanted, parts, strict=False))
+
+
 def is_valid_host_file_path(path: str) -> bool:
     """Return whether ``path`` may be listed in ``[capabilities.host_files]``.
 
@@ -835,16 +920,44 @@ def is_valid_host_file_path(path: str) -> bool:
         path: Path as written in ``plugin.toml``.
 
     Returns:
-        True for ``~/`` and one or more ``/``-separated components, none
-        empty, ``.`` or ``..``, with no backslash, colon or control
-        character, at most 200 bytes.
+        True for ``~/<path>``, one of ``HOST_PATH_ROOTS`` optionally followed
+        by ``/<path>``, ``/<path>`` or ``C:/<path>``, with no empty, ``.`` or
+        ``..`` part and no backslash, colon or control character, at most
+        200 bytes, and not naming a protected folder.
     """
-    if not path.startswith("~/") or len(path.encode()) > MAX_HOST_FILE_PATH_LEN:
+    if len(path.encode()) > MAX_HOST_FILE_PATH_LEN:
         return False
-    rest = path[2:]
-    if not rest or any(c in "\\:" or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in rest):
+    rest: str | None
+    if path.startswith("~/"):
+        kind, rest = "home", path[2:]
+    elif path.startswith("/"):
+        kind, rest = "unix", path[1:]
+    elif len(path) >= 3 and path[0].isascii() and path[0].isalpha() and path[1:3] == ":/":
+        kind, rest = "drive", path[3:]
+    else:
+        word, sep, tail = path.partition("/")
+        if word not in HOST_PATH_ROOTS:
+            return False
+        kind, rest = "named", (tail if sep else None)
+    parts = [] if rest is None else rest.split("/")
+    for part in parts:
+        if part in ("", ".", "..") or any(
+            c in "\\:" or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in part
+        ):
+            return False
+    if kind != "named" and not parts:
         return False
-    return all(part not in ("", ".", "..") for part in rest.split("/"))
+
+    def inside(entries: tuple[str, ...], ignore_case: bool = False) -> bool:
+        return any(_starts_with_parts(parts, e.lstrip("/"), ignore_case) for e in entries)
+
+    if kind == "home":
+        return not inside(PROTECTED_HOME_PATHS)
+    if kind == "unix":
+        return not (inside(PROTECTED_UNIX_PATHS) and not inside(UNPROTECTED_UNIX_HOLES))
+    if kind == "drive":
+        return not inside(PROTECTED_WINDOWS_PATHS, True)
+    return True
 
 
 def _validate_consent_reason(field: str, reason: Any) -> None:
@@ -938,8 +1051,7 @@ def _validate_host_grants(m: dict[str, Any]) -> None:
         "paths",
         MAX_HOST_FILE_PATHS,
         is_valid_host_file_path,
-        "`~/` and a relative path with no empty, `.` or `..` part, "
-        f"at most {MAX_HOST_FILE_PATH_LEN} bytes",
+        _HOST_FILE_RULE,
     )
 
 
@@ -3128,7 +3240,7 @@ def env_properties_for(m: dict[str, Any]) -> list[tuple[str, str, str]]:
             (
                 "HOST_FILES",
                 "dict[str, str] | None",
-                "`[capabilities.host_files]` file contents the host read, keyed `~/<path>`; "
+                "`[capabilities.host_files]` file contents the host read, keyed by manifest path; "
                 "unreadable or unapproved files are absent, and the binding is `None` when "
                 "none was read.",
             )

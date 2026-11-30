@@ -7,9 +7,15 @@
 //! - a name `N` comes only from the host variable `BOOKCLERK_PLUGIN_<ID>_N`,
 //!   never from `N`, so nothing outside the host's own prefix reaches a
 //!   plugin;
-//! - a path `~/<p>` is read under the host user's home. A folder contributes
-//!   the regular UTF-8 files directly inside it; subfolders, unreadable,
-//!   non-UTF-8 and oversized files are left out. Nothing is ever written.
+//! - a path is resolved on this host ([`resolve_host_path`]: `~/<p>` under
+//!   the user's home, `xdg-config/<p>` and the other named roots under the
+//!   operating system's folder, `/<p>` or `C:/<p>` as written) and checked
+//!   against [`ProtectedPaths`] with every symlink followed, so neither the
+//!   path nor a link inside an approved folder reaches a system folder,
+//!   another program's keys or Bookclerk's own state. A folder contributes
+//!   the regular UTF-8 files directly inside it, each checked the same way;
+//!   subfolders, unreadable, non-UTF-8 and oversized files are left out.
+//!   Nothing is ever written.
 //!
 //! The guest never gets an environment variable or a file handle, only the
 //! two maps on `open`. Values are registered for log redaction before they
@@ -20,9 +26,10 @@
 use std::path::{Path, PathBuf};
 
 use bookclerk_plugin_abi::{bound_host_env, bound_host_files, HostValues};
-use bookclerk_plugin_manifest::{host_env_variable, PluginManifest};
+use bookclerk_plugin_manifest::{host_env_variable, HostPath, PluginManifest};
 
 use crate::consent::{granted_host_env, granted_host_files, PluginGrant};
+use crate::host_paths::{resolve_host_path, ProtectedPaths};
 
 /// Shortest `key = value` value in a host file that is registered for log
 /// redaction. Shorter values (profile names, regions) are left alone so
@@ -36,11 +43,14 @@ pub struct HostGrants {
     plugin_id: String,
     /// Approved names the manifest still declares.
     env_names: Vec<String>,
-    /// Approved `~/<path>` entries the manifest still declares.
+    /// Approved `[capabilities.host_files]` paths the manifest still
+    /// declares, as written there.
     file_paths: Vec<String>,
     /// The host user's home folder; `None` when it cannot be found, which
-    /// leaves `HOST_FILES` empty.
+    /// leaves `~/` paths unread.
     home: Option<PathBuf>,
+    /// Bookclerk's files directory, whose state no path may reach.
+    files_dir: PathBuf,
 }
 
 impl HostGrants {
@@ -52,12 +62,18 @@ impl HostGrants {
     /// * `manifest` - The installed manifest.
     /// * `grant` - The effective grant.
     ///
+    /// * `files_dir` - Bookclerk's files directory, kept out of reach.
+    ///
     /// # Returns
     ///
-    /// The grants, reading files under the current user's home.
+    /// The grants, reading `~/` paths under the current user's home.
     #[must_use]
-    pub fn granted(manifest: &PluginManifest, grant: &PluginGrant) -> Option<Self> {
-        Self::granted_with_home(manifest, grant, std::env::home_dir())
+    pub fn granted(
+        manifest: &PluginManifest,
+        grant: &PluginGrant,
+        files_dir: &Path,
+    ) -> Option<Self> {
+        Self::granted_with_home(manifest, grant, files_dir, std::env::home_dir())
     }
 
     /// As [`Self::granted`], with an explicit home folder.
@@ -66,7 +82,8 @@ impl HostGrants {
     ///
     /// * `manifest` - The installed manifest.
     /// * `grant` - The effective grant.
-    /// * `home` - The folder `~` stands for; `None` reads no files.
+    /// * `files_dir` - Bookclerk's files directory, kept out of reach.
+    /// * `home` - The folder `~` stands for; `None` reads no `~/` path.
     ///
     /// # Returns
     ///
@@ -75,6 +92,7 @@ impl HostGrants {
     pub fn granted_with_home(
         manifest: &PluginManifest,
         grant: &PluginGrant,
+        files_dir: &Path,
         home: Option<PathBuf>,
     ) -> Option<Self> {
         let declared = manifest.bindings();
@@ -94,6 +112,7 @@ impl HostGrants {
             env_names,
             file_paths,
             home,
+            files_dir: files_dir.to_path_buf(),
         })
     }
 
@@ -129,10 +148,12 @@ impl HostGrants {
         for value in env.values() {
             bookclerk_config::register_secret(value);
         }
-        let files = match &self.home {
-            Some(home) => bound_host_files(read_home_files(home, &self.file_paths)),
-            None => HostValues::new(),
-        };
+        let protected = ProtectedPaths::for_host(&self.files_dir, self.home.as_deref());
+        let files = bound_host_files(read_host_files(
+            &self.file_paths,
+            self.home.as_deref(),
+            &protected,
+        ));
         for text in files.values() {
             register_file_secrets(text);
         }
@@ -140,29 +161,38 @@ impl HostGrants {
     }
 }
 
-/// Reads each `~/<path>` under `home`: a file as itself, a folder as the
-/// regular UTF-8 files directly inside it.
+/// Reads each approved path: a file as itself, a folder as the regular
+/// UTF-8 files directly inside it.
 ///
 /// # Arguments
 ///
-/// * `home` - The folder `~` stands for.
-/// * `paths` - Validated `~/<path>` entries.
+/// * `paths` - Validated `[capabilities.host_files]` paths.
+/// * `home` - The folder `~` stands for, if known.
+/// * `protected` - The folders no read may reach.
 ///
 /// # Returns
 ///
-/// Contents keyed by `~/<path>` (and `~/<path>/<file>` for a folder's
-/// files). Missing, unreadable or non-UTF-8 entries are left out; sizes are
-/// bounded later by [`bound_host_files`], and a file over the per-file cap is
-/// never read whole.
-fn read_home_files(home: &Path, paths: &[String]) -> HostValues {
+/// Contents keyed by the path as the manifest writes it (and
+/// `<path>/<file>` for a folder's files). Paths for another operating
+/// system, protected paths (after following symlinks), and missing,
+/// unreadable or non-UTF-8 entries are left out; sizes are bounded later by
+/// [`bound_host_files`], and a file over the per-file cap is never read
+/// whole.
+fn read_host_files(
+    paths: &[String],
+    home: Option<&Path>,
+    protected: &ProtectedPaths,
+) -> HostValues {
     let mut out = HostValues::new();
     for key in paths {
-        let Some(relative) = key.strip_prefix("~/") else {
+        let Some(path) = HostPath::parse(key).and_then(|parsed| resolve_host_path(&parsed, home))
+        else {
             continue;
         };
-        let path = relative
-            .split('/')
-            .fold(home.to_path_buf(), |path, part| path.join(part));
+        let Ok(path) = protected.check_read(&path) else {
+            tracing::warn!(path = %key, "host file path is protected on this host; not read");
+            continue;
+        };
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
@@ -182,7 +212,10 @@ fn read_home_files(home: &Path, paths: &[String]) -> HostValues {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let file = entry.path();
+            // A link inside an approved folder is judged where it points.
+            let Ok(file) = protected.check_read(&entry.path()) else {
+                continue;
+            };
             let Ok(meta) = std::fs::metadata(&file) else {
                 continue;
             };
@@ -266,7 +299,8 @@ reason = "Shared AWS credentials."
         grant
             .bindings
             .remove(&crate::consent::host_env_grant("AWS_REGION"));
-        let grants = HostGrants::granted_with_home(&m, &grant, None).expect("granted");
+        let grants = HostGrants::granted_with_home(&m, &grant, Path::new("/nonexistent"), None)
+            .expect("granted");
         let (env, files) = grants.read_with(|variable| match variable {
             "BOOKCLERK_PLUGIN_S3_AWS_PROFILE" => Some("prod".into()),
             "BOOKCLERK_PLUGIN_S3_AWS_REGION" => Some("eu-west-1".into()),
@@ -298,8 +332,14 @@ reason = "Shared AWS credentials."
         .expect("huge");
         let m = manifest();
         let grant = consent_request_alias(&m);
-        let grants = HostGrants::granted_with_home(&m, &grant, Some(home.path().to_path_buf()))
-            .expect("granted");
+        let files_dir = tempfile::tempdir().expect("files");
+        let grants = HostGrants::granted_with_home(
+            &m,
+            &grant,
+            files_dir.path(),
+            Some(home.path().to_path_buf()),
+        )
+        .expect("granted");
         let (_, files) = grants.read_with(|_| None);
         assert_eq!(
             files.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -312,6 +352,54 @@ reason = "Shared AWS credentials."
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn protected_paths_and_links_out_of_a_folder_are_never_read() {
+        let home = tempfile::tempdir().expect("home");
+        let files_dir = tempfile::tempdir().expect("files");
+        let mounted = tempfile::tempdir().expect("mounted drive");
+        std::fs::create_dir_all(home.path().join(".ssh")).expect("ssh");
+        std::fs::write(home.path().join(".ssh/id"), "private key").expect("key");
+        std::fs::write(files_dir.path().join("master.key"), "master").expect("master");
+        let aws = home.path().join(".aws");
+        std::fs::create_dir_all(&aws).expect("aws");
+        std::fs::write(aws.join("config"), "[default]\n").expect("config");
+        std::os::unix::fs::symlink(home.path().join(".ssh/id"), aws.join("credentials"))
+            .expect("link");
+        std::os::unix::fs::symlink(files_dir.path().join("master.key"), aws.join("master"))
+            .expect("link");
+        std::fs::write(mounted.path().join("key"), "drive key").expect("drive key");
+        let drive_key = format!("{}/key", mounted.path().display());
+        let m = PluginManifest::parse(&format!(
+            r#"
+api_version = 3
+id = "s3"
+runtime = "native"
+command = "./s3"
+entrypoints = ["storage"]
+[capabilities.network]
+mode = "deny"
+[capabilities.host_files]
+paths = ["~/.aws", "{drive_key}"]
+reason = "Credentials."
+"#
+        ))
+        .expect("manifest");
+        let grant = consent_request_alias(&m);
+        let grants = HostGrants::granted_with_home(
+            &m,
+            &grant,
+            files_dir.path(),
+            Some(home.path().to_path_buf()),
+        )
+        .expect("granted");
+        let (_, files) = grants.read_with(|_| None);
+        let mut want = vec!["~/.aws/config".to_string(), drive_key.clone()];
+        want.sort();
+        assert_eq!(files.keys().cloned().collect::<Vec<_>>(), want);
+        assert_eq!(files[&drive_key], "drive key");
+    }
+
     #[test]
     fn nothing_is_granted_without_a_declared_and_approved_value() {
         let m = manifest();
@@ -320,11 +408,17 @@ reason = "Shared AWS credentials."
             !b.starts_with(crate::consent::HOST_ENV_BINDING_PREFIX)
                 && !b.starts_with(crate::consent::HOST_FILE_BINDING_PREFIX)
         });
-        assert_eq!(HostGrants::granted_with_home(&m, &grant, None), None);
+        assert_eq!(
+            HostGrants::granted_with_home(&m, &grant, Path::new("/nonexistent"), None),
+            None
+        );
         // A token the manifest no longer declares grants nothing either.
         grant
             .bindings
             .insert(crate::consent::host_env_grant("AWS_SECRET_ACCESS_KEY"));
-        assert_eq!(HostGrants::granted_with_home(&m, &grant, None), None);
+        assert_eq!(
+            HostGrants::granted_with_home(&m, &grant, Path::new("/nonexistent"), None),
+            None
+        );
     }
 }

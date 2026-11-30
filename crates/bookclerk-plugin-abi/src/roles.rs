@@ -1302,7 +1302,7 @@ pub struct BindingValues {
     #[serde(default)]
     pub host_env: crate::HostValues,
     /// `HOST_FILES`: approved `[capabilities.host_files]` contents keyed by
-    /// `~/<path>` (see [`crate::host_values`]).
+    /// manifest path (see [`crate::host_values`]).
     #[serde(default)]
     pub host_files: crate::HostValues,
     /// Not a binding: why the host opens the entrypoints, carried to the

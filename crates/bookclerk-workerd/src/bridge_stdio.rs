@@ -735,7 +735,7 @@ struct BridgeContext {
     /// hands the author as `env.HOST_ENV`; omitted when empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     host_env: bookclerk_plugin_abi::HostValues,
-    /// `HOST_FILES`: approved host file contents by `~/<path>`, which the
+    /// `HOST_FILES`: approved host file contents by manifest path, which the
     /// adapter hands the author as `env.HOST_FILES`; omitted when empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     host_files: bookclerk_plugin_abi::HostValues,

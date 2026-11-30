@@ -889,7 +889,7 @@ export interface GrantedContext {
   network?: NetworkGrant;
   /** Approved host variables by short name, handed over as `env.HOST_ENV`. */
   hostEnv?: Record<string, string>;
-  /** Approved host file contents by `~/<path>`, handed over as `env.HOST_FILES`. */
+  /** Approved host file contents by manifest path, handed over as `env.HOST_FILES`. */
   hostFiles?: Record<string, string>;
 }
 

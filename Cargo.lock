@@ -1955,6 +1955,8 @@ dependencies = [
  "bookclerk-workerd",
  "bytes",
  "chrono",
+ "directories",
+ "dunce",
  "flate2",
  "fs4 1.1.0",
  "futures",

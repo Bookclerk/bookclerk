@@ -206,7 +206,7 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
     props.push({
       name: "HOST_FILES",
       type: "Record<string, string>",
-      doc: "`[capabilities.host_files]` file contents the host read, keyed `~/<path>`; unreadable or unapproved files are absent, and so is the binding when none was read.",
+      doc: "`[capabilities.host_files]` file contents the host read, keyed by manifest path; unreadable or unapproved files are absent, and so is the binding when none was read.",
       optional: true,
     });
   }

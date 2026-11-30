@@ -38,7 +38,7 @@ export interface Env extends BookclerkEnv {
       string
     >
   >;
-  /** `[capabilities.host_files]` file contents the host read, keyed `~/<path>`; unreadable or unapproved files are absent, and so is the binding when none was read. */
+  /** `[capabilities.host_files]` file contents the host read, keyed by manifest path; unreadable or unapproved files are absent, and so is the binding when none was read. */
   HOST_FILES?: Record<string, string>;
   /** `[[kv_namespaces]]` durable KV namespace `kv` (Workers `KVNamespace`-shaped). */
   KV: KvNamespaceBinding;

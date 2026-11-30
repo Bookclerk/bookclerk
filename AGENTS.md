@@ -235,7 +235,8 @@ description rather than widening the change silently.
   tables or `BOOKCLERK_*` env overrides. The one route from the host's
   environment or files to a plugin is consented
   [host values](docs/adr/plugin-host-values.md): variables only under
-  `BOOKCLERK_PLUGIN_<ID>_`, files under `~` read-only, read by the host.
+  `BOOKCLERK_PLUGIN_<ID>_`, files read-only and never inside a protected
+  folder, read by the host.
 - Prefer a plugin entrypoint or job/event over host special-casing.
 
 ### Low priority

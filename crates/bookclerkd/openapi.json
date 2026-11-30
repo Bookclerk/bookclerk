@@ -71204,7 +71204,7 @@
               "string",
               "null"
             ],
-            "description": "The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:\nwhy it reads the `host_file:~/<path>` files in [`Self::bindings`].",
+            "description": "The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:\nwhy it reads the `host_file:<path>` files in [`Self::bindings`].",
             "example": "Shared AWS credentials and profiles."
           },
           "grantRevision": {

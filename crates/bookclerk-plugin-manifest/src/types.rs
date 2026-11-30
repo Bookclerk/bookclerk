@@ -1146,8 +1146,8 @@ pub struct HostEnvCapability {
     pub reason: String,
 }
 
-/// `[capabilities.host_files]`: files or folders under the host user's home
-/// that a plugin asks to read, such as `~/.aws`.
+/// `[capabilities.host_files]`: files or folders on the host that a plugin
+/// asks to read, such as `~/.aws` or `xdg-config/rclone`.
 ///
 /// The consent form shows every path and the reason; the operator approves
 /// or clears each one. The host reads approved paths itself when it opens
@@ -1156,9 +1156,9 @@ pub struct HostEnvCapability {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HostFilesCapability {
-    /// Paths of the form `~/<relative path>` with `/` separators and no
-    /// empty, `.` or `..` component; between 1 and [`MAX_HOST_FILE_PATHS`]
-    /// unique entries of at most [`MAX_HOST_FILE_PATH_LEN`] bytes. A folder
+    /// Paths in one of the [`crate::HostPath`] forms, none inside a
+    /// protected folder; between 1 and [`MAX_HOST_FILE_PATHS`] unique
+    /// entries of at most [`MAX_HOST_FILE_PATH_LEN`] bytes. A folder
     /// grants the regular files directly inside it, not its subfolders.
     pub paths: Vec<String>,
     /// One sentence for the operator on what the plugin reads them for.
@@ -1181,23 +1181,14 @@ pub fn is_valid_host_env_name(name: &str) -> bool {
         && !name.starts_with(RESERVED_HOST_ENV_PREFIX)
 }
 
-/// True when `path` is a host file path a plugin may ask to read:
-/// `~/` followed by one or more `/`-separated components, none empty, `.`
-/// or `..`, with no backslash, colon, NUL or control character, at most
-/// [`MAX_HOST_FILE_PATH_LEN`] bytes.
+/// True when `path` is a host file path a plugin may ask to read: one of
+/// the [`crate::HostPath`] forms (`~/<path>`, an `xdg-*` folder, `/<path>`
+/// or `C:/<path>`), at most [`MAX_HOST_FILE_PATH_LEN`] bytes, and not
+/// naming a protected folder ([`crate::HostPath::is_protected`]).
 #[must_use]
 pub fn is_valid_host_file_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("~/") else {
-        return false;
-    };
     path.len() <= MAX_HOST_FILE_PATH_LEN
-        && !rest.is_empty()
-        && !rest
-            .chars()
-            .any(|c| c == '\\' || c == ':' || c.is_control())
-        && rest
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && crate::HostPath::parse(path).is_some_and(|parsed| !parsed.is_protected())
 }
 
 /// One `[[events.consumers]]` row — a durable domain-event trigger for the
@@ -3582,7 +3573,7 @@ fn validate_host_env(env: &HostEnvCapability) -> Result<()> {
 /// # Errors
 ///
 /// Returns an error when the path list is empty, too long, repeats a path
-/// or holds a path that is not `~/<relative path>`, or the reason is
+/// or holds a path that is not a usable [`crate::HostPath`], or the reason is
 /// invalid.
 fn validate_host_files(files: &HostFilesCapability) -> Result<()> {
     const FIELD: &str = "plugin.toml: capabilities.host_files";
@@ -3595,8 +3586,10 @@ fn validate_host_files(files: &HostFilesCapability) -> Result<()> {
     for path in &files.paths {
         if !is_valid_host_file_path(path) {
             return Err(Error::message(format!(
-                "{FIELD}.paths entry `{path}` must be `~/` and a relative path with no empty, \
-                 `.` or `..` part, at most {MAX_HOST_FILE_PATH_LEN} bytes"
+                "{FIELD}.paths entry `{path}` must be `~/<path>`, an `xdg-config`, `xdg-data`, \
+                 `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` \
+                 or `C:/<path>`, with no empty, `.` or `..` part, at most \
+                 {MAX_HOST_FILE_PATH_LEN} bytes, and not inside a protected system folder"
             )));
         }
         if !seen.insert(path.as_str()) {
@@ -3936,6 +3929,14 @@ mode = "deny"
             ),
             (
                 "[capabilities.host_files]\npaths = [\"/etc/passwd\"]\nreason = \"r\"",
+                "protected",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/.ssh\"]\nreason = \"r\"",
+                "protected",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"relative/x\"]\nreason = \"r\"",
                 "must be",
             ),
             (

@@ -3,7 +3,7 @@
 //!
 //! The host fills both from what the operator approved on the consent form:
 //! variables it reads from its own `BOOKCLERK_PLUGIN_<ID>_<NAME>` prefix and
-//! files it reads under its user's home. The guest never touches the host's
+//! files it reads (never inside a protected folder). The guest never touches the host's
 //! environment or file system; these maps are all it gets. [`bound_host_env`]
 //! and [`bound_host_files`] apply the schema limits, so both ends drop the
 //! same entries.
@@ -27,7 +27,7 @@ pub const MAX_HOST_FILE_ENTRIES: usize = 64;
 /// `[capabilities.host_env].names`.
 pub const MAX_HOST_ENV_ENTRIES: usize = 32;
 
-/// Read-only host values keyed by variable name or `~/<path>`, in key order.
+/// Read-only host values keyed by variable name or manifest path, in key order.
 pub type HostValues = BTreeMap<String, String>;
 
 /// `values` with every entry past the `HOST_ENV` limits left out: values
@@ -57,7 +57,7 @@ pub fn bound_host_env(values: HostValues) -> HostValues {
 ///
 /// # Arguments
 ///
-/// * `files` - File contents keyed by `~/<path>`.
+/// * `files` - File contents keyed by manifest path.
 ///
 /// # Returns
 ///

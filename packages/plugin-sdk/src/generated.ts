@@ -637,9 +637,9 @@ export interface Bindings {
   hostEnv: HostValue[];
   /**
    * `HOST_FILES`: the contents of the `[capabilities.host_files]` files the
-   * operator approved, read by the host at open. `key` is the file's path as
-   * `~/<path>` (a granted folder contributes the regular UTF-8 files directly
-   * inside it). Unreadable, non-UTF-8 or oversized files are left out; see
+   * operator approved, read by the host at open. `key` is the path as the
+   * manifest writes it (a granted folder contributes the regular UTF-8 files
+   * directly inside it, as `<folder>/<file>`). Unreadable, non-UTF-8 or oversized files are left out; see
    * `maxHostFileBytes`, `maxHostFilesTotalBytes` and `maxHostFileEntries`.
    * Sorted by `key`; empty when none is declared or approved.
    */
@@ -651,7 +651,7 @@ export interface Bindings {
  * `HOST_FILES` file.
  */
 export interface HostValue {
-  /** The variable's short name, or the file's `~/<path>`. */
+  /** The variable's short name, or the file's manifest path. */
   key: string;
   /** The variable's value, or the file's UTF-8 contents. */
   value: string;

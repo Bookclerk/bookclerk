@@ -707,8 +707,9 @@ export interface BookclerkEnv {
   HOST_ENV?: Readonly<Record<string, string>>;
   /**
    * `[capabilities.host_files]`: contents of the approved files the host
-   * read under its user's home, keyed `~/<path>` (a folder's files as
-   * `~/<folder>/<file>`). Read-only; unreadable files are absent.
+   * read, keyed by the path as the manifest writes it (a folder's files as
+   * `<folder>/<file>`, such as `~/.aws/credentials`). Read-only;
+   * unreadable and protected files are absent.
    */
   HOST_FILES?: Readonly<Record<string, string>>;
   /** `[[notifications.types]]` raiser. */

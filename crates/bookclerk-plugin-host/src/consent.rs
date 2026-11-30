@@ -221,7 +221,7 @@ pub const AI_TASK_BINDING_PREFIX: &str = "ai:";
 pub const HOST_ENV_BINDING_PREFIX: &str = "host_env:";
 
 /// Grant `bindings` entry prefix for one `[capabilities.host_files]` path
-/// (`host_file:~/<path>`): the host reads that path for the guest's
+/// (`host_file:<path>`): the host reads that path for the guest's
 /// `HOST_FILES`.
 pub const HOST_FILE_BINDING_PREFIX: &str = "host_file:";
 

@@ -871,7 +871,7 @@ struct PluginGrantView {
     #[schema(example = "The AWS credential chain reads these when no keys are saved.")]
     host_env_reason: Option<String>,
     /// The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:
-    /// why it reads the `host_file:~/<path>` files in [`Self::bindings`].
+    /// why it reads the `host_file:<path>` files in [`Self::bindings`].
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Shared AWS credentials and profiles.")]
     host_files_reason: Option<String>,

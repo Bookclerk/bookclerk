@@ -1287,6 +1287,41 @@
       "error": null
     },
     {
+      "name": "host files beyond home",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"xdg-config/rclone/rclone.conf\", \"xdg-download\", \"/mnt/books/key\", \"/run/media/me/usb/key\", \"/var/home/me/.aws\", \"D:/Books/key\"]\nreason = \"Shared credentials.\"\n",
+      "error": null
+    },
+    {
+      "name": "host files ssh keys",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/.ssh\"]\nreason = \"Shared credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/.ssh` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
+    },
+    {
+      "name": "host files system folder",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"/var/lib/x\"]\nreason = \"Shared credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `/var/lib/x` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
+    },
+    {
+      "name": "host files windows folder",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"c:/windows/system32\"]\nreason = \"Shared credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `c:/windows/system32` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
+    },
+    {
+      "name": "host files relative",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"relative/x\"]\nreason = \"Shared credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `relative/x` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
+    },
+    {
+      "name": "host files unknown root",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"xdg-other/x\"]\nreason = \"Shared credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `xdg-other/x` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
+    },
+    {
+      "name": "host files drive root",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"D:/\"]\nreason = \"Shared credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `D:/` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
+    },
+    {
       "name": "host env no names",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = []\nreason = \"AWS credential chain.\"\n",
       "error": "plugin.toml: capabilities.host_env.names must list between 1 and 32 variables"
@@ -1339,37 +1374,37 @@
     {
       "name": "host files absolute path",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"/etc/passwd\"]\nreason = \"Shared AWS credentials.\"\n",
-      "error": "plugin.toml: capabilities.host_files.paths entry `/etc/passwd` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+      "error": "plugin.toml: capabilities.host_files.paths entry `/etc/passwd` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
     },
     {
       "name": "host files bare home",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/\"]\nreason = \"Shared AWS credentials.\"\n",
-      "error": "plugin.toml: capabilities.host_files.paths entry `~/` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
     },
     {
       "name": "host files parent",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/../x\"]\nreason = \"Shared AWS credentials.\"\n",
-      "error": "plugin.toml: capabilities.host_files.paths entry `~/../x` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/../x` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
     },
     {
       "name": "host files empty part",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/a//b\"]\nreason = \"Shared AWS credentials.\"\n",
-      "error": "plugin.toml: capabilities.host_files.paths entry `~/a//b` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/a//b` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
     },
     {
       "name": "host files dot part",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/a/./b\"]\nreason = \"Shared AWS credentials.\"\n",
-      "error": "plugin.toml: capabilities.host_files.paths entry `~/a/./b` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/a/./b` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
     },
     {
       "name": "host files backslash",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/a\\\\b\"]\nreason = \"Shared AWS credentials.\"\n",
-      "error": "plugin.toml: capabilities.host_files.paths entry `~/a\\b` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/a\\b` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
     },
     {
       "name": "host files colon",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/C:x\"]\nreason = \"Shared AWS credentials.\"\n",
-      "error": "plugin.toml: capabilities.host_files.paths entry `~/C:x` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/C:x` must be `~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most 200 bytes, and not inside a protected system folder"
     },
     {
       "name": "host files duplicate",

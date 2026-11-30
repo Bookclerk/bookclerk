@@ -71,6 +71,7 @@ mod event_publisher;
 mod host;
 mod host_control_plane;
 mod host_grants;
+mod host_paths;
 mod ingress;
 mod install;
 mod install_preflight;
@@ -188,6 +189,7 @@ pub use host_control_plane::{
     PresentDeployment,
 };
 pub use host_grants::HostGrants;
+pub use host_paths::{resolve_host_path, PathRefusal, ProtectedPaths};
 pub use ingress::{
     BrokeredOrigin, IngressHost, LibraryOrigin, OriginUpgrade, INGRESS_HEALTH_INTERVAL,
 };

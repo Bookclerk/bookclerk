@@ -54,6 +54,7 @@ pub mod cron;
 pub mod egress;
 pub mod error;
 pub mod fmt;
+pub mod host_paths;
 pub mod id;
 pub mod logo;
 pub mod setting_network;
@@ -76,6 +77,10 @@ pub use egress::{
 };
 pub use error::{Error, Result};
 pub use fmt::format_manifest;
+pub use host_paths::{
+    HostPath, HostPathRoot, MAX_HOST_PATH_LEN, PROTECTED_HOME_PATHS, PROTECTED_UNIX_PATHS,
+    PROTECTED_WINDOWS_PATHS, UNPROTECTED_UNIX_HOLES,
+};
 pub use id::validate_plugin_id;
 pub use logo::{
     embedded_logo_api_path, logo_content_type, validate_logo, LogoKind, LOGO_EXTENSIONS,

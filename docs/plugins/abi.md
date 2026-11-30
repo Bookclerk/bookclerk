@@ -836,7 +836,7 @@ strings:
 | Binding | Wire field | Keys | Values |
 | --- | --- | --- | --- |
 | `HOST_ENV` | `Bindings.hostEnv` | The `[capabilities.host_env]` names | The value of `BOOKCLERK_PLUGIN_<ID>_<NAME>` on the host |
-| `HOST_FILES` | `Bindings.hostFiles` | `~/<path>` (a folder's files as `~/<folder>/<file>`) | The file's UTF-8 contents |
+| `HOST_FILES` | `Bindings.hostFiles` | The path as the manifest writes it (a folder's files as `<folder>/<file>`) | The file's UTF-8 contents |
 
 ```ts
 const profile = this.env.HOST_ENV?.AWS_PROFILE ?? "default";

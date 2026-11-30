@@ -338,19 +338,54 @@ reason = "Shared AWS credentials and profiles."
   a plugin. The plugin reads the values as
   [`env.HOST_ENV`](abi.md#host-values-envhost_env-and-envhost_files), by
   the short name; a name whose variable is unset is absent.
-- **`host_files`** lists 1 to 8 paths of the form `~/<relative path>`
-  (no empty, `.` or `..` part, no backslash or colon, at most 200 bytes).
-  `~` is the home folder of the user the host runs as. A file is read as
-  itself. A folder contributes the regular UTF-8 files directly inside
-  it, not its subfolders. The plugin reads the contents as
+- **`host_files`** lists 1 to 8 paths, written the same way on every
+  operating system (at most 200 bytes; parts separated by `/`, none
+  empty, `.` or `..`, and no backslash or colon in a part):
+
+  | Form | Where it points |
+  | --- | --- |
+  | `~/<path>` | Under the home folder of the user the host runs as |
+  | `xdg-config[/<path>]` | Per-user settings: `$XDG_CONFIG_HOME` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows |
+  | `xdg-data[/<path>]` | Per-user data: `$XDG_DATA_HOME`, `~/Library/Application Support`, `%APPDATA%` |
+  | `xdg-cache[/<path>]` | Per-user caches: `$XDG_CACHE_HOME`, `~/Library/Caches`, `%LOCALAPPDATA%` |
+  | `xdg-documents`, `xdg-download`, `xdg-music` `[/<path>]` | The user's documents, downloads and music folders |
+  | `/<path>` | An absolute path on Linux or macOS, such as a mounted drive (`/mnt/books/key`) |
+  | `C:/<path>` (any drive letter) | An absolute path on Windows (`D:/Books/key`) |
+
+  A path for another operating system is simply not read there. A file is
+  read as itself. A folder contributes the regular UTF-8 files directly
+  inside it, not its subfolders. The plugin reads the contents as
   [`env.HOST_FILES`](abi.md#host-values-envhost_env-and-envhost_files),
-  keyed by path (`~/.aws/credentials`).
+  keyed by the path as the manifest writes it (`~/.aws/credentials`).
+- **Protected folders stay out of reach** on every operating system,
+  whatever the operator approves:
+  - system folders: on Linux and macOS `/bin`, `/sbin`, `/lib*`, `/usr`,
+    `/boot`, `/etc`, `/root`, `/proc`, `/sys`, `/dev`, `/run`, `/var`,
+    `/app`, `/efi`, `/System`, `/Library`, `/private` and `/cores`
+    (except removable media under `/run/media` and the user data an
+    immutable distribution keeps under `/var/home`, `/var/mnt` and
+    `/var/media`); on Windows `Windows`, `Program Files`,
+    `Program Files (x86)`, `ProgramData`, `System Volume Information`,
+    `$Recycle.Bin` and `Recovery` on any drive;
+  - other programs' keys in the home folder: `~/.ssh`, `~/.gnupg`,
+    `~/.pki`, `~/.password-store`, `~/.local/share/keyrings` and
+    `~/Library/Keychains`;
+  - Bookclerk's own state in the files directory: `master.key`, the
+    database, `node-identity.json`, `config.toml`, `plugins`,
+    `plugin-state`, `search_index`, `stage-journal` and `logs`.
+
+  A manifest naming one is refused when it is checked or installed. The
+  host checks again on every read, after following symlinks, so a link
+  inside an approved folder that points at a protected one is skipped.
+  The same list guards the local destination's output root, which also
+  may not hold a protected folder (so it can't be `/`, a drive's root,
+  the home folder or the files directory itself).
 - Both are **read-only**. There is no way for a manifest to ask for
   write access, and the host never writes these paths.
 - Each table needs a one-line reason of at most 300 characters. The
   consent form shows every name with the variable it comes from, every
   path, and the reasons. The operator approves or clears each one. The
-  consent tokens are `host_env:<NAME>` and `host_file:~/<path>`.
+  consent tokens are `host_env:<NAME>` and `host_file:<path>`.
 - The host reads the values again each time it opens the plugin. A
   changed value (a rotated key in a granted file) reopens the plugin with
   the new one, and a revoked grant removes it.
@@ -383,7 +418,7 @@ Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 `[[databases]]`), every `[[events.producers]]` type, every
 `[triggers] crons` schedule (`cron:<schedule>`), every model task under
 `[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
-`host_file:~/<path>`). There is no separate method list.
+`host_file:<path>`). There is no separate method list.
 
 ### Plugins that can message people
 
