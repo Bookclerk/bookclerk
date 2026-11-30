@@ -303,10 +303,18 @@ that account.
 
 ## Cloudflare R2
 
-The `r2` plugin writes to a Cloudflare R2 bucket through R2's S3 API. It
-stores, moves and checks objects the way the `s3` plugin does (see
-[Moves and conditional writes](#moves-and-conditional-writes)), and follows
-the bucket's changes through a Cloudflare Queue instead of Amazon SQS.
+The `r2` plugin writes to a Cloudflare R2 bucket through R2's S3 API. R2
+enforces the `If-None-Match` and `If-Match` headers, so a write that must
+not replace an object, or must replace only the object Bookclerk last
+read, sends the condition with the upload and R2 refuses it if another
+writer got there first; unlike the `s3` plugin, it needs no probe. A move
+copies the object and then deletes the original, as for `s3`. The plugin
+follows the bucket's changes through a Cloudflare Queue instead of Amazon
+SQS.
+
+Large files go up in parts. R2's default lifecycle rule removes parts of
+an upload that never finished after seven days, so keep that rule on the
+bucket.
 
 | Setting | Default | Notes |
 | --- | --- | --- |

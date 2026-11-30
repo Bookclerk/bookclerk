@@ -13,8 +13,9 @@ The design is in the [notifications ADR](../adr/notifications.md).
 > [account mail](#account-mail) (emailed invites, verified addresses and
 > [password reset](#password-reset), with
 > [recovery codes](sign-in.md#recovery-codes) in place of a lost second
-> factor) are built. Recovery by administrator approval or after a
-> waiting period, and the chat, paging and push notifiers, come later.
+> factor, and [recovery without a second factor](sign-in.md#recovery-without-a-second-factor)
+> by administrator approval or after a waiting period) are built. The
+> chat, paging and push notifiers come later.
 
 ## How a notification travels
 
@@ -286,8 +287,10 @@ What the server answers decides what happens next:
 ## Account mail
 
 Account mail is what the library sends about a patron's own account:
-invites, links that verify an email address, password-reset links and
-the notice that a password was changed. It is never routed and
+invites, links that verify an email address, password-reset links,
+the notice that a password was changed, and the notices of a
+[recovery without a second factor](sign-in.md#recovery-without-a-second-factor)
+(started, with its cancel link; completed; and the alert to other Owners). It is never routed and
 patrons cannot turn it off. It goes through one notifier instance an
 administrator chooses, and only plugins that say they can carry it (the
 [email notifier](#the-email-notifier) does) can be chosen.
@@ -330,7 +333,8 @@ Once it is ready:
 
 Each message's link is made by its send job at the moment it is sent.
 Only a hash of the token is stored, the link is written nowhere but the
-message, and the message is marked sensitive so notifiers never log it.
+message, the token is registered with log redaction, and the message is
+marked sensitive so notifiers never log it.
 A send that is retried makes a new link and voids the last.
 
 Account mail retries like any other send (see below). A message whose
@@ -385,6 +389,12 @@ a link.
    patron lost them, and the audit row is
    `password_reset_recovery_code`. The patron sets up a new second
    factor after signing in.
+6. A patron who has lost their recovery codes too can start a
+   [recovery without a second factor](sign-in.md#recovery-without-a-second-factor)
+   from the same link instead. It completes after a wait or an
+   administrator's approval, and the patron is mailed a cancel link.
+   Resetting with a second factor or a recovery code cancels a pending
+   recovery.
 
 Links that do not work and wrong codes count toward a per-client limit,
 the same one failed sign-ins use, so repeated tries are answered `429`
@@ -422,13 +432,22 @@ The web API (no sign-in needed; the link is the proof):
   `503` with `busy` when the notification queue is full.
 - `POST /api/auth/password-reset/check` with `{"token": "…"}` checks a
   link without using it and says which second factor it needs
-  (`second_factor`: `none`, `totp` or `passkey`) and whether a recovery
-  code may stand in for it (`recovery_code`).
+  (`second_factor`: `none`, `totp` or `passkey`), whether a recovery
+  code may stand in for it (`recovery_code`) and how many days a recovery
+  started from it would wait (`recovery_delay_days`, `null` when it
+  waits for an approval).
 - `POST /api/auth/password-reset/passkey` with `{"token": "…"}` begins
   the passkey step.
 - `POST /api/auth/password-reset/finish` with `token`, `password` and
   one of `totp_code`, `passkey` (`challenge_id` and `credential`) or
   `recovery_code` sets the password.
+- `POST /api/auth/password-reset/recovery` with `token` and `password`
+  starts a recovery without a second factor and uses the link up; it
+  answers `202` with `completes_at` (`null` when it waits for an
+  approval), or `400` for an account without a second factor, which
+  resets normally.
+- `POST /api/auth/recovery/cancel` with `{"token": "…"}` uses a cancel
+  link; it answers the same whether or not a recovery was pending.
 
 ## Retries, pausing and the delivery log
 

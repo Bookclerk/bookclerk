@@ -6195,6 +6195,12 @@ export interface ResetLinkState {
   second_factor: ResetFactor;
   /** Whether a recovery code may stand in for that factor. */
   recovery_code: boolean;
+  /**
+   * For an account with a second factor: the days a recovery started from
+   * this link waits before it completes on its own, or `null` when only an
+   * administrator's approval completes it.
+   */
+  recovery_delay_days: number | null;
 }
 
 /**
@@ -6215,7 +6221,165 @@ export async function checkPasswordReset(token: string): Promise<ResetLinkState>
   return {
     second_factor: body.second_factor ?? "none",
     recovery_code: body.recovery_code === true,
+    recovery_delay_days:
+      typeof body.recovery_delay_days === "number" ? body.recovery_delay_days : null,
   };
+}
+
+/**
+ * Starts a recovery for an account whose second factor and recovery codes
+ * are lost. The link is used up; the new password applies when the
+ * recovery completes.
+ *
+ * @param token - The token from the link.
+ * @param password - The password the recovery sets.
+ * @returns When it completes on its own, or `null` when it waits for an
+ *   administrator.
+ */
+export async function startRecovery(
+  token: string,
+  password: string,
+): Promise<{ completes_at: string | null }> {
+  const res = await fetch("/api/auth/password-reset/recovery", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, password }),
+  });
+  return parseJson(res);
+}
+
+/**
+ * Cancels a recovery from the link in one of its notices. Needs no
+ * sign-in, and answers the same whether or not anything was cancelled.
+ *
+ * @param token - The token from the link.
+ * @returns Resolves once the library answered.
+ */
+export async function cancelRecovery(token: string): Promise<void> {
+  const res = await fetch("/api/auth/recovery/cancel", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  await parseJson(res);
+}
+
+/** One pending recovery in the administrators' list. */
+export interface PendingRecovery {
+  /** The user recovering. */
+  user_id: number;
+  /** Their display name, when they have one. */
+  display_name: string | null;
+  /** Their role. */
+  role: string;
+  /** The verified address the reset link went to. */
+  email: string;
+  /** When it started (RFC 3339). */
+  started_at: string;
+  /** When it completes on its own (RFC 3339), or `null` when it waits for an approval. */
+  completes_at: string | null;
+  /** Whether the caller may approve or refuse it. */
+  actionable: boolean;
+}
+
+/**
+ * Lists every pending recovery, following the pages.
+ *
+ * @returns The pending recoveries, by user id.
+ */
+export async function listRecoveries(): Promise<PendingRecovery[]> {
+  const all: PendingRecovery[] = [];
+  let after: number | null = null;
+  for (;;) {
+    const query: string = after === null ? "" : `?after=${after}`;
+    const res = await fetch(`/api/users/recoveries${query}`, { credentials: "include" });
+    const page = await parseJson<{ recoveries: PendingRecovery[]; next_after: number | null }>(res);
+    all.push(...page.recoveries);
+    if (page.next_after === null || page.next_after === after) return all;
+    after = page.next_after;
+  }
+}
+
+/**
+ * The query naming the recovery an administrator reviewed.
+ *
+ * @param startedAt - The recovery's `started_at`, as the list showed it.
+ * @returns The query string, with its `?`.
+ */
+function reviewedQuery(startedAt: string): string {
+  return `?${new URLSearchParams({ started_at: startedAt }).toString()}`;
+}
+
+/**
+ * Approves a user's pending recovery, only while it is the one reviewed.
+ *
+ * @param id - User id.
+ * @param startedAt - The reviewed recovery's `started_at`; the library
+ *   answers `409` `recovery_changed` when it started again since.
+ * @returns Resolves once the recovery completed.
+ */
+export async function approveRecovery(id: number, startedAt: string): Promise<void> {
+  const path = `/api/users/${encodeURIComponent(String(id))}/recovery/approve`;
+  const res = await fetch(`${path}${reviewedQuery(startedAt)}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  await parseJson(res);
+}
+
+/**
+ * Refuses a user's pending recovery, only while it is the one reviewed.
+ *
+ * @param id - User id.
+ * @param startedAt - The reviewed recovery's `started_at`; the library
+ *   answers `409` `recovery_changed` when it started again since.
+ * @returns Resolves once it was refused.
+ */
+export async function refuseRecovery(id: number, startedAt: string): Promise<void> {
+  const path = `/api/users/${encodeURIComponent(String(id))}/recovery`;
+  const res = await fetch(`${path}${reviewedQuery(startedAt)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) await parseJson(res);
+}
+
+/** The library's delayed self-recovery waits, in days; 0 means off. */
+export interface RecoveryPolicy {
+  /** Days for Members. */
+  member_delay_days: number;
+  /** Days for Administrators and Owners. */
+  administrator_delay_days: number;
+}
+
+/**
+ * Reads the delayed self-recovery policy (the operator or an Owner).
+ *
+ * @returns The waits.
+ */
+export async function getRecoveryPolicy(): Promise<RecoveryPolicy> {
+  const res = await fetch("/api/auth/recovery-policy", { credentials: "include" });
+  return parseJson(res);
+}
+
+/**
+ * Sets the delayed self-recovery policy (the operator or an Owner).
+ *
+ * @param policy - The new waits, 0 to 90 days each.
+ * @returns The policy after the change.
+ */
+export async function putRecoveryPolicy(policy: RecoveryPolicy): Promise<RecoveryPolicy> {
+  const res = await fetch("/api/auth/recovery-policy", {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(policy),
+  });
+  return parseJson(res);
 }
 
 /**

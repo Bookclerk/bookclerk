@@ -78,6 +78,7 @@ exclude = [
     "third_party/audible-rs",
     "fuzz",
     "crates/bookclerk-plugins/optional/destination-b2",
+    "crates/bookclerk-plugins/optional/destination-r2",
     "crates/bookclerk-plugins/optional/media-download",
     "crates/bookclerk-plugins/optional/ingress-cloudflare",
     "crates/bookclerk-plugins/optional/ingress-cloudflare-dns",
@@ -254,7 +255,7 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 email_address = "0.2"
 tantivy = "0.27"
 csv = "1"
-rust_xlsxwriter = "0.103"
+rust_xlsxwriter = "0.104"
 tar = "0.4"
 flate2 = "1"
 hex = "0.4"

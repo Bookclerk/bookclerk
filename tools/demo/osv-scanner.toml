@@ -1,0 +1,19 @@
+# OSV-Scanner config for this Worker's package-lock.json (the scanner reads the
+# config beside each lockfile, not the repository root's).
+# Exceptions must be non-actionable, with the mitigation written down, and
+# expire so they are re-reviewed (see the root osv-scanner.toml).
+
+[[PackageOverrides]]
+name = "node-domexception"
+ecosystem = "npm"
+ignore = true
+effectiveUntil = 2026-12-31
+reason = """
+Deprecated (not vulnerable): its maintainer points to the platform's native
+DOMException. It reaches this lockfile only as a dev dependency of wrangler
+(wrangler -> cloudflare 5.2.0 -> formdata-node 4 -> node-domexception), and
+every wrangler from 4.165 through 4.169.1 pins that Cloudflare SDK. It runs in
+the local CLI that deploys the Worker, never in the deployed Worker. The PR
+osv-scan flags deprecated packages, so this keeps wrangler current. Remove
+when wrangler moves to a Cloudflare SDK without formdata-node 4.
+"""

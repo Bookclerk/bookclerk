@@ -1,14 +1,78 @@
 api_version = 3
 id = "r2"
 name = "Cloudflare R2"
-version = "0.1.0"
+version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=cloudflare.com&sz=128"
-runtime = "native"
-command = "./bookclerk-plugin-destination-r2"
+runtime = "workerd"
 entrypoints = [
     "storage",
     "provisioning",
 ]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 120000
+subrequests = 1000
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "destination.js"
+path = "destination.js"
+type = "js"
+
+[[modules]]
+name = "store.js"
+path = "store.js"
+type = "js"
+
+[[modules]]
+name = "body.js"
+path = "body.js"
+type = "js"
+
+[[modules]]
+name = "hash.js"
+path = "hash.js"
+type = "js"
+
+[[modules]]
+name = "sigv4.js"
+path = "sigv4.js"
+type = "js"
+
+[[modules]]
+name = "s3-xml.js"
+path = "s3-xml.js"
+type = "js"
+
+[[modules]]
+name = "queue.js"
+path = "queue.js"
+type = "js"
+
+[[modules]]
+name = "r2-events.js"
+path = "r2-events.js"
+type = "js"
+
+[[modules]]
+name = "provision.js"
+path = "provision.js"
+type = "js"
+
+[[modules]]
+name = "cloudflare-api.js"
+path = "cloudflare-api.js"
+type = "js"
 
 [triggers]
 jobs = ["stream_copy"]
@@ -109,7 +173,8 @@ description = "A Cloudflare API token with Queues Read and Write on the account;
 
 [secrets]
 
-[work_fs]
+[[kv_namespaces]]
+max_value_bytes = 1048576
 
 [provisioning]
 provider = "cloudflare"
@@ -136,11 +201,7 @@ deprovision = true
 
 [capabilities.network]
 mode = "outbound"
-
-[[capabilities.network.tcp]]
-host = "*.r2.cloudflarestorage.com"
-ports = [443]
-
-[[capabilities.network.tcp]]
-host = "api.cloudflare.com"
-ports = [443]
+domains = [
+    "*.r2.cloudflarestorage.com",
+    "api.cloudflare.com",
+]

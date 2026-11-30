@@ -1,21 +1,90 @@
 api_version = 3
 id = "r2"
 name = "Cloudflare R2"
-version = "0.1.0"
+version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=cloudflare.com&sz=128"
-runtime = "native"
-command = "./bookclerk-plugin-destination-r2"
+runtime = "workerd"
 entrypoints = ["storage", "provisioning"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 120000
+# A large upload makes one request per part (the store keeps its parts
+# within 900) plus a few calls around them.
+subrequests = 1000
+
+# Emitted from `src/` by `npm run build`; CI fails when they drift.
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "destination.js"
+path = "destination.js"
+type = "js"
+
+[[modules]]
+name = "store.js"
+path = "store.js"
+type = "js"
+
+[[modules]]
+name = "body.js"
+path = "body.js"
+type = "js"
+
+[[modules]]
+name = "hash.js"
+path = "hash.js"
+type = "js"
+
+[[modules]]
+name = "sigv4.js"
+path = "sigv4.js"
+type = "js"
+
+[[modules]]
+name = "s3-xml.js"
+path = "s3-xml.js"
+type = "js"
+
+[[modules]]
+name = "queue.js"
+path = "queue.js"
+type = "js"
+
+[[modules]]
+name = "r2-events.js"
+path = "r2-events.js"
+type = "js"
+
+[[modules]]
+name = "provision.js"
+path = "provision.js"
+type = "js"
+
+[[modules]]
+name = "cloudflare-api.js"
+path = "cloudflare-api.js"
+type = "js"
 
 [capabilities.network]
 mode = "outbound"
-tcp = [
+domains = [
     # The bucket's S3 API: <account>.r2.cloudflarestorage.com, or
     # <account>.<jurisdiction>.r2.cloudflarestorage.com.
-    { host = "*.r2.cloudflarestorage.com", ports = [443] },
+    "*.r2.cloudflarestorage.com",
     # The Cloudflare API, for the notification queue's HTTP pull consumer
     # and the guided setup.
-    { host = "api.cloudflare.com", ports = [443] },
+    "api.cloudflare.com",
 ]
 
 # Guided setup: with a pasted Cloudflare API token it creates (or reuses)
@@ -112,7 +181,10 @@ description = "A Cloudflare API token with Queues Read and Write on the account;
 
 [secrets]
 
-[work_fs]
+[[kv_namespaces]]
+# The change feed's queue state: its id, sequence and the leases of pages
+# the host has not confirmed yet.
+max_value_bytes = 1048576
 
 [triggers]
 jobs = ["stream_copy"]

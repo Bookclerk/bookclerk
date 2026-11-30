@@ -67,8 +67,7 @@ boundary extends it.
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies and the hinted `list` page, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
 | `s3_event` | Messages on an S3 bucket's notification queue, which the `s3` guest turns into change-feed entries: S3 event notifications, SNS envelopes and EventBridge events, the percent-encoded keys of S3 and SNS records, buckets and prefixes | `bookclerk-storage::s3_events` |
-| `r2_event` | What the `r2` guest reads from Cloudflare to serve its change feed: Queues HTTP pull replies (the envelope, lease ids and base64 or text bodies) and the R2 event notifications in them, with their accounts, buckets and prefixes | `bookclerk-storage::r2_events` |
-| `cloudflare_api` | What the `r2` and `d1` guests' guided setups read from the Cloudflare API: the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send | `bookclerk-storage::cloudflare_api` |
+| `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send | `bookclerk-storage::cloudflare_api` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
 | `origin_request` | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports | `bookclerk-plugin-abi::origin` |
 | `socket_broker` | What the socket broker does with a remote WebSocket server's frames and closes and a plugin's socket requests: heartbeat answers, deliveries, attachments, the per-instance limit and close reporting | `bookclerk-workerd::socket_table` |
@@ -93,6 +92,7 @@ boundary extends it.
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
 | `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
+| `html_parse` | A store's HTML page as a storefront guest reads it: the tree the reader builds (implied ends, void and raw text elements, references, the depth cap) and the elements a selector picks | `bookclerk-plugin-sdk::html` |
 | `throttle_reason` | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal | `bookclerk-storefront::is_throttle_reason` |
 | `plan_authz` | Scan and acquire requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them | `bookclerk-library::control_plane::plan_scan` / `plan_acquire` |
 | `clerk_authorization` | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person | `bookclerk-node-proto::parse_clerk_authorization` |
@@ -121,7 +121,7 @@ boundary extends it.
 | `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::control_plane::parse_collections_request` |
 | `connections_request` | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect` | `bookclerk-library::control_plane::parse_add_connections_request`, `parse_disconnect_request` |
 | `account_mail_request` | Account mail's notifier, the body of `PUT /api/notifications/account-mail`, and the token of a verification link, the body of `POST /api/auth/verify-email` | `bookclerk-library::notifications::parse_account_mail_settings`, `parse_verify_email_request` (the routes read the same request types with the JSON extractor) |
-| `password_reset_request` | Self-service password reset: the address from `POST /api/auth/password-reset`, a link's token from `/check` and `/passkey`, and the finish body from `/finish` | `bookclerk-library::notifications::parse_password_reset_ask`, `parse_password_reset_link`, `parse_password_reset_finish` (the routes read the same request types with the JSON extractor) |
+| `password_reset_request` | Self-service password reset and recovery: the address from `POST /api/auth/password-reset`, a link's token from `/check` and `/passkey`, the finish body from `/finish`, the recovery body from `/recovery`, a cancel link's token from `POST /api/auth/recovery/cancel`, and the Owner's waits from `PUT /api/auth/recovery-policy` | `bookclerk-library::notifications::parse_password_reset_ask`, `parse_password_reset_link`, `parse_password_reset_finish`, `parse_password_reset_recovery`, `parse_recovery_cancel`, `parse_recovery_policy` (the routes read the same request types with the JSON extractor) |
 | `pace_request` | A person's pace for one of their store accounts, the body of `POST /api/portal/sources/{source}/connections/{account_id}/pace` | `bookclerk-library::pacing::parse_pace_request` |
 | `title_meta_fill` | A signed-in user's title-meta query (the body of `POST /api/discover/title-meta`, each entry of its batch route, and the body of `POST /api/discover/title-sample`) and the storefront catalog-detail lookups its store editions and ISBN plan | `bookclerk-discover::check_title_meta_query`, `plan_title_meta_fill` |
 | `window_policy` | Requests a page sends on the desktop window's custom scheme, which reach the router with the window's own credential (the operator token or its patron's session cookies) unless refused, the URLs the window is asked to open, and which pages may start the window's live updates | `bookclerk-window-policy` |
@@ -656,22 +656,6 @@ only that. The others check:
   bucket does not fail the message. The
   shared oracle is `fuzz/oracles/s3_event.rs`, replayed from
   `bookclerk-storage`.
-- **`r2_event`**: byte 0 picks the boundary (even: one R2 event
-  notification, odd: a Queues pull reply) and, with bit 1, the
-  destination's key prefix (clear: none, set: `library/`). Parsing never
-  panics and answers the same twice; an input over its cap (1 MiB for an
-  event, 24 MiB for a reply) is refused as too large. An accepted event
-  yields at most one change, with a non-empty key without NUL, within
-  1,024 bytes, listing fields only on an upsert and no version or
-  sequencer, and an independent walk of the same JSON finds exactly that
-  change; events for another account or bucket, or keys outside the
-  prefix, are skipped before the key is checked. An accepted reply says
-  `success: true`, lists at most 100 deliveries, one per message, each
-  with the message's own non-empty lease id within 4,096 bytes and a body
-  that is either the text as sent or, read by the oracle's own base64
-  decoder, JSON; each body is then checked as an event. The reply, each
-  message, an event and its object must be JSON objects. The shared oracle
-  is `fuzz/oracles/r2_event.rs`, replayed from `bookclerk-storage`.
 - **`cloudflare_api`**: byte 0 modulo 10 picks the reader: the bare
   envelope (0), an account list (1), a bucket create reply (2), a
   permission group list searched for the bucket item group (3), a token
@@ -1240,8 +1224,9 @@ only that. The others check:
   `validate`, so the target covers their reading and validation. The
   shared oracle is `fuzz/oracles/account_mail_request.rs`, replayed from
   `bookclerk-library`.
-- **`password_reset_request`**: the first byte picks the body (modulo 3:
-  ask, link, finish) and the rest is read as an untyped JSON value. Each
+- **`password_reset_request`**: the first byte picks the body (modulo 6:
+  ask, link, finish, recovery, cancel, policy) and the rest is read as an untyped
+  JSON value. Each
   body must be one object with no repeated keys and no keys but its own.
   An accepted ask address equals the `email` string trimmed and
   lowercased, is at most 254 bytes and has a dotted domain, and a plain
@@ -1250,7 +1235,12 @@ only that. The others check:
   bytes once trimmed), and at most one of `totp_code` (six digits) and
   `passkey` (exactly `challenge_id`, 1 to 64 printable ASCII bytes, and an
   object `credential`), `null` counting as absent; the parsed values equal
-  the ones written. Anything else is refused as `Invalid`. The shared
+  the ones written. A recovery body is exactly `token` and `password`,
+  read as in a finish body, and a cancel body is one `token`, as for a
+  link. A policy body is exactly `member_delay_days` and
+  `administrator_delay_days`, each a whole number of days from 0 to 90,
+  and the parsed waits equal the ones written. Anything else is refused
+  as `Invalid`. The shared
   oracle is `fuzz/oracles/password_reset_request.rs`, replayed from
   `bookclerk-library`.
 - **`download_resume`**: the input is a flags byte (the length is already
@@ -2095,15 +2085,14 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts` and
 
 ### Storage guests
 
-The `b2` guest reads Backblaze B2's replies and webhook bodies inside the
-jailed isolate. What reaches the host is the storage reply that
-`storage_reply` already covers, so these readers guard what the guest
-stores, lists and reports. `test/fuzz.test.ts` in
-`crates/bookclerk-plugins/optional/destination-b2` replays its corpora
-under `fuzz/` and runs seeded mutation fuzzing, on the bytes and on the
-parsed JSON tree, against independent oracles, in `npm test` (the
-`workerd_guests` check). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
-run.
+The `b2` and `r2` guests read their store's replies and notification
+bodies inside the jailed isolate. What reaches the host is the storage
+reply that `storage_reply` already covers, so these readers guard what the
+guest stores, lists and reports. Each guest's `test/fuzz.test.ts` replays
+its corpora under `fuzz/` and runs seeded mutation fuzzing, on the bytes
+and on the parsed JSON tree (or the XML text), against independent
+oracles, in `npm test` (the `workerd_guests` check). `FUZZ_SEED` and
+`FUZZ_ITERATIONS` pick another run.
 
 - **`b2_reply`**: byte 0 modulo 9 picks the reader: an authorization (0),
   a bucket list (1), an upload URL (2), one file version (3), a file-name
@@ -2138,6 +2127,59 @@ run.
   sending back the rules that are not the destination's own keeps each one
   as listed without B2's computed fields.
   Readers in `src/b2-events.ts`; corpus `fuzz/b2_event/`.
+- **`s3_reply`** (`r2`): byte 0 modulo 6 picks the reader: a
+  `ListObjectsV2` page (0; bit 6 asks for at most 2 objects instead of
+  1,000), an `InitiateMultipartUpload` reply (1), a multipart completion
+  (2), a copy result (3), a part copy result (4) or an error document (5).
+  The reader is a small XML tree walk that refuses a DOCTYPE, caps a reply
+  at 4 MiB, 16 levels and 20,000 elements, and throws only its own reply
+  error. A page lists no more objects than asked for, each with a
+  non-empty key within 1,024 bytes and without control characters, a safe
+  non-negative size, and a quoted-free ETag; its continuation token is
+  non-empty, within 2,048 bytes and without control characters. An upload
+  id is trimmed, non-empty and within 2,048 bytes; an error's code and
+  message are trimmed, without control characters and cut to 200
+  characters. Listings written from random models (with entities, numeric
+  references, CDATA, comments, namespace prefixes and shuffled siblings)
+  read back exactly. Readers in `src/s3-xml.ts`; corpus `fuzz/s3_reply/`.
+- **`r2_event`** (`r2`): byte 0 picks the boundary (even: one R2 event
+  notification, odd: a Queues pull reply) and, with bit 1, the
+  destination's key prefix (clear: none, set: `library/`). Parsing throws
+  only its own parse error; an event over 1 MiB is refused as too large.
+  An accepted event yields at most one change, with a non-empty key
+  without NUL, within 1,024 bytes, listing fields only on an upsert and no
+  version or sequencer, and an independent walk of the same JSON finds
+  exactly that change, and accepts nothing the reader refuses; events for
+  another account or bucket, or keys outside the prefix, are skipped
+  before the key is checked. An accepted reply says `success: true` and
+  lists at most 100 deliveries, one per message, each with the message's
+  own non-empty lease id within 4,096 bytes and a body that is either the
+  text as sent or, read by the oracle's own base64 decoder, its bytes; a
+  refused reply said `success: false`. Readers in `src/r2-events.ts`;
+  corpus `fuzz/r2_event/`.
+- **`cloudflare_reply`** (`r2`): byte 0 modulo 6 picks the reader: the
+  bare envelope (0), an account list (1), a bucket create reply (2), a
+  permission group list searched for the bucket item group (3), a token
+  create reply (4) or a bucket name (5), the same framing as the Rust
+  `cloudflare_api` target's first six readers. A refusal keeps at most 4
+  errors, each message within 160 characters without control characters,
+  and only for a reply whose `success` is `false`. An accepted reply
+  agrees with an independent walk of the same JSON: account, group and
+  token ids are the reply's own 32 hex digits, lowercased; a token value
+  is the reply's own printable value; a bucket create counts as already
+  owned exactly when the reply refused with code 10004; and a bucket name
+  passes exactly when the oracle's own reading of the naming rules
+  accepts it. Readers in `src/cloudflare-api.ts`; corpus
+  `fuzz/cloudflare_reply/`.
+- **`sidecar`** (`r2`): byte 0 modulo 4 picks the ETag the object has
+  now (a multipart ETag, another quoted one, an empty one or an unquoted
+  one); the rest is the integrity sidecar R2 returns for it, as the native
+  guest or this one wrote it. The reader never throws. It keeps a record
+  exactly when the body is UTF-8 JSON for an object naming that ETag, and
+  then keeps `sha256_hex` and `commit_token` only when they are strings.
+  Records written as the store writes them read back exactly and are
+  dropped under any other ETag. Reader `parseSidecar` in `src/store.ts`;
+  corpus `fuzz/sidecar/`.
 
 ### Storefront guests
 
@@ -2606,16 +2648,22 @@ offsets and validators; `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
 ### Plugin SDK store pages
 
 Guests that scrape a store's HTML read it with the SDKs' HTML reader:
-`parseHtml` and `parseSelector` in `packages/plugin-sdk/src/html.ts`, and
+`parseHtml` and `parseSelector` in `packages/plugin-sdk/src/html.ts`,
 their line-by-line port `parse_html` and `parse_selector` in the Python
-SDK's `html_tree.py`. Both read the page sans-IO and never throw on it.
+SDK's `html_tree.py`, and the Rust SDK's `html` module
+(`crates/bookclerk-plugin-sdk/src/html.rs`). All three read the page
+sans-IO and never fail on it.
 `packages/plugin-sdk/scripts/test-html.mjs` (`npm run test:html`, in the
 `plugin_sdk_abi` check) and `packages/plugin-sdk-python/tests/test_html_tree.py`
 check the shared vectors in
 `packages/plugin-sdk/scripts/fixtures/html-select-vectors.json`, then replay
 `fuzz/corpus/html_parse/` and run seeded mutations of it (inserted tags,
 comments, references and quotes, deleted runs and replaced bytes);
-`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run. The Rust reader checks
+the same vectors in the plugin SDK's `tests/fuzz_corpus.rs`, which also
+replays the corpus through `fuzz/oracles/html_parse.rs`, the oracle of the
+`html_parse` cargo-fuzz target (the input is the page, read as UTF-8 with
+invalid bytes replaced, and the selector picks are seeded from its bytes).
 
 - Oracle: every node's parent is the element that lists it, void elements
   hold nothing, text runs are never empty or adjacent, and tag and

@@ -34,9 +34,6 @@ mod local;
 #[cfg(feature = "watch")]
 mod local_watch;
 mod placement;
-pub mod r2_events;
-#[cfg(feature = "s3")]
-mod r2_queue;
 #[cfg(feature = "s3")]
 mod s3;
 pub mod s3_events;
@@ -64,8 +61,6 @@ pub use intent::{
 };
 pub use local::LocalFsBackend;
 pub use placement::node_placement_id;
-#[cfg(feature = "s3")]
-pub use r2_queue::{CloudflareAccountId, CloudflareApiToken, CloudflareQueueId};
 #[cfg(feature = "s3")]
 pub use s3::{S3Backend, S3Credentials, S3Settings};
 #[cfg(feature = "s3")]

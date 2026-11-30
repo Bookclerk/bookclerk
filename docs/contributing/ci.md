@@ -1084,7 +1084,11 @@ These run outside `CI Gate`:
   reachability evidence and an `ignoreUntil` review date. The scanner
   reads the config beside each lockfile, so
   [`fuzz/osv-scanner.toml`](../../fuzz/osv-scanner.toml) repeats, with the
-  same expiry, the root exceptions that the fuzz lockfile shares.
+  same expiry, the root exceptions that the fuzz lockfile shares. The scan
+  also flags deprecated packages. The three Workers' `osv-scanner.toml`
+  files (`tools/demo`, `tools/diagnostics-collector`, `tools/site`) exempt
+  `node-domexception`, which reaches them only through wrangler's
+  Cloudflare SDK, with an `effectiveUntil` review date.
 - **SQL-v1 property** (`.github/workflows/sql-v1-proptest.yml`) runs a
   longer `proptest` suite (`PROPTEST_CASES=256`) on `bookclerk-plugin-abi`
   and `bookclerk-db-exec`: grammar-aware sqlite admission, plus a

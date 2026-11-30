@@ -21,6 +21,9 @@ export const VERIFY_EMAIL_PATH = "/verify-email";
 /** The page a mailed password-reset link opens. */
 export const RESET_PASSWORD_PATH = "/reset-password";
 
+/** The page the link in a recovery notice opens, which cancels the recovery. */
+export const CANCEL_RECOVERY_PATH = "/cancel-recovery";
+
 /** Document paths the React app owns (served as `index.html` by bookclerkd). */
 const APP_PATHS = new Set([
   "/",
@@ -42,10 +45,11 @@ const APP_PATHS = new Set([
   CLERK_CALLBACK_PATH,
   // A player app's browser sign-in: the library's consent page.
   PLAYER_APPROVE_PATH,
-  // Mailed links that verify an email address or reset a password; they
-  // need no sign-in.
+  // Mailed links that verify an email address, reset a password or
+  // cancel a recovery; they need no sign-in.
   VERIFY_EMAIL_PATH,
   RESET_PASSWORD_PATH,
+  CANCEL_RECOVERY_PATH,
 ]);
 
 /**
@@ -226,6 +230,16 @@ export function isVerifyEmailPath(pathname: string = window.location.pathname): 
  */
 export function isResetPasswordPath(pathname: string = window.location.pathname): boolean {
   return normalizePathname(pathname) === RESET_PASSWORD_PATH;
+}
+
+/**
+ * True when this document is the page a recovery notice's cancel link opens.
+ *
+ * @param pathname - Document pathname.
+ * @returns True for `/cancel-recovery` (trailing slash ignored).
+ */
+export function isCancelRecoveryPath(pathname: string = window.location.pathname): boolean {
+  return normalizePathname(pathname) === CANCEL_RECOVERY_PATH;
 }
 
 /**

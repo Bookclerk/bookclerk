@@ -1251,8 +1251,9 @@ impl LibraryStore {
         // Until then they cannot sign in: a card is read through its
         // session row and a password through its user, both deleted.
         self.sweep_ended_player_rows().await?;
-        // And the user's recovery codes: a code is checked only alongside
-        // its user's row, which is gone, and user ids are never reused.
+        // And the user's recovery codes and pending recovery: each is read
+        // only alongside its user's row, which is gone, and user ids are
+        // never reused.
         self.drop_recovery_codes_of_deleted_user(id).await?;
         // So are the pieces of a Discover feed stored in pieces: the plan
         // deleted the feed row that named them.
@@ -7305,6 +7306,7 @@ pub(crate) mod player_catalog;
 pub(crate) mod plugin_databases;
 pub(crate) mod plugin_kv;
 pub(crate) mod recovery_codes;
+pub(crate) mod recovery_requests;
 pub(crate) mod request_queue;
 pub(crate) mod retention;
 pub(crate) mod scan_state;
@@ -7346,6 +7348,9 @@ pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_tes
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
 pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use recovery_codes::RecoveryCodeIssue;
+pub use recovery_requests::{
+    CompletedRecovery, RecoveryCompletion, RecoveryRefusal, RECOVERY_NOTICE_INTERVAL,
+};
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
 pub use taste_choices::{
     LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
@@ -7367,5 +7372,7 @@ mod notifications_tests;
 mod paging_tests;
 #[cfg(test)]
 mod recovery_codes_tests;
+#[cfg(test)]
+mod recovery_requests_tests;
 #[cfg(test)]
 mod tests;

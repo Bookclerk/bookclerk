@@ -1349,6 +1349,7 @@ pub(crate) fn route_groups() -> Vec<RouteGroup> {
     groups.extend(crate::password_reset::route_groups());
     // Second-factor recovery codes.
     groups.extend(crate::recovery_codes::route_groups());
+    groups.extend(crate::recovery::route_groups());
     // The player API for audiobook apps (`/player`).
     groups.extend(crate::player::route_groups());
     // The library key's recovery copy (the desktop first run, Settings).
@@ -2017,10 +2018,12 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/clerk/callback",
                 // A player app's browser sign-in: the consent page.
                 "/apps/approve",
-                // Mailed links: one that verifies an email address, and
-                // one that resets a forgotten password.
+                // Mailed links: one that verifies an email address, one
+                // that resets a forgotten password, and one that cancels a
+                // recovery.
                 "/verify-email",
                 "/reset-password",
+                "/cancel-recovery",
             ];
             let spa_index = axum::routing::get_service(ServeFile::new(index.clone()))
                 .layer(middleware::from_fn(spa_document_csp));
