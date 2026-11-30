@@ -22,6 +22,7 @@ mod keys;
 mod library_copies;
 mod match_storage;
 mod naming;
+mod own_copies;
 mod pipeline;
 mod realign;
 mod reconcile;

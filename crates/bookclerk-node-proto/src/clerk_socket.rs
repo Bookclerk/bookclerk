@@ -696,6 +696,7 @@ mod tests {
                 version: "v1".into(),
             },
             files: vec![CopyFile {
+                track: None,
                 name: "book.m4b".into(),
                 role: crate::CopyRole::Audio,
                 size: 10,

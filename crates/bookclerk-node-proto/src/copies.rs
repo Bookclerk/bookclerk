@@ -91,6 +91,14 @@ pub struct CopyFile {
     /// files and for audio it has not probed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<UploadProbe>,
+    /// Where the file plays in the copy, from 1, for the primary audio
+    /// ([`CopyRole::Audio`], always 1) and each part ([`CopyRole::Part`]).
+    /// The library numbers them in the order its own player plays them, so
+    /// a reader never infers order from names. A copy that lists parts
+    /// numbers every audio file and part 1 to n ([`copy_tracks_problem`]);
+    /// absent on every other file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<u32>,
 }
 
 impl CopyFile {
@@ -160,7 +168,8 @@ pub struct CopyGrantedFrame<'a> {
 /// ([`is_copy_id`]), a non-empty sealed token of base64url text, a life of
 /// 1 to [`MAX_COPY_TOKEN_SECS`] seconds, a well-formed copy, and 1 to
 /// [`MAX_COPY_FILES`] well-formed files with distinct names, exactly one
-/// of them the primary audio ([`CopyRole::Audio`]).
+/// of them the primary audio ([`CopyRole::Audio`]), in a well-formed
+/// playing order ([`copy_tracks_problem`]).
 #[must_use]
 pub fn copy_granted_problem(frame: &CopyGrantedFrame<'_>) -> Option<&'static str> {
     if !is_copy_id(frame.copy_id) {
@@ -194,6 +203,52 @@ pub fn copy_granted_problem(frame: &CopyGrantedFrame<'_>) -> Option<&'static str
     }
     if primaries != 1 {
         return Some("invalid_files");
+    }
+    copy_tracks_problem(frame.files)
+}
+
+/// Why the playing order of `files` is malformed, or `None`.
+///
+/// Only the primary audio and parts carry a [`CopyFile::track`]. A copy
+/// with no parts may leave the primary audio's out, and states 1 when it
+/// gives one. A copy with parts numbers the primary audio 1 and its parts
+/// 2 to n, each number once, so a reader can lay the files end to end
+/// without reading their names.
+#[must_use]
+pub fn copy_tracks_problem(files: &[CopyFile]) -> Option<&'static str> {
+    let mut audio = 0usize;
+    let mut seen = std::collections::BTreeSet::new();
+    for file in files {
+        match file.role {
+            CopyRole::Audio | CopyRole::Part => {
+                audio += 1;
+                if let Some(track) = file.track {
+                    let first = file.role == CopyRole::Audio;
+                    if track == 0 || first != (track == 1) || !seen.insert(track) {
+                        return Some("invalid_tracks");
+                    }
+                }
+            }
+            CopyRole::Chapter
+            | CopyRole::Pdf
+            | CopyRole::Cover
+            | CopyRole::Sidecar
+            | CopyRole::Transcript
+            | CopyRole::Epub => {
+                if file.track.is_some() {
+                    return Some("invalid_tracks");
+                }
+            }
+        }
+    }
+    // Every number seen is distinct and at least 1, so `audio` of them
+    // that are all at most `audio` are exactly 1 to `audio`.
+    let numbered = seen.len() == audio
+        && seen
+            .last()
+            .is_some_and(|&last| usize::try_from(last).is_ok_and(|last| last == audio));
+    if audio > 1 && !numbered {
+        return Some("invalid_tracks");
     }
     None
 }
@@ -479,6 +534,7 @@ mod tests {
     /// A well-formed primary audio file.
     fn audio(name: &str) -> CopyFile {
         CopyFile {
+            track: None,
             name: name.into(),
             role: CopyRole::Audio,
             size: 10,
@@ -538,6 +594,7 @@ mod tests {
         let files = vec![
             audio("Title.m4b"),
             CopyFile {
+                track: None,
                 name: "cover.jpg".into(),
                 role: CopyRole::Cover,
                 size: 0,
@@ -605,6 +662,7 @@ mod tests {
         }
         let many: Vec<CopyFile> = std::iter::once(audio("a.m4b"))
             .chain((0..MAX_COPY_FILES).map(|n| CopyFile {
+                track: None,
                 name: format!("c/{n}.mp3"),
                 role: CopyRole::Chapter,
                 size: 1,
@@ -614,6 +672,71 @@ mod tests {
             .collect();
         assert_eq!(with(&many), Some("invalid_files"));
         assert_eq!(with(&many[..MAX_COPY_FILES]), None);
+    }
+
+    #[test]
+    fn playing_order_is_one_to_n() {
+        /// A file of `role` at `track`.
+        fn at(name: &str, role: CopyRole, track: Option<u32>) -> CopyFile {
+            CopyFile {
+                role,
+                track,
+                probe: None,
+                content_type: None,
+                ..audio(name)
+            }
+        }
+        use CopyRole::{Audio, Cover, Part};
+        // One audio file may leave its track out, or state 1.
+        assert_eq!(copy_tracks_problem(&[at("a.m4b", Audio, None)]), None);
+        assert_eq!(copy_tracks_problem(&[at("a.m4b", Audio, Some(1))]), None);
+        assert_eq!(
+            copy_tracks_problem(&[at("a.m4b", Audio, Some(2))]),
+            Some("invalid_tracks")
+        );
+        // Parts are numbered after the primary, in any listed order.
+        let parts = [
+            at("a.mp3", Audio, Some(1)),
+            at("c.mp3", Part, Some(3)),
+            at("cover.jpg", Cover, None),
+            at("b.mp3", Part, Some(2)),
+        ];
+        assert_eq!(copy_tracks_problem(&parts), None);
+        for (index, track) in [
+            (1, None),
+            (1, Some(2)),
+            (1, Some(4)),
+            (1, Some(0)),
+            (1, Some(1)),
+            (0, Some(2)),
+            (0, None),
+            (2, Some(4)),
+        ] {
+            let mut files = parts.clone();
+            files[index].track = track;
+            assert_eq!(
+                copy_tracks_problem(&files),
+                Some("invalid_tracks"),
+                "file {index} at {track:?}"
+            );
+        }
+        // A cover never has a track, and the whole answer is checked.
+        let copy = copy();
+        let frame = CopyGrantedFrame {
+            copy_id: ID,
+            sealed_token: "abc",
+            expires_in_secs: 60,
+            copy: &copy,
+            files: &parts,
+        };
+        assert_eq!(copy_granted_problem(&frame), None);
+        let mut files = parts.clone();
+        files[2].track = Some(4);
+        let frame = CopyGrantedFrame {
+            files: &files,
+            ..frame
+        };
+        assert_eq!(copy_granted_problem(&frame), Some("invalid_tracks"));
     }
 
     #[test]
@@ -688,6 +811,7 @@ mod tests {
     #[test]
     fn files_are_written_without_absent_fields() {
         let file = CopyFile {
+            track: None,
             name: "cover.jpg".into(),
             role: CopyRole::Cover,
             size: 3,

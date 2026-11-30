@@ -5117,12 +5117,12 @@ mod results_and_uploads {
         let committed = commit_raw(world.addr, &upload_id, &token, "{}").await;
         assert!(committed.starts_with("HTTP/1.1 200"), "{committed}");
         // A re-send of the title that never commits.
-        let extra = vec![local_file("Author/Title t1/extra.jpg", b"jpeg")];
+        let extra = vec![local_file("Author/Title t1/extra.m4b", b"jpeg")];
         let (left_id, left_token, _) =
             grant_direct(&world, &job_id, fence, &book.holding_id, &extra, &scope).await;
         let put = put_raw(world.addr, &left_id, &left_token, 0, b"jpeg").await;
         assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        assert!(owner_out.path().join("Author/Title t1/extra.jpg").is_file());
+        assert!(owner_out.path().join("Author/Title t1/extra.m4b").is_file());
 
         let (closing_id, closing_token, _) =
             grant_direct(&world, &job_id, fence, "", &[], &[]).await;
@@ -5140,7 +5140,7 @@ mod results_and_uploads {
         );
         assert_eq!(job(&world.owner, &job_id).await.state, JobState::Succeeded);
         assert!(
-            !owner_out.path().join("Author/Title t1/extra.jpg").exists(),
+            !owner_out.path().join("Author/Title t1/extra.m4b").exists(),
             "the leftover upload's file is deleted"
         );
         assert!(owner_out.path().join("Author/Title t1/t1.m4b").is_file());

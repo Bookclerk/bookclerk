@@ -177,6 +177,7 @@ impl JobTransport for InProcessJobTransport {
                         force: cmd.payload.force,
                         pdf_only: cmd.payload.pdf_only,
                         paced: cmd.payload.paced,
+                        copies_only: false,
                     },
                     Some(&ctx),
                 )

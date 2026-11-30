@@ -92,6 +92,9 @@
 //!   leading `/`, no backslash, no control character, no drive prefix).
 //!   Checked character by character here, since the branch asks for byte
 //!   ranges by those sizes and reads the names when it places the files.
+//!   Only the primary audio and parts carry a track, the primary's is 1,
+//!   and a copy with parts numbers every one of them 1 to n, since the
+//!   branch lays the files end to end in that order.
 //! - a `heartbeat`'s public origin that the library would keep
 //!   (`BranchOrigin::parse` accepts it) is `http://` or `https://` and a
 //!   non-empty authority of printable ASCII with no `/`, `?`, `#` or `@`,
@@ -369,6 +372,36 @@ fn check_copies(body: &Body) {
                 1,
                 "a copy without exactly one primary audio file accepted"
             );
+            // The playing order: only the primary audio and parts are
+            // numbered, the primary first, and a copy with parts numbers
+            // every one of them 1 to n.
+            let mut tracks = Vec::new();
+            for file in files {
+                let playable = matches!(file.role, CopyRole::Audio | CopyRole::Part);
+                assert!(
+                    playable || file.track.is_none(),
+                    "a track on a {:?} file accepted",
+                    file.role
+                );
+                if file.role == CopyRole::Audio {
+                    assert!(
+                        file.track.is_none_or(|track| track == 1),
+                        "a primary audio file not played first accepted"
+                    );
+                }
+                if playable {
+                    tracks.push(file.track);
+                }
+            }
+            if tracks.len() > 1 {
+                let mut numbers: Vec<u32> = tracks.iter().flatten().copied().collect();
+                numbers.sort_unstable();
+                assert!(
+                    numbers.len() == tracks.len()
+                        && numbers.iter().zip(1u32..).all(|(have, want)| *have == want),
+                    "a copy with parts not numbered 1 to n accepted: {tracks:?}"
+                );
+            }
         }
         Body::CopyGrant { .. } | Body::CopyGranted { .. } => {}
         _ => {}

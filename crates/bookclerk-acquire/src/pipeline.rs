@@ -509,6 +509,62 @@ struct CopyTarget {
     destinations: AcquireDestinations,
 }
 
+/// The destinations a fill writes (`req.write_destinations`) that keep
+/// the companion PDF, each with the options of the first copy in `copies`
+/// that reaches it: the main output's where it takes that, else the extra
+/// copy it was filled with.
+///
+/// # Arguments
+///
+/// * `copies` - The copy targets of the acquire, main output first.
+/// * `req` - The fill's request.
+/// * `outcomes` - The fill's outcome on each destination: one whose
+///   audio was not stored gets no PDF either.
+///
+/// # Returns
+///
+/// `None` for a request that writes every destination, or when none of
+/// the ones it stored keeps the PDF.
+fn filled_pdf_destinations(
+    copies: &[CopyTarget],
+    req: &AcquireRequest,
+    outcomes: &[CopyOutcome],
+) -> Option<AcquireDestinations> {
+    let only = req
+        .write_destinations
+        .as_deref()
+        .filter(|only| !only.is_empty())?;
+    let mut items: Vec<AcquireDestination> = Vec::new();
+    let mut multi_destination = None;
+    for target in copies {
+        multi_destination.get_or_insert(target.destinations.multi_destination);
+        for dest in &target.destinations.items {
+            let stored = outcomes.iter().any(|outcome| {
+                outcome.destination == dest.id
+                    && matches!(outcome.result, CopyResult::Stored { .. })
+            });
+            if dest.options.download_pdf
+                && stored
+                && only.contains(&dest.id)
+                && items.iter().all(|item| item.id != dest.id)
+            {
+                items.push(AcquireDestination {
+                    id: dest.id.clone(),
+                    backend: dest.backend.clone_box(),
+                    options: dest.options.clone(),
+                    filter: dest.filter.clone(),
+                });
+            }
+        }
+    }
+    let primary = items.first()?.id.clone();
+    Some(AcquireDestinations {
+        items,
+        primary,
+        multi_destination: multi_destination?,
+    })
+}
+
 /// The target set of `req`: the destinations whose filter takes the book
 /// when the request carries its [`AcquireRequest::placement`], else `None`
 /// (every destination given).
@@ -598,6 +654,9 @@ async fn acquire_book_recorded(
     // Destinations that already hold the title while the fetch writes only
     // the ones that lack it ([`MultiDestinationMode::RefetchMissing`]).
     let mut already_stored = Vec::new();
+    // True when the missing destinations are filled from a stored copy,
+    // which may not carry the companion PDF a destination wants.
+    let mut filled_from_stored = false;
     if !req.force && !req.options.overwrite_existing {
         // An edition some destination in the target set lacks is checked
         // per destination below instead, so the missing copies are written.
@@ -657,14 +716,16 @@ async fn acquire_book_recorded(
         // may be another edition's (two editions whose short ids collide),
         // and adopting it would point this edition at that recording.
         check_edition_paths(library, destinations, &req).await?;
-        match plan_existing_destinations(
+        // Boxed: the plan's future is large, and inlining it here overflowed
+        // a test thread's stack in Windows debug builds.
+        match Box::pin(plan_existing_destinations(
             library,
             destinations,
             copies,
             &req,
             index.as_deref(),
             stored,
-        )
+        ))
         .await?
         {
             ExistingPlan::Skip {
@@ -763,6 +824,41 @@ async fn acquire_book_recorded(
                 req.write_destinations = Some(ids);
                 already_stored = present;
             }
+            ExistingPlan::FillFromStored {
+                ids,
+                present,
+                primary_key,
+                wants,
+            } => {
+                tracing::info!(
+                    asin = %req.asin,
+                    destinations = ?ids,
+                    "filling missing destinations from a stored copy"
+                );
+                if let Some(owner) = file_owner_of_request(library, &req).await? {
+                    let holders = present
+                        .iter()
+                        .filter_map(|(id, _)| {
+                            let dest = destinations.destination(id)?;
+                            Some(crate::own_copies::Holder {
+                                id: id.as_str().to_owned(),
+                                backend: dest.backend.clone_box(),
+                            })
+                        })
+                        .collect();
+                    let own = crate::own_copies::OwnCopies::new(
+                        library.clone(),
+                        owner.id().to_owned(),
+                        primary_key,
+                        holders,
+                    )
+                    .wanting(wants);
+                    req.library_copies = req.library_copies.own_first(Arc::new(own));
+                }
+                req.write_destinations = Some(ids);
+                already_stored = present;
+                filled_from_stored = true;
+            }
             ExistingPlan::Fetch {
                 only_ids: None,
                 present: _,
@@ -779,8 +875,30 @@ async fn acquire_book_recorded(
 
     record_status(library, &req, AcquireStatus::Queued, None, None).await?;
 
-    let result = match run_pipeline(library, copies, &req, source).await {
+    // Boxed for the same reason as the plan above: the pipeline's future is
+    // the largest this function awaits.
+    let result = match Box::pin(run_pipeline(library, copies, &req, source)).await {
         Ok(mut result) => {
+            // A fill whose destinations take only other copies made no main
+            // output: the title stays at the main copy already stored.
+            let main = copies.first();
+            let main_written = req.write_destinations.as_deref().is_none_or(|only| {
+                only.is_empty()
+                    || main.is_none_or(|target| {
+                        target
+                            .destinations
+                            .items
+                            .iter()
+                            .any(|dest| only.contains(&dest.id))
+                    })
+            });
+            if !main_written {
+                if let Some((_, key)) = already_stored.iter().find(|(id, _)| {
+                    main.is_some_and(|target| target.destinations.destination(id).is_some())
+                }) {
+                    result.storage_key = key.clone();
+                }
+            }
             result.copies.extend(stored_outcomes(&already_stored));
             if let Some(idx) = index.as_mut() {
                 idx.insert_key(result.storage_key.clone());
@@ -796,6 +914,20 @@ async fn acquire_book_recorded(
                 None,
             )
             .await?;
+            // A stored copy without the companion PDF brings none: it is
+            // fetched on its own, as for a title matched in storage.
+            // The PDF goes to the filled destinations that keep one, each
+            // named by the copy it took, so an extra copy's PDF lands in
+            // that copy's folder.
+            let pdf_destinations = filled_from_stored
+                .then(|| filled_pdf_destinations(copies, &req, &result.copies))
+                .flatten();
+            if let Some(pdf) = pdf_destinations.as_ref() {
+                let pdf_req = request_for_destination(&req, pdf.primary_destination());
+                if resume_missing_companion_pdf(library, pdf, &pdf_req, source).await? {
+                    result.store_fetches = result.store_fetches.saturating_add(1);
+                }
+            }
             Ok(result)
         }
         // A fetch that only filled missing destinations failed while others
@@ -1461,6 +1593,26 @@ enum ExistingPlan {
         /// Each destination that already holds the title, with its key there.
         present: Vec<(DestinationId, String)>,
     },
+    /// Fill the destinations that lack the title through the acquire
+    /// pipeline, taking the files from a destination that stores them
+    /// before the store (copy sources ADR): what a copy between
+    /// destinations cannot move (parts, another copy, the store's catalog
+    /// record) is made here from the stored copy.
+    FillFromStored {
+        /// The destinations to write: those that lack the title.
+        ids: Vec<DestinationId>,
+        /// Each destination that already holds the title, with its key
+        /// there; the files are read from these, in order.
+        present: Vec<(DestinationId, String)>,
+        /// The main output's primary audio key (on the primary destination
+        /// where that holds the title), which names the stored copy to
+        /// read on every holder.
+        primary_key: String,
+        /// What a destination written wants beside the audio (the store's
+        /// catalog record, the cover): a stored copy is taken only from a
+        /// holder that still stores it, else the title is downloaded.
+        wants: crate::own_copies::Companions,
+    },
     /// Run the full acquire pipeline (`only_ids` limits writes when set).
     Fetch {
         /// When set, restrict the fetch write to these destinations; `None` writes all.
@@ -1476,8 +1628,9 @@ enum ExistingPlan {
 /// A destination counts as holding the title only when it holds every copy
 /// it receives (`copies`): the main output's, found as before, and each
 /// other copy ([`ExtraCopies::missing_on`]). One that lacks a copy is
-/// fetched again, never synced, since a copy between destinations moves
-/// only the main output's file.
+/// filled through the pipeline from a stored copy
+/// ([`ExistingPlan::FillFromStored`]), never synced, since a copy between
+/// destinations moves only the main output's file.
 async fn plan_existing_destinations(
     library: &LibraryStore,
     destinations: &AcquireDestinations,
@@ -1616,32 +1769,88 @@ async fn plan_existing_destinations(
         });
     }
 
-    let primary_key = primary_key
+    // The key that names the stored main copy: the primary destination's
+    // when it receives the main output, else the first such holder's. A holder
+    // whose copy rules refuse the main output keeps only another copy, so
+    // its key would name that copy instead.
+    let main_holder_key = primary_key
+        .clone()
+        .filter(|_| extra.receives_main(&destinations.primary))
+        .or_else(|| {
+            present
+                .iter()
+                .find(|(id, _)| extra.receives_main(id))
+                .map(|(_, k)| k.clone())
+        });
+    let primary_key = main_holder_key
         .clone()
         .or_else(|| present.first().map(|(_, k)| k.clone()))
         .unwrap_or_else(|| missing[0].1.clone());
 
     // A destination that receives a copy beside the main output's is
-    // fetched again: a copy between destinations would bring it only the
-    // main output's file.
-    // So is one that stores the store's records beside the audio: those
-    // come only from a fetch, never from a copy between destinations.
-    let wants_extra = missing.iter().any(|(id, _)| {
-        extra.receives(id)
-            || destinations.destination(id).is_some_and(|dest| {
-                dest.options.save_metadata_json || dest.options.download_clips_bookmarks
-            })
+    // filled through the pipeline: a copy between destinations would
+    // bring it only the main output's file. So is one that keeps the
+    // store's catalog record, which the stored copy carries.
+    let wants_record = missing.iter().any(|(id, _)| {
+        destinations
+            .destination(id)
+            .is_some_and(|dest| dest.options.save_metadata_json)
     });
+    let wants_extra = wants_record || missing.iter().any(|(id, _)| extra.receives(id));
+    // Clips and bookmarks come only from the store, never from a copy.
+    let wants_clips = missing.iter().any(|(id, _)| {
+        destinations
+            .destination(id)
+            .is_some_and(|dest| dest.options.download_clips_bookmarks)
+    });
+    // Whether a destination keeps the cover (`download_cover`).
+    let keeps_cover = |list: &[(DestinationId, String)]| {
+        list.iter().any(|(id, _)| {
+            destinations
+                .destination(id)
+                .is_some_and(|dest| dest.options.download_cover)
+        })
+    };
     match destinations.multi_destination {
+        MultiDestinationMode::SyncMissing if wants_clips => Ok(ExistingPlan::Fetch {
+            only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
+            present,
+        }),
         // A copy between destinations moves one file: an edition stored as
-        // several audio files (parts or chapters) is fetched again for the
-        // destinations that lack it instead.
+        // several audio files (parts) goes through the pipeline from the
+        // stored copy instead.
         MultiDestinationMode::SyncMissing
             if wants_extra || !single_audio_file(library, req, &present[0].0).await? =>
         {
-            Ok(ExistingPlan::Fetch {
-                only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
+            // With no holder of the main output's copy, no stored copy is
+            // the main output to fill from.
+            // Nor is one when no holder stores what the filled
+            // destinations want beside the audio.
+            let wants = match main_holder_key {
+                Some(_) => {
+                    stored_companions(
+                        library,
+                        req,
+                        &present,
+                        &primary_key,
+                        wants_record,
+                        keeps_cover(&missing),
+                    )
+                    .await?
+                }
+                None => None,
+            };
+            let Some(wants) = wants else {
+                return Ok(ExistingPlan::Fetch {
+                    only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
+                    present,
+                });
+            };
+            Ok(ExistingPlan::FillFromStored {
+                ids: missing.into_iter().map(|(k, _)| k).collect(),
                 present,
+                primary_key,
+                wants,
             })
         }
         MultiDestinationMode::SyncMissing => {
@@ -1676,6 +1885,9 @@ async fn plan_existing_destinations(
 /// The copies an acquire makes beside the main output's
 /// (`output.copies`), as [`plan_existing_destinations`] checks them.
 struct ExtraCopies<'a> {
+    /// The main output's copy with its destinations, when some destination
+    /// receives it.
+    main: Option<&'a CopyTarget>,
     /// Every copy other than the main output's, with its destinations.
     targets: Vec<&'a CopyTarget>,
     /// The edition's recorded audio files, each naming its copy; empty for
@@ -1697,16 +1909,31 @@ impl<'a> ExtraCopies<'a> {
         req: &AcquireRequest,
         stored: &StoredCopies,
     ) -> Result<Self> {
-        let main = req.options.copies_to_make().into_iter().next();
+        let main_copy = req.options.copies_to_make().into_iter().next();
+        let main = copies
+            .iter()
+            .find(|target| main_copy.as_ref() == Some(&target.copy));
         let targets: Vec<&CopyTarget> = copies
             .iter()
-            .filter(|target| main.as_ref() != Some(&target.copy))
+            .filter(|target| main_copy.as_ref() != Some(&target.copy))
             .collect();
         let recorded = match stored.edition() {
             Some(edition) if !targets.is_empty() => library.edition_audio_files(edition).await?,
             Some(_) | None => Vec::new(),
         };
-        Ok(Self { targets, recorded })
+        Ok(Self {
+            main,
+            targets,
+            recorded,
+        })
+    }
+
+    /// True when destination `id` receives the main output's copy: its
+    /// stored key then names that copy, where a destination whose copy
+    /// rules refuse it holds only another copy under that copy's key.
+    fn receives_main(&self, id: &DestinationId) -> bool {
+        self.main
+            .is_some_and(|target| target.destinations.destination(id).is_some())
     }
 
     /// True when destination `id` receives any of these copies.
@@ -1773,6 +2000,63 @@ async fn stored_key_present<'a>(
 ) -> Option<&'a str> {
     let key = stored.key_on(&dest.id)?;
     matches!(dest.backend.exists(key).await, Ok(true)).then_some(key)
+}
+
+/// What a destination filled from the stored copy of `req`'s edition
+/// (`present`, the main output's copy named by `primary_key`) must get
+/// from that copy beside the audio, when one holder stores all of it.
+///
+/// That is the store's catalog record when `record`, and the cover when
+/// `cover` (a filled destination keeps it). Neither a holder's settings
+/// nor its missing cover shows the store has none, so a cover no holder
+/// stores is asked of the store.
+///
+/// # Returns
+///
+/// `None` when no single holder records everything needed, so the title is
+/// downloaded instead.
+///
+/// # Errors
+///
+/// Returns an error when the read fails.
+async fn stored_companions(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    present: &[(DestinationId, String)],
+    primary_key: &str,
+    record: bool,
+    cover: bool,
+) -> Result<Option<crate::own_copies::Companions>> {
+    if !record && !cover {
+        return Ok(Some(crate::own_copies::Companions::default()));
+    }
+    let Some(owner) = file_owner_of_request(library, req).await? else {
+        return Ok(None);
+    };
+    let mut held = Vec::with_capacity(present.len());
+    for (id, _) in present {
+        let files = bookclerk_library::control_plane::stored_copy_files(
+            library,
+            owner.id(),
+            id.as_str(),
+            primary_key,
+        )
+        .await?
+        .unwrap_or_default();
+        held.push((
+            files
+                .iter()
+                .any(|file| crate::own_copies::Companions::is_record(file.role, &file.name)),
+            files
+                .iter()
+                .any(|file| file.role == bookclerk_library::FileRole::Cover),
+        ));
+    }
+    let wants = crate::own_copies::Companions { record, cover };
+    Ok(held
+        .iter()
+        .any(|(record, cover)| wants.met_by(*record, *cover))
+        .then_some(wants))
 }
 
 /// Whether `req`'s edition is stored as at most one audio file on
@@ -2275,8 +2559,13 @@ async fn run_source_pipeline(
         Some(_) | None => None,
     };
     let mut store_fetches = u32::from(taken.is_none());
-    let (fetch, library_pdf, from_library) = match taken {
-        Some(taken) => (taken.fetch, taken.pdf, true),
+    // This node's own stored copy is not a library's.
+    let stored_here = offer.as_ref().is_some_and(|offer| offer.copy.stored_here());
+    // `from_copy`: the audio is a copy's, a library's or this node's own,
+    // so a packaging failure falls back to the store. `from_library`: it is
+    // a library's, as the result reports.
+    let (fetch, library_pdf, from_copy, from_library) = match taken {
+        Some(taken) => (taken.fetch, taken.pdf, true, !stored_here),
         None => {
             let own = fetch_title_enforcing_quota(library, req, source, &work_dir).await?;
             // A copy from another store is compared with the download it
@@ -2291,11 +2580,11 @@ async fn run_source_pipeline(
             match offer.filter(|offer| !offer.same_store) {
                 Some(offer) => {
                     match replace_with_better_copy(library, req, &work_dir, &offer, own).await {
-                        Compared::Library(better) => (better, None, true),
-                        Compared::Own(own) => (own, None, false),
+                        Compared::Library(better) => (better, None, true, true),
+                        Compared::Own(own) => (own, None, false, false),
                     }
                 }
-                None => (own, None, false),
+                None => (own, None, false, false),
             }
         }
     };
@@ -2317,7 +2606,7 @@ async fn run_source_pipeline(
     })
     .await;
     let stored = match stored {
-        Err(AcquireError::Media(err)) if from_library => {
+        Err(AcquireError::Media(err)) if from_copy => {
             drop(fetch);
             // The rest comes from the store, so this acquire asks it (again,
             // when its first download was replaced by the library's copy).
@@ -2462,6 +2751,19 @@ async fn store_copies_from(
     let several = copies.len() > 1;
     while let Some(target) = copies.get(progress.next) {
         let at = progress.next;
+        // A copy none of whose destinations is written (a fill of only the
+        // destinations that lack the title) is not made.
+        if req.write_destinations.as_deref().is_some_and(|only| {
+            !only.is_empty()
+                && !target
+                    .destinations
+                    .items
+                    .iter()
+                    .any(|dest| only.contains(&dest.id))
+        }) {
+            progress.next += 1;
+            continue;
+        }
         let mut copy_req = req.clone();
         copy_req.options = target.destinations.primary_destination().options.clone();
         copy_req.destination_keys = crate::keys::DestinationKeys::of(
@@ -2838,6 +3140,10 @@ async fn take_library_copy(
         // copy is the main output.
         mp4_audio_only: splits_any_copy(req),
         skip_cover: matches!(cover, CopyCover::Skip),
+        // The store's catalog record describes the title on its own store;
+        // a copy from another store replaces audio only. Clips are never
+        // taken from a copy.
+        metadata: offer.same_store && req.options.save_metadata_json,
     };
     let taken = match fetch_library_copy(offer.copy.as_ref(), &dir, budget, &media, wants).await {
         Ok(taken) => taken,
@@ -2864,6 +3170,18 @@ async fn take_library_copy(
             );
             remove_library_copy(&dir).await;
             return None;
+        }
+        // A node's own copy whose audio came from another store keeps
+        // naming that store on the rows it writes.
+        if offer.copy.stored_here() {
+            if let Some(theirs) = offer
+                .copy
+                .probe()
+                .source_store
+                .filter(|theirs| !from_store(Some(theirs), &offer.store))
+            {
+                req.library_copies.stored_from().set(&theirs);
+            }
         }
         return record_taken(req, offer, &dir).await.then_some(taken);
     }
@@ -3021,10 +3339,14 @@ async fn replace_with_better_copy(
         Some(path) => probe_scratch_audio(&media, path).await,
         None => None,
     };
+    // The encoding check covers every audio file of the copy: a copy in
+    // parts whose later part the output cannot decode keeps the store's
+    // download, as a copy from the title's own store would.
     if !theirs.is_some_and(|(theirs, codec)| {
         theirs.is_better_than(&own_probe)
             && output_can_use(req, &theirs)
             && output_can_decode(req, codec)
+            && output_can_decode(req, taken.codec)
     }) {
         tracing::warn!(
             id = %status_key(req),
@@ -5410,6 +5732,30 @@ async fn download_and_store_companion_pdf(
     source: &dyn ContentSource,
     work_dir: &Path,
 ) -> Result<AcquireResult> {
+    // A fill writes only the destinations it fills ([`AcquireRequest::write_destinations`]):
+    // one that holds the title, or that refused the copy the fill wrote,
+    // gets no PDF from it either.
+    let targets: Vec<&AcquireDestination> = destinations
+        .items
+        .iter()
+        .filter(|dest| {
+            primary_req
+                .write_destinations
+                .as_deref()
+                .is_none_or(|only| only.is_empty() || only.contains(&dest.id))
+        })
+        .collect();
+    if targets.is_empty() {
+        return Ok(AcquireResult {
+            asin: primary_req.asin.clone(),
+            storage_key: String::new(),
+            written_keys: Vec::new(),
+            matched_existing: false,
+            from_library: false,
+            store_fetches: 0,
+            copies: Vec::new(),
+        });
+    }
     let mut download_opts = primary_req.options.clone();
     download_opts.download_pdf = true;
     let mut pdf_req = primary_req.clone();
@@ -5445,7 +5791,7 @@ async fn download_and_store_companion_pdf(
     let asin_str = object_asin_for(library, primary_req).await;
     let mut primary_pdf_key = None;
     let mut written_keys = Vec::new();
-    for dest in &destinations.items {
+    for dest in targets {
         let dest_req = request_for_destination(primary_req, dest);
         let audio_key = planned_storage_key(library, &dest_req).await;
         let pdf_key = sidecar_key(&audio_key, "pdf");
@@ -6380,6 +6726,100 @@ mod tests {
         assert_eq!(none.asked.lock().unwrap().len(), 1);
     }
 
+    /// A library's copy held in numbered parts is taken whole, with the
+    /// store's catalog record, and the store is not asked.
+    #[tokio::test]
+    async fn a_copy_held_in_parts_is_taken_whole_with_its_catalog_record() {
+        use crate::library_copies::tests::{MemoryCopy, OneCopy};
+        use bookclerk_library::FileRole;
+
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dest = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&dest, puts);
+        for item in &mut destinations.items {
+            item.options.save_metadata_json = true;
+            item.options.download_clips_bookmarks = true;
+        }
+        let source = CountingSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+        };
+        let job = job_id(&store).await;
+        let uuid = edition_book(&store, "B00PARTS", "user-1", "Parts", None).await;
+        let mut copy = MemoryCopy::new(
+            Some("audible"),
+            vec![
+                (
+                    "Parts 1.mp3",
+                    FileRole::Audio,
+                    bookclerk_tags::fixtures::tagged_mp3(),
+                ),
+                (
+                    "Parts 3.mp3",
+                    FileRole::Part,
+                    bookclerk_tags::fixtures::tagged_mp3(),
+                ),
+                (
+                    "Parts 2.mp3",
+                    FileRole::Part,
+                    bookclerk_tags::fixtures::tagged_mp3(),
+                ),
+                (
+                    "Parts.metadata.json",
+                    FileRole::Sidecar,
+                    b"{\"asin\":1}".to_vec(),
+                ),
+                ("Parts.clips.json", FileRole::Sidecar, b"[]".to_vec()),
+            ],
+        );
+        for (file, track) in copy.listed.iter_mut().zip([1, 3, 2]) {
+            file.track = Some(track);
+        }
+        let copy_fetches = copy.fetched.clone();
+        let req = copy_req(&store, &cache, job, "B00PARTS", &uuid, OneCopy::of(copy)).await;
+        let result = acquire_book(&store, &destinations, req, &source)
+            .await
+            .unwrap();
+        assert!(result.from_library);
+        assert_eq!(result.store_fetches, 0);
+        assert_eq!(fetches.load(Ordering::SeqCst), 0, "the store is not asked");
+        // Three parts and the catalog record; never the clips.
+        assert_eq!(copy_fetches.load(Ordering::SeqCst), 4);
+        // Every part is stored, numbered in playing order, beside the
+        // record named after the primary audio.
+        let folder = dest.join(result.storage_key.rsplit_once('/').unwrap().0);
+        let mut names: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.ends_with(".bookclerk-meta.json"))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "Twin — Part 1.metadata.json",
+                "Twin — Part 1.mp3",
+                "Twin — Part 2.mp3",
+                "Twin — Part 3.mp3",
+            ]
+        );
+        assert_eq!(
+            std::fs::read(folder.join("Twin — Part 1.metadata.json")).unwrap(),
+            b"{\"asin\":1}"
+        );
+        let book = store
+            .acquire_title_of_holding(&uuid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(book.status, AcquireStatus::Acquired);
+    }
+
     /// A copy is recorded as the library's before anything is stored, and
     /// one that cannot be recorded is not used: the title comes from the
     /// store and nothing of the copy stays in scratch.
@@ -6691,6 +7131,43 @@ mod tests {
             }
             remove_library_copy(&work_dir.join(LIBRARY_COPY_DIR)).await;
         }
+
+        // A better copy in parts that an output re-encoding the audio
+        // cannot take as one encoding (a FLAC primary, then an MP3 part)
+        // leaves the store's download in place, though its primary alone
+        // decodes.
+        let mut copy = MemoryCopy::new(
+            Some("libro"),
+            vec![
+                ("Twin 1.flac", FileRole::Audio, tagged_flac()),
+                ("Twin 2.mp3", FileRole::Part, tagged_mp3()),
+            ],
+        );
+        copy.claims = (Some(700), true);
+        for (file, track) in copy.listed.iter_mut().zip([1, 2]) {
+            file.track = Some(track);
+        }
+        let mixed_taken = copy.taken.clone();
+        let req = copy_req(
+            &store,
+            &cache,
+            job.clone(),
+            "B00CMP",
+            &uuid,
+            OneCopy::of(copy),
+        )
+        .await;
+        assert!(!keeps_delivered(&req), "the default output re-encodes");
+        let offer = offered_copy(&store, &req).await.unwrap();
+        let Compared::Own(kept) =
+            replace_with_better_copy(&store, &req, &work_dir, &offer, own(&work_dir)).await
+        else {
+            panic!("a copy in mixed encodings does not replace the download");
+        };
+        assert_eq!(kept.parts[0].path, work_dir.join("own.mp3"));
+        assert!(work_dir.join("own.mp3").exists());
+        assert_eq!(mixed_taken.load(Ordering::SeqCst), 0);
+        assert!(!work_dir.join(LIBRARY_COPY_DIR).exists());
 
         // A copy the library says is no better is not even downloaded.
         let (req, fetched, taken) = compare((None, false), tagged_flac(), "Twin.flac");
@@ -7537,6 +8014,740 @@ mod tests {
         assert!(again.written_keys.contains(&clips), "{again:?}");
     }
 
+    /// A store that sends a book as three MP3 parts with its catalog
+    /// record.
+    struct PartsSource {
+        /// Fetches asked for.
+        fetches: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ContentSource for PartsSource {
+        fn id(&self) -> &str {
+            "parts-src"
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::Password
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "parts-src",
+                name: "Parts",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#000000",
+                icon_url: "",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("no login"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Ok(bookclerk_source::ScanSummary::default())
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            opts: &FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            let mut parts = Vec::new();
+            for n in 1..=3 {
+                let path = opts.cache_dir.join(format!("part{n}.mp3"));
+                let mut bytes = bookclerk_tags::fixtures::tagged_mp3();
+                // Each part's bytes say which part it is.
+                bytes.extend_from_slice(format!("part {n}").as_bytes());
+                tokio::fs::write(&path, bytes).await?;
+                parts.push(bookclerk_source::PlainAudioPart {
+                    path,
+                    title: None,
+                    duration_ms: Some(1_000),
+                });
+            }
+            let record = opts.cache_dir.join("record.json");
+            tokio::fs::write(&record, br#"{"asin":"store"}"#).await?;
+            Ok(PlainFetch {
+                parts,
+                m4b_path: None,
+                cover_path: None,
+                chapters: Vec::new(),
+                chapter_kind: bookclerk_source::ChapterKind::Unknown,
+                pdf_url: None,
+                store_records: bookclerk_source::StoreRecords {
+                    catalog_record: Some(record),
+                    annotations: None,
+                },
+            })
+        }
+    }
+
+    /// A destination that lacks an edition stored in parts is filled from
+    /// another destination's stored copy through the pipeline: every part
+    /// in order and the catalog record arrive, and the store is not asked.
+    /// One that keeps clips is still fetched from the store.
+    #[tokio::test]
+    async fn a_missing_destination_is_filled_from_a_stored_copy_in_parts() {
+        // Each acquire is boxed: this test runs several, and their futures
+        // would not fit the test thread's stack together.
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        let second_root = tmp.path().join("second");
+        let mut second = title_named_destinations(&second_root, Arc::default())
+            .items
+            .remove(0);
+        second.id = DestinationId::new("second").unwrap();
+        destinations.items.push(second);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Covers are not what this checks: none is kept, so the stored
+        // copy needs none.
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
+        for item in &mut destinations.items {
+            item.options.save_metadata_json = true;
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = PartsSource {
+            fetches: fetches.clone(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00FILL", "user-1", "Fill", None).await;
+        // The second destination is unavailable at first.
+        std::fs::remove_dir_all(&second_root).unwrap();
+        std::fs::write(&second_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00FILL", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // Back again: filled from the first destination's copy.
+        std::fs::remove_file(&second_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        let req = edition_req(&cache, job.clone(), "B00FILL", "user-1");
+        let again = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1, "the store is not asked");
+        assert_eq!(again.store_fetches, 0);
+        assert!(!again.from_library, "a node's own copy is not a library's");
+        let read_folder = |root: &Path| {
+            let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+            for entry in walk(root) {
+                let name = entry.strip_prefix(root).unwrap().display().to_string();
+                if name.ends_with(".bookclerk-meta.json") || name.starts_with(".bookclerk") {
+                    continue;
+                }
+                files.push((name, std::fs::read(&entry).unwrap()));
+            }
+            files.sort();
+            files
+        };
+        let first = read_folder(&primary_root);
+        let filled = read_folder(&second_root);
+        assert_eq!(
+            first.len(),
+            4,
+            "{:?}",
+            first.iter().map(|f| &f.0).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            filled, first,
+            "the same parts in the same order and the record"
+        );
+
+        // A destination that keeps clips gets them from the store only.
+        edition_book(&store, "B00CLIP", "user-1", "Clip", None).await;
+        std::fs::remove_dir_all(&second_root).unwrap();
+        std::fs::write(&second_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00CLIP", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+        std::fs::remove_file(&second_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        destinations.items[1].options.download_clips_bookmarks = true;
+        let req = edition_req(&cache, job.clone(), "B00CLIP", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 3, "fetched for its clips");
+
+        // A destination that keeps the catalog record, filled while the
+        // destination that holds the title keeps none, gets it from the
+        // store: no stored copy carries it.
+        destinations.items[1].options.download_clips_bookmarks = false;
+        destinations.items[0].options.save_metadata_json = false;
+        edition_book(&store, "B00REC", "user-1", "Rec", None).await;
+        std::fs::remove_dir_all(&second_root).unwrap();
+        std::fs::write(&second_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00REC", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 4);
+        std::fs::remove_file(&second_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        let req = edition_req(&cache, job, "B00REC", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            5,
+            "fetched for the record no stored copy has"
+        );
+        assert!(read_folder(&second_root)
+            .iter()
+            .any(|(name, _)| name.ends_with(".metadata.json")));
+    }
+
+    /// Of the destinations that hold a title, the one that also keeps the
+    /// store's catalog record is read for a missing destination that wants
+    /// it, even when another holder comes first.
+    #[tokio::test]
+    async fn the_holder_with_the_catalog_record_fills_a_destination_that_wants_it() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        for id in ["second", "third"] {
+            let mut item = title_named_destinations(&tmp.path().join(id), Arc::default())
+                .items
+                .remove(0);
+            item.id = DestinationId::new(id).unwrap();
+            destinations.items.push(item);
+        }
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Only the second destination keeps the record at first.
+        destinations.items[1].options.save_metadata_json = true;
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00PICK", "user-1", "Pick", None).await;
+        let third_root = tmp.path().join("third");
+        std::fs::remove_dir_all(&third_root).unwrap();
+        std::fs::write(&third_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00PICK", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+        let records = |root: &Path| {
+            walk(root)
+                .iter()
+                .filter(|path| path.to_string_lossy().ends_with(".metadata.json"))
+                .count()
+        };
+        assert_eq!(records(&primary_root), 0);
+        assert_eq!(records(&tmp.path().join("second")), 1);
+
+        // The third comes back wanting the record: it is read from the
+        // second destination, and the store is not asked.
+        std::fs::remove_file(&third_root).unwrap();
+        std::fs::create_dir_all(&third_root).unwrap();
+        destinations.items[2].options.save_metadata_json = true;
+        let req = edition_req(&cache, job.clone(), "B00PICK", "user-1");
+        let again = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1, "the store is not asked");
+        assert_eq!(again.store_fetches, 0);
+        assert_eq!(records(&third_root), 1, "the record was filled");
+
+        // The record is still recorded on the holders but gone from the
+        // second's storage and empty on the third's: a copy without it does
+        // not fill a fourth destination that wants it, so the store is
+        // asked.
+        for path in walk(&tmp.path().join("second")) {
+            if path.to_string_lossy().ends_with(".metadata.json") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        for path in walk(&third_root) {
+            if path.to_string_lossy().ends_with(".metadata.json") {
+                std::fs::write(path, b"").unwrap();
+            }
+        }
+        let fourth_root = tmp.path().join("fourth");
+        let mut fourth = title_named_destinations(&fourth_root, Arc::default())
+            .items
+            .remove(0);
+        fourth.id = DestinationId::new("fourth").unwrap();
+        fourth.options.save_metadata_json = true;
+        destinations.items.push(fourth);
+        let req = edition_req(&cache, job, "B00PICK", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2, "the store is asked");
+        assert_eq!(records(&fourth_root), 1, "the record came from the store");
+    }
+
+    /// A missing destination that receives only another copy is filled
+    /// with it from the stored main copy, though the main output's copy
+    /// goes to no destination being written.
+    #[tokio::test]
+    async fn a_destination_of_only_another_copy_is_filled_from_the_stored_copy() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        destinations.items[0].options.copies = vec![output_copy("mp3:64k")];
+        destinations.items[0].filter =
+            format_filter("mp3", bookclerk_config::FilterEffect::Exclude);
+        let phone_root = tmp.path().join("phone");
+        let mut phone = title_named_destinations(&phone_root, Arc::default())
+            .items
+            .remove(0);
+        phone.id = DestinationId::new("phone").unwrap();
+        phone.options.copies = vec![output_copy("mp3:64k")];
+        phone.filter = format_filter("mp3", bookclerk_config::FilterEffect::Include);
+        destinations.items.push(phone);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00PHONE", "user-1", "Phone", None).await;
+        std::fs::remove_dir_all(&phone_root).unwrap();
+        std::fs::write(&phone_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00PHONE", "user-1");
+        let first = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        std::fs::remove_file(&phone_root).unwrap();
+        std::fs::create_dir_all(&phone_root).unwrap();
+        let req = edition_req(&cache, job, "B00PHONE", "user-1");
+        let again = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1, "the store is not asked");
+        assert_eq!(again.storage_key, first.storage_key);
+        assert!(
+            walk(&phone_root)
+                .iter()
+                .any(|path| path.extension().is_some_and(|ext| ext == "mp3")),
+            "the phone holds its MP3 copy"
+        );
+    }
+
+    /// A destination filled with only another copy gets the companion PDF
+    /// the stored copy lacks beside that copy, in the copy's folder.
+    #[tokio::test]
+    async fn a_pdf_fetched_for_a_fill_of_another_copy_lands_beside_it() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        destinations.items[0].options.copies = vec![output_copy("mp3:64k")];
+        destinations.items[0].filter =
+            format_filter("mp3", bookclerk_config::FilterEffect::Exclude);
+        let phone_root = tmp.path().join("phone");
+        let mut phone = title_named_destinations(&phone_root, Arc::default())
+            .items
+            .remove(0);
+        phone.id = DestinationId::new("phone").unwrap();
+        phone.options.copies = vec![output_copy("mp3:64k")];
+        phone.filter = format_filter("mp3", bookclerk_config::FilterEffect::Include);
+        destinations.items.push(phone);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+            item.options.download_pdf = false;
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits).await),
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00PHPDF", "user-1", "Phone", None).await;
+        std::fs::remove_dir_all(&phone_root).unwrap();
+        std::fs::write(&phone_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00PHPDF", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // The phone comes back wanting the PDF.
+        std::fs::remove_file(&phone_root).unwrap();
+        std::fs::create_dir_all(&phone_root).unwrap();
+        destinations.items[1].options.download_pdf = true;
+        let req = edition_req(&cache, job, "B00PHPDF", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2, "asked for the PDF");
+        let files = walk(&phone_root);
+        let folder_of = |ext: &str| {
+            files
+                .iter()
+                .find(|path| path.extension().is_some_and(|found| found == ext))
+                .and_then(|path| path.parent())
+                .map(Path::to_path_buf)
+        };
+        let mp3 = folder_of("mp3").expect("the phone holds its MP3 copy");
+        assert_eq!(folder_of("pdf"), Some(mp3), "the PDF sits beside the copy");
+        assert!(
+            walk(&primary_root)
+                .iter()
+                .all(|path| path.extension().is_none_or(|ext| ext != "pdf")),
+            "the holder gets no PDF"
+        );
+    }
+
+    /// A missing destination filled from a stored copy that carries no
+    /// companion PDF gets the PDF from the store on its own, as a title
+    /// matched in storage does.
+    #[tokio::test]
+    async fn a_stored_fill_fetches_the_companion_pdf_the_copy_lacks() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        let second_root = tmp.path().join("second");
+        let mut second = title_named_destinations(&second_root, Arc::default())
+            .items
+            .remove(0);
+        second.id = DestinationId::new("second").unwrap();
+        destinations.items.push(second);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        for item in &mut destinations.items {
+            // The record sends the missing destination through the
+            // pipeline from the stored copy.
+            item.options.save_metadata_json = true;
+            item.options.download_pdf = false;
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits).await),
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00PDF", "user-1", "Pdf", None).await;
+        // Only the second destination stores the title, without a PDF.
+        std::fs::remove_dir_all(&primary_root).unwrap();
+        std::fs::write(&primary_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00PDF", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+        let pdfs = |root: &Path| {
+            walk(root)
+                .iter()
+                .filter(|path| path.extension().is_some_and(|ext| ext == "pdf"))
+                .count()
+        };
+        assert_eq!(pdfs(&second_root), 0);
+
+        // The primary comes back wanting the PDF.
+        std::fs::remove_file(&primary_root).unwrap();
+        std::fs::create_dir_all(&primary_root).unwrap();
+        destinations.items[0].options.download_pdf = true;
+        let req = edition_req(&cache, job, "B00PDF", "user-1");
+        let again = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert!(!again.from_library);
+        assert_eq!(fetches.load(Ordering::SeqCst), 2, "asked for the PDF");
+        assert_eq!(again.store_fetches, 1);
+        assert_eq!(pdfs(&primary_root), 1, "the PDF was stored");
+        // Only the filled destination is written: the one holding the
+        // title gets no PDF from the fill.
+        assert_eq!(pdfs(&second_root), 0, "the holder is not written");
+    }
+
+    /// A missing destination that wants the cover, filled while no stored
+    /// copy carries one, is downloaded from the store: the copy would bring
+    /// it none. A holder with the cover fills it without the store.
+    #[tokio::test]
+    async fn a_cover_no_stored_copy_carries_is_fetched_from_the_store() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        let second_root = tmp.path().join("second");
+        let mut second = title_named_destinations(&second_root, Arc::default())
+            .items
+            .remove(0);
+        second.id = DestinationId::new("second").unwrap();
+        destinations.items.push(second);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        for item in &mut destinations.items {
+            // The record sends the missing destination through the
+            // pipeline from the stored copy.
+            item.options.save_metadata_json = true;
+            item.options.download_cover = false;
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        let covers = |root: &Path| {
+            walk(root)
+                .iter()
+                .filter(|path| path.extension().is_some_and(|ext| ext == "jpg"))
+                .count()
+        };
+        let unavailable = |root: &Path| {
+            std::fs::remove_dir_all(root).unwrap();
+            std::fs::write(root, b"not a folder").unwrap();
+        };
+        let back = |root: &Path| {
+            std::fs::remove_file(root).unwrap();
+            std::fs::create_dir_all(root).unwrap();
+        };
+
+        // Only the second destination stores the title, without a cover;
+        // the primary comes back wanting one.
+        edition_book(&store, "B00COV", "user-1", "Cov", None).await;
+        unavailable(&primary_root);
+        let req = edition_req(&cache, job.clone(), "B00COV", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+        assert_eq!(covers(&second_root), 0);
+        back(&primary_root);
+        destinations.items[0].options.download_cover = true;
+        // The holder now keeps covers too, yet has none: that shows nothing
+        // about the store, which is asked.
+        destinations.items[1].options.download_cover = true;
+        let req = edition_req(&cache, job.clone(), "B00COV", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2, "the store is asked");
+        assert_eq!(covers(&primary_root), 1, "the cover came from the store");
+
+        // Now the primary holds the cover: a third destination that wants
+        // it is filled from that copy, though the second, which has none,
+        // is listed first. The store is not asked, since the primary's
+        // wish for a cover shows the store's is already stored.
+        destinations.items.swap(0, 1);
+        let third_root = tmp.path().join("third");
+        let mut third = title_named_destinations(&third_root, Arc::default())
+            .items
+            .remove(0);
+        third.id = DestinationId::new("third").unwrap();
+        third.options.download_cover = true;
+        third.options.save_metadata_json = true;
+        destinations.items.push(third);
+        let req = edition_req(&cache, job, "B00COV", "user-1");
+        let again = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2, "the store is not asked");
+        assert_eq!(again.store_fetches, 0);
+        assert_eq!(covers(&third_root), 1, "the cover was filled");
+    }
+
+    /// A missing destination that wants both the catalog record and the
+    /// cover, while one holder keeps only the record and another only the
+    /// cover, is downloaded: no single stored copy brings it both.
+    #[tokio::test]
+    async fn companions_split_across_holders_are_fetched_from_the_store() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        let mut add = |id: &str| {
+            let mut item = title_named_destinations(&tmp.path().join(id), Arc::default())
+                .items
+                .remove(0);
+            item.id = DestinationId::new(id).unwrap();
+            destinations.items.push(item);
+        };
+        add("second");
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // The primary keeps the record but no cover; the second the cover
+        // but no record.
+        destinations.items[0].options.save_metadata_json = true;
+        destinations.items[0].options.download_cover = false;
+        destinations.items[1].options.save_metadata_json = false;
+        destinations.items[1].options.download_cover = true;
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00SPLIT", "user-1", "Split", None).await;
+        let req = edition_req(&cache, job.clone(), "B00SPLIT", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // A third destination wants both.
+        let third_root = tmp.path().join("third");
+        let mut third = title_named_destinations(&third_root, Arc::default())
+            .items
+            .remove(0);
+        third.id = DestinationId::new("third").unwrap();
+        third.options.save_metadata_json = true;
+        third.options.download_cover = true;
+        destinations.items.push(third);
+        let req = edition_req(&cache, job, "B00SPLIT", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2, "the store is asked");
+        let named = |suffix: &str| {
+            walk(&third_root)
+                .iter()
+                .filter(|path| path.to_string_lossy().ends_with(suffix))
+                .count()
+        };
+        assert_eq!(named(".metadata.json"), 1);
+        assert_eq!(named(".jpg"), 1);
+    }
+
+    /// A node's own stored copy whose audio does not package for the
+    /// missing destination's output falls back to the store, as a
+    /// library's copy does, rather than failing every retry on the same
+    /// copy.
+    #[tokio::test]
+    async fn a_stored_copy_that_does_not_package_is_filled_from_the_store() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        let second_root = tmp.path().join("second");
+        let mut second = title_named_destinations(&second_root, Arc::default())
+            .items
+            .remove(0);
+        second.id = DestinationId::new("second").unwrap();
+        destinations.items.push(second);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        for item in &mut destinations.items {
+            // The record sends the missing destination through the
+            // pipeline from the stored copy.
+            item.options.save_metadata_json = true;
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00ROT", "user-1", "Rot", None).await;
+        std::fs::remove_dir_all(&second_root).unwrap();
+        std::fs::write(&second_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00ROT", "user-1");
+        let first = acquire_book(&store, &destinations, req, &source)
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // The stored audio rots: its tags still read, its samples don't.
+        std::fs::write(
+            primary_root.join(&first.storage_key),
+            bookclerk_tags::fixtures::tagged_m4b(),
+        )
+        .unwrap();
+        std::fs::remove_file(&second_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        // The output now re-encodes, so the copy must decode.
+        for item in &mut destinations.items {
+            item.options.format = bookclerk_config::OutputFormat::SingleMp3;
+        }
+        let mut req = edition_req(&cache, job, "B00ROT", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        let again = acquire_book(&store, &destinations, req, &source)
+            .await
+            .expect("filled from the store after the stored copy failed");
+        assert_eq!(fetches.load(Ordering::SeqCst), 2, "the store was asked");
+        assert_eq!(again.store_fetches, 1);
+        assert!(!again.from_library);
+        assert!(
+            walk(&second_root)
+                .iter()
+                .any(|path| path.extension().is_some_and(|ext| ext == "mp3")),
+            "the second destination holds the store's audio as MP3"
+        );
+    }
+
     /// A library's copy from another store that beats the store's download
     /// is stored through the whole acquire: the libraries are asked again
     /// once the download is here, the second answer is the copy taken, and
@@ -8037,6 +9248,48 @@ mod tests {
     }
 
     #[test]
+    fn a_fill_resumes_the_pdf_only_where_it_stored_the_audio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), Arc::default());
+        let mut phone = title_named_destinations(&tmp.path().join("phone"), Arc::default())
+            .items
+            .remove(0);
+        phone.id = DestinationId::new("phone").unwrap();
+        destinations.items.push(phone);
+        for item in &mut destinations.items {
+            item.options.download_pdf = true;
+        }
+        let ids: Vec<DestinationId> = destinations.items.iter().map(|d| d.id.clone()).collect();
+        let copies = vec![CopyTarget {
+            copy: output_copy("original:original"),
+            destinations,
+        }];
+        let mut req = edition_req(tmp.path(), "job-1".into(), "B00PART", "user-1");
+        req.write_destinations = Some(ids.clone());
+        let outcomes = vec![
+            CopyOutcome {
+                destination: ids[0].clone(),
+                result: CopyResult::Stored {
+                    key: "Book/Book.m4b".into(),
+                },
+            },
+            CopyOutcome {
+                destination: ids[1].clone(),
+                result: CopyResult::Failed {
+                    error: "offline".into(),
+                },
+            },
+        ];
+        let pdf = filled_pdf_destinations(&copies, &req, &outcomes).unwrap();
+        let written: Vec<&DestinationId> = pdf.items.iter().map(|d| &d.id).collect();
+        assert_eq!(written, vec![&ids[0]], "the failed destination gets no PDF");
+        assert!(
+            filled_pdf_destinations(&copies, &req, &outcomes[1..]).is_none(),
+            "nothing stored, nothing resumed"
+        );
+    }
+
+    #[test]
     fn a_destination_that_failed_any_copy_counts_as_failed() {
         let outcome = |id: &str, failed: bool| CopyOutcome {
             destination: DestinationId::new(id).unwrap(),
@@ -8368,9 +9621,10 @@ mod tests {
         assert!(matches!(skipped, ExistingPlan::Skip { .. }), "{skipped:?}");
     }
 
-    /// A destination that lacks a copy beside the main output's is fetched
-    /// again even when the library syncs missing destinations: a sync
-    /// would bring it only the main output's file.
+    /// A destination that lacks a copy beside the main output's is filled
+    /// through the pipeline from the stored copy even when the library
+    /// syncs missing destinations: a sync would bring it only the main
+    /// output's file.
     #[tokio::test]
     async fn a_destination_missing_an_extra_copy_is_not_synced() {
         let store = test_store().await;
@@ -8388,6 +9642,11 @@ mod tests {
         second.options.copies = vec![output_copy("mp3:64k")];
         destinations.items.push(second);
         destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Covers are not what this checks: none is kept, so the stored
+        // copy needs none.
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
         let run = crate::record::AcquireRun::new();
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
@@ -8431,15 +9690,246 @@ mod tests {
         let plan = plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored)
             .await
             .unwrap();
-        let ExistingPlan::Fetch {
-            only_ids: Some(ids),
-            present,
-        } = plan
-        else {
+        // The other copy is made through the pipeline from the stored one,
+        // not by a copy between destinations, and not from the store.
+        let ExistingPlan::FillFromStored { ids, present, .. } = plan else {
             panic!("{plan:?}");
         };
         assert_eq!(ids, [DestinationId::new("second").unwrap()]);
         assert_eq!(present.len(), 1);
+    }
+
+    /// With the primary destination missing, the stored copy to fill it
+    /// from is named by a holder of the main output's copy, not by one
+    /// whose copy rules let it keep only another copy; with no such holder
+    /// the title is downloaded.
+    #[tokio::test]
+    async fn a_holder_of_only_another_copy_does_not_name_the_stored_copy() {
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00ONLY", "user-1", "Twin", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let local = tmp.path().join("local");
+        let mut destinations = title_named_destinations(&local, Arc::default());
+        destinations.items[0].options.copies = vec![output_copy("mp3:64k")];
+        // `phone` receives only the MP3 copy, and comes before `second`.
+        let mut phone = title_named_destinations(&tmp.path().join("phone"), Arc::default())
+            .items
+            .remove(0);
+        phone.id = DestinationId::new("phone").unwrap();
+        phone.options.copies = vec![output_copy("mp3:64k")];
+        phone.filter = format_filter("mp3", bookclerk_config::FilterEffect::Include);
+        destinations.items.push(phone);
+        let second_root = tmp.path().join("second");
+        let mut second = title_named_destinations(&second_root, Arc::default())
+            .items
+            .remove(0);
+        second.id = DestinationId::new("second").unwrap();
+        // `second` keeps only the main output.
+        second.filter = format_filter("mp3", bookclerk_config::FilterEffect::Exclude);
+        destinations.items.push(second);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Covers are not what this checks: none is kept, so the stored
+        // copy needs none.
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
+        let run = crate::record::AcquireRun::new();
+        let copies: Vec<CopyTarget> = destinations
+            .copy_plan()
+            .into_iter()
+            .map(|(copy, targets)| CopyTarget {
+                destinations: recording_copy_destinations(
+                    &store,
+                    &targets,
+                    Some(&owner),
+                    "audible",
+                    &crate::library_copies::StoredFrom::default(),
+                    &copy,
+                    &run,
+                ),
+                copy,
+            })
+            .collect();
+        assert_eq!(copies.len(), 2);
+        let phone_id = DestinationId::new("phone").unwrap();
+        assert!(copies[0].destinations.destination(&phone_id).is_none());
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00ONLY", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+
+        // `phone` holds its MP3 copy, recorded as its stored copy.
+        let phone_dest = copies[1].destinations.destination(&phone_id).unwrap();
+        let extra_req = request_for_destination(&req, phone_dest);
+        let extra_key =
+            planned_storage_key_for(&store, &extra_req, fallback_audio_ext(&extra_req.options))
+                .await;
+        let phone_root = tmp.path().join("phone");
+        std::fs::create_dir_all(phone_root.join(&extra_key).parent().unwrap()).unwrap();
+        std::fs::write(phone_root.join(&extra_key), b"extra").unwrap();
+        let main_req = request_for_destination(&req, destinations.primary_destination());
+        let main_key = planned_storage_key_for(&store, &main_req, "m4b").await;
+        assert_ne!(extra_key, main_key);
+        record_status(&store, &req, AcquireStatus::Acquired, Some(&main_key), None)
+            .await
+            .unwrap();
+        store
+            .set_copy_stored(owner.id(), "phone", &extra_key)
+            .await
+            .unwrap();
+        macro_rules! plan {
+            () => {
+                async {
+                    let stored = stored_copies(&store, owner.id(), &destinations)
+                        .await
+                        .unwrap();
+                    plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored)
+                        .await
+                        .unwrap()
+                }
+            };
+        }
+
+        // Only `phone` holds anything: no stored copy is the main output's.
+        let plan = plan!().await;
+        assert!(
+            matches!(
+                plan,
+                ExistingPlan::Fetch {
+                    only_ids: Some(_),
+                    ..
+                }
+            ),
+            "{plan:?}"
+        );
+
+        // `second` holds the main output: its key names the stored copy.
+        std::fs::create_dir_all(second_root.join(&main_key).parent().unwrap()).unwrap();
+        std::fs::write(second_root.join(&main_key), b"main").unwrap();
+        let plan = plan!().await;
+        let ExistingPlan::FillFromStored {
+            ids, primary_key, ..
+        } = plan
+        else {
+            panic!("{plan:?}");
+        };
+        assert_eq!(ids, [destinations.primary.clone()]);
+        assert_eq!(primary_key, main_key);
+    }
+
+    /// A primary destination whose copy rules let it keep only another
+    /// copy does not name the stored copy either: a holder of the main
+    /// output's copy does.
+    #[tokio::test]
+    async fn a_primary_holding_only_another_copy_does_not_name_the_stored_copy() {
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00PRIM", "user-1", "Twin", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let local = tmp.path().join("local");
+        let mut destinations = title_named_destinations(&local, Arc::default());
+        destinations.items[0].options.copies = vec![output_copy("mp3:64k")];
+        destinations.items[0].filter =
+            format_filter("mp3", bookclerk_config::FilterEffect::Include);
+        let mut add = |id: &str, filter: Option<bookclerk_config::DestinationFilter>| {
+            let mut item = title_named_destinations(&tmp.path().join(id), Arc::default())
+                .items
+                .remove(0);
+            item.id = DestinationId::new(id).unwrap();
+            item.options.copies = vec![output_copy("mp3:64k")];
+            if let Some(filter) = filter {
+                item.filter = filter;
+            }
+            destinations.items.push(item);
+        };
+        // `second` keeps only the main output; `third` takes both copies.
+        add(
+            "second",
+            Some(format_filter(
+                "mp3",
+                bookclerk_config::FilterEffect::Exclude,
+            )),
+        );
+        add("third", None);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        // Covers are not what this checks: none is kept, so the stored
+        // copy needs none.
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+        }
+        let run = crate::record::AcquireRun::new();
+        let copies: Vec<CopyTarget> = destinations
+            .copy_plan()
+            .into_iter()
+            .map(|(copy, targets)| CopyTarget {
+                destinations: recording_copy_destinations(
+                    &store,
+                    &targets,
+                    Some(&owner),
+                    "audible",
+                    &crate::library_copies::StoredFrom::default(),
+                    &copy,
+                    &run,
+                ),
+                copy,
+            })
+            .collect();
+        assert_eq!(copies.len(), 2);
+        assert!(copies[0]
+            .destinations
+            .destination(&destinations.primary)
+            .is_none());
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00PRIM", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+
+        // `local` holds its MP3 copy, recorded as its stored copy, and
+        // `second` the main output.
+        let local_dest = copies[1]
+            .destinations
+            .destination(&destinations.primary)
+            .unwrap();
+        let extra_req = request_for_destination(&req, local_dest);
+        let extra_key =
+            planned_storage_key_for(&store, &extra_req, fallback_audio_ext(&extra_req.options))
+                .await;
+        std::fs::create_dir_all(local.join(&extra_key).parent().unwrap()).unwrap();
+        std::fs::write(local.join(&extra_key), b"extra").unwrap();
+        let second_id = DestinationId::new("second").unwrap();
+        let main_req = request_for_destination(
+            &req,
+            copies[0].destinations.destination(&second_id).unwrap(),
+        );
+        let main_key = planned_storage_key_for(&store, &main_req, "m4b").await;
+        assert_ne!(extra_key, main_key);
+        let second_root = tmp.path().join("second");
+        std::fs::create_dir_all(second_root.join(&main_key).parent().unwrap()).unwrap();
+        std::fs::write(second_root.join(&main_key), b"main").unwrap();
+        record_status(&store, &req, AcquireStatus::Acquired, Some(&main_key), None)
+            .await
+            .unwrap();
+        store
+            .set_copy_stored(owner.id(), "local", &extra_key)
+            .await
+            .unwrap();
+        let stored = stored_copies(&store, owner.id(), &destinations)
+            .await
+            .unwrap();
+        let plan = plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored)
+            .await
+            .unwrap();
+        let ExistingPlan::FillFromStored {
+            ids, primary_key, ..
+        } = plan
+        else {
+            panic!("{plan:?}");
+        };
+        assert_eq!(ids, [DestinationId::new("third").unwrap()]);
+        assert_eq!(primary_key, main_key);
     }
 
     /// A same-store copy whose audio the output must decode, but the
