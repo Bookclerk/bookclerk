@@ -748,9 +748,11 @@ mod tests {
                 assert_eq!(row.is_finished, write.after.is_finished);
             }
 
-            // 42 rows are 84 statements, split under the profile's cap.
+            // 42 rows are 84 statements, split under the profile's cap; the
+            // last batch is the one that says a taste's evidence changed.
             let caps = profile.capabilities();
-            let sizes = kit.batch_sizes()[sent_before..].to_vec();
+            let mut sizes = kit.batch_sizes()[sent_before..].to_vec();
+            assert_eq!(sizes.pop(), Some(2), "{name}: the evidence revision");
             assert_eq!(sizes.iter().sum::<usize>(), 84, "{name}: {sizes:?}");
             assert!(
                 sizes.iter().all(|n| n % 2 == 0),
