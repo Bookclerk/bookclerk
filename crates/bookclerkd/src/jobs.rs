@@ -1073,7 +1073,7 @@ impl StoredCopiesRun {
         let mut running = STORED_COPIES_RUNNING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        running.insert(files_dir.clone()).then_some(Self(files_dir))
+        running.insert(files_dir.clone()).then(|| Self(files_dir))
     }
 }
 
@@ -2878,6 +2878,102 @@ mod tests {
             .await
             .unwrap();
         assert!(!revisited(&store, &book, &destinations, later).await);
+    }
+
+    /// Every store call of a copies-only run is refused, and it names the
+    /// plugin it stands in for.
+    #[tokio::test]
+    async fn no_store_fetch_refuses_every_store_call() {
+        use bookclerk_source::ContentSource as _;
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let source = NoStoreFetch {
+            plugin_key: "audible".into(),
+        };
+        assert_eq!(source.id(), "audible");
+        assert!(matches!(
+            source.portal_auth_mode(),
+            bookclerk_source::PortalAuthMode::Oauth
+        ));
+        assert_eq!(source.portal_brand().id, "stored-copies");
+        let scope = bookclerk_library::SourceScope::new(store, "audible", "audible");
+        assert!(source
+            .login(&scope, bookclerk_source::LoginOptions::default())
+            .await
+            .is_err());
+        assert!(source.list_accounts(&scope).await.unwrap().is_empty());
+        assert!(source
+            .scan(&scope, bookclerk_source::ScanOptions::default())
+            .await
+            .is_err());
+        let opts = bookclerk_source::FetchOptions {
+            download: bookclerk_source::DownloadOptions::default(),
+            cache_dir: tmp.path().join("cache"),
+            files_dir: tmp.path().join("files"),
+            max_cache_bytes: None,
+            cancel: None,
+            resume_dir: None,
+        };
+        let err = source
+            .fetch_title(&scope, "acct", "B00X", &opts)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("only copies stored files"),
+            "{err}"
+        );
+    }
+
+    /// One stored-copies run holds a library at a time, and gives it up
+    /// when it ends.
+    #[test]
+    fn one_stored_copies_run_holds_a_library_at_a_time() {
+        let dir = std::path::PathBuf::from("/nonexistent/stored-copies-guard");
+        let first = StoredCopiesRun::start(dir.clone()).expect("free");
+        assert!(
+            StoredCopiesRun::start(dir.clone()).is_none(),
+            "already held"
+        );
+        assert!(
+            StoredCopiesRun::start(dir.join("other")).is_some(),
+            "another library is free"
+        );
+        drop(first);
+        assert!(StoredCopiesRun::start(dir).is_some(), "given up on drop");
+    }
+
+    /// A spawned stored-copies run of a library with nothing to copy ends
+    /// and gives up its place.
+    #[tokio::test]
+    async fn a_spawned_stored_copies_run_ends_and_gives_up_its_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = bookclerk_config::Config::load(Some(tmp.path().to_path_buf()), None).unwrap();
+        let db = bookclerk_plugin_database_sqlite::open(&tmp.path().join("library.db"))
+            .await
+            .unwrap();
+        let state = Arc::new(crate::config_authority::control_plane_test_state(
+            bookclerk_library::LibraryStore::from_connection(db),
+            cfg,
+        ));
+        let files_dir = state.config.read().await.paths().files_dir.clone();
+        spawn_stored_copies(state.clone());
+        // The run starts, then ends: its place is free again.
+        let free = || {
+            !STORED_COPIES_RUNNING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&files_dir)
+        };
+        let mut seen_running = false;
+        for _ in 0..400 {
+            if !free() {
+                seen_running = true;
+            } else if seen_running {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(free(), "the run ended and gave up its place");
     }
 
     /// A copies-only run gives a destination that lacks an acquired
