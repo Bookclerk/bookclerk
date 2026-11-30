@@ -1,4 +1,12 @@
-import type { FacetValuesPage, WorkFacet, WorkSummary, WorksPage, WorksQuery } from "@/lib/api";
+import type {
+  FacetValue,
+  FacetValuesPage,
+  GenreFacet,
+  WorkFacet,
+  WorkSummary,
+  WorksPage,
+  WorksQuery,
+} from "@/lib/api";
 
 /** The detail dialog's clickable metadata kinds (see `TitleDetailModal`). */
 export type MetaSearchKind = "authors" | "narrators" | "series" | "genres";
@@ -99,40 +107,116 @@ export const NO_SERIES = "__none__";
 /** Most values {@link readFacetValues} reads for one menu. */
 export const MAX_FACET_VALUES = 5000;
 
+/** One choice of a facet filter's menu. */
+export interface FacetOption {
+  /** What the works query sends. */
+  value: string;
+  /** What the menu shows. */
+  label: string;
+  /** For genres: the vocabulary facet heading the choice is listed under. */
+  group?: string;
+}
+
+/** Headings of the genre vocabulary's facets, in menu order. */
+const GENRE_GROUPS: { facet: GenreFacet; label: string }[] = [
+  { facet: "genre", label: "Genre" },
+  { facet: "audience", label: "Audience" },
+  { facet: "form", label: "Form" },
+  { facet: "theme", label: "Theme" },
+];
+
+/**
+ * Arranges genre values as the vocabulary's tree: grouped by facet, each
+ * root followed by its children (indented), alphabetical at each level.
+ * Values without a concept id are listed last as they came.
+ *
+ * @param values - The genre facet's values.
+ * @returns Menu choices; each value is the concept id.
+ */
+export function genreMenu(values: FacetValue[]): FacetOption[] {
+  const byParent = new Map<string, FacetValue[]>();
+  const ids = new Set(values.flatMap((v) => (v.id ? [v.id] : [])));
+  for (const v of values) {
+    if (!v.id) continue;
+    // A concept whose parent the library has no work under shows as a root.
+    const parent = v.parent && ids.has(v.parent) ? v.parent : "";
+    const list = byParent.get(parent) ?? [];
+    list.push(v);
+    byParent.set(parent, list);
+  }
+  for (const list of byParent.values()) list.sort((a, b) => a.value.localeCompare(b.value));
+  const out: FacetOption[] = [];
+  const walk = (v: FacetValue, depth: number, group: string) => {
+    const indent = "\u00a0\u00a0\u00a0".repeat(depth);
+    out.push({ value: v.id ?? v.value, label: `${indent}${v.value} (${v.works})`, group });
+    for (const child of byParent.get(v.id ?? "") ?? []) walk(child, depth + 1, group);
+  };
+  for (const { facet, label } of GENRE_GROUPS) {
+    for (const root of byParent.get("") ?? []) {
+      if ((root.group ?? "genre") === facet) walk(root, 0, label);
+    }
+  }
+  for (const v of values) {
+    if (!v.id) out.push({ value: v.value, label: `${v.value} (${v.works})` });
+  }
+  return out;
+}
+
+/**
+ * Splits menu choices into runs that share a group heading, in order, so a
+ * menu can render each run under one `optgroup`.
+ *
+ * @param options - Menu choices.
+ * @returns The runs; a run of ungrouped choices has no `group`.
+ */
+export function facetOptionGroups(
+  options: FacetOption[],
+): { group?: string; options: FacetOption[] }[] {
+  const runs: { group?: string; options: FacetOption[] }[] = [];
+  for (const opt of options) {
+    const last = runs[runs.length - 1];
+    if (last && last.group === opt.group) last.options.push(opt);
+    else runs.push({ group: opt.group, options: [opt] });
+  }
+  return runs;
+}
+
 /**
  * The value choices of a facet filter's menu.
  *
  * Progress has fixed choices; series adds "No series" first; every other
  * facet lists the values the library's works have, read page by page (up
- * to {@link MAX_FACET_VALUES}).
+ * to {@link MAX_FACET_VALUES}). Genres come back as the vocabulary tree
+ * (see {@link genreMenu}).
  *
  * @param fetchPage - Reads one page of values (`fetchFacetValues`).
  * @param facet - The facet.
- * @returns Value and label pairs, in menu order.
+ * @returns Menu choices, in menu order.
  */
 export async function readFacetValues(
   fetchPage: (facet: Exclude<WorkFacet, "progress">, cursor?: string) => Promise<FacetValuesPage>,
   facet: WorkFacet,
-): Promise<{ value: string; label: string }[]> {
+): Promise<FacetOption[]> {
   if (facet === "progress") {
     return [
       { value: "finished", label: "Finished" },
       { value: "not_finished", label: "Not finished" },
     ];
   }
-  const out: { value: string; label: string }[] =
-    facet === "series" ? [{ value: NO_SERIES, label: "No series" }] : [];
+  const out: FacetOption[] = facet === "series" ? [{ value: NO_SERIES, label: "No series" }] : [];
+  const genres: FacetValue[] = [];
   let cursor: string | undefined;
   let read = 0;
   do {
     const page = await fetchPage(facet, cursor);
     for (const v of page.values) {
-      out.push({ value: v.value, label: `${v.value} (${v.works})` });
+      if (facet === "genre") genres.push(v);
+      else out.push({ value: v.value, label: `${v.value} (${v.works})` });
     }
     read += page.values.length;
     cursor = page.next_cursor ?? undefined;
   } while (cursor && read < MAX_FACET_VALUES);
-  return out;
+  return facet === "genre" ? genreMenu(genres) : out;
 }
 
 /**

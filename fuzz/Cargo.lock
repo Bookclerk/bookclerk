@@ -668,6 +668,7 @@ dependencies = [
  "bookclerk-archive",
  "bookclerk-config",
  "bookclerk-db-exec",
+ "bookclerk-genres",
  "bookclerk-intake",
  "bookclerk-keystore",
  "bookclerk-naming",

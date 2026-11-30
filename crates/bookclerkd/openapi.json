@@ -62465,7 +62465,7 @@
         "properties": {
           "value": {
             "type": "string",
-            "description": "The value, as `value` of `GET /api/library/works` takes it.",
+            "description": "The value, as `value` of `GET /api/library/works` takes it. For\n`genre`, the vocabulary concept's name.",
             "example": "Science Fiction"
           },
           "works": {
@@ -62474,6 +62474,33 @@
             "description": "How many held works have it.",
             "example": 12,
             "minimum": 0
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `genre`: the vocabulary concept's id.",
+            "example": "science-fiction"
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `genre`: the id of the concept one level up, absent for a root.\nA work has every ancestor of its concepts, so a parent's count\nincludes its descendants'.",
+            "example": null
+          },
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GenreFacetJson",
+                "description": "For `genre`: the vocabulary facet the concept belongs to."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -62780,6 +62807,16 @@
           }
         },
         "additionalProperties": false
+      },
+      "GenreFacetJson": {
+        "type": "string",
+        "description": "A facet of the genre vocabulary.",
+        "enum": [
+          "genre",
+          "audience",
+          "form",
+          "theme"
+        ]
       },
       "GuestReservation": {
         "type": "object",
@@ -77032,6 +77069,33 @@
           }
         }
       },
+      "StoreGenresJson": {
+        "type": "object",
+        "description": "The genre labels one source gave a work.",
+        "required": [
+          "labels"
+        ],
+        "properties": {
+          "plugin_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The storefront plugin of the listing; absent for the work's own\nmetadata.",
+            "example": "audible"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Each label path, its pieces joined with `\" > \"`.",
+            "example": [
+              "Science Fiction & Fantasy > Fantasy > Epic"
+            ]
+          }
+        }
+      },
       "StoredReportView": {
         "type": "object",
         "description": "The stored report as the collector keeps it.",
@@ -79936,7 +80000,9 @@
           "title",
           "authors",
           "editions",
-          "can_edit_state"
+          "can_edit_state",
+          "genres",
+          "store_genres"
         ],
         "properties": {
           "id": {
@@ -80009,6 +80075,45 @@
             "type": "boolean",
             "description": "Whether the caller can keep their own state for the work\n(`PUT /api/library/works/{id}/state`): false when the session has no\nlibrary user, such as the operator token.",
             "example": true
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkGenreJson"
+            },
+            "description": "The genre vocabulary concepts the work's labels resolve to, most\nspecific only."
+          },
+          "store_genres": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoreGenresJson"
+            },
+            "description": "The genre labels each source gave, as stored (\"What the stores\nsay\"): the work's own metadata first, then each store listing."
+          }
+        }
+      },
+      "WorkGenreJson": {
+        "type": "object",
+        "description": "One genre vocabulary concept of a work.",
+        "required": [
+          "id",
+          "label",
+          "facet"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The concept's id, which `value` of `GET /api/library/works` takes\nfor the `genre` facet.",
+            "example": "epic-fantasy"
+          },
+          "label": {
+            "type": "string",
+            "description": "The concept's name.",
+            "example": "Epic Fantasy"
+          },
+          "facet": {
+            "$ref": "#/components/schemas/GenreFacetJson",
+            "description": "The vocabulary facet the concept belongs to."
           }
         }
       },

@@ -146,6 +146,7 @@ bookclerk-tray = { path = "crates/bookclerk-tray" }
 bookclerk-tls = { path = "crates/bookclerk-tls" }
 bookclerk-player-api = { path = "crates/bookclerk-player-api" }
 bookclerk-plugin-abi = { path = "crates/bookclerk-plugin-abi" }
+bookclerk-genres = { path = "crates/bookclerk-genres" }
 bookclerk-plugin-manifest = { path = "crates/bookclerk-plugin-manifest" }
 bookclerk-plugin-sdk = { path = "crates/bookclerk-plugin-sdk", default-features = false }
 bookclerk-plugin-catalog = { path = "crates/bookclerk-plugin-catalog" }
