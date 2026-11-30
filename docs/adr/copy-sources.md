@@ -101,8 +101,13 @@ the fuzzed frame checks (`copy_granted_problem`, the `node_frame` and
   uses. A naming template that does not sort parts by number orders both
   the player and copies wrongly, and a later recorded track number fixes
   both at once.
-- Copies within a node (#689), the branch as a source for the library,
-  and format requests follow in later changes. `upload.grant` and its key
+- Copies within a node use the same path: with `sync_missing`, a
+  destination that lacks a title stored in parts, or that takes another
+  copy or the catalog record, is filled through the acquire from another
+  destination's stored copy, not from the store (#689). Only one that
+  keeps clips is downloaded again.
+- The branch as a source for the library and format requests follow in
+  later changes. `upload.grant` and its key
   checks are removed once the branch-as-source path has run alongside
   uploads for one release.
 - Uploaded multi-part books carry no recorded order beyond key order until

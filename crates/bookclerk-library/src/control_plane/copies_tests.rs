@@ -807,6 +807,112 @@ async fn only_the_primary_audios_own_copy_is_offered() {
     assert_eq!(plan.destinations["local"][0].key, PRIMARY);
 }
 
+/// A node's own stored copy is listed per destination from the main
+/// output's key the caller names, while the edition is queued for an
+/// acquire: the primary audio first and numbered, the probe it was
+/// stored with, and the rest of the title's folder; a destination that
+/// holds no primary audio, or only another copy (`output.copies`), lists
+/// nothing. Under every database profile.
+#[tokio::test]
+async fn a_nodes_stored_copy_is_listed_from_the_main_outputs_key_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        library_with_a_copy(&store).await;
+        let record = store.held_title(ASIN, "riley-acct").await.unwrap().unwrap();
+        let owner = store
+            .file_owner_of_holding(&record.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        // An acquire under way marks the edition queued; the caller's key
+        // still names the copy.
+        store
+            .set_acquire_status(ASIN, "riley-acct", AcquireStatus::Queued, None, None)
+            .await
+            .unwrap();
+
+        let files = stored_copy_files(&store, owner.id(), "local", PRIMARY)
+            .await
+            .unwrap()
+            .expect("the destination holds the primary audio");
+        let listed: Vec<(&str, &str, FileRole, Option<u32>)> = files
+            .iter()
+            .map(|file| (file.key.as_str(), file.name.as_str(), file.role, file.track))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (PRIMARY, "Title.m4b", FileRole::Audio, Some(1)),
+                (
+                    "Ann Author/Title/Chapters/01.mp3",
+                    "Chapters/01.mp3",
+                    FileRole::Chapter,
+                    None
+                ),
+                (
+                    "Ann Author/Title/cover.jpg",
+                    "cover.jpg",
+                    FileRole::Cover,
+                    None
+                ),
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            (
+                files[0].content_type.as_deref(),
+                files[0].bitrate_kbps,
+                files[0].lossless,
+                files[0].source_store.as_deref(),
+            ),
+            (Some("audio/mp4"), Some(125), false, Some("audible")),
+            "{name}"
+        );
+        assert_eq!(
+            stored_copy_files(&store, owner.id(), "s3", PRIMARY)
+                .await
+                .unwrap(),
+            None,
+            "{name}: a cover alone is no copy"
+        );
+        assert_eq!(
+            stored_copy_files(&store, owner.id(), "nowhere", PRIMARY)
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
+
+        // A destination that holds only another copy lists nothing when
+        // the main output's key names the copy, though its own key would
+        // list that other copy.
+        let m4b = bookclerk_config::OutputCopy::parse("m4b:original").unwrap();
+        let mp3 = bookclerk_config::OutputCopy::parse("mp3:64k-mono").unwrap();
+        let other = "Ann Author/Title/Title.mp3";
+        for (destination, key, copy) in [("local", PRIMARY, &m4b), ("phone", other, &mp3)] {
+            store
+                .record_edition_copy_file(destination, key, &owner, FileRole::Audio, Some(copy))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            stored_copy_files(&store, owner.id(), "phone", PRIMARY)
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
+        assert!(
+            stored_copy_files(&store, owner.id(), "phone", other)
+                .await
+                .unwrap()
+                .is_some(),
+            "{name}"
+        );
+    }
+}
+
 /// A file the answer frame cannot carry (a name past the limit) is left
 /// out, and an edition with more files than a frame lists is not offered
 /// from that destination.

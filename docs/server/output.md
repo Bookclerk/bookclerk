@@ -868,7 +868,7 @@ When some destinations already have a title and others don't,
 
 | Policy | What happens |
 | --- | --- |
-| `sync_missing` (default) | Copies from a destination that has the title to those that don't, without downloading again. It copies the main output's copy only, so a destination whose copy rules refuse that copy gets nothing, and a destination missing the title that takes another copy too (`output.copies`) or stores the store's records (`save_metadata_json`, `download_clips_bookmarks`) is downloaded again instead. A plain multi-part download is not matched on a destination by name, so it is downloaded again for the destination that lacks it |
+| `sync_missing` (default) | Copies from a destination that has the title to those that don't, without downloading again ([details below](#copying-to-the-destinations-missing-a-title)) |
 | `refetch_missing` | Downloads and encodes again, and writes only to the destinations missing the title |
 | `refetch_all` | Downloads and encodes again, and writes to every destination |
 
@@ -876,6 +876,39 @@ When some destinations already have a title and others don't,
 [output]
 multi_destination = "sync_missing"
 ```
+
+### Copying to the destinations missing a title
+
+With `sync_missing`, how a destination that lacks the title is filled
+depends on what is stored and what the destination keeps:
+
+- A title stored as one audio file is copied as it is: only the audio
+  file moves, so a cover or record the destination keeps is not copied.
+- A title stored in parts, or bound for a destination that also takes
+  another copy (`output.copies`) or keeps the catalog record
+  (`save_metadata_json`), goes through the acquire from the stored copy.
+  That makes the other copy and carries the record and the cover.
+- A destination whose copy rules refuse the main output's copy but take
+  another copy gets that copy the same way. One that refuses every copy
+  gets nothing.
+- A companion PDF the stored copy lacks is then downloaded on its own,
+  for the filled destinations that keep it, beside the copy each one
+  took.
+
+The title is downloaded from the store again for the destinations
+missing it when:
+
+- one of them keeps clips (`download_clips_bookmarks`), since clips come
+  only from the store;
+- it goes through the acquire, keeps the catalog record or the cover, and
+  no one destination that holds the title stores all of what it keeps;
+- its stored part names don't number the parts in name order (`Part 10`
+  sorts before `Part 2` without a zero-padded part number, and part
+  titles with no number say nothing of the order), since parts are read
+  in name order;
+- the stored copy's audio doesn't package for the output;
+- it is a plain multi-part download, which is not matched on a
+  destination by name.
 
 ## Noticing changes made outside Bookclerk
 
@@ -1045,9 +1078,10 @@ under the same name.
 The records come from the store with the audio, so each destination decides
 for itself: a destination that asks for a record gets it even when the
 primary destination does not. A destination filled later from a copy on
-another destination (`multi_destination = "sync_missing"`) is downloaded
-from the store again when it asks for either record, since a copy between
-destinations moves only the audio.
+another destination (`multi_destination = "sync_missing"`) gets the catalog
+record from that copy when a destination stores one beside the title, and
+is downloaded from the store again when none does or when it asks for
+clips, which never come from a copy.
 
 > [!NOTE]
 > These `[output]` settings live in the library database, as the
