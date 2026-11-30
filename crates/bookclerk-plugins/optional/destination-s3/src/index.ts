@@ -2,7 +2,7 @@
  * Amazon S3 and S3-compatible destination (workerd guest).
  *
  * Exports the `storage` entrypoint `plugin.toml` declares, served by the
- * SDK's `ObjectStoreDestination` over the bucket's S3 API (`store.ts`),
+ * SDK's `ObjectStoreDestination` over the bucket's S3 API (`@bookclerk/bucket-store`),
  * with the change feed read from the bucket's SQS notification queue, and
  * the `stream_copy` job on the default entrypoint. This module only wires
  * them up.

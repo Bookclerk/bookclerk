@@ -592,6 +592,12 @@ paths = ["packages/email/**"]
 checks = ["workerd_guests"]
 
 [[check_input]]
+# The shared bucket library (`@bookclerk/bucket-store`) is bundled into the
+# R2 and S3 guests and tested by the R2 guest's suite.
+paths = ["packages/bucket-store/**"]
+checks = ["workerd_guests"]
+
+[[check_input]]
 # `bookclerk-plugin test` runs each database example's suite per profile.
 paths = ["crates/bookclerk-plugin-tools/**"]
 checks = ["plugin_examples"]

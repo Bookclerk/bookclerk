@@ -194,6 +194,14 @@ test("instance metadata failures say what to set", async () => {
         : s3.fetch(url, init),
   });
   await rejectsWith(garbledRole(), "invalid_params", /no usable IAM role/);
+  const roleListDown = credentialChain({
+    ...inputs(),
+    fetch: (url, init) =>
+      url.endsWith("/security-credentials/")
+        ? Promise.resolve(new Response("", { status: 503 }))
+        : s3.fetch(url, init),
+  });
+  await rejectsWith(roleListDown(), "unavailable", /instance metadata: HTTP 503/);
   const badToken = credentialChain({
     ...inputs(),
     fetch: (url, init) =>

@@ -26,7 +26,7 @@
 
 import { PluginError } from "@bookclerk/plugin-sdk/workerd";
 
-import { readReply } from "./body.ts";
+import { readReply } from "@bookclerk/bucket-store/body";
 import {
   AwsConfigError,
   MAX_INSTANCE_REPLY_BYTES,
@@ -39,8 +39,8 @@ import {
   type AwsKey,
   type IniFile,
 } from "./aws-config.ts";
-import type { S3Credentials } from "./sigv4.ts";
-import type { Fetcher } from "./store.ts";
+import type { S3Credentials } from "@bookclerk/bucket-store/sigv4";
+import type { Fetcher } from "@bookclerk/bucket-store/store";
 
 /** The EC2 instance metadata service. */
 export const IMDS_ORIGIN = "http://169.254.169.254";
@@ -139,19 +139,14 @@ async function call(
   init: RequestInit,
   what: string,
 ): Promise<Response> {
-  const abort = new AbortController();
-  const timer = setTimeout(() => {
-    abort.abort();
-  }, METADATA_DEADLINE_MS);
+  const signal = AbortSignal.timeout(METADATA_DEADLINE_MS);
   try {
-    return await fetcher(url, { ...init, signal: abort.signal, redirect: "manual" });
+    return await fetcher(url, { ...init, signal, redirect: "manual" });
   } catch (err) {
     throw PluginError.fromWire(
       "unavailable",
-      `s3 destination: ${what}: ${abort.signal.aborted ? "no reply before the deadline" : String(err)}`,
+      `s3 destination: ${what}: ${signal.aborted ? "no reply before the deadline" : String(err)}`,
     );
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -181,10 +176,11 @@ function instanceKey(bytes: Uint8Array, what: string): AwsKey {
   try {
     return parseInstanceCredentials(bytes);
   } catch (err) {
-    if (err instanceof AwsConfigError) {
-      throw PluginError.fromWire("unavailable", `s3 destination: ${what}: ${err.message}`);
-    }
-    throw err;
+    // The reader fails only with an `AwsConfigError` (its fuzz target checks).
+    throw PluginError.fromWire(
+      "unavailable",
+      `s3 destination: ${what}: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 }
 
@@ -319,12 +315,10 @@ async function imdsKey(fetcher: Fetcher): Promise<AwsKey> {
       what,
     );
   } catch (err) {
-    if (err instanceof PluginError) {
-      throw invalid(
-        `no AWS credentials: set an access key, approve the AWS variables or ~/.aws files the host shares, or run on an instance with a role (${err.message})`,
-      );
-    }
-    throw err;
+    // `call` fails only with a `PluginError`.
+    throw invalid(
+      `no AWS credentials: set an access key, approve the AWS variables or ~/.aws files the host shares, or run on an instance with a role (${err instanceof Error ? err.message : String(err)})`,
+    );
   }
   const token = new TextDecoder().decode(await body(tokenReply, what)).trim();
   if (!/^[\x21-\x7e]{1,4096}$/.test(token)) {

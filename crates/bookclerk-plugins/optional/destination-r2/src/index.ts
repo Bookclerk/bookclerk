@@ -2,7 +2,7 @@
  * Cloudflare R2 destination (workerd guest).
  *
  * Exports the `storage` entrypoint `plugin.toml` declares, served by the
- * SDK's `ObjectStoreDestination` over the bucket's S3 API (`store.ts`),
+ * SDK's `ObjectStoreDestination` over the bucket's S3 API (`@bookclerk/bucket-store`),
  * with the change feed read from the bucket's notification queue; the
  * guided setup as the `provisioning` entrypoint; and the `stream_copy` job
  * on the default entrypoint. This module only wires them up.

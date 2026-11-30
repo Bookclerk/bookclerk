@@ -21,56 +21,6 @@ name = "index.js"
 path = "index.js"
 type = "js"
 
-[[modules]]
-name = "destination.js"
-path = "destination.js"
-type = "js"
-
-[[modules]]
-name = "credentials.js"
-path = "credentials.js"
-type = "js"
-
-[[modules]]
-name = "aws-config.js"
-path = "aws-config.js"
-type = "js"
-
-[[modules]]
-name = "store.js"
-path = "store.js"
-type = "js"
-
-[[modules]]
-name = "body.js"
-path = "body.js"
-type = "js"
-
-[[modules]]
-name = "hash.js"
-path = "hash.js"
-type = "js"
-
-[[modules]]
-name = "sigv4.js"
-path = "sigv4.js"
-type = "js"
-
-[[modules]]
-name = "s3-xml.js"
-path = "s3-xml.js"
-type = "js"
-
-[[modules]]
-name = "sqs.js"
-path = "sqs.js"
-type = "js"
-
-[[modules]]
-name = "s3-events.js"
-path = "s3-events.js"
-type = "js"
-
 [triggers]
 jobs = ["stream_copy"]
 

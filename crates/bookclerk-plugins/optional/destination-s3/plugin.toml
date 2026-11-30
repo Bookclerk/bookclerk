@@ -19,61 +19,11 @@ cpu_ms = 120000
 # within 900) plus a few calls around them.
 subrequests = 1000
 
-# Emitted from `src/` by `npm run build`; CI fails when they drift.
-
+# Bundled from `src/` and `@bookclerk/bucket-store` by `npm run build`; CI
+# fails when it drifts.
 [[modules]]
 name = "index.js"
 path = "index.js"
-type = "js"
-
-[[modules]]
-name = "destination.js"
-path = "destination.js"
-type = "js"
-
-[[modules]]
-name = "credentials.js"
-path = "credentials.js"
-type = "js"
-
-[[modules]]
-name = "aws-config.js"
-path = "aws-config.js"
-type = "js"
-
-[[modules]]
-name = "store.js"
-path = "store.js"
-type = "js"
-
-[[modules]]
-name = "body.js"
-path = "body.js"
-type = "js"
-
-[[modules]]
-name = "hash.js"
-path = "hash.js"
-type = "js"
-
-[[modules]]
-name = "sigv4.js"
-path = "sigv4.js"
-type = "js"
-
-[[modules]]
-name = "s3-xml.js"
-path = "s3-xml.js"
-type = "js"
-
-[[modules]]
-name = "sqs.js"
-path = "sqs.js"
-type = "js"
-
-[[modules]]
-name = "s3-events.js"
-path = "s3-events.js"
 type = "js"
 
 [capabilities.network]

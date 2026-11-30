@@ -2079,10 +2079,9 @@ guest stores, lists and reports. Each guest's `test/fuzz.test.ts` replays
 its corpora under `fuzz/` and runs seeded mutation fuzzing, on the bytes
 and on the parsed JSON tree (or the XML text), against independent
 oracles, in `npm test` (the `workerd_guests` check). `FUZZ_SEED` and
-`FUZZ_ITERATIONS` pick another run. The `r2` and `s3` guests keep
-byte-identical copies of the S3 protocol modules (`s3-xml.ts`,
-`store.ts`, `sigv4.ts`, `body.ts`, `hash.ts`), which the `s3` guest's
-`test/shared.test.ts` holds equal, so the `r2` targets below cover both.
+`FUZZ_ITERATIONS` pick another run. The `r2` and `s3` guests bundle the
+same S3 protocol modules from `packages/bucket-store` (`s3-xml`, `store`,
+`sigv4`, `body`, `hash`), so the `r2` targets below cover both.
 
 - **`b2_reply`**: byte 0 modulo 9 picks the reader: an authorization (0),
   a bucket list (1), an upload URL (2), one file version (3), a file-name

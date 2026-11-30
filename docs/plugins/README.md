@@ -380,7 +380,10 @@ The workerd guests have no Cargo package:
   guest bundles instead (esbuild), since its `modules/index.js` carries
   React Email, React and the shared email library `packages/email`
   (`@bookclerk/email`: the branded layout's components, the theme, the
-  logo and the MIME writer), which future email providers can reuse. CI's
+  logo and the MIME writer), which future email providers can reuse. The
+  `r2` and `s3` guests bundle too, for the S3 protocol library they share,
+  `packages/bucket-store` (`@bookclerk/bucket-store`: the SigV4 signer,
+  the object store and the S3 XML readers). CI's
   `workerd_guests` check rebuilds `modules/` and fails when it differs from
   the committed copy.
 - The parsing and request planning sit apart from the network call, so the

@@ -15,9 +15,9 @@ import {
   type Received,
 } from "@bookclerk/plugin-sdk/workerd";
 
-import { readReply } from "./body.ts";
+import { readReply } from "@bookclerk/bucket-store/body";
 import { MAX_PULL_REPLY_BYTES, PullReplyError, parsePullReply } from "./r2-events.ts";
-import type { Fetcher } from "./store.ts";
+import type { Fetcher } from "@bookclerk/bucket-store/store";
 
 /** The Cloudflare API base. */
 export const API_BASE = "https://api.cloudflare.com/client/v4";

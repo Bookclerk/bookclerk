@@ -29,7 +29,7 @@ const {
   sidecarKey,
   MAX_OBJECT_BYTES,
   PART_REQUEST_BUDGET,
-} = await import("../src/store.ts");
+} = await import("@bookclerk/bucket-store/store");
 type BucketStore = InstanceType<typeof BucketStore>;
 
 installDigestStream();

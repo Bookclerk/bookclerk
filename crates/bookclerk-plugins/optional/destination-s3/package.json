@@ -5,13 +5,17 @@
   "description": "Amazon S3 and S3-compatible destination for Bookclerk (workerd guest)",
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
+    "build": "node scripts/build.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "test": "node --test --experimental-test-module-mocks --experimental-test-coverage \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@bookclerk/bucket-store": "file:../../../../packages/bucket-store"
   },
   "devDependencies": {
     "@bookclerk/plugin-sdk": "file:../../../../packages/plugin-sdk",
     "@types/node": "26.6.6",
+    "esbuild": "0.28.2",
     "typescript": "7.0.2"
   },
   "engines": {

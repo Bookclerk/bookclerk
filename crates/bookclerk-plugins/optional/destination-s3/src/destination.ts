@@ -17,10 +17,15 @@ import {
 import type { Env } from "../bookclerk-configuration.js";
 
 import { credentialChain } from "./credentials.ts";
-import { fnv1a64Hex } from "./hash.ts";
+import { fnv1a64Hex } from "@bookclerk/bucket-store/hash";
 import { parseS3Event } from "./s3-events.ts";
 import { SqsQueue, parseQueueUrl } from "./sqs.ts";
-import { BucketStore, normalizePrefix, type Addressing, type Fetcher } from "./store.ts";
+import {
+  BucketStore,
+  normalizePrefix,
+  type Addressing,
+  type Fetcher,
+} from "@bookclerk/bucket-store/store";
 
 /** What every S3 destination does natively, whatever its settings. */
 export const RPC_FEATURES: string[] = [

@@ -15,17 +15,16 @@ import {
   type Received,
 } from "@bookclerk/plugin-sdk/workerd";
 
-import { readReply } from "./body.ts";
-import { sha256Hex } from "./hash.ts";
+import { readReply } from "@bookclerk/bucket-store/body";
+import { sha256Hex } from "@bookclerk/bucket-store/hash";
 import {
   MAX_RECEIVE_MESSAGES,
   MAX_RECEIVE_REPLY_BYTES,
-  ReceiveReplyError,
   parseReceiveReply,
   sqsErrorText,
 } from "./s3-events.ts";
-import { signRequest, type S3Credentials } from "./sigv4.ts";
-import type { Fetcher } from "./store.ts";
+import { signRequest, type S3Credentials } from "@bookclerk/bucket-store/sigv4";
+import type { Fetcher } from "@bookclerk/bucket-store/store";
 
 /** How long a call may wait for its reply. */
 const DEADLINE_MS = 60_000;
@@ -158,26 +157,21 @@ export class SqsQueue implements NotificationQueue {
       },
       await this.#credentials(),
     );
-    const abort = new AbortController();
-    const timer = setTimeout(() => {
-      abort.abort();
-    }, DEADLINE_MS);
+    const signal = AbortSignal.timeout(DEADLINE_MS);
     let reply: Response;
     try {
       reply = await this.#fetch(url.toString(), {
         method: "POST",
         headers,
         body: payload,
-        signal: abort.signal,
+        signal,
         redirect: "manual",
       });
     } catch (err) {
       throw PluginError.fromWire(
         "unavailable",
-        `notification queue ${action}: ${abort.signal.aborted ? "no reply before the deadline" : String(err)}`,
+        `notification queue ${action}: ${signal.aborted ? "no reply before the deadline" : String(err)}`,
       );
-    } finally {
-      clearTimeout(timer);
     }
     const bytes = await readReply(reply, MAX_RECEIVE_REPLY_BYTES);
     if (reply.ok) return bytes;
@@ -214,10 +208,12 @@ export class SqsQueue implements NotificationQueue {
         missed: false,
       };
     } catch (err) {
-      if (err instanceof ReceiveReplyError) {
-        throw PluginError.fromWire("internal", `notification queue ReceiveMessage: ${err.message}`);
-      }
-      throw err;
+      // The reader fails only with a `ReceiveReplyError` (its fuzz target
+      // checks).
+      throw PluginError.fromWire(
+        "internal",
+        `notification queue ReceiveMessage: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
