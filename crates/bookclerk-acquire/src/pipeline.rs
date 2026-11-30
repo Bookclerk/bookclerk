@@ -660,14 +660,16 @@ async fn acquire_book_recorded(
         // may be another edition's (two editions whose short ids collide),
         // and adopting it would point this edition at that recording.
         check_edition_paths(library, destinations, &req).await?;
-        match plan_existing_destinations(
+        // Boxed: the plan's future is large, and inlining it here overflowed
+        // a test thread's stack in Windows debug builds.
+        match Box::pin(plan_existing_destinations(
             library,
             destinations,
             copies,
             &req,
             index.as_deref(),
             stored,
-        )
+        ))
         .await?
         {
             ExistingPlan::Skip {
@@ -817,7 +819,9 @@ async fn acquire_book_recorded(
 
     record_status(library, &req, AcquireStatus::Queued, None, None).await?;
 
-    let result = match run_pipeline(library, copies, &req, source).await {
+    // Boxed for the same reason as the plan above: the pipeline's future is
+    // the largest this function awaits.
+    let result = match Box::pin(run_pipeline(library, copies, &req, source)).await {
         Ok(mut result) => {
             // A fill whose destinations take only other copies made no main
             // output: the title stays at the main copy already stored.
