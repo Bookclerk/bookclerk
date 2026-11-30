@@ -39,6 +39,7 @@
 //! assert_eq!(links[0].text(), "Dune");
 //! ```
 
+use std::collections::HashSet;
 use std::fmt;
 
 /// Elements that never hold children.
@@ -747,6 +748,9 @@ fn read_start_tag(html: &str, from: usize) -> Option<StartTag> {
     }
     let name = html[from..i].to_ascii_lowercase();
     let mut attributes: Vec<(String, String)> = Vec::new();
+    // The names already taken, so the first-wins check stays constant time
+    // on a tag with many attributes.
+    let mut seen: HashSet<String> = HashSet::new();
     loop {
         while i < n && (is_space(bytes[i]) || bytes[i] == b'/') {
             i += 1;
@@ -796,7 +800,8 @@ fn read_start_tag(html: &str, from: usize) -> Option<StartTag> {
                 }
             }
         }
-        if !attributes.iter().any(|(n, _)| *n == attr) {
+        if !seen.contains(&attr) {
+            seen.insert(attr.clone());
             attributes.push((attr, decode(value)));
         }
     }
@@ -1249,6 +1254,11 @@ mod tests {
         );
         let runs = format!("<i>{}", "a</x>".repeat(200_000));
         assert_eq!(parse_html(&runs).root().text().len(), 200_000);
+        let names: String = (0..100_000).map(|k| format!(" a{k}")).collect();
+        let many = parse_html(&format!("<p{names} a0=late>"));
+        let p = many.root().elements()[0];
+        assert_eq!(p.attrs().len(), 100_000);
+        assert_eq!(p.attr("a0"), Some(""));
     }
 
     #[test]
