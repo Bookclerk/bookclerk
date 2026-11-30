@@ -2154,10 +2154,16 @@ fn filter_condition(filter: &WorkFilter) -> Condition {
     match filter {
         WorkFilter::Facet { facet, value } => {
             use library_work_facets::Column as F;
-            if *facet == WorkFacet::Genre {
-                // The concepts the value names, or a label the stores wrote
-                // as it is: a label no record resolves on its own ("Epic"
-                // with no "Fantasy" beside it) still finds its works.
+            if *facet == WorkFacet::Genre
+                && bookclerk_genres::Vocabulary::bundled()
+                    .find(value)
+                    .is_none()
+            {
+                // A store's word, not a concept id or name: the concepts it
+                // names, or the label as the stores wrote it, so a label no
+                // record resolves on its own ("Epic" with no "Fantasy"
+                // beside it) still finds its works. A concept (the menu's
+                // values) matches only its own subtree, below.
                 let named = Condition::any()
                     .add(
                         Condition::all()

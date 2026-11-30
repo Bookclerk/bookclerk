@@ -579,7 +579,7 @@ async fn faceted_library(store: &LibraryStore) -> Vec<String> {
                 narrators: Some("Scott Brick"),
                 series: Some(("Dune", "1")),
                 publisher: Some("Macmillan Audio"),
-                categories: Some("science fiction"),
+                categories: Some("science fiction; Romance > Fantasy"),
                 length: Some(1260),
                 purchased: Some("2023-01-01T00:00:00Z"),
             },
@@ -678,6 +678,13 @@ async fn facets_filter_works_and_list_their_values_under(profile: Profile) {
         ["Piranesi"],
         "{profile:?}"
     );
+    // A concept matches only its subtree, not a store's "Fantasy" under
+    // another parent ("Romance > Fantasy").
+    assert_eq!(
+        filtered(&store, facet(WorkFacet::Genre, "fantasy")).await,
+        ["Piranesi"],
+        "{profile:?}"
+    );
     // A word that names a concept only in context ("Epic" under
     // "Fantasy") still finds a work that carries it alone.
     assert_eq!(
@@ -736,7 +743,13 @@ async fn facets_filter_works_and_list_their_values_under(profile: Profile) {
     let listed: Vec<(&str, u64)> = values.iter().map(|v| (v.key.as_str(), v.works)).collect();
     assert_eq!(
         listed,
-        [("classics", 1), ("fantasy", 1), ("science-fiction", 3)],
+        [
+            ("classics", 1),
+            ("fantasy", 1),
+            ("paranormal-romance", 1),
+            ("romance", 1),
+            ("science-fiction", 3)
+        ],
         "{profile:?}"
     );
 }

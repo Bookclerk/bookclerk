@@ -1045,7 +1045,7 @@ library holds as works, expressions and editions:
   held top-level work has, keyed by the lower-cased value (a genre by its
   vocabulary concept id, ancestors included), plus each source genre label
   as written under `genre_label`, which patron scopes and genre filters
-  match beside the concepts. Written with the work's
+  for a store's word (not a concept id or name) match beside the concepts. Written with the work's
   `library_work_rows` row and fenced by its refresh stamp; an unheld work
   has none. A refresh's facets can span several batches, so the row's
   `facets_ready` is 0 until the last of them is written, and a patron
