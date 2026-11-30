@@ -855,7 +855,8 @@ depends on what is stored and what the destination keeps:
   another copy gets that copy the same way. One that refuses every copy
   gets nothing.
 - A companion PDF the stored copy lacks is then downloaded on its own,
-  for the destinations being filled only.
+  for the filled destinations that keep it, beside the copy each one
+  took.
 
 The title is downloaded from the store again for the destinations
 missing it when:

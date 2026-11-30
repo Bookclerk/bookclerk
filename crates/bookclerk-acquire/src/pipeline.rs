@@ -509,6 +509,54 @@ struct CopyTarget {
     destinations: AcquireDestinations,
 }
 
+/// The destinations a fill writes (`req.write_destinations`) that keep
+/// the companion PDF, each with the options of the first copy in `copies`
+/// that reaches it: the main output's where it takes that, else the extra
+/// copy it was filled with.
+///
+/// # Arguments
+///
+/// * `copies` - The copy targets of the acquire, main output first.
+/// * `req` - The fill's request.
+///
+/// # Returns
+///
+/// `None` for a request that writes every destination, or when none of
+/// the ones it writes keeps the PDF.
+fn filled_pdf_destinations(
+    copies: &[CopyTarget],
+    req: &AcquireRequest,
+) -> Option<AcquireDestinations> {
+    let only = req
+        .write_destinations
+        .as_deref()
+        .filter(|only| !only.is_empty())?;
+    let mut items: Vec<AcquireDestination> = Vec::new();
+    let mut multi_destination = None;
+    for target in copies {
+        multi_destination.get_or_insert(target.destinations.multi_destination);
+        for dest in &target.destinations.items {
+            if dest.options.download_pdf
+                && only.contains(&dest.id)
+                && items.iter().all(|item| item.id != dest.id)
+            {
+                items.push(AcquireDestination {
+                    id: dest.id.clone(),
+                    backend: dest.backend.clone_box(),
+                    options: dest.options.clone(),
+                    filter: dest.filter.clone(),
+                });
+            }
+        }
+    }
+    let primary = items.first()?.id.clone();
+    Some(AcquireDestinations {
+        items,
+        primary,
+        multi_destination: multi_destination?,
+    })
+}
+
 /// The target set of `req`: the destinations whose filter takes the book
 /// when the request carries its [`AcquireRequest::placement`], else `None`
 /// (every destination given).
@@ -860,10 +908,17 @@ async fn acquire_book_recorded(
             .await?;
             // A stored copy without the companion PDF brings none: it is
             // fetched on its own, as for a title matched in storage.
-            if filled_from_stored
-                && resume_missing_companion_pdf(library, destinations, &req, source).await?
-            {
-                result.store_fetches = result.store_fetches.saturating_add(1);
+            // The PDF goes to the filled destinations that keep one, each
+            // named by the copy it took, so an extra copy's PDF lands in
+            // that copy's folder.
+            let pdf_destinations = filled_from_stored
+                .then(|| filled_pdf_destinations(copies, &req))
+                .flatten();
+            if let Some(pdf) = pdf_destinations.as_ref() {
+                let pdf_req = request_for_destination(&req, pdf.primary_destination());
+                if resume_missing_companion_pdf(library, pdf, &pdf_req, source).await? {
+                    result.store_fetches = result.store_fetches.saturating_add(1);
+                }
             }
             Ok(result)
         }
@@ -8314,6 +8369,78 @@ mod tests {
                 .iter()
                 .any(|path| path.extension().is_some_and(|ext| ext == "mp3")),
             "the phone holds its MP3 copy"
+        );
+    }
+
+    /// A destination filled with only another copy gets the companion PDF
+    /// the stored copy lacks beside that copy, in the copy's folder.
+    #[tokio::test]
+    async fn a_pdf_fetched_for_a_fill_of_another_copy_lands_beside_it() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let primary_root = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&primary_root, Arc::default());
+        destinations.items[0].options.copies = vec![output_copy("mp3:64k")];
+        destinations.items[0].filter =
+            format_filter("mp3", bookclerk_config::FilterEffect::Exclude);
+        let phone_root = tmp.path().join("phone");
+        let mut phone = title_named_destinations(&phone_root, Arc::default())
+            .items
+            .remove(0);
+        phone.id = DestinationId::new("phone").unwrap();
+        phone.options.copies = vec![output_copy("mp3:64k")];
+        phone.filter = format_filter("mp3", bookclerk_config::FilterEffect::Include);
+        destinations.items.push(phone);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        for item in &mut destinations.items {
+            item.options.download_cover = false;
+            item.options.download_pdf = false;
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RealAudioSource {
+            fetches: fetches.clone(),
+            pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits).await),
+            mp3: false,
+            chapters: Vec::new(),
+        };
+        let job = job_id(&store).await;
+        edition_book(&store, "B00PHPDF", "user-1", "Phone", None).await;
+        std::fs::remove_dir_all(&phone_root).unwrap();
+        std::fs::write(&phone_root, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), "B00PHPDF", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // The phone comes back wanting the PDF.
+        std::fs::remove_file(&phone_root).unwrap();
+        std::fs::create_dir_all(&phone_root).unwrap();
+        destinations.items[1].options.download_pdf = true;
+        let req = edition_req(&cache, job, "B00PHPDF", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2, "asked for the PDF");
+        let files = walk(&phone_root);
+        let folder_of = |ext: &str| {
+            files
+                .iter()
+                .find(|path| path.extension().is_some_and(|found| found == ext))
+                .and_then(|path| path.parent())
+                .map(Path::to_path_buf)
+        };
+        let mp3 = folder_of("mp3").expect("the phone holds its MP3 copy");
+        assert_eq!(folder_of("pdf"), Some(mp3), "the PDF sits beside the copy");
+        assert!(
+            walk(&primary_root)
+                .iter()
+                .all(|path| path.extension().is_none_or(|ext| ext != "pdf")),
+            "the holder gets no PDF"
         );
     }
 
