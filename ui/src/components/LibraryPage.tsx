@@ -818,14 +818,15 @@ export function LibraryPage({
               ) : null}
             </>
           }
-          onMetaSearch={(kind: TitleMetaSearchKind, value: string) => {
+          onMetaSearch={(kind: TitleMetaSearchKind, value: string, conceptId?: string) => {
             setSelected(null);
             setLoadedDetail(null);
             if (kind === "genres") {
               // Genres are not in the search index: filter by the genre.
               setQ("");
               setFacet("genre");
-              setFacetValue(value);
+              // The menu's values are concept ids; a raw label still filters.
+              setFacetValue(conceptId ?? value);
             } else {
               // A field query (`author:"…"`) is read by its words.
               setSearchMode("words");

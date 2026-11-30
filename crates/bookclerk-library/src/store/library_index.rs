@@ -144,11 +144,17 @@ pub enum WorkFacet {
     /// content: the single value `explicit`, which a patron scope that
     /// hides explicit books excludes. Not offered as a Library filter.
     Explicit,
+    /// Each genre label a source gave the work, as written (one per ladder
+    /// piece or flat tag, split by [`genre_labels`]), so a patron scope's
+    /// genre rule naming a label that no vocabulary concept matches still
+    /// shows or hides the works carrying it. Not offered as a Library
+    /// filter; the menu lists [`WorkFacet::Genre`] concepts.
+    GenreLabel,
 }
 
 impl WorkFacet {
     /// Every facet, in the order a work's values are written.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Author,
         Self::Narrator,
         Self::Series,
@@ -158,6 +164,7 @@ impl WorkFacet {
         Self::Tag,
         Self::Collection,
         Self::Explicit,
+        Self::GenreLabel,
     ];
 
     /// The stored `facet` value.
@@ -173,6 +180,7 @@ impl WorkFacet {
             Self::Tag => "tag",
             Self::Collection => "collection",
             Self::Explicit => "explicit",
+            Self::GenreLabel => "genre_label",
         }
     }
 }
@@ -407,6 +415,10 @@ impl UnheldItem<'_> {
             genre_facet_values(self.genres)
                 .into_iter()
                 .map(|(key, _)| (WorkFacet::Genre, key)),
+        );
+        keys.extend(
+            genre_labels(self.genres.unwrap_or_default())
+                .map(|g| (WorkFacet::GenreLabel, facet_key(g))),
         );
         if self.is_explicit == Some(true) {
             keys.push((
@@ -974,11 +986,16 @@ pub(crate) fn build_work_facets(
     let genre_texts = std::iter::once(work.categories.as_deref())
         .chain(inputs.listings.iter().map(|l| l.categories.as_deref()))
         .flatten();
-    for (key, label) in genre_facet_values(genre_texts) {
+    for (key, label) in genre_facet_values(genre_texts.clone()) {
         if seen.insert((WorkFacet::Genre, key.clone())) {
             out.push((WorkFacet::Genre, key, label));
         }
     }
+    values.extend(
+        genre_texts
+            .flat_map(genre_labels)
+            .map(|g| (WorkFacet::GenreLabel, g)),
+    );
     for (facet, value) in values {
         let value = value.trim();
         let key = facet_key(value);
@@ -2309,6 +2326,13 @@ mod tests {
         assert!(!scope(&[(WorkFacet::Genre, "Mystery")], &[]).admits_unheld(&item));
         assert!(!scope(&[], &[(WorkFacet::Narrator, "cy voice")]).admits_unheld(&item));
         assert!(!scope(&[], &[(WorkFacet::Author, "Bo Pen")]).admits_unheld(&item));
+        // A label no concept matches is still there to hide by.
+        let spicy = UnheldItem {
+            genres: Some("Fantasy; Spicy Shelf"),
+            ..item
+        };
+        assert!(!scope(&[], &[(WorkFacet::GenreLabel, "spicy shelf")]).admits_unheld(&spicy));
+        assert!(scope(&[], &[(WorkFacet::GenreLabel, "spicy shelf")]).admits_unheld(&item));
         // Library tags and collections never match an item the library
         // does not hold.
         assert!(scope(&[], &[(WorkFacet::Tag, "kids")]).admits_unheld(&item));

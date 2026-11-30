@@ -176,8 +176,10 @@ impl PatronScope {
     }
 
     /// The rules with the given effect, as `(facet, facet key)` pairs for
-    /// the page index; a genre rule naming a composite store label gives a
-    /// pair for each concept it names (see [`crate::facet_filter_keys`]).
+    /// the page index. A genre rule gives a pair for each concept it names
+    /// (see [`crate::facet_filter_keys`]) and one on
+    /// [`WorkFacet::GenreLabel`] for the label as written, so a rule naming
+    /// a store label no concept matches still applies.
     /// Hiding explicit books adds an exclude pair on [`WorkFacet::Explicit`].
     #[must_use]
     pub fn facet_keys(&self, effect: RuleEffect) -> Vec<(WorkFacet, String)> {
@@ -187,9 +189,17 @@ impl PatronScope {
             .filter(|rule| rule.effect == effect)
             .flat_map(|rule| {
                 let facet = rule.field.facet();
-                crate::facet_filter_keys(facet, &rule.value)
-                    .into_iter()
-                    .map(move |key| (facet, key))
+                let mut keys: Vec<(WorkFacet, String)> =
+                    crate::facet_filter_keys(facet, &rule.value)
+                        .into_iter()
+                        .map(|key| (facet, key))
+                        .collect();
+                if facet == WorkFacet::Genre {
+                    // The label as a source wrote it, for labels no concept
+                    // matches (and as a scope saved before concepts read it).
+                    keys.push((WorkFacet::GenreLabel, crate::facet_key(&rule.value)));
+                }
+                keys
             })
             .collect();
         keys.dedup();
@@ -224,11 +234,10 @@ impl PatronScope {
                     "a scope rule value is at most {MAX_SCOPE_VALUE_BYTES} bytes"
                 )));
             }
-            if !seen.insert((
-                rule.field,
-                crate::facet_filter_keys(rule.field.facet(), value),
-                rule.effect,
-            )) {
+            // Compared as written (without case), not by concept: a scope
+            // saved before genres were concepts may name two labels of one
+            // concept ("Kids", "Children") and must still load.
+            if !seen.insert((rule.field, crate::facet_key(value), rule.effect)) {
                 return Err(invalid(&format!("the rule `{value}` is given twice")));
             }
         }
@@ -1220,6 +1229,13 @@ mod tests {
             .push(rule(ScopeField::Genre, "KIDS", RuleEffect::Include));
         assert!(scope.validate().is_err(), "duplicate without case");
         scope.rules.truncate(2);
+        // Two labels of one concept, as a scope saved before genres were
+        // concepts may hold, still load.
+        scope
+            .rules
+            .push(rule(ScopeField::Genre, "Children", RuleEffect::Include));
+        scope.validate().unwrap();
+        scope.rules.truncate(2);
         scope
             .rules
             .push(rule(ScopeField::Series, "  ", RuleEffect::Include));
@@ -1545,7 +1561,10 @@ mod tests {
             assert_eq!(
                 work_scope_for_user(store, &sam).await.unwrap(),
                 Some(WorkScope {
-                    include: vec![(WorkFacet::Genre, "children".into())],
+                    include: vec![
+                        (WorkFacet::Genre, "children".into()),
+                        (WorkFacet::GenreLabel, "kids".into()),
+                    ],
                     exclude: Vec::new(),
                     owner: Some(sam.id),
                 }),
@@ -1554,7 +1573,10 @@ mod tests {
             assert_eq!(
                 default_work_scope(store).await.unwrap(),
                 Some(WorkScope {
-                    include: vec![(WorkFacet::Genre, "children".into())],
+                    include: vec![
+                        (WorkFacet::Genre, "children".into()),
+                        (WorkFacet::GenreLabel, "kids".into()),
+                    ],
                     ..WorkScope::default()
                 }),
                 "{name}: the default for a caller with no user"
@@ -1720,7 +1742,10 @@ mod tests {
         );
         assert_eq!(
             hide.facet_keys(RuleEffect::Include),
-            [(WorkFacet::Genre, "children".to_string())]
+            [
+                (WorkFacet::Genre, "children".to_string()),
+                (WorkFacet::GenreLabel, "kids".to_string()),
+            ]
         );
         let only_hide = PatronScope {
             explicit: ExplicitContent::Hide,

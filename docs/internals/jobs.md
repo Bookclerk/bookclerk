@@ -449,7 +449,11 @@ path into concepts of the four facets (genre, audience, form, theme),
 using the record's other concepts as context for a lone flat tag, and
 each concept is written with its ancestors, keyed by its id and labelled
 with its name, so filtering by *Fantasy* also finds *Epic Fantasy*. A
-label that matches no concept is left out of the filter. A genre filter
+label that matches no concept is left out of the filter. Every label is
+also stored as written under `genre_label`, which the Library doesn't
+offer as a filter: a patron scope's genre rule matches it too, so a rule
+naming a store label outside the vocabulary still shows or hides the
+books carrying it. A genre filter
 value (and a patron scope's genre rule) may be a concept id, a concept
 name, or any label the matcher files under a concept (a composite label
 such as *Science Fiction & Fantasy* matches any of its concepts, and a

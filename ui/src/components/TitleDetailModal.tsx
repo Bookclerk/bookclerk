@@ -56,6 +56,16 @@ const statusStyles: Record<AcquireStatus, string> = {
 };
 
 /**
+ * Opens a search for one clicked metadata value on the parent surface.
+ *
+ * @param kind - What the value is.
+ * @param value - The value as shown (a genre's name).
+ * @param conceptId - For a genre from the vocabulary, its concept id, which
+ *   the Library's genre filter takes; stores search by `value` instead.
+ */
+export type MetaSearch = (kind: TitleMetaSearchKind, value: string, conceptId?: string) => void;
+
+/**
  * Browse/search target for linked metadata in the detail dialog.
  */
 export type TitleMetaSearchKind = "authors" | "narrators" | "series" | "genres";
@@ -78,7 +88,7 @@ function MetaSearchLink({
 }: {
   kind: TitleMetaSearchKind;
   value: string;
-  onSearch?: (kind: TitleMetaSearchKind, value: string) => void;
+  onSearch?: MetaSearch;
   children?: ReactNode;
 }) {
   const label = children ?? value;
@@ -105,7 +115,7 @@ function LinkedListRow({
   label: string;
   raw: string | null | undefined;
   kind: TitleMetaSearchKind;
-  onSearch?: (kind: TitleMetaSearchKind, value: string) => void;
+  onSearch?: MetaSearch;
 }) {
   const items = splitMetaList(raw);
   if (items.length === 0) return null;
@@ -135,7 +145,7 @@ function SeriesRow({
 }: {
   series: string | null | undefined;
   seriesIndex: string | null | undefined;
-  onSearch?: (kind: TitleMetaSearchKind, value: string) => void;
+  onSearch?: MetaSearch;
 }) {
   const name = series?.trim();
   if (!name) return null;
@@ -162,18 +172,21 @@ const GENRE_CHIP =
 /** One genre chip, a search button when `onSearch` is given. */
 function GenreChip({
   label,
+  conceptId,
   title,
   onSearch,
 }: {
   label: string;
+  /** The vocabulary concept the chip shows, when it is one. */
+  conceptId?: string;
   title?: string;
-  onSearch?: (kind: TitleMetaSearchKind, value: string) => void;
+  onSearch?: MetaSearch;
 }) {
   return onSearch ? (
     <button
       type="button"
       title={title}
-      onClick={() => onSearch("genres", label)}
+      onClick={() => onSearch("genres", label, conceptId)}
       className={`${GENRE_CHIP} transition-colors hover:bg-teal/15 hover:text-teal-text`}
     >
       {label}
@@ -208,7 +221,7 @@ function GenreTagsRow({
   raw: string | null | undefined;
   concepts?: WorkGenre[];
   stores?: StoreGenres[];
-  onSearch?: (kind: TitleMetaSearchKind, value: string) => void;
+  onSearch?: MetaSearch;
 }) {
   const said = (stores ?? []).filter((s) => s.labels.length > 0);
   const chips =
@@ -217,6 +230,7 @@ function GenreTagsRow({
           <GenreChip
             key={c.id}
             label={c.label}
+            conceptId={c.id}
             title={GENRE_FACET_NAMES[c.facet]}
             onSearch={onSearch}
           />
@@ -529,7 +543,7 @@ export function TitleDetailModal({
   /** Play the title's audio; given only when some is on this server. */
   onPlay?: () => void;
   /** Open an author / narrator / series / genre search on the parent surface. */
-  onMetaSearch?: (kind: TitleMetaSearchKind, value: string) => void;
+  onMetaSearch?: MetaSearch;
   showAcquire?: boolean;
   /** Shown under the details, such as the library tag editor. */
   extra?: ReactNode;
@@ -1312,7 +1326,7 @@ type CatalogTitleDetailModalProps = {
   onClose: () => void;
   onWishlist?: (detail: TitleDetail) => void;
   onRemoveWishlist?: (detail: TitleDetail) => void;
-  onMetaSearch?: (kind: TitleMetaSearchKind, value: string) => void;
+  onMetaSearch?: MetaSearch;
 };
 
 /**
