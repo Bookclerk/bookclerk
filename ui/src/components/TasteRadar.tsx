@@ -52,6 +52,26 @@ function closeness(score: number): string {
 }
 
 /**
+ * What is said under a radar on which the book is close to no part of the
+ * taste. A score says how alike the book is to the viewer's books and
+ * wishes; it is not a chance that they would enjoy it, and an empty
+ * chart is not a prediction that they would not.
+ */
+const FAR_FROM_ALL =
+  "This book is unlike your books and wishes so far. That is how alike they are, not a guess at whether you would enjoy it.";
+
+/**
+ * Whether the book has little overlap with every axis, so the chart is
+ * nearly empty and {@link FAR_FROM_ALL} is said under it.
+ *
+ * @param axes - The axes, each with the book placed on it.
+ * @returns `true` when every score is under the "some overlap" mark.
+ */
+function isFarFromAll(axes: TasteRadarAxis[]): boolean {
+  return axes.length > 0 && axes.every((axis) => axis.score < 0.25);
+}
+
+/**
  * "these 6 books and wishes of yours", for an axis made by its works; an
  * axis of the library's books is not called the viewer's.
  */
@@ -436,6 +456,7 @@ export function TasteRadar({
     <section className="space-y-2 border-t border-ink/10 pt-3" aria-label="How it fits your taste">
       <h3 className="font-display text-sm font-semibold text-ink">How it fits your taste</h3>
       {axes.length < 3 ? <TasteAxisRows axes={axes} /> : <TasteRadarChart axes={axes} />}
+      {isFarFromAll(axes) ? <p className="text-xs text-ink/70">{FAR_FROM_ALL}</p> : null}
     </section>
   );
 }

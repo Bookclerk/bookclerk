@@ -163,13 +163,15 @@ operator, a household user, or a portal identity) has a **subject key**
    pass 128 KiB, or what the database's statements carry less 1 KiB for
    the rest of the generation's row (about 2.6 KiB on D1), keeps only its heaviest
    entries, which move a score the most, and its first wish titles. The
-   profile is never cut. A ranking with no stored taste, one more
-   than a day old, or one whose profile cannot serve it (see
+   profile is never cut. A ranking with no stored taste, one built
+   before an [input revision](#input-revisions) moved, or one whose
+   profile cannot serve it (see
    [when a profile is built again](#when-a-profile-is-built-again)),
    loads the taste from the library and stores it again. Every [taste event](#taste-events) queues a fetch, which
    stores a fresh taste (also with `discovery.storefront_candidates`
-   off, when the fetch calls no store), so the day only matters for finishes, ratings and
-   tags, which send no event.
+   off, when the fetch calls no store). A taste more than a day old is
+   also built again, as a backstop for the few writes that move no
+   revision.
 
    Both steps read through the database plugin's streamed result path
    ([SQL contract](../plugins/sql-contract/v1.md#streamed-results)), so a
@@ -211,15 +213,46 @@ operator, a household user, or a portal identity) has a **subject key**
    large to read cannot block its replacement.
 
    Beside its shelves the stored feed records what it was scored by
-   (`scored`), as three values that change independently:
+   (`scored`):
 
    | Field | Changes when |
    | --- | --- |
    | `profile_revision` | A new taste is published for the subject (`discover_tastes.revision`) |
    | `choices_revision` | The person sets an axis to count more or less (a digest of those choices; renaming an axis does not change it) |
    | `ranking_policy` | A release changes how evidence becomes scores (`RANKING_POLICY_VERSION`) |
+   | `inputs` | The [input revisions](#input-revisions) the ranking read before it read anything else: the person's choices, what patrons may see, and the evidence people give |
 
-   A feed stored before this was recorded has no `scored` and still reads.
+   The record is used twice.
+
+   **When the feed is stored.** The statements that write the row check
+   that the three decision revisions still read as `inputs` has them and
+   that the subject's active taste is still `profile_revision`
+   (`put_discover_feed_if_current`). A ranking that started before a
+   choice, a rating, a wish, a visibility change or a newer taste
+   therefore stores nothing, whichever ranking finishes last: an older
+   ranking cannot overwrite a newer one. It is run again, three times at
+   most; after that the job ends with `overtaken` in its summary and the
+   stored feed is as it was.
+
+   **When the feed is read.** `GET /api/discover/recommendations` and
+   `GET /api/discover/status` compare the record with the revisions and
+   the taste as they are now (`feed_standing`), with two small reads:
+
+   | The feed is | When | The page |
+   | --- | --- | --- |
+   | Current | Nothing it records moved | Shows it |
+   | Outdated | The taste, a choice, the evidence or the policy is newer | Shows it as `refreshing` and queues a ranking |
+   | Withheld | A visibility rule or a membership changed since, or the feed has no `inputs` | Shows no feed (`preparing`) and queues a ranking |
+
+   So a feed ranked before a change is ranked again whether or not the
+   event for the change arrived, was delayed or was folded into another.
+   A withheld feed is not shown to anyone, because a card or a reason on
+   it may come from a book that is now hidden; the cards of a feed that
+   is shown are still filtered by the caller's scope on every answer.
+   The catalog's two revisions are not compared here: a scan moves them
+   constantly, and the next ranking builds the taste again when they
+   moved. A feed stored before `inputs` was recorded reads as withheld
+   and is ranked again once.
 
 > [!NOTE]
 > A candidate fetch asks the storefronts deployed on the node that claims
@@ -652,8 +685,21 @@ finishing it and the hours spent on it stop counting as liking it. It
 seeds no axis and no store query and adds nothing to a liked author,
 narrator or series. It is not held against anything either: one disliked
 book says nothing of its genre, so nothing is subtracted. It still counts
-as held, and as something known of the person. An open wish for the same
-work stays a seed: it is the newer and more direct thing they said.
+as held, and as something known of the person.
+
+**One decision for every use of a wish.** A wish reaches a taste three
+ways: its work as a seed of the profile, its title as a seed asked of
+the stores, and its title as the name of a wish shelf. All three go
+through one check (`wish_shapes_taste` in `precompute.rs`). A wish does
+not shape the taste when its work is one the person left out of their
+taste, one their scope hides, or one they rated under three stars
+themselves: what they said of the book outright counts over having
+wished for it once. Wishes differ from books in one way on purpose:
+another person's low rating does not undo a wish, since a household
+rating is a mean of others' opinions and the wish is the person's own.
+The wish itself is never touched. It stays on the wishlist and in the
+request queue, with its owners and its listening. A wish whose work is
+not known yet has nothing said of it and counts.
 
 A household book blended into a member's taste counts at half or less,
 as it does everywhere. So a wish outweighs a book that is only in the house
@@ -868,10 +914,21 @@ the person's other works there.
 The work is recognised by its work id, whichever edition or listing
 it is reached through. Each work on a profile records a stamp of the
 vector it was built with (`built_with`), and its share is taken out of
-the axis only when the vector being measured has that stamp. A work
-embedded again since the build is measured as any other book until the
-profile is built again, which its changed vector causes at the next
-store (the input digest below).
+the axis only when the vector being measured has that stamp. A caller
+that holds the vector in another form names the stored vector's stamp
+(`fit_known_stamped`): the radar's index keeps every vector at unit
+length, which stamps differently.
+
+A work on an axis that was embedded again since the build has **no fit**
+until the profile is built again (`FitUnavailable::KnownWorkChanged`).
+The axis still points where the earlier vector put it. Held out, the
+new vector would be subtracted from an axis it was never part of;
+measured as a stranger, the work would be compared with an axis its own
+earlier vector is still in, which reads as a closer fit than it has.
+The radar answers `rebuilding` for that work and queues the taste to be
+built again; other works are placed as before. A work the profile left
+unplaced is on no axis and is measured as any book. A profile stored
+before works recorded their stamp cannot tell, and holds the work out.
 
 **Evidence.** Each work on a profile records why it is there: the person
 finished it, rated it three stars or more, listened to some of it, holds
@@ -898,16 +955,24 @@ A store goes through
 1. **Stage.** The generation's row is written, then every piece. Each
    piece goes in only while its row is live. Readers do not see any of
    it yet.
-2. **Check the inputs.** The builder is asked for the digest of its
-   inputs as they are now. When that differs from the digest it built
-   from (a patron left a work out, a vector changed), nothing is
-   published and the answer is `InputsChanged`.
+2. **Check the inputs.** The [input revisions](#input-revisions) are
+   read. When they are the ones the builder read before it read its
+   inputs, nothing it read can have changed and nothing is read again.
+   Otherwise the builder is asked for the digest of its inputs as they
+   are now; when that differs from the digest it built from (a patron
+   left a work out, a vector changed), nothing is published and the
+   answer is `InputsChanged`.
 3. **Activate.** One atomic SQL-v1 batch moves the pointer to the new
    generation, only while the pointer still names the generation the
-   builder started from and the new one is live with all its pieces. The
-   same batch marks the replaced generation retired. A builder that lost
-   to another writer is answered `Superseded`, and its generation is
-   withdrawn.
+   builder started from, the new one is live with all its pieces, and
+   the three decision revisions still read as step 2 read them. That
+   last condition is part of the statement that moves the pointer, so a
+   choice, a rating or a visibility change that lands after step 2 and
+   before the pointer moves keeps the generation from becoming active.
+   Step 2 is then made again, three times at most. The same batch
+   records the revisions on the generation and marks the replaced one
+   retired. A builder that lost to another writer is answered
+   `Superseded`, and its generation is withdrawn.
 4. **Sweep.** Generations of that subject that were retired at least
    10 minutes ago, or staged at least an hour ago and never activated,
    are deleted. The active generation is never deleted, whatever its age.
@@ -921,14 +986,66 @@ The digest is a SHA-256 over everything a build reads
 - the subject and whether the taste is their own or the library's;
 - every seed work with its weight and the evidence behind it, so a rating,
   a finish, a work left out or a work a scope now hides changes it;
-- the wishes and the linked store accounts;
+- the stored taste as it would be written, whole: the liked authors,
+  narrators, categories and series with their weights, and the context
+  the shelf titles are made from;
+- the wishes, the titles and identifiers asked of the stores for them,
+  and the linked store accounts;
 - the vector space, and the stamp of each seed work's stored vector, so a
-  work embedded again from changed text changes it.
+  work embedded again from changed text changes it;
+- what an axis is named from: each seed work's title, series, genres
+  and description.
 
-The builder computes it before it reads the vectors and again at step 2
-from a fresh read of the library. A build that was withdrawn is made
-again from that fresh read, up to three times in one store; after that
-the ranking fails and the next one builds the taste again.
+The builder computes it from the inputs it captured, in a canonical
+form (object keys in order), and again at step 2 only when a revision
+moved. A build that was withdrawn is made again from a fresh read, up
+to three times in one store; after that the ranking fails and the next
+one builds the taste again.
+
+#### Input revisions
+
+A clock cannot say whether a taste is older than a change, and a digest
+can only be compared by reading everything again. So each kind of input
+has a counter that a write to it moves forward by one, in
+`discover_input_revisions` (and the `library` row of
+`live_topic_revisions`). Nothing here is held in a process: every node
+reads and moves the same rows.
+
+| Revision | Moves with | Checked |
+| --- | --- | --- |
+| The subject's (`user:7`) | A work left out or taken back, the library setting, an axis renamed or weighed, the choices reset or forgotten | In the activating statement, when a feed is stored, and on each read |
+| `*scope` | A patron's visibility rules or a membership | The same |
+| `*evidence` | A finish, a rating, a tag, a wish, listening, a store account linked or unlinked | The same |
+| `library` | Holdings, editions and scans (the live topic) | By readers of the taste |
+| `*catalog` | A work vector stored or made again, an edition's metadata filled in | By readers of the taste |
+
+A builder reads the five before it reads anything else, so whatever it
+then reads is at least that new. The generation records the five it was
+activated at (`input_fence`), and a ranking takes a stored taste as
+fresh only when they are the five as they are now.
+
+The first three are **decisions**: someone said something, and no taste
+or feed from before it may be published after it. They are checked in
+the statement that publishes. The last two are the **catalog**: a scan
+or an embedding pass moves them many times a second, and a build that
+had to outrun them would never publish. They are compared by readers
+instead: a taste activated before the catalog moved is built again by
+the next ranking, and its digest is compared again at step 2.
+
+> [!NOTE]
+> A write made as one batch moves its revision in that batch: taste
+> choices, a person's state on a book, a store account's sign-in and a
+> patron scope. A write that is a single statement on the store
+> connection (a listening batch, a wish, an account link, a work vector,
+> a metadata fill) moves it right after it commits. A build between the
+> two can publish a taste from before the write; the revision then marks
+> it as such and the next ranking builds it again. A scan's own writes
+> move the `library` revision when its job ends.
+
+An authorization change fails closed at each step: a build that began
+before a scope changed cannot activate, a ranking that began before it
+cannot store its feed, and a feed or profile stored before it is not
+shown ([what a taste may show](#what-a-taste-may-show)).
 
 A reader takes the pointer, then the generation it names, and takes the
 profile only when every piece is there. A retired generation stays
@@ -1063,7 +1180,7 @@ for a patron with a [patron scope](../guide/sharing.md#limit-what-a-patron-sees)
 2. **Shown only while that holds.** The radar, My Taste and a search
    ordered by taste show a patron's profile only when every work in
    it, on an axis or unplaced, is one their scope shows now, or a wish
-   of their own (`shows_only_visible` in
+   of their own for a book nobody holds (`shows_only_visible` in
    `crates/bookclerkd/src/taste_radar.rs`). Otherwise they show no
    taste at all, with `state` `rebuilding` (a search is ordered without
    it), and queue the patron's taste to be built again. The check reads
@@ -1076,11 +1193,23 @@ for a patron with a [patron scope](../guide/sharing.md#limit-what-a-patron-sees)
    by subject, so one patron never sees another's axes, names or
    choices.
 4. **Titles as well.** On a profile that passes, a work the scope hides
-   is still never named; this matters only for a patron's own wishes,
-   which are always theirs to see.
+   is still never named.
+5. **A wish is judged like a book once the library holds it.** A wish
+   for a book nobody holds has no row a scope could show or hide, and
+   the patron wrote it, so it is theirs to see. A wished work the
+   library holds is judged by the scope like any other: hidden, it
+   hides a profile built before the rule, and the taste built again
+   leaves it out (`hidden_members`).
+6. **The caller is who they are.** A caller whose preferences key names
+   no Discover subject is refused (`403`), never read as the operator,
+   whose taste and shelves are the whole library's.
 
 A scope that cannot be read shows no taste. The operator has no scope
-and sees the library's taste whole.
+and sees the library's taste whole. A person removed from the library
+has their feed, candidates, taste pointer, every generation and their
+choices deleted together (`forget_discover_subject`), and that moves
+their revision, so a build or ranking of theirs still running stores
+nothing.
 
 ### The taste radar
 
@@ -1120,6 +1249,18 @@ weight, so two equal works give 0.5 and eight give 0.8. It tells the
 reader how settled an interest is and changes no score. `books` is
 `ProfileAxis::support()`, the number of works behind the axis.
 
+**Reading it.** A score says how alike the book is to the works of one
+part of the viewer's taste, on that part's own scale. It is a relative
+affinity: not a chance that they would enjoy the book, and not
+comparable between two people. The web app says it in words ("very
+close to", "close to", "some overlap with", "little overlap with") and
+shows no number. A book close to two parts scores on each by itself;
+nothing is added up. A taste of one or two parts is drawn as a row
+each, and one with no axis in the model's space shows no radar. When
+the book has little overlap with every part the chart is nearly empty,
+and a line under it says that this is how alike the book is to their
+books and wishes, not a guess at whether they would enjoy it.
+
 **Drawing.** A fit of 0 is drawn at the centre; nothing is drawn out
 to make the shape visible. Each axis answers a pointer, focus or tap
 over its whole wedge, out to the chart's edge, so an axis at the centre
@@ -1131,8 +1272,13 @@ page carries their name.
 **The book.** A library work is sent as `work_id` and read from the
 node's index of work vectors; a work outside the caller's
 [patron scope](../guide/sharing.md#limit-what-a-patron-sees) answers
-`404`. A work that is one of the taste's own is measured against its
-axis without itself. A store title is sent as its title, authors,
+`404`. When `work_id` is sent, the work's own vector is measured and
+whatever else the request says of the book is not read, so one work has
+one fit however it was reached; a card that carries a work id sends it.
+A work that is one of the taste's own is measured against its
+axis without itself, and one embedded again since the profile was built
+answers `rebuilding`
+([a taste's own works](#the-taste-profile)). A store title is sent as its title, authors,
 series, genres and description (at most 16 KiB together). Its text is
 the one a candidate is embedded from (authors and series only when it
 has neither genres nor a description), and the vector is looked for in
@@ -1246,10 +1392,14 @@ things are known of a patron (their books and listens, the works they
 wish for, and the books they rated, low ratings included), the library's
 other books blend in. They count 0.5 of an own book beside one such
 thing and less with each further one (0.375, 0.25, 0.125), then not at
-all (`household_blend_weight`). All of them together never count more
+all (`household_blend_weight`). All of them together never weigh more
 than eight books that are only held would (`HOUSEHOLD_PRIOR_MASS`, 4
 points, shrinking in the same steps), so in a library of hundreds each
-counts for very little (`household_book_weight`). These are first
+counts for very little (`household_book_weight`). The bound is on what
+the books weigh as seeds, their listening included, not on how many
+there are: a book the household finished and rated weighs eleven times
+one that is only held, and a count alone let sixty such books weigh 22
+points beside a patron's three wishes at 1.5 each. These are first
 settings, not measured.
 
 > [!NOTE]

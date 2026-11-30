@@ -2876,10 +2876,10 @@ mod tests {
         let household = 60_usize;
         for at in 0..household {
             let mut book = bookclerk_library::NewBook::minimal(
-                &format!("h{at}"),
+                format!("h{at}"),
                 "home@example.com",
                 "us",
-                &format!("Household Book {at}"),
+                format!("Household Book {at}"),
             );
             book.source = "libro".into();
             book.plugin_key = "libro".into();
