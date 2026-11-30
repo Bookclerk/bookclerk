@@ -184,7 +184,10 @@ impl PatronScope {
             .rules
             .iter()
             .filter(|rule| rule.effect == effect)
-            .map(|rule| (rule.field.facet(), crate::facet_key(&rule.value)))
+            .map(|rule| {
+                let facet = rule.field.facet();
+                (facet, crate::facet_filter_key(facet, &rule.value))
+            })
             .collect();
         if effect == RuleEffect::Exclude && self.explicit == ExplicitContent::Hide {
             keys.push((WorkFacet::Explicit, EXPLICIT_FACET_KEY.to_string()));
@@ -217,7 +220,11 @@ impl PatronScope {
                     "a scope rule value is at most {MAX_SCOPE_VALUE_BYTES} bytes"
                 )));
             }
-            if !seen.insert((rule.field, crate::facet_key(value), rule.effect)) {
+            if !seen.insert((
+                rule.field,
+                crate::facet_filter_key(rule.field.facet(), value),
+                rule.effect,
+            )) {
                 return Err(invalid(&format!("the rule `{value}` is given twice")));
             }
         }

@@ -714,7 +714,7 @@ async fn facets_filter_works_and_list_their_values_under(profile: Profile) {
     let listed: Vec<(&str, u64)> = values.iter().map(|v| (v.key.as_str(), v.works)).collect();
     assert_eq!(
         listed,
-        [("classics", 1), ("fantasy", 1), ("science fiction", 3)],
+        [("classics", 1), ("fantasy", 1), ("science-fiction", 3)],
         "{profile:?}"
     );
 }

@@ -139,10 +139,37 @@ export type WorkFacet =
 
 /** One value of a facet, from `GET /api/library/works/facets/{facet}`. */
 export interface FacetValue {
-  /** The value, as {@link WorksQuery.value} takes it. */
+  /** The value, as {@link WorksQuery.value} takes it; for `genre`, the concept's name. */
   value: string;
   /** How many held works have it. */
   works: number;
+  /** For `genre`: the vocabulary concept's id (also a valid {@link WorksQuery.value}). */
+  id?: string;
+  /** For `genre`: the id of the concept one level up; absent for a root. */
+  parent?: string;
+  /** For `genre`: the vocabulary facet the concept belongs to. */
+  group?: GenreFacet;
+}
+
+/** A facet of the genre vocabulary. */
+export type GenreFacet = "genre" | "audience" | "form" | "theme";
+
+/** One genre vocabulary concept of a work. */
+export interface WorkGenre {
+  /** The concept's id, as the `genre` filter takes it. */
+  id: string;
+  /** The concept's name. */
+  label: string;
+  /** The vocabulary facet the concept belongs to. */
+  facet: GenreFacet;
+}
+
+/** The genre labels one source gave a work, as stored. */
+export interface StoreGenres {
+  /** The storefront plugin of the listing; absent for the work's own metadata. */
+  plugin_key?: string | null;
+  /** Each label path, its pieces joined with " > ". */
+  labels: string[];
 }
 
 /** A page of a facet's values and the cursor of the next one. */
@@ -322,6 +349,10 @@ export interface WorkDetail {
   state?: WorkState | null;
   /** Whether the caller can keep their own state (false for the operator token). */
   can_edit_state?: boolean;
+  /** The genre vocabulary concepts the work's labels resolve to, most specific only. */
+  genres?: WorkGenre[];
+  /** The genre labels each source gave ("What the stores say"). */
+  store_genres?: StoreGenres[];
 }
 
 /**

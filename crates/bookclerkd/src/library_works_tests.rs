@@ -2,7 +2,7 @@
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use bookclerk_library::{LibraryStore, NewBook};
+use bookclerk_library::{LibraryStore, NewBook, StoreGenres, WorkGenre};
 use chrono::Utc;
 
 use super::*;
@@ -587,6 +587,15 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
                 }],
             }],
         }],
+        genres: vec![WorkGenre {
+            id: "epic-fantasy".into(),
+            label: "Epic fantasy".into(),
+            facet: "genre",
+        }],
+        store_genres: vec![StoreGenres {
+            plugin_key: Some("audible".into()),
+            labels: vec!["Science Fiction & Fantasy > Fantasy > Epic".into()],
+        }],
     };
     let state = UserTitleState {
         user_id: 7,
@@ -616,6 +625,9 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
     assert_eq!(holding["holder"]["kind"], "node");
     assert_eq!(holding["holder"]["node_id"], "n1");
     assert_eq!(holding["entitlement"], "free");
+    assert_eq!(json["genres"][0]["id"], "epic-fantasy");
+    assert_eq!(json["genres"][0]["facet"], "genre");
+    assert_eq!(json["store_genres"][0]["plugin_key"], "audible");
 }
 
 #[test]

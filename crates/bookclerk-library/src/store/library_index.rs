@@ -60,7 +60,9 @@ use crate::models::AcquireStatus;
 /// - 4: genre facets split store categories with [`genre_labels`], which
 ///   keeps a category holding a comma whole, so facets written under 3
 ///   ("Mystery" and "Thriller & Suspense" from one category) are rebuilt.
-pub const LIBRARY_INDEX_LAYOUT: i64 = 4;
+/// - 5: genre facets hold genre vocabulary concepts (keyed by concept id,
+///   with their ancestors) instead of each store's spelling.
+pub const LIBRARY_INDEX_LAYOUT: i64 = 5;
 
 /// RFC 3339 now, with microseconds so stamps order as text.
 fn stamp(at: chrono::DateTime<Utc>) -> String {
@@ -124,7 +126,10 @@ pub enum WorkFacet {
     Narrator,
     /// Series names.
     Series,
-    /// Genres (store categories).
+    /// Genres: concepts of the genre vocabulary (`bookclerk-genres`), from
+    /// all four of its facets (genre, audience, form, theme), keyed by
+    /// concept id and shown by label. A work has its matched concepts and
+    /// every ancestor of them, so a parent finds its descendants.
     Genre,
     /// Publishers.
     Publisher,
@@ -181,6 +186,65 @@ impl WorkFacet {
 #[must_use]
 pub fn facet_key(value: &str) -> String {
     value.trim().to_lowercase()
+}
+
+/// The key a filter or scope value matches under a facet.
+///
+/// A genre value is read as a vocabulary concept, by id or by label
+/// ("Epic fantasy" and `epic-fantasy` both key `epic-fantasy`), since the
+/// index keys genres by concept id; a value naming no concept, and every
+/// other facet's value, keys as [`facet_key`].
+///
+/// # Arguments
+///
+/// * `facet` - The facet the value is for.
+/// * `value` - The value as a client or a scope rule wrote it.
+#[must_use]
+pub fn facet_filter_key(facet: WorkFacet, value: &str) -> String {
+    if facet == WorkFacet::Genre {
+        if let Some(concept) = bookclerk_genres::Vocabulary::bundled().find(value) {
+            return concept.id.as_str().to_string();
+        }
+    }
+    facet_key(value)
+}
+
+/// A record's genre facet values from its stored genre texts: the
+/// vocabulary concepts its labels resolve to and all their ancestors, as
+/// `(concept id, label)`. Labels no concept matches are left out of the
+/// index (a store's raw labels stay on the record).
+///
+/// # Arguments
+///
+/// * `texts` - The record's stored genre texts (a work's and its
+///   listings' `categories`), read as label paths with
+///   [`bookclerk_plugin_abi::genre_labels::genre_labels_from_text`].
+#[must_use]
+pub fn genre_facet_values<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<(String, String)> {
+    let labels: Vec<bookclerk_plugin_abi::GenreLabel> = texts
+        .into_iter()
+        .flat_map(bookclerk_plugin_abi::genre_labels::genre_labels_from_text)
+        .collect();
+    let paths: Vec<Vec<bookclerk_genres::LabelPiece<'_>>> = labels
+        .iter()
+        .map(|label| {
+            label
+                .path
+                .iter()
+                .map(|piece| bookclerk_genres::LabelPiece {
+                    name: &piece.name,
+                    source_id: piece.source_id.as_deref(),
+                })
+                .collect()
+        })
+        .collect();
+    let vocabulary = bookclerk_genres::Vocabulary::bundled();
+    let found = vocabulary.record_concepts(&paths);
+    vocabulary
+        .with_ancestors(&found)
+        .into_iter()
+        .map(|c| (c.id.as_str().to_string(), c.label.clone()))
+        .collect()
 }
 
 /// One filter on a page of library works.
@@ -324,7 +388,9 @@ impl UnheldItem<'_> {
             keys.push((WorkFacet::Series, facet_key(series)));
         }
         keys.extend(
-            genre_labels(self.genres.unwrap_or_default()).map(|g| (WorkFacet::Genre, facet_key(g))),
+            genre_facet_values(self.genres)
+                .into_iter()
+                .map(|(key, _)| (WorkFacet::Genre, key)),
         );
         if self.is_explicit == Some(true) {
             keys.push((
@@ -869,14 +935,7 @@ pub(crate) fn build_work_facets(
             .iter()
             .map(|n| (WorkFacet::Publisher, n.as_str())),
     );
-    values.extend(
-        genre_labels(work.categories.as_deref().unwrap_or_default()).map(|g| (WorkFacet::Genre, g)),
-    );
     for listing in &inputs.listings {
-        values.extend(
-            genre_labels(listing.categories.as_deref().unwrap_or_default())
-                .map(|g| (WorkFacet::Genre, g)),
-        );
         if held_listings.contains(listing.id.as_str()) {
             values.push((WorkFacet::Source, listing.plugin_key.as_str()));
         }
@@ -896,6 +955,14 @@ pub(crate) fn build_work_facets(
     );
     let mut seen: HashSet<(WorkFacet, String)> = HashSet::new();
     let mut out = Vec::new();
+    let genre_texts = std::iter::once(work.categories.as_deref())
+        .chain(inputs.listings.iter().map(|l| l.categories.as_deref()))
+        .flatten();
+    for (key, label) in genre_facet_values(genre_texts) {
+        if seen.insert((WorkFacet::Genre, key.clone())) {
+            out.push((WorkFacet::Genre, key, label));
+        }
+    }
     for (facet, value) in values {
         let value = value.trim();
         let key = facet_key(value);
@@ -2011,7 +2078,7 @@ fn filter_condition(filter: &WorkFilter) -> Condition {
     use library_work_rows::Column as C;
     match filter {
         WorkFilter::Facet { facet, value } => {
-            let key = facet_key(value);
+            let key = facet_filter_key(*facet, value);
             let mut works = Query::select()
                 .column(library_work_facets::Column::WorkId)
                 .from(library_work_facets::Entity)
@@ -2168,6 +2235,33 @@ mod tests {
             ["Science Fiction & Fantasy", "Biographies/Memoirs"]
         );
         assert_eq!(genre_labels("  ").count(), 0);
+    }
+
+    /// Genre values are vocabulary concepts with their ancestors, keyed by
+    /// id; a ladder keeps its context, labels no concept matches are left
+    /// out, and a filter value names a concept by id or label.
+    #[test]
+    fn genre_values_are_concepts_with_their_ancestors() {
+        let values = genre_facet_values([
+            "Science Fiction & Fantasy > Fantasy > Epic; Audiobooks",
+            "Totally Unknown Shelf",
+        ]);
+        let keys: Vec<&str> = values.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["epic-fantasy", "fantasy"]);
+        assert_eq!(values[0].1, "Epic fantasy");
+        assert!(genre_facet_values([None::<&str>].into_iter().flatten()).is_empty());
+        assert_eq!(
+            facet_filter_key(WorkFacet::Genre, "Epic Fantasy"),
+            "epic-fantasy"
+        );
+        assert_eq!(
+            facet_filter_key(WorkFacet::Genre, "Mystery-ish"),
+            "mystery-ish"
+        );
+        assert_eq!(
+            facet_filter_key(WorkFacet::Author, "Epic Fantasy"),
+            "epic fantasy"
+        );
     }
 
     /// A catalog item's metadata reads as the page index keys a held

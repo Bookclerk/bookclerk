@@ -438,13 +438,20 @@ cursor issued for one `sort` is refused under another.
 
 The same refresh writes the work's filter values to
 `library_work_facets`: its authors and narrators (from credits and
-listings), series, genres (the work's and listings' categories, split by
-`genre_labels`: on `;`, `|` and `>` when the text holds any of them,
-so a store category such as *Mystery, Thriller & Suspense* stays one
-genre, otherwise on commas), publishers, the storefronts it is held
+listings), series, genres, publishers, the storefronts it is held
 through, its library tags (`work_tags`) and the collections whose
 storage prefixes hold one of its editions' files (`core.collections`),
-and `explicit` when a store marks one of its listings explicit, each under its lower-cased key. The row write, the removal of
+and `explicit` when a store marks one of its listings explicit, each under its lower-cased key. Genres are vocabulary concepts instead
+(see the [genre vocabulary ADR](../adr/genre-vocabulary.md)): the work's
+and every listing's categories are read back into label paths
+(`genre_labels_from_text`), the `bookclerk-genres` matcher turns each
+path into concepts of the four facets (genre, audience, form, theme),
+using the record's other concepts as context for a lone flat tag, and
+each concept is written with its ancestors, keyed by its id and labelled
+with its name, so filtering by *Fantasy* also finds *Epic Fantasy*. A
+label that matches no concept is left out of the filter. A genre filter
+value (and a patron scope's genre rule) may be a concept id or a concept
+name. The row write, the removal of
 the old values and as many new values as fit share one atomic batch; the
 rest follow in further batches, each checking that the row still carries
 this refresh's stamp, so a later refresh's values are never mixed with an

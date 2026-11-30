@@ -1042,7 +1042,8 @@ library holds as works, expressions and editions:
   [Library index](../internals/jobs.md#library-index).
 - `library_work_facets`: the page index's filter values, one row per
   author, narrator, series, genre, publisher, source or library tag a
-  held top-level work has, keyed by the lower-cased value. Written with the work's
+  held top-level work has, keyed by the lower-cased value (a genre by its
+  vocabulary concept id, ancestors included). Written with the work's
   `library_work_rows` row and fenced by its refresh stamp; an unheld work
   has none. A refresh's facets can span several batches, so the row's
   `facets_ready` is 0 until the last of them is written, and a patron

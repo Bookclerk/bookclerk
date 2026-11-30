@@ -47,6 +47,7 @@ bookclerk-integrations.workspace = true
 bookclerk-discover.workspace = true
 bookclerk-plugin-host.workspace = true
 bookclerk-plugin-abi.workspace = true
+bookclerk-genres.workspace = true
 bookclerk-plugin-manifest.workspace = true
 bookclerk-plugin-catalog.workspace = true
 # Free and total space of the disk holding the image caches.

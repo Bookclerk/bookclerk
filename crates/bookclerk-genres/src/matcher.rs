@@ -98,9 +98,25 @@ impl Vocabulary {
     /// Each piece's outcome and the most specific concepts the whole path
     /// stands for.
     pub fn match_path(&self, path: &[LabelPiece<'_>]) -> PathMatch {
+        self.match_path_in(path, &[])
+    }
+
+    /// Matches one genre label path with concepts already known from
+    /// elsewhere, so a local alias can match under them.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The pieces, broadest first.
+    /// * `outer` - Indices of concepts other labels of the same record
+    ///   matched; they count as if an earlier piece of this path had.
+    ///
+    /// # Returns
+    ///
+    /// As [`Self::match_path`]; outer concepts are never reported.
+    pub(crate) fn match_path_in(&self, path: &[LabelPiece<'_>], outer: &[usize]) -> PathMatch {
         let mut pieces = Vec::with_capacity(path.len());
         // Every concept matched so far in this path, for local aliases.
-        let mut context: Vec<usize> = Vec::new();
+        let mut context: Vec<usize> = outer.to_vec();
         // (piece index, concept index, kind) for every match.
         let mut matched: Vec<(usize, usize, MatchKind)> = Vec::new();
         // Composite matches: (piece index, the concepts it named).

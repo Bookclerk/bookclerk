@@ -604,6 +604,63 @@ pub(crate) struct WorkDetailJson {
     /// library user, such as the operator token.
     #[schema(example = true)]
     can_edit_state: bool,
+    /// The genre vocabulary concepts the work's labels resolve to, most
+    /// specific only.
+    genres: Vec<WorkGenreJson>,
+    /// The genre labels each source gave, as stored ("What the stores
+    /// say"): the work's own metadata first, then each store listing.
+    store_genres: Vec<StoreGenresJson>,
+}
+
+/// One genre vocabulary concept of a work.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct WorkGenreJson {
+    /// The concept's id, which `value` of `GET /api/library/works` takes
+    /// for the `genre` facet.
+    #[schema(example = "epic-fantasy")]
+    id: String,
+    /// The concept's name.
+    #[schema(example = "Epic fantasy")]
+    label: String,
+    /// The vocabulary facet the concept belongs to.
+    facet: GenreFacetJson,
+}
+
+/// A facet of the genre vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GenreFacetJson {
+    /// What kind of story or subject the book is (the browsable tree).
+    Genre,
+    /// Who the book is written for.
+    Audience,
+    /// How the book is made (short stories, dramatized, graphic novel).
+    Form,
+    /// Tropes, settings and representation.
+    Theme,
+}
+
+impl From<bookclerk_genres::Facet> for GenreFacetJson {
+    fn from(facet: bookclerk_genres::Facet) -> Self {
+        match facet {
+            bookclerk_genres::Facet::Genre => Self::Genre,
+            bookclerk_genres::Facet::Audience => Self::Audience,
+            bookclerk_genres::Facet::Form => Self::Form,
+            bookclerk_genres::Facet::Theme => Self::Theme,
+        }
+    }
+}
+
+/// The genre labels one source gave a work.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct StoreGenresJson {
+    /// The storefront plugin of the listing; absent for the work's own
+    /// metadata.
+    #[schema(example = "audible")]
+    plugin_key: Option<String>,
+    /// Each label path, its pieces joined with `" > "`.
+    #[schema(example = json!(["Science Fiction & Fantasy > Fantasy > Epic"]))]
+    labels: Vec<String>,
 }
 
 /// The signed-in caller's user (`users.id`); `None` for an operator token
@@ -812,6 +869,27 @@ fn detail_json(
             .collect(),
         state: state.map(state_json),
         can_edit_state,
+        genres: detail
+            .genres
+            .into_iter()
+            .filter_map(|g| {
+                let id = bookclerk_genres::ConceptId::parse(&g.id).ok()?;
+                let concept = bookclerk_genres::Vocabulary::bundled().concept(&id)?;
+                Some(WorkGenreJson {
+                    id: g.id,
+                    label: g.label,
+                    facet: concept.facet.into(),
+                })
+            })
+            .collect(),
+        store_genres: detail
+            .store_genres
+            .into_iter()
+            .map(|g| StoreGenresJson {
+                plugin_key: g.plugin_key,
+                labels: g.labels,
+            })
+            .collect(),
     }
 }
 
@@ -1401,12 +1479,47 @@ pub(crate) struct FacetValuesQuery {
 /// One value of a facet.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct FacetValueJson {
-    /// The value, as `value` of `GET /api/library/works` takes it.
+    /// The value, as `value` of `GET /api/library/works` takes it. For
+    /// `genre`, the vocabulary concept's name.
     #[schema(example = "Science Fiction")]
     value: String,
     /// How many held works have it.
     #[schema(example = 12)]
     works: u64,
+    /// For `genre`: the vocabulary concept's id.
+    #[schema(example = "science-fiction")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    /// For `genre`: the id of the concept one level up, absent for a root.
+    /// A work has every ancestor of its concepts, so a parent's count
+    /// includes its descendants'.
+    #[schema(example = json!(null))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    /// For `genre`: the vocabulary facet the concept belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<GenreFacetJson>,
+}
+
+/// The wire form of one facet value, with its genre concept when the
+/// facet is `genre` and the key names one.
+///
+/// # Arguments
+///
+/// * `facet` - The facet listed.
+/// * `value` - The value as the index lists it.
+fn facet_value_json(facet: WorkFacetParam, value: bookclerk_library::FacetValue) -> FacetValueJson {
+    let concept = (facet == WorkFacetParam::Genre)
+        .then(|| bookclerk_genres::ConceptId::parse(&value.key).ok())
+        .flatten()
+        .and_then(|id| bookclerk_genres::Vocabulary::bundled().concept(&id));
+    FacetValueJson {
+        value: value.value,
+        works: value.works,
+        id: concept.map(|c| c.id.as_str().to_string()),
+        parent: concept.and_then(|c| c.parent.as_ref().map(|p| p.as_str().to_string())),
+        group: concept.map(|c| c.facet.into()),
+    }
 }
 
 /// A page of `GET /api/library/works/facets/{facet}`.
@@ -1494,10 +1607,7 @@ pub(crate) async fn list_facet_values(
         values: page
             .values
             .into_iter()
-            .map(|v| FacetValueJson {
-                value: v.value,
-                works: v.works,
-            })
+            .map(|v| facet_value_json(facet, v))
             .collect(),
         next_cursor: page.next.as_deref().map(facet_cursor),
     }))

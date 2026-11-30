@@ -16,11 +16,14 @@ import {
   fetchTitleReviews,
   type AcquireStatus,
   type PurchaseHint,
+  type GenreFacet,
   type StoreEdition,
+  type StoreGenres,
   type TitleMeta,
   type TitleReview,
   type TitleReviewsSort,
   type TitleRequest,
+  type WorkGenre,
 } from "@/lib/api";
 import {
   attachWishlistCommerce,
@@ -152,13 +155,97 @@ function SeriesRow({
   );
 }
 
+/** Classes of one genre chip; the button form adds hover colors. */
+const GENRE_CHIP =
+  "inline-flex items-center rounded-md bg-ink/8 px-2 py-0.5 text-xs font-medium normal-case tracking-normal text-ink/75";
+
+/** One genre chip, a search button when `onSearch` is given. */
+function GenreChip({
+  label,
+  title,
+  onSearch,
+}: {
+  label: string;
+  title?: string;
+  onSearch?: (kind: TitleMetaSearchKind, value: string) => void;
+}) {
+  return onSearch ? (
+    <button
+      type="button"
+      title={title}
+      onClick={() => onSearch("genres", label)}
+      className={`${GENRE_CHIP} transition-colors hover:bg-teal/15 hover:text-teal-text`}
+    >
+      {label}
+    </button>
+  ) : (
+    <span title={title} className={GENRE_CHIP}>
+      {label}
+    </span>
+  );
+}
+
+/** Heading of a genre concept's facet, shown as the chip's tooltip. */
+const GENRE_FACET_NAMES: Record<GenreFacet, string> = {
+  genre: "Genre",
+  audience: "Audience",
+  form: "Form",
+  theme: "Theme",
+};
+
+/**
+ * The genres row: the library work's vocabulary concepts with each source's
+ * own labels behind "What the stores say", or the raw labels when the title
+ * has no concepts (a store title not in the library).
+ */
 function GenreTagsRow({
   raw,
+  concepts,
+  stores,
   onSearch,
 }: {
   raw: string | null | undefined;
+  concepts?: WorkGenre[];
+  stores?: StoreGenres[];
   onSearch?: (kind: TitleMetaSearchKind, value: string) => void;
 }) {
+  const said = (stores ?? []).filter((s) => s.labels.length > 0);
+  if (concepts && concepts.length > 0) {
+    return (
+      <MetaRow
+        label="Genres"
+        value={
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
+              {concepts.map((c) => (
+                <GenreChip
+                  key={c.id}
+                  label={c.label}
+                  title={GENRE_FACET_NAMES[c.facet]}
+                  onSearch={onSearch}
+                />
+              ))}
+            </div>
+            {said.length > 0 ? (
+              <details className="text-xs normal-case tracking-normal text-ink/70">
+                <summary className="cursor-pointer select-none">What the stores say</summary>
+                <ul className="mt-1 flex flex-col gap-0.5">
+                  {said.map((s, i) => (
+                    <li key={`${s.plugin_key ?? ""}-${i}`}>
+                      <span className="font-medium text-ink/80">
+                        {s.plugin_key ?? "Book metadata"}:
+                      </span>{" "}
+                      {s.labels.join("; ")}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </div>
+        }
+      />
+    );
+  }
   const genres = splitGenres(raw);
   if (genres.length === 0) return null;
   return (
@@ -166,25 +253,9 @@ function GenreTagsRow({
       label="Genres"
       value={
         <div className="flex flex-wrap gap-1.5">
-          {genres.map((genre) =>
-            onSearch ? (
-              <button
-                key={genre}
-                type="button"
-                onClick={() => onSearch("genres", genre)}
-                className="inline-flex items-center rounded-md bg-ink/8 px-2 py-0.5 text-xs font-medium normal-case tracking-normal text-ink/75 transition-colors hover:bg-teal/15 hover:text-teal-text"
-              >
-                {genre}
-              </button>
-            ) : (
-              <span
-                key={genre}
-                className="inline-flex items-center rounded-md bg-ink/8 px-2 py-0.5 text-xs font-medium normal-case tracking-normal text-ink/75"
-              >
-                {genre}
-              </span>
-            ),
-          )}
+          {genres.map((genre) => (
+            <GenreChip key={genre} label={genre} onSearch={onSearch} />
+          ))}
         </div>
       }
     />
@@ -221,6 +292,8 @@ function mergeLibraryWork(detail: TitleDetail, work: TitleDetail): TitleDetail {
     length_minutes: detail.length_minutes ?? work.length_minutes,
     published_at: detail.published_at ?? work.published_at,
     tags: detail.tags ?? work.tags,
+    genre_concepts: detail.genre_concepts?.length ? detail.genre_concepts : work.genre_concepts,
+    store_genres: detail.store_genres?.length ? detail.store_genres : work.store_genres,
     language: detail.language ?? work.language,
     is_abridged: detail.is_abridged ?? work.is_abridged,
     rating_overall: detail.rating_overall ?? work.rating_overall,
@@ -973,7 +1046,12 @@ export function TitleDetailModal({
                         : "Unabridged"
                   }
                 />
-                <GenreTagsRow raw={detail.categories} onSearch={onMetaSearch} />
+                <GenreTagsRow
+                  raw={detail.categories}
+                  concepts={detail.genre_concepts}
+                  stores={detail.store_genres}
+                  onSearch={onMetaSearch}
+                />
                 <MetaRow label="Tags" value={detail.tags} />
                 <MetaRow label="Language" value={detail.language} />
                 <MetaRow label="Kind" value={detail.content_kind} />

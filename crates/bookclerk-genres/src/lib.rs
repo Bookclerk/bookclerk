@@ -19,6 +19,7 @@
 
 mod matcher;
 mod normalize;
+mod record;
 mod vocabulary;
 
 pub use matcher::{LabelPiece, MatchKind, PathMatch, PieceOutcome};
