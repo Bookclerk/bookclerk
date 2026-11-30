@@ -80,6 +80,7 @@ pub fn bound_host_files(files: HostValues) -> HostValues {
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
 

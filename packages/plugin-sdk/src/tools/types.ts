@@ -75,6 +75,8 @@ interface EnvProperty {
   type: string;
   /** Doc line rendered above the property. */
   doc: string;
+  /** Whether the binding may be absent (rendered as an optional property). */
+  optional?: boolean;
 }
 
 /**
@@ -196,14 +198,16 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
     props.push({
       name: "HOST_ENV",
       type: `Partial<Record<${names.map((n) => JSON.stringify(n)).join(" | ") || "string"}, string>>`,
-      doc: "`[capabilities.host_env]` values the operator set as `BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent.",
+      doc: "`[capabilities.host_env]` values the operator set as `BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent, and so is the binding when none is set.",
+      optional: true,
     });
   }
   if (m.capabilities?.host_files) {
     props.push({
       name: "HOST_FILES",
       type: "Record<string, string>",
-      doc: "`[capabilities.host_files]` file contents the host read, keyed `~/<path>`; unreadable or unapproved files are absent.",
+      doc: "`[capabilities.host_files]` file contents the host read, keyed `~/<path>`; unreadable or unapproved files are absent, and so is the binding when none was read.",
+      optional: true,
     });
   }
   if ((m.events?.producers?.length ?? 0) > 0) {
@@ -348,7 +352,7 @@ export function renderEnvTypes(m: Manifest): string {
   lines.push("export interface Env extends BookclerkEnv {");
   for (const p of props) {
     lines.push(`  /** ${p.doc} */`);
-    lines.push(`  ${propertyKey(p.name)}: ${p.type};`);
+    lines.push(`  ${propertyKey(p.name)}${p.optional === true ? "?" : ""}: ${p.type};`);
   }
   lines.push("}");
   lines.push("");

@@ -3117,18 +3117,20 @@ def env_properties_for(m: dict[str, Any]) -> list[tuple[str, str, str]]:
         props.append(
             (
                 "HOST_ENV",
-                "dict[str, str]",
+                "dict[str, str] | None",
                 "`[capabilities.host_env]` values the operator set as "
-                "`BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent.",
+                "`BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent, "
+                "and the binding is `None` when none is set.",
             )
         )
     if isinstance(caps.get("host_files"), dict):
         props.append(
             (
                 "HOST_FILES",
-                "dict[str, str]",
+                "dict[str, str] | None",
                 "`[capabilities.host_files]` file contents the host read, keyed `~/<path>`; "
-                "unreadable or unapproved files are absent.",
+                "unreadable or unapproved files are absent, and the binding is `None` when "
+                "none was read.",
             )
         )
     producers = (m.get("events") or {}).get("producers") or []
