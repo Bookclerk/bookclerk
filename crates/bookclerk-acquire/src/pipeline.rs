@@ -518,14 +518,17 @@ struct CopyTarget {
 ///
 /// * `copies` - The copy targets of the acquire, main output first.
 /// * `req` - The fill's request.
+/// * `outcomes` - The fill's outcome on each destination: one whose
+///   audio was not stored gets no PDF either.
 ///
 /// # Returns
 ///
 /// `None` for a request that writes every destination, or when none of
-/// the ones it writes keeps the PDF.
+/// the ones it stored keeps the PDF.
 fn filled_pdf_destinations(
     copies: &[CopyTarget],
     req: &AcquireRequest,
+    outcomes: &[CopyOutcome],
 ) -> Option<AcquireDestinations> {
     let only = req
         .write_destinations
@@ -536,7 +539,12 @@ fn filled_pdf_destinations(
     for target in copies {
         multi_destination.get_or_insert(target.destinations.multi_destination);
         for dest in &target.destinations.items {
+            let stored = outcomes.iter().any(|outcome| {
+                outcome.destination == dest.id
+                    && matches!(outcome.result, CopyResult::Stored { .. })
+            });
             if dest.options.download_pdf
+                && stored
                 && only.contains(&dest.id)
                 && items.iter().all(|item| item.id != dest.id)
             {
@@ -912,7 +920,7 @@ async fn acquire_book_recorded(
             // named by the copy it took, so an extra copy's PDF lands in
             // that copy's folder.
             let pdf_destinations = filled_from_stored
-                .then(|| filled_pdf_destinations(copies, &req))
+                .then(|| filled_pdf_destinations(copies, &req, &result.copies))
                 .flatten();
             if let Some(pdf) = pdf_destinations.as_ref() {
                 let pdf_req = request_for_destination(&req, pdf.primary_destination());
@@ -9236,6 +9244,48 @@ mod tests {
             written.len(),
             1,
             "a destination taking every copy is synced"
+        );
+    }
+
+    #[test]
+    fn a_fill_resumes_the_pdf_only_where_it_stored_the_audio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), Arc::default());
+        let mut phone = title_named_destinations(&tmp.path().join("phone"), Arc::default())
+            .items
+            .remove(0);
+        phone.id = DestinationId::new("phone").unwrap();
+        destinations.items.push(phone);
+        for item in &mut destinations.items {
+            item.options.download_pdf = true;
+        }
+        let ids: Vec<DestinationId> = destinations.items.iter().map(|d| d.id.clone()).collect();
+        let copies = vec![CopyTarget {
+            copy: output_copy("original:original"),
+            destinations,
+        }];
+        let mut req = edition_req(tmp.path(), "job-1".into(), "B00PART", "user-1");
+        req.write_destinations = Some(ids.clone());
+        let outcomes = vec![
+            CopyOutcome {
+                destination: ids[0].clone(),
+                result: CopyResult::Stored {
+                    key: "Book/Book.m4b".into(),
+                },
+            },
+            CopyOutcome {
+                destination: ids[1].clone(),
+                result: CopyResult::Failed {
+                    error: "offline".into(),
+                },
+            },
+        ];
+        let pdf = filled_pdf_destinations(&copies, &req, &outcomes).unwrap();
+        let written: Vec<&DestinationId> = pdf.items.iter().map(|d| &d.id).collect();
+        assert_eq!(written, vec![&ids[0]], "the failed destination gets no PDF");
+        assert!(
+            filled_pdf_destinations(&copies, &req, &outcomes[1..]).is_none(),
+            "nothing stored, nothing resumed"
         );
     }
 
