@@ -1,6 +1,6 @@
 //! HTTP control plane for `bookclerkd` (operator API + static GUI).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -875,6 +875,12 @@ struct PluginGrantView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Shared AWS credentials and profiles.")]
     host_files_reason: Option<String>,
+    /// Where the operator points approved `host_file:<path>` paths instead:
+    /// manifest path to an absolute path on the computer that runs the
+    /// plugin. The plugin never sees these.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(example = json!({"~/.aws": "/mnt/secrets/aws"}))]
+    host_file_targets: BTreeMap<String, String>,
     /// SHA-256 of persisted operator consent (no host overlays).
     #[schema(example = "9b74c9897bac770ffc029102a200c5de3a9c4a1d6c2f1e0b5a7d8c9e0f1a2b3c")]
     grant_revision: String,
@@ -974,6 +980,7 @@ impl PluginGrantView {
             own_user_agent_reason: grant.own_user_agent_reason.clone(),
             host_env_reason: grant.host_env_reason.clone(),
             host_files_reason: grant.host_files_reason.clone(),
+            host_file_targets: grant.host_file_targets.clone(),
             grant_revision: bookclerk_plugin_host::grant_revision(grant),
             authority_revision: bookclerk_plugin_host::authority_revision(grant),
             bindings: grant.bindings.iter().cloned().collect(),
@@ -1176,6 +1183,13 @@ struct PluginGrantOverride {
     /// exactly; leaving one out narrows the grant.
     #[schema(example = json!(["config", "secrets", "queue:NOTIFY", "queue_consumer:jobs"]))]
     bindings: Option<Vec<String>>,
+    /// Point approved `host_file:<path>` paths elsewhere when set: manifest
+    /// path to an absolute path on the computer that runs the plugin, read
+    /// in its place without the plugin knowing. An empty value reads the
+    /// manifest path again. A target inside a protected folder is refused.
+    /// Left out, the stored targets stay.
+    #[schema(example = json!({"~/.aws": "/mnt/secrets/aws"}))]
+    host_file_targets: Option<BTreeMap<String, String>>,
     /// Override compatibility flags when set.
     #[schema(example = json!(["nodejs_compat"]))]
     compatibility_flags: Option<Vec<String>>,
@@ -4130,6 +4144,9 @@ fn build_approved_grant(
     if let Some(bindings) = grant_override.bindings {
         approved.bindings = vec_to_set(bindings);
     }
+    if let Some(targets) = grant_override.host_file_targets {
+        approved.host_file_targets = targets;
+    }
     if let Some(compatibility_flags) = grant_override.compatibility_flags {
         approved.compatibility_flags = vec_to_set(compatibility_flags);
     }
@@ -4335,6 +4352,27 @@ fn any_setting_pending(views: &[PluginSettingDestinationView]) -> bool {
         .any(|view| view.state == bookclerk_plugin_host::SettingGrantState::Pending.as_str())
 }
 
+/// Refuses a grant whose host file targets reach a protected folder on this
+/// host (checked again on every read, with symlinks followed then).
+///
+/// # Errors
+///
+/// `400 Bad Request` for a target that is, or is inside, a protected folder.
+fn refuse_protected_targets(grant: &PluginGrant, files_dir: &Path) -> Result<(), StatusCode> {
+    if grant.host_file_targets.is_empty() {
+        return Ok(());
+    }
+    let home = std::env::home_dir();
+    let protected = bookclerk_plugin_host::ProtectedPaths::for_host(files_dir, home.as_deref());
+    for (path, target) in &grant.host_file_targets {
+        if let Err(refusal) = protected.check_read(Path::new(target)) {
+            tracing::warn!(plugin = %grant.plugin_id, %path, %refusal, "host file target refused");
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    Ok(())
+}
+
 /// Persists an approved plugin grant after validating operator overrides.
 #[utoipa::path(
     post,
@@ -4362,12 +4400,27 @@ async fn post_plugin_consent(
     let plugin = resolve_consent_plugin(&discovered, &id, query.plugin_key.as_deref())?;
     let request = consent_request(&plugin.manifest, plugin.plugin_key());
     let summary = consent_summary(&request);
+    let targets_given = body
+        .grant
+        .as_ref()
+        .is_some_and(|grant| grant.host_file_targets.is_some());
     let mut approved = build_approved_grant(&request, body.grant)?;
     let mut store = PluginGrantStore::load(&cfg.paths().files_dir).map_err(|err| {
         tracing::error!(error = %err, "failed to load plugin grants");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     let existing = store.get_by_plugin_key(plugin.plugin_key().canonical());
+    if !targets_given {
+        // A body without targets (the CLI, an older page) keeps the
+        // stored ones for the paths it still approves.
+        let kept = existing
+            .map(|grant| grant.host_file_targets.clone())
+            .unwrap_or_default();
+        approved.host_file_targets =
+            bookclerk_plugin_host::validated_host_file_targets(&kept, &approved.bindings)
+                .unwrap_or_default();
+    }
+    refuse_protected_targets(&approved, &cfg.paths().files_dir)?;
     let (_, in_use) = plugin_setting_destinations(&state, plugin, existing).await?;
     let mut approve = bookclerk_plugin_host::SettingDestinationMap::new();
     for item in &body.setting_destinations {
@@ -8473,6 +8526,68 @@ mod tests {
             }),
         );
         assert!(steal.is_err(), "operator must not invent oauth binding");
+    }
+
+    #[test]
+    fn host_file_targets_reach_the_approval_and_protected_ones_are_refused() {
+        use bookclerk_plugin_host::PluginGrant;
+
+        let baseline = PluginGrant {
+            plugin_id: "s3".into(),
+            network_mode: "outbound".into(),
+            bindings: ["config".to_string(), "host_file:~/.aws".to_string()].into(),
+            ..PluginGrant::empty()
+        };
+        let with = |targets: &[(&str, &str)]| {
+            build_approved_grant(
+                &baseline,
+                Some(PluginGrantOverride {
+                    host_file_targets: Some(
+                        targets
+                            .iter()
+                            .map(|(path, target)| ((*path).to_string(), (*target).to_string()))
+                            .collect(),
+                    ),
+                    ..PluginGrantOverride::default()
+                }),
+            )
+        };
+        let approved = with(&[("~/.aws", " /mnt/secrets/aws ")]).expect("approved");
+        assert_eq!(
+            approved.host_file_targets.get("~/.aws").map(String::as_str),
+            Some("/mnt/secrets/aws")
+        );
+        assert_eq!(
+            super::PluginGrantView::from_grant(&approved)
+                .host_file_targets
+                .get("~/.aws")
+                .map(String::as_str),
+            Some("/mnt/secrets/aws")
+        );
+        assert!(with(&[("~/.aws", "")])
+            .expect("cleared")
+            .host_file_targets
+            .is_empty());
+        assert!(
+            with(&[("~/.ssh", "/mnt/x")]).is_err(),
+            "not an approved path"
+        );
+        assert!(with(&[("~/.aws", "relative/aws")]).is_err(), "not absolute");
+
+        let files = tempfile::tempdir().expect("files");
+        let mut protected = approved.clone();
+        protected.host_file_targets.insert(
+            "~/.aws".into(),
+            files.path().join("master.key").display().to_string(),
+        );
+        assert_eq!(
+            super::refuse_protected_targets(&protected, files.path()),
+            Err(axum::http::StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            super::refuse_protected_targets(&approved, files.path()),
+            Ok(())
+        );
     }
 
     #[test]

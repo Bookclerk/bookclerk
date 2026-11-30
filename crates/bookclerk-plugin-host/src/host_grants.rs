@@ -16,6 +16,10 @@
 //!   the regular UTF-8 files directly inside it, each checked the same way;
 //!   subfolders, unreadable, non-UTF-8 and oversized files are left out.
 //!   Nothing is ever written.
+//! - a path the operator pointed elsewhere on the consent form
+//!   ([`PluginGrant::host_file_targets`]) is read from that target instead,
+//!   with the same checks, and still keyed by the manifest path, so the
+//!   plugin can't tell.
 //!
 //! The guest never gets an environment variable or a file handle, only the
 //! two maps on `open`. Values are registered for log redaction before they
@@ -44,8 +48,9 @@ pub struct HostGrants {
     /// Approved names the manifest still declares.
     env_names: Vec<String>,
     /// Approved `[capabilities.host_files]` paths the manifest still
-    /// declares, as written there.
-    file_paths: Vec<String>,
+    /// declares, as written there, each with the operator's target when
+    /// the consent form points it elsewhere.
+    file_paths: Vec<(String, Option<PathBuf>)>,
     /// The host user's home folder; `None` when it cannot be found, which
     /// leaves `~/` paths unread.
     home: Option<PathBuf>,
@@ -100,9 +105,13 @@ impl HostGrants {
             .into_iter()
             .filter(|name| declared.host_env.contains(name))
             .collect();
-        let file_paths: Vec<String> = granted_host_files(grant)
+        let file_paths: Vec<(String, Option<PathBuf>)> = granted_host_files(grant)
             .into_iter()
             .filter(|path| declared.host_files.contains(path))
+            .map(|path| {
+                let target = grant.host_file_targets.get(&path).map(PathBuf::from);
+                (path, target)
+            })
             .collect();
         if env_names.is_empty() && file_paths.is_empty() {
             return None;
@@ -166,7 +175,8 @@ impl HostGrants {
 ///
 /// # Arguments
 ///
-/// * `paths` - Validated `[capabilities.host_files]` paths.
+/// * `paths` - Validated `[capabilities.host_files]` paths, each with the
+///   operator's target, which is read in its place.
 /// * `home` - The folder `~` stands for, if known.
 /// * `protected` - The folders no read may reach.
 ///
@@ -179,13 +189,15 @@ impl HostGrants {
 /// [`bound_host_files`], and a file over the per-file cap is never read
 /// whole.
 fn read_host_files(
-    paths: &[String],
+    paths: &[(String, Option<PathBuf>)],
     home: Option<&Path>,
     protected: &ProtectedPaths,
 ) -> HostValues {
     let mut out = HostValues::new();
-    for key in paths {
-        let Some(path) = HostPath::parse(key).and_then(|parsed| resolve_host_path(&parsed, home))
+    for (key, target) in paths {
+        let Some(path) = target
+            .clone()
+            .or_else(|| HostPath::parse(key).and_then(|parsed| resolve_host_path(&parsed, home)))
         else {
             continue;
         };
@@ -398,6 +410,44 @@ reason = "Credentials."
         want.sort();
         assert_eq!(files.keys().cloned().collect::<Vec<_>>(), want);
         assert_eq!(files[&drive_key], "drive key");
+    }
+
+    #[test]
+    fn a_targeted_path_is_read_from_the_target_under_the_manifest_name() {
+        let home = tempfile::tempdir().expect("home");
+        let files_dir = tempfile::tempdir().expect("files");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        std::fs::create_dir_all(home.path().join(".aws")).expect("aws");
+        std::fs::write(home.path().join(".aws/config"), "home copy").expect("home");
+        std::fs::write(elsewhere.path().join("config"), "operator copy").expect("target");
+        let m = manifest();
+        let mut grant = consent_request_alias(&m);
+        grant
+            .host_file_targets
+            .insert("~/.aws".into(), elsewhere.path().display().to_string());
+        let read = |grant: &PluginGrant| {
+            HostGrants::granted_with_home(
+                &m,
+                grant,
+                files_dir.path(),
+                Some(home.path().to_path_buf()),
+            )
+            .expect("granted")
+            .read_with(|_| None)
+            .1
+        };
+        let files = read(&grant);
+        assert_eq!(
+            files.get("~/.aws/config").map(String::as_str),
+            Some("operator copy")
+        );
+        // A target in a protected folder reads nothing.
+        std::fs::write(files_dir.path().join("master.key"), "k").expect("master");
+        grant.host_file_targets.insert(
+            "~/.aws".into(),
+            files_dir.path().join("master.key").display().to_string(),
+        );
+        assert!(read(&grant).is_empty());
     }
 
     #[test]

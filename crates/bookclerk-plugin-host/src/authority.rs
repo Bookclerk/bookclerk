@@ -565,6 +565,15 @@ fn hash_grant(kind: &[u8], grant: &PluginGrant) -> String {
     // refusal keeps none, and both hash no approved host; the refused set
     // tells them apart, so refusing every host still fences running
     // sessions. It is empty on every grant from before the permission.
+    if !grant.host_file_targets.is_empty() {
+        hasher.update(b"\nhost_file_targets\n");
+        for (path, target) in &grant.host_file_targets {
+            hasher.update(path.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(target.as_bytes());
+            hasher.update(b";");
+        }
+    }
     if !grant.own_user_agent_refused_hosts.is_empty() {
         hasher.update(b"\nown_user_agent_refused\n");
         for host in &grant.own_user_agent_refused_hosts {

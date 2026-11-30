@@ -82,8 +82,15 @@ approved folder can reach one. Path settings the host hands a plugin,
 such as the local destination's output root, go through the same check
 and may also not hold a protected folder.
 
-An operator who wants a requested path to read somewhere else links it
-there; the link is judged where it points.
+An operator who wants a requested path read from somewhere else points
+it there on the consent form, typing an absolute path or, in the desktop
+window, choosing one with the system's own file or folder picker. The
+target is part of the grant, so changing it changes the grant's revision.
+The plugin still sees the value under the path its manifest wrote and
+never learns the target. The target is checked against the protected
+folders when it is approved and again on every read, the same as any
+path. A library's owner grants its joined branches no targets; each
+install points its own.
 
 ### 5. Fresh on every open, redacted in logs
 

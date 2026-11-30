@@ -259,6 +259,68 @@ pub fn granted_host_files(grant: &PluginGrant) -> Vec<String> {
         .collect()
 }
 
+/// Longest operator target for a host file path, in bytes.
+pub const MAX_HOST_FILE_TARGET_LEN: usize = 1024;
+
+/// The targets in `targets` whose manifest path `bindings` still approves.
+fn targets_of_approved(
+    targets: &BTreeMap<String, String>,
+    bindings: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    targets
+        .iter()
+        .filter(|(path, _)| bindings.contains(&host_file_grant(path)))
+        .map(|(path, target)| (path.clone(), target.clone()))
+        .collect()
+}
+
+/// Checks the operator's host file targets against the approved bindings.
+///
+/// # Arguments
+///
+/// * `targets` - Manifest path to operator target, as submitted.
+/// * `bindings` - The approved bindings.
+///
+/// # Returns
+///
+/// The targets, trimmed, with empty ones dropped.
+///
+/// # Errors
+///
+/// Returns an error for a target whose path is not an approved
+/// `host_file:` binding, or one that is not an absolute path of at most
+/// [`MAX_HOST_FILE_TARGET_LEN`] bytes free of control characters. The
+/// protected folders are checked by the caller, which knows the host's
+/// files directory, and again on every read.
+pub fn validated_host_file_targets(
+    targets: &BTreeMap<String, String>,
+    bindings: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for (path, target) in targets {
+        let target = target.trim();
+        if target.is_empty() {
+            continue;
+        }
+        if !bindings.contains(&host_file_grant(path)) {
+            return Err(PluginError::message(format!(
+                "host file target for `{path}`, which is not an approved host file"
+            )));
+        }
+        if target.len() > MAX_HOST_FILE_TARGET_LEN
+            || target.chars().any(char::is_control)
+            || !Path::new(target).is_absolute()
+        {
+            return Err(PluginError::message(format!(
+                "host file target for `{path}` must be an absolute path of at most \
+                 {MAX_HOST_FILE_TARGET_LEN} bytes"
+            )));
+        }
+        out.insert(path.clone(), target.to_string());
+    }
+    Ok(out)
+}
+
 /// Grant token for running models of `task` through the `AI` binding.
 #[must_use]
 pub fn ai_task_grant(task: bookclerk_plugin_sdk::AiTask) -> String {
@@ -599,6 +661,17 @@ pub struct PluginGrant {
     /// consent form. Display only; it grants nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_files_reason: Option<String>,
+    /// Where the operator points approved `[capabilities.host_files]` paths
+    /// instead: manifest path (as `host_file:<path>` names it) to an
+    /// absolute path on the computer that runs the plugin.
+    ///
+    /// The plugin never sees the target; its values stay keyed by the
+    /// manifest path. Only approved paths keep a target, every target is
+    /// checked against the protected folders when it is approved and again
+    /// on every read, and a path without one is read where the manifest
+    /// says. Part of both revisions, so a new target reopens the plugin.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub host_file_targets: BTreeMap<String, String>,
     /// Declared own-agent hosts the operator reviewed and left unticked.
     ///
     /// They are not pending (the operator answered), and they grant nothing.
@@ -746,6 +819,7 @@ impl PluginGrant {
             own_user_agent_reason: None,
             host_env_reason: None,
             host_files_reason: None,
+            host_file_targets: BTreeMap::new(),
             own_user_agent_refused_hosts: BTreeSet::new(),
             declared_own_user_agent_hosts: None,
             bindings: BTreeSet::new(),
@@ -1326,6 +1400,7 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         own_user_agent_reason,
         host_env_reason,
         host_files_reason,
+        host_file_targets: BTreeMap::new(),
         own_user_agent_refused_hosts: BTreeSet::new(),
         bindings,
         compatibility_flags: flags,
@@ -2334,6 +2409,10 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
         own_user_agent_reason: requested.own_user_agent_reason.clone(),
         host_env_reason: requested.host_env_reason.clone(),
         host_files_reason: requested.host_files_reason.clone(),
+        host_file_targets: targets_of_approved(
+            &existing.host_file_targets,
+            &intersect_structural(&existing.bindings, &requested.bindings),
+        ),
         own_user_agent_refused_hosts: existing.own_user_agent_refused_hosts.clone(),
         declared_own_user_agent_hosts: Some(requested.approved_own_user_agent_hosts()),
         bindings: intersect_structural(&existing.bindings, &requested.bindings),
@@ -2566,6 +2645,7 @@ pub fn validate_approved_grant(
         .map(|f| f.trim().to_string())
         .filter(|f| !f.is_empty())
         .collect();
+    let host_file_targets = validated_host_file_targets(&approved.host_file_targets, &bindings)?;
     let cpu_ms = approved
         .cpu_ms
         .or(baseline.cpu_ms)
@@ -2636,6 +2716,7 @@ pub fn validate_approved_grant(
         own_user_agent_reason: baseline.own_user_agent_reason.clone(),
         host_env_reason: baseline.host_env_reason.clone(),
         host_files_reason: baseline.host_files_reason.clone(),
+        host_file_targets,
         declared_own_user_agent_hosts: None,
         bindings,
         compatibility_flags,
@@ -3905,6 +3986,35 @@ mode = "deny"
         with_job.jobs.insert("stream_copy".into());
         assert_ne!(grant_revision(&base), grant_revision(&with_job));
         assert_ne!(grant_revision(&with_consumer), grant_revision(&with_job));
+    }
+
+    #[test]
+    fn host_file_targets_follow_the_approval_and_change_the_revisions() {
+        let mut requested = sample_grant(&[], &["config", "host_file:~/.aws"], &[]);
+        let mut approved = requested.clone();
+        approved
+            .host_file_targets
+            .insert("~/.aws".into(), "/mnt/secrets/aws".into());
+        let approved = validate_approved_grant(&approved, &requested).expect("valid");
+        assert_eq!(approved.host_file_targets.len(), 1);
+        let untargeted = PluginGrant {
+            host_file_targets: BTreeMap::new(),
+            ..approved.clone()
+        };
+        assert_ne!(grant_revision(&approved), grant_revision(&untargeted));
+        assert_ne!(
+            crate::authority::authority_revision(&approved),
+            crate::authority::authority_revision(&untargeted)
+        );
+        assert_eq!(
+            effective_grant(&approved, &requested).host_file_targets,
+            approved.host_file_targets
+        );
+        // A newer manifest that no longer asks for the path drops its target.
+        requested.bindings.remove("host_file:~/.aws");
+        assert!(effective_grant(&approved, &requested)
+            .host_file_targets
+            .is_empty());
     }
 
     #[test]

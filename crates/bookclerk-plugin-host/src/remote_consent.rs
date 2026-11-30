@@ -26,7 +26,7 @@
 //! Every comparison is strict: an unparsable grant, an unknown network
 //! mode, or a missing field reads as wider, never narrower.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::consent::{
     consumers_cover, effective_cpu_rate_percent, effective_disk_mib, effective_extra_processes,
@@ -408,6 +408,9 @@ pub fn narrow_remote_grant(requested: &PluginGrant, consent: &PluginGrant) -> Pl
         own_user_agent_reason: requested.own_user_agent_reason.clone(),
         host_env_reason: requested.host_env_reason.clone(),
         host_files_reason: requested.host_files_reason.clone(),
+        // Targets name folders on the owner's computer, not this one: here
+        // each path is read where the manifest says.
+        host_file_targets: BTreeMap::new(),
         own_user_agent_refused_hosts: consent.own_user_agent_refused_hosts.clone(),
         declared_own_user_agent_hosts: requested.own_user_agent_hosts.clone(),
         bindings: both(&requested.bindings, &consent.bindings),

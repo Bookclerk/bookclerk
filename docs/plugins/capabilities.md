@@ -386,6 +386,14 @@ reason = "Shared AWS credentials and profiles."
   consent form shows every name with the variable it comes from, every
   path, and the reasons. The operator approves or clears each one. The
   consent tokens are `host_env:<NAME>` and `host_file:<path>`.
+- The operator may **point a requested path elsewhere**: under each
+  approved path the consent form has a "Read from" field for an absolute
+  path on the host, and the desktop window adds "Choose file…" and
+  "Choose folder…" buttons that open the system's own picker. The plugin
+  still reads the value under the path its manifest wrote and never sees
+  where it came from. A target inside a protected folder is refused when
+  approved and skipped on every read. Leaving the field empty reads the
+  manifest's path.
 - The host reads the values again each time it opens the plugin. A
   changed value (a rotated key in a granted file) reopens the plugin with
   the new one, and a revoked grant removes it.
