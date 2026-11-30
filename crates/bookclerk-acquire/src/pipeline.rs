@@ -8108,14 +8108,18 @@ mod tests {
         assert_eq!(again.store_fetches, 0);
         assert_eq!(records(&third_root), 1, "the record was filled");
 
-        // The record is still recorded on the holders but gone from their
-        // storage: a copy without it does not fill a fourth destination
-        // that wants it, so the store is asked.
-        for root in [tmp.path().join("second"), third_root.clone()] {
-            for path in walk(&root) {
-                if path.to_string_lossy().ends_with(".metadata.json") {
-                    std::fs::remove_file(path).unwrap();
-                }
+        // The record is still recorded on the holders but gone from the
+        // second's storage and empty on the third's: a copy without it does
+        // not fill a fourth destination that wants it, so the store is
+        // asked.
+        for path in walk(&tmp.path().join("second")) {
+            if path.to_string_lossy().ends_with(".metadata.json") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        for path in walk(&third_root) {
+            if path.to_string_lossy().ends_with(".metadata.json") {
+                std::fs::write(path, b"").unwrap();
             }
         }
         let fourth_root = tmp.path().join("fourth");

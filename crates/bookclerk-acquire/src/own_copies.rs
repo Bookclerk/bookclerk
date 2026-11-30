@@ -135,8 +135,11 @@ impl LibraryCopies for OwnCopies {
             if listed.is_empty() {
                 continue;
             }
-            let with_record = files.iter().any(|file| {
+            // An empty record is not taken from a copy, so it does not
+            // count as one.
+            let with_record = listed.iter().any(|file| {
                 file.role == FileRole::Sidecar
+                    && file.size > 0
                     && crate::library_copies::is_catalog_record(&file.name)
             });
             let copy = OwnCopy {
