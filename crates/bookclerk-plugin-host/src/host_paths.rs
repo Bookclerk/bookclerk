@@ -58,7 +58,7 @@ const PROTECTED_FILES_DIR_ENTRIES: &[&str] = &[
 
 /// Bookclerk's state where the configuration actually keeps it: the
 /// configuration file, the database with its SQLite sidecars, the search
-/// index and the log folder, which [`PROTECTED_FILES_DIR_ENTRIES`] covers
+/// index and the log folder, which `PROTECTED_FILES_DIR_ENTRIES` covers
 /// only under their default names.
 ///
 /// # Arguments
