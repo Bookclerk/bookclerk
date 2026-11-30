@@ -49,18 +49,18 @@ export function SampleButton({
   const mine = sampleState.target?.key === sampleKey;
   const status = mine ? sampleState.status : "ready";
   const queryRef = useRef(query);
-  const mineRef = useRef(mine);
-  // The latest title and state, for the lookup and the fallback. Declared
-  // before the lookup effect, so it runs first.
+  // The latest title, for the lookup and the fallback. Declared before the
+  // lookup effect, so it runs first.
   useEffect(() => {
     queryRef.current = query;
-    mineRef.current = mine;
   });
 
-  // Looks the sample up when the title's sources change; this title's
-  // sample in the bar carries on.
+  // Looks the sample up when the title's sources change, and again when
+  // this title's sample leaves the bar (stopped, or the book started), so
+  // details opened while it played still offer it afterwards. While it is
+  // in the bar it carries on, and nothing is looked up.
   useEffect(() => {
-    if (mineRef.current) return;
+    if (mine) return;
     let live = true;
     findSample(editionId, queryRef.current)
       .then((sample) => {
@@ -74,7 +74,7 @@ export function SampleButton({
     return () => {
       live = false;
     };
-  }, [sourceKey, editionId]);
+  }, [sourceKey, editionId, mine]);
 
   const sample = found && found.key === sourceKey ? found.sample : null;
   // Nothing to offer, and nothing of this title's in the bar: no control.
