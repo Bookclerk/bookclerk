@@ -461,14 +461,14 @@ class ScenarioTests(unittest.TestCase):
         self.assertFalse(p.selected("e2e"))
 
     def test_single_optional_plugin(self) -> None:
-        p = plan("crates/bookclerk-plugins/optional/destination-r2/src/plugin.rs")
-        self.assertEqual(p.test_packages(), ["bookclerk-plugin-destination-r2"])
-        self.assertEqual(p.params("e2e")["scope"], ["r2"])
+        p = plan("crates/bookclerk-plugins/optional/database-d1/src/lib.rs")
+        self.assertEqual(p.test_packages(), ["bookclerk-plugin-database-d1"])
+        self.assertEqual(p.params("e2e")["scope"], ["d1"])
         build = next(x for x in p.prereqs("e2e") if x["kind"] == "build")
-        self.assertIn("bookclerk-plugin-destination-r2", build["packages"])
+        self.assertIn("bookclerk-plugin-database-d1", build["packages"])
         self.assertNotIn("bookclerk-plugin-source-audible", build["packages"])
         stage = next(x for x in p.prereqs("e2e") if x["kind"] == "stage_plugins")
-        self.assertEqual(stage["plugins"], ["r2"])
+        self.assertEqual(stage["plugins"], ["d1"])
         self.assertFalse(p.selected("release"))
         self.assertFalse(p.selected("postgres"))
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
@@ -476,12 +476,12 @@ class ScenarioTests(unittest.TestCase):
             e2e_cmd.argv,
             ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier"],
         )
-        self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "r2")
+        self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "d1")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")
         stage_cmd = [c.argv for key, c in planned_commands(artifact(p), "e2e", CTX) if key.startswith("stage_plugins")]
         self.assertEqual(
             stage_cmd,
-            [["cargo", "stage-plugins", "--skip-build", "--dest", "/tmp/x/art", "--plugin", "r2"]],
+            [["cargo", "stage-plugins", "--skip-build", "--dest", "/tmp/x/art", "--plugin", "d1"]],
         )
 
     def test_test_only_file_selects_owner_only(self) -> None:

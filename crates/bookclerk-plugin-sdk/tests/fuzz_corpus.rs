@@ -19,6 +19,10 @@ mod oracle;
 #[path = "../../../fuzz/oracles/download_resume.rs"]
 mod resume_oracle;
 
+/// The `html_parse` oracle, shared with its fuzz target.
+#[path = "../../../fuzz/oracles/html_parse.rs"]
+mod html_oracle;
+
 /// Regular files directly under `fuzz/corpus/<target>/`, canonicalized and
 /// confined to that directory.
 // Test helper: a missing corpus is a failed test, not a handled error.
@@ -95,5 +99,66 @@ fn fuzz_corpus_download_resume_keeps_every_invariant() {
             _ => true,
         };
         assert!(matches, "{stem}: {step:?}");
+    }
+}
+
+/// Every `html_parse` seed (the store pages the TypeScript and Python SDKs
+/// replay too) holds the reader's oracle.
+#[test]
+fn fuzz_corpus_html_parse_holds_the_oracle() {
+    let files = corpus_files("html_parse");
+    assert!(files.len() >= 10, "the html_parse corpus is present");
+    for path in files {
+        let data = std::fs::read(&path).expect("read");
+        html_oracle::check(&data);
+    }
+}
+
+/// The reader gives the trees, matches and selector errors the shared
+/// vectors pin, as the TypeScript and Python SDKs do.
+#[test]
+fn html_reader_matches_the_shared_vectors() {
+    use bookclerk_plugin_sdk::html::{parse_html, parse_selector};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/plugin-sdk/scripts/fixtures/html-select-vectors.json");
+    let text = std::fs::read_to_string(path).expect("read the vectors");
+    let vectors: serde_json::Value = serde_json::from_str(&text).expect("vectors are JSON");
+    let field = |v: &serde_json::Value, key: &str| v[key].as_str().expect(key).to_string();
+    for v in vectors["trees"].as_array().expect("trees") {
+        let html = field(v, "html");
+        let doc = parse_html(&html);
+        assert_eq!(
+            html_oracle::outline_children(doc.root()),
+            field(v, "outline"),
+            "{html}"
+        );
+    }
+    for v in vectors["selects"].as_array().expect("selects") {
+        let html = field(v, "html");
+        let selector = field(v, "selector");
+        let doc = parse_html(&html);
+        let attr = v["attr"].as_str();
+        let got: Vec<serde_json::Value> = doc
+            .root()
+            .select(&selector)
+            .expect("a supported selector")
+            .into_iter()
+            .map(|el| {
+                let mut out = serde_json::json!({"name": el.name(), "text": el.text()});
+                if let Some(attr) = attr {
+                    out["value"] = el.attr(attr).map_or(serde_json::Value::Null, Into::into);
+                }
+                out
+            })
+            .collect();
+        assert_eq!(
+            serde_json::Value::Array(got),
+            v["expected"],
+            "{selector} on {html}"
+        );
+    }
+    for s in vectors["errors"].as_array().expect("errors") {
+        let s = s.as_str().expect("error selector");
+        assert!(parse_selector(s).is_err(), "{s} should be refused");
     }
 }

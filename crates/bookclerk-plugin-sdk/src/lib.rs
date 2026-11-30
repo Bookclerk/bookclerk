@@ -15,6 +15,7 @@
 //! | Mediated TCP sockets | [`connect_socket`] / [`net`] (Workers `connect()` equivalent) |
 //! | Host-held WebSockets that let the plugin sleep (`[sockets]`) | [`sockets`] / [`HostWebSocket`] |
 //! | Native HTTPS through the socket proxy | feature `http` → `http::Client` |
+//! | Reading a store's HTML pages | [`html::parse_html`] and its selectors |
 //! | Resumable large downloads (store audio, archives) | feature `http` → `download::Download`; decisions in [`resume`] |
 //! | OAuth callback without guest listen | [`callback_tunnel`] |
 //! | Workerd / Wasm guests | [`workerd`] + npm `@bookclerk/plugin-sdk` |
@@ -47,6 +48,7 @@ pub mod download;
 mod error;
 pub mod fetch;
 mod fetch_dir;
+pub mod html;
 #[cfg(feature = "http")]
 pub mod http;
 mod json;

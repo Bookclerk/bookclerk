@@ -1,15 +1,19 @@
-//! Cloudflare API replies the guided setups of the `r2` destination and the
-//! `d1` database read, and the request parts they build.
+//! Cloudflare API replies the guided setup of the `d1` database reads, and
+//! the request parts it builds.
 //!
-//! The R2 setup calls the Cloudflare v4 API with the operator's token: it
-//! finds the account, creates (or reuses) the bucket, looks up the
-//! bucket-scoped permission group, mints a token for that one bucket, and
-//! deletes the token it minted on an earlier run. The D1 setup finds (or
-//! creates) the database, looks up the D1 write permission group, and mints
-//! an account token that can use D1 and nothing else. Every reply comes from
-//! outside Bookclerk, so this module is the boundary that reads them: pure
-//! functions over bytes, with no I/O, fuzzed by the `cloudflare_api`
-//! target. The caller does the HTTP.
+//! The D1 setup calls the Cloudflare v4 API with the operator's token: it
+//! finds (or creates) the database, looks up the D1 write permission group,
+//! and mints an account token that can use D1 and nothing else. Every reply
+//! comes from outside Bookclerk, so this module is the boundary that reads
+//! them: pure functions over bytes, with no I/O, fuzzed by the
+//! `cloudflare_api` target. The caller does the HTTP.
+//!
+//! The bucket readers (bucket create, the bucket item permission group,
+//! bucket names and resources) are the ones the `r2` destination used
+//! before it became a workerd guest; it now carries its own copy in
+//! `src/cloudflare-api.ts`, fuzzed by its `cloudflare_reply` target. They
+//! stay here under this module's fuzz target until the `d1` setup moves to
+//! workerd too and the module goes.
 //!
 //! Every reply is the v4 envelope:
 //!
