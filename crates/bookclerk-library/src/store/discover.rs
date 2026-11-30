@@ -344,6 +344,9 @@ pub struct StoredDiscoverTaste {
     /// Digest of the inputs the generation was built from, when its
     /// writer supplied one.
     pub input_digest: Option<TasteInputDigest>,
+    /// The input revisions the generation was activated at; `None` for a
+    /// generation written before fences, which a reader takes as stale.
+    pub input_fence: Option<TasteInputFence>,
 }
 
 /// How long a replaced taste generation stays readable, in milliseconds:
@@ -373,6 +376,8 @@ fn now_ms() -> i64 {
 /// generation and compares two for equality.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TasteInputDigest(String);
+
+pub use super::taste_inputs::TasteInputFence;
 
 impl TasteInputDigest {
     /// Wraps a digest the Discover crate computed.
@@ -485,6 +490,9 @@ pub struct TastePublication<'a> {
     pub scope: SeedScope,
     /// Digest of the inputs the build read.
     pub built_from: TasteInputDigest,
+    /// The input revisions read before the build read its inputs
+    /// ([`LibraryStore::taste_input_fence`]).
+    pub built_at: TasteInputFence,
 }
 
 /// What became of a publication.
@@ -496,9 +504,27 @@ pub enum TastePublished {
     /// Another writer replaced the base generation first, or the staged
     /// generation was abandoned before activation; nothing changed.
     Superseded,
-    /// The builder's inputs changed while it built; nothing changed.
+    /// The builder's inputs changed while it built, or kept changing
+    /// while the store verified them; nothing changed.
     InputsChanged,
 }
+
+/// What became of one activation attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Activation {
+    /// The generation is active, at this revision.
+    Active(TasteRevision),
+    /// The pointer moved, or the staged generation is no longer live and
+    /// whole.
+    Superseded,
+    /// A decision counter moved after the fence was read.
+    InputsMoved,
+}
+
+/// How often a publication verifies its inputs and tries to activate
+/// before it gives up: once, and again each time a decision counter moved
+/// between the verification and the activating statement.
+const TASTE_VERIFY_ATTEMPTS: usize = 3;
 
 /// A taste generation written but not yet activated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -749,16 +775,20 @@ impl LibraryStore {
     ) -> Result<()> {
         let digest = TasteInputDigest::new("");
         for _ in 0..2 {
+            let built_at = self.taste_input_fence(subject).await?;
             let base = TasteBase::of(self.get_discover_taste(subject).await?.as_ref());
             let publication = TastePublication {
                 taste_json,
                 profile_json,
                 scope,
                 built_from: digest.clone(),
+                built_at,
             };
-            let current = digest.clone();
             let published = self
-                .publish_discover_taste(subject, base, publication, || async move { Ok(current) })
+                .publish_discover_taste(subject, base, publication, || {
+                    let current = digest.clone();
+                    async move { Ok(current) }
+                })
                 .await?;
             match published {
                 TastePublished::Active(_) => return Ok(()),
@@ -778,15 +808,22 @@ impl LibraryStore {
     ///    (the profile is never cut to fit; one wider than a piece the
     ///    database plugin carries goes into `discover_taste_parts`, in as
     ///    few batches as the limits allow). Readers do not see it yet.
-    /// 2. `current_inputs` is asked for the digest of the builder's inputs
-    ///    as they are now; when it differs from
+    /// 2. The input revisions are read ([`Self::taste_input_fence`]). When
+    ///    they are the ones the build started at
+    ///    ([`TastePublication::built_at`]) nothing the build read has
+    ///    changed. Otherwise `current_inputs` is asked for the digest of
+    ///    the builder's inputs as they are now; when it differs from
     ///    [`TastePublication::built_from`] the generation is withdrawn and
     ///    [`TastePublished::InputsChanged`] returned.
     /// 3. One atomic batch moves the subject's pointer to the generation,
-    ///    only while the pointer still names `base`'s generation and the
-    ///    staged one is live with all its pieces, and marks the replaced
-    ///    generation retired. A reader sees the earlier taste or the new
-    ///    one whole, never a mix.
+    ///    only while the pointer still names `base`'s generation, the
+    ///    staged one is live with all its pieces **and the decision
+    ///    counters still read as in step 2**, records those revisions on
+    ///    the generation and marks the replaced generation retired. A
+    ///    choice, a rating or a visibility change that commits after the
+    ///    verification makes the statement change nothing, and step 2
+    ///    runs again (at most `TASTE_VERIFY_ATTEMPTS` times). A reader
+    ///    sees the earlier taste or the new one whole, never a mix.
     /// 4. Generations of the subject retired longer than the reader grace,
     ///    or staged and never activated for longer than the abandon age,
     ///    are deleted.
@@ -801,8 +838,8 @@ impl LibraryStore {
     ///   ([`TasteBase::of`]).
     /// * `publication` - The taste, its profile and its input digest.
     /// * `current_inputs` - Computes the digest of the builder's inputs as
-    ///   they are now; called once, after staging and just before
-    ///   activation.
+    ///   they are now; called after staging, each time the input
+    ///   revisions are found moved, and not at all when they never moved.
     ///
     /// # Returns
     ///
@@ -821,19 +858,36 @@ impl LibraryStore {
         current_inputs: F,
     ) -> Result<TastePublished>
     where
-        F: FnOnce() -> Fut,
+        F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<TasteInputDigest>>,
     {
+        let mut current_inputs = current_inputs;
         let staged = self
             .stage_taste_generation(subject, &base, &publication, now_ms())
             .await?;
-        let current = current_inputs().await?;
-        let published = if current == publication.built_from {
-            self.activate_taste_generation(&staged, &base, now_ms())
+        let mut published = TastePublished::InputsChanged;
+        for _ in 0..TASTE_VERIFY_ATTEMPTS {
+            // Read before the inputs are read again, so what the digest
+            // covers is at least as new as the fence activation checks.
+            let fence = self.taste_input_fence(subject).await?;
+            if fence != publication.built_at && current_inputs().await? != publication.built_from {
+                break;
+            }
+            match self
+                .activate_taste_generation(&staged, &base, &fence, now_ms())
                 .await?
-        } else {
-            TastePublished::InputsChanged
-        };
+            {
+                Activation::Active(revision) => {
+                    published = TastePublished::Active(revision);
+                    break;
+                }
+                Activation::Superseded => {
+                    published = TastePublished::Superseded;
+                    break;
+                }
+                Activation::InputsMoved => {}
+            }
+        }
         if !matches!(published, TastePublished::Active(_)) {
             self.withdraw_taste_generation(&staged).await?;
         }
@@ -943,9 +997,18 @@ impl LibraryStore {
     }
 
     /// Makes `staged` the subject's active taste in one atomic batch, if
-    /// the pointer still names `base`'s generation and `staged` is live
-    /// with all its pieces; the generation it replaces is marked retired
-    /// at `now_ms`.
+    /// the pointer still names `base`'s generation, `staged` is live with
+    /// all its pieces and the decision counters read as `fence` has them
+    /// (`taste_inputs::decisions_stand`); `fence` is recorded on the
+    /// generation and the one it replaces is marked retired at `now_ms`.
+    ///
+    /// The statement that moves the pointer decides, and it reads the
+    /// counters itself: a write that bumped one and committed before the
+    /// statement began is seen and nothing is activated, and one that
+    /// commits after it is a change after this taste, which the recorded
+    /// fence shows a reader. The replaced generation is retired by a
+    /// later statement of the batch, only once the pointer names
+    /// `staged`.
     ///
     /// The batch first locks the pointer row and then the staged row, each
     /// in a statement of its own, the order [`Self::sweep_taste_generations`]
@@ -955,9 +1018,12 @@ impl LibraryStore {
     ///
     /// # Returns
     ///
-    /// [`TastePublished::Active`] with the new revision, otherwise
-    /// [`TastePublished::Superseded`] (the pointer moved, or `staged` is no
-    /// longer live and whole); `staged` is left for the caller to withdraw.
+    /// [`Activation::Active`] with the new revision;
+    /// [`Activation::InputsMoved`] when nothing was activated and a
+    /// decision counter no longer reads as in `fence`; otherwise
+    /// [`Activation::Superseded`] (the pointer moved, or `staged` is no
+    /// longer live and whole). `staged` is left for the caller to retry
+    /// or withdraw.
     ///
     /// # Errors
     ///
@@ -966,10 +1032,12 @@ impl LibraryStore {
         &self,
         staged: &StagedTaste,
         base: &TasteBase,
+        fence: &TasteInputFence,
         now_ms: i64,
-    ) -> Result<TastePublished> {
+    ) -> Result<Activation> {
         let key = staged.subject_key.as_str();
         let generation = staged.generation.as_str();
+        let (stand, stand_binds) = super::taste_inputs::decisions_stand(key, fence);
         // `staged` is live and every piece is in.
         let ready = "EXISTS (SELECT 1 FROM discover_taste_generations \
                      WHERE subject_key = ? AND generation = ? AND retired_ms IS NULL) \
@@ -989,20 +1057,27 @@ impl LibraryStore {
                 "UPDATE discover_tastes SET revision = revision WHERE subject_key = ?",
                 vec![batch::text(key)],
             ),
+            // Locks the staged row and records the fence on it; a
+            // generation that is then not activated is withdrawn.
             batch::exec(
-                "UPDATE discover_taste_generations SET started_ms = started_ms \
+                "UPDATE discover_taste_generations SET input_fence = ? \
                  WHERE subject_key = ? AND generation = ?",
-                vec![batch::text(key), batch::text(generation)],
+                vec![
+                    batch::text(&fence.encode()),
+                    batch::text(key),
+                    batch::text(generation),
+                ],
             ),
         ];
         let deciding = match base {
             TasteBase::Absent => {
                 let mut binds = vec![batch::text(key), batch::text(generation)];
                 binds.extend(ready_binds());
+                binds.extend(stand_binds);
                 statements.push(batch::exec(
                     &format!(
                         "INSERT OR IGNORE INTO discover_tastes (subject_key, generation, revision) \
-                         SELECT ?, ?, 1 WHERE {ready}"
+                         SELECT ?, ?, 1 WHERE {ready} AND {stand}"
                     ),
                     binds,
                 ));
@@ -1011,37 +1086,36 @@ impl LibraryStore {
             TasteBase::Replacing {
                 generation: old, ..
             } => {
-                let mut retire = vec![
-                    batch::int(now_ms),
-                    batch::text(key),
-                    batch::text(old.as_str()),
-                    batch::text(key),
-                    batch::text(old.as_str()),
-                ];
-                retire.extend(ready_binds());
-                statements.push(batch::exec(
-                    &format!(
-                        "UPDATE discover_taste_generations SET retired_ms = ? \
-                         WHERE subject_key = ? AND generation = ? AND retired_ms IS NULL \
-                         AND EXISTS (SELECT 1 FROM discover_tastes \
-                         WHERE subject_key = ? AND generation = ?) AND {ready}"
-                    ),
-                    retire,
-                ));
                 let mut point = vec![
                     batch::text(generation),
                     batch::text(key),
                     batch::text(old.as_str()),
                 ];
                 point.extend(ready_binds());
+                point.extend(stand_binds);
                 statements.push(batch::exec(
                     &format!(
                         "UPDATE discover_tastes SET generation = ?, revision = revision + 1 \
-                         WHERE subject_key = ? AND generation = ? AND {ready}"
+                         WHERE subject_key = ? AND generation = ? AND {ready} AND {stand}"
                     ),
                     point,
                 ));
-                statements.len() - 1
+                let deciding = statements.len() - 1;
+                // Retired only once the pointer names `staged`.
+                statements.push(batch::exec(
+                    "UPDATE discover_taste_generations SET retired_ms = ? \
+                     WHERE subject_key = ? AND generation = ? AND retired_ms IS NULL \
+                     AND EXISTS (SELECT 1 FROM discover_tastes \
+                     WHERE subject_key = ? AND generation = ?)",
+                    vec![
+                        batch::int(now_ms),
+                        batch::text(key),
+                        batch::text(old.as_str()),
+                        batch::text(key),
+                        batch::text(generation),
+                    ],
+                ));
+                deciding
             }
         };
         let reply = self
@@ -1051,7 +1125,12 @@ impl LibraryStore {
             ))
             .await?;
         if batch::rows_affected(&reply, deciding) != 1 {
-            return Ok(TastePublished::Superseded);
+            let now = self.taste_input_fence_of(key).await?;
+            return Ok(if now.same_decisions(fence) {
+                Activation::Superseded
+            } else {
+                Activation::InputsMoved
+            });
         }
         let revision = discover_tastes::Entity::find()
             .filter(discover_tastes::Column::SubjectKey.eq(key))
@@ -1061,7 +1140,7 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)?;
         // A newer writer may already have replaced it; it was active.
-        Ok(TastePublished::Active(TasteRevision(
+        Ok(Activation::Active(TasteRevision(
             revision.unwrap_or_else(|| base.revision().saturating_add(1)),
         )))
     }
@@ -1303,6 +1382,7 @@ impl LibraryStore {
                 revision,
                 input_digest: Some(TasteInputDigest(row.input_digest))
                     .filter(|digest| !digest.0.is_empty()),
+                input_fence: TasteInputFence::parse(&row.input_fence),
             }),
         )
     }
@@ -2801,6 +2881,7 @@ mod tests {
             profile_json,
             scope: SeedScope::Own,
             built_from: TasteInputDigest::new(digest),
+            built_at: TasteInputFence::default(),
         }
     }
 
@@ -2963,15 +3044,20 @@ mod tests {
                     .unwrap();
                 // The writer that staged second activates first.
                 let won = store
-                    .activate_taste_generation(&second, &base, now_ms())
+                    .activate_taste_generation(
+                        &second,
+                        &base,
+                        &TasteInputFence::default(),
+                        now_ms(),
+                    )
                     .await
                     .unwrap();
-                assert!(matches!(won, TastePublished::Active(_)), "{name}");
+                assert!(matches!(won, Activation::Active(_)), "{name}");
                 let lost = store
-                    .activate_taste_generation(&first, &base, now_ms())
+                    .activate_taste_generation(&first, &base, &TasteInputFence::default(), now_ms())
                     .await
                     .unwrap();
-                assert_eq!(lost, TastePublished::Superseded, "{name}");
+                assert_eq!(lost, Activation::Superseded, "{name}");
                 store.withdraw_taste_generation(&first).await.unwrap();
                 let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
                 assert_eq!(taste.taste_json, "{\"w\":\"b\"}", "{name}");
@@ -3119,10 +3205,10 @@ mod tests {
 
             // The incomplete one is refused and changes nothing.
             let refused = store
-                .activate_taste_generation(&partial, &base, now_ms())
+                .activate_taste_generation(&partial, &base, &TasteInputFence::default(), now_ms())
                 .await
                 .unwrap();
-            assert_eq!(refused, TastePublished::Superseded, "{name}");
+            assert_eq!(refused, Activation::Superseded, "{name}");
             assert_eq!(base_of(&store, &alice).await, base, "{name}");
 
             // Before the abandon age a sweep (even past the reader grace)
@@ -3155,10 +3241,10 @@ mod tests {
             // The stopped writer wakes up: its generation was abandoned, so
             // it cannot be activated and leaves nothing behind.
             let stale = store
-                .activate_taste_generation(&stopped, &base, now_ms())
+                .activate_taste_generation(&stopped, &base, &TasteInputFence::default(), now_ms())
                 .await
                 .unwrap();
-            assert_eq!(stale, TastePublished::Superseded, "{name}");
+            assert_eq!(stale, Activation::Superseded, "{name}");
             assert_eq!(base_of(&store, &alice).await, base, "{name}");
         }
     }
@@ -3203,13 +3289,17 @@ mod tests {
                 .await
                 .unwrap();
             let live = store
-                .activate_taste_generation(&staged, &base, now_ms())
+                .activate_taste_generation(&staged, &base, &TasteInputFence::default(), now_ms())
                 .await
                 .unwrap();
-            assert_eq!(live, TastePublished::Active(TasteRevision(2)), "{name}");
+            assert_eq!(live, Activation::Active(TasteRevision(2)), "{name}");
 
             // The inputs moved while the build ran: nothing is published
             // and the staged generation is withdrawn at once.
+            store
+                .bump_taste_inputs(super::super::taste_inputs::TasteInputKey::Catalog)
+                .await
+                .unwrap();
             let before = taste_generations(&store).await;
             let moved = store
                 .publish_discover_taste(
@@ -3237,6 +3327,260 @@ mod tests {
             assert!(failed.is_err(), "{name}");
             let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
             assert_eq!(taste.taste_json, "{\"v\":2}", "{name}");
+        }
+    }
+
+    /// A publication at the fence read now, with `digest` as its inputs.
+    async fn fenced<'a>(
+        store: &LibraryStore,
+        subject: &DiscoverSubject,
+        taste_json: &'a str,
+        digest: &str,
+    ) -> TastePublication<'a> {
+        TastePublication {
+            built_at: store.taste_input_fence(subject).await.unwrap(),
+            ..publication(taste_json, None, digest)
+        }
+    }
+
+    /// The fence is checked by the statement that activates: a decision
+    /// made after the inputs were verified, and before activation, keeps
+    /// the generation from becoming active, whichever decision it is, and
+    /// the last good generation stays.
+    #[tokio::test]
+    async fn a_decision_after_verification_refuses_the_activation_under_every_profile() {
+        use super::super::taste_inputs::TasteInputKey;
+        use crate::test_support::{sqlite, Profile};
+        use crate::{LibraryPrior, TasteWorkId};
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let alice = DiscoverSubject::User(1);
+            let _ = publish(&store, &alice, TasteBase::Absent, "{\"v\":1}", None).await;
+            let work = TasteWorkId::parse("w1").unwrap();
+            for step in 0..5 {
+                let base = base_of(&store, &alice).await;
+                let before = taste_generations(&store).await;
+                let staged = store
+                    .stage_taste_generation(
+                        &alice,
+                        &base,
+                        &publication("{\"v\":2}", None, "i"),
+                        now_ms(),
+                    )
+                    .await
+                    .unwrap();
+                // Verified: the inputs are as the build read them.
+                let verified = store.taste_input_fence(&alice).await.unwrap();
+                // Then the person, or an administrator, decides.
+                match step {
+                    0 => assert!(
+                        store
+                            .set_taste_exclusion(&alice, &work, true)
+                            .await
+                            .unwrap(),
+                        "{name}"
+                    ),
+                    1 => assert!(
+                        store
+                            .set_taste_library_prior(&alice, LibraryPrior::Off)
+                            .await
+                            .unwrap(),
+                        "{name}"
+                    ),
+                    2 => assert!(store.reset_taste_choices(&alice).await.unwrap(), "{name}"),
+                    3 => store.bump_taste_inputs(TasteInputKey::Scope).await.unwrap(),
+                    _ => store
+                        .bump_taste_inputs(TasteInputKey::Evidence)
+                        .await
+                        .unwrap(),
+                }
+                let refused = store
+                    .activate_taste_generation(&staged, &base, &verified, now_ms())
+                    .await
+                    .unwrap();
+                assert_eq!(refused, Activation::InputsMoved, "{name} step {step}");
+                store.withdraw_taste_generation(&staged).await.unwrap();
+                let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+                assert_eq!(taste.taste_json, "{\"v\":1}", "{name} step {step}");
+                assert_eq!(
+                    taste_generations(&store).await,
+                    before,
+                    "{name} step {step}"
+                );
+            }
+            // Another person's choice is no input of hers.
+            let base = base_of(&store, &alice).await;
+            let staged = store
+                .stage_taste_generation(
+                    &alice,
+                    &base,
+                    &publication("{\"v\":2}", None, "i"),
+                    now_ms(),
+                )
+                .await
+                .unwrap();
+            let verified = store.taste_input_fence(&alice).await.unwrap();
+            assert!(
+                store
+                    .set_taste_exclusion(&DiscoverSubject::User(2), &work, true)
+                    .await
+                    .unwrap(),
+                "{name}"
+            );
+            // Nor does a catalog write keep a verified taste back.
+            store
+                .bump_taste_inputs(TasteInputKey::Catalog)
+                .await
+                .unwrap();
+            let live = store
+                .activate_taste_generation(&staged, &base, &verified, now_ms())
+                .await
+                .unwrap();
+            assert_eq!(live, Activation::Active(TasteRevision(2)), "{name}");
+            // The fence is on the generation, and the catalog write
+            // after it shows a reader the taste is from before it.
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.input_fence, Some(verified), "{name}");
+            let now = store.taste_input_fence(&alice).await.unwrap();
+            assert!(now.same_decisions(&verified), "{name}");
+            assert_ne!(now, verified, "{name}");
+        }
+    }
+
+    /// A publication reads its inputs again only when a revision moved,
+    /// verifies again when a decision lands between its verification and
+    /// its activation, and gives up, leaving the active taste alone, when
+    /// they keep landing.
+    #[tokio::test]
+    async fn a_publication_verifies_again_when_a_decision_lands_under_every_profile() {
+        use super::super::taste_inputs::TasteInputKey;
+        use crate::test_support::{sqlite, Profile};
+        use crate::TasteWorkId;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let alice = DiscoverSubject::User(1);
+
+            // Nothing moved: the inputs are not read again.
+            let asked = AtomicUsize::new(0);
+            let first = store
+                .publish_discover_taste(
+                    &alice,
+                    TasteBase::Absent,
+                    fenced(&store, &alice, "{\"v\":1}", "a").await,
+                    || async {
+                        asked.fetch_add(1, Ordering::SeqCst);
+                        Ok(TasteInputDigest::new("a"))
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(first, TastePublished::Active(TasteRevision(1)), "{name}");
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "{name}");
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(
+                taste.input_fence,
+                Some(store.taste_input_fence(&alice).await.unwrap()),
+                "{name}"
+            );
+
+            // The catalog moved while it was built and the digest is the
+            // same; a work is left out right after that verification.
+            // The activation refuses, the inputs are read again, and
+            // they are no longer what was built from.
+            let publication = fenced(&store, &alice, "{\"v\":2}", "a").await;
+            store
+                .bump_taste_inputs(TasteInputKey::Catalog)
+                .await
+                .unwrap();
+            let asked = AtomicUsize::new(0);
+            let work = TasteWorkId::parse("w1").unwrap();
+            let before = taste_generations(&store).await;
+            let moved = store
+                .publish_discover_taste(
+                    &alice,
+                    base_of(&store, &alice).await,
+                    publication,
+                    || async {
+                        if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                            store.set_taste_exclusion(&alice, &work, true).await?;
+                            Ok(TasteInputDigest::new("a"))
+                        } else {
+                            Ok(TasteInputDigest::new("a without w1"))
+                        }
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(moved, TastePublished::InputsChanged, "{name}");
+            assert_eq!(asked.load(Ordering::SeqCst), 2, "{name}");
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.taste_json, "{\"v\":1}", "{name}");
+            assert_eq!(taste_generations(&store).await, before, "{name}");
+
+            // Decisions that do not change the digest and land once: the
+            // second verification activates.
+            let publication = fenced(&store, &alice, "{\"v\":3}", "b").await;
+            store
+                .bump_taste_inputs(TasteInputKey::Catalog)
+                .await
+                .unwrap();
+            let asked = AtomicUsize::new(0);
+            let landed = store
+                .publish_discover_taste(
+                    &alice,
+                    base_of(&store, &alice).await,
+                    publication,
+                    || async {
+                        if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                            store.bump_taste_inputs(TasteInputKey::Evidence).await?;
+                        }
+                        Ok(TasteInputDigest::new("b"))
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(landed, TastePublished::Active(TasteRevision(2)), "{name}");
+            assert_eq!(asked.load(Ordering::SeqCst), 2, "{name}");
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(
+                taste.input_fence,
+                Some(store.taste_input_fence(&alice).await.unwrap()),
+                "{name}"
+            );
+
+            // They land every time: it gives up after a few rounds.
+            let publication = fenced(&store, &alice, "{\"v\":4}", "c").await;
+            store
+                .bump_taste_inputs(TasteInputKey::Catalog)
+                .await
+                .unwrap();
+            let asked = AtomicUsize::new(0);
+            let before = taste_generations(&store).await;
+            let busy = store
+                .publish_discover_taste(
+                    &alice,
+                    base_of(&store, &alice).await,
+                    publication,
+                    || async {
+                        asked.fetch_add(1, Ordering::SeqCst);
+                        store.bump_taste_inputs(TasteInputKey::Scope).await?;
+                        Ok(TasteInputDigest::new("c"))
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(busy, TastePublished::InputsChanged, "{name}");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                TASTE_VERIFY_ATTEMPTS,
+                "{name}"
+            );
+            let taste = store.get_discover_taste(&alice).await.unwrap().unwrap();
+            assert_eq!(taste.taste_json, "{\"v\":3}", "{name}");
+            assert_eq!(taste_generations(&store).await, before, "{name}");
         }
     }
 }

@@ -24,6 +24,9 @@ pub struct Model {
     /// Opaque digest of the inputs the builder read, as the Discover crate
     /// computes it; empty when the writer supplied none.
     pub input_digest: String,
+    /// The input revisions the generation was activated at
+    /// (`TasteInputFence::encode`); empty until activation.
+    pub input_fence: String,
     /// The generation this write was staged to replace, empty when the
     /// subject had none; activation refuses once the pointer names another.
     pub base_generation: String,

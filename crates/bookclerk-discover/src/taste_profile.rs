@@ -1400,92 +1400,154 @@ fn axis_id(work_id: &str, salt: u32) -> String {
     format!("ax_{hex}")
 }
 
-/// Builds the profile of a taste from its seed works.
+/// What a profile is built from, read from the library once: the seed
+/// works that count, their vectors and what naming knows of each.
 ///
-/// # Arguments
-///
-/// * `library` - The library store.
-/// * `space` - The model's space whose stored work vectors are grouped.
-/// * `seeds` - Each seed work, how much it counts and what it is evidence
-///   of.
-/// * `reference` - A background to measure against; `None` on an install.
-///
-/// # Returns
-///
-/// The profile; without axes when fewer than [`AXIS_MIN_WORKS`] seed
-/// works have a vector.
-///
-/// # Errors
-///
-/// Returns the library read error.
-pub(crate) async fn build_profile(
-    library: &LibraryStore,
-    space: &VectorSpace,
-    seeds: &BTreeMap<String, ProfileSeed>,
-) -> Result<SemanticProfile> {
-    let mut heaviest: Vec<(&String, &ProfileSeed)> =
-        seeds.iter().filter(|(_, seed)| seed.weight > 0.0).collect();
-    heaviest.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight).then_with(|| a.0.cmp(b.0)));
-    heaviest.truncate(MAX_AXIS_SEEDS);
-    let wanted = heaviest.len();
-    if wanted < MIN_TASTE_AXES * AXIS_MIN_WORKS {
-        return Ok(SemanticProfile::empty(
-            space,
-            SeedCoverage {
+/// The build and the taste's input digest both read this one value, so
+/// the digest names exactly what the profile was made of.
+#[derive(Debug, Clone)]
+pub(crate) struct ProfileInputs {
+    /// How many seed works the profile wants (the heaviest, capped).
+    wanted: usize,
+    /// The seed works that have a current vector, heaviest first.
+    axis_seeds: Vec<AxisSeed>,
+    /// What naming knows of each work of `axis_seeds`, in their order.
+    books: Vec<AxisBook>,
+}
+
+impl ProfileInputs {
+    /// Reads what a profile of `seeds` is built from.
+    ///
+    /// # Arguments
+    ///
+    /// * `library` - The library store.
+    /// * `space` - The model's space whose stored work vectors are grouped.
+    /// * `seeds` - Each seed work, how much it counts and what it is
+    ///   evidence of.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library read error.
+    pub(crate) async fn read(
+        library: &LibraryStore,
+        space: &VectorSpace,
+        seeds: &BTreeMap<String, ProfileSeed>,
+    ) -> Result<Self> {
+        let mut heaviest: Vec<(&String, &ProfileSeed)> =
+            seeds.iter().filter(|(_, seed)| seed.weight > 0.0).collect();
+        heaviest.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight).then_with(|| a.0.cmp(b.0)));
+        heaviest.truncate(MAX_AXIS_SEEDS);
+        let wanted = heaviest.len();
+        if wanted < MIN_TASTE_AXES * AXIS_MIN_WORKS {
+            return Ok(Self {
                 wanted,
-                with_vector: wanted,
-            },
-        ));
-    }
-    let ids: Vec<String> = heaviest.iter().map(|(id, _)| (*id).clone()).collect();
-    let stored = library.vectors(VECTOR_KIND_WORK, space, &ids).await?;
-    // A vector made by an earlier release's text format is of another
-    // kind of space: the work counts as not embedded yet, so the profile
-    // is never built from two formats.
-    let current: std::collections::HashSet<String> = library
-        .vector_text_hashes(VECTOR_KIND_WORK, space, &ids)
-        .await?
-        .into_iter()
-        .filter(|(_, stamp)| crate::embed::is_current_stamp(stamp))
-        .map(|(id, _)| id)
-        .collect();
-    let axis_seeds: Vec<AxisSeed> = heaviest
-        .iter()
-        .filter_map(|(id, seed)| {
-            Some(AxisSeed {
-                work_id: (*id).clone(),
-                weight: seed.weight,
-                vector: bytes_to_vector(stored.get(*id).filter(|_| current.contains(*id))?),
+                axis_seeds: Vec::new(),
+                books: Vec::new(),
+            });
+        }
+        let ids: Vec<String> = heaviest.iter().map(|(id, _)| (*id).clone()).collect();
+        let stored = library.vectors(VECTOR_KIND_WORK, space, &ids).await?;
+        // A vector made by an earlier release's text format is of another
+        // kind of space: the work counts as not embedded yet, so the profile
+        // is never built from two formats.
+        let current: std::collections::HashSet<String> = library
+            .vector_text_hashes(VECTOR_KIND_WORK, space, &ids)
+            .await?
+            .into_iter()
+            .filter(|(_, stamp)| crate::embed::is_current_stamp(stamp))
+            .map(|(id, _)| id)
+            .collect();
+        let axis_seeds: Vec<AxisSeed> = heaviest
+            .iter()
+            .filter_map(|(id, seed)| {
+                Some(AxisSeed {
+                    work_id: (*id).clone(),
+                    weight: seed.weight,
+                    vector: bytes_to_vector(stored.get(*id).filter(|_| current.contains(*id))?),
+                })
             })
+            .collect();
+        let with_vector: Vec<String> = axis_seeds.iter().map(|seed| seed.work_id.clone()).collect();
+        let works = library.works_by_ids(&with_vector).await?;
+        // A wished work is named from what its wish knows of the book.
+        let wished: HashMap<String, crate::embed::WishText> = library
+            .list_global_request_queue()
+            .await?
+            .iter()
+            .map(|entry| (entry.work_id.clone(), crate::embed::WishText::of(entry)))
+            .collect();
+        let books: Vec<AxisBook> = axis_seeds
+            .iter()
+            .map(|seed| {
+                works
+                    .get(&seed.work_id)
+                    .map(|work| AxisBook::of_wished(work, wished.get(&seed.work_id), seed.weight))
+                    .unwrap_or_default()
+            })
+            .collect();
+        Ok(Self {
+            wanted,
+            axis_seeds,
+            books,
         })
-        .collect();
-    let with_vector: Vec<String> = axis_seeds.iter().map(|seed| seed.work_id.clone()).collect();
-    let works = library.works_by_ids(&with_vector).await?;
-    // A wished work is named from what its wish knows of the book.
-    let wished: HashMap<String, crate::embed::WishText> = library
-        .list_global_request_queue()
-        .await?
-        .iter()
-        .map(|entry| (entry.work_id.clone(), crate::embed::WishText::of(entry)))
-        .collect();
-    let books: Vec<AxisBook> = axis_seeds
-        .iter()
-        .map(|seed| {
-            works
-                .get(&seed.work_id)
-                .map(|work| AxisBook::of_wished(work, wished.get(&seed.work_id), seed.weight))
+    }
+
+    /// One line per seed work read, for the taste's input digest: the
+    /// work, the stamp of its vector and everything naming read of it.
+    /// The same inputs give the same lines.
+    pub(crate) fn digest_lines(&self) -> Vec<String> {
+        let mut lines = vec![format!("profile wants {}", self.wanted)];
+        lines.extend(self.axis_seeds.iter().zip(&self.books).map(|(seed, book)| {
+            format!(
+                "profile seed {} {} {:?} {:?} {:?} {:?}",
+                seed.work_id,
+                vector_stamp(&seed.vector),
+                book.title,
+                book.genres,
+                book.series,
+                book.description
+            )
+        }));
+        lines
+    }
+
+    /// The profile of what was read; without axes when fewer than
+    /// [`AXIS_MIN_WORKS`] seed works have a vector.
+    ///
+    /// # Arguments
+    ///
+    /// * `space` - The space the vectors belong to.
+    /// * `seeds` - The seeds the inputs were read for, for what each work
+    ///   is evidence of.
+    pub(crate) fn build(
+        self,
+        space: &VectorSpace,
+        seeds: &BTreeMap<String, ProfileSeed>,
+    ) -> SemanticProfile {
+        if self.wanted < MIN_TASTE_AXES * AXIS_MIN_WORKS {
+            return SemanticProfile::empty(
+                space,
+                SeedCoverage {
+                    wanted: self.wanted,
+                    with_vector: self.wanted,
+                },
+            );
+        }
+        let evidence = |work: &str| {
+            seeds
+                .get(work)
+                .map(|seed| seed.evidence.clone())
                 .unwrap_or_default()
-        })
-        .collect();
-    let evidence = |work: &str| {
-        seeds
-            .get(work)
-            .map(|seed| seed.evidence.clone())
-            .unwrap_or_default()
-    };
-    Ok(profile_of(
-        space, axis_seeds, books, &evidence, None, wanted,
-    ))
+        };
+        profile_of(
+            space,
+            self.axis_seeds,
+            self.books,
+            &evidence,
+            None,
+            self.wanted,
+        )
+    }
 }
 
 /// The profile of seed works already read: grouped, named and measured.

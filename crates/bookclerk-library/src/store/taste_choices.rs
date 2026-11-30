@@ -306,10 +306,11 @@ fn clean_name(name: &str) -> Result<String> {
 }
 
 /// The statement that records a change to how `subject_key`'s taste is
-/// built, keeping its library setting, then the one that creates the row
-/// when there was none.
-fn touch_settings(subject_key: &str, now: &str) -> [bookclerk_plugin_abi::TypedDbStatement; 2] {
-    [
+/// built, keeping its library setting, the one that creates the row when
+/// there was none, and the bump of the subject's input revision
+/// (`taste_inputs`), which fences a taste being built on the change.
+fn touch_settings(subject_key: &str, now: &str) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
+    let mut statements = vec![
         batch::exec(
             "UPDATE discover_taste_settings SET changed_at = ? WHERE subject_key = ?",
             vec![batch::text(now), batch::text(subject_key)],
@@ -323,7 +324,11 @@ fn touch_settings(subject_key: &str, now: &str) -> [bookclerk_plugin_abi::TypedD
                 batch::text(now),
             ],
         ),
-    ]
+    ];
+    statements.extend(super::taste_inputs::taste_input_bump(
+        super::taste_inputs::TasteInputKey::Subject(subject_key),
+    ));
+    statements
 }
 
 impl LibraryStore {
@@ -639,30 +644,31 @@ impl LibraryStore {
         }
         let now = now_str();
         let operation_id = format!("taste-library-prior-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(
-            &operation_id,
-            vec![
-                batch::exec(
-                    "UPDATE discover_taste_settings SET library_prior = ?, changed_at = ? \
-                     WHERE subject_key = ?",
-                    vec![
-                        batch::text(prior.as_str()),
-                        batch::text(&now),
-                        batch::text(&key),
-                    ],
-                ),
-                batch::exec(
-                    "INSERT OR IGNORE INTO discover_taste_settings \
-                     (subject_key, library_prior, changed_at) VALUES (?, ?, ?)",
-                    vec![
-                        batch::text(&key),
-                        batch::text(prior.as_str()),
-                        batch::text(&now),
-                    ],
-                ),
-            ],
-        ))
-        .await?;
+        let mut statements = vec![
+            batch::exec(
+                "UPDATE discover_taste_settings SET library_prior = ?, changed_at = ? \
+                 WHERE subject_key = ?",
+                vec![
+                    batch::text(prior.as_str()),
+                    batch::text(&now),
+                    batch::text(&key),
+                ],
+            ),
+            batch::exec(
+                "INSERT OR IGNORE INTO discover_taste_settings \
+                 (subject_key, library_prior, changed_at) VALUES (?, ?, ?)",
+                vec![
+                    batch::text(&key),
+                    batch::text(prior.as_str()),
+                    batch::text(&now),
+                ],
+            ),
+        ];
+        statements.extend(super::taste_inputs::taste_input_bump(
+            super::taste_inputs::TasteInputKey::Subject(&key),
+        ));
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
         Ok(true)
     }
 
@@ -686,7 +692,7 @@ impl LibraryStore {
             let operation_id = format!("taste-choices-reset-{}", uuid::Uuid::new_v4());
             self.execute_host_batch(batch::request(
                 &operation_id,
-                touch_settings(&subject.key(), &now).into(),
+                touch_settings(&subject.key(), &now),
             ))
             .await?;
         }
@@ -707,6 +713,9 @@ impl LibraryStore {
         ]
         .into_iter()
         .map(|sql| batch::exec(sql, vec![batch::text(subject_key)]))
+        .chain(super::taste_inputs::taste_input_bump(
+            super::taste_inputs::TasteInputKey::Subject(subject_key),
+        ))
         .collect();
         let operation_id = format!("taste-choices-forget-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))

@@ -748,7 +748,8 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // calibration) is stored whole beside it: in `profile_json` when it fits
     // one piece, otherwise in `profile_parts` pieces in
     // `discover_taste_parts`. `input_digest` names the inputs the builder
-    // read and `base_generation` the generation it was staged to replace
+    // read, `input_fence` the input revisions (`discover_input_revisions`)
+    // it was activated at, and `base_generation` the generation it was staged to replace
     // (empty for a subject with none). `started_ms` is when the write began
     // and `retired_ms` when a newer generation replaced it (both Unix
     // milliseconds); a retired generation stays readable for a grace
@@ -762,6 +763,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         seed_scope TEXT NOT NULL,
         computed_at TEXT NOT NULL,
         input_digest TEXT NOT NULL,
+        input_fence TEXT NOT NULL DEFAULT '',
         base_generation TEXT NOT NULL,
         profile_json TEXT NOT NULL DEFAULT '',
         profile_parts INTEGER,
@@ -769,6 +771,26 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         retired_ms INTEGER,
         PRIMARY KEY (subject_key, generation)
     )",
+    ),
+    // Revisions of what a taste is built from (`store::taste_inputs`): one
+    // counter per key, moved forward by one in the same atomic batch as a
+    // write the key covers. A subject's key (`operator`, `user:<id>`,
+    // `portal:<id>`) counts that person's taste choices; `*scope` counts
+    // changes to what patrons may see, `*evidence` ratings, finishes, tags,
+    // wishes, listening and account links, and `*catalog` work vectors and
+    // metadata fills. A
+    // taste generation is activated only while the counters it was verified
+    // at still stand, and a reader compares them to tell a taste built
+    // before a change. Counters only move forward and are never reset.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_input_revisions (
+        fence_key TEXT PRIMARY KEY NOT NULL,
+        revision INTEGER NOT NULL
+    )",
+    ),
+    MigrationOp::Data(
+        r"INSERT OR IGNORE INTO discover_input_revisions (fence_key, revision) VALUES
+        ('*scope', 0), ('*evidence', 0), ('*catalog', 0)",
     ),
     // A taste profile too wide for one statement or cell of the database
     // plugin, cut into pieces joined again in `seq` order under the

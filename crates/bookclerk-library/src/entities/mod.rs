@@ -39,6 +39,7 @@ pub mod discover_candidates;
 pub mod discover_feed_parts;
 pub mod discover_feeds;
 pub mod discover_fetches;
+pub mod discover_input_revisions;
 pub mod discover_request_queue;
 pub mod discover_store_call_hits;
 pub mod discover_store_calls;

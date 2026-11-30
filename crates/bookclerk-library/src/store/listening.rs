@@ -303,6 +303,11 @@ impl LibraryStore {
         if let Some(last) = batches.finish() {
             self.run_listening_batch(last).await?;
         }
+        if !writes.is_empty() {
+            // After the rows: a taste built before them reads as stale.
+            self.bump_taste_inputs(super::taste_inputs::TasteInputKey::Evidence)
+                .await?;
+        }
         Ok(writes)
     }
 

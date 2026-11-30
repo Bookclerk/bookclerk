@@ -173,6 +173,10 @@ pub async fn link_signed_in_account(
         vec![text(plugin_key), text(account_id)],
         1,
     ));
+    // Whose books a store account's are is evidence of their taste.
+    statements.extend(crate::store::taste_inputs::taste_input_bump(
+        crate::store::taste_inputs::TasteInputKey::Evidence,
+    ));
     let operation_id = format!("link-sign-in-{}", uuid::Uuid::new_v4());
     let reply = store
         .execute_host_batch(batch::request(&operation_id, statements))
@@ -279,6 +283,9 @@ pub async fn revoke_account_link(
     statements.push(batch::exec(
         "DELETE FROM account_links WHERE identity_id = ? AND plugin_key = ? AND account_id = ?",
         linked(),
+    ));
+    statements.extend(crate::store::taste_inputs::taste_input_bump(
+        crate::store::taste_inputs::TasteInputKey::Evidence,
     ));
     let operation_id = format!("revoke-link-{}", uuid::Uuid::new_v4());
     let committed = store

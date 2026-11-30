@@ -334,6 +334,7 @@ mod tests {
             generation: bookclerk_library::TasteGeneration::new("g1"),
             revision: bookclerk_library::TasteRevision::new(1),
             input_digest: None,
+            input_fence: None,
         };
         let back = StoredTaste::read(&row).unwrap();
         assert_eq!(back.profile, Some(profile));

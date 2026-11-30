@@ -817,6 +817,10 @@ pub async fn set_default_patron_scope(
                 store
                     .bump_live_topic(crate::control_plane::LiveTopic::Library)
                     .await?;
+                // Tastes built under the earlier default are stale.
+                store
+                    .bump_taste_inputs(crate::store::taste_inputs::TasteInputKey::Scope)
+                    .await?;
                 return parse_default(stored);
             }
             ReplaceOutcome::Conflict { .. } | ReplaceOutcome::Replayed { .. } => {}
@@ -1006,6 +1010,11 @@ pub async fn set_patron_scope(
     statements.push(crate::control_plane::bump(
         crate::control_plane::LiveTopic::Library,
     ));
+    // A taste being built under the earlier scope is not published, and
+    // one already stored reads as stale.
+    statements.extend(crate::store::taste_inputs::taste_input_bump(
+        crate::store::taste_inputs::TasteInputKey::Scope,
+    ));
     store
         .execute_host_batch(batch::request(&operation_id, statements))
         .await?;
@@ -1078,6 +1087,10 @@ pub async fn replace_default_patron_scope(
             ReplaceOutcome::Applied(stored) => {
                 store
                     .bump_live_topic(crate::control_plane::LiveTopic::Library)
+                    .await?;
+                // Tastes built under the earlier default are stale.
+                store
+                    .bump_taste_inputs(crate::store::taste_inputs::TasteInputKey::Scope)
                     .await?;
                 return parse_default(stored);
             }
@@ -1163,14 +1176,15 @@ pub async fn replace_patron_scope(
         let operation_id = format!("patron-scope-{user_id}-{}", uuid::Uuid::new_v4().simple());
         // The patron's open Library pages reload to show the new scope (a
         // refused write only makes them reload to the same one).
+        let mut statements = vec![
+            statement,
+            crate::control_plane::bump(crate::control_plane::LiveTopic::Library),
+        ];
+        statements.extend(crate::store::taste_inputs::taste_input_bump(
+            crate::store::taste_inputs::TasteInputKey::Scope,
+        ));
         let reply = store
-            .execute_host_batch(batch::request(
-                &operation_id,
-                vec![
-                    statement,
-                    crate::control_plane::bump(crate::control_plane::LiveTopic::Library),
-                ],
-            ))
+            .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         if batch::rows_affected(&reply, 0) != 1 {
             return Err(moved());

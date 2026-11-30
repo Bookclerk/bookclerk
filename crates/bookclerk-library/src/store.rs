@@ -4297,6 +4297,8 @@ impl LibraryStore {
             created_at: Set(now_str()),
         };
         let model = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
+        self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
+            .await?;
         Ok(map_account_link(model))
     }
 
@@ -4350,6 +4352,8 @@ impl LibraryStore {
         if res.rows_affected == 0 {
             return Err(LibraryError::not_found(EntityKind::Account, account_id));
         }
+        self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
+            .await?;
         Ok(())
     }
 
@@ -5449,6 +5453,14 @@ impl LibraryStore {
     /// * `status` - The row's status after the write (`open` or `cancelled`),
     ///   or `deleted` when the row was removed with its user.
     async fn publish_wishlist_changed(&self, uuid: &str, identity_id: Option<i64>, status: &str) {
+        // A wish is evidence of taste: a taste built before this one
+        // reads as stale. Best effort like the event, for the same reason.
+        if let Err(err) = self
+            .bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
+            .await
+        {
+            tracing::warn!(request = %uuid, error = %err, "could not mark tastes stale after a wish");
+        }
         let payload = serde_json::json!({
             "requestId": uuid,
             "identityId": identity_id,
@@ -7298,6 +7310,7 @@ pub(crate) mod retention;
 pub(crate) mod scan_state;
 pub(crate) mod storage_scan;
 pub(crate) mod taste_choices;
+pub(crate) mod taste_inputs;
 pub(crate) mod taste_titles;
 pub(crate) mod user_title_state;
 pub(crate) mod vectors;
@@ -7314,8 +7327,8 @@ pub use destination_objects::{
 };
 pub use discover::{
     CandidateRef, DiscoverSubject, SeedScope, StoreCallHit, StoredCandidate, StoredDiscoverTaste,
-    StoredFeed, TasteBase, TasteGeneration, TasteInputDigest, TastePublication, TastePublished,
-    TasteRevision,
+    StoredFeed, TasteBase, TasteGeneration, TasteInputDigest, TasteInputFence, TastePublication,
+    TastePublished, TasteRevision,
 };
 pub use edition_copies::{
     copy_retry_delay, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,
