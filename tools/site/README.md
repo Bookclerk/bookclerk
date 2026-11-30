@@ -516,16 +516,6 @@ After changing the card, open it in a Chromium-based browser with a
 1200×630 viewport (for example Playwright's `page.screenshot`) and save the
 screenshot over `src/social-card.png`.
 
-## Dependency overrides
-
-`package.json` overrides `formdata-node` under wrangler's `cloudflare`
-SDK (5.2.0, which asks for 4.x) to 6.0.3. The 4.x line depends on the
-deprecated `node-domexception`, which fails the pull-request OSV scan; 6.x
-has no dependencies and exports the same `FormData`, `File`, `Blob` and
-`fileFromPath`. Wrangler selects the SDK's web shims, so this code only
-loads and never sends a request. Drop the override once wrangler moves to an
-SDK without `formdata-node` 4.
-
 ## Planned
 
 Planned additions: app screenshots captured from each release (replacing the

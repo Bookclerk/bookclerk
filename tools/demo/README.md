@@ -311,11 +311,3 @@ route table against the OpenAPI document. CI runs these as `demo_test`.
 wrangler's `miniflare`, which pins 7.29.1) to 7.30.1 for GHSA-xjj6-f33q-929c,
 GHSA-4qv8-2p9j-2685 and GHSA-f72v-6w45-q472. Drop the override once wrangler
 ships a `miniflare` with the fix.
-
-`package.json` overrides `formdata-node` under wrangler's `cloudflare`
-SDK (5.2.0, which asks for 4.x) to 6.0.3. The 4.x line depends on the
-deprecated `node-domexception`, which fails the pull-request OSV scan; 6.x
-has no dependencies and exports the same `FormData`, `File`, `Blob` and
-`fileFromPath`. Wrangler selects the SDK's web shims, so this code only
-loads and never sends a request. Drop the override once wrangler moves to an
-SDK without `formdata-node` 4.
