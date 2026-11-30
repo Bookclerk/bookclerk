@@ -1,11 +1,25 @@
 api_version = 3
 id = "s3"
 name = "S3 output"
-version = "0.1.0"
+version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=aws.amazon.com&sz=128"
-runtime = "native"
-command = "./bookclerk-plugin-destination-s3"
+runtime = "workerd"
 entrypoints = ["storage"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 120000
+subrequests = 1000
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
 
 [triggers]
 jobs = ["stream_copy"]
@@ -28,13 +42,15 @@ default = "us-east-1"
 key = "endpoint"
 label = "Endpoint"
 type = "string"
-description = "Custom S3 endpoint (MinIO, LocalStack, …); host-only values get https://."
+description = "Custom S3 endpoint (MinIO, LocalStack, …); a bare host means https://. Empty uses Amazon S3 in the region."
+network = "fetch"
 
 [[settings]]
 key = "force_path_style"
 label = "Force path-style addressing"
 type = "bool"
 default = false
+description = "Send the bucket in the path instead of the host name; most S3-compatible stores need it."
 
 [[settings]]
 key = "prefix"
@@ -81,6 +97,7 @@ type = "string"
 key = "access_key_id"
 label = "Access key id"
 type = "secret"
+description = "Leave empty to use the AWS default credentials the host shares (variables, ~/.aws files, instance role)."
 
 [[settings]]
 key = "secret_access_key"
@@ -94,15 +111,38 @@ type = "secret"
 
 [secrets]
 
-[work_fs]
+[[kv_namespaces]]
+max_value_bytes = 1048576
 
 [capabilities.network]
 mode = "outbound"
+domains = [
+    "*.amazonaws.com",
+    "*.amazonaws.com.cn",
+    "169.254.169.254:80",
+    "169.254.170.2:80",
+]
+address_cidrs = [
+    "169.254.169.254/32",
+    "169.254.170.2/32",
+]
 
-[[capabilities.network.tcp]]
-host = "*.amazonaws.com"
-ports = [443]
+[capabilities.host_env]
+names = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_EC2_METADATA_DISABLED",
+]
+reason = "AWS credentials and profile for the bucket when no access key is set on the destination."
 
-[[capabilities.network.tcp]]
-host = "*.amazonaws.com.cn"
-ports = [443]
+[capabilities.host_files]
+paths = [
+    "~/.aws/credentials",
+    "~/.aws/config",
+]
+reason = "The AWS shared credentials and config files, for a named profile or static keys."

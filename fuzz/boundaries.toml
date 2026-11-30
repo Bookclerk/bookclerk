@@ -119,6 +119,13 @@ input_from = "plugin package"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.host_file_target]
+crate = "bookclerk-plugin-manifest"
+boundary = "Where an operator points a requested host file instead, before the host judges the resolved path"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.genre_labels]
 crate = "bookclerk-genres"
 boundary = "Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary"
@@ -250,13 +257,6 @@ crate = "bookclerk-plugin-abi"
 boundary = "A storage guest's replies to intent operations: moveMany, deleteMany, headMany and changes pages and the hinted list page, checked against the request that asked for them"
 input_from = "guest"
 side = "host"
-artifacts = ["bookclerk"]
-
-[targets.s3_event]
-crate = "bookclerk-storage"
-boundary = "Messages on an S3 bucket's notification queue (S3 event notifications, SNS envelopes, EventBridge events), read by the s3 guest into change-feed entries"
-input_from = "storage"
-side = "guest"
 artifacts = ["bookclerk"]
 
 [targets.cloudflare_api]

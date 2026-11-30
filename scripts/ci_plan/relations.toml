@@ -258,8 +258,8 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-manifest"
-# The cron and setting destination oracles are shared with the replay
-# test through `#[path]`.
+# The cron, setting destination and host file target oracles are shared
+# with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/egress_policy/**",
     "fuzz/corpus/plugin_manifest/**",
@@ -267,6 +267,8 @@ paths = [
     "fuzz/oracles/cron_schedule.rs",
     "fuzz/corpus/setting_destination/**",
     "fuzz/oracles/setting_destination.rs",
+    "fuzz/corpus/host_file_target/**",
+    "fuzz/oracles/host_file_target.rs",
 ]
 
 [[test_input]]
@@ -307,11 +309,9 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-storage"
-# The S3 notification oracle and the Cloudflare API oracle are shared with
-# the replay test through `#[path]`.
+# The Cloudflare API oracle is shared with the replay test through
+# `#[path]`.
 paths = [
-    "fuzz/corpus/s3_event/**",
-    "fuzz/oracles/s3_event.rs",
     "fuzz/corpus/cloudflare_api/**",
     "fuzz/oracles/cloudflare_api.rs",
 ]
@@ -594,6 +594,12 @@ paths = ["packages/email/**"]
 checks = ["workerd_guests"]
 
 [[check_input]]
+# The shared bucket library (`@bookclerk/bucket-store`) is bundled into the
+# R2 and S3 guests and tested by the R2 guest's suite.
+paths = ["packages/bucket-store/**"]
+checks = ["workerd_guests"]
+
+[[check_input]]
 # `bookclerk-plugin test` runs each database example's suite per profile.
 paths = ["crates/bookclerk-plugin-tools/**"]
 checks = ["plugin_examples"]
@@ -623,7 +629,6 @@ build = [
     "bookclerk-plugin-database-sqlite",
     "bookclerk-plugin-database-postgres",
     "bookclerk-plugin-destination-local",
-    "bookclerk-plugin-destination-s3",
     "bookclerk-plugin-source-audible",
     "bookclerk-jail",
     "bookclerk-workerd",

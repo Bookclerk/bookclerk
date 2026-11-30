@@ -108,6 +108,17 @@ domains = [
     "cdn.example.com",
 ]
 
+[capabilities.host_env]
+names = [
+    "EXAMPLE_PROFILE",
+    "EXAMPLE_TOKEN",
+]
+reason = "Credential chain."
+
+[capabilities.host_files]
+paths = ["~/.example"]
+reason = "Shared credentials."
+
 [[cli.commands]]
 name = "status"
 args = []

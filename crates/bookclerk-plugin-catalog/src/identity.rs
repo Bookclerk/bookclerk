@@ -134,27 +134,19 @@ pub fn is_platform_plugin_key(key: &PluginKey) -> bool {
     PLATFORM_ARTIFACTS.iter().any(|a| a.plugin_key() == *key)
 }
 
-/// Host-controlled first-party destination identities (`local`, `s3`).
+/// Host-controlled first-party destination identities (`local`).
 ///
-/// Typed `[output.local]` / `[output.s3]` secrets and extra jail grants require
-/// this exact package on `platform:` or the canonical crates.io `cargo:` index
-/// **and** a verified artifact. A third-party tree that merely reuses the
-/// `local` / `s3` alias never matches. The live manifest alias is **not**
+/// The local destination's extra jail grants require this exact package on
+/// `platform:` or the canonical crates.io `cargo:` index **and** a verified
+/// artifact. A third-party tree that merely reuses the `local` alias never
+/// matches. Every other destination, `s3` included, is an ordinary guest. The live manifest alias is **not**
 /// consulted here.
-pub const FIRST_PARTY_DESTINATIONS: &[PlatformArtifact] = &[
-    PlatformArtifact {
-        package_name: "bookclerk-plugin-destination-local",
-        manifest_id: "local",
-        allowed_entrypoints: &["storage"],
-        allowed_bindings: &["config", "work_fs"],
-    },
-    PlatformArtifact {
-        package_name: "bookclerk-plugin-destination-s3",
-        manifest_id: "s3",
-        allowed_entrypoints: &["storage"],
-        allowed_bindings: &["config", "secrets"],
-    },
-];
+pub const FIRST_PARTY_DESTINATIONS: &[PlatformArtifact] = &[PlatformArtifact {
+    package_name: "bookclerk-plugin-destination-local",
+    manifest_id: "local",
+    allowed_entrypoints: &["storage"],
+    allowed_bindings: &["config", "work_fs"],
+}];
 
 /// True when `key` is a host-controlled first-party package on `platform:` or
 /// the canonical crates.io `cargo:` index.
@@ -185,7 +177,7 @@ pub fn is_first_party_database_adapter(key: &PluginKey) -> bool {
     first_party_named(key, FIRST_PARTY_DATABASE_ADAPTERS)
 }
 
-/// True when `key` names a host-controlled first-party destination (`local` / `s3`).
+/// True when `key` names a host-controlled first-party destination (`local`).
 #[must_use]
 pub fn is_first_party_destination(key: &PluginKey) -> bool {
     first_party_named(key, FIRST_PARTY_DESTINATIONS)
@@ -889,7 +881,10 @@ mod tests {
         let local = PluginKey::platform("bookclerk-plugin-destination-local", "local").unwrap();
         assert!(is_first_party_destination(&local));
         let s3 = PluginKey::platform("bookclerk-plugin-destination-s3", "s3").unwrap();
-        assert!(is_first_party_destination(&s3));
+        assert!(
+            !is_first_party_destination(&s3),
+            "s3 is an ordinary workerd guest with no host-private grants"
+        );
         let path = PluginKey::from_install_path(Path::new("/tmp/local"), "local").unwrap();
         assert!(!is_first_party_destination(&path));
         let npm = PackageCoordinate::parse("npm:bookclerk-plugin-destination-local@1.0.0").unwrap();

@@ -136,7 +136,6 @@ async fn measure(
         spawn_transport: transport,
         selected_instance_id: None,
         local_output_root: None,
-        deployed_endpoint: None,
         sockets: None,
         ai: None,
         origin: None,

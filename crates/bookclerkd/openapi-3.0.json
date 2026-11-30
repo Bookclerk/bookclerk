@@ -71563,6 +71563,17 @@
                 ],
                 "nullable": true
               },
+              "hostFileTargets": {
+                "type": "object",
+                "description": "Point approved `host_file:<path>` paths elsewhere when set: manifest\npath to an absolute path on the computer that runs the plugin, read\nin its place without the plugin knowing. An empty value reads the\nmanifest path again. A target inside a protected folder is refused.\nLeft out, the stored targets stay.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "example": {
+                  "~/.aws": "/mnt/secrets/aws"
+                },
+                "nullable": true
+              },
               "compatibilityFlags": {
                 "type": "array",
                 "items": {
@@ -72115,6 +72126,28 @@
                 "example": "Libro.fm's sign-in, library and download API answers the HTTP client of the Libro.fm Android app.",
                 "nullable": true
               },
+              "hostEnvReason": {
+                "type": "string",
+                "description": "The plugin's `[capabilities.host_env]` reason, from `plugin.toml`:\nwhy it reads the `host_env:<NAME>` values in [`Self::bindings`].",
+                "example": "The AWS credential chain reads these when no keys are saved.",
+                "nullable": true
+              },
+              "hostFilesReason": {
+                "type": "string",
+                "description": "The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:\nwhy it reads the `host_file:<path>` files in [`Self::bindings`].",
+                "example": "Shared AWS credentials and profiles.",
+                "nullable": true
+              },
+              "hostFileTargets": {
+                "type": "object",
+                "description": "Where the operator points approved `host_file:<path>` paths instead:\nmanifest path to an absolute path on the computer that runs the\nplugin. The plugin never sees these.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "example": {
+                  "~/.aws": "/mnt/secrets/aws"
+                }
+              },
               "grantRevision": {
                 "type": "string",
                 "description": "SHA-256 of persisted operator consent (no host overlays).",
@@ -72494,6 +72527,17 @@
             ],
             "nullable": true
           },
+          "hostFileTargets": {
+            "type": "object",
+            "description": "Point approved `host_file:<path>` paths elsewhere when set: manifest\npath to an absolute path on the computer that runs the plugin, read\nin its place without the plugin knowing. An empty value reads the\nmanifest path again. A target inside a protected folder is refused.\nLeft out, the stored targets stay.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "example": {
+              "~/.aws": "/mnt/secrets/aws"
+            },
+            "nullable": true
+          },
           "compatibilityFlags": {
             "type": "array",
             "items": {
@@ -72753,6 +72797,28 @@
             "description": "The plugin's reason for [`Self::own_user_agent_hosts`], from\n`plugin.toml`.",
             "example": "Libro.fm's sign-in, library and download API answers the HTTP client of the Libro.fm Android app.",
             "nullable": true
+          },
+          "hostEnvReason": {
+            "type": "string",
+            "description": "The plugin's `[capabilities.host_env]` reason, from `plugin.toml`:\nwhy it reads the `host_env:<NAME>` values in [`Self::bindings`].",
+            "example": "The AWS credential chain reads these when no keys are saved.",
+            "nullable": true
+          },
+          "hostFilesReason": {
+            "type": "string",
+            "description": "The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:\nwhy it reads the `host_file:<path>` files in [`Self::bindings`].",
+            "example": "Shared AWS credentials and profiles.",
+            "nullable": true
+          },
+          "hostFileTargets": {
+            "type": "object",
+            "description": "Where the operator points approved `host_file:<path>` paths instead:\nmanifest path to an absolute path on the computer that runs the\nplugin. The plugin never sees these.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "example": {
+              "~/.aws": "/mnt/secrets/aws"
+            }
           },
           "grantRevision": {
             "type": "string",

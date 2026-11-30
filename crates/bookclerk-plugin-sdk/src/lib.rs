@@ -96,12 +96,12 @@ pub use protocol::{
     FetchOptions, FetchReader, FetchResume, FetchTitleParams, FetchedFileRole, FetchedStream,
     Identifier, IdentifierScheme, ListDealsParams, ListeningProgress, LoginCompleteParams,
     LoginParams, LoginResult, LoginStartResult, MediaKind, MediaSupport, OfferedAacProfile,
-    OfferedCodec, OutputLocalContextDto, OutputS3ContextDto, PlainFetch, PortalAuthMode,
-    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult,
-    QualityOffer, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
-    RefreshCredentialsResult, RevokeAccountParams, S3CredentialsDto, ScanBook, ScanLibraryParams,
-    ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SourceAccount, SourceAccounts,
-    SyncListeningResult, TitleQualityOffer, WorkKind, MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
+    OfferedCodec, OutputLocalContextDto, PlainFetch, PortalAuthMode, PurchaseHint,
+    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult, QualityOffer,
+    QualityOffersParams, QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult,
+    RevokeAccountParams, ScanBook, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
+    SeriesEntry, SourceAccount, SourceAccounts, SyncListeningResult, TitleQualityOffer, WorkKind,
+    MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
 };
 pub use scan_page::{scan_page, StorePage};
 pub use sockets::{
@@ -175,6 +175,10 @@ pub use bookclerk_plugin_abi::{
     Provisioned, ProvisionedSecret, Provisioning, ProvisioningClient, MAX_PROVISION_SECRETS,
     MAX_PROVISION_SECRET_BYTES, MAX_PROVISION_SETTINGS_BYTES, MAX_PROVISION_SUMMARY_LINES,
     MAX_PROVISION_SUMMARY_LINE_BYTES, MAX_PROVISION_TOKEN_BYTES,
+};
+pub use bookclerk_plugin_abi::{
+    HostValues, MAX_HOST_ENV_ENTRIES, MAX_HOST_ENV_VALUE_BYTES, MAX_HOST_FILES_TOTAL_BYTES,
+    MAX_HOST_FILE_BYTES, MAX_HOST_FILE_ENTRIES,
 };
 pub use bookclerk_plugin_abi::{
     NetworkGrant, SettingGrantState, SettingNetwork, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,

@@ -15,11 +15,11 @@ import {
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
 
-import { fnv1a64Hex } from "./hash.ts";
+import { fnv1a64Hex } from "@bookclerk/bucket-store/hash";
 import { R2Provisioning, endpointFor, parseJurisdiction } from "./provision.ts";
 import { CloudflareQueue, isApiToken, isHexId } from "./queue.ts";
 import { parseR2Event } from "./r2-events.ts";
-import { R2Store, normalizePrefix, type Fetcher } from "./store.ts";
+import { BucketStore, normalizePrefix, type Fetcher } from "@bookclerk/bucket-store/store";
 
 /** What every R2 destination does natively, whatever its settings. */
 export const RPC_FEATURES: string[] = [
@@ -90,14 +90,15 @@ export function destinationFrom(env: Env, fetcher: Fetcher = isolateFetch): Obje
     throw invalid("Cloudflare API token is not valid");
   }
   const lowerAccount = account.toLowerCase();
-  let store: R2Store;
+  let store: BucketStore;
   try {
-    store = new R2Store(
+    store = new BucketStore(
       {
         endpoint: endpointFor(lowerAccount, jurisdiction),
         bucket,
         prefix,
         credentials: { accessKeyId, secretAccessKey },
+        label: "R2",
       },
       { fetch: fetcher },
     );

@@ -215,6 +215,116 @@ pub const CRON_BINDING_PREFIX: &str = "cron:";
 /// that task through its `AI` binding.
 pub const AI_TASK_BINDING_PREFIX: &str = "ai:";
 
+/// Grant `bindings` entry prefix for one `[capabilities.host_env]` name
+/// (`host_env:<NAME>`): the guest may read the host variable
+/// `BOOKCLERK_PLUGIN_<ID>_<NAME>` as `HOST_ENV.<NAME>`.
+pub const HOST_ENV_BINDING_PREFIX: &str = "host_env:";
+
+/// Grant `bindings` entry prefix for one `[capabilities.host_files]` path
+/// (`host_file:<path>`): the host reads that path for the guest's
+/// `HOST_FILES`.
+pub const HOST_FILE_BINDING_PREFIX: &str = "host_file:";
+
+/// Grant token for reading the `[capabilities.host_env]` name `name`.
+#[must_use]
+pub fn host_env_grant(name: &str) -> String {
+    format!("{HOST_ENV_BINDING_PREFIX}{name}")
+}
+
+/// Grant token for reading the `[capabilities.host_files]` path `path`.
+#[must_use]
+pub fn host_file_grant(path: &str) -> String {
+    format!("{HOST_FILE_BINDING_PREFIX}{path}")
+}
+
+/// Approved `[capabilities.host_env]` names on a grant, in name order.
+#[must_use]
+pub fn granted_host_env(grant: &PluginGrant) -> Vec<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|b| b.strip_prefix(HOST_ENV_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Approved `[capabilities.host_files]` paths on a grant, in path order.
+#[must_use]
+pub fn granted_host_files(grant: &PluginGrant) -> Vec<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|b| b.strip_prefix(HOST_FILE_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
+pub use bookclerk_plugin_manifest::MAX_HOST_FILE_TARGET_LEN;
+
+/// The targets in `targets` whose manifest path `bindings` still approves.
+fn targets_of_approved(
+    targets: &BTreeMap<String, String>,
+    bindings: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    targets
+        .iter()
+        .filter(|(path, _)| bindings.contains(&host_file_grant(path)))
+        .map(|(path, target)| (path.clone(), target.clone()))
+        .collect()
+}
+
+/// Checks the operator's host file targets against the approved bindings.
+///
+/// # Arguments
+///
+/// * `targets` - Manifest path to operator target, as submitted.
+/// * `bindings` - The approved bindings.
+///
+/// # Returns
+///
+/// The targets, trimmed, with empty ones dropped.
+///
+/// # Errors
+///
+/// Returns an error for a target whose path is not an approved
+/// `host_file:` binding, one that
+/// [`bookclerk_plugin_manifest::HostPath::parse_target`] refuses, or one
+/// inside a protected system folder on its face. The resolved path is
+/// checked against every protected folder by the caller, which knows the
+/// host's files directory, and again on every read.
+pub fn validated_host_file_targets(
+    targets: &BTreeMap<String, String>,
+    bindings: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for (path, target) in targets {
+        let target = target.trim();
+        if target.is_empty() {
+            continue;
+        }
+        if !bindings.contains(&host_file_grant(path)) {
+            return Err(PluginError::message(format!(
+                "host file target for `{path}`, which is not an approved host file"
+            )));
+        }
+        let Some(parsed) = bookclerk_plugin_manifest::HostPath::parse_target(target) else {
+            return Err(PluginError::message(format!(
+                "host file target for `{path}` must be an absolute path of at most \
+                 {MAX_HOST_FILE_TARGET_LEN} bytes, without `.` or `..` parts"
+            )));
+        };
+        // Judged on the text here; the host judges the resolved path again
+        // when the grant is approved and on every read.
+        if parsed.is_protected() {
+            return Err(PluginError::message(format!(
+                "host file target for `{path}` is inside a protected folder"
+            )));
+        }
+        out.insert(path.clone(), target.to_string());
+    }
+    Ok(out)
+}
+
 /// Grant token for running models of `task` through the `AI` binding.
 #[must_use]
 pub fn ai_task_grant(task: bookclerk_plugin_sdk::AiTask) -> String {
@@ -260,7 +370,8 @@ pub fn granted_queue_consumers(grant: &PluginGrant) -> Vec<String> {
 /// # Returns
 ///
 /// A short label for error messages (`cron`, `queue producer`,
-/// `queue consumer`), or `None` for any other entry.
+/// `queue consumer`, `model task`, `host variable`, `host file`), or `None`
+/// for any other entry.
 fn manifest_token_kind(binding: &str) -> Option<&'static str> {
     if binding.starts_with(CRON_BINDING_PREFIX) {
         Some("cron")
@@ -270,6 +381,10 @@ fn manifest_token_kind(binding: &str) -> Option<&'static str> {
         Some("queue consumer")
     } else if binding.starts_with(AI_TASK_BINDING_PREFIX) {
         Some("model task")
+    } else if binding.starts_with(HOST_ENV_BINDING_PREFIX) {
+        Some("host variable")
+    } else if binding.starts_with(HOST_FILE_BINDING_PREFIX) {
+        Some("host file")
     } else {
         None
     }
@@ -542,6 +657,25 @@ pub struct PluginGrant {
     /// consent form. Display only; it grants nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_user_agent_reason: Option<String>,
+    /// The manifest's `[capabilities.host_env]` reason, shown on the consent
+    /// form. Display only; it grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_env_reason: Option<String>,
+    /// The manifest's `[capabilities.host_files]` reason, shown on the
+    /// consent form. Display only; it grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_files_reason: Option<String>,
+    /// Where the operator points approved `[capabilities.host_files]` paths
+    /// instead: manifest path (as `host_file:<path>` names it) to an
+    /// absolute path on the computer that runs the plugin.
+    ///
+    /// The plugin never sees the target; its values stay keyed by the
+    /// manifest path. Only approved paths keep a target, every target is
+    /// checked against the protected folders when it is approved and again
+    /// on every read, and a path without one is read where the manifest
+    /// says. Part of both revisions, so a new target reopens the plugin.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub host_file_targets: BTreeMap<String, String>,
     /// Declared own-agent hosts the operator reviewed and left unticked.
     ///
     /// They are not pending (the operator answered), and they grant nothing.
@@ -687,6 +821,9 @@ impl PluginGrant {
             operator_allow_undeclared_public_redirects: None,
             own_user_agent_hosts: Some(BTreeSet::new()),
             own_user_agent_reason: None,
+            host_env_reason: None,
+            host_files_reason: None,
+            host_file_targets: BTreeMap::new(),
             own_user_agent_refused_hosts: BTreeSet::new(),
             declared_own_user_agent_hosts: None,
             bindings: BTreeSet::new(),
@@ -1157,6 +1294,12 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     for task in &manifest.ai.calls {
         bindings.insert(ai_task_grant(*task));
     }
+    for name in &b.host_env {
+        bindings.insert(host_env_grant(name));
+    }
+    for path in &b.host_files {
+        bindings.insert(host_file_grant(path));
+    }
     let flags = manifest
         .workerd
         .as_ref()
@@ -1205,6 +1348,16 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         .own_user_agent
         .as_ref()
         .map(|own| own.reason.trim().to_string());
+    let host_env_reason = manifest
+        .capabilities
+        .host_env
+        .as_ref()
+        .map(|env| env.reason.trim().to_string());
+    let host_files_reason = manifest
+        .capabilities
+        .host_files
+        .as_ref()
+        .map(|files| files.reason.trim().to_string());
     let (cpu_ms, subrequests) = if manifest.runtime == PluginRuntimeKind::Workerd {
         let effective = manifest
             .workerd
@@ -1249,6 +1402,9 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         declared_own_user_agent_hosts: Some(own_user_agent_hosts.clone()),
         own_user_agent_hosts: Some(own_user_agent_hosts),
         own_user_agent_reason,
+        host_env_reason,
+        host_files_reason,
+        host_file_targets: BTreeMap::new(),
         own_user_agent_refused_hosts: BTreeSet::new(),
         bindings,
         compatibility_flags: flags,
@@ -1481,6 +1637,35 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
             "Can run the library's models on text it chooses ({}); the text goes to the model \
              plugin that serves the task",
             tasks.join(", ")
+        ));
+    }
+    let host_env = granted_host_env(grant);
+    if !host_env.is_empty() {
+        let id = if grant.plugin_id.is_empty() {
+            "<ID>".to_string()
+        } else {
+            grant.plugin_id.to_ascii_uppercase()
+        };
+        let reason = grant
+            .host_env_reason
+            .as_deref()
+            .unwrap_or("no reason given");
+        lines.push(format!(
+            "Reads values you set on this computer as `BOOKCLERK_PLUGIN_{id}_<NAME>`: {} \
+             (plugin's reason: {reason})",
+            host_env.join(", ")
+        ));
+    }
+    let host_files = granted_host_files(grant);
+    if !host_files.is_empty() {
+        let reason = grant
+            .host_files_reason
+            .as_deref()
+            .unwrap_or("no reason given");
+        lines.push(format!(
+            "Reads these files in the library's home folder (read-only): {} \
+             (plugin's reason: {reason})",
+            host_files.join(", ")
         ));
     }
     let databases = granted_database_bindings(grant);
@@ -2226,6 +2411,12 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
         // hosts (see `effective_own_user_agent_hosts`).
         own_user_agent_hosts: existing.own_user_agent_hosts.clone(),
         own_user_agent_reason: requested.own_user_agent_reason.clone(),
+        host_env_reason: requested.host_env_reason.clone(),
+        host_files_reason: requested.host_files_reason.clone(),
+        host_file_targets: targets_of_approved(
+            &existing.host_file_targets,
+            &intersect_structural(&existing.bindings, &requested.bindings),
+        ),
         own_user_agent_refused_hosts: existing.own_user_agent_refused_hosts.clone(),
         declared_own_user_agent_hosts: Some(requested.approved_own_user_agent_hosts()),
         bindings: intersect_structural(&existing.bindings, &requested.bindings),
@@ -2458,6 +2649,7 @@ pub fn validate_approved_grant(
         .map(|f| f.trim().to_string())
         .filter(|f| !f.is_empty())
         .collect();
+    let host_file_targets = validated_host_file_targets(&approved.host_file_targets, &bindings)?;
     let cpu_ms = approved
         .cpu_ms
         .or(baseline.cpu_ms)
@@ -2526,6 +2718,9 @@ pub fn validate_approved_grant(
         own_user_agent_refused_hosts,
         own_user_agent_hosts: Some(own_user_agent_hosts),
         own_user_agent_reason: baseline.own_user_agent_reason.clone(),
+        host_env_reason: baseline.host_env_reason.clone(),
+        host_files_reason: baseline.host_files_reason.clone(),
+        host_file_targets,
         declared_own_user_agent_hosts: None,
         bindings,
         compatibility_flags,
@@ -2982,7 +3177,6 @@ pub fn inject_workerd_grant_env(cmd: &mut Command, grant: &PluginGrant) {
 ///
 /// - active Postgres `[database.postgres].url`
 /// - active D1 `[database.d1].api_base`
-/// - S3 `[output.s3].endpoint` (custom/MinIO)
 ///
 /// Occupancy is uniquified with [`crate::resolve_plugin_slot`]: a bare alias
 /// overlays only the unique occupant, and a PluginKey never overlays a twin.
@@ -3001,36 +3195,18 @@ pub fn overlay_host_implied_network(
     config: &Config,
     discovered: &[crate::discover::DiscoveredPlugin],
 ) {
-    overlay_host_implied_network_with(grant, plugin, config, discovered, None);
-}
-
-/// [`overlay_host_implied_network`] with a deployed instance document
-/// endpoint.
-///
-/// `deployed_endpoint` of `Some` means this spawn is a deployed instance
-/// whose document names a host to reach (the S3 `endpoint`); the inner
-/// value is `None` when the document
-/// names none. There is no `config.toml` fallback for plugin endpoints.
-pub(crate) fn overlay_host_implied_network_with(
-    grant: &mut PluginGrant,
-    plugin: &crate::discover::DiscoveredPlugin,
-    config: &Config,
-    discovered: &[crate::discover::DiscoveredPlugin],
-    deployed_endpoint: Option<Option<&str>>,
-) {
     if !grant.network_mode.eq_ignore_ascii_case("outbound") {
         return;
     }
     overlay_postgres_url(grant, plugin, config, discovered);
     overlay_d1_api_base(grant, plugin, config, discovered);
-    overlay_deployed_endpoint(grant, deployed_endpoint);
 }
 
 /// SHA-256 of host config that participates in implied network overlays.
 ///
 /// Changing a Postgres URL or D1 API origin must mint a new executor
-/// `configuration_revision` and fence live sessions. Plugin endpoints (the
-/// S3 `endpoint`) come from instance documents, not `config.toml`.
+/// `configuration_revision` and fence live sessions. Plugin endpoints are
+/// network settings the operator approves, not host overlays.
 #[must_use]
 pub fn host_overlay_config_digest(config: &Config) -> String {
     let mut hasher = Sha256::new();
@@ -3066,14 +3242,9 @@ pub fn host_overlay_config_digest(config: &Config) -> String {
 /// Host-config destination changes do not touch `plugin-grants.json`, so the
 /// grant watcher cannot see them. Config reload must call this.
 ///
-/// A deployed S3 session is recomputed with the document endpoint recorded at
-/// registration. That path does not read `[output.s3].endpoint`, so a settings
-/// reload cannot cancel an in-flight upload because the TOML endpoint differs
-/// or is unset. Transitional sessions still overlay the TOML endpoint.
-///
 /// A revision mismatch fences that session only. Several vats may share one
 /// PluginKey with different effective revisions, and cancelling the key would
-/// kill a deployed upload when a transitional session's TOML endpoint changes.
+/// kill a sibling whose authority did not change.
 pub fn reconcile_host_overlay_authority(config: &Config) {
     let discovered = match crate::discover_plugins(config) {
         Ok(found) => found,
@@ -3102,17 +3273,7 @@ pub fn reconcile_host_overlay_authority(config: &Config) {
             continue;
         };
         let mut effective = persisted.clone();
-        let deployed_endpoint = session
-            .deployed_endpoint
-            .as_ref()
-            .map(|endpoint| endpoint.as_deref());
-        overlay_host_implied_network_with(
-            &mut effective,
-            plugin,
-            config,
-            &discovered,
-            deployed_endpoint,
-        );
+        overlay_host_implied_network(&mut effective, plugin, config, &discovered);
         let current = crate::authority::authority_revision(&effective);
         if current != session.revision {
             crate::authority::fence_session(&session.cancelled);
@@ -3218,17 +3379,6 @@ fn overlay_database_slot_matches(
     }
     let kind_id = DatabasePluginKind::parse(spec).map(DatabasePluginKind::as_str);
     overlay_unique_occupant(plugin, kind_id.unwrap_or(spec), discovered)
-}
-
-/// Grants TCP to the host a deployed instance document names (the S3
-/// `endpoint`). Default AWS hosts come from
-/// the S3 guest manifest `tcp` list.
-fn overlay_deployed_endpoint(grant: &mut PluginGrant, deployed_endpoint: Option<Option<&str>>) {
-    if let Some(Some(endpoint)) = deployed_endpoint {
-        if !endpoint.trim().is_empty() {
-            overlay_http_url(grant, endpoint, 443);
-        }
-    }
 }
 
 /// Parses an HTTP(S) URL or bare host and grants TCP + implied CIDRs.
@@ -3843,6 +3993,35 @@ mode = "deny"
     }
 
     #[test]
+    fn host_file_targets_follow_the_approval_and_change_the_revisions() {
+        let mut requested = sample_grant(&[], &["config", "host_file:~/.aws"], &[]);
+        let mut approved = requested.clone();
+        approved
+            .host_file_targets
+            .insert("~/.aws".into(), "/mnt/secrets/aws".into());
+        let approved = validate_approved_grant(&approved, &requested).expect("valid");
+        assert_eq!(approved.host_file_targets.len(), 1);
+        let untargeted = PluginGrant {
+            host_file_targets: BTreeMap::new(),
+            ..approved.clone()
+        };
+        assert_ne!(grant_revision(&approved), grant_revision(&untargeted));
+        assert_ne!(
+            crate::authority::authority_revision(&approved),
+            crate::authority::authority_revision(&untargeted)
+        );
+        assert_eq!(
+            effective_grant(&approved, &requested).host_file_targets,
+            approved.host_file_targets
+        );
+        // A newer manifest that no longer asks for the path drops its target.
+        requested.bindings.remove("host_file:~/.aws");
+        assert!(effective_grant(&approved, &requested)
+            .host_file_targets
+            .is_empty());
+    }
+
+    #[test]
     fn validate_approved_grant_rejects_invented_consumer_and_job() {
         let baseline = sample_grant(&[], &["config"], &[]);
         let mut steal = baseline.clone();
@@ -4177,116 +4356,7 @@ mode = "outbound"
         assert!(postgres_tcp_target("postgres://ignored/db?host=/var/run/postgresql").is_none());
     }
 
-    #[test]
-    fn overlay_loopback_endpoint_implies_cidrs() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = discovered(
-            dir.path(),
-            r#"
-api_version = 3
-id = "s3"
-runtime = "native"
-command = "./guest"
-entrypoints = ["storage"]
-
-[capabilities.network]
-mode = "outbound"
-
-[vars]
-"#,
-        );
-        let config = Config::default();
-        let mut grant = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network_with(
-            &mut grant,
-            &plugin,
-            &config,
-            std::slice::from_ref(&plugin),
-            Some(Some("http://127.0.0.1:13378")),
-        );
-        assert!(grant.egress_policy().allows_tcp("127.0.0.1", 13378));
-        assert!(grant.address_cidrs.contains("127.0.0.1/32"));
-    }
-
-    #[test]
-    fn overlay_s3_custom_endpoint_implies_tcp() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = discovered(
-            dir.path(),
-            r#"
-api_version = 3
-id = "s3"
-runtime = "native"
-command = "./guest"
-entrypoints = ["storage"]
-
-[capabilities.network]
-mode = "outbound"
-
-[vars]
-"#,
-        );
-        let config = Config::default();
-        let mut grant = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network_with(
-            &mut grant,
-            &plugin,
-            &config,
-            std::slice::from_ref(&plugin),
-            Some(Some("http://127.0.0.1:9000")),
-        );
-        assert!(grant.egress_policy().allows_tcp("127.0.0.1", 9000));
-        assert!(grant.address_cidrs.contains("127.0.0.1/32"));
-    }
-
-    #[test]
-    fn deployed_s3_document_host_is_the_network_grant() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = discovered(
-            dir.path(),
-            r#"
-api_version = 3
-id = "s3"
-runtime = "native"
-command = "./guest"
-entrypoints = ["storage"]
-
-[capabilities.network]
-mode = "outbound"
-
-[vars]
-"#,
-        );
-        let config = Config::default();
-        let mut grant = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network_with(
-            &mut grant,
-            &plugin,
-            &config,
-            std::slice::from_ref(&plugin),
-            Some(Some("http://minio.lan:9000")),
-        );
-        let policy = grant.egress_policy();
-        assert!(
-            policy.allows_tcp("minio.lan", 9000),
-            "document endpoint must be in the spawn network grant: {policy:?}"
-        );
-
-        let mut bare = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network_with(
-            &mut bare,
-            &plugin,
-            &config,
-            std::slice::from_ref(&plugin),
-            Some(None),
-        );
-        assert!(
-            bare.tcp.is_empty(),
-            "a document with no endpoint grants no extra host: {bare:?}"
-        );
-    }
-
-    const S3_PLUGIN_TOML: &str = r#"
+    const STORAGE_PLUGIN_TOML: &str = r#"
 api_version = 3
 id = "s3"
 runtime = "native"
@@ -4339,32 +4409,27 @@ mode = "outbound"
         }
     }
 
-    fn register_s3(
-        plugin_key: &str,
-        persisted: &PluginGrant,
-        revision: &str,
-        deployed_endpoint: Option<Option<String>>,
-    ) -> RegisteredSession {
-        RegisteredSession(
-            crate::authority::register_session_revisions_on_with_deployed_endpoint(
-                plugin_key,
-                &grant_revision(persisted),
-                revision,
-                std::sync::Arc::new(|| {}),
-                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                deployed_endpoint,
-            ),
-        )
+    fn register(plugin_key: &str, persisted: &PluginGrant, revision: &str) -> RegisteredSession {
+        RegisteredSession(crate::authority::register_session_revisions_on(
+            plugin_key,
+            &grant_revision(persisted),
+            revision,
+            std::sync::Arc::new(|| {}),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ))
     }
 
     #[test]
-    fn reload_fence_keeps_a_deployed_endpoint() {
+    fn reload_fences_only_the_stale_session() {
         let _live = crate::authority::test_live_lock();
         let _env = bookclerk_config::ProcessEnvGuard::enter();
         let _dirs = PluginDirsGuard::clear();
 
         let files = tempfile::tempdir().unwrap();
-        let _staged = discovered(&files.path().join("plugins").join("s3"), S3_PLUGIN_TOML);
+        let _staged = discovered(
+            &files.path().join("plugins").join("s3"),
+            STORAGE_PLUGIN_TOML,
+        );
         let mut config = Config {
             paths: Some(bookclerk_config::Paths::from_files_dir(
                 files.path().to_path_buf(),
@@ -4382,70 +4447,38 @@ mode = "outbound"
         store.save(files.path()).expect("grant store");
         let key = plugin.plugin_key().canonical();
 
-        let mut deployed = persisted.clone();
-        overlay_host_implied_network_with(
-            &mut deployed,
-            plugin,
-            &config,
-            &found,
-            Some(Some("http://minio.lan:9000")),
-        );
-        let deployed_rev = crate::authority::authority_revision(&deployed);
-        let deployed_flag = register_s3(
+        let mut effective = persisted.clone();
+        overlay_host_implied_network(&mut effective, plugin, &config, &found);
+        let current = register(
             key,
             &persisted,
-            &deployed_rev,
-            Some(Some("http://minio.lan:9000".into())),
+            &crate::authority::authority_revision(&effective),
         );
         config.library.auto_acquire = true;
         reconcile_host_overlay_authority(&config);
         assert!(
-            !crate::authority::is_fenced(&deployed_flag.0),
-            "a deployed document endpoint must survive an unrelated reload"
+            !crate::authority::is_fenced(&current.0),
+            "a current session must survive an unrelated reload"
         );
 
-        let mut bare = persisted.clone();
-        overlay_host_implied_network_with(&mut bare, plugin, &config, &found, Some(None));
-        let bare_rev = crate::authority::authority_revision(&bare);
-        let bare_flag = register_s3(key, &persisted, &bare_rev, Some(None));
-        reconcile_host_overlay_authority(&config);
-        assert!(
-            !crate::authority::is_fenced(&bare_flag.0),
-            "a deployed instance with no document endpoint stays live across a reload"
-        );
-        assert!(
-            !crate::authority::is_fenced(&deployed_flag.0),
-            "the document-endpoint session must stay live beside the bare deployed session"
-        );
-
-        let stale_sibling = register_s3(
-            key,
-            &persisted,
-            "not-the-document-revision",
-            Some(Some("http://minio.lan:9000".into())),
-        );
+        let stale_sibling = register(key, &persisted, "not-the-current-revision");
         reconcile_host_overlay_authority(&config);
         assert!(
             crate::authority::is_fenced(&stale_sibling.0),
-            "a deployed session whose revision no longer matches must fence"
+            "a session whose revision no longer matches must fence"
         );
         assert!(
-            !crate::authority::is_fenced(&deployed_flag.0),
-            "fencing one deployed session must not cancel its sibling"
-        );
-        assert!(
-            !crate::authority::is_fenced(&bare_flag.0),
-            "fencing one deployed session must not cancel the other deployed instance"
+            !crate::authority::is_fenced(&current.0),
+            "fencing one session must not cancel its sibling"
         );
         drop(stale_sibling);
 
         config.database.postgres.url = Some("postgres://u:p@10.0.0.8:5432/db".into());
         reconcile_host_overlay_authority(&config);
         assert!(
-            !crate::authority::is_fenced(&deployed_flag.0),
-            "a database overlay change must not cancel a deployed S3 session"
+            !crate::authority::is_fenced(&current.0),
+            "a database overlay change must not cancel a storage session"
         );
-        assert!(!crate::authority::is_fenced(&bare_flag.0));
     }
 
     #[test]
@@ -6331,6 +6364,66 @@ mode = "deny"
             err.contains("grant model task `ai:textEmbeddings` is not declared"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn host_value_grants_follow_the_manifest_and_show_their_reasons() {
+        let parse = |tables: &str| {
+            PluginManifest::parse(&format!(
+                r#"
+api_version = 3
+id = "s3"
+runtime = "native"
+command = "./s3"
+entrypoints = ["storage"]
+[capabilities.network]
+mode = "deny"
+{tables}
+"#
+            ))
+            .unwrap()
+        };
+        let m = parse(
+            "[capabilities.host_env]\nnames = [\"AWS_PROFILE\"]\nreason = \"AWS chain.\"\n\
+             [capabilities.host_files]\npaths = [\"~/.aws\"]\nreason = \"Shared credentials.\"",
+        );
+        let baseline = consent_request_alias(&m);
+        assert!(baseline.bindings.contains("host_env:AWS_PROFILE"));
+        assert!(baseline.bindings.contains("host_file:~/.aws"));
+        let approved = validate_approved_grant(&baseline, &baseline).expect("declared");
+        assert_eq!(granted_host_env(&approved), vec!["AWS_PROFILE".to_string()]);
+        assert_eq!(granted_host_files(&approved), vec!["~/.aws".to_string()]);
+        let summary = consent_summary(&approved).join("\n");
+        assert!(
+            summary.contains(
+                "`BOOKCLERK_PLUGIN_S3_<NAME>`: AWS_PROFILE (plugin's reason: AWS chain.)"
+            ),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("(read-only): ~/.aws (plugin's reason: Shared credentials.)"),
+            "{summary}"
+        );
+        // Clearing a value narrows the grant.
+        let mut narrowed = baseline.clone();
+        narrowed.bindings.remove("host_file:~/.aws");
+        let narrowed = validate_approved_grant(&narrowed, &baseline).expect("narrow");
+        assert!(granted_host_files(&effective_grant(&narrowed, &baseline)).is_empty());
+        // An operator cannot approve a value the manifest does not ask for.
+        let mut widened = baseline.clone();
+        widened
+            .bindings
+            .insert(host_env_grant("AWS_SECRET_ACCESS_KEY"));
+        let err = validate_approved_grant(&widened, &baseline)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("host variable"), "{err}");
+        let mut widened = baseline.clone();
+        widened.bindings.insert(host_file_grant("~/.ssh"));
+        let err = validate_approved_grant(&widened, &baseline)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("host file"), "{err}");
     }
 
     #[test]

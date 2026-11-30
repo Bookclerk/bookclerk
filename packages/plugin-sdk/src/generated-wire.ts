@@ -2992,13 +2992,13 @@ export const ExtensibleConfigCodec: StructCodec<T.ExtensibleConfig> = {
 };
 
 /**
- * Wire codec for `Bindings` (0 data words, 15 pointers).
+ * Wire codec for `Bindings` (0 data words, 17 pointers).
  *
  * @internal
  */
 export const BindingsCodec: StructCodec<T.Bindings> = {
   dataWords: 0,
-  pointerCount: 15,
+  pointerCount: 17,
   write(s, v, caps) {
     if (v.config != null) {
       ExtensibleConfigCodec.write(s.initStruct(0, 1, 2), v.config, caps);
@@ -3057,6 +3057,20 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
     if (v.webhooks != null) {
       s.setCap(14, caps.exportCap(v.webhooks));
     }
+    {
+      const list = v.hostEnv ?? [];
+      const items = s.initStructList(15, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        HostValueCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    {
+      const list = v.hostFiles ?? [];
+      const items = s.initStructList(16, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        HostValueCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     const out: T.Bindings = {
@@ -3067,6 +3081,8 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
       queues: s.getStructList(7, 0, 3).map((item) => NamedQueueCodec.read(item, caps)),
       kv: s.getStructList(8, 0, 3).map((item) => NamedKvCodec.read(item, caps)),
       network: NetworkGrantCodec.read(s.getStruct(11, 1, 3), caps),
+      hostEnv: s.getStructList(15, 0, 2).map((item) => HostValueCodec.read(item, caps)),
+      hostFiles: s.getStructList(16, 0, 2).map((item) => HostValueCodec.read(item, caps)),
     };
     const eventsValue = caps.importCap(s.getCapIndex(3)) as T.EventPublisher;
     if (!(eventsValue == null)) {
@@ -3101,6 +3117,28 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
       out.webhooks = webhooksValue;
     }
     return out;
+  },
+};
+
+/**
+ * Wire codec for `HostValue` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const HostValueCodec: StructCodec<T.HostValue> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.key ?? "");
+    s.setText(1, v.value ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      key: s.getText(0),
+      value: s.getText(1),
+    };
   },
 };
 
@@ -17755,13 +17793,13 @@ export const PluginWorkerOpenParamsCodec: StructCodec<PluginWorkerOpenParams> = 
       InvocationCodec.write(s.initStruct(0, 2, 4), v.invocation, caps);
     }
     if (v.bindings != null) {
-      BindingsCodec.write(s.initStruct(1, 0, 15), v.bindings, caps);
+      BindingsCodec.write(s.initStruct(1, 0, 17), v.bindings, caps);
     }
   },
   read(s, caps) {
     return {
       invocation: InvocationCodec.read(s.getStruct(0, 2, 4), caps),
-      bindings: BindingsCodec.read(s.getStruct(1, 0, 15), caps),
+      bindings: BindingsCodec.read(s.getStruct(1, 0, 17), caps),
     };
   },
 };

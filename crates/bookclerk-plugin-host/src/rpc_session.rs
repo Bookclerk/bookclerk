@@ -624,13 +624,6 @@ pub struct SessionServices {
     /// Set from the deployed local destination's instance document; it is the
     /// jail write grant. `None` grants no output directory.
     pub local_output_root: Option<std::path::PathBuf>,
-    /// Network authority from the deployed instance document: the S3
-    /// `endpoint`.
-    ///
-    /// `Some(Some(url))` grants that host in addition to the manifest's fixed
-    /// TCP list; `Some(None)` records that the document names none; `None`
-    /// means this spawn is not a deployed instance of such a plugin.
-    pub deployed_endpoint: Option<Option<String>>,
     /// The instance's socket broker, behind the `SOCKETS` binding.
     ///
     /// Owned by the deployment so sockets outlive the guest process. The
@@ -668,7 +661,6 @@ impl SessionServices {
             spawn_transport: SpawnTransport::default(),
             selected_instance_id: None,
             local_output_root: None,
-            deployed_endpoint: None,
             sockets: None,
             ai: None,
             origin: None,
@@ -684,7 +676,6 @@ impl SessionServices {
             spawn_transport: SpawnTransport::default(),
             selected_instance_id: None,
             local_output_root: None,
-            deployed_endpoint: None,
             sockets: None,
             ai: None,
             origin: None,
@@ -703,7 +694,6 @@ impl SessionServices {
             spawn_transport: SpawnTransport::DirectNativeDiagnostic,
             selected_instance_id: None,
             local_output_root: None,
-            deployed_endpoint: None,
             sockets: None,
             ai: None,
             origin: None,
@@ -842,10 +832,6 @@ impl PluginSession {
             )));
         }
         let plan = SpawnPlan::resolve(plugin, services.spawn_transport)?;
-        let deployed_endpoint = services
-            .deployed_endpoint
-            .as_ref()
-            .map(|endpoint| endpoint.as_deref());
         let spawned = crate::spawn_stdio::spawn_stdio_guest(
             plugin,
             &plan,
@@ -853,7 +839,6 @@ impl PluginSession {
             config_table,
             extra_env,
             services.local_output_root.as_deref(),
-            deployed_endpoint,
         )
         .await?;
         Self::connect_spawned(spawned, plugin, &plan, account_id, services, config).await
@@ -949,6 +934,10 @@ impl PluginSession {
         // `AI` needs the node's model router, tasks under `[ai].calls` and
         // their `ai:<task>` grant tokens.
         let ai = crate::ai_binding::GrantedAi::granted(services.ai, &manifest, &grant);
+        // `HOST_ENV` / `HOST_FILES` need a declared table and the operator's
+        // `host_env:` / `host_file:` tokens.
+        let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir)
+            .map(|host| host.with_state_files(crate::host_paths::state_files(config.paths())));
         let spawn_config = spawned.spawn_config.clone();
         #[cfg(windows)]
         let package_sid = spawned.package_sid.clone();
@@ -956,10 +945,6 @@ impl PluginSession {
         let gateway_pid = spawned.gateway_pid;
         let session_dir = spawned.session_dir.clone();
         let instance_key = plugin_instance_key(&id, account_id);
-        let deployed_endpoint = services
-            .deployed_endpoint
-            .as_ref()
-            .map(|endpoint| endpoint.as_deref());
         let identity = ExecutorIdentity::from_plugin_with_runtime(plugin, account_id, plan.runtime)
             .with_overlay_config(config)
             .with_persisted_and_effective(&spawned.persisted_grant, &spawned.grant);
@@ -989,7 +974,7 @@ impl PluginSession {
         wait_test_hold("BOOKCLERK_TEST_STARTUP_HOLD_DIR", None).await;
         {
             let _epoch = crate::authority::lock_grant_epoch();
-            grant_still_current(&files_dir, plugin, config, &identity, deployed_endpoint)?;
+            grant_still_current(&files_dir, plugin, config, &identity)?;
         }
         // The first read matched. Release the epoch lock so a revoke can land,
         // then re-read and register as one critical section. Describe starts
@@ -1003,13 +988,11 @@ impl PluginSession {
         let shutdown_tx = tx.clone();
         let authority_fence = {
             let _epoch = crate::authority::lock_grant_epoch();
-            if let Err(err) =
-                grant_still_current(&files_dir, plugin, config, &identity, deployed_endpoint)
-            {
+            if let Err(err) = grant_still_current(&files_dir, plugin, config, &identity) {
                 cancel.store(true, Ordering::SeqCst);
                 return Err(err);
             }
-            crate::authority::register_session_revisions_on_with_deployed_endpoint(
+            crate::authority::register_session_revisions_on(
                 plugin.plugin_key().canonical(),
                 &identity.grant_revision,
                 &identity.authority_revision,
@@ -1017,7 +1000,6 @@ impl PluginSession {
                     let _ = shutdown_tx.send(Work::Shutdown);
                 }),
                 Arc::clone(&cancel),
-                services.deployed_endpoint.clone(),
             )
         };
         let spawned = held
@@ -1050,6 +1032,7 @@ impl PluginSession {
                         webhooks,
                         network,
                         ai,
+                        host,
                     },
                     rx,
                     ready_tx,
@@ -1089,7 +1072,7 @@ impl PluginSession {
                 desc.api_version
             )));
         }
-        grant_still_current(&files_dir, plugin, config, &identity, deployed_endpoint)?;
+        grant_still_current(&files_dir, plugin, config, &identity)?;
         let authority_fence = owner.disarm();
         Ok(Self {
             tx,
@@ -2626,6 +2609,9 @@ struct PrimaryState {
     network: bookclerk_plugin_abi::NetworkGrant,
     /// `AI` runner; `None` unless `[ai].calls` is declared and granted.
     ai: Option<Arc<crate::ai_binding::GrantedAi>>,
+    /// `HOST_ENV` / `HOST_FILES` source, re-read on every open; `None`
+    /// unless something is declared and approved.
+    host: Option<crate::HostGrants>,
 }
 
 /// Host-served bindings every `open` of one session receives: the `EVENTS`
@@ -2649,6 +2635,8 @@ struct BindingHooks {
     network: bookclerk_plugin_abi::NetworkGrant,
     /// `AI` runner.
     ai: Option<Arc<crate::ai_binding::GrantedAi>>,
+    /// `HOST_ENV` / `HOST_FILES` source.
+    host: Option<crate::HostGrants>,
 }
 
 impl PrimaryState {
@@ -2665,7 +2653,21 @@ impl PrimaryState {
             webhooks: hooks.webhooks,
             network: hooks.network,
             ai: hooks.ai,
+            host: hooks.host,
         }
+    }
+
+    /// Fills `values` with what every open carries whatever the caller built
+    /// it from: the session's network grant and freshly read host values.
+    fn stamp(&self, values: &mut BindingValues) {
+        values.network = self.network.clone();
+        let (host_env, host_files) = self
+            .host
+            .as_ref()
+            .map(crate::HostGrants::read)
+            .unwrap_or_default();
+        values.host_env = host_env;
+        values.host_files = host_files;
     }
 
     /// The `AI` binding, when model tasks are granted.
@@ -2715,7 +2717,7 @@ impl PrimaryState {
             .as_ref()
             .map(|p| p.values.clone())
             .unwrap_or_default();
-        values.network = self.network.clone();
+        self.stamp(&mut values);
         values
     }
 
@@ -2774,21 +2776,27 @@ async fn primary_entrypoints<'a>(
     primary: &'a mut PrimaryState,
     values: Option<BindingValues>,
 ) -> Result<&'a OpenedEntrypoints> {
-    // Every open carries the session's network grant, whatever the caller
-    // built its values from.
-    let values = values.map(|mut values| {
-        values.network = primary.network.clone();
-        values
-    });
+    // Every open carries the session's network grant and the current host
+    // values, whatever the caller built its values from. A changed host
+    // value (rotated keys in a granted file) fails the reuse check below and
+    // reopens the guest with it.
+    // With no values from the caller, the current open's values are
+    // re-stamped, so host values are checked on that path too.
+    let values = values
+        .or_else(|| primary.open.as_ref().map(|open| open.values.clone()))
+        .map(|mut values| {
+            primary.stamp(&mut values);
+            values
+        });
     let reuse = match (&primary.open, &values) {
-        (Some(_), None) => true,
         (Some(open), Some(values)) => open.values == *values,
-        (None, _) => false,
+        (Some(_), None) | (None, _) => false,
     };
     if !reuse {
-        let want = values.unwrap_or_else(|| BindingValues {
-            network: primary.network.clone(),
-            ..BindingValues::default()
+        let want = values.unwrap_or_else(|| {
+            let mut values = BindingValues::default();
+            primary.stamp(&mut values);
+            values
         });
         let invocation = Invocation {
             purpose: want.purpose,
@@ -3215,11 +3223,9 @@ pub(crate) fn grant_still_current(
     plugin: &DiscoveredPlugin,
     config: &Config,
     identity: &ExecutorIdentity,
-    deployed_endpoint: Option<Option<&str>>,
 ) -> Result<()> {
     let persisted = crate::consent::spawn_grant(files_dir, plugin)?;
-    let effective =
-        crate::spawn_stdio::effective_spawn_grant(&persisted, plugin, config, deployed_endpoint);
+    let effective = crate::spawn_stdio::effective_spawn_grant(&persisted, plugin, config);
     let grant_rev = crate::consent::grant_revision(&persisted);
     let authority_rev = crate::authority::authority_revision(&effective);
     if grant_rev != identity.grant_revision || authority_rev != identity.authority_revision {

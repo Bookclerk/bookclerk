@@ -2571,6 +2571,15 @@ export interface PluginGrant {
   ownUserAgentHosts?: string[];
   /** The plugin's reason for `ownUserAgentHosts`, from `plugin.toml`. */
   ownUserAgentReason?: string;
+  /** The plugin's `[capabilities.host_env]` reason, from `plugin.toml`. */
+  hostEnvReason?: string;
+  /** The plugin's `[capabilities.host_files]` reason, from `plugin.toml`. */
+  hostFilesReason?: string;
+  /**
+   * Where the operator points approved `host_file:<path>` paths instead:
+   * manifest path to an absolute path on the computer that runs the plugin.
+   */
+  hostFileTargets?: Record<string, string>;
   authorityRevision?: string;
   bindings: string[];
   compatibilityFlags: string[];
@@ -2755,6 +2764,8 @@ export async function approvePluginConsent(
     allowUndeclaredPublicRedirects?: boolean;
     ownUserAgentHosts?: string[];
     bindings: string[];
+    /** Manifest path to the operator's target; an empty value reads the manifest path. */
+    hostFileTargets?: Record<string, string>;
     compatibilityFlags: string[];
     cpuMs?: number;
     subrequests?: number;
@@ -3419,6 +3430,10 @@ export interface RemoteGrantView {
   ownUserAgentHosts?: string[] | null;
   /** The plugin's reason for `ownUserAgentHosts`. */
   ownUserAgentReason?: string | null;
+  /** The plugin's `[capabilities.host_env]` reason. */
+  hostEnvReason?: string | null;
+  /** The plugin's `[capabilities.host_files]` reason. */
+  hostFilesReason?: string | null;
   /** Host bindings (`config`, `secrets`, `kv`, …). */
   bindings?: string[];
   /** `[triggers].jobs` types it may handle. */

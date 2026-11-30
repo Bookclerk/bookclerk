@@ -79,6 +79,7 @@ exclude = [
     "fuzz",
     "crates/bookclerk-plugins/optional/destination-b2",
     "crates/bookclerk-plugins/optional/destination-r2",
+    "crates/bookclerk-plugins/optional/destination-s3",
     "crates/bookclerk-plugins/optional/media-download",
     "crates/bookclerk-plugins/optional/ingress-cloudflare",
     "crates/bookclerk-plugins/optional/ingress-cloudflare-dns",
@@ -183,6 +184,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1"
 directories = "6"
+dunce = "1"
 
 # CLI / HTTP
 clap = { version = "4", features = ["derive", "env", "string"] }
@@ -232,22 +234,6 @@ totp-rs = { version = "6", default-features = false, features = ["std", "otpauth
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 jsonwebtoken = { version = "12.0", features = ["aws_lc_rs"] }
 openidconnect = { version = "4", default-features = false }
-# aws-sdk-s3's default `rustls` feature enables smithy's *legacy* rustls 0.21
-# path (vulnerable rustls-webpki 0.101). Prefer `default-https-client`, which
-# uses rustls 0.23 + aws-lc.
-aws-sdk-s3 = { version = "1", default-features = false, features = [
-    "sigv4a",
-    "http-1x",
-    "default-https-client",
-    "rt-tokio",
-] }
-# Same client stack as aws-sdk-s3: the s3 destination drains its bucket's
-# notification queue.
-aws-sdk-sqs = { version = "1", default-features = false, features = [
-    "default-https-client",
-    "rt-tokio",
-] }
-aws-config = "1"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"

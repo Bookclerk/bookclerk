@@ -827,6 +827,36 @@ the network setting whose destination awaits approval, when one does:
 Tell the operator to approve the destination on the plugin's consent
 form; don't retry until the grant changes.
 
+## Host values (`env.HOST_ENV` and `env.HOST_FILES`)
+
+A plugin that declares [values from the host](capabilities.md#values-from-the-host)
+receives the approved ones on every `open`, as two read-only maps of
+strings:
+
+| Binding | Wire field | Keys | Values |
+| --- | --- | --- | --- |
+| `HOST_ENV` | `Bindings.hostEnv` | The `[capabilities.host_env]` names | The value of `BOOKCLERK_PLUGIN_<ID>_<NAME>` on the host |
+| `HOST_FILES` | `Bindings.hostFiles` | The path as the manifest writes it, even when the operator points it elsewhere (a folder's files as `<folder>/<file>`) | The file's UTF-8 contents |
+
+```ts
+const profile = this.env.HOST_ENV?.AWS_PROFILE ?? "default";
+const credentials = this.env.HOST_FILES?.["~/.aws/credentials"];
+```
+
+- A name whose variable is unset, a file that is missing, unreadable or
+  not UTF-8, and anything the operator did not approve is absent. A
+  binding with nothing in it is absent too.
+- Both come from the host alone; the guest can't change them. Each
+  `open` carries the values as the host read them then, so a later
+  invocation never sees a value the operator has since revoked.
+- Limits (schema constants): `maxHostEnvValueBytes` (8 KiB per value),
+  `maxHostFileBytes` (16 KiB per file), `maxHostFilesTotalBytes` (32 KiB
+  in all) and `maxHostFileEntries` (64). Entries past them are left out.
+
+TypeScript and Python read them as `env.HOST_ENV` and `env.HOST_FILES`;
+Rust reads `Bindings::host_env` and `Bindings::host_files`. No declared
+binding may be named `HOST_ENV` or `HOST_FILES`.
+
 ## Entrypoint methods
 
 The methods each capability entrypoint answers, by capability.
@@ -2447,10 +2477,18 @@ its state in a `[[kv_namespaces]]` binding. Its replies are read by
 `src/b2-events.ts`, both fuzzed boundaries
 ([Storage guests](../contributing/fuzzing.md#storage-guests)).
 
-First-party S3 ships as `bookclerk-plugin-destination-s3`
-(`api_version = 3`). Its bucket, region, endpoint, prefix, naming
-overrides and credentials are `[[settings]]`. The host runs it wherever
-its instance has a present deployment, and has no in-process S3 backend.
+First-party S3 is the TypeScript workerd guest
+`crates/bookclerk-plugins/optional/destination-s3` (`api_version = 3`),
+built on the same bucket store as `r2`. Its bucket, region, endpoint,
+prefix, naming overrides and credentials are `[[settings]]`; `endpoint` is
+a `network = "fetch"` setting the operator approves. With no sealed keys it
+reads AWS credentials from consented host values (`HOST_ENV`,
+`HOST_FILES`) or the ECS and EC2 metadata endpoints its manifest grants.
+With `notification_queue_url` set it serves `changes` from an Amazon SQS
+queue, keeping the feed's state in a `[[kv_namespaces]]` binding. Its
+notification, SQS and AWS config readers are fuzzed boundaries
+([Storage guests](../contributing/fuzzing.md#storage-guests)). The host
+gives it nothing a third-party storage guest would not get.
 
 A second install that reuses `id = "s3"` is a separate PluginKey with its
 own instances.

@@ -20,7 +20,7 @@ import {
 } from "./fake-r2.ts";
 
 const {
-  R2Store,
+  BucketStore,
   headerSafe,
   isSidecar,
   normalizePrefix,
@@ -29,8 +29,8 @@ const {
   sidecarKey,
   MAX_OBJECT_BYTES,
   PART_REQUEST_BUDGET,
-} = await import("../src/store.ts");
-type R2Store = InstanceType<typeof R2Store>;
+} = await import("@bookclerk/bucket-store/store");
+type BucketStore = InstanceType<typeof BucketStore>;
 
 installDigestStream();
 
@@ -76,8 +76,8 @@ let r2: FakeR2;
 function store(
   prefix = "library/",
   extra: Partial<{ copyObjectMaxBytes: number; copyPartBytes: number }> = {},
-): R2Store {
-  return new R2Store(
+): BucketStore {
+  return new BucketStore(
     {
       endpoint: ENDPOINT,
       bucket: BUCKET,
@@ -378,7 +378,7 @@ test("a source rewritten during a copy fails it", async () => {
   const s = store();
   await s.put("src", stream(bytes("abc")), {});
   const fetch = r2.fetch;
-  const racing = new R2Store(
+  const racing = new BucketStore(
     {
       endpoint: ENDPOINT,
       bucket: BUCKET,
@@ -396,7 +396,7 @@ test("a source rewritten during a copy fails it", async () => {
   );
   await rejectsWith(racing.copy("src", "dst"), "conflict", /changed while it was copied/);
   assert.equal(r2.objects.has("library/dst"), false);
-  const parted = new R2Store(
+  const parted = new BucketStore(
     {
       endpoint: ENDPOINT,
       bucket: BUCKET,
@@ -434,7 +434,7 @@ test("retryable failures are tried again, conditional writes are not", async () 
   r2.failures.push(429, 429, 429, 429);
   await rejectsWith(s.delete("k"), "rate_limited");
   r2.failures.length = 0;
-  const thrown = new R2Store(
+  const thrown = new BucketStore(
     {
       endpoint: ENDPOINT,
       bucket: BUCKET,
@@ -447,7 +447,7 @@ test("retryable failures are tried again, conditional writes are not", async () 
 });
 
 test("refusals map to plugin errors", async () => {
-  const wrong = new R2Store(
+  const wrong = new BucketStore(
     {
       endpoint: ENDPOINT,
       bucket: BUCKET,
@@ -457,7 +457,7 @@ test("refusals map to plugin errors", async () => {
     { fetch: r2.fetch, sleep: () => Promise.resolve() },
   );
   await rejectsWith(wrong.list("", undefined, 10), "forbidden", /SignatureDoesNotMatch/);
-  const otherBucket = new R2Store(
+  const otherBucket = new BucketStore(
     {
       endpoint: ENDPOINT,
       bucket: "music",
@@ -486,7 +486,7 @@ test("settings are checked when the store is made", () => {
   const make =
     (endpoint: string, bucket = BUCKET, prefix = "", key = KEY_ID) =>
     () =>
-      new R2Store(
+      new BucketStore(
         { endpoint, bucket, prefix, credentials: { accessKeyId: key, secretAccessKey: SECRET } },
         { fetch: r2.fetch },
       );

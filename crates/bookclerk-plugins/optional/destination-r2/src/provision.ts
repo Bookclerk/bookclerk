@@ -15,7 +15,7 @@ import {
   type ProvisionRequest,
 } from "@bookclerk/plugin-sdk/workerd";
 
-import { readReply } from "./body.ts";
+import { readReply } from "@bookclerk/bucket-store/body";
 import {
   ApiReplyError,
   BUCKET_ITEM_WRITE,
@@ -30,9 +30,9 @@ import {
   parseMintedToken,
   tokenRequest,
 } from "./cloudflare-api.ts";
-import { sha256Hex } from "./hash.ts";
+import { sha256Hex } from "@bookclerk/bucket-store/hash";
 import { API_BASE } from "./queue.ts";
-import type { Fetcher } from "./store.ts";
+import type { Fetcher } from "@bookclerk/bucket-store/store";
 
 /** How long a call may wait for its reply. */
 const DEADLINE_MS = 30_000;

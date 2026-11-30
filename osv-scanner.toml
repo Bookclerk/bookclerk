@@ -32,7 +32,7 @@ lru >= 0.18.2. Requires unwind panics plus `catch_unwind` so execution continues
 after that Drop (RUSTSEC-2026-0253).
 
 Consumers of activated lru 0.16.x (verified `cargo tree -i lru@0.16.4`):
-only tantivy 0.26.2 (`bookclerk-search`). aws-sdk-s3 now uses lru 0.18.5.
+only tantivy 0.26.2 (`bookclerk-search`).
 
 Tantivy 0.26.2 source (`src/store/reader.rs`) is the sole `LruCache` site:
 `LruCache<usize, OwnedBytes>` (`type Block = OwnedBytes`). Production calls

@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import { JoinWizard } from "@/components/JoinWizard";
 import { clerkErrorMessage, startClerkSignIn } from "@/lib/clerk";
+import { bindingLabel, hostValueReasons } from "@/lib/hostGrants";
 import {
   fetchBranchSharing,
   fetchJoinStatus,
@@ -649,9 +650,18 @@ function ConsentRow({
                     }
                   />
                   <span className="text-ink/70">Deny</span>
-                  <span className="font-mono text-[12px]">{binding}</span>
+                  <span className="font-mono text-[12px]">
+                    {bindingLabel(binding, requested.pluginId).detail ?? binding}
+                  </span>
                 </label>
               ))
+            )}
+            {hostValueReasons(bindings, requested.hostEnvReason, requested.hostFilesReason).map(
+              (line) => (
+                <p key={line} className="text-xs text-ink/70">
+                  Plugin&apos;s reason. {line}
+                </p>
+              ),
             )}
           </fieldset>
           {ownAgentHosts.length > 0 ? (

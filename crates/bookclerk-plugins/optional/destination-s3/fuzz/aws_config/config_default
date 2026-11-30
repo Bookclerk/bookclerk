@@ -1,0 +1,6 @@
+﻿[default]
+region = eu-west-1
+aws_access_key_id = AKIACONFIG00000001
+aws_secret_access_key = cfg
+s3 =
+  addressing_style = path

@@ -573,6 +573,22 @@ def _network_grant(network: Any) -> dict[str, Any]:
     }
 
 
+def _host_values(values: Any) -> dict[str, str] | None:
+    """The ``env.HOST_ENV`` / ``env.HOST_FILES`` dict from a bridge context value.
+
+    Args:
+        values: The context's ``hostEnv`` / ``hostFiles`` object, if any.
+
+    Returns:
+        A copy holding only string keys with string values, or ``None`` when
+        the context carries no such object.
+    """
+    values = py(values)
+    if not isinstance(values, dict):
+        return None
+    return {k: v for k, v in values.items() if isinstance(k, str) and isinstance(v, str)}
+
+
 def _invocation_env(raw_env: Any, context: Any) -> _EnvView:
     granted: dict[str, Any] = {}
     if isinstance(raw_env, _EnvView):
@@ -588,6 +604,13 @@ def _invocation_env(raw_env: Any, context: Any) -> _EnvView:
     network = _get(ctx, "network")
     if network is not None:
         granted["NETWORK"] = _network_grant(network)
+    # Host values always come from this context alone, so a value the
+    # operator has since revoked never lingers from an earlier invocation.
+    for key, name in (("hostEnv", "HOST_ENV"), ("hostFiles", "HOST_FILES")):
+        granted.pop(name, None)
+        values = _host_values(_get(ctx, key))
+        if values is not None:
+            granted[name] = values
     storage = _get(ctx, "storage")
     if storage is not None:
         granted["WORK_FS"] = storage

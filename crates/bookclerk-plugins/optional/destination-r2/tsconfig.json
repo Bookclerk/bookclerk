@@ -10,11 +10,10 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
-    "rewriteRelativeImportExtensions": true,
-    "rootDir": "src",
-    "outDir": "modules",
     "newLine": "lf",
-    "types": []
+    "types": [],
+    "noEmit": true,
+    "preserveSymlinks": true
   },
   "include": ["src/**/*.ts", "bookclerk-configuration.d.ts"]
 }

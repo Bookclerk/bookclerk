@@ -714,6 +714,12 @@ def _write_bindings(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("webhooks") is not None:
         if v["webhooks"] is not None:
             s.set_cap(14, caps.export_cap(v["webhooks"]))
+    items = s.init_struct_list(15, len(v["hostEnv"]), 0, 2)
+    for item, elem in zip(items, v["hostEnv"], strict=True):
+        _host_value_codec.write(item, elem, caps)
+    items = s.init_struct_list(16, len(v["hostFiles"]), 0, 2)
+    for item, elem in zip(items, v["hostFiles"], strict=True):
+        _host_value_codec.write(item, elem, caps)
 
 
 def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
@@ -725,6 +731,8 @@ def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
         "queues": [_named_queue_codec.read(item, caps) for item in s.get_struct_list(7, 0, 3)],
         "kv": [_named_kv_codec.read(item, caps) for item in s.get_struct_list(8, 0, 3)],
         "network": _network_grant_codec.read(s.get_struct(11, 1, 3), caps),
+        "hostEnv": [_host_value_codec.read(item, caps) for item in s.get_struct_list(15, 0, 2)],
+        "hostFiles": [_host_value_codec.read(item, caps) for item in s.get_struct_list(16, 0, 2)],
     }
     events = caps.import_cap(s.get_cap_index(3))
     if not (events is None):
@@ -753,8 +761,24 @@ def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_bindings_codec = _Codec(0, 15, _write_bindings, _read_bindings)
-"""Wire codec for ``Bindings`` (0 data words, 15 pointers)."""
+_bindings_codec = _Codec(0, 17, _write_bindings, _read_bindings)
+"""Wire codec for ``Bindings`` (0 data words, 17 pointers)."""
+
+
+def _write_host_value(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["key"])
+    s.set_text(1, v["value"])
+
+
+def _read_host_value(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "key": s.get_text(0),
+        "value": s.get_text(1),
+    }
+
+
+_host_value_codec = _Codec(0, 2, _write_host_value, _read_host_value)
+"""Wire codec for ``HostValue`` (0 data words, 2 pointers)."""
 
 
 def _write_network_grant(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -11187,13 +11211,13 @@ def _write_plugin_worker_open_params(s: _CapnpStruct, v: Any, caps: _CapTable) -
     if v.get("invocation") is not None:
         _invocation_codec.write(s.init_struct(0, 2, 4), v["invocation"], caps)
     if v.get("bindings") is not None:
-        _bindings_codec.write(s.init_struct(1, 0, 15), v["bindings"], caps)
+        _bindings_codec.write(s.init_struct(1, 0, 17), v["bindings"], caps)
 
 
 def _read_plugin_worker_open_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "invocation": _invocation_codec.read(s.get_struct(0, 2, 4), caps),
-        "bindings": _bindings_codec.read(s.get_struct(1, 0, 15), caps),
+        "bindings": _bindings_codec.read(s.get_struct(1, 0, 17), caps),
     }
 
 

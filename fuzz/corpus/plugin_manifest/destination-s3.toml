@@ -1,20 +1,64 @@
 api_version = 3
 id = "s3"
 name = "S3 output"
-version = "0.1.0"
+version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=aws.amazon.com&sz=128"
-runtime = "native"
-command = "./bookclerk-plugin-destination-s3"
+runtime = "workerd"
 entrypoints = ["storage"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 120000
+# A large upload makes one request per part (the store keeps its parts
+# within 900) plus a few calls around them.
+subrequests = 1000
+
+# Bundled from `src/` and `@bookclerk/bucket-store` by `npm run build`; CI
+# fails when it drifts.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
 
 [capabilities.network]
 mode = "outbound"
-tcp = [
-    { host = "*.amazonaws.com", ports = [443] },
-    { host = "*.amazonaws.com.cn", ports = [443] },
+domains = [
+    # Amazon S3 (s3.<region>.amazonaws.com, and <bucket>.s3.<region>... for
+    # virtual-hosted requests) and SQS for the change feed.
+    "*.amazonaws.com",
+    "*.amazonaws.com.cn",
+    # Instance credentials when no key is set: EC2 instance metadata
+    # (IMDSv2) and the ECS container credentials endpoint.
+    "169.254.169.254:80",
+    "169.254.170.2:80",
 ]
-# Custom/MinIO endpoints are overlaid from `[output.s3].endpoint` at spawn.
-# Native TCP uses the SDK HTTP client (CONNECT through the workerd proxy).
+address_cidrs = ["169.254.169.254/32", "169.254.170.2/32"]
+
+# The AWS default credentials, read by the host and handed over read-only
+# once the operator approves them. Each variable comes from
+# BOOKCLERK_PLUGIN_S3_<NAME> on the host (never from <NAME> itself).
+[capabilities.host_env]
+names = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_EC2_METADATA_DISABLED",
+]
+reason = "AWS credentials and profile for the bucket when no access key is set on the destination."
+
+[capabilities.host_files]
+paths = ["~/.aws/credentials", "~/.aws/config"]
+reason = "The AWS shared credentials and config files, for a named profile or static keys."
 
 [vars]
 
@@ -34,19 +78,27 @@ default = "us-east-1"
 key = "endpoint"
 label = "Endpoint"
 type = "string"
-description = "Custom S3 endpoint (MinIO, LocalStack, …); host-only values get https://."
+network = "fetch"
+description = "Custom S3 endpoint (MinIO, LocalStack, …); a bare host means https://. Empty uses Amazon S3 in the region."
 
 [[settings]]
 key = "force_path_style"
 label = "Force path-style addressing"
 type = "bool"
 default = false
+description = "Send the bucket in the path instead of the host name; most S3-compatible stores need it."
 
 [[settings]]
 key = "prefix"
 label = "Key prefix"
 type = "string"
 default = "library/"
+
+[[settings]]
+key = "notification_queue_url"
+label = "Notification queue URL"
+type = "string"
+description = "Amazon SQS queue that receives this bucket's object events; when set, changes made outside Bookclerk are picked up from it. Only this destination may read the queue."
 
 [[settings]]
 key = "naming_profile"
@@ -74,6 +126,7 @@ type = "string"
 key = "access_key_id"
 label = "Access key id"
 type = "secret"
+description = "Leave empty to use the AWS default credentials the host shares (variables, ~/.aws files, instance role)."
 
 [[settings]]
 key = "secret_access_key"
@@ -87,7 +140,10 @@ type = "secret"
 
 [secrets]
 
-[work_fs]
+[[kv_namespaces]]
+# The change feed's queue state: its id, sequence and the leases of pages
+# the host has not confirmed yet.
+max_value_bytes = 1048576
 
 [triggers]
 jobs = ["stream_copy"]

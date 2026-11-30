@@ -11,7 +11,7 @@
 
 import type { ObjectChange } from "@bookclerk/plugin-sdk/workerd";
 
-import { quoted } from "./s3-xml.ts";
+import { quoted } from "@bookclerk/bucket-store/s3-xml";
 
 /** Largest pull reply read, in bytes. */
 export const MAX_PULL_REPLY_BYTES = 24 * 1024 * 1024;
