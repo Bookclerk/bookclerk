@@ -592,7 +592,7 @@ async fn faceted_library(store: &LibraryStore) -> Vec<String> {
             "Frank Herbert",
             Extras {
                 series: Some(("Dune", "10")),
-                categories: Some("Science Fiction"),
+                categories: Some("Science Fiction; Epic"),
                 ..Extras::default()
             },
         )
@@ -676,6 +676,13 @@ async fn facets_filter_works_and_list_their_values_under(profile: Profile) {
         )
         .await,
         ["Piranesi"],
+        "{profile:?}"
+    );
+    // A word that names a concept only in context ("Epic" under
+    // "Fantasy") still finds a work that carries it alone.
+    assert_eq!(
+        filtered(&store, facet(WorkFacet::Genre, "Epic")).await,
+        ["Children of Dune"],
         "{profile:?}"
     );
     assert_eq!(

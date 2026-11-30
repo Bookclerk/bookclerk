@@ -2150,23 +2150,40 @@ fn filter_condition(filter: &WorkFilter) -> Condition {
     use library_work_rows::Column as C;
     match filter {
         WorkFilter::Facet { facet, value } => {
-            let (facet, keys) = match facet {
-                // A genre no concept matches filters by the stores' labels.
-                WorkFacet::Genre if genre_concept_keys(value).is_empty() => {
-                    (&WorkFacet::GenreLabel, genre_label_keys(value))
-                }
-                _ => (facet, facet_filter_keys(*facet, value)),
-            };
+            use library_work_facets::Column as F;
+            if *facet == WorkFacet::Genre {
+                // The concepts the value names, or a label the stores wrote
+                // as it is: a label no record resolves on its own ("Epic"
+                // with no "Fantasy" beside it) still finds its works.
+                let named = Condition::any()
+                    .add(
+                        Condition::all()
+                            .add(F::Facet.eq(WorkFacet::Genre.as_str()))
+                            .add(F::Key.is_in(genre_concept_keys(value))),
+                    )
+                    .add(
+                        Condition::all()
+                            .add(F::Facet.eq(WorkFacet::GenreLabel.as_str()))
+                            .add(F::Key.is_in(genre_label_keys(value))),
+                    );
+                let works = Query::select()
+                    .column(F::WorkId)
+                    .from(library_work_facets::Entity)
+                    .cond_where(named)
+                    .to_owned();
+                return Condition::all().add(C::WorkId.in_subquery(works));
+            }
+            let keys = facet_filter_keys(*facet, value);
             let mut works = Query::select()
-                .column(library_work_facets::Column::WorkId)
+                .column(F::WorkId)
                 .from(library_work_facets::Entity)
-                .and_where(library_work_facets::Column::Facet.eq(facet.as_str()))
+                .and_where(F::Facet.eq(facet.as_str()))
                 .to_owned();
             if *facet == WorkFacet::Series && keys.iter().all(String::is_empty) {
                 // In no series: no series value at all.
                 Condition::all().add(C::WorkId.not_in_subquery(works))
             } else {
-                works.and_where(library_work_facets::Column::Key.is_in(keys));
+                works.and_where(F::Key.is_in(keys));
                 Condition::all().add(C::WorkId.in_subquery(works))
             }
         }

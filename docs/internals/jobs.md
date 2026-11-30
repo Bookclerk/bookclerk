@@ -453,8 +453,9 @@ label that matches no concept is left out of the filter. Every label is
 also stored as written under `genre_label`, which the Library doesn't
 list in its menu: a patron scope's genre rule matches it too, so a rule
 naming a store label outside the vocabulary still shows or hides the
-books carrying it, and a genre filter value no concept matches filters
-by it instead. A store label in a filter or rule is split the way the
+books carrying it, and a genre filter matches it beside the concepts, so
+a label no record resolves on its own (*Epic* with no *Fantasy*) still
+finds its books. A store label in a filter or rule is split the way the
 stored labels are: a ladder (*Fiction > Sea Stories*) keys its last
 piece, a list each of its labels. A genre filter
 value (and a patron scope's genre rule) may be a concept id, a concept
