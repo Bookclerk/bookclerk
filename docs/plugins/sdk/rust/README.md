@@ -149,6 +149,29 @@ Older SDKs that only opened a pathname or named-pipe proxy cannot reach
 the host and fail closed; rebuild guests against this SDK. Pathname,
 `abstract:` and `\\.\pipe\` forms remain for tests.
 
+## Reading store pages
+
+A storefront that scrapes HTML reads the page with
+`bookclerk_plugin_sdk::html::parse_html(text)`, the same reader as the
+TypeScript SDK's `parseHtml` and the Python SDK's `html_tree`, checked
+against the same vectors. It never fails: it gives an `HtmlDocument` whose
+`root()` is an `HtmlElement` (`name`, `attr`, `attrs`, `classes`, `text`,
+`children`, `elements`, `parent`, `ancestors`). `select(selector)` and
+`select_first(selector)` find elements with tags, `*`, `.class`, `#id`,
+`[attr]`, `[attr=v]`, `[attr*=v]`, `[attr^=v]`, `[attr$=v]` and
+`[attr~=v]`, the descendant and `>` combinators and comma lists, and return
+a `SelectorError` outside that subset; `parse_selector` parses one once for
+`select_with`.
+
+```rust
+use bookclerk_plugin_sdk::html::parse_html;
+
+let page = parse_html(r#"<ul><li class="book"><a href="/b/1">Dune</a></ul>"#);
+for link in page.root().select("li.book > a")? {
+    println!("{} {:?}", link.text(), link.attr("href"));
+}
+```
+
 ## Pushed sockets
 
 A plugin that declares `[sockets]` (see

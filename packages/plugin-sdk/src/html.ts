@@ -654,28 +654,68 @@ export class Selector {
    * @returns Whether it matches.
    */
   matches(el: HtmlElement): boolean {
-    return this.alternatives.some((steps) => matchesFrom(el, steps, steps.length - 1));
+    return this.alternatives.some((steps) => matchesFrom(el, steps, steps.length - 1, new Map()));
   }
 }
 
 /**
  * Whether `el` matches steps `0..=at`, with step `at` on `el` itself.
  *
+ * `failed` holds, per step, the elements already known not to match it, so a
+ * descendant chain tries each pair once rather than every ancestor
+ * combination.
+ *
  * @param el - The element.
  * @param steps - The alternative's steps.
  * @param at - The step `el` must match.
+ * @param failed - The pairs known not to match, by step.
  * @returns Whether it matches.
  */
-function matchesFrom(el: HtmlElement, steps: readonly Step[], at: number): boolean {
+function matchesFrom(
+  el: HtmlElement,
+  steps: readonly Step[],
+  at: number,
+  failed: Map<number, Set<HtmlElement>>,
+): boolean {
+  let known = failed.get(at);
+  if (known?.has(el) === true) return false;
+  const matched = stepMatches(el, steps, at, failed);
+  if (!matched) {
+    if (known === undefined) {
+      known = new Set();
+      failed.set(at, known);
+    }
+    known.add(el);
+  }
+  return matched;
+}
+
+/**
+ * {@link matchesFrom} without the lookup in `failed`.
+ *
+ * @param el - The element.
+ * @param steps - The alternative's steps.
+ * @param at - The step `el` must match.
+ * @param failed - The pairs known not to match, by step.
+ * @returns Whether it matches.
+ */
+function stepMatches(
+  el: HtmlElement,
+  steps: readonly Step[],
+  at: number,
+  failed: Map<number, Set<HtmlElement>>,
+): boolean {
   const step = steps[at];
   if (step === undefined || !matchesCompound(el, step.compound)) return false;
   if (at === 0) return true;
   if (step.combinator === "child") {
     const parent = el.parent;
-    return parent !== null && parent.name !== "#document" && matchesFrom(parent, steps, at - 1);
+    return (
+      parent !== null && parent.name !== "#document" && matchesFrom(parent, steps, at - 1, failed)
+    );
   }
   for (let up = el.parent; up !== null && up.name !== "#document"; up = up.parent) {
-    if (matchesFrom(up, steps, at - 1)) return true;
+    if (matchesFrom(up, steps, at - 1, failed)) return true;
   }
   return false;
 }

@@ -733,37 +733,50 @@ class Selector:
         Returns:
             Whether it matches.
         """
-        return any(_matches_from(el, steps, len(steps) - 1) for steps in self._alternatives)
+        return any(_matches_from(el, steps, len(steps) - 1, set()) for steps in self._alternatives)
 
 
-def _matches_from(el: HtmlElement, steps: list[_Step], at: int) -> bool:
+def _matches_from(
+    el: HtmlElement, steps: list[_Step], at: int, failed: set[tuple[int, int]]
+) -> bool:
     """Whether ``el`` matches steps ``0..=at``, with step ``at`` on ``el`` itself.
+
+    ``failed`` holds the ``(step, element)`` pairs already known not to match,
+    so a descendant chain tries each pair once rather than every ancestor
+    combination. One frame per step keeps a selector as long as the nesting
+    cap within the recursion limit.
 
     Args:
         el: The element.
         steps: The alternative's steps.
         at: The step ``el`` must match.
+        failed: The pairs known not to match, as ``(step, id(element))``.
 
     Returns:
         Whether it matches.
     """
-    step = steps[at]
-    if not _matches_compound(el, step.compound):
+    key = (at, id(el))
+    if key in failed:
         return False
-    if at == 0:
-        return True
-    if step.combinator == "child":
-        parent = el.parent
-        return (
-            parent is not None
-            and parent.name != "#document"
-            and _matches_from(parent, steps, at - 1)
-        )
-    up = el.parent
-    while up is not None and up.name != "#document":
-        if _matches_from(up, steps, at - 1):
+    step = steps[at]
+    if _matches_compound(el, step.compound):
+        if at == 0:
             return True
-        up = up.parent
+        if step.combinator == "child":
+            parent = el.parent
+            if (
+                parent is not None
+                and parent.name != "#document"
+                and _matches_from(parent, steps, at - 1, failed)
+            ):
+                return True
+        else:
+            up = el.parent
+            while up is not None and up.name != "#document":
+                if _matches_from(up, steps, at - 1, failed):
+                    return True
+                up = up.parent
+    failed.add(key)
     return False
 
 

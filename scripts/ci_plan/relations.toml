@@ -213,6 +213,10 @@ paths = [
   "fuzz/oracles/mux_peer.rs",
   "fuzz/corpus/download_resume/**",
   "fuzz/oracles/download_resume.rs",
+  # The HTML reader's oracle, its seeds and the vectors all three SDKs check.
+  "fuzz/corpus/html_parse/**",
+  "fuzz/oracles/html_parse.rs",
+  "packages/plugin-sdk/scripts/fixtures/html-select-vectors.json",
 ]
 
 [[test_input]]
@@ -303,13 +307,11 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-storage"
-# The S3 and R2 notification oracles and the Cloudflare API oracle are
-# shared with the replay test through `#[path]`.
+# The S3 notification oracle and the Cloudflare API oracle are shared with
+# the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/s3_event/**",
     "fuzz/oracles/s3_event.rs",
-    "fuzz/corpus/r2_event/**",
-    "fuzz/oracles/r2_event.rs",
     "fuzz/corpus/cloudflare_api/**",
     "fuzz/oracles/cloudflare_api.rs",
 ]
@@ -580,7 +582,8 @@ checks = ["plugin_sdk_abi", "python_sdk"]
 
 [[check_input]]
 # The store-page seeds (`html_parse`) are replayed and mutated by the TS
-# SDK's `test:html` and the Python SDK's `test_html.py`; no crate reads them.
+# SDK's `test:html` and the Python SDK's `test_html.py`; the plugin SDK
+# crate replays them too (its `test_input` above).
 paths = ["fuzz/corpus/html_parse/**"]
 checks = ["plugin_sdk_abi", "python_sdk"]
 

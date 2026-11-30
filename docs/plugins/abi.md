@@ -2410,15 +2410,24 @@ translation, and the `changes` page. `QueueFeed` turns a plugin's
 acknowledges a page's messages only once the host confirms it, keeping its
 state in a `[[kv_namespaces]]` binding.
 
-The optional `r2` destination declares the same set as `s3` and shares its
-implementation. Its `changes` feed pulls the bucket's event notifications
-from a Cloudflare Queue's HTTP pull consumer when the instance's
-`notification_queue_id` setting names one, and otherwise every page has
-`complete` false (see
+The optional `r2` destination is a TypeScript workerd guest on R2's S3
+API, signing its own requests (SigV4) and built on the SDK's storage
+helpers (`ObjectStoreDestination` over its own `ObjectStore`, and
+`QueueFeed` over a Cloudflare Queue). It declares `storage.translateKeys`
+(with the `s3` key rules), `storage.conditionalWrite` and
+`storage.changes` besides copies: R2 enforces `If-Match` and
+`If-None-Match` on uploads, multipart completions and copies, so
+conditions go to R2 with the request, without the probe the `s3` guest
+runs. Moves, batch deletes and batch probes use the host's fallbacks. Its
+`changes` feed pulls the bucket's event notifications from a Cloudflare
+Queue's HTTP pull consumer when the instance's `notification_queue_id`
+setting names one, and otherwise every page has `complete` false (see
 [Following changes in an R2 bucket](../server/output.md#following-changes-in-an-r2-bucket)).
-It is an ordinary storage guest: its settings and secrets reach it in
-`CONFIG` and `SECRETS`, and its network access is its declared
-`[capabilities.network]` grant.
+The feed keeps its state in a `[[kv_namespaces]]` binding. Its S3 replies
+are read by `src/s3-xml.ts`, the queue replies and event notifications by
+`src/r2-events.ts`, and the guided setup's Cloudflare API replies by
+`src/cloudflare-api.ts`, all fuzzed boundaries
+([Storage guests](../contributing/fuzzing.md#storage-guests)).
 
 The optional `b2` destination is a TypeScript workerd guest on Backblaze
 B2's native API, built on the SDK's storage helpers (`ObjectStoreDestination`

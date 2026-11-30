@@ -152,7 +152,8 @@ gives a tree of `HtmlElement`s (`attr`, `classes`, `text`, `elements`,
 `.class`, `#id`, `[attr]`, `[attr=v]`, `[attr*=v]`, `[attr^=v]`,
 `[attr$=v]` and `[attr~=v]`, the descendant and `>` combinators and comma
 lists; `parseSelector` parses one once for reuse and throws a `SyntaxError`
-outside that subset.
+outside that subset. The Python SDK's `html_tree` and the Rust SDK's `html`
+module are the same reader, checked against the same vectors.
 A storage plugin can build its entrypoint from `ObjectStoreDestination`
 over a small backend, follow bucket notifications with `QueueFeed` and
 `webhookQueue(env.WEBHOOKS, name)`, and answer the `stream_copy` job with

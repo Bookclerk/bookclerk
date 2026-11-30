@@ -877,6 +877,7 @@ dependencies = [
  "cookie",
  "cookie_store",
  "futures",
+ "html-escape",
  "http",
  "http-body",
  "http-body-util",
@@ -948,7 +949,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.23.1",
  "bookclerk-config",
  "bookclerk-plugin-sdk",
  "bytes",

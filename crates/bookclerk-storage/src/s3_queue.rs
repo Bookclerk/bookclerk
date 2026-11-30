@@ -2,10 +2,10 @@
 //!
 //! [`QueueFeed`] turns a queue of bucket notifications into `changes`
 //! pages. The `s3` destination's queue is Amazon SQS (directly, through
-//! SNS, or through EventBridge; see [`crate::s3_events`]), and the `r2`
-//! destination's a Cloudflare Queue (`crate::r2_queue`). Each `changes`
+//! SNS, or through EventBridge; see [`crate::s3_events`]). Each `changes`
 //! call receives a page of messages and turns them into changes. (The
-//! TypeScript SDK's `QueueFeed` is the same cycle for workerd guests.)
+//! TypeScript SDK's `QueueFeed` is the same cycle for workerd guests, such
+//! as the `r2` destination over a Cloudflare Queue.)
 //!
 //! A message is deleted from the queue only once the host has the page: the
 //! next call's cursor names the pages the host has read, and their messages
@@ -177,7 +177,7 @@ pub(crate) struct Received {
 /// The queue operations [`QueueFeed`] runs, as a static trait so a feed
 /// over a queue whose calls are not `Send` (the guest's webhook binding)
 /// shares the feed's logic; `Box<dyn NotificationQueue>` is the queue of
-/// the `s3` and `r2` feeds.
+/// the `s3` feed.
 pub(crate) trait QueueSource {
     /// Receives up to `max` messages (at most [`RECEIVE_BATCH`]), waiting up
     /// to `wait_secs` for the first, and hides them for
