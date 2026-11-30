@@ -865,6 +865,16 @@ struct PluginGrantView {
         example = "Libro.fm's sign-in, library and download API answers the HTTP client of the Libro.fm Android app."
     )]
     own_user_agent_reason: Option<String>,
+    /// The plugin's `[capabilities.host_env]` reason, from `plugin.toml`:
+    /// why it reads the `host_env:<NAME>` values in [`Self::bindings`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "The AWS credential chain reads these when no keys are saved.")]
+    host_env_reason: Option<String>,
+    /// The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:
+    /// why it reads the `host_file:~/<path>` files in [`Self::bindings`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Shared AWS credentials and profiles.")]
+    host_files_reason: Option<String>,
     /// SHA-256 of persisted operator consent (no host overlays).
     #[schema(example = "9b74c9897bac770ffc029102a200c5de3a9c4a1d6c2f1e0b5a7d8c9e0f1a2b3c")]
     grant_revision: String,
@@ -962,6 +972,8 @@ impl PluginGrantView {
                 .as_ref()
                 .map(|hosts| hosts.iter().cloned().collect()),
             own_user_agent_reason: grant.own_user_agent_reason.clone(),
+            host_env_reason: grant.host_env_reason.clone(),
+            host_files_reason: grant.host_files_reason.clone(),
             grant_revision: bookclerk_plugin_host::grant_revision(grant),
             authority_revision: bookclerk_plugin_host::authority_revision(grant),
             bindings: grant.bindings.iter().cloned().collect(),

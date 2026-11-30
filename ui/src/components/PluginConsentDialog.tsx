@@ -8,6 +8,7 @@ import type {
   PluginSettingDestination,
   PluginSettingDestinationApproval,
 } from "@/lib/api";
+import { bindingLabel, hostValueReasons } from "@/lib/hostGrants";
 import { domainLabel, fetchHostsSummary } from "@/lib/networkGrant";
 import { cn } from "@/lib/utils";
 
@@ -1002,7 +1003,7 @@ export function PluginConsentDialog({
                         {checked ? (
                           <Check className="h-3.5 w-3.5 text-teal-text" aria-hidden />
                         ) : null}
-                        <span>{binding}</span>
+                        <BindingName token={binding} pluginId={request.pluginId} />
                         {!requested ? <span className="text-xs text-ink/70">extra</span> : null}
                       </span>
                     </label>
@@ -1010,6 +1011,15 @@ export function PluginConsentDialog({
                 );
               })}
             </ul>
+            {hostValueReasons(
+              request.bindings,
+              request.hostEnvReason,
+              request.hostFilesReason,
+            ).map((line) => (
+              <p key={line} className="text-xs text-ink/70">
+                Plugin&apos;s reason. {line}
+              </p>
+            ))}
           </ConsentSection>
 
           <ConsentSection
@@ -1249,5 +1259,19 @@ export function PluginConsentDialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * One binding token as the consent form names it: the token itself, or for
+ * a host value, what the host reads and from where.
+ */
+function BindingName({ token, pluginId }: { token: string; pluginId?: string }) {
+  const { label, detail } = bindingLabel(token, pluginId);
+  return (
+    <span>
+      {label}
+      {detail ? <span className="ml-1.5 font-mono text-[12px] text-ink/80">{detail}</span> : null}
+    </span>
   );
 }

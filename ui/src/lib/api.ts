@@ -2540,6 +2540,10 @@ export interface PluginGrant {
   ownUserAgentHosts?: string[];
   /** The plugin's reason for `ownUserAgentHosts`, from `plugin.toml`. */
   ownUserAgentReason?: string;
+  /** The plugin's `[capabilities.host_env]` reason, from `plugin.toml`. */
+  hostEnvReason?: string;
+  /** The plugin's `[capabilities.host_files]` reason, from `plugin.toml`. */
+  hostFilesReason?: string;
   authorityRevision?: string;
   bindings: string[];
   compatibilityFlags: string[];
@@ -3388,6 +3392,10 @@ export interface RemoteGrantView {
   ownUserAgentHosts?: string[] | null;
   /** The plugin's reason for `ownUserAgentHosts`. */
   ownUserAgentReason?: string | null;
+  /** The plugin's `[capabilities.host_env]` reason. */
+  hostEnvReason?: string | null;
+  /** The plugin's `[capabilities.host_files]` reason. */
+  hostFilesReason?: string | null;
   /** Host bindings (`config`, `secrets`, `kv`, …). */
   bindings?: string[];
   /** `[triggers].jobs` types it may handle. */
