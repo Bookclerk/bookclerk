@@ -141,6 +141,8 @@ class ElementApiTests(unittest.TestCase):
         # A descendant chain whose first step never matches tries each pair once.
         chain = ".missing div div div div div div div div"
         self.assertEqual(parse_html("<div>" * 400).select(chain), [])
+        # A child chain as long as the nesting cap stays within the recursion limit.
+        self.assertEqual(len(parse_html("<div>" * 500).select(" > ".join(["div"] * 500))), 1)
         # The depth cap: the 512th open element closes before the next opens.
         capped = parse_html("<div>" * 600).select("div")
         self.assertEqual(len(capped[510].ancestors()), 511)

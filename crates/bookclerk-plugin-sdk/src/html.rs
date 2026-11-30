@@ -1291,6 +1291,9 @@ mod tests {
             .select(".missing div div div div div div div div")
             .expect("selector");
         assert!(chain.is_empty());
+        let long = vec!["div"; 500].join(" > ");
+        let deep500 = parse_html(&"<div>".repeat(500));
+        assert_eq!(deep500.root().select(&long).expect("selector").len(), 1);
     }
 
     #[test]
