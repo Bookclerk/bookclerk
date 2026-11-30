@@ -1,0 +1,87 @@
+# ADR: Plugins read host values only through consent
+
+- **Status:** Accepted (decisions made with the maintainer on 2026-11-30)
+- **Date:** 2026-11-30
+- **Related:** [Plugin capabilities v3](plugin-capabilities-v3.md),
+  [Workers RPC and workerd](plugin-workers-rpc-workerd.md),
+  [Storage destinations](storage-destinations.md)
+
+## Context
+
+Plugins are moving to workerd so one package runs on every platform. Some
+need values that live on the computer rather than in the library
+database. The S3 destination is the first: with no keys saved in
+Settings, the AWS SDK's default chain reads keys from the environment, a
+profile from `~/.aws`, or an instance role from the metadata address.
+
+A jailed guest can reach none of these. Its environment is filtered, its
+home folder is its own state folder, and a workerd isolate has no file
+system. Two shortcuts were considered and rejected:
+
+- **Host-side special cases** (the host resolves the AWS chain and hands
+  the guest short-lived keys) would put one storefront's protocol in the
+  host and still leave the next plugin with the same gap.
+- **Passing the environment or the home folder through** would hand a
+  plugin every secret the host process holds, including its own operator
+  token and key password, and would let a plugin ask to write where it
+  reads.
+
+Plugin configuration otherwise lives in the database, and Bookclerk reads
+only its own `BOOKCLERK_` environment variables.
+
+## Decision
+
+### 1. Two consent tables, read by the host
+
+A manifest may declare `[capabilities.host_env]` (exact variable names)
+and `[capabilities.host_files]` (paths under `~`), each with a one-line
+reason. They mint consent tokens like any other binding
+(`host_env:<NAME>`, `host_file:~/<path>`), and the consent form shows the
+names, the variables they come from, the paths and the reasons. The
+operator approves or clears each one.
+
+The host reads approved values itself on every `open` and passes them as
+two read-only maps, `HOST_ENV` and `HOST_FILES` (`Bindings.hostEnv` and
+`Bindings.hostFiles`). The guest never gets an environment variable, a
+file handle or a mount. Native and workerd guests receive the same
+bindings over the same ABI.
+
+### 2. Variables only under the plugin's own prefix
+
+Name `N` of plugin `id` is read only from
+`BOOKCLERK_PLUGIN_<ID>_N`, never from `N`. The operator sets each value
+explicitly for that plugin, nothing outside the prefix can reach a
+plugin, and names starting with `BOOKCLERK_` are refused so a plugin
+can't name the host's own settings.
+
+### 3. Read-only, with no way to ask for more
+
+There is no write form of either table. The host never writes a granted
+path. A folder grants the regular UTF-8 files directly inside it, not its
+subfolders. Sizes are capped (8 KiB per value, 16 KiB per file, 32 KiB
+and 64 entries in all) so the values fit beside the other bindings on
+every invocation.
+
+### 4. Fresh on every open, redacted in logs
+
+Values are read again on each `open`. A changed value reopens the guest
+with it, which is how rotated keys arrive, and a revoked grant removes
+the value on the next open. Every `HOST_ENV` value, and every
+`key = value` value of 16 characters or more in a granted file, is
+registered for log redaction before it leaves the host.
+
+## Consequences
+
+- The S3 destination can move to workerd and run the AWS credential
+  chain itself: keys from `HOST_ENV`, profiles from `HOST_FILES`, and
+  instance or container roles through an ordinary network grant to the
+  metadata address. The host stays free of AWS code.
+- Plain `AWS_*` variables a platform sets are not picked up. The
+  operator re-exports the ones a plugin should see under its prefix.
+- Flows that write their own cache, such as AWS IAM Identity Center
+  token refresh, are not supported.
+- Values are per node: a plugin deployed on several nodes reads each
+  node's own variables and files.
+- `HOST_FILES` contents that are not `key = value` lines are not redacted
+  piecemeal. A plugin that logs file contents it parsed is responsible
+  for not doing so, as it is for any value it derives.

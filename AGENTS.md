@@ -232,7 +232,10 @@ description rather than widening the change silently.
   renumbers fields updates every first-party plugin and SDK in the same pull
   request ([data model ADR](docs/adr/library-data-model.md)).
 - Plugin configuration lives in the database; no new `[sources.*]`-style TOML
-  tables or `BOOKCLERK_*` env overrides.
+  tables or `BOOKCLERK_*` env overrides. The one route from the host's
+  environment or files to a plugin is consented
+  [host values](docs/adr/plugin-host-values.md): variables only under
+  `BOOKCLERK_PLUGIN_<ID>_`, files under `~` read-only, read by the host.
 - Prefer a plugin entrypoint or job/event over host special-casing.
 
 ### Low priority

@@ -1011,15 +1011,13 @@ export function PluginConsentDialog({
                 );
               })}
             </ul>
-            {hostValueReasons(
-              request.bindings,
-              request.hostEnvReason,
-              request.hostFilesReason,
-            ).map((line) => (
-              <p key={line} className="text-xs text-ink/70">
-                Plugin&apos;s reason. {line}
-              </p>
-            ))}
+            {hostValueReasons(request.bindings, request.hostEnvReason, request.hostFilesReason).map(
+              (line) => (
+                <p key={line} className="text-xs text-ink/70">
+                  Plugin&apos;s reason. {line}
+                </p>
+              ),
+            )}
           </ConsentSection>
 
           <ConsentSection

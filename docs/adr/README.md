@@ -86,6 +86,9 @@ a later change supersedes one, its **Status** says so.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
+- [Plugin host values](plugin-host-values.md): a plugin reads host
+  variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files under `~`
+  read-only, through consent, and the host reads them for it.
 
 ## Adding a record
 

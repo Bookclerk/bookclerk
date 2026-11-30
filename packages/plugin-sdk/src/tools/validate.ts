@@ -2170,7 +2170,9 @@ function validateBindings(m: Manifest): void {
       );
     }
     if (name === "HOST_ENV" || name === "HOST_FILES") {
-      throw new Error(`plugin.toml: [[databases]] binding \`${name}\` is reserved for the host grants`);
+      throw new Error(
+        `plugin.toml: [[databases]] binding \`${name}\` is reserved for the host grants`,
+      );
     }
     if (bindings.has(name)) {
       throw new Error(`plugin.toml: [[databases]] binding \`${name}\` is duplicated`);

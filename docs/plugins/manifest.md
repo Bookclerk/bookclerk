@@ -171,6 +171,10 @@ supports_suspend = true
   `[capabilities.network.own_user_agent]` table for hosts that need the
   plugin's own `User-Agent`. See
   [Capabilities and consent](capabilities.md#declaring-what-a-plugin-needs).
+- `[capabilities.host_env]` (`names`, `reason`) and
+  `[capabilities.host_files]` (`paths`, `reason`) ask for read-only values
+  from the computer the plugin runs on. See
+  [Values from the host](capabilities.md#values-from-the-host).
 
 ### `credentials` (storefronts)
 

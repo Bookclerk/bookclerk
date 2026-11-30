@@ -313,6 +313,57 @@ network reach: the plugin only reads requests the host already checked
 and stored, for its own instance and rows. The consent token is
 `webhooks`.
 
+### Values from the host
+
+A plugin may ask to read two kinds of value from the computer it runs on.
+It never gets an environment variable or a file handle: the host reads
+the values itself and hands them over as read-only bindings.
+
+```toml
+[capabilities.host_env]
+names = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE"]
+reason = "The AWS credential chain, when no keys are saved in Settings."
+
+[capabilities.host_files]
+paths = ["~/.aws"]
+reason = "Shared AWS credentials and profiles."
+```
+
+- **`host_env`** lists 1 to 32 exact names (`[A-Z_][A-Z0-9_]*`, at most
+  64 bytes, never starting with `BOOKCLERK_`). The host reads name `N`
+  only from `BOOKCLERK_PLUGIN_<ID>_N`, where `<ID>` is the manifest `id`
+  in upper case, so the operator sets each value explicitly for that
+  plugin. `AWS_PROFILE` for the `s3` plugin comes from
+  `BOOKCLERK_PLUGIN_S3_AWS_PROFILE`. Nothing outside that prefix reaches
+  a plugin. The plugin reads the values as
+  [`env.HOST_ENV`](abi.md#host-values-envhost_env-and-envhost_files), by
+  the short name; a name whose variable is unset is absent.
+- **`host_files`** lists 1 to 8 paths of the form `~/<relative path>`
+  (no empty, `.` or `..` part, no backslash or colon, at most 200 bytes).
+  `~` is the home folder of the user the host runs as. A file is read as
+  itself. A folder contributes the regular UTF-8 files directly inside
+  it, not its subfolders. The plugin reads the contents as
+  [`env.HOST_FILES`](abi.md#host-values-envhost_env-and-envhost_files),
+  keyed by path (`~/.aws/credentials`).
+- Both are **read-only**. There is no way for a manifest to ask for
+  write access, and the host never writes these paths.
+- Each table needs a one-line reason of at most 300 characters. The
+  consent form shows every name with the variable it comes from, every
+  path, and the reasons. The operator approves or clears each one. The
+  consent tokens are `host_env:<NAME>` and `host_file:~/<path>`.
+- The host reads the values again each time it opens the plugin. A
+  changed value (a rotated key in a granted file) reopens the plugin with
+  the new one, and a revoked grant removes it.
+- Values are registered for log redaction: every `HOST_ENV` value, and
+  every `key = value` value of 16 characters or more in a granted file.
+- Limits: a value over 8 KiB, a file over 16 KiB, files past 32 KiB in
+  total or past 64 entries are left out.
+
+> [!NOTE]
+> Values come from the computer that runs the plugin. A plugin deployed on
+> several nodes reads each node's own variables and files, the way an
+> instance role differs per machine.
+
 ### What a manifest can't ask for
 
 > [!IMPORTANT]
@@ -320,6 +371,8 @@ and stored, for its own instance and rows. The consent token is
 > allowlist can't be widened from a manifest**. A manifest ships with the
 > plugin it describes, so anything it can ask for, a hostile plugin can
 > ask for too. Consent and review are the operator's controls.
+> [Values from the host](#values-from-the-host) don't widen it either:
+> the host reads them and the guest gets only their contents.
 
 Guest file system access stays the install folder (read-only) plus the
 host-managed `plugin-state/<PluginKey fs-id>/data` and
@@ -328,8 +381,9 @@ host-managed `plugin-state/<PluginKey fs-id>/data` and
 Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, `[[kv_namespaces]]`,
 `[[databases]]`), every `[[events.producers]]` type, every
-`[triggers] crons` schedule (`cron:<schedule>`) and every model task under
-`[ai].calls` (`ai:<task>`). There is no separate method list.
+`[triggers] crons` schedule (`cron:<schedule>`), every model task under
+`[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
+`host_file:~/<path>`). There is no separate method list.
 
 ### Plugins that can message people
 
