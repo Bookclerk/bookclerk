@@ -1541,7 +1541,7 @@ mod tests {
             assert_eq!(
                 work_scope_for_user(store, &sam).await.unwrap(),
                 Some(WorkScope {
-                    include: vec![(WorkFacet::Genre, "kids".into())],
+                    include: vec![(WorkFacet::Genre, "children".into())],
                     exclude: Vec::new(),
                     owner: Some(sam.id),
                 }),
@@ -1550,7 +1550,7 @@ mod tests {
             assert_eq!(
                 default_work_scope(store).await.unwrap(),
                 Some(WorkScope {
-                    include: vec![(WorkFacet::Genre, "kids".into())],
+                    include: vec![(WorkFacet::Genre, "children".into())],
                     ..WorkScope::default()
                 }),
                 "{name}: the default for a caller with no user"
@@ -1716,7 +1716,7 @@ mod tests {
         );
         assert_eq!(
             hide.facet_keys(RuleEffect::Include),
-            [(WorkFacet::Genre, "kids".to_string())]
+            [(WorkFacet::Genre, "children".to_string())]
         );
         let only_hide = PatronScope {
             explicit: ExplicitContent::Hide,

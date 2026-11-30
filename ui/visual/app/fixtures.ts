@@ -637,6 +637,11 @@ function workDetail(id: string) {
       tags: null,
     },
     can_edit_state: true,
+    genres: [
+      { id: "literary-fiction", label: "Literary fiction", facet: "genre" },
+      { id: "classics", label: "Classics", facet: "form" },
+    ],
+    store_genres: [{ plugin_key: b.store, labels: ["Literature & Fiction > Classics"] }],
   };
 }
 

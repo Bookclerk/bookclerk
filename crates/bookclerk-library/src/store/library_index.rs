@@ -192,8 +192,11 @@ pub fn facet_key(value: &str) -> String {
 ///
 /// A genre value is read as a vocabulary concept, by id or by label
 /// ("Epic fantasy" and `epic-fantasy` both key `epic-fantasy`), since the
-/// index keys genres by concept id; a value naming no concept, and every
-/// other facet's value, keys as [`facet_key`].
+/// index keys genres by concept id. A value that is neither is matched as a
+/// store label would be (aliases and codes included), so a scope rule saved
+/// with a store's word ("Kids") keeps meaning its concept; the most specific
+/// concept it matches wins. A value matching no concept, and every other
+/// facet's value, keys as [`facet_key`].
 ///
 /// # Arguments
 ///
@@ -202,7 +205,15 @@ pub fn facet_key(value: &str) -> String {
 #[must_use]
 pub fn facet_filter_key(facet: WorkFacet, value: &str) -> String {
     if facet == WorkFacet::Genre {
-        if let Some(concept) = bookclerk_genres::Vocabulary::bundled().find(value) {
+        let vocabulary = bookclerk_genres::Vocabulary::bundled();
+        if let Some(concept) = vocabulary.find(value) {
+            return concept.id.as_str().to_string();
+        }
+        let label = [bookclerk_genres::LabelPiece {
+            name: value.trim(),
+            source_id: None,
+        }];
+        if let Some(concept) = vocabulary.record_concepts(&[label.to_vec()]).first() {
             return concept.id.as_str().to_string();
         }
     }
@@ -2254,6 +2265,7 @@ mod tests {
             facet_filter_key(WorkFacet::Genre, "Epic Fantasy"),
             "epic-fantasy"
         );
+        assert_eq!(facet_filter_key(WorkFacet::Genre, "Kids"), "children");
         assert_eq!(
             facet_filter_key(WorkFacet::Genre, "Mystery-ish"),
             "mystery-ish"

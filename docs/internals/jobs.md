@@ -450,8 +450,8 @@ using the record's other concepts as context for a lone flat tag, and
 each concept is written with its ancestors, keyed by its id and labelled
 with its name, so filtering by *Fantasy* also finds *Epic Fantasy*. A
 label that matches no concept is left out of the filter. A genre filter
-value (and a patron scope's genre rule) may be a concept id or a concept
-name. The row write, the removal of
+value (and a patron scope's genre rule) may be a concept id, a concept
+name, or any label the matcher files under a concept. The row write, the removal of
 the old values and as many new values as fit share one atomic batch; the
 rest follow in further batches, each checking that the row still carries
 this refresh's stamp, so a later refresh's values are never mixed with an

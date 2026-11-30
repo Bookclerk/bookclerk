@@ -196,7 +196,8 @@ const GENRE_FACET_NAMES: Record<GenreFacet, string> = {
 /**
  * The genres row: the library work's vocabulary concepts with each source's
  * own labels behind "What the stores say", or the raw labels when the title
- * has no concepts (a store title not in the library).
+ * has no concepts (a store title not in the library). The stores' labels
+ * are listed even when none of them matched a concept.
  */
 function GenreTagsRow({
   raw,
@@ -210,52 +211,41 @@ function GenreTagsRow({
   onSearch?: (kind: TitleMetaSearchKind, value: string) => void;
 }) {
   const said = (stores ?? []).filter((s) => s.labels.length > 0);
-  if (concepts && concepts.length > 0) {
-    return (
-      <MetaRow
-        label="Genres"
-        value={
-          <div className="flex flex-col gap-1.5">
-            <div className="flex flex-wrap gap-1.5">
-              {concepts.map((c) => (
-                <GenreChip
-                  key={c.id}
-                  label={c.label}
-                  title={GENRE_FACET_NAMES[c.facet]}
-                  onSearch={onSearch}
-                />
-              ))}
-            </div>
-            {said.length > 0 ? (
-              <details className="text-xs normal-case tracking-normal text-ink/70">
-                <summary className="cursor-pointer select-none">What the stores say</summary>
-                <ul className="mt-1 flex flex-col gap-0.5">
-                  {said.map((s, i) => (
-                    <li key={`${s.plugin_key ?? ""}-${i}`}>
-                      <span className="font-medium text-ink/80">
-                        {s.plugin_key ?? "Book metadata"}:
-                      </span>{" "}
-                      {s.labels.join("; ")}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            ) : null}
-          </div>
-        }
-      />
-    );
-  }
-  const genres = splitGenres(raw);
-  if (genres.length === 0) return null;
+  const chips =
+    concepts && concepts.length > 0
+      ? concepts.map((c) => (
+          <GenreChip
+            key={c.id}
+            label={c.label}
+            title={GENRE_FACET_NAMES[c.facet]}
+            onSearch={onSearch}
+          />
+        ))
+      : splitGenres(raw).map((genre) => (
+          <GenreChip key={genre} label={genre} onSearch={onSearch} />
+        ));
+  if (chips.length === 0 && said.length === 0) return null;
   return (
     <MetaRow
       label="Genres"
       value={
-        <div className="flex flex-wrap gap-1.5">
-          {genres.map((genre) => (
-            <GenreChip key={genre} label={genre} onSearch={onSearch} />
-          ))}
+        <div className="flex flex-col gap-1.5">
+          {chips.length > 0 ? <div className="flex flex-wrap gap-1.5">{chips}</div> : null}
+          {said.length > 0 ? (
+            <details className="text-xs normal-case tracking-normal text-ink/70">
+              <summary className="cursor-pointer select-none">What the stores say</summary>
+              <ul className="mt-1 flex flex-col gap-0.5">
+                {said.map((s, i) => (
+                  <li key={`${s.plugin_key ?? ""}-${i}`}>
+                    <span className="font-medium text-ink/80">
+                      {s.plugin_key ?? "Book metadata"}:
+                    </span>{" "}
+                    {s.labels.join("; ")}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
         </div>
       }
     />
