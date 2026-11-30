@@ -114,8 +114,12 @@ impl LibraryCopies for OwnCopies {
             )
             .await
             {
-                Ok(Some(files)) => files,
-                Ok(None) => continue,
+                // Parts are listed in key order, which is their playing
+                // order only where it agrees with their numbers: `Part 10`
+                // sorts before `Part 2`. A copy whose order is in doubt is
+                // not filled from, so the store's ordered parts are taken.
+                Ok(Some(files)) if playing_order_is_certain(&files) => files,
+                Ok(_) => continue,
                 Err(err) => {
                     tracing::warn!(
                         destination = %holder.id,
@@ -185,6 +189,96 @@ impl LibraryCopies for OwnCopies {
         // them does not fill a destination that keeps them.
         None
     }
+}
+
+/// Whether the key order of `files`' audio (the primary audio and its
+/// parts) is the order their names number them in, comparing runs of
+/// digits by value: true for `-p001` … `-p012` or `Part 1` … `Part 9`,
+/// false for `Part 1`, `Part 10`, `Part 2`.
+///
+/// # Arguments
+///
+/// * `files` - The stored copy, in the order [`stored_copy_files`] lists it.
+fn playing_order_is_certain(files: &[StoredCopyFile]) -> bool {
+    let names: Vec<&str> = files
+        .iter()
+        .filter(|file| file.role == FileRole::Part)
+        .map(|file| file.name.as_str())
+        .collect();
+    names
+        .windows(2)
+        .all(|pair| numbered_order(pair[0], pair[1]).is_lt())
+}
+
+/// Compares `a` and `b` as a person numbers them: runs of digits by their
+/// value, everything else byte by byte.
+///
+/// # Arguments
+///
+/// * `a`, `b` - The names compared.
+///
+/// # Returns
+///
+/// How `a` orders against `b`.
+fn numbered_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    loop {
+        match (a.first(), b.first()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let (da, ra) = split_digits(a);
+                let (db, rb) = split_digits(b);
+                let (va, vb) = (trim_zeros(da), trim_zeros(db));
+                let by_value = va.len().cmp(&vb.len()).then_with(|| va.cmp(vb));
+                if by_value.is_ne() {
+                    return by_value;
+                }
+                (a, b) = (ra, rb);
+            }
+            (Some(x), Some(y)) => {
+                if x != y {
+                    return x.cmp(y);
+                }
+                (a, b) = (&a[1..], &b[1..]);
+            }
+        }
+    }
+}
+
+/// `bytes` split after its leading run of ASCII digits.
+///
+/// # Arguments
+///
+/// * `bytes` - Bytes that may start with digits.
+///
+/// # Returns
+///
+/// The digits, then the rest.
+fn split_digits(bytes: &[u8]) -> (&[u8], &[u8]) {
+    let end = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_digit())
+        .unwrap_or(bytes.len());
+    bytes.split_at(end)
+}
+
+/// `digits` without its leading zeros.
+///
+/// # Arguments
+///
+/// * `digits` - A run of ASCII digits.
+///
+/// # Returns
+///
+/// The same number's digits with no leading zero.
+fn trim_zeros(digits: &[u8]) -> &[u8] {
+    let start = digits
+        .iter()
+        .position(|byte| *byte != b'0')
+        .unwrap_or(digits.len());
+    &digits[start..]
 }
 
 /// The copy one destination of this node holds.
@@ -266,5 +360,61 @@ impl LibraryCopies for OwnFirst {
             Some(then) => then.copy_of(listing).await,
             None => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A part file named `name`.
+    fn part(name: &str) -> StoredCopyFile {
+        StoredCopyFile {
+            key: format!("Book/{name}"),
+            name: name.to_owned(),
+            role: FileRole::Part,
+            track: None,
+            content_type: None,
+            bitrate_kbps: None,
+            lossless: false,
+            source_store: None,
+        }
+    }
+
+    #[test]
+    fn parts_numbered_past_nine_without_padding_are_in_doubt() {
+        let files: Vec<StoredCopyFile> = [
+            "Book — Part 1.m4b",
+            "Book — Part 10.m4b",
+            "Book — Part 2.m4b",
+        ]
+        .into_iter()
+        .map(part)
+        .collect();
+        assert!(!playing_order_is_certain(&files));
+    }
+
+    #[test]
+    fn padded_or_single_digit_parts_keep_their_order() {
+        let padded: Vec<StoredCopyFile> = (1..=12)
+            .map(|n| part(&format!("Book-p{n:03}.m4b")))
+            .collect();
+        assert!(playing_order_is_certain(&padded));
+        let short: Vec<StoredCopyFile> = (1..=9)
+            .map(|n| part(&format!("Book — Part {n}.m4b")))
+            .collect();
+        assert!(playing_order_is_certain(&short));
+        assert!(playing_order_is_certain(&[]));
+    }
+
+    #[test]
+    fn numbers_compare_by_value_and_text_by_bytes() {
+        use std::cmp::Ordering;
+        assert_eq!(numbered_order("a2", "a10"), Ordering::Less);
+        assert_eq!(numbered_order("a010", "a9"), Ordering::Greater);
+        assert_eq!(numbered_order("a01", "a1"), Ordering::Equal);
+        assert_eq!(numbered_order("a", "ab"), Ordering::Less);
+        assert_eq!(numbered_order("b", "a"), Ordering::Greater);
+        assert_eq!(numbered_order("a1", "a"), Ordering::Greater);
     }
 }
