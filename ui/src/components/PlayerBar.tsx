@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronUp, X } from "lucide-react";
+import { AlertCircle, ChevronUp, X } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
 import { NowPlaying } from "@/components/NowPlaying";
 import {
@@ -22,6 +22,25 @@ const barClass =
 /** The bar's small icon buttons (open, close). */
 const barButtonClass =
   "rounded-md p-1.5 text-ink/70 transition-colors hover:bg-ink/5 hover:text-ink";
+
+/**
+ * What went wrong, as a strip across the top of the bar: tinted, with an
+ * alert icon, wrapping rather than cut short, and announced to screen
+ * readers. The bar's own rows stay as they are below it.
+ *
+ * @param props - `message` is the error in words for the listener.
+ */
+function BarError({ message }: { message: string }) {
+  return (
+    <p
+      role="alert"
+      className="mb-2 flex items-start gap-2 rounded-md border border-brick/30 bg-brick/10 px-3 py-1.5 text-sm font-medium text-brick-text"
+    >
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0">{message}</span>
+    </p>
+  );
+}
 
 /**
  * The player bar along the bottom of every screen while a book or a
@@ -80,6 +99,7 @@ export function SampleBarView({
   return (
     <section aria-label="Sample player" className={barClass}>
       <div className={cn("flex flex-col", pageWidthClass)}>
+        {state.error ? <BarError message={state.error} /> : null}
         <div className="flex items-center gap-3">
           <div className="flex min-w-0 flex-1 items-center gap-3 sm:flex-none sm:basis-1/3">
             <CoverThumb
@@ -91,7 +111,7 @@ export function SampleBarView({
                 {target.title}
               </span>
               <span className="block truncate text-xs text-ink/70">
-                {state.error ?? (target.authors ? `Sample · ${target.authors}` : "Sample")}
+                {target.authors ? `Sample · ${target.authors}` : "Sample"}
               </span>
             </span>
           </div>
@@ -144,6 +164,7 @@ export function PlayerBarView({
   return (
     <section aria-label="Player" className={barClass}>
       <div className={cn("flex flex-col", pageWidthClass)}>
+        {state.error ? <BarError message={state.error} /> : null}
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -159,9 +180,7 @@ export function PlayerBarView({
               <span className="block truncate font-display text-sm font-semibold text-ink">
                 {target.title}
               </span>
-              <span className="block truncate text-xs text-ink/70">
-                {state.error ?? target.authors ?? ""}
-              </span>
+              <span className="block truncate text-xs text-ink/70">{target.authors ?? ""}</span>
             </span>
           </button>
           <div className="flex shrink-0 items-center sm:flex-1 sm:justify-center">

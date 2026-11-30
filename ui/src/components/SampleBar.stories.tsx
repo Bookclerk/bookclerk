@@ -55,7 +55,7 @@ export const StillCutting: Story = {
   args: { state: { ...playing, status: "loading", positionMs: 0, durationMs: null } },
 };
 
-/** No sample could be played: the error replaces the author. */
+/** No sample could be played: the error shows in a strip across the top of the bar. */
 export const Failed: Story = {
   args: { state: { ...playing, status: "error", error: "The sample could not be played." } },
 };
