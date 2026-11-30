@@ -1342,7 +1342,14 @@ A patron's **My taste** page (`/taste`) shows the axes of their stored
 [taste profile](#the-taste-profile) and lets them correct it
 (`crates/bookclerkd/src/my_taste.rs`). What they say is kept apart from
 the derived profile, so a rebuild never loses it
-(`crates/bookclerk-library/src/store/taste_choices.rs`):
+(`crates/bookclerk-library/src/store/taste_choices.rs`).
+
+The page shows a profile built in the node's model's space even while
+works added since (a candidate fetch's store listings) wait for their
+vectors: the profile is as true as it was. The radar, which must place
+one book among the library's vectors, answers `embedding` meanwhile.
+
+The tables:
 
 | Table | Holds | Applied |
 | --- | --- | --- |

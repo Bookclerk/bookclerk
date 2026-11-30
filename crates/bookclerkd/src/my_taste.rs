@@ -264,13 +264,25 @@ async fn shown_profile(
     let standing = Standing::read(state, library, ROUTE)
         .await
         .map_err(IntoResponse::into_response)?;
+    let stored_profile = |space: &bookclerk_library::VectorSpace| {
+        stored
+            .profile
+            .clone()
+            .filter(|profile| profile.serves(space))
+    };
     let shown = match standing.similar() {
         MeaningState::NoModel => Err(RadarState::NoModel),
-        MeaningState::Embedding => Err(RadarState::Embedding),
-        MeaningState::Ready => match stored
-            .profile
-            .filter(|profile| profile.serves(&standing.reading))
-        {
+        // Works the model has not read yet (a candidate fetch just wrote
+        // the stores' listings) cost its space the cover, but a profile
+        // already built in that space is as true as it was: it is shown,
+        // not hidden until the new works have vectors.
+        MeaningState::Embedding => standing
+            .model
+            .as_ref()
+            .and_then(|model| stored_profile(model.vector_space()))
+            .filter(|profile| !profile.axes.is_empty())
+            .ok_or(RadarState::Embedding),
+        MeaningState::Ready => match stored_profile(&standing.reading) {
             // Nothing to build a profile from is no taste, not one on
             // its way.
             None if !seeded => Err(RadarState::NoTaste),

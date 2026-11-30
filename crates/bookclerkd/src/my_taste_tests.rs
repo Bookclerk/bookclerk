@@ -107,6 +107,36 @@ async fn an_empty_library_has_no_taste_rather_than_one_being_built() {
     assert!(taste.axes.is_empty());
 }
 
+/// Store listings written as works since the model last read the library
+/// cost its space the cover; the profile built in that space is still
+/// shown.
+#[tokio::test]
+async fn a_profile_stays_shown_while_new_works_wait_for_vectors() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    embed(&state, &library).await;
+    let before = get(&state).await;
+    assert_eq!(before.state, RadarState::Ready);
+    assert!(!before.axes.is_empty());
+    for n in 0..4 {
+        let mut book = bookclerk_library::NewBook::minimal(
+            format!("B90000{n}"),
+            "acct",
+            "us",
+            format!("A Listing {n}"),
+        );
+        book.source = "libro".into();
+        book.plugin_key = "libro".into();
+        library.upsert_book(&book).await.unwrap();
+    }
+    let standing = Standing::read(&state, &library, ROUTE).await.unwrap();
+    assert_eq!(standing.similar(), MeaningState::Embedding);
+    let during = get(&state).await;
+    assert_eq!(during.state, RadarState::Ready);
+    assert_eq!(during.axes.len(), before.axes.len());
+}
+
 #[tokio::test]
 async fn a_patron_renames_weights_and_leaves_out() {
     let files = tempfile::tempdir().unwrap();
