@@ -1671,7 +1671,17 @@ async fn plan_existing_destinations(
         });
     }
 
-    let primary_key = primary_key
+    // The key that names the stored main copy: the primary destination's,
+    // else the first holder's that receives the main output. A holder
+    // whose copy rules refuse the main output keeps only another copy, so
+    // its key would name that copy instead.
+    let main_holder_key = primary_key.clone().or_else(|| {
+        present
+            .iter()
+            .find(|(id, _)| extra.receives_main(id))
+            .map(|(_, k)| k.clone())
+    });
+    let primary_key = main_holder_key
         .clone()
         .or_else(|| present.first().map(|(_, k)| k.clone()))
         .unwrap_or_else(|| missing[0].1.clone());
@@ -1708,6 +1718,14 @@ async fn plan_existing_destinations(
         MultiDestinationMode::SyncMissing
             if wants_extra || !single_audio_file(library, req, &present[0].0).await? =>
         {
+            // With no holder of the main output's copy, no stored copy is
+            // the main output to fill from.
+            if main_holder_key.is_none() {
+                return Ok(ExistingPlan::Fetch {
+                    only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
+                    present,
+                });
+            }
             Ok(ExistingPlan::FillFromStored {
                 ids: missing.into_iter().map(|(k, _)| k).collect(),
                 present,
@@ -1747,6 +1765,9 @@ async fn plan_existing_destinations(
 /// The copies an acquire makes beside the main output's
 /// (`output.copies`), as [`plan_existing_destinations`] checks them.
 struct ExtraCopies<'a> {
+    /// The main output's copy with its destinations, when some destination
+    /// receives it.
+    main: Option<&'a CopyTarget>,
     /// Every copy other than the main output's, with its destinations.
     targets: Vec<&'a CopyTarget>,
     /// The edition's recorded audio files, each naming its copy; empty for
@@ -1768,16 +1789,31 @@ impl<'a> ExtraCopies<'a> {
         req: &AcquireRequest,
         stored: &StoredCopies,
     ) -> Result<Self> {
-        let main = req.options.copies_to_make().into_iter().next();
+        let main_copy = req.options.copies_to_make().into_iter().next();
+        let main = copies
+            .iter()
+            .find(|target| main_copy.as_ref() == Some(&target.copy));
         let targets: Vec<&CopyTarget> = copies
             .iter()
-            .filter(|target| main.as_ref() != Some(&target.copy))
+            .filter(|target| main_copy.as_ref() != Some(&target.copy))
             .collect();
         let recorded = match stored.edition() {
             Some(edition) if !targets.is_empty() => library.edition_audio_files(edition).await?,
             Some(_) | None => Vec::new(),
         };
-        Ok(Self { targets, recorded })
+        Ok(Self {
+            main,
+            targets,
+            recorded,
+        })
+    }
+
+    /// True when destination `id` receives the main output's copy: its
+    /// stored key then names that copy, where a destination whose copy
+    /// rules refuse it holds only another copy under that copy's key.
+    fn receives_main(&self, id: &DestinationId) -> bool {
+        self.main
+            .is_some_and(|target| target.destinations.destination(id).is_some())
     }
 
     /// True when destination `id` receives any of these copies.
@@ -9069,6 +9105,121 @@ mod tests {
         };
         assert_eq!(ids, [DestinationId::new("second").unwrap()]);
         assert_eq!(present.len(), 1);
+    }
+
+    /// With the primary destination missing, the stored copy to fill it
+    /// from is named by a holder of the main output's copy, not by one
+    /// whose copy rules let it keep only another copy; with no such holder
+    /// the title is downloaded.
+    #[tokio::test]
+    async fn a_holder_of_only_another_copy_does_not_name_the_stored_copy() {
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00ONLY", "user-1", "Twin", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let local = tmp.path().join("local");
+        let mut destinations = title_named_destinations(&local, Arc::default());
+        destinations.items[0].options.copies = vec![output_copy("mp3:64k")];
+        // `phone` receives only the MP3 copy, and comes before `second`.
+        let mut phone = title_named_destinations(&tmp.path().join("phone"), Arc::default())
+            .items
+            .remove(0);
+        phone.id = DestinationId::new("phone").unwrap();
+        phone.options.copies = vec![output_copy("mp3:64k")];
+        phone.filter = format_filter("mp3", bookclerk_config::FilterEffect::Include);
+        destinations.items.push(phone);
+        let second_root = tmp.path().join("second");
+        let mut second = title_named_destinations(&second_root, Arc::default())
+            .items
+            .remove(0);
+        second.id = DestinationId::new("second").unwrap();
+        // `second` keeps only the main output.
+        second.filter = format_filter("mp3", bookclerk_config::FilterEffect::Exclude);
+        destinations.items.push(second);
+        destinations.multi_destination = MultiDestinationMode::SyncMissing;
+        let run = crate::record::AcquireRun::new();
+        let copies: Vec<CopyTarget> = destinations
+            .copy_plan()
+            .into_iter()
+            .map(|(copy, targets)| CopyTarget {
+                destinations: recording_copy_destinations(
+                    &store,
+                    &targets,
+                    Some(&owner),
+                    "audible",
+                    &crate::library_copies::StoredFrom::default(),
+                    &copy,
+                    &run,
+                ),
+                copy,
+            })
+            .collect();
+        assert_eq!(copies.len(), 2);
+        let phone_id = DestinationId::new("phone").unwrap();
+        assert!(copies[0].destinations.destination(&phone_id).is_none());
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00ONLY", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+
+        // `phone` holds its MP3 copy, recorded as its stored copy.
+        let phone_dest = copies[1].destinations.destination(&phone_id).unwrap();
+        let extra_req = request_for_destination(&req, phone_dest);
+        let extra_key =
+            planned_storage_key_for(&store, &extra_req, fallback_audio_ext(&extra_req.options))
+                .await;
+        let phone_root = tmp.path().join("phone");
+        std::fs::create_dir_all(phone_root.join(&extra_key).parent().unwrap()).unwrap();
+        std::fs::write(phone_root.join(&extra_key), b"extra").unwrap();
+        let main_req = request_for_destination(&req, destinations.primary_destination());
+        let main_key = planned_storage_key_for(&store, &main_req, "m4b").await;
+        assert_ne!(extra_key, main_key);
+        record_status(&store, &req, AcquireStatus::Acquired, Some(&main_key), None)
+            .await
+            .unwrap();
+        store
+            .set_copy_stored(owner.id(), "phone", &extra_key)
+            .await
+            .unwrap();
+        macro_rules! plan {
+            () => {
+                async {
+                    let stored = stored_copies(&store, owner.id(), &destinations)
+                        .await
+                        .unwrap();
+                    plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored)
+                        .await
+                        .unwrap()
+                }
+            };
+        }
+
+        // Only `phone` holds anything: no stored copy is the main output's.
+        let plan = plan!().await;
+        assert!(
+            matches!(
+                plan,
+                ExistingPlan::Fetch {
+                    only_ids: Some(_),
+                    ..
+                }
+            ),
+            "{plan:?}"
+        );
+
+        // `second` holds the main output: its key names the stored copy.
+        std::fs::create_dir_all(second_root.join(&main_key).parent().unwrap()).unwrap();
+        std::fs::write(second_root.join(&main_key), b"main").unwrap();
+        let plan = plan!().await;
+        let ExistingPlan::FillFromStored {
+            ids, primary_key, ..
+        } = plan
+        else {
+            panic!("{plan:?}");
+        };
+        assert_eq!(ids, [destinations.primary.clone()]);
+        assert_eq!(primary_key, main_key);
     }
 
     /// A same-store copy whose audio the output must decode, but the
