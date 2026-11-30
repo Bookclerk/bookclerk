@@ -318,7 +318,7 @@ const PDF_EXTS: [&str; 1] = ["pdf"];
 const METADATA_SUFFIX: &str = ".metadata.json";
 
 /// True when `name` is the store's catalog record (`<name>.metadata.json`).
-fn is_catalog_record(name: &str) -> bool {
+pub(crate) fn is_catalog_record(name: &str) -> bool {
     let name = name.rsplit('/').next().unwrap_or(name);
     name.len() > METADATA_SUFFIX.len()
         && name
