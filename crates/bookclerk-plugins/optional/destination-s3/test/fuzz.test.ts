@@ -523,12 +523,15 @@ function restateIni(text: string): IniAnswer {
   if (text.length > MAX_INI_BYTES) return { error: "too_large" };
   const file = new Map<string, Map<string, string>>();
   let section: Map<string, string> | null = null;
+  let keyIndent = -1;
   for (let line of text.split("\n")) {
     if (line.endsWith("\r")) line = line.slice(0, -1);
     if (line.startsWith("﻿")) line = line.slice(1);
     const body = line.trim();
     if (body === "" || body[0] === "#" || body[0] === ";") continue;
-    if (line[0] === " " || line[0] === "\t") continue;
+    let indent = 0;
+    while (line[indent] === " " || line[indent] === "\t") indent++;
+    if (keyIndent >= 0 && indent > keyIndent) continue;
     if (body[0] === "[") {
       const close = body.indexOf("]");
       if (close < 0) return { error: "malformed" };
@@ -550,11 +553,13 @@ function restateIni(text: string): IniAnswer {
         file.set(name, new Map());
       }
       section = file.get(name) ?? null;
+      keyIndent = -1;
       continue;
     }
     const eq = body.indexOf("=");
     if (eq < 1) return { error: "malformed" };
     if (section === null) continue;
+    keyIndent = indent;
     const key = body.slice(0, eq).trim().toLowerCase();
     let value = body.slice(eq + 1).trim();
     for (let i = 1; i < value.length; i++) {

@@ -144,9 +144,11 @@ export function checkedKey(
  * Reads an AWS shared credentials or config file.
  *
  * Lines are `[section]`, `key = value`, comments starting with `#` or `;`,
- * or blank. An indented line continues the key above it (a nested block
- * such as `s3 =` followed by `addressing_style = path`); nested values are
- * not credentials and are dropped. Key names are lower case; a repeated
+ * or blank. A line indented deeper than the key line above it continues
+ * that key (a nested block such as `s3 =` followed by an indented
+ * `addressing_style = path`), as Python's `configparser` reads it; nested
+ * values are not credentials and are dropped. Keys indented alike, or
+ * indented under a section header, are ordinary keys. Key names are lower case; a repeated
  * key keeps its last value, and a repeated section adds to the first.
  * Lines before the first section are ignored, as the AWS SDKs do.
  *
@@ -162,14 +164,19 @@ export function parseIni(text: string): IniFile {
   }
   const out: IniFile = new Map();
   let section: Map<string, string> | null = null;
+  // The indent of the last key line in this section, which a deeper
+  // indented line continues; `null` before the section's first key.
+  let keyIndent: number | null = null;
   let lineNumber = 0;
   for (const raw of text.split(/\r?\n/)) {
     lineNumber++;
     const line = raw.replace(/^﻿/, "");
     const trimmed = line.trim();
     if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
-    if (/^[ \t]/.test(line)) {
-      // A continuation of the key above (a nested block): not a credential.
+    const indent = /^[ \t]*/.exec(line)?.[0].length ?? 0;
+    if (keyIndent !== null && indent > keyIndent) {
+      // Indented deeper than the key above: its continuation (a nested
+      // block), not a credential.
       continue;
     }
     if (trimmed.startsWith("[")) {
@@ -189,11 +196,13 @@ export function parseIni(text: string): IniFile {
         out.set(name, found);
       }
       section = found;
+      keyIndent = null;
       continue;
     }
     const eq = trimmed.indexOf("=");
     if (eq <= 0) throw new AwsConfigError("malformed", `line ${lineNumber}: expected key = value`);
     if (section === null) continue;
+    keyIndent = indent;
     const key = trimmed.slice(0, eq).trim().toLowerCase();
     let value = trimmed.slice(eq + 1).trim();
     // An inline comment needs whitespace before it, so a secret holding

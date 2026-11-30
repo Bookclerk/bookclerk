@@ -316,13 +316,15 @@ function parseIni(text3) {
   }
   const out = /* @__PURE__ */ new Map();
   let section = null;
+  let keyIndent = null;
   let lineNumber = 0;
   for (const raw of text3.split(/\r?\n/)) {
     lineNumber++;
     const line = raw.replace(/^﻿/, "");
     const trimmed = line.trim();
     if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
-    if (/^[ \t]/.test(line)) {
+    const indent = /^[ \t]*/.exec(line)?.[0].length ?? 0;
+    if (keyIndent !== null && indent > keyIndent) {
       continue;
     }
     if (trimmed.startsWith("[")) {
@@ -342,11 +344,13 @@ function parseIni(text3) {
         out.set(name, found);
       }
       section = found;
+      keyIndent = null;
       continue;
     }
     const eq = trimmed.indexOf("=");
     if (eq <= 0) throw new AwsConfigError("malformed", `line ${lineNumber}: expected key = value`);
     if (section === null) continue;
+    keyIndent = indent;
     const key = trimmed.slice(0, eq).trim().toLowerCase();
     let value = trimmed.slice(eq + 1).trim();
     const comment = value.search(/[ \t][#;]/);

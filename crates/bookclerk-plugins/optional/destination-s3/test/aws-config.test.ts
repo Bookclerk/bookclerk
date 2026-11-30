@@ -33,6 +33,25 @@ function throwsKind(run: () => unknown, kind: string): void {
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 
+test("keys indented under their section are ordinary keys", () => {
+  const file = parseIni(
+    [
+      "[default]",
+      "  aws_access_key_id = AKIAINDENTED000001",
+      "  aws_secret_access_key = indented",
+      "  s3 =",
+      "    addressing_style = path",
+      "  region = eu-west-1",
+    ].join("\n"),
+  );
+  const def = file.get("default");
+  assert.equal(def?.get("aws_access_key_id"), "AKIAINDENTED000001");
+  assert.equal(def?.get("aws_secret_access_key"), "indented");
+  assert.equal(def?.has("addressing_style"), false, "deeper lines still continue the key");
+  assert.equal(def?.get("region"), "eu-west-1");
+  assert.equal(resolveProfile(file, null, "default").kind, "key");
+});
+
 test("the shared files read as the AWS SDKs read them", () => {
   const file = parseIni(
     [
