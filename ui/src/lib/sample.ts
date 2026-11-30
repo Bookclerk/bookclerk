@@ -1,9 +1,10 @@
 /**
  * Where the "Sample" control of a title's details finds audio.
  *
- * A sample is a short preview, not listening: it plays in its own audio
- * element, outside the {@link Player}, so it reports no position, keeps no
- * bookmark and never reaches recommendations.
+ * A sample is a short preview, not listening: it plays in the player bar
+ * through the sample player (`samplePlayer.ts`), outside the book
+ * {@link Player}, so it reports no position, keeps no bookmark and never
+ * reaches recommendations.
  *
  * @module
  */

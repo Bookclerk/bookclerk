@@ -51,7 +51,7 @@ export const FastWithSleepTimer: Story = {
   args: { state: { ...paused, status: "playing", speed: 1.5, sleepAt: 12 * 60_000 } },
 };
 
-/** A stream that failed: the error replaces the author. */
+/** A stream that failed: the error shows in a strip across the top of the bar. */
 export const Failed: Story = {
   args: { state: { ...paused, error: "The book could not be streamed." } },
 };

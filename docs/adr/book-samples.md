@@ -29,9 +29,12 @@ Three constraints shape how:
 ### 1. A sample is a preview, outside the playback core
 
 Sample routes open no play session, read or write no progress, keep no
-bookmark and publish no event. The web app plays a sample in its own
-audio element, never the book player, and pauses a book that is playing
-before it starts. Nothing a sample does reaches `playback_progress`,
+bookmark and publish no event. The web app plays a sample through its
+own sample player and audio element, never the book player, and pauses a
+book that is playing before it starts. The sample player shows in the
+page's player bar in place of the book, so a sample carries on while the
+patron moves around the app, and drives the system's media controls while
+it is loaded (amended 2026-11-30). Nothing a sample does reaches `playback_progress`,
 `playback_sessions`, listening history or Discover.
 
 ### 2. One encoding, cut by the media worker
