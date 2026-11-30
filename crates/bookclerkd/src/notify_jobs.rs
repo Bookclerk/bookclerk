@@ -322,9 +322,25 @@ pub fn spawn_notify_sweep(state: Arc<AppState>) {
 /// An error when a library read or write fails.
 pub async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
     // Hold off a database swap while this pass works on its snapshot, so
-    // nothing it enqueues lands on a superseded store.
+    // nothing it writes or enqueues lands on a superseded store. Account
+    // mail the recovery pass sends goes into the same snapshot under this
+    // permit rather than asking for another.
     let _permit = crate::jobs::admission_permit(state).await?;
-    let library = state.library.read().await.clone();
+    let library = state.library_snapshot().await;
+    sweep_deliveries(state, &library).await?;
+    crate::recovery::sweep_once(state, &library, NOTIFY_SWEEP_BATCH).await
+}
+
+/// The deliveries and account-mail part of a sweep pass; the caller holds
+/// an admission permit and took `library` under it.
+///
+/// # Errors
+///
+/// An error when a library read or write fails.
+async fn sweep_deliveries(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+) -> anyhow::Result<()> {
     let dropped = library.drop_orphaned_notify_deliveries().await?;
     if dropped > 0 {
         info!(
@@ -335,7 +351,7 @@ pub async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
     // A failed stall check is logged and the pass goes on, so unscheduled
     // deliveries are still enqueued.
     let stall = chrono::Duration::from_std(NOTIFY_STALL_AFTER)?;
-    if let Err(err) = fail_stalled_sends(&library, chrono::Utc::now(), stall).await {
+    if let Err(err) = fail_stalled_sends(library, chrono::Utc::now(), stall).await {
         warn!(error = %err, "could not check for stalled notification sends");
     }
     let limits = notify_queue_limits(state).await;
@@ -367,7 +383,7 @@ pub async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
             }
         }
     }
-    crate::account_mail::sweep_once(state, &library, NOTIFY_SWEEP_BATCH).await
+    crate::account_mail::sweep_once(state, library, NOTIFY_SWEEP_BATCH).await
 }
 
 /// Fails the deliveries whose send job has been ready to run for longer
@@ -1218,6 +1234,122 @@ mod tests {
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1].message.title, "Your password was changed");
         assert!(sent[1].message.link.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_recovery_notice_carries_a_working_cancel_link_and_the_others_none() {
+        use bookclerk_library::notifications::{
+            parse_password_reset_link, parse_recovery_cancel, AccountMailKind,
+        };
+        let (state, fake, instance, _files) = mail_daemon(vec![
+            Ok(NotifySent { provider_id: None }),
+            Ok(NotifySent { provider_id: None }),
+            Ok(NotifySent { provider_id: None }),
+        ])
+        .await;
+        state.config.write().await.integrations.public_origin =
+            Some("https://library.example".into());
+        let library = state.library_snapshot().await;
+        let limits = NotifyQueueLimits {
+            max_pending: 1_000,
+            max_attempts: 3,
+        };
+        let (user_id, payload) = queued_mail(
+            &library,
+            &instance,
+            AccountMailKind::RecoveryStarted,
+            "rio@example.com",
+        )
+        .await;
+        // No recovery yet: nothing to cancel, so nothing is sent.
+        assert!(library
+            .verify_user_email_if(user_id, "rio@example.com")
+            .await
+            .unwrap());
+        run_notify_send(&state, &payload, None).await.expect("ran");
+        assert!(fake.sent.lock().unwrap().is_empty());
+
+        library
+            .insert_webauthn_credential(user_id, "cred-rio", "{}", None)
+            .await
+            .unwrap();
+        let reset = library
+            .mint_password_reset(user_id, "rio@example.com", None)
+            .await
+            .unwrap()
+            .expect("minted");
+        let reset =
+            parse_password_reset_link(format!(r#"{{"token":"{}"}}"#, reset.expose()).as_bytes())
+                .unwrap();
+        let now = chrono::Utc::now();
+        assert!(library
+            .start_recovery(
+                &reset,
+                user_id,
+                bookclerk_library::UserRole::Member,
+                "hash",
+                Some(now + chrono::Duration::days(3)),
+                now
+            )
+            .await
+            .unwrap());
+        let send = |kind| {
+            let library = library.clone();
+            let instance = instance.clone();
+            async move {
+                let id = library
+                    .queue_account_mail(kind, user_id, "rio@example.com", &instance, limits)
+                    .await
+                    .expect("queued");
+                JobPayload {
+                    account_mail: Some(id),
+                    ..JobPayload::default()
+                }
+            }
+        };
+        let payload = send(AccountMailKind::RecoveryStarted).await;
+        run_notify_send(&state, &payload, None).await.expect("sent");
+        let sent = fake.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].message.title, "A recovery of your account started");
+        assert!(sent[0].message.sensitive);
+        assert_eq!(sent[0].message.fields[0].name, "Completes");
+        let link = sent[0].message.link.clone().expect("link");
+        assert!(link.starts_with("https://library.example/cancel-recovery?token="));
+        let token = parse_recovery_cancel(
+            format!(r#"{{"token":"{}"}}"#, query_value(&link, "token")).as_bytes(),
+        )
+        .expect("token");
+        assert_eq!(
+            library.cancel_recovery_by_link(&token).await.unwrap(),
+            Some(user_id)
+        );
+
+        for (kind, title) in [
+            (
+                AccountMailKind::RecoveryCompleted,
+                "Your account was recovered",
+            ),
+            (
+                AccountMailKind::RecoveryAlert,
+                "An administrator account is being recovered",
+            ),
+        ] {
+            let payload = send(kind).await;
+            run_notify_send(&state, &payload, None).await.expect("sent");
+            let sent = fake.sent.lock().unwrap().clone();
+            let last = sent.last().expect("sent");
+            assert_eq!(last.message.title, title);
+            if kind == AccountMailKind::RecoveryCompleted {
+                assert!(last.message.link.is_none());
+            } else {
+                // The alert points Owners at the settings, with no token.
+                assert_eq!(
+                    last.message.link.as_deref(),
+                    Some("https://library.example/settings")
+                );
+            }
+        }
     }
 
     #[tokio::test]

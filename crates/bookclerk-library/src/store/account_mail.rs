@@ -64,7 +64,7 @@ fn mail(row: account_mail::Model) -> Result<AccountMail> {
 }
 
 /// A fresh link token: 32 random bytes as lowercase hex.
-fn random_token() -> String {
+pub(super) fn random_link_token() -> String {
     let mut bytes = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     hex::encode(bytes)
@@ -753,7 +753,7 @@ impl LibraryStore {
         email: &str,
         fence: Option<&JobFence>,
     ) -> Result<Option<MintedToken>> {
-        let raw = random_token();
+        let raw = random_link_token();
         let now = Utc::now();
         let reply = self
             .execute_host_batch(batch::request(
@@ -926,7 +926,7 @@ impl LibraryStore {
         email: &str,
         fence: Option<&JobFence>,
     ) -> Result<Option<MintedToken>> {
-        let raw = random_token();
+        let raw = random_link_token();
         let now = Utc::now();
         let reply = self
             .execute_host_batch(batch::request(
@@ -1008,7 +1008,8 @@ impl LibraryStore {
 
     /// Redeems a reset link: sets the new password, signs the account out
     /// everywhere (portal and elevated sessions, and OpenID refresh
-    /// tokens), records `password_reset_self` in the security audit log
+    /// tokens), cancels a pending recovery (`recovery_cancelled_reset`),
+    /// records `password_reset_self` in the security audit log
     /// (`password_reset_recovery_code` when a recovery code was used) and
     /// spends the link, all in one atomic batch.
     ///
@@ -1170,6 +1171,36 @@ impl LibraryStore {
                 ),
             ]);
         }
+        // A reset with a second factor or a recovery code proves the
+        // patron has the account, so it cancels a pending recovery.
+        statements.extend([
+            batch::exec(
+                &format!(
+                    "INSERT INTO security_audit_events (at, actor, action, detail_json) \
+                     SELECT ?, ?, 'recovery_cancelled_reset', ? \
+                     WHERE EXISTS (SELECT 1 FROM recovery_requests WHERE user_id = ?) AND {}",
+                    claimed().0
+                ),
+                {
+                    let mut params = vec![
+                        batch::text(&now.to_rfc3339()),
+                        batch::text(&format!("user:{user_id}")),
+                        batch::text(&format!(r#"{{"user_id":{user_id}}}"#)),
+                        batch::int(user_id),
+                    ];
+                    params.extend(claimed().1);
+                    params
+                },
+            ),
+            guarded(
+                "DELETE FROM recovery_requests WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            guarded(
+                "DELETE FROM recovery_cancels WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+        ]);
         let action = if recovering {
             "password_reset_recovery_code"
         } else {

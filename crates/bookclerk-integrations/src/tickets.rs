@@ -208,6 +208,13 @@ pub async fn redeem_ticket_to_session_with_client(
             password_fingerprint,
         )
         .await?;
+    // Signing in to the web app cancels a pending recovery for the account;
+    // the session is committed but its cookie is not handed out until the
+    // recovery is gone, and a retry with the same ticket and nonce replays
+    // the session and cancels again.
+    if let Some(user_id) = identity.user_id {
+        cancel_recovery_for_sign_in(library, user_id).await?;
+    }
     if let (Some(email), Some(user_id)) = (emailed_to.as_deref(), identity.user_id) {
         // The sign-in already succeeded; a failed mark leaves the address
         // unverified, and the patron can verify it from their profile.
@@ -216,6 +223,28 @@ pub async fn redeem_ticket_to_session_with_client(
         }
     }
     Ok((session, identity))
+}
+
+/// Cancels `user_id`'s pending recovery because the user signed in to the
+/// web app, logging a failure before returning it.
+///
+/// # Arguments
+///
+/// * `library` - Open library store holding the recovery.
+/// * `user_id` - The user who signed in.
+///
+/// # Errors
+///
+/// Returns the library error when the read or the cancel fails; the caller
+/// fails the sign-in.
+async fn cancel_recovery_for_sign_in(library: &LibraryStore, user_id: i64) -> Result<()> {
+    library
+        .cancel_recovery_on_sign_in(user_id)
+        .await
+        .inspect_err(|err| {
+            tracing::warn!(user_id, error = %err, "a sign-in could not cancel a pending recovery");
+        })?;
+    Ok(())
 }
 
 /// Create a portal session for an already-resolved identity (credential login).
@@ -252,6 +281,11 @@ pub async fn session_for_identity_with_client(
     identity: &PortalIdentity,
     client: Option<&bookclerk_library::SessionClientInfo>,
 ) -> Result<String> {
+    // Signing in to the web app cancels a pending recovery for the account,
+    // before the session exists: a sign-in that cannot cancel it fails.
+    if let Some(user_id) = identity.user_id {
+        cancel_recovery_for_sign_in(library, user_id).await?;
+    }
     let session = generate_token();
     let session_hash = hash_token(&session);
     let expires = Utc::now() + Duration::hours(integrations.portal_session_ttl_hours as i64);
@@ -407,5 +441,110 @@ mod tests {
                 .unwrap()
                 .email_verified
         );
+    }
+
+    /// Starts a pending recovery for a member with a verified address and a
+    /// passkey, as a patron who lost their second factor would.
+    async fn start_pending_recovery(
+        store: &bookclerk_library::LibraryStore,
+        user_id: i64,
+        email: &str,
+    ) {
+        assert!(store.verify_user_email_if(user_id, email).await.unwrap());
+        // Recovery is for a patron who lost the second factor they have.
+        store
+            .insert_webauthn_credential(user_id, &format!("cred-{user_id}"), "{}", None)
+            .await
+            .unwrap();
+        let reset = store
+            .mint_password_reset(user_id, email, None)
+            .await
+            .unwrap()
+            .expect("minted");
+        let reset = bookclerk_library::notifications::parse_password_reset_link(
+            format!(r#"{{"token":"{}"}}"#, reset.expose()).as_bytes(),
+        )
+        .unwrap();
+        let now = Utc::now();
+        assert!(store
+            .start_recovery(
+                &reset,
+                user_id,
+                UserRole::Member,
+                "hash",
+                Some(now + chrono::Duration::days(3)),
+                now,
+            )
+            .await
+            .unwrap());
+        assert!(store.recovery_request(user_id).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn redeeming_a_reset_ticket_cancels_a_pending_recovery() {
+        let (store, _dir, _dek, _raw_ticket) = claim_library().await;
+        let user = store
+            .create_user_with_profile(
+                UserRole::Member,
+                Some("Recovering"),
+                None,
+                Some("recovering@example.com"),
+                None,
+            )
+            .await
+            .unwrap();
+        let password = bookclerk_library::hash_password(&invite_password()).unwrap();
+        store
+            .set_user_password_hash(user.id, Some(password.as_str()))
+            .await
+            .unwrap();
+        let identity = store
+            .ensure_local_portal_identity(user.id, Some("Recovering"))
+            .await
+            .unwrap();
+        start_pending_recovery(&store, user.id, "recovering@example.com").await;
+        let raw_ticket = generate_token();
+        store
+            .insert_claim_ticket(
+                &hash_token(&raw_ticket),
+                Some(identity.id),
+                Utc::now() + chrono::Duration::hours(1),
+                "test",
+            )
+            .await
+            .unwrap();
+        let nonce = hash_token(&["recovering", "-", "nonce"].concat());
+        let (_session, redeemed) =
+            redeem_ticket_to_session(&store, &IntegrationsConfig::default(), &raw_ticket, &nonce)
+                .await
+                .unwrap();
+        assert_eq!(redeemed.user_id, Some(user.id));
+        assert!(store.recovery_request(user.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_session_for_a_patron_identity_cancels_a_pending_recovery() {
+        let (store, _dir, _dek, _raw_ticket) = claim_library().await;
+        let user = store
+            .create_user_with_profile(
+                UserRole::Member,
+                Some("Linked"),
+                None,
+                Some("linked@example.com"),
+                None,
+            )
+            .await
+            .unwrap();
+        let identity = store
+            .ensure_local_portal_identity(user.id, Some("Linked"))
+            .await
+            .unwrap();
+        start_pending_recovery(&store, user.id, "linked@example.com").await;
+        let session = session_for_identity(&store, &IntegrationsConfig::default(), &identity)
+            .await
+            .unwrap();
+        assert!(store.recovery_request(user.id).await.unwrap().is_none());
+        let resolved = identity_from_session(&store, &session).await.unwrap();
+        assert_eq!(resolved.unwrap().id, identity.id);
     }
 }

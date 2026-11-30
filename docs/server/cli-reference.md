@@ -2197,6 +2197,7 @@ Commands:
 - [`bookclerk users scope`](#bookclerk-users-scope): Read or set which part of the library a patron sees
 - [`bookclerk users controls`](#bookclerk-users-controls): Read or set what a patron may do: link store accounts, download, edit metadata, upload, request books, see prices
 - [`bookclerk users admin-controls`](#bookclerk-users-admin-controls): Read or set what an Administrator may do: manage members, set patron limits, library-wide scan and acquire, run the job queue, fix the catalog, invite branches, approve requests
+- [`bookclerk users recovery`](#bookclerk-users-recovery): List, approve or refuse recoveries of patrons who lost their second factor and recovery codes, or set how long they wait
 
 ### `bookclerk users scope`
 
@@ -2342,6 +2343,66 @@ Options:
 - `--allow <SWITCH>`: Turn a switch on (`manage_members`, `set_patron_limits`, `library_scan`, `run_jobs`, `fix_catalog`, `invite_branches`, `approve_requests`). Repeatable
 - `--deny <SWITCH>`: Turn a switch off. Repeatable
 - `--follow-default <SWITCH>`: Make the Administrator follow the library's default for a switch again. Repeatable; `all` names every switch
+
+### `bookclerk users recovery`
+
+List, approve or refuse recoveries of patrons who lost their second factor and recovery codes, or set how long they wait
+
+```text
+bookclerk users recovery [OPTIONS] <COMMAND>
+```
+
+Commands:
+
+- [`bookclerk users recovery list`](#bookclerk-users-recovery-list): Print the pending recoveries
+- [`bookclerk users recovery approve`](#bookclerk-users-recovery-approve): Complete a user's pending recovery now: set the password they chose and remove their authenticator app, passkeys and recovery codes. No notice is mailed from the command line
+- [`bookclerk users recovery refuse`](#bookclerk-users-recovery-refuse): Refuse a user's pending recovery; nothing about the account changes
+- [`bookclerk users recovery policy`](#bookclerk-users-recovery-policy): Print the delayed self-recovery waits, or change them
+
+#### `bookclerk users recovery list`
+
+Print the pending recoveries
+
+```text
+bookclerk users recovery list [OPTIONS]
+```
+
+#### `bookclerk users recovery approve`
+
+Complete a user's pending recovery now: set the password they chose and remove their authenticator app, passkeys and recovery codes. No notice is mailed from the command line
+
+```text
+bookclerk users recovery approve [OPTIONS] <USER>
+```
+
+Arguments:
+
+- `<USER>`: Login name or user id
+
+#### `bookclerk users recovery refuse`
+
+Refuse a user's pending recovery; nothing about the account changes
+
+```text
+bookclerk users recovery refuse [OPTIONS] <USER>
+```
+
+Arguments:
+
+- `<USER>`: Login name or user id
+
+#### `bookclerk users recovery policy`
+
+Print the delayed self-recovery waits, or change them
+
+```text
+bookclerk users recovery policy [OPTIONS]
+```
+
+Options:
+
+- `--member-days <DAYS>`: Days a Member's recovery waits before it completes on its own, 0 to 90; 0 means only an approval completes it
+- `--administrator-days <DAYS>`: Days an Administrator's or Owner's recovery waits, 0 to 90
 
 ## `bookclerk queues`
 

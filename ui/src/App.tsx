@@ -27,6 +27,7 @@ import {
   dropTicketUnlessInvitePath,
   isAppPath,
   isInvitePath,
+  isCancelRecoveryPath,
   isResetPasswordPath,
   isVerifyEmailPath,
   joinPage,
@@ -75,6 +76,9 @@ const VerifyEmailPage = lazy(() =>
 );
 const ResetPasswordPage = lazy(() =>
   import("@/components/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage })),
+);
+const CancelRecoveryPage = lazy(() =>
+  import("@/components/CancelRecoveryPage").then((m) => ({ default: m.CancelRecoveryPage })),
 );
 const ClerkApprovePage = lazy(() =>
   import("@/components/ClerkApprovePage").then((m) => ({ default: m.ClerkApprovePage })),
@@ -166,9 +170,10 @@ export default function App() {
   // not anyone is signed in; it leaves through a full load of the app.
   const [verifyEmailPage] = useState(() => isVerifyEmailPath());
   const [resetPasswordPage] = useState(() => isResetPasswordPath());
+  const [cancelRecoveryPage] = useState(() => isCancelRecoveryPath());
 
   useEffect(() => {
-    if (!knownPath || verifyEmailPage || resetPasswordPage) return;
+    if (!knownPath || verifyEmailPage || resetPasswordPage || cancelRecoveryPage) return;
     dropTicketUnlessInvitePath();
     let cancelled = false;
     void (async () => {
@@ -200,7 +205,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [knownPath, verifyEmailPage, resetPasswordPage]);
+  }, [knownPath, verifyEmailPage, resetPasswordPage, cancelRecoveryPage]);
 
   useEffect(() => {
     if (auth !== "authed") return;
@@ -362,6 +367,14 @@ export default function App() {
     return (
       <PageSuspense>
         <ResetPasswordPage />
+      </PageSuspense>
+    );
+  }
+
+  if (cancelRecoveryPage) {
+    return (
+      <PageSuspense>
+        <CancelRecoveryPage />
       </PageSuspense>
     );
   }

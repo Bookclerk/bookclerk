@@ -1362,6 +1362,26 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/auth/mfa-policy": () => ({ json: { require_second_factor: false } }),
+    "GET /api/auth/recovery-policy": () => ({
+      json: { member_delay_days: 3, administrator_delay_days: 7 },
+    }),
+    // One Member is recovering without a second factor.
+    "GET /api/users/recoveries": () => ({
+      json: {
+        recoveries: [
+          {
+            user_id: 3,
+            display_name: "Robin",
+            role: "member",
+            email: "robin@example.com",
+            started_at: ago(26 * 60),
+            completes_at: ago(-(46 * 60)),
+            actionable: true,
+          },
+        ],
+        next_after: null,
+      },
+    }),
     "GET /api/auth/oidc/clients": () => ({ json: { clients: [] } }),
     "GET /api/config/nodes": () => ({
       json: { node_id: "node-main", nodes: NODES, capabilities: NODE_CAPABILITIES },
@@ -1606,8 +1626,13 @@ const SIGNED_OUT: Routes = {
   "GET /api/auth/password-reset": () => ({ json: { available: true } }),
   "POST /api/auth/password-reset": () => ({ status: 202, json: { accepted: true } }),
   "POST /api/auth/password-reset/check": () => ({
-    json: { second_factor: "totp", recovery_code: true },
+    json: { second_factor: "totp", recovery_code: true, recovery_delay_days: 3 },
   }),
+  "POST /api/auth/password-reset/recovery": () => ({
+    status: 202,
+    json: { ok: true, completes_at: ago(-(3 * DAY)) },
+  }),
+  "POST /api/auth/recovery/cancel": () => ({ json: { ok: true } }),
   "GET /api/auth/signin": () => ({
     json: {
       operator_token: true,

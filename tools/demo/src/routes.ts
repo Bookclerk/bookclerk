@@ -92,6 +92,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/auth/password-reset/check", "deny"],
   ["POST", "/api/auth/password-reset/finish", "deny"],
   ["POST", "/api/auth/password-reset/passkey", "deny"],
+  ["POST", "/api/auth/password-reset/recovery", "deny"],
+  // Recovery without a second factor: cancel links and the policy change
+  // accounts, so only reading the policy is allowed.
+  ["POST", "/api/auth/recovery/cancel", "deny"],
+  ["GET", "/api/auth/recovery-policy", "allow"],
+  ["PUT", "/api/auth/recovery-policy", "deny"],
   // Recovery codes: the Settings page may show how many are left; making
   // a new set is a credential change and stays refused.
   ["GET", "/api/auth/recovery-codes", "allow"],
@@ -394,6 +400,11 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/users/{id}/claim-ticket", "deny"],
   ["POST", "/api/users/{id}/reset-password", "deny"],
   ["POST", "/api/users/{id}/invite-email", "deny"],
+  // Pending recoveries: the list shows; approving or refusing one stays
+  // refused.
+  ["GET", "/api/users/recoveries", "allow"],
+  ["POST", "/api/users/{id}/recovery/approve", "deny"],
+  ["DELETE", "/api/users/{id}/recovery", "deny"],
   // Patron scopes: readable, never changed.
   ["GET", "/api/users/default-scope", "allow"],
   ["PUT", "/api/users/default-scope", "deny"],

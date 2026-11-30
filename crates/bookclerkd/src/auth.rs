@@ -3040,6 +3040,12 @@ pub(crate) async fn issue_portal_session(
         .ensure_local_portal_identity(user.id, user.display_name.as_deref())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // A successful sign-in shows the patron still has the account, so it
+    // cancels a recovery someone started for it, before the session is
+    // issued: a sign-in that cannot cancel it fails.
+    crate::recovery::cancel_on_sign_in(library, user.id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let session_raw = Uuid::new_v4().to_string();
     let ttl_hours = {
         let cfg = state.config.read().await;
@@ -4423,7 +4429,7 @@ impl Provisioner {
     }
 
     /// Provisioning another account: never a self-service shortcut.
-    fn can_provision_target(self, target_role: UserRole, target_user_id: i64) -> bool {
+    pub(crate) fn can_provision_target(self, target_role: UserRole, target_user_id: i64) -> bool {
         self.user_id() != Some(target_user_id) && self.can_assign_role(target_role)
     }
 }
