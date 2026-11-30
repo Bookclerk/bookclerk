@@ -12,9 +12,13 @@ desktop/app--add-branch--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--add-branch--light.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
 
-desktop/app--book-details--dark.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
+desktop/app--book-details--dark.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
 
-desktop/app--book-details--light.png 504e2e168720c004f8d3e59d2892356ee9367435
+desktop/app--book-details--light.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+
+desktop/app--book-details-store-genres--dark.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+
+desktop/app--book-details-store-genres--light.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
 
 desktop/app--change-picture--dark.png 04774c479aab654d9a0276d38d21e25dc5b36771
 
@@ -552,9 +556,13 @@ phone/app--add-branch--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/app--add-branch--light.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
 
-phone/app--book-details--dark.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
+phone/app--book-details--dark.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
 
-phone/app--book-details--light.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
+phone/app--book-details--light.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+
+phone/app--book-details-store-genres--dark.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+
+phone/app--book-details-store-genres--light.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
 
 phone/app--change-picture--dark.png 04774c479aab654d9a0276d38d21e25dc5b36771
 
