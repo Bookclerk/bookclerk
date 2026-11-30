@@ -8619,7 +8619,14 @@ mod tests {
         assert_eq!(refused(elsewhere.path().join("books.sqlite")), bad);
         assert_eq!(refused(elsewhere.path().join("books.sqlite-wal")), bad);
         assert_eq!(refused(elsewhere.path().join("other")), Ok(()));
-        assert_eq!(super::refuse_protected_targets(&approved, &paths), Ok(()));
+        // A target is judged as a path of this host: a POSIX one is not
+        // absolute on Windows, where only a drive path is.
+        let posix = super::refuse_protected_targets(&approved, &paths);
+        if cfg!(windows) {
+            assert_eq!(posix, bad);
+        } else {
+            assert_eq!(posix, Ok(()));
+        }
     }
 
     #[test]
