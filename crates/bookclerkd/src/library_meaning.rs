@@ -104,9 +104,11 @@ pub(crate) struct Standing {
 }
 
 /// The model space to read while the stand-in serves: one that holds a
-/// vector for at least [`NEARLY_ALL`] of the works. A ranking wants every
-/// work embedded; a search that misses the books scanned a minute ago is
-/// better than no search until their embedding ends.
+/// vector for at least [`NEARLY_ALL`] of the works. A search that misses
+/// the books scanned a minute ago is better than no search until their
+/// embedding ends, and a ranking that misses them is better than one
+/// scored with the stand-in, which would also store a taste without a
+/// profile.
 ///
 /// # Arguments
 ///
@@ -117,7 +119,7 @@ pub(crate) struct Standing {
 /// # Errors
 ///
 /// Returns the library read error.
-async fn nearly_covering(
+pub(crate) async fn nearly_covering(
     library: &bookclerk_library::LibraryStore,
     current: &VectorSpace,
 ) -> bookclerk_library::Result<Option<VectorSpace>> {

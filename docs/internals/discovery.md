@@ -570,12 +570,16 @@ vector, which costs a model's space its cover. So a ranking on a node
 whose model has embedded the library before embeds the new works itself
 first, for at most 10 seconds, and then reads the model's space as
 before. Without this the ranking after every fetch would score with the
-stand-in and store a taste with no profile. A library the model has not
-embedded at all, or more new works than 10 seconds embed, is left to the
-`discover_embed` job, and the stand-in serves meanwhile.
+stand-in and store a taste with no profile. When 10 seconds do not embed
+them all (a busy database, a large fetch), the `discover_embed` job is
+queued for the rest and the ranking still reads the node's model's space
+as long as it holds a vector for at least 9 in 10 works; the works
+without one score no similarity. A library the model has not embedded
+that far is left to the job, and the stand-in serves meanwhile.
 
 A candidate fetch itself embeds nothing. It builds the taste's profile
-from the stored vectors of the space that serves, so the profile people
+from the stored vectors of the space that serves (or of a model's space
+holding at least 9 in 10 works), so the profile people
 are shown stays in place through a fetch and the stores are asked by the
 taste's interests.
 

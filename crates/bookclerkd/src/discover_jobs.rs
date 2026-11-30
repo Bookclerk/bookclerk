@@ -588,8 +588,14 @@ async fn fetch_vectors(
 ) -> anyhow::Result<Option<bookclerk_discover::VectorSource>> {
     let node = crate::embedding::node_embedder(state).await;
     let serving = bookclerk_discover::serving_space(library, node.space()).await?;
-    Ok((!bookclerk_discover::is_stand_in(&serving))
-        .then(|| bookclerk_discover::VectorSource::new(serving, None)))
+    let read = if bookclerk_discover::is_stand_in(&serving) {
+        // New works cost the model its cover; the taste is still built
+        // from the space that holds nearly all of them.
+        crate::library_meaning::nearly_covering(library, node.space()).await?
+    } else {
+        Some(serving)
+    };
+    Ok(read.map(|space| bookclerk_discover::VectorSource::new(space, None)))
 }
 
 /// Embeds the works this node's model has no vector for yet, for at most
@@ -633,6 +639,30 @@ async fn catch_up_embedding(state: &AppState, library: &bookclerk_library::Libra
     state.work_vectors.changed().await;
 }
 
+/// This node's model's vectors as a ranking's source while the model's
+/// space holds a vector for nearly every work but not all
+/// ([`crate::library_meaning::nearly_covering`]); `None` when it holds
+/// fewer, or the node's model is no longer the one of `current`.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn nearly_covered_source(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+    current: &bookclerk_library::VectorSpace,
+) -> anyhow::Result<Option<bookclerk_discover::VectorSource>> {
+    let nearly = crate::library_meaning::nearly_covering(library, current).await?;
+    if !nearly.is_some_and(|space| space.same_as(current)) {
+        return Ok(None);
+    }
+    let node = crate::embedding::node_embedder(state).await;
+    Ok(node
+        .space()
+        .same_as(current)
+        .then(|| bookclerk_discover::VectorSource::new(current.clone(), Some(node))))
+}
+
 /// Longest a ranking embeds new works with the node's model before it
 /// ranks ([`catch_up_embedding`]); past it the ranking reads whichever
 /// space serves and the `discover_embed` job finishes the rest.
@@ -663,6 +693,18 @@ async fn ranking_vectors(
         catch_up_embedding(state, library).await;
         let node = crate::embedding::node_embedder(state).await;
         source = crate::embedding::vector_source(library, node).await?;
+        if bookclerk_discover::is_stand_in(&source.space) {
+            // More new works than the wait embeds (a busy database, a
+            // large fetch): the job embeds the rest, and this ranking
+            // reads the node's model's space while it holds nearly every
+            // work. The few without a vector score no similarity; ranking
+            // on the stand-in would score none truly and store a taste
+            // without its profile.
+            crate::embedding::embed_if_needed(state, &current, &source.space).await;
+            if let Some(nearly) = nearly_covered_source(state, library, &current).await? {
+                return Ok(nearly);
+            }
+        }
     }
     if bookclerk_discover::is_stand_in(&source.space) {
         // Embedding with the stand-in can give a model its cover back
@@ -1858,6 +1900,77 @@ mod tests {
         )
         .expect("the ranking kept a profile");
         assert_eq!(ranked.0, before.0);
+    }
+
+    /// While the node's model holds a vector for nearly every work, a
+    /// ranking and a fetch read its space though it no longer covers the
+    /// library; with many works unread they do not.
+    #[tokio::test]
+    async fn a_space_missing_only_the_newest_works_is_still_read() {
+        use crate::taste_radar::tests::{embed, library as radar_library};
+        let files = tempfile::tempdir().unwrap();
+        let model = crate::embedding::tests::FakeModel::new();
+        let (state, library) = radar_library(&files, Some(&model)).await;
+        let add = |n: usize| {
+            let library = library.clone();
+            async move {
+                let mut book = bookclerk_library::NewBook::minimal(
+                    format!("B8{n:05}"),
+                    "acct",
+                    "us",
+                    format!("A Listing {n}"),
+                );
+                book.source = "libro".into();
+                book.plugin_key = "libro".into();
+                library.upsert_book(&book).await.unwrap();
+            }
+        };
+        // Ten works embedded, then one more: ten in eleven have a vector.
+        for n in 0..3 {
+            add(n).await;
+        }
+        embed(&state, &library).await;
+        add(3).await;
+        let current = crate::embedding::node_embedder(&state)
+            .await
+            .space()
+            .clone();
+        let serving = bookclerk_discover::serving_space(&library, &current)
+            .await
+            .unwrap();
+        assert!(bookclerk_discover::is_stand_in(&serving));
+        let source = nearly_covered_source(&state, &library, &current)
+            .await
+            .unwrap()
+            .expect("nearly every work has a vector");
+        assert!(source.space.same_as(&current) && source.embedder.is_some());
+        let fetch = fetch_vectors(&state, &library).await.unwrap().unwrap();
+        assert!(fetch.space.same_as(&current) && fetch.embedder.is_none());
+        // The fetch stores the taste with its profile.
+        let payload = JobPayload {
+            subject: Some(DiscoverSubject::Operator.key()),
+            ..JobPayload::default()
+        };
+        run_discover_candidates(&state, &payload, None)
+            .await
+            .unwrap();
+        let stored = bookclerk_discover::stored_profile(&library, &DiscoverSubject::Operator)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored
+            .profile
+            .is_some_and(|profile| !profile.axes.is_empty()));
+
+        // Three more: ten in fourteen is not nearly all.
+        for n in 4..7 {
+            add(n).await;
+        }
+        assert!(nearly_covered_source(&state, &library, &current)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(fetch_vectors(&state, &library).await.unwrap().is_none());
     }
 
     #[tokio::test]

@@ -1114,12 +1114,36 @@ impl SemanticProfile {
     /// Reads a stored profile; `None` when it is not this release's
     /// format, or its revision is not the digest of its content (a
     /// profile cut or changed after it was written).
+    ///
+    /// The digest is checked on the stored text, not on the profile read
+    /// from it: a number read from JSON and written again is not always
+    /// the same digits (`227.42857142857162` comes back as
+    /// `227.4285714285716`), so a digest of the re-encoded profile would
+    /// refuse a profile nobody changed.
     #[must_use]
     pub fn decode(json: &str) -> Option<Self> {
         serde_json::from_str::<Self>(json)
             .ok()
             .filter(|profile| profile.format == SEMANTIC_PROFILE_FORMAT)
-            .filter(|profile| profile.revision == profile.digest())
+            .filter(|profile| Self::names(json, &profile.revision))
+    }
+
+    /// Whether `revision` is the digest of the profile text `json` as it
+    /// was written: of `json` with its revision emptied
+    /// ([`Self::digest`]).
+    fn names(json: &str, revision: &str) -> bool {
+        let named = format!("\"revision\":\"{revision}\"");
+        // The space carries a revision of its own under the same key; the
+        // profile's is the one whose emptying gives the digest.
+        json.match_indices(&named).any(|(at, _)| {
+            let mut hasher = Sha256::new();
+            hasher.update(&json.as_bytes()[..at]);
+            hasher.update(b"\"revision\":\"\"");
+            hasher.update(&json.as_bytes()[at + named.len()..]);
+            let mut digest = hex::encode(hasher.finalize());
+            digest.truncate(16);
+            digest == revision
+        })
     }
 
     /// The fit of a book that is not one of the taste's own works.
@@ -2325,6 +2349,27 @@ mod tests {
         newer.revision = newer.digest();
         assert_eq!(SemanticProfile::decode(&newer.encode().unwrap()), None);
         assert_eq!(SemanticProfile::decode("not json"), None);
+    }
+
+    /// A number that does not come back from JSON as the digits it was
+    /// written with (found on a library of twenty thousand works) does
+    /// not make its profile unreadable.
+    #[test]
+    fn a_profile_reads_back_whatever_its_numbers() {
+        let mut profile = profile();
+        for mass in [227.428_571_428_571_62_f64, 0.1 + 0.2, 1.0 / 3.0, 1e-7 / 3.0] {
+            profile.axes[0].mass = mass;
+            profile.revision = profile.digest();
+            let json = profile.encode().unwrap();
+            let back = SemanticProfile::decode(&json)
+                .unwrap_or_else(|| panic!("a mass of {mass} reads back"));
+            assert_eq!(back.revision, profile.revision);
+            assert!((back.axes[0].mass - mass).abs() < 1e-9);
+        }
+        // The text still has to be the one the revision names.
+        let json = profile.encode().unwrap();
+        let other = json.replacen(&profile.revision, "0000000000000000", 1);
+        assert_eq!(SemanticProfile::decode(&other), None);
     }
 
     #[test]
