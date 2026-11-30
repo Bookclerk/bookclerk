@@ -59,11 +59,12 @@ pub use catalog_search::{
     CatalogSearchHit, CatalogSearchPage, CatalogSearchPageOpts,
 };
 pub use embed::{
-    bytes_to_vector, embed_dirty_works, embed_text, is_stand_in, open_embedder, prune_vectors,
-    serving_space, stand_in_space, text_for_wished_work, text_for_work, text_hash, text_vectors,
-    vector_to_bytes, EmbedFields, EmbedPass, Embedder, HashEmbedder, KindPlan, SharedEmbedder,
-    VectorSource, WishText, EMBED_PAGE_WORKS, EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS,
-    MODEL_LOCAL_HASH_V1, OLD_SPACE_MAX_AGE, TEXT_VECTOR_MAX_AGE,
+    bytes_to_vector, embed_dirty_works, embed_dirty_works_from, embed_text, is_stand_in,
+    open_embedder, prune_vectors, serving_space, stand_in_space, text_for_wished_work,
+    text_for_work, text_hash, text_vectors, vector_to_bytes, EmbedFields, EmbedPass, Embedder,
+    HashEmbedder, KindPlan, SharedEmbedder, VectorSource, WishText, EMBED_PAGE_WORKS,
+    EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1, OLD_SPACE_MAX_AGE,
+    TEXT_VECTOR_MAX_AGE,
 };
 pub use error::DiscoverError;
 pub use identity::{

@@ -79,6 +79,34 @@ async fn the_page_says_why_it_has_no_taste() {
     );
 }
 
+/// A library with no book, read by a model: the taste stored with no
+/// seed work is no taste, not one being built.
+#[tokio::test]
+async fn an_empty_library_has_no_taste_rather_than_one_being_built() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    state
+        .integrations
+        .write()
+        .await
+        .register(Arc::clone(&model) as Arc<dyn bookclerk_integrations::Integration>);
+    bookclerk_discover::refresh_subject_taste(
+        &library,
+        &DiscoverSubject::Operator,
+        &bookclerk_discover::RecommendOptions::default(),
+    )
+    .await
+    .unwrap();
+    let payload = crate::embedding::tests::payload(&state).await;
+    crate::embedding::run_discover_embed(&state, &payload, None)
+        .await
+        .unwrap();
+    let taste = get(&state).await;
+    assert_eq!(taste.state, RadarState::NoTaste);
+    assert!(taste.axes.is_empty());
+}
+
 #[tokio::test]
 async fn a_patron_renames_weights_and_leaves_out() {
     let files = tempfile::tempdir().unwrap();

@@ -579,13 +579,16 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 pub const EMBED_PAGE_WORKS: u64 = 128;
 
 /// What one [`embed_dirty_works`] call did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EmbedPass {
     /// Vectors written.
     pub written: usize,
     /// Whether every work was looked at. False when the deadline passed
-    /// first; the next call starts over and skips what is stored.
+    /// first; the next call goes on from [`Self::resume`].
     pub finished: bool,
+    /// Id of the last work looked at when the deadline passed, for
+    /// [`embed_dirty_works_from`]; `None` once the walk finished.
+    pub resume: Option<String>,
 }
 
 /// Embeds `texts` in batches of the embedder's size, checking each reply.
@@ -657,6 +660,40 @@ pub async fn embed_dirty_works(
     embedder: &mut dyn Embedder,
     deadline: Option<Instant>,
 ) -> Result<EmbedPass> {
+    embed_dirty_works_from(library, embedder, deadline, None).await
+}
+
+/// [`embed_dirty_works`], going on after the work a pass that met its
+/// deadline stopped at.
+///
+/// A walk cut into passes must not start over each time: looking at the
+/// works already embedded costs a read and a hash of each, and once that
+/// alone outlasts a pass's time no pass would reach a work that still
+/// needs a vector. So each pass looks at one page at least, whatever its
+/// deadline, and hands back where it stopped.
+///
+/// # Arguments
+///
+/// * `library` - Open library store used for reads/writes.
+/// * `embedder` - Embedding backend that produces dense vectors.
+/// * `deadline` - When to stop between pages; `None` to run to the end.
+/// * `resume` - [`EmbedPass::resume`] of the pass before; `None` to start
+///   at the first work.
+///
+/// # Returns
+///
+/// How many vectors were written, whether the walk reached the end, and
+/// where to go on when it did not.
+///
+/// # Errors
+///
+/// As [`embed_dirty_works`].
+pub async fn embed_dirty_works_from(
+    library: &LibraryStore,
+    embedder: &mut dyn Embedder,
+    deadline: Option<Instant>,
+    resume: Option<&str>,
+) -> Result<EmbedPass> {
     let space = embedder.space().clone();
     let dims = stored_dims(embedder)?;
     library.prune_orphan_work_vectors().await?;
@@ -669,14 +706,17 @@ pub async fn embed_dirty_works(
         .map(|entry| (entry.work_id.clone(), WishText::of(entry)))
         .collect();
     let mut written = 0usize;
-    let mut after: Option<String> = None;
+    let mut after: Option<String> = resume.map(str::to_owned);
+    let mut pages = 0usize;
     loop {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if pages > 0 && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Ok(EmbedPass {
                 written,
                 finished: false,
+                resume: after,
             });
         }
+        pages += 1;
         let works = library
             .list_works_page(after.as_deref(), EMBED_PAGE_WORKS)
             .await?;
@@ -723,6 +763,7 @@ pub async fn embed_dirty_works(
     Ok(EmbedPass {
         written,
         finished: true,
+        resume: None,
     })
 }
 
@@ -1368,7 +1409,8 @@ mod tests {
             pass,
             EmbedPass {
                 written: total,
-                finished: true
+                finished: true,
+                resume: None,
             }
         );
         assert_eq!(embedder.calls, [page, 3]);
@@ -1395,18 +1437,53 @@ mod tests {
         let store = library_of(page + 3).await;
         let mut embedder = FakeModel::new("@embedder/m", "r1");
         embedder.batch = 50;
-        // Already past: nothing is read or embedded.
+        // Already past: one page is still looked at, in batches of the
+        // embedder's size, so every pass gets somewhere.
         let stopped = embed_dirty_works(&store, &mut embedder, Some(Instant::now()))
             .await
             .unwrap();
-        assert_eq!(stopped, EmbedPass::default());
-        assert!(embedder.calls.is_empty());
-        // A page is embedded in batches of the embedder's size.
-        let done = embed_dirty_works(&store, &mut embedder, None)
+        assert_eq!(stopped.written, page);
+        assert!(!stopped.finished);
+        assert_eq!(embedder.calls, [50, 50, 28]);
+        // The next pass goes on after the last work looked at: it reads
+        // none of the first page again.
+        let done = embed_dirty_works_from(
+            &store,
+            &mut embedder,
+            Some(Instant::now()),
+            stopped.resume.as_deref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(done.written, 3);
+        assert!(done.finished && done.resume.is_none());
+        assert_eq!(embedder.calls, [50, 50, 28, 3]);
+
+        // A library whose embedded works alone outlast every pass is still
+        // finished by passes that each start where the last one stopped.
+        let store = library_of(2 * page + 5).await;
+        let mut embedder = FakeModel::new("@embedder/m", "r1");
+        embedder.batch = page;
+        let mut resume: Option<String> = None;
+        let mut passes = 0;
+        loop {
+            let pass = embed_dirty_works_from(
+                &store,
+                &mut embedder,
+                Some(Instant::now()),
+                resume.as_deref(),
+            )
             .await
             .unwrap();
-        assert!(done.finished);
-        assert_eq!(embedder.calls, [50, 50, 28, 3]);
+            passes += 1;
+            if pass.finished {
+                break;
+            }
+            assert_ne!(pass.resume, resume, "each pass moves on");
+            resume = pass.resume;
+        }
+        assert_eq!(passes, 3);
+        assert_eq!(embedder.calls, [page, page, 5]);
     }
 
     #[tokio::test]

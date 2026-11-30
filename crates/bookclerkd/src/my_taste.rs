@@ -260,6 +260,7 @@ async fn shown_profile(
         return Ok((None, Err(RadarState::NoTaste)));
     };
     let built = Some(stored.computed_at);
+    let seeded = stored.seeded;
     let standing = Standing::read(state, library, ROUTE)
         .await
         .map_err(IntoResponse::into_response)?;
@@ -270,6 +271,9 @@ async fn shown_profile(
             .profile
             .filter(|profile| profile.serves(&standing.reading))
         {
+            // Nothing to build a profile from is no taste, not one on
+            // its way.
+            None if !seeded => Err(RadarState::NoTaste),
             None => Err(RadarState::Rebuilding),
             Some(profile) if profile.axes.is_empty() => Err(RadarState::NoTaste),
             Some(profile) => Ok(profile),

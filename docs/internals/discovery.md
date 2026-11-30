@@ -579,6 +579,9 @@ read of the works, one read of their stored text hashes, and model runs
 of 16 texts for the works whose vector is missing or whose text changed.
 It embeds in 10-second slices under the Discover gate, so a ranking
 waits one slice at most, and it stops between slices when cancelled.
+Each slice goes on after the last work the slice before looked at and
+looks at one page of works at least, so a library whose embedded works
+alone take longer than a slice to read is still finished.
 Vectors written before a failure stay, and the next job continues from
 them. If the model changes revision while the job runs, the job fails
 and the next one starts on the new revision.
@@ -1314,7 +1317,7 @@ asked of each axis as their shelves do. The radar writes nothing to the database
 | `state` | Meaning |
 | --- | --- |
 | `ready` | `axes` places the book |
-| `no_taste` | No stored taste yet, or the viewer's books and wishes make no axis |
+| `no_taste` | No stored taste yet, the stored taste names no seed work (an empty library), or the viewer's books and wishes make no axis |
 | `no_model` | No model serves the library (for a store title never embedded: none on this node) |
 | `embedding` | The library, or this work, is not embedded with the model yet |
 | `rebuilding` | A taste is stored, but its profile cannot place this book: it is of another model or is being built. The next ranking replaces it |

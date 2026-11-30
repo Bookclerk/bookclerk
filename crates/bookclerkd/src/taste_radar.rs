@@ -885,11 +885,17 @@ pub(crate) async fn taste_radar(
     // A taste stored without a profile, or with one of another space
     // than the library is read in, is being replaced: nothing can be
     // measured against it, and nothing is made up.
+    let seeded = stored.seeded;
     let Some(profile) = stored
         .profile
         .filter(|profile| profile.serves(&standing.reading))
     else {
-        return Ok(TasteRadar::empty(RadarState::Rebuilding));
+        // A taste that names no seed work has nothing to be built from.
+        return Ok(TasteRadar::empty(if seeded {
+            RadarState::Rebuilding
+        } else {
+            RadarState::NoTaste
+        }));
     };
     if profile.axes.is_empty() {
         return Ok(TasteRadar::empty(RadarState::NoTaste));
@@ -1226,6 +1232,43 @@ pub(crate) mod tests {
             .iter()
             .filter(|axis| axis.name != "Cooking")
             .all(|axis| axis.score.abs() < 1e-3));
+    }
+
+    /// A library with no book has no taste: a taste stored with nothing
+    /// to build a profile from is not shown as one being built, which
+    /// nothing would ever finish.
+    #[tokio::test]
+    async fn an_empty_library_has_no_taste_rather_than_one_being_built() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        state
+            .integrations
+            .write()
+            .await
+            .register(Arc::clone(&model) as Arc<dyn Integration>);
+        // Stored before the model serves the library: no profile.
+        bookclerk_discover::refresh_subject_taste(
+            &library,
+            &DiscoverSubject::Operator,
+            &bookclerk_discover::RecommendOptions::default(),
+        )
+        .await
+        .unwrap();
+        crate::embedding::run_discover_embed(&state, &payload(&state).await, None)
+            .await
+            .unwrap();
+        let stored = bookclerk_discover::stored_profile(&library, &DiscoverSubject::Operator)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.profile.is_none() && !stored.seeded);
+        let request = RadarRequest {
+            title: Some("A Dragon Tale".into()),
+            ..RadarRequest::default()
+        };
+        let shown = radar(&state, request).await.unwrap();
+        assert_eq!(shown.state, RadarState::NoTaste);
     }
 
     /// A known work is found by its work id and measured by its own

@@ -402,6 +402,9 @@ pub(crate) async fn run_discover_embed(
     }
     let served_before = bookclerk_discover::serving_space(&library, &space).await?;
     let mut written = 0usize;
+    // Where the slice before stopped: a slice that started over would
+    // spend itself on the works already embedded.
+    let mut resume: Option<String> = None;
     loop {
         if job_cancelled(ctx, &library).await {
             anyhow::bail!("cancelled");
@@ -413,10 +416,11 @@ pub(crate) async fn run_discover_embed(
                 .acquire_owned()
                 .await
                 .map_err(|_| anyhow::anyhow!("discover gate closed"))?;
-            bookclerk_discover::embed_dirty_works(
+            bookclerk_discover::embed_dirty_works_from(
                 &library,
                 embedder.as_mut(),
                 Some(Instant::now() + EMBED_SLICE),
+                resume.as_deref(),
             )
             .await?
         };
@@ -424,6 +428,7 @@ pub(crate) async fn run_discover_embed(
         if pass.finished {
             break;
         }
+        resume = pass.resume;
     }
     let serving = bookclerk_discover::serving_space(&library, &space).await?;
     // Searches on this node read the new vectors at once.

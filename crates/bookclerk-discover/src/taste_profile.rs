@@ -1719,6 +1719,11 @@ pub struct StoredProfile {
     /// model served) or it does not read whole in this release's format:
     /// it is then being built, not empty.
     pub profile: Option<SemanticProfile>,
+    /// Whether the stored taste names any seed work. A taste without one
+    /// (an empty library, a person with no books and no wishes) has
+    /// nothing a profile could be built from: it is empty, not being
+    /// built, whatever [`Self::profile`] says.
+    pub seeded: bool,
 }
 
 /// The profile stored with `subject`'s taste.
@@ -1743,6 +1748,9 @@ pub async fn stored_profile(
         .await?
         .map(|row| StoredProfile {
             computed_at: row.computed_at,
+            // A cell of another format is being replaced: not known empty.
+            seeded: crate::stored_taste::StoredTaste::decode(&row.taste_json)
+                .is_none_or(|taste| !taste.scores.seed_work_ids.is_empty()),
             profile: row
                 .profile_json
                 .as_deref()
