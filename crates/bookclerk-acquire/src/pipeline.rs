@@ -2838,6 +2838,10 @@ async fn take_library_copy(
         // copy is the main output.
         mp4_audio_only: splits_any_copy(req),
         skip_cover: matches!(cover, CopyCover::Skip),
+        // The store's catalog record describes the title on its own store;
+        // a copy from another store replaces audio only. Clips are never
+        // taken from a copy.
+        metadata: offer.same_store && req.options.save_metadata_json,
     };
     let taken = match fetch_library_copy(offer.copy.as_ref(), &dir, budget, &media, wants).await {
         Ok(taken) => taken,
@@ -6378,6 +6382,100 @@ mod tests {
         assert_eq!(result.store_fetches, 1);
         assert_eq!(fetches.load(Ordering::SeqCst), before + 1);
         assert_eq!(none.asked.lock().unwrap().len(), 1);
+    }
+
+    /// A library's copy held in numbered parts is taken whole, with the
+    /// store's catalog record, and the store is not asked.
+    #[tokio::test]
+    async fn a_copy_held_in_parts_is_taken_whole_with_its_catalog_record() {
+        use crate::library_copies::tests::{MemoryCopy, OneCopy};
+        use bookclerk_library::FileRole;
+
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dest = tmp.path().join("dest");
+        let mut destinations = title_named_destinations(&dest, puts);
+        for item in &mut destinations.items {
+            item.options.save_metadata_json = true;
+            item.options.download_clips_bookmarks = true;
+        }
+        let source = CountingSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+        };
+        let job = job_id(&store).await;
+        let uuid = edition_book(&store, "B00PARTS", "user-1", "Parts", None).await;
+        let mut copy = MemoryCopy::new(
+            Some("audible"),
+            vec![
+                (
+                    "Parts 1.mp3",
+                    FileRole::Audio,
+                    bookclerk_tags::fixtures::tagged_mp3(),
+                ),
+                (
+                    "Parts 3.mp3",
+                    FileRole::Part,
+                    bookclerk_tags::fixtures::tagged_mp3(),
+                ),
+                (
+                    "Parts 2.mp3",
+                    FileRole::Part,
+                    bookclerk_tags::fixtures::tagged_mp3(),
+                ),
+                (
+                    "Parts.metadata.json",
+                    FileRole::Sidecar,
+                    b"{\"asin\":1}".to_vec(),
+                ),
+                ("Parts.clips.json", FileRole::Sidecar, b"[]".to_vec()),
+            ],
+        );
+        for (file, track) in copy.listed.iter_mut().zip([1, 3, 2]) {
+            file.track = Some(track);
+        }
+        let copy_fetches = copy.fetched.clone();
+        let req = copy_req(&store, &cache, job, "B00PARTS", &uuid, OneCopy::of(copy)).await;
+        let result = acquire_book(&store, &destinations, req, &source)
+            .await
+            .unwrap();
+        assert!(result.from_library);
+        assert_eq!(result.store_fetches, 0);
+        assert_eq!(fetches.load(Ordering::SeqCst), 0, "the store is not asked");
+        // Three parts and the catalog record; never the clips.
+        assert_eq!(copy_fetches.load(Ordering::SeqCst), 4);
+        // Every part is stored, numbered in playing order, beside the
+        // record named after the primary audio.
+        let folder = dest.join(result.storage_key.rsplit_once('/').unwrap().0);
+        let mut names: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.ends_with(".bookclerk-meta.json"))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "Twin — Part 1.metadata.json",
+                "Twin — Part 1.mp3",
+                "Twin — Part 2.mp3",
+                "Twin — Part 3.mp3",
+            ]
+        );
+        assert_eq!(
+            std::fs::read(folder.join("Twin — Part 1.metadata.json")).unwrap(),
+            b"{\"asin\":1}"
+        );
+        let book = store
+            .acquire_title_of_holding(&uuid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(book.status, AcquireStatus::Acquired);
     }
 
     /// A copy is recorded as the library's before anything is stored, and

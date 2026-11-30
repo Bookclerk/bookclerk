@@ -287,6 +287,7 @@ fn plan_file(row: &edition_files::Model, primary: &str, folder: &str) -> Option<
     let probed = row.probed_at.is_some()
         && matches!(role, CopyRole::Audio | CopyRole::Part | CopyRole::Chapter);
     let file = CopyFile {
+        track: None,
         name: name.to_string(),
         role,
         size: 0,
@@ -304,6 +305,21 @@ fn plan_file(row: &edition_files::Model, primary: &str, folder: &str) -> Option<
         key: row.storage_key.clone(),
         file,
     })
+}
+
+/// `files` with their playing order ([`CopyFile::track`]): the primary
+/// audio is 1 and each part follows in list order, which is key order,
+/// the order this library's own player plays them in (see
+/// [`PlaybackPlan::destinations`]).
+fn numbered(mut files: Vec<CopyPlanFile>) -> Vec<CopyPlanFile> {
+    let mut next = 1u32;
+    for file in &mut files {
+        if matches!(file.file.role, CopyRole::Audio | CopyRole::Part) {
+            file.file.track = Some(next);
+            next = next.saturating_add(1);
+        }
+    }
+    files
 }
 
 /// The digest of `rows` in order: what the files were when the list was
@@ -427,10 +443,12 @@ async fn files_of(
         digests.insert(destination.to_string(), digest_of(&listed));
         files.insert(
             destination.to_string(),
-            listed
-                .into_iter()
-                .filter_map(|row| plan_file(row, &primary, folder))
-                .collect(),
+            numbered(
+                listed
+                    .into_iter()
+                    .filter_map(|row| plan_file(row, &primary, folder))
+                    .collect(),
+            ),
         );
     }
     Ok((files, digests))

@@ -1003,21 +1003,28 @@ own scan. Before it fetches the title from the store, it asks each
 library it joined, in turn, for the copy of that listing.
 
 - **Same store: the library's copy is used.** When the library downloaded
-  its copy from the same store as the branch's title, and holds it as
-  one audio file, the branch downloads the library's audio and cover and
-  the store is not asked. The files then go through the branch's own
+  its copy from the same store as the branch's title, the branch
+  downloads the library's whole edition and the store is not asked: the
+  audio, as one file or as parts, the cover, the companion PDF when the
+  branch keeps PDFs, and the store's catalog record (`.metadata.json`)
+  when the branch keeps those. The account's clips and bookmarks are
+  never taken from a copy. The files then go through the branch's own
   acquire like a store download: converted to the branch's output
   format, named by its templates, tagged, probed and recorded. Chapters
   are read from the downloaded file in the confined media worker. A
   branch whose output re-encodes or repackages the audio checks the
   encoding first, as for a copy from another store: one the media worker
   can't decode is removed, and the branch fetches from its store.
-- **Several audio files: the store.** A book the library holds as parts
-  or as one file per chapter is fetched from the branch's store. The
-  grant lists those files by name, which need not be playing order.
+- **Parts: in the library's playing order.** The library numbers the
+  primary audio 1 and each part after it (`track`), in the order its own
+  player plays them, and the branch lays the parts end to end in that
+  order, never by name. A copy whose parts aren't numbered 1 to n, or
+  that lists chapter files beside a whole-book file, is fetched from the
+  branch's store.
 - **Split by chapter: MP4 audio only.** A branch whose output is split
-  into chapter files takes the library's copy only when it is an M4B,
-  M4A or MP4 file; otherwise it fetches from the store.
+  into chapter files takes a library's copy held as one audio file only
+  when it is an M4B, M4A or MP4 file; otherwise it fetches from the
+  store. Parts are stored or packaged as a store's parts are.
 - **Another store: the better copy is kept.** When no library has a copy
   from the title's store but one has a copy of the same edition from a
   different store, the branch downloads from its own store first,
@@ -1545,8 +1552,8 @@ shared stay in the library, marked as from a branch that left (see
 - A branch takes a library's copy only for a title its own scan found on
   a store account connected to the branch, and only when the library's
   copy came from the same store or is better than the branch's own
-  download. It doesn't take a book the library holds as several audio
-  files, and it doesn't compare again after the title is acquired, so a
+  download. It doesn't take a copy that lists chapter files beside a
+  whole-book file, and it doesn't compare again after the title is acquired, so a
   better copy the library gets later isn't picked up. A clerk works the
   same way.
 - A clerk always takes a library's copy when it can: there is no setting

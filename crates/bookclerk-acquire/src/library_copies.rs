@@ -19,10 +19,12 @@
 //! the confined media worker ([`fetch_library_copy`]), giving the pipeline
 //! the same [`PlainFetch`] a store fetch gives.
 //!
-//! Only a copy held as one audio file is taken, with its cover and, when
-//! this install keeps companion PDFs, the PDF the library holds for the
-//! edition (the same file the store gives). A book held as several audio
-//! files comes from the store. Sidecars are written again by this
+//! The whole edition is taken: its audio as one file or as parts in the
+//! playing order the library states ([`LibraryCopyFile::track`]), its
+//! cover, the companion PDF when this install keeps one, and the store's
+//! catalog record (`.metadata.json`) when this install keeps those. The
+//! store's clips and bookmarks are never taken: they belong to the store
+//! account that downloaded them. Other sidecars are written again by this
 //! install's own pipeline from its own options.
 
 use std::path::{Path, PathBuf};
@@ -63,6 +65,10 @@ pub struct LibraryCopyFile {
     pub role: FileRole,
     /// Exact size in bytes.
     pub size: u64,
+    /// Where the file plays in the copy, from 1, as the library numbered
+    /// its primary audio and parts; `None` on every other file and on a
+    /// copy of one audio file that states none.
+    pub track: Option<u32>,
 }
 
 /// A copy of one edition a library offered this install.
@@ -246,10 +252,14 @@ pub(crate) enum Taken {
     Mp4Audio,
     /// Audio in another container the tag reader understands.
     OtherAudio,
+    /// One part of audio held as several files, in playing order.
+    Part,
     /// The cover image.
     Cover,
     /// The companion PDF.
     Pdf,
+    /// The store's catalog record of the title (`.metadata.json`).
+    Metadata,
 }
 
 /// One file of a copy the acquire downloads.
@@ -285,73 +295,148 @@ const COVER_EXTS: [&str; 3] = ["jpg", "jpeg", "png"];
 /// The one file type a copy's companion PDF may be.
 const PDF_EXTS: [&str; 1] = ["pdf"];
 
-/// The files of a copy an acquire downloads, in download order: the one
-/// audio file, then the first cover (unless [`CopyWants::skip_cover`]),
-/// then (when [`CopyWants::pdf`]) the first companion PDF.
-///
-/// Only a copy held as **one** audio file is taken. A book the library
-/// holds as several audio files (parts, or one file per chapter) is not:
-/// the grant lists those by storage key, which need not be playing order,
-/// and it may list a whole-book file beside its own chapter files.
-///
-/// # Returns
-///
-/// `None` when the copy cannot be taken: it lists no audio, its first
-/// file is not the primary audio, it lists more than one audio file, the
-/// audio is of a kind the tag reader does not understand, or
-/// [`CopyWants::mp4_audio_only`] is set and the audio is in another
-/// container.
-#[must_use]
-pub(crate) fn plan_files(files: &[LibraryCopyFile], wants: CopyWants) -> Option<Vec<TakenFile>> {
+/// The suffix of the store's catalog record beside the audio, compared
+/// without case.
+const METADATA_SUFFIX: &str = ".metadata.json";
+
+/// True when `name` is the store's catalog record (`<name>.metadata.json`).
+fn is_catalog_record(name: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    name.len() > METADATA_SUFFIX.len()
+        && name
+            .get(name.len() - METADATA_SUFFIX.len()..)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(METADATA_SUFFIX))
+}
+
+/// The audio files of a copy in playing order, with what each is taken
+/// as; `None` when the copy cannot be taken (see [`plan_files`]).
+fn plan_audio(files: &[LibraryCopyFile], wants: CopyWants) -> Option<Vec<TakenFile>> {
     let first = files.first()?;
     if first.role != FileRole::Audio {
         return None;
     }
-    let ext = known_ext(&first.name, &AUDIO_EXTS)?;
-    let kind = if matches!(ext, "m4b" | "m4a" | "mp4") {
-        Taken::Mp4Audio
-    } else {
-        Taken::OtherAudio
-    };
-    if wants.mp4_audio_only && kind != Taken::Mp4Audio {
+    let mut audio = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        match file.role {
+            FileRole::Audio | FileRole::Part => audio.push((index, file)),
+            // Chapter files beside a primary audio file repeat it.
+            FileRole::Chapter => return None,
+            FileRole::Pdf
+            | FileRole::Cover
+            | FileRole::Sidecar
+            | FileRole::Transcript
+            | FileRole::Epub => {}
+        }
+    }
+    if let [(index, file)] = audio.as_slice() {
+        let ext = known_ext(&file.name, &AUDIO_EXTS)?;
+        let kind = if matches!(ext, "m4b" | "m4a" | "mp4") {
+            Taken::Mp4Audio
+        } else {
+            Taken::OtherAudio
+        };
+        if wants.mp4_audio_only && kind != Taken::Mp4Audio {
+            return None;
+        }
+        return Some(vec![TakenFile {
+            index: *index,
+            kind,
+            ext,
+            size: file.size,
+        }]);
+    }
+    // Parts are laid end to end in the order the library numbered them,
+    // never by name; a copy that does not number every part 1 to n, the
+    // primary audio first, is not taken.
+    let mut ordered = Vec::with_capacity(audio.len());
+    for (index, file) in audio {
+        let track = file.track?;
+        ordered.push((track, index, file));
+    }
+    ordered.sort_by_key(|(track, _, _)| *track);
+    let numbered = ordered
+        .iter()
+        .zip(1u32..)
+        .all(|((track, _, _), want)| *track == want);
+    if !numbered || ordered.first().is_none_or(|(_, index, _)| *index != 0) {
         return None;
     }
-    let mut taken = vec![TakenFile {
-        index: 0,
-        kind,
-        ext,
-        size: first.size,
-    }];
+    ordered
+        .into_iter()
+        .map(|(_, index, file)| {
+            Some(TakenFile {
+                index,
+                kind: Taken::Part,
+                ext: known_ext(&file.name, &AUDIO_EXTS)?,
+                size: file.size,
+            })
+        })
+        .collect()
+}
+
+/// The files of a copy an acquire downloads, in download order: the
+/// audio in playing order, then the first cover (unless
+/// [`CopyWants::skip_cover`]), then the first companion PDF (when
+/// [`CopyWants::pdf`]), then the store's catalog record (when
+/// [`CopyWants::metadata`]).
+///
+/// Audio held as one file is taken as it is. Audio held as several files
+/// is taken only when the library numbered every one of them
+/// ([`LibraryCopyFile::track`]) 1 to n with the primary audio first: the
+/// files are listed by storage key, and names say nothing reliable about
+/// order.
+///
+/// # Returns
+///
+/// `None` when the copy cannot be taken: it lists no audio, its first
+/// file is not the primary audio, it lists chapter files, its parts are
+/// not numbered 1 to n, an audio file is of a kind the tag reader does
+/// not understand, or [`CopyWants::mp4_audio_only`] is set and its one
+/// audio file is in another container.
+#[must_use]
+pub(crate) fn plan_files(files: &[LibraryCopyFile], wants: CopyWants) -> Option<Vec<TakenFile>> {
+    let mut taken = plan_audio(files, wants)?;
     let mut cover = None;
     let mut pdf = None;
-    for (index, file) in files.iter().enumerate().skip(1) {
+    let mut metadata = None;
+    for (index, file) in files.iter().enumerate() {
+        if file.size == 0 {
+            continue;
+        }
+        let pick = |kind: Taken, ext: Option<&'static str>| {
+            ext.map(|ext| TakenFile {
+                index,
+                kind,
+                ext,
+                size: file.size,
+            })
+        };
         match file.role {
-            FileRole::Audio | FileRole::Part | FileRole::Chapter => return None,
-            FileRole::Cover => {
-                if !wants.skip_cover && cover.is_none() && file.size > 0 {
-                    cover = known_ext(&file.name, &COVER_EXTS).map(|ext| TakenFile {
-                        index,
-                        kind: Taken::Cover,
-                        ext,
-                        size: file.size,
-                    });
-                }
+            FileRole::Cover if !wants.skip_cover && cover.is_none() => {
+                cover = pick(Taken::Cover, known_ext(&file.name, &COVER_EXTS));
             }
-            FileRole::Pdf => {
-                if wants.pdf && pdf.is_none() && file.size > 0 {
-                    pdf = known_ext(&file.name, &PDF_EXTS).map(|ext| TakenFile {
-                        index,
-                        kind: Taken::Pdf,
-                        ext,
-                        size: file.size,
-                    });
-                }
+            FileRole::Pdf if wants.pdf && pdf.is_none() => {
+                pdf = pick(Taken::Pdf, known_ext(&file.name, &PDF_EXTS));
             }
-            FileRole::Sidecar | FileRole::Transcript | FileRole::Epub => {}
+            FileRole::Sidecar if wants.metadata && metadata.is_none() => {
+                metadata = pick(
+                    Taken::Metadata,
+                    is_catalog_record(&file.name).then_some("json"),
+                );
+            }
+            FileRole::Audio
+            | FileRole::Part
+            | FileRole::Chapter
+            | FileRole::Cover
+            | FileRole::Pdf
+            | FileRole::Sidecar
+            | FileRole::Transcript
+            | FileRole::Epub => {}
         }
     }
     taken.extend(cover);
     taken.extend(pdf);
+    taken.extend(metadata);
     Some(taken)
 }
 
@@ -362,11 +447,17 @@ pub(crate) struct CopyWants {
     pub pdf: bool,
     /// The acquire splits its output by chapter. The splitter cuts MP4
     /// audio only, and a single file in another container is not
-    /// repackaged first, so only a copy whose audio is MP4 is taken.
+    /// repackaged first, so a copy held as one audio file is taken only
+    /// when that file is MP4. Parts are stored or packaged as a store's
+    /// parts are, so this does not limit a copy held in parts.
     pub mp4_audio_only: bool,
     /// The acquire already has a cover (its own store download's), so
     /// the copy's cover is not taken.
     pub skip_cover: bool,
+    /// The acquire keeps the store's catalog record (`save_metadata_json`)
+    /// and the copy is from the title's own store, so the copy's
+    /// `.metadata.json` is taken.
+    pub metadata: bool,
 }
 
 /// A library's copy downloaded into scratch.
@@ -378,16 +469,19 @@ pub(crate) struct LibraryFetch {
     /// acquire wants one and the copy lists one.
     pub pdf: Option<PathBuf>,
     /// The audio encoding the confined tag reader found in the copy's
-    /// audio file; `None` when it does not know it.
+    /// audio; `None` when it does not know it, or when the parts of a copy
+    /// held in parts are not all in one encoding.
     pub codec: Option<bookclerk_tags::AudioCodec>,
 }
 
 /// Downloads the files of `copy` an acquire uses into `dir` and describes
 /// them as a store fetch would.
 ///
-/// The one audio file keeps the chapters the confined tag reader finds in
-/// it. The companion PDF is downloaded as it is: it is the same file the
-/// store gives for the edition, and it is stored, never opened.
+/// One audio file keeps the chapters the confined tag reader finds in it;
+/// parts keep the running time it finds in each, as a store's parts do.
+/// The companion PDF and the catalog record are downloaded as they are:
+/// they are the files the store gives for the edition, and they are
+/// stored, never opened.
 ///
 /// # Arguments
 ///
@@ -412,7 +506,7 @@ pub(crate) async fn fetch_library_copy(
     wants: CopyWants,
 ) -> Result<LibraryFetch, LibraryCopyError> {
     let taken = plan_files(copy.files(), wants)
-        .ok_or("the copy is not one audio file this install can use")?;
+        .ok_or("the copy's audio is not in a form this install can use")?;
     let total = taken
         .iter()
         .fold(0u64, |sum, file| sum.saturating_add(file.size));
@@ -431,7 +525,7 @@ pub(crate) async fn fetch_library_copy(
         store_records: Default::default(),
     };
     let mut pdf = None;
-    let mut codec = None;
+    let mut codecs = Vec::new();
     for file in &taken {
         let path = dir.join(format!("{:03}.{}", file.index, file.ext));
         copy.fetch_file(file.index, &path).await?;
@@ -446,9 +540,15 @@ pub(crate) async fn fetch_library_copy(
         match file.kind {
             Taken::Cover => fetch.cover_path = Some(path),
             Taken::Pdf => pdf = Some(path),
+            Taken::Metadata => fetch.store_records.catalog_record = Some(path),
+            Taken::Part => {
+                let tags = media.read_tags(file.size, &FileRange::new(&path)).await?;
+                codecs.push(tags.codec);
+                fetch.parts.push(audio_part(path, &tags));
+            }
             Taken::Mp4Audio | Taken::OtherAudio => {
                 let tags = media.read_tags(file.size, &FileRange::new(&path)).await?;
-                codec = tags.codec;
+                codecs.push(tags.codec);
                 fetch.chapters = tags
                     .chapters
                     .iter()
@@ -462,12 +562,19 @@ pub(crate) async fn fetch_library_copy(
             }
         }
     }
+    // Parts in several encodings are not one encoding the output can be
+    // said to decode.
+    let codec = codecs
+        .first()
+        .copied()
+        .flatten()
+        .filter(|first| codecs.iter().all(|codec| *codec == Some(*first)));
     Ok(LibraryFetch { fetch, pdf, codec })
 }
 
-/// The one downloaded audio file as a part, with the running time the tag
-/// reader found. Its chapters are carried by the fetch, so it has no title
-/// of its own.
+/// A downloaded audio file as a part, with the running time the tag
+/// reader found. It has no title of its own: one file's chapters are
+/// carried by the fetch, and parts are named by number.
 fn audio_part(path: PathBuf, tags: &bookclerk_media::TagRecord) -> PlainAudioPart {
     PlainAudioPart {
         path,
@@ -519,6 +626,7 @@ pub(crate) mod tests {
                         name: (*name).to_string(),
                         role: *role,
                         size: u64::try_from(bytes.len()).unwrap(),
+                        track: None,
                     })
                     .collect(),
                 bytes: files.into_iter().map(|(_, _, bytes)| bytes).collect(),
@@ -651,6 +759,7 @@ pub(crate) mod tests {
         pdf: true,
         mp4_audio_only: false,
         skip_cover: false,
+        metadata: false,
     };
 
     /// A listed file of `size` bytes.
@@ -659,6 +768,7 @@ pub(crate) mod tests {
             name: name.into(),
             role,
             size,
+            track: None,
         }
     }
 
@@ -755,6 +865,7 @@ pub(crate) mod tests {
             pdf: false,
             mp4_audio_only: true,
             skip_cover: false,
+            metadata: false,
         };
         for name in ["Book.mp3", "Book.flac"] {
             let files = [listed(name, FileRole::Audio, 1)];
@@ -769,11 +880,94 @@ pub(crate) mod tests {
         }
     }
 
+    /// A listed file at `track`.
+    fn track(name: &str, role: FileRole, size: u64, track: u32) -> LibraryCopyFile {
+        LibraryCopyFile {
+            track: Some(track),
+            ..listed(name, role, size)
+        }
+    }
+
     #[test]
-    fn a_book_held_as_several_audio_files_is_not_taken() {
-        // Parts and chapter files are listed by storage key, which need
-        // not be playing order, and a library may hold a whole-book file
-        // beside its chapter files: such a book comes from the store.
+    fn parts_are_taken_in_the_order_the_library_numbered_them() {
+        // Listed by key, which is not playing order here.
+        let files = [
+            track("Book 1.mp3", FileRole::Audio, 10, 1),
+            track("Book 10.mp3", FileRole::Part, 11, 3),
+            track("Book 2.mp3", FileRole::Part, 12, 2),
+            listed("cover.jpg", FileRole::Cover, 5),
+        ];
+        let plan = plan_files(&files, PDF).unwrap();
+        assert_eq!(
+            plan.iter()
+                .map(|f| (f.index, f.kind, f.ext))
+                .collect::<Vec<_>>(),
+            [
+                (0, Taken::Part, "mp3"),
+                (2, Taken::Part, "mp3"),
+                (1, Taken::Part, "mp3"),
+                (3, Taken::Cover, "jpg"),
+            ]
+        );
+        // A split by chapter stores or packages parts as a store's parts,
+        // so it does not need them to be MP4.
+        let split = CopyWants {
+            mp4_audio_only: true,
+            ..PDF
+        };
+        assert_eq!(plan_files(&files, split), Some(plan));
+
+        // A part without a number, a gap, a repeat, a primary audio that
+        // does not play first, or a part of a kind the reader does not know.
+        for change in [
+            (|f: &mut [LibraryCopyFile]| f[1].track = None) as fn(&mut [LibraryCopyFile]),
+            |f| f[1].track = Some(4),
+            |f| f[1].track = Some(2),
+            |f| {
+                f[0].track = Some(2);
+                f[2].track = Some(1);
+            },
+            |f| f[2].name = "Book 2.wav".into(),
+        ] {
+            let mut files = files.clone();
+            change(&mut files);
+            assert_eq!(plan_files(&files, PDF), None, "{files:?}");
+        }
+    }
+
+    #[test]
+    fn the_stores_catalog_record_is_taken_when_wanted() {
+        let files = [
+            listed("Book.m4b", FileRole::Audio, 10),
+            listed("Book.clips.json", FileRole::Sidecar, 3),
+            listed("Book.chapters.json", FileRole::Sidecar, 3),
+            listed("empty.metadata.json", FileRole::Sidecar, 0),
+            listed("Book.METADATA.json", FileRole::Sidecar, 4),
+            listed("Other.metadata.json", FileRole::Sidecar, 4),
+        ];
+        let wants = CopyWants {
+            metadata: true,
+            ..PDF
+        };
+        assert_eq!(
+            plan_files(&files, wants)
+                .unwrap()
+                .iter()
+                .map(|f| (f.index, f.kind, f.ext))
+                .collect::<Vec<_>>(),
+            [(0, Taken::Mp4Audio, "m4b"), (4, Taken::Metadata, "json")]
+        );
+        // Clips and bookmarks are never taken, and the record only when
+        // the acquire keeps one.
+        assert_eq!(plan_files(&files, PDF).unwrap().len(), 1);
+        assert!(!is_catalog_record(".metadata.json"));
+        assert!(!is_catalog_record("dir.metadata.json/Book"));
+    }
+
+    #[test]
+    fn a_book_held_as_several_unnumbered_audio_files_is_not_taken() {
+        // Parts listed by storage key with no playing order, and chapter
+        // files beside a whole-book file: such a book comes from the store.
         for role in [FileRole::Part, FileRole::Chapter, FileRole::Audio] {
             assert_eq!(
                 plan_files(
@@ -877,7 +1071,68 @@ pub(crate) mod tests {
         assert_eq!(fetch.parts.len(), 1);
         assert_eq!(fetch.parts[0].path, dir.join("000.mp3"));
 
-        // Several audio files are not taken, and nothing is asked for.
+        // Numbered parts are downloaded in playing order, each with its
+        // running time, beside the store's catalog record.
+        let mut copy = MemoryCopy::new(
+            Some("libro"),
+            vec![
+                ("Book 1.mp3", FileRole::Audio, tagged_mp3()),
+                ("Book 3.mp3", FileRole::Part, tagged_mp3()),
+                ("Book 2.mp3", FileRole::Part, tagged_mp3()),
+                ("Book.metadata.json", FileRole::Sidecar, b"{}".to_vec()),
+            ],
+        );
+        for (file, track) in copy.listed.iter_mut().zip([1, 3, 2]) {
+            file.track = Some(track);
+        }
+        copy.listed[3].track = None;
+        let dir = tmp.path().join("numbered");
+        let wants = CopyWants {
+            metadata: true,
+            ..PDF
+        };
+        let taken = fetch_library_copy(&copy, &dir, u64::MAX, &media, wants)
+            .await
+            .unwrap();
+        assert_eq!(taken.fetch.m4b_path, None);
+        assert_eq!(
+            taken
+                .fetch
+                .parts
+                .iter()
+                .map(|part| part.path.clone())
+                .collect::<Vec<_>>(),
+            [
+                dir.join("000.mp3"),
+                dir.join("002.mp3"),
+                dir.join("001.mp3")
+            ]
+        );
+        assert!(taken.fetch.parts.iter().all(|part| part.title.is_none()));
+        assert_eq!(
+            taken.fetch.store_records.catalog_record.as_deref(),
+            Some(dir.join("003.json").as_path())
+        );
+        assert_eq!(taken.fetch.store_records.annotations, None);
+        assert_eq!(taken.codec, Some(bookclerk_tags::AudioCodec::Mp3));
+
+        // Parts in two encodings name no one encoding.
+        let mut copy = MemoryCopy::new(
+            Some("libro"),
+            vec![
+                ("Book 1.mp3", FileRole::Audio, tagged_mp3()),
+                ("Book 2.m4b", FileRole::Part, tagged_m4b()),
+            ],
+        );
+        copy.listed[0].track = Some(1);
+        copy.listed[1].track = Some(2);
+        let taken = fetch_library_copy(&copy, &tmp.path().join("mixed"), u64::MAX, &media, PDF)
+            .await
+            .unwrap();
+        assert_eq!(taken.fetch.parts.len(), 2);
+        assert_eq!(taken.codec, None);
+
+        // Unnumbered parts are not taken, and nothing is asked for.
         let copy = MemoryCopy::new(
             Some("libro"),
             vec![
@@ -891,7 +1146,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(
             err.to_string()
-                .contains("not one audio file this install can use"),
+                .contains("not in a form this install can use"),
             "{err}"
         );
         assert_eq!(copy.fetched.load(Ordering::SeqCst), 0);
@@ -949,7 +1204,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(
             err.to_string()
-                .contains("not one audio file this install can use"),
+                .contains("not in a form this install can use"),
             "{err}"
         );
     }
