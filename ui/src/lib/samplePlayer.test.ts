@@ -125,6 +125,26 @@ describe("SamplePlayer", () => {
     expect(player.state).toMatchObject({ status: "error", error: SAMPLE_ERROR });
   });
 
+  it("loads the fallback paused when the listener paused while it was asked for", async () => {
+    const { audio, player } = setup();
+    let answer: (value: { url: string; kind: "store" }) => void = () => {};
+    const fallback = vi.fn(
+      () => new Promise<{ url: string; kind: "store" }>((resolve) => (answer = resolve)),
+    );
+    player.play({ ...target, fallback });
+    audio.fire("error");
+    player.toggle();
+    expect(player.state.status).toBe("paused");
+    const plays = audio.play.mock.calls.length;
+    answer({ url: "/api/samples/tok", kind: "store" });
+    await flush();
+    expect(audio.src).toBe("/api/samples/tok");
+    expect(audio.play.mock.calls.length).toBe(plays);
+    expect(player.state.status).toBe("paused");
+    player.toggle();
+    expect(audio.play.mock.calls.length).toBe(plays + 1);
+  });
+
   it("plays a failed sample again from the edition when resumed", async () => {
     const { audio, player } = setup();
     player.play(target);

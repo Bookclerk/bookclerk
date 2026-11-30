@@ -123,6 +123,11 @@ export class SamplePlayer {
   private current: FoundSample | null = null;
   /** True once the loaded target's store fallback was tried. */
   private fellBack = false;
+  /**
+   * True while the listener wants the sample playing: set by play and
+   * resume, cleared by pause. A fallback loaded after a pause stays paused.
+   */
+  private wantPlay = false;
   /** Counts loads, so a fallback answered after a later choice is dropped. */
   private generation = 0;
 
@@ -182,21 +187,30 @@ export class SamplePlayer {
   play(target: SampleTarget): void {
     this.generation += 1;
     this.fellBack = false;
+    this.wantPlay = true;
     this.set({ ...IDLE, target });
     this.load(target.sample);
   }
 
   /**
-   * Loads `sample` into the element and starts it.
+   * Loads `sample` into the element and starts it, unless the listener
+   * paused meanwhile (a fallback answered after a pause).
    *
    * @param sample - The audio to play.
    */
   private load(sample: FoundSample): void {
     const audio = this.element();
     this.current = sample;
-    this.set({ status: "loading", positionMs: 0, durationMs: null, error: null });
-    this.deps.pauseBook();
+    const play = this.wantPlay;
+    this.set({
+      status: play ? "loading" : "paused",
+      positionMs: 0,
+      durationMs: null,
+      error: null,
+    });
     audio.src = sample.url;
+    if (!play) return;
+    this.deps.pauseBook();
     this.start();
   }
 
@@ -223,13 +237,19 @@ export class SamplePlayer {
       return;
     }
     if (this.state.status === "playing") return;
+    this.wantPlay = true;
     this.deps.pauseBook();
     this.start();
   }
 
-  /** Pauses the sample. */
+  /**
+   * Pauses the sample. One still loading (or waiting for its store
+   * fallback) stays loaded and does not start.
+   */
   pause(): void {
+    this.wantPlay = false;
     this.audio?.pause();
+    if (this.state.status === "loading") this.set({ status: "paused" });
   }
 
   /** Pauses a playing sample; carries on with a paused one. */
@@ -265,6 +285,7 @@ export class SamplePlayer {
   stop(): void {
     this.generation += 1;
     this.current = null;
+    this.wantPlay = false;
     const audio = this.audio;
     if (audio && this.state.target) {
       // Unloading fires `pause` (and may fire `error`); the state is idle
