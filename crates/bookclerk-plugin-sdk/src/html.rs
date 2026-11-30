@@ -1175,6 +1175,8 @@ pub fn parse_selector(text: &str) -> Result<Selector, SelectorError> {
 }
 
 #[cfg(test)]
+// Test code: a failed assertion is the test failing, not a documented panic.
+#[allow(clippy::missing_panics_doc, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
