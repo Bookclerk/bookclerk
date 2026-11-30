@@ -5669,6 +5669,30 @@ async fn download_and_store_companion_pdf(
     source: &dyn ContentSource,
     work_dir: &Path,
 ) -> Result<AcquireResult> {
+    // A fill writes only the destinations it fills ([`AcquireRequest::write_destinations`]):
+    // one that holds the title, or that refused the copy the fill wrote,
+    // gets no PDF from it either.
+    let targets: Vec<&AcquireDestination> = destinations
+        .items
+        .iter()
+        .filter(|dest| {
+            primary_req
+                .write_destinations
+                .as_deref()
+                .is_none_or(|only| only.is_empty() || only.contains(&dest.id))
+        })
+        .collect();
+    if targets.is_empty() {
+        return Ok(AcquireResult {
+            asin: primary_req.asin.clone(),
+            storage_key: String::new(),
+            written_keys: Vec::new(),
+            matched_existing: false,
+            from_library: false,
+            store_fetches: 0,
+            copies: Vec::new(),
+        });
+    }
     let mut download_opts = primary_req.options.clone();
     download_opts.download_pdf = true;
     let mut pdf_req = primary_req.clone();
@@ -5704,7 +5728,7 @@ async fn download_and_store_companion_pdf(
     let asin_str = object_asin_for(library, primary_req).await;
     let mut primary_pdf_key = None;
     let mut written_keys = Vec::new();
-    for dest in &destinations.items {
+    for dest in targets {
         let dest_req = request_for_destination(primary_req, dest);
         let audio_key = planned_storage_key(library, &dest_req).await;
         let pdf_key = sidecar_key(&audio_key, "pdf");
@@ -8356,6 +8380,9 @@ mod tests {
         assert_eq!(fetches.load(Ordering::SeqCst), 2, "asked for the PDF");
         assert_eq!(again.store_fetches, 1);
         assert_eq!(pdfs(&primary_root), 1, "the PDF was stored");
+        // Only the filled destination is written: the one holding the
+        // title gets no PDF from the fill.
+        assert_eq!(pdfs(&second_root), 0, "the holder is not written");
     }
 
     /// A missing destination that wants the cover, filled while no stored

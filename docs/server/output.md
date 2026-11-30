@@ -831,7 +831,7 @@ When some destinations already have a title and others don't,
 
 | Policy | What happens |
 | --- | --- |
-| `sync_missing` (default) | Copies from a destination that has the title to those that don't, without downloading again. A title stored as one audio file is copied as it is; one stored in parts, or bound for a destination that also takes another copy (`output.copies`) or keeps the catalog record (`save_metadata_json`), goes through the acquire from the stored copy, which makes the other copy and carries the record; a companion PDF the stored copy lacks is then downloaded on its own. A destination whose copy rules refuse the main output's copy but take another copy gets that copy the same way; one that refuses every copy gets nothing. One that keeps clips (`download_clips_bookmarks`) is downloaded again, since clips come only from the store, and so is one that keeps the catalog record or the cover when no one destination that holds the title stores all of what it keeps. So is a title whose stored part names don't sort in playing order (`Part 10` before `Part 2`, from a file template without a zero-padded part number), since the parts are read in name order. If a stored copy's audio doesn't package for the output, the title is downloaded for the destinations still missing it. A plain multi-part download is not matched on a destination by name, so it is downloaded again for the destination that lacks it |
+| `sync_missing` (default) | Copies from a destination that has the title to those that don't, without downloading again ([details below](#copying-to-the-destinations-missing-a-title)) |
 | `refetch_missing` | Downloads and encodes again, and writes only to the destinations missing the title |
 | `refetch_all` | Downloads and encodes again, and writes to every destination |
 
@@ -839,6 +839,37 @@ When some destinations already have a title and others don't,
 [output]
 multi_destination = "sync_missing"
 ```
+
+### Copying to the destinations missing a title
+
+With `sync_missing`, how a destination that lacks the title is filled
+depends on what is stored and what the destination keeps:
+
+- A title stored as one audio file is copied as it is: only the audio
+  file moves, so a cover or record the destination keeps is not copied.
+- A title stored in parts, or bound for a destination that also takes
+  another copy (`output.copies`) or keeps the catalog record
+  (`save_metadata_json`), goes through the acquire from the stored copy.
+  That makes the other copy and carries the record and the cover.
+- A destination whose copy rules refuse the main output's copy but take
+  another copy gets that copy the same way. One that refuses every copy
+  gets nothing.
+- A companion PDF the stored copy lacks is then downloaded on its own,
+  for the destinations being filled only.
+
+The title is downloaded from the store again for the destinations
+missing it when:
+
+- one of them keeps clips (`download_clips_bookmarks`), since clips come
+  only from the store;
+- it goes through the acquire, keeps the catalog record or the cover, and
+  no one destination that holds the title stores all of what it keeps;
+- its stored part names don't sort in playing order (`Part 10` before
+  `Part 2`, from a file template without a zero-padded part number),
+  since parts are read in name order;
+- the stored copy's audio doesn't package for the output;
+- it is a plain multi-part download, which is not matched on a
+  destination by name.
 
 ## Noticing changes made outside Bookclerk
 
