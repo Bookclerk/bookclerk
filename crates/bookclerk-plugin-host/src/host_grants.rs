@@ -588,7 +588,9 @@ reason = "Shared AWS credentials."
     fn protected_paths_and_links_out_of_a_folder_are_never_read() {
         let home = tempfile::tempdir().expect("home");
         let files_dir = tempfile::tempdir().expect("files");
-        let mounted = tempfile::tempdir().expect("mounted drive");
+        // Not under the system temporary folder: on macOS that is in
+        // `/var/folders`, and a manifest may not name a path under `/var`.
+        let mounted = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("mounted drive");
         std::fs::create_dir_all(home.path().join(".ssh")).expect("ssh");
         std::fs::write(home.path().join(".ssh/id"), "private key").expect("key");
         std::fs::write(files_dir.path().join("master.key"), "master").expect("master");
