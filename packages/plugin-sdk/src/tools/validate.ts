@@ -2169,6 +2169,9 @@ function validateBindings(m: Manifest): void {
         "plugin.toml: [[databases]] binding `NETWORK` is reserved for the network grant",
       );
     }
+    if (name === "HOST_ENV" || name === "HOST_FILES") {
+      throw new Error(`plugin.toml: [[databases]] binding \`${name}\` is reserved for the host grants`);
+    }
     if (bindings.has(name)) {
       throw new Error(`plugin.toml: [[databases]] binding \`${name}\` is duplicated`);
     }
@@ -2203,7 +2206,13 @@ function validateBindings(m: Manifest): void {
     if ((table === "kv_namespaces" || table === "queues.producers") && reserved.has(name)) {
       throw new Error(`plugin.toml: [${table}][${index}] binding collides with another binding`);
     }
-    if (name === "CONFIG" || name === "NETWORK" || bindings.has(name)) {
+    if (
+      name === "CONFIG" ||
+      name === "NETWORK" ||
+      name === "HOST_ENV" ||
+      name === "HOST_FILES" ||
+      bindings.has(name)
+    ) {
       throw new Error(`plugin.toml: [${table}][${index}] binding collides with another binding`);
     }
   }

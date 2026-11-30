@@ -302,10 +302,10 @@ destinations, network settings).
 MAX_HOST_ENV_VALUE_BYTES: int = 8192
 """Longest `Bindings.hostEnv` value, in bytes; a longer variable is left out."""
 
-MAX_HOST_FILE_BYTES: int = 32768
+MAX_HOST_FILE_BYTES: int = 16384
 """Longest `Bindings.hostFiles` file, in bytes; a larger file is left out."""
 
-MAX_HOST_FILES_TOTAL_BYTES: int = 65536
+MAX_HOST_FILES_TOTAL_BYTES: int = 32768
 """Most bytes of all `Bindings.hostFiles` contents together; files past it
 are left out.
 """

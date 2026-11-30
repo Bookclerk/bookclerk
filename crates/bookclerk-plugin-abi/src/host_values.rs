@@ -14,11 +14,11 @@ use std::collections::BTreeMap;
 pub const MAX_HOST_ENV_VALUE_BYTES: usize = 8192;
 
 /// Longest `HOST_FILES` file in bytes (schema `maxHostFileBytes`).
-pub const MAX_HOST_FILE_BYTES: usize = 32_768;
+pub const MAX_HOST_FILE_BYTES: usize = 16_384;
 
 /// Most bytes of all `HOST_FILES` contents together (schema
 /// `maxHostFilesTotalBytes`).
-pub const MAX_HOST_FILES_TOTAL_BYTES: usize = 65_536;
+pub const MAX_HOST_FILES_TOTAL_BYTES: usize = 32_768;
 
 /// Most `HOST_FILES` entries (schema `maxHostFileEntries`).
 pub const MAX_HOST_FILE_ENTRIES: usize = 64;

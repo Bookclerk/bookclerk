@@ -155,6 +155,36 @@ function wireEvent(overrides = {}) {
   assert.ok(mixed.messages.every((m) => m.result.kind === "retry"));
 }
 
+// --- HOST_ENV / HOST_FILES -------------------------------------------------
+
+{
+  const seen = [];
+  class Plugin extends BookclerkEntrypoint {
+    async event(batch) {
+      seen.push(this.env.HOST_ENV, this.env.HOST_FILES);
+      for (const msg of batch.messages) msg.ack();
+    }
+  }
+  const plugin = new Plugin({}, {});
+  await plugin.bookclerkEvent(
+    {
+      invocation: { id: "inv-h", accountId: "", deadlineUnixMs: 0 },
+      hostEnv: { AWS_PROFILE: "prod", BAD: 7 },
+      hostFiles: { "~/.aws/credentials": "[prod]\n" },
+    },
+    { events: [wireEvent()] },
+  );
+  assert.deepEqual(seen[0], { AWS_PROFILE: "prod" }, "non-string values are dropped");
+  assert.deepEqual(seen[1], { "~/.aws/credentials": "[prod]\n" });
+  assert.ok(Object.isFrozen(seen[0]) && Object.isFrozen(seen[1]), "host values are read-only");
+  seen.length = 0;
+  await plugin.bookclerkEvent(
+    { invocation: { id: "inv-n", accountId: "", deadlineUnixMs: 0 } },
+    { events: [wireEvent()] },
+  );
+  assert.deepEqual(seen, [undefined, undefined], "no host values without a grant");
+}
+
 // --- BookclerkEntrypoint.bookclerkEvent -----------------------------------
 
 {

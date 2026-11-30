@@ -326,13 +326,13 @@ export const MAX_NETWORK_GRANT_ENTRIES = 256 as const;
 export const MAX_HOST_ENV_VALUE_BYTES = 8192 as const;
 
 /** Longest `Bindings.hostFiles` file, in bytes; a larger file is left out. */
-export const MAX_HOST_FILE_BYTES = 32768 as const;
+export const MAX_HOST_FILE_BYTES = 16384 as const;
 
 /**
  * Most bytes of all `Bindings.hostFiles` contents together; files past it
  * are left out.
  */
-export const MAX_HOST_FILES_TOTAL_BYTES = 65536 as const;
+export const MAX_HOST_FILES_TOTAL_BYTES = 32768 as const;
 
 /** Most entries in `Bindings.hostFiles`. */
 export const MAX_HOST_FILE_ENTRIES = 64 as const;

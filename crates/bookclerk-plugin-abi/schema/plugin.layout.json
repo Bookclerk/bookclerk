@@ -20456,7 +20456,7 @@
     "maxHostFileBytes": {
       "name": "maxHostFileBytes",
       "file": "plugin.capnp",
-      "value": 32768
+      "value": 16384
     },
     "maxHostFileEntries": {
       "name": "maxHostFileEntries",
@@ -20466,7 +20466,7 @@
     "maxHostFilesTotalBytes": {
       "name": "maxHostFilesTotalBytes",
       "file": "plugin.capnp",
-      "value": 65536
+      "value": 32768
     },
     "maxIdentifierBytes": {
       "name": "maxIdentifierBytes",

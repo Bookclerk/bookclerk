@@ -90,6 +90,14 @@ binding = "AUTH"
 mode = "outbound"
 domains = ["api.example.com", "cdn.example.com"]
 
+[capabilities.host_files]
+reason = "Shared credentials."
+paths = ["~/.example"]
+
+[capabilities.host_env]
+reason = "Credential chain."
+names = ["EXAMPLE_PROFILE", "EXAMPLE_TOKEN"]
+
 [[cli.commands]]
 name = "status"
 

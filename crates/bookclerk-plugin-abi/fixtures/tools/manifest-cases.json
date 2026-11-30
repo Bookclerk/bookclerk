@@ -613,7 +613,7 @@
     {
       "name": "own user agent host with a fullwidth comma",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"outbound\"\ndomains = [\"openlibrary.org\"]\n\n[capabilities.network.own_user_agent]\nhosts = [\"a.example\\uFF0Cb.example\"]\nreason = \"r\"\n",
-      "error": "plugin.toml: capabilities.network.own_user_agent.hosts entry `a.example\uFF0Cb.example` is not a valid hostname or `*.` wildcard (`*` is not allowed)"
+      "error": "plugin.toml: capabilities.network.own_user_agent.hosts entry `a.example，b.example` is not a valid hostname or `*.` wildcard (`*` is not allowed)"
     },
     {
       "name": "own user agent empty punycode label",
@@ -622,8 +622,8 @@
     },
     {
       "name": "own user agent empty punycode label beside a Unicode label",
-      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"outbound\"\ndomains = [\"openlibrary.org\"]\n\n[capabilities.network.own_user_agent]\nhosts = [\"xn--.b\u00fccher.example\"]\nreason = \"r\"\n",
-      "error": "plugin.toml: capabilities.network.own_user_agent.hosts entry `xn--.b\u00fccher.example` is not a valid hostname or `*.` wildcard (`*` is not allowed)"
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"outbound\"\ndomains = [\"openlibrary.org\"]\n\n[capabilities.network.own_user_agent]\nhosts = [\"xn--.bücher.example\"]\nreason = \"r\"\n",
+      "error": "plugin.toml: capabilities.network.own_user_agent.hosts entry `xn--.bücher.example` is not a valid hostname or `*.` wildcard (`*` is not allowed)"
     },
     {
       "name": "own user agent numeric last label",
@@ -1280,6 +1280,111 @@
       "top": "runtime = \"workerd\"\nentrypoints = [\"ingress\"]\n",
       "tables": "[ingress]\nkind = \"direct\"\n[triggers]\ncrons = [\"0 3 * * *\"]\n",
       "error": "plugin.toml: `[triggers].crons` cannot be combined with the `ingress` entrypoint; put the schedule in a separate integration plugin"
+    },
+    {
+      "name": "host env and files with reasons",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = [\"AWS_PROFILE\", \"AWS_ACCESS_KEY_ID\", \"_X1\"]\nreason = \"AWS credential chain.\"\n[capabilities.host_files]\npaths = [\"~/.aws\", \"~/.config/app/creds.ini\"]\nreason = \"Shared AWS credentials.\"\n",
+      "error": null
+    },
+    {
+      "name": "host env no names",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = []\nreason = \"AWS credential chain.\"\n",
+      "error": "plugin.toml: capabilities.host_env.names must list between 1 and 32 variables"
+    },
+    {
+      "name": "host env too many names",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = [\"N0\", \"N1\", \"N2\", \"N3\", \"N4\", \"N5\", \"N6\", \"N7\", \"N8\", \"N9\", \"N10\", \"N11\", \"N12\", \"N13\", \"N14\", \"N15\", \"N16\", \"N17\", \"N18\", \"N19\", \"N20\", \"N21\", \"N22\", \"N23\", \"N24\", \"N25\", \"N26\", \"N27\", \"N28\", \"N29\", \"N30\", \"N31\", \"N32\"]\nreason = \"AWS credential chain.\"\n",
+      "error": "plugin.toml: capabilities.host_env.names must list between 1 and 32 variables"
+    },
+    {
+      "name": "host env lower case name",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = [\"aws_profile\"]\nreason = \"AWS credential chain.\"\n",
+      "error": "plugin.toml: capabilities.host_env.names entry `aws_profile` must be `[A-Z_][A-Z0-9_]*`, at most 64 bytes, and not start with `BOOKCLERK_`"
+    },
+    {
+      "name": "host env leading digit",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = [\"1X\"]\nreason = \"AWS credential chain.\"\n",
+      "error": "plugin.toml: capabilities.host_env.names entry `1X` must be `[A-Z_][A-Z0-9_]*`, at most 64 bytes, and not start with `BOOKCLERK_`"
+    },
+    {
+      "name": "host env reserved prefix",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = [\"BOOKCLERK_OPERATOR_TOKEN\"]\nreason = \"AWS credential chain.\"\n",
+      "error": "plugin.toml: capabilities.host_env.names entry `BOOKCLERK_OPERATOR_TOKEN` must be `[A-Z_][A-Z0-9_]*`, at most 64 bytes, and not start with `BOOKCLERK_`"
+    },
+    {
+      "name": "host env long name",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = [\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"]\nreason = \"AWS credential chain.\"\n",
+      "error": "plugin.toml: capabilities.host_env.names entry `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` must be `[A-Z_][A-Z0-9_]*`, at most 64 bytes, and not start with `BOOKCLERK_`"
+    },
+    {
+      "name": "host env duplicate",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = [\"A\", \"A\"]\nreason = \"AWS credential chain.\"\n",
+      "error": "plugin.toml: capabilities.host_env.names lists `A` more than once"
+    },
+    {
+      "name": "host env blank reason",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = [\"A\"]\nreason = \" \"\n",
+      "error": "plugin.toml: capabilities.host_env.reason must be one line of 1 to 300 characters"
+    },
+    {
+      "name": "host env two line reason",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_env]\nnames = [\"A\"]\nreason = \"two\\nlines\"\n",
+      "error": "plugin.toml: capabilities.host_env.reason must be one line of 1 to 300 characters"
+    },
+    {
+      "name": "host files no paths",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = []\nreason = \"Shared AWS credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths must list between 1 and 8 paths"
+    },
+    {
+      "name": "host files absolute path",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"/etc/passwd\"]\nreason = \"Shared AWS credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `/etc/passwd` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+    },
+    {
+      "name": "host files bare home",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/\"]\nreason = \"Shared AWS credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+    },
+    {
+      "name": "host files parent",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/../x\"]\nreason = \"Shared AWS credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/../x` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+    },
+    {
+      "name": "host files empty part",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/a//b\"]\nreason = \"Shared AWS credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/a//b` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+    },
+    {
+      "name": "host files dot part",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/a/./b\"]\nreason = \"Shared AWS credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/a/./b` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+    },
+    {
+      "name": "host files backslash",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/a\\\\b\"]\nreason = \"Shared AWS credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/a\\b` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+    },
+    {
+      "name": "host files colon",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/C:x\"]\nreason = \"Shared AWS credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths entry `~/C:x` must be `~/` and a relative path with no empty, `.` or `..` part, at most 200 bytes"
+    },
+    {
+      "name": "host files duplicate",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/a\", \"~/a\"]\nreason = \"Shared AWS credentials.\"\n",
+      "error": "plugin.toml: capabilities.host_files.paths lists `~/a` more than once"
+    },
+    {
+      "name": "host files blank reason",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.host_files]\npaths = [\"~/a\"]\nreason = \"\"\n",
+      "error": "plugin.toml: capabilities.host_files.reason must be one line of 1 to 300 characters"
+    },
+    {
+      "name": "host env binding is reserved",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[[databases]]\nbinding = \"HOST_ENV\"\n",
+      "error": "plugin.toml: [[databases]] binding `HOST_ENV` is reserved for the host grants"
     }
   ]
 }

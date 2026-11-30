@@ -177,6 +177,10 @@ pub use bookclerk_plugin_abi::{
     MAX_PROVISION_SUMMARY_LINE_BYTES, MAX_PROVISION_TOKEN_BYTES,
 };
 pub use bookclerk_plugin_abi::{
+    HostValues, MAX_HOST_ENV_ENTRIES, MAX_HOST_ENV_VALUE_BYTES, MAX_HOST_FILES_TOTAL_BYTES,
+    MAX_HOST_FILE_BYTES, MAX_HOST_FILE_ENTRIES,
+};
+pub use bookclerk_plugin_abi::{
     NetworkGrant, SettingGrantState, SettingNetwork, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,
 };
 pub use bookclerk_plugin_abi::{

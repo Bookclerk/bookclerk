@@ -14465,7 +14465,25 @@ function invocationEnv(rawEnv, context) {
       merged.NETWORK = Object.freeze(normalizeNetworkGrant(context.network));
     }
   }
+  delete merged.HOST_ENV;
+  delete merged.HOST_FILES;
+  const hostEnv = hostValues(context?.hostEnv);
+  if (hostEnv)
+    merged.HOST_ENV = hostEnv;
+  const hostFiles = hostValues(context?.hostFiles);
+  if (hostFiles)
+    merged.HOST_FILES = hostFiles;
   return Object.freeze(merged);
+}
+function hostValues(values) {
+  if (!values || typeof values !== "object")
+    return void 0;
+  const out = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value === "string")
+      out[key] = value;
+  }
+  return Object.freeze(out);
 }
 function normalizeNetworkGrant(grant) {
   return {

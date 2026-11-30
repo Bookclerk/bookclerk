@@ -226,10 +226,10 @@ const maxNetworkGrantEntries :UInt32 = 256;
 # Longest `Bindings.hostEnv` value, in bytes; a longer variable is left out.
 const maxHostEnvValueBytes :UInt32 = 8192;
 # Longest `Bindings.hostFiles` file, in bytes; a larger file is left out.
-const maxHostFileBytes :UInt32 = 32768;
+const maxHostFileBytes :UInt32 = 16384;
 # Most bytes of all `Bindings.hostFiles` contents together; files past it
 # are left out.
-const maxHostFilesTotalBytes :UInt32 = 65536;
+const maxHostFilesTotalBytes :UInt32 = 32768;
 # Most entries in `Bindings.hostFiles`.
 const maxHostFileEntries :UInt32 = 64;
 # Plugin `databaseMigrations` is a startup-time scalar (not a stream). Count is

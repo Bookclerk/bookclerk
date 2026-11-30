@@ -699,6 +699,18 @@ export interface BookclerkEnv {
    * the operator approves it). Read-only; the host enforces the grant.
    */
   NETWORK?: NetworkGrant;
+  /**
+   * `[capabilities.host_env]`: values the operator set on the host as
+   * `BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved, keyed by `<NAME>`. A name
+   * whose variable is unset is absent.
+   */
+  HOST_ENV?: Readonly<Record<string, string>>;
+  /**
+   * `[capabilities.host_files]`: contents of the approved files the host
+   * read under its user's home, keyed `~/<path>` (a folder's files as
+   * `~/<folder>/<file>`). Read-only; unreadable files are absent.
+   */
+  HOST_FILES?: Readonly<Record<string, string>>;
   /** `[[notifications.types]]` raiser. */
   NOTIFY?: NotifyBinding;
   /**

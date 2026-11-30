@@ -887,6 +887,10 @@ export interface GrantedContext {
   webhooks?: WebhooksTransport;
   /** The network grant in effect, handed to the author as `env.NETWORK`. */
   network?: NetworkGrant;
+  /** Approved host variables by short name, handed over as `env.HOST_ENV`. */
+  hostEnv?: Record<string, string>;
+  /** Approved host file contents by `~/<path>`, handed over as `env.HOST_FILES`. */
+  hostFiles?: Record<string, string>;
 }
 
 /**
@@ -1231,7 +1235,32 @@ function invocationEnv(rawEnv: unknown, context: GrantedContext | undefined): Bo
       merged.NETWORK = Object.freeze(normalizeNetworkGrant(context.network));
     }
   }
+  // Host values always come from this context alone, so a value the
+  // operator has since revoked never lingers from an earlier invocation.
+  delete merged.HOST_ENV;
+  delete merged.HOST_FILES;
+  const hostEnv = hostValues(context?.hostEnv);
+  if (hostEnv) merged.HOST_ENV = hostEnv;
+  const hostFiles = hostValues(context?.hostFiles);
+  if (hostFiles) merged.HOST_FILES = hostFiles;
   return Object.freeze(merged) as BookclerkEnv;
+}
+
+/**
+ * The frozen `env.HOST_ENV` / `env.HOST_FILES` object from a bridge context
+ * value.
+ *
+ * @param values - The context's `hostEnv` / `hostFiles` value, if any.
+ * @returns A copy holding only string values, or `undefined` when the
+ *   context carries no such object.
+ */
+function hostValues(values: unknown): Readonly<Record<string, string>> | undefined {
+  if (!values || typeof values !== "object") return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value === "string") out[key] = value;
+  }
+  return Object.freeze(out);
 }
 
 /**
