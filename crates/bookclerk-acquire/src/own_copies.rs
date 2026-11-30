@@ -191,10 +191,12 @@ impl LibraryCopies for OwnCopies {
     }
 }
 
-/// Whether the key order of `files`' audio (the primary audio and its
-/// parts) is the order their names number them in, comparing runs of
-/// digits by value: true for `-p001` … `-p012` or `Part 1` … `Part 9`,
-/// false for `Part 1`, `Part 10`, `Part 2`.
+/// Whether the key order of `files`' parts is the order their names
+/// number them in: each name must follow the one before it by a number,
+/// comparing runs of digits by value. True for `-p001` … `-p012` or
+/// `Part 1` … `Part 9`; false for `Part 1`, `Part 10`, `Part 2`, and for
+/// names that carry no number to order them by (`Alpha`, `Zebra`), whose
+/// key order says nothing of the playing order.
 ///
 /// # Arguments
 ///
@@ -207,11 +209,11 @@ fn playing_order_is_certain(files: &[StoredCopyFile]) -> bool {
         .collect();
     names
         .windows(2)
-        .all(|pair| numbered_order(pair[0], pair[1]).is_lt())
+        .all(|pair| numbered_before(pair[0], pair[1]))
 }
 
-/// Compares `a` and `b` as a person numbers them: runs of digits by their
-/// value, everything else byte by byte.
+/// Whether `b` follows `a` by a number: the first place the two names
+/// differ is a run of digits in both, and `b`'s is the larger value.
 ///
 /// # Arguments
 ///
@@ -219,30 +221,24 @@ fn playing_order_is_certain(files: &[StoredCopyFile]) -> bool {
 ///
 /// # Returns
 ///
-/// How `a` orders against `b`.
-fn numbered_order(a: &str, b: &str) -> std::cmp::Ordering {
+/// `false` when the names first differ in anything but a number, or not
+/// at all.
+fn numbered_before(a: &str, b: &str) -> bool {
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
     loop {
         match (a.first(), b.first()) {
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            (Some(_), None) => return std::cmp::Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
                 let (da, ra) = split_digits(a);
                 let (db, rb) = split_digits(b);
                 let (va, vb) = (trim_zeros(da), trim_zeros(db));
                 let by_value = va.len().cmp(&vb.len()).then_with(|| va.cmp(vb));
                 if by_value.is_ne() {
-                    return by_value;
+                    return by_value.is_lt();
                 }
                 (a, b) = (ra, rb);
             }
-            (Some(x), Some(y)) => {
-                if x != y {
-                    return x.cmp(y);
-                }
-                (a, b) = (&a[1..], &b[1..]);
-            }
+            (Some(x), Some(y)) if x == y => (a, b) = (&a[1..], &b[1..]),
+            _ => return false,
         }
     }
 }
@@ -408,13 +404,22 @@ mod tests {
     }
 
     #[test]
-    fn numbers_compare_by_value_and_text_by_bytes() {
-        use std::cmp::Ordering;
-        assert_eq!(numbered_order("a2", "a10"), Ordering::Less);
-        assert_eq!(numbered_order("a010", "a9"), Ordering::Greater);
-        assert_eq!(numbered_order("a01", "a1"), Ordering::Equal);
-        assert_eq!(numbered_order("a", "ab"), Ordering::Less);
-        assert_eq!(numbered_order("b", "a"), Ordering::Greater);
-        assert_eq!(numbered_order("a1", "a"), Ordering::Greater);
+    fn parts_without_numbers_are_in_doubt() {
+        let files: Vec<StoredCopyFile> = ["Book — Alpha.m4b", "Book — Zebra.m4b"]
+            .into_iter()
+            .map(part)
+            .collect();
+        assert!(!playing_order_is_certain(&files));
+    }
+
+    #[test]
+    fn a_name_follows_another_only_by_a_number() {
+        assert!(numbered_before("a2", "a10"));
+        assert!(numbered_before("a-p009", "a-p010"));
+        assert!(!numbered_before("a010", "a9"));
+        assert!(!numbered_before("a01", "a1"), "the same number");
+        assert!(!numbered_before("a1", "a1x"), "differ after the number");
+        assert!(!numbered_before("a", "b"), "differ in text");
+        assert!(!numbered_before("a1", "b2"), "text decides first");
     }
 }

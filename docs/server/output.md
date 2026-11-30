@@ -865,9 +865,10 @@ missing it when:
   only from the store;
 - it goes through the acquire, keeps the catalog record or the cover, and
   no one destination that holds the title stores all of what it keeps;
-- its stored part names don't sort in playing order (`Part 10` before
-  `Part 2`, from a file template without a zero-padded part number),
-  since parts are read in name order;
+- its stored part names don't number the parts in name order (`Part 10`
+  sorts before `Part 2` without a zero-padded part number, and part
+  titles with no number say nothing of the order), since parts are read
+  in name order;
 - the stored copy's audio doesn't package for the output;
 - it is a plain multi-part download, which is not matched on a
   destination by name.
