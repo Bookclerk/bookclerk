@@ -1094,11 +1094,23 @@ impl Drop for StoredCopiesRun {
 /// branch would only download them again, so a destination deployed after
 /// an edition was acquired gets its copy here, from a destination that
 /// stores it, as a local acquire would sync it. Each copy is recorded in
-/// `edition_copies`, so a failed one is retried by a later run.
+/// `edition_copies`, so a failed one is retried by a later run. The run
+/// holds an [`admission_permit`] throughout, as a durable worker holds the
+/// [`AppState::job_runtime`] permit for a job.
 pub(crate) fn spawn_stored_copies(state: Arc<AppState>) {
     tokio::spawn(async move {
         let files_dir = state.config.read().await.paths().files_dir.clone();
         let Some(_run) = StoredCopiesRun::start(files_dir) else {
+            return;
+        };
+        // Held for the run, as a durable worker holds it for a job, so a
+        // database swap waits for the run instead of leaving it writing to
+        // the store it replaced. While a swap is under way the run is
+        // skipped; the next branch acquire starts another.
+        let Ok(_permit) = admission_permit(&state).await else {
+            info!(
+                "stored copies not synced: a database reload is in progress; a later run retries"
+            );
             return;
         };
         let mode = AcquireMode {

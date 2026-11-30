@@ -526,6 +526,8 @@ pub(crate) async fn fetch_library_copy(
     };
     let mut pdf = None;
     let mut codecs = Vec::new();
+    // Each numbered part's own chapters and running time, in playing order.
+    let mut part_chapters = Vec::new();
     for file in &taken {
         let path = dir.join(format!("{:03}.{}", file.index, file.ext));
         copy.fetch_file(file.index, &path).await?;
@@ -544,6 +546,14 @@ pub(crate) async fn fetch_library_copy(
             Taken::Part => {
                 let tags = media.read_tags(file.size, &FileRange::new(&path)).await?;
                 codecs.push(tags.codec);
+                part_chapters.push(PartChapters {
+                    chapters: tags
+                        .chapters
+                        .iter()
+                        .map(|chapter| (chapter.title.clone(), chapter.start_ms))
+                        .collect(),
+                    duration_ms: tags.duration.map(|duration| duration.ms),
+                });
                 fetch.parts.push(audio_part(path, &tags));
             }
             Taken::Mp4Audio | Taken::OtherAudio => {
@@ -562,6 +572,9 @@ pub(crate) async fn fetch_library_copy(
             }
         }
     }
+    if !part_chapters.is_empty() {
+        fetch.chapters = chapters_across_parts(&part_chapters);
+    }
     // Parts in several encodings are not one encoding the output can be
     // said to decode.
     let codec = codecs
@@ -570,6 +583,54 @@ pub(crate) async fn fetch_library_copy(
         .flatten()
         .filter(|first| codecs.iter().all(|codec| *codec == Some(*first)));
     Ok(LibraryFetch { fetch, pdf, codec })
+}
+
+/// One numbered part's embedded chapters and running time, as its tags
+/// read.
+struct PartChapters {
+    /// The part's chapters as (title, start in milliseconds from the
+    /// part's own start), in its order.
+    chapters: Vec<(String, u64)>,
+    /// The part's running time in milliseconds, when the tags carry one.
+    duration_ms: Option<u64>,
+}
+
+/// The chapters of an edition held in numbered parts, on one timeline.
+///
+/// Each part's own chapters move to the part's start, the running time of
+/// the parts before it; a part with none is one chapter, `Chapter <n>`, at
+/// its start. Packaging then keeps the chapters inside each part, as a
+/// copy held as one file keeps them.
+///
+/// # Returns
+///
+/// The chapters, or none when no part has chapters of its own or a part
+/// before the last has no known running time (its successors' starts
+/// cannot be placed). Packaging then makes one chapter per part.
+fn chapters_across_parts(parts: &[PartChapters]) -> Vec<(String, u64)> {
+    if parts.iter().all(|part| part.chapters.is_empty()) {
+        return Vec::new();
+    }
+    let mut chapters = Vec::new();
+    let mut offset = 0u64;
+    for (index, part) in parts.iter().enumerate() {
+        if part.chapters.is_empty() {
+            chapters.push((format!("Chapter {}", index + 1), offset));
+        } else {
+            chapters.extend(
+                part.chapters
+                    .iter()
+                    .map(|(title, start)| (title.clone(), offset.saturating_add(*start))),
+            );
+        }
+        if index + 1 < parts.len() {
+            match part.duration_ms.filter(|ms| *ms > 0) {
+                Some(ms) => offset = offset.saturating_add(ms),
+                None => return Vec::new(),
+            }
+        }
+    }
+    chapters
 }
 
 /// A downloaded audio file as a part, with the running time the tag
@@ -933,6 +994,37 @@ pub(crate) mod tests {
             change(&mut files);
             assert_eq!(plan_files(&files, PDF), None, "{files:?}");
         }
+    }
+
+    #[test]
+    fn chapters_inside_numbered_parts_move_to_each_parts_start() {
+        let part = |chapters: &[(&str, u64)], duration_ms| PartChapters {
+            chapters: chapters
+                .iter()
+                .map(|(title, start)| ((*title).to_string(), *start))
+                .collect(),
+            duration_ms,
+        };
+        let parts = [
+            part(&[("Opening", 0), ("Storm", 4_000)], Some(10_000)),
+            part(&[], Some(5_000)),
+            part(&[("Harbour", 0), ("Home", 2_500)], None),
+        ];
+        assert_eq!(
+            chapters_across_parts(&parts),
+            [
+                ("Opening".to_string(), 0),
+                ("Storm".to_string(), 4_000),
+                ("Chapter 2".to_string(), 10_000),
+                ("Harbour".to_string(), 15_000),
+                ("Home".to_string(), 17_500),
+            ]
+        );
+        // Parts with no chapters of their own, or a part whose running
+        // time is unknown before the last, leave packaging to name parts.
+        assert!(chapters_across_parts(&[part(&[], Some(1)), part(&[], None)]).is_empty());
+        assert!(chapters_across_parts(&[part(&[("A", 0)], None), part(&[], Some(1))]).is_empty());
+        assert!(chapters_across_parts(&[part(&[("A", 0)], Some(0)), part(&[], None)]).is_empty());
     }
 
     #[test]

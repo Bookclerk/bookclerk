@@ -1018,9 +1018,12 @@ library it joined, in turn, for the copy of that listing.
 - **Parts: in the library's playing order.** The library numbers the
   primary audio 1 and each part after it (`track`), in the order its own
   player plays them, and the branch lays the parts end to end in that
-  order, never by name. A copy whose parts aren't numbered 1 to n, or
-  that lists chapter files beside a whole-book file, is fetched from the
-  branch's store.
+  order, never by name. Chapters embedded in each part move to the
+  part's start on the book's timeline, and a part with none becomes one
+  chapter; when a part's running time can't be read, each part is one
+  chapter. A copy whose parts aren't numbered 1 to n, or that lists
+  chapter files beside a whole-book file, is fetched from the branch's
+  store.
 - **Split by chapter: MP4 audio only.** A branch whose output is split
   into chapter files takes a library's copy held as one audio file only
   when it is an M4B, M4A or MP4 file; otherwise it fetches from the
@@ -1059,7 +1062,8 @@ library it joined, in turn, for the copy of that listing.
   copies already stored keep the library's audio, which was recorded as
   taken before anything was stored.
 
-Only the audio, the cover and the companion PDF are taken. The branch
+Only the audio, the cover, the companion PDF and the store's catalog
+record are taken. The branch
 writes its own sidecars (`.cue`, chapter JSON). The PDF is taken only
 when companion PDFs are turned on at the branch and the library holds
 one; it is the file the store gives for the edition, and the branch
