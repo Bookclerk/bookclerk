@@ -3025,10 +3025,14 @@ async fn replace_with_better_copy(
         Some(path) => probe_scratch_audio(&media, path).await,
         None => None,
     };
+    // The encoding check covers every audio file of the copy: a copy in
+    // parts whose later part the output cannot decode keeps the store's
+    // download, as a copy from the title's own store would.
     if !theirs.is_some_and(|(theirs, codec)| {
         theirs.is_better_than(&own_probe)
             && output_can_use(req, &theirs)
             && output_can_decode(req, codec)
+            && output_can_decode(req, taken.codec)
     }) {
         tracing::warn!(
             id = %status_key(req),
@@ -6789,6 +6793,43 @@ mod tests {
             }
             remove_library_copy(&work_dir.join(LIBRARY_COPY_DIR)).await;
         }
+
+        // A better copy in parts that an output re-encoding the audio
+        // cannot take as one encoding (a FLAC primary, then an MP3 part)
+        // leaves the store's download in place, though its primary alone
+        // decodes.
+        let mut copy = MemoryCopy::new(
+            Some("libro"),
+            vec![
+                ("Twin 1.flac", FileRole::Audio, tagged_flac()),
+                ("Twin 2.mp3", FileRole::Part, tagged_mp3()),
+            ],
+        );
+        copy.claims = (Some(700), true);
+        for (file, track) in copy.listed.iter_mut().zip([1, 2]) {
+            file.track = Some(track);
+        }
+        let mixed_taken = copy.taken.clone();
+        let req = copy_req(
+            &store,
+            &cache,
+            job.clone(),
+            "B00CMP",
+            &uuid,
+            OneCopy::of(copy),
+        )
+        .await;
+        assert!(!keeps_delivered(&req), "the default output re-encodes");
+        let offer = offered_copy(&store, &req).await.unwrap();
+        let Compared::Own(kept) =
+            replace_with_better_copy(&store, &req, &work_dir, &offer, own(&work_dir)).await
+        else {
+            panic!("a copy in mixed encodings does not replace the download");
+        };
+        assert_eq!(kept.parts[0].path, work_dir.join("own.mp3"));
+        assert!(work_dir.join("own.mp3").exists());
+        assert_eq!(mixed_taken.load(Ordering::SeqCst), 0);
+        assert!(!work_dir.join(LIBRARY_COPY_DIR).exists());
 
         // A copy the library says is no better is not even downloaded.
         let (req, fetched, taken) = compare((None, false), tagged_flac(), "Twin.flac");

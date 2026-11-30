@@ -1733,7 +1733,9 @@ the handed credentials only. There is no in-process fallback.
   the whole library in the background, unless one is already going there.
   It visits only acquired titles that a destination whose filter takes
   them has no stored copy of, copies each from a destination that stores
-  it (as a local acquire syncs a missing copy) and never asks a store: a
+  it (as a local acquire syncs a missing copy, whatever
+  `output.multi_destination` says, and overwriting nothing) and never
+  asks a store: a
   title whose copy no destination stores fails instead of downloading, so
   a later run hands it to a branch to fetch. A copy that needs the store
   (an edition stored as several audio files, or a destination that also

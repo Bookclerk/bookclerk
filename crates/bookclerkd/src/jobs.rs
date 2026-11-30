@@ -1086,6 +1086,22 @@ impl Drop for StoredCopiesRun {
     }
 }
 
+/// Sets the destinations of a [`AcquireMode::copies_only`] run so that
+/// nothing in the library's acquire settings sends it to the store.
+///
+/// The run never asks a store, so it does not try a missing companion PDF
+/// (each destination's options say so, since the acquire reads them per
+/// destination); a destination that lacks an edition is always filled from
+/// a stored copy (`sync_missing`, whatever `output.multi_destination`
+/// says); and nothing stored is overwritten.
+fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestinations) {
+    destinations.multi_destination = bookclerk_config::MultiDestinationMode::SyncMissing;
+    for item in &mut destinations.items {
+        item.options.download_pdf = false;
+        item.options.overwrite_existing = false;
+    }
+}
+
 /// Starts a [`AcquireMode::copies_only`] run of the whole library in the
 /// background, unless one is going already.
 ///
@@ -1178,13 +1194,8 @@ pub async fn run_acquire(
     let storage = destinations.listing_backend()?;
     // The primary destination's options carry its naming overrides and
     // prefix, so match, layout, and acquire agree on keys.
-    // A copies-only run never asks a store, so it does not try a missing
-    // companion PDF either: each destination's options say so, since the
-    // acquire reads them per destination.
     if mode.copies_only {
-        for item in &mut destinations.items {
-            item.options.download_pdf = false;
-        }
+        copies_only_destinations(&mut destinations);
     }
     let options = destinations.primary_destination().options.clone();
     let registry = registry_for_job(state).await;
@@ -2997,10 +3008,13 @@ mod tests {
         let store = test_store().await;
         let tmp = tempfile::tempdir().unwrap();
         let mut destinations = two_destinations(tmp.path());
-        // As a copies-only run sets them.
+        // Settings that would send an ordinary acquire to the store are
+        // set aside for a copies-only run.
+        destinations.multi_destination = bookclerk_config::MultiDestinationMode::RefetchAll;
         for item in &mut destinations.items {
-            item.options.download_pdf = false;
+            item.options.overwrite_existing = true;
         }
+        copies_only_destinations(&mut destinations);
         let key = "Author/Test/Test.m4b";
         let book = book_with(
             &store,

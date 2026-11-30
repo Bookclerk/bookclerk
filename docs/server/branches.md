@@ -734,7 +734,8 @@ when it commits the upload.
    acquired is left out: the library already has its files. When a
    destination added later lacks an acquired title's copy, the shared
    node copies it there itself, from a destination that stores it, when
-   the host starts the run. It never asks a store for it.
+   the host starts the run, whatever `output.multi_destination` says and
+   overwriting nothing. It never asks a store for it.
 2. The answer, `acquire.targets`, lists the titles still to fetch and every output
    destination deployed on the shared node that answered, each with its own
    naming options (templates, replacement characters, path limits). Each
