@@ -46,6 +46,9 @@ pub(crate) struct OwnCopies {
     main_key: String,
     /// Destinations that hold the edition, the preferred first.
     holders: Vec<Holder>,
+    /// True when a destination being filled keeps the store's catalog
+    /// record, so only a holder whose record is still there is offered.
+    wants_record: bool,
 }
 
 impl OwnCopies {
@@ -61,7 +64,18 @@ impl OwnCopies {
             edition_id,
             main_key,
             holders,
+            wants_record: false,
         }
+    }
+
+    /// The same source, offering a copy only from a holder that still
+    /// stores the catalog record when `wants_record`: a destination that
+    /// keeps the record would otherwise be filled without it. With no such
+    /// holder nothing is offered, and the title is downloaded instead.
+    #[must_use]
+    pub(crate) fn wanting_record(mut self, wants_record: bool) -> Self {
+        self.wants_record = wants_record;
+        self
     }
 }
 
@@ -143,6 +157,12 @@ impl LibraryCopies for OwnCopies {
                 return Some(Box::new(copy));
             }
             first.get_or_insert(copy);
+        }
+        // A holder whose recorded catalog record is gone was passed over as
+        // incomplete; a copy without the record does not fill a
+        // destination that keeps it.
+        if self.wants_record {
+            return None;
         }
         first.map(|copy| Box::new(copy) as Box<dyn LibraryCopy>)
     }

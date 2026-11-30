@@ -767,6 +767,7 @@ async fn acquire_book_recorded(
                 ids,
                 present,
                 primary_key,
+                wants_record,
             } => {
                 tracing::info!(
                     asin = %req.asin,
@@ -789,7 +790,8 @@ async fn acquire_book_recorded(
                         owner.id().to_owned(),
                         primary_key,
                         holders,
-                    );
+                    )
+                    .wanting_record(wants_record);
                     req.library_copies = req.library_copies.own_first(Arc::new(own));
                 }
                 req.write_destinations = Some(ids);
@@ -1508,6 +1510,10 @@ enum ExistingPlan {
         /// where that holds the title), which names the stored copy to
         /// read on every holder.
         primary_key: String,
+        /// True when a destination written keeps the store's catalog
+        /// record: a stored copy is then taken only from a holder whose
+        /// record is still there, else the title is downloaded.
+        wants_record: bool,
     },
     /// Run the full acquire pipeline (`only_ids` limits writes when set).
     Fetch {
@@ -1706,6 +1712,7 @@ async fn plan_existing_destinations(
                 ids: missing.into_iter().map(|(k, _)| k).collect(),
                 present,
                 primary_key,
+                wants_record,
             })
         }
         MultiDestinationMode::SyncMissing => {
@@ -8057,13 +8064,37 @@ mod tests {
         std::fs::remove_file(&third_root).unwrap();
         std::fs::create_dir_all(&third_root).unwrap();
         destinations.items[2].options.save_metadata_json = true;
-        let req = edition_req(&cache, job, "B00PICK", "user-1");
+        let req = edition_req(&cache, job.clone(), "B00PICK", "user-1");
         let again = Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
             .unwrap();
         assert_eq!(fetches.load(Ordering::SeqCst), 1, "the store is not asked");
         assert_eq!(again.store_fetches, 0);
         assert_eq!(records(&third_root), 1, "the record was filled");
+
+        // The record is still recorded on the holders but gone from their
+        // storage: a copy without it does not fill a fourth destination
+        // that wants it, so the store is asked.
+        for root in [tmp.path().join("second"), third_root.clone()] {
+            for path in walk(&root) {
+                if path.to_string_lossy().ends_with(".metadata.json") {
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+        }
+        let fourth_root = tmp.path().join("fourth");
+        let mut fourth = title_named_destinations(&fourth_root, Arc::default())
+            .items
+            .remove(0);
+        fourth.id = DestinationId::new("fourth").unwrap();
+        fourth.options.save_metadata_json = true;
+        destinations.items.push(fourth);
+        let req = edition_req(&cache, job, "B00PICK", "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2, "the store is asked");
+        assert_eq!(records(&fourth_root), 1, "the record came from the store");
     }
 
     /// A node's own stored copy whose audio does not package for the
