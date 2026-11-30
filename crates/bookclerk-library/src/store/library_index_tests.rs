@@ -605,7 +605,7 @@ async fn faceted_library(store: &LibraryStore) -> Vec<String> {
             Extras {
                 narrators: Some("Chiwetel Ejiofor"),
                 publisher: Some("Bloomsbury"),
-                categories: Some("Fantasy"),
+                categories: Some("Fantasy; Dreamlike Houses"),
                 length: Some(500),
                 ..Extras::default()
             },
@@ -661,6 +661,21 @@ async fn facets_filter_works_and_list_their_values_under(profile: Profile) {
     assert_eq!(
         filtered(&store, facet(WorkFacet::Genre, "classics")).await,
         ["Dune Messiah"],
+        "{profile:?}"
+    );
+    // A label no concept matches filters by the stores' own labels.
+    assert_eq!(
+        filtered(&store, facet(WorkFacet::Genre, "Dreamlike Houses")).await,
+        ["Piranesi"],
+        "{profile:?}"
+    );
+    assert_eq!(
+        filtered(
+            &store,
+            facet(WorkFacet::Genre, "Fiction > Dreamlike Houses")
+        )
+        .await,
+        ["Piranesi"],
         "{profile:?}"
     );
     assert_eq!(

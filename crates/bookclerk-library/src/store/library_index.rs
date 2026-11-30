@@ -221,16 +221,55 @@ pub fn facet_key(value: &str) -> String {
 #[must_use]
 pub fn facet_filter_keys(facet: WorkFacet, value: &str) -> Vec<String> {
     if facet == WorkFacet::Genre {
-        let keys: Vec<String> = bookclerk_genres::Vocabulary::bundled()
-            .value_concepts(value)
-            .into_iter()
-            .map(|concept| concept.id.as_str().to_string())
-            .collect();
+        let keys = genre_concept_keys(value);
         if !keys.is_empty() {
             return keys;
         }
     }
     vec![facet_key(value)]
+}
+
+/// The concept ids a genre value names (see [`facet_filter_keys`]); empty
+/// when it names none.
+fn genre_concept_keys(value: &str) -> Vec<String> {
+    bookclerk_genres::Vocabulary::bundled()
+        .value_concepts(value)
+        .into_iter()
+        .map(|concept| concept.id.as_str().to_string())
+        .collect()
+}
+
+/// The [`WorkFacet::GenreLabel`] keys a genre value written as a store
+/// label matches, keyed the way the index splits stored labels
+/// ([`genre_labels`]): a ladder ("Fiction > Sea Stories") keys only its
+/// last, most specific piece, and a list keys each of its labels.
+///
+/// # Arguments
+///
+/// * `value` - The value as a client or a scope rule wrote it.
+///
+/// # Returns
+///
+/// The keys, deduplicated, in written order.
+#[must_use]
+pub fn genre_label_keys(value: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut push = |label: &str| {
+        let key = facet_key(label);
+        if !key.is_empty() && !keys.contains(&key) {
+            keys.push(key);
+        }
+    };
+    if value.contains('>') {
+        for path in value.split([';', '|']) {
+            if let Some(last) = genre_labels(path).last() {
+                push(last);
+            }
+        }
+    } else {
+        genre_labels(value).for_each(&mut push);
+    }
+    keys
 }
 
 /// A record's genre facet values from its stored genre texts: the
@@ -2111,7 +2150,13 @@ fn filter_condition(filter: &WorkFilter) -> Condition {
     use library_work_rows::Column as C;
     match filter {
         WorkFilter::Facet { facet, value } => {
-            let keys = facet_filter_keys(*facet, value);
+            let (facet, keys) = match facet {
+                // A genre no concept matches filters by the stores' labels.
+                WorkFacet::Genre if genre_concept_keys(value).is_empty() => {
+                    (&WorkFacet::GenreLabel, genre_label_keys(value))
+                }
+                _ => (facet, facet_filter_keys(*facet, value)),
+            };
             let mut works = Query::select()
                 .column(library_work_facets::Column::WorkId)
                 .from(library_work_facets::Entity)
@@ -2268,6 +2313,20 @@ mod tests {
             ["Science Fiction & Fantasy", "Biographies/Memoirs"]
         );
         assert_eq!(genre_labels("  ").count(), 0);
+    }
+
+    /// A store label written in a filter or rule keys the pieces the index
+    /// stores: a ladder's last piece, each label of a list.
+    #[test]
+    fn genre_label_keys_follow_the_index_split() {
+        assert_eq!(genre_label_keys("Dreamlike Houses"), ["dreamlike houses"]);
+        assert_eq!(genre_label_keys("Unlisted A > Unlisted B"), ["unlisted b"]);
+        assert_eq!(genre_label_keys("A > B; C > D | B"), ["b", "d"]);
+        assert_eq!(
+            genre_label_keys("Kids, Spicy Shelf"),
+            ["kids", "spicy shelf"]
+        );
+        assert!(genre_label_keys(" ; ").is_empty());
     }
 
     /// Genre values are vocabulary concepts with their ancestors, keyed by

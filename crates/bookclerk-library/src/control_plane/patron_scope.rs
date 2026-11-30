@@ -178,8 +178,9 @@ impl PatronScope {
     /// The rules with the given effect, as `(facet, facet key)` pairs for
     /// the page index. A genre rule gives a pair for each concept it names
     /// (see [`crate::facet_filter_keys`]) and one on
-    /// [`WorkFacet::GenreLabel`] for the label as written, so a rule naming
-    /// a store label no concept matches still applies.
+    /// [`WorkFacet::GenreLabel`] for the label as written (split as the
+    /// index splits stored labels, see [`crate::genre_label_keys`]), so a
+    /// rule naming a store label no concept matches still applies.
     /// Hiding explicit books adds an exclude pair on [`WorkFacet::Explicit`].
     #[must_use]
     pub fn facet_keys(&self, effect: RuleEffect) -> Vec<(WorkFacet, String)> {
@@ -197,7 +198,11 @@ impl PatronScope {
                 if facet == WorkFacet::Genre {
                     // The label as a source wrote it, for labels no concept
                     // matches (and as a scope saved before concepts read it).
-                    keys.push((WorkFacet::GenreLabel, crate::facet_key(&rule.value)));
+                    keys.extend(
+                        crate::genre_label_keys(&rule.value)
+                            .into_iter()
+                            .map(|key| (WorkFacet::GenreLabel, key)),
+                    );
                 }
                 keys
             })
@@ -1726,6 +1731,28 @@ mod tests {
         assert_eq!(
             parse_default_scope(br#"{"explicit":"allow"}"#).unwrap(),
             PatronScope::unrestricted()
+        );
+    }
+
+    #[test]
+    fn a_composite_store_label_rule_keys_what_the_index_stores() {
+        let scope = PatronScope {
+            rules: vec![rule(
+                ScopeField::Genre,
+                "Unlisted A > Unlisted B",
+                RuleEffect::Exclude,
+            )],
+            explicit: ExplicitContent::Allow,
+        };
+        assert_eq!(
+            scope.facet_keys(RuleEffect::Exclude),
+            [
+                (
+                    WorkFacet::Genre,
+                    crate::facet_key("Unlisted A > Unlisted B")
+                ),
+                (WorkFacet::GenreLabel, "unlisted b".to_string()),
+            ]
         );
     }
 
