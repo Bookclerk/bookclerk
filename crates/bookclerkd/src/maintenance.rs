@@ -290,6 +290,27 @@ mod tests {
         );
     }
 
+    /// Moves a lease's expiry into the past, as if its holder had stalled
+    /// past the TTL.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the lease row does not exist or the update fails.
+    async fn lapse_lease(store: &bookclerk_library::LibraryStore, name: &str) {
+        use bookclerk_library::entities::library_leases::{Column, Entity};
+        use sea_orm::sea_query::Expr;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let res = Entity::update_many()
+            .col_expr(Column::ExpiresAtMs, Expr::value(now_ms - 1))
+            .filter(Column::Name.eq(name))
+            .exec(store.db())
+            .await
+            .unwrap();
+        assert_eq!(res.rows_affected, 1, "lease `{name}` exists");
+    }
+
     async fn state_on(
         db_path: &std::path::Path,
         files: &std::path::Path,
@@ -317,10 +338,11 @@ mod tests {
         let db_path = shared.path().join("library.db");
         let (store, state_a) = state_on(&db_path, files_a.path()).await;
         let (_, state_b) = state_on(&db_path, files_b.path()).await;
-        // Each pass must finish well inside the TTL, or a lease lapses mid
-        // test and the other node legitimately takes it; slow CI runners
-        // need seconds, not milliseconds, here.
-        let ttl = Duration::from_secs(3);
+        // The TTL is far longer than any pass, so no lease lapses while a
+        // loaded runner pauses the test; node A's stall is simulated with
+        // `lapse_lease` instead of sleeping past a short TTL (a 3 s TTL
+        // lapsed mid-test on Windows runners whose passes took longer).
+        let ttl = Duration::from_secs(3600);
         let hour = Duration::from_secs(3600);
         let mut a = Maintenance::new("node-a", ttl, hour);
         let mut b = Maintenance::new("node-b", ttl, hour);
@@ -337,7 +359,9 @@ mod tests {
 
         // Node A stops ticking; once its leases expire node B takes every
         // duty with a larger token and runs it at once.
-        tokio::time::sleep(ttl + Duration::from_millis(500)).await;
+        for duty in Duty::ALL {
+            lapse_lease(&store, duty.lease()).await;
+        }
         assert_eq!(b.pass(&state_b).await, Duty::ALL.to_vec());
         assert!(a.pass(&state_a).await.is_empty());
         for duty in Duty::ALL {
