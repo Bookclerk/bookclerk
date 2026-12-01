@@ -62,7 +62,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.runners || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 210 || 150 }}
     permissions:
       contents: read
     steps:

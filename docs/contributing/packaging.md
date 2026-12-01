@@ -372,9 +372,14 @@ as a workflow artifact named for the operating system and full commit SHA,
 kept for 14 days. Nightly and manual main builds can reuse an unexpired
 archive with a SHA-256 digest from a scheduled or manual image publish on
 that revision. A failed macOS job can therefore be retried independently
-of the Linux and Windows jobs and the container images. The macOS packaging log samples build and installer processes once a
-minute, including elapsed time and CPU time, so a timeout leaves evidence
-of the last active build stage.
+of the Linux and Windows jobs and the container images.
+
+macOS packaging has a 210-minute allowance. The runner samples build and
+installer processes every minute. In a cold build that reached the former
+150-minute limit, the last `rustc` process had used 24 minutes of CPU time
+and was still running. A successful macOS job checks the DMG and uploads
+the archive for the tested commit. [Cold build log](https://github.com/Bookclerk/bookclerk/actions/runs/46589637017/job/142444007593)
+
 For a release, the `publish` job attaches them to the GitHub release with a
 build-provenance attestation each. To check a downloaded package, replace
 `<owner>` with the repository's owner:
