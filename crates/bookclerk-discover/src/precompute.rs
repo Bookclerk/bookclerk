@@ -547,6 +547,22 @@ pub async fn fetch_subject_candidates(
     subject: &DiscoverSubject,
     opts: &RecommendOptions,
 ) -> Result<FetchReport> {
+    fetch_allocated_subject_candidates(library, registry, subject, opts, None).await
+}
+
+/// Fetches a subject with the caller's durable allowance for each store.
+/// Synchronous callers can omit the plan to divide their in-process limit.
+///
+/// # Errors
+///
+/// Returns a library error when reading taste or saving candidates fails.
+pub async fn fetch_allocated_subject_candidates(
+    library: &LibraryStore,
+    registry: &SourceRegistry,
+    subject: &DiscoverSubject,
+    opts: &RecommendOptions,
+    plan: Option<(Option<&str>, &std::collections::BTreeMap<String, usize>)>,
+) -> Result<FetchReport> {
     let taste = load_subject_taste(library, subject, opts).await?;
     // The ranking that follows reads the taste from here instead of the
     // library.
@@ -590,7 +606,14 @@ pub async fn fetch_subject_candidates(
     for (index, source) in stores.into_iter().enumerate() {
         // Split the total budget so the stores together never exceed it; a
         // store whose share is zero is not asked and keeps its stored rows.
-        let per_store = base + usize::from(index < extra);
+        let store_id = source
+            .plugin_instance_id()
+            .unwrap_or_else(|| source.plugin_key())
+            .to_string();
+        let per_store = plan.map_or(base + usize::from(index < extra), |(_, plan)| {
+            plan.get(&store_id).copied().unwrap_or(0)
+        });
+        let fetch_id = plan.and_then(|(id, _)| id.map(str::to_string));
         if per_store == 0 {
             continue;
         }
@@ -602,6 +625,11 @@ pub async fn fetch_subject_candidates(
         let exclude_sets = opts.exclude_graphicaudio_series_sets;
         tasks.spawn(async move {
             let id = source.id().to_string();
+            let allowance = fetch_id.as_deref().map(|fetch_id| CallAllowance {
+                fetch_id,
+                store_id: &store_id,
+                calls: per_store,
+            });
             let mut fetched = fetch_one_store(
                 &library,
                 source.as_ref(),
@@ -611,12 +639,20 @@ pub async fn fetch_subject_candidates(
                     starter_genres: &starter,
                     region: &region,
                     budget: per_store,
+                    allowance,
                     exclude_series_sets: exclude_sets,
                 },
             )
             .await;
             let priced = if fetched.answered {
-                price_candidates(&library, source.as_ref(), &mut fetched.candidates, &region).await
+                price_candidates(
+                    &library,
+                    source.as_ref(),
+                    &mut fetched.candidates,
+                    &region,
+                    allowance,
+                )
+                .await
             } else {
                 0
             };
@@ -712,6 +748,7 @@ async fn price_candidates(
     source: &dyn ContentSource,
     candidates: &mut [PooledCandidate],
     region: &str,
+    allowance: Option<CallAllowance<'_>>,
 ) -> usize {
     let id = source.id().to_string();
     let now = Utc::now();
@@ -750,6 +787,11 @@ async fn price_candidates(
             }
         })
         .collect();
+    if let Some(allowance) = allowance {
+        if !allowance.reserve(library, "prices").await {
+            return priced;
+        }
+    }
     let answers = match tokio::time::timeout(STORE_CALL_TIMEOUT, source.purchase_hints(&opts)).await
     {
         Ok(Ok(answers)) => answers,
@@ -838,6 +880,8 @@ struct FetchPlan<'a> {
     region: &'a str,
     /// Most calls the store is asked.
     budget: usize,
+    /// Durable reservation for uncached requests from a scheduled fetch.
+    allowance: Option<CallAllowance<'a>>,
     /// Whether GraphicAudio series sets are dropped.
     exclude_series_sets: bool,
 }
@@ -867,10 +911,12 @@ async fn fetch_one_store(
         starter_genres,
         region,
         budget,
+        allowance,
         exclude_series_sets,
     } = *plan;
     let id = source.id().to_string();
     let store = StoreRef {
+        allowance,
         id: &id,
         plugin_key: source.plugin_key(),
         region,
@@ -1019,8 +1065,32 @@ struct StoreAnswer {
     complete: bool,
 }
 
+/// One store’s fixed share of a durable fetch.
+#[derive(Clone, Copy)]
+struct CallAllowance<'a> {
+    /// Id of the original, unpinned subject job.
+    fetch_id: &'a str,
+    /// Durable instance identity, or plugin key for a local standalone source.
+    store_id: &'a str,
+    /// Total slots for this store across all attempts.
+    calls: usize,
+}
+
+impl CallAllowance<'_> {
+    /// Reserves before the request so an ambiguous failure cannot overspend.
+    async fn reserve(self, library: &LibraryStore, key: &str) -> bool {
+        library.reserve_discover_call(self.fetch_id, self.store_id, key, self.calls).await
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, store = self.store_id, "could not reserve storefront call");
+                false
+            })
+    }
+}
+
 /// The store a fetch is asking, as the pool needs it.
 struct StoreRef<'a> {
+    /// Durable limit for requests missing from the answer cache.
+    allowance: Option<CallAllowance<'a>>,
     /// Storefront plugin id (`audible`), the candidates' `source`.
     id: &'a str,
     /// Its PluginKey, the listings' `plugin_key`.
@@ -1063,6 +1133,11 @@ where
             complete: true,
         };
         return (Some(answer), false);
+    }
+    if let Some(allowance) = store.allowance {
+        if !allowance.reserve(library, key).await {
+            return (None, false);
+        }
     }
     (call_and_pool(library, store, cache, key, call).await, true)
 }
@@ -2449,13 +2524,13 @@ mod tests {
         // Two seeds found "a": one question, both copies priced.
         let mut first = pooled_titles(&library, "memo", &["a", "b", "a"]).await;
         assert_eq!(
-            price_candidates(&library, &store, &mut first, "us").await,
+            price_candidates(&library, &store, &mut first, "us", None).await,
             3
         );
         assert_eq!(price_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         let mut again = pooled_titles(&library, "memo", &["a", "b", "c"]).await;
         assert_eq!(
-            price_candidates(&library, &store, &mut again, "us").await,
+            price_candidates(&library, &store, &mut again, "us", None).await,
             3
         );
         // Only "c" reached the store; "a" and "b" came from their offers.
@@ -2481,7 +2556,7 @@ mod tests {
         for _ in 0..2 {
             let mut batch = pooled_titles(&library, "limited", &["a", "b"]).await;
             assert_eq!(
-                price_candidates(&library, &store, &mut batch, "us").await,
+                price_candidates(&library, &store, &mut batch, "us", None).await,
                 0
             );
             assert!(batch.iter().all(|p| p.candidate.price_cents.is_none()));

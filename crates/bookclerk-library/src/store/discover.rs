@@ -334,6 +334,43 @@ pub struct StoredDiscoverTaste {
 }
 
 impl LibraryStore {
+    /// Reserves the next slot of a fetch's fixed store allowance before
+    /// making an uncached request. Both the slot and request key are unique.
+    /// A concurrent claim for the same slot, a replay, or a spent allowance
+    /// returns false. A lost reply can leave an unused slot reserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error if the reservation could not be observed.
+    pub async fn reserve_discover_call(
+        &self,
+        fetch_id: &str,
+        store_id: &str,
+        request_key: &str,
+        allowance: usize,
+    ) -> Result<bool> {
+        let statement = batch::exec(
+            "INSERT OR IGNORE INTO discover_call_slots (fetch_id, store_id, slot, request_key) \
+             SELECT ?, ?, COUNT(*), ? FROM discover_call_slots WHERE fetch_id = ? AND store_id = ? \
+             HAVING COUNT(*) < ?",
+            vec![
+                batch::text(fetch_id),
+                batch::text(store_id),
+                batch::text(request_key),
+                batch::text(fetch_id),
+                batch::text(store_id),
+                batch::int(i64::try_from(allowance).unwrap_or(i64::MAX)),
+            ],
+        );
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("discover.reserve:{}", uuid::Uuid::new_v4()),
+                vec![statement],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) == 1)
+    }
+
     /// Replaces every candidate one store returned for one subject.
     ///
     /// Each row is upserted with this call's fetch time, then the store's

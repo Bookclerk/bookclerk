@@ -101,10 +101,13 @@ operator, a household user, or a portal identity) has a **subject key**
    `storefront_max_remote_calls` is split across all deployed stores, on
    this node and the others, so all stores
    together never make more calls than it allows (deals count as one call,
-   and a store whose share is zero is not asked). Only calls the store
-   actually answers count: an answer read from the 24-hour store-call cache
-   is free, so a new wish is asked about on top of the books whose answers
-   are cached instead of pushing their titles off the shelves.
+   and a store whose share is zero is not asked). The first claim saves
+   allowances in stable instance ID order.
+   An uncached call reserves a durable slot before it reaches the store,
+   including a batched price lookup. A timeout or lost response keeps that
+   slot spent across retries. An answer from the 24-hour cache is free, so
+   a new wish is asked about on top of the books whose answers are cached
+   instead of pushing their titles off the shelves.
    Stores run concurrently, each call has a 10 s timeout, a store stops
    starting new calls 20 s into a fetch and saves what it has, and each store's
    rows are saved as that store finishes, so one slow store never discards
