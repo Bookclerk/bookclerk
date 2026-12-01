@@ -19,7 +19,7 @@ use crate::intent::{
     require_disjoint_prefixes, ConditionalPutResult, HintedListPage, KeyResult, ListRequest,
     MoveOptions, MovePrefixPage, MoveResult, StorageCapabilities, WriteCondition,
 };
-use crate::list_index::list_page_indexed;
+use crate::list_index::{list_page_indexed, CursorSource};
 use crate::normalize_prefix;
 use crate::traits::{bookclerk_meta_sidecar_key, ObjectMeta, ObjectProbe, StorageBackend};
 
@@ -148,6 +148,41 @@ impl LocalFsBackend {
             #[cfg(feature = "watch")]
             watch: None,
         })
+    }
+
+    /// Reads one bounded page using the on-disk index for this prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid prefix or cursor, or if the index
+    /// cannot be built or read.
+    async fn indexed_page(
+        &self,
+        prefix: &str,
+        cursor: Option<&str>,
+        limit: u32,
+        cursor_source: CursorSource,
+    ) -> Result<crate::ListPage> {
+        if !prefix.is_empty() {
+            validate_key(prefix)?;
+        }
+        let limit = clamp_page_limit(limit);
+        let root = self.root.clone();
+        let storage_prefix = self.prefix.clone();
+        let list_prefix = prefix.to_string();
+        let cursor = cursor.map(str::to_string);
+        tokio::task::spawn_blocking(move || {
+            list_page_indexed(
+                &root,
+                &storage_prefix,
+                &list_prefix,
+                cursor.as_deref(),
+                limit,
+                cursor_source,
+            )
+        })
+        .await
+        .map_err(|err| StorageError::Other(anyhow::anyhow!("list index task: {err}")))?
     }
 
     /// Starts a change feed for this backend's root (below its prefix),
@@ -685,7 +720,9 @@ impl StorageBackend for LocalFsBackend {
         options: &MoveOptions,
     ) -> Result<MovePrefixPage> {
         require_disjoint_prefixes(from_prefix, to_prefix)?;
-        let page = self.list_page(from_prefix, cursor, limit).await?;
+        let page = self
+            .indexed_page(from_prefix, cursor, limit, CursorSource::MoveSnapshot)
+            .await?;
         let options = MoveOptions {
             if_source_match: None,
             ..options.clone()
@@ -966,25 +1003,8 @@ impl StorageBackend for LocalFsBackend {
         cursor: Option<&str>,
         limit: u32,
     ) -> Result<crate::ListPage> {
-        if !prefix.is_empty() {
-            validate_key(prefix)?;
-        }
-        let limit = clamp_page_limit(limit);
-        let root = self.root.clone();
-        let storage_prefix = self.prefix.clone();
-        let list_prefix = prefix.to_string();
-        let cursor = cursor.map(str::to_string);
-        tokio::task::spawn_blocking(move || {
-            list_page_indexed(
-                &root,
-                &storage_prefix,
-                &list_prefix,
-                cursor.as_deref(),
-                limit,
-            )
-        })
-        .await
-        .map_err(|err| StorageError::Other(anyhow::anyhow!("list index task: {err}")))?
+        self.indexed_page(prefix, cursor, limit, CursorSource::LiveObject)
+            .await
     }
 
     async fn get_stream(
@@ -2323,6 +2343,39 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, StorageError::InvalidKey(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn prefix_move_resumes_after_the_cursor_object_has_moved() {
+        let (dir, backend) = intent_backend();
+        for key in ["a/one", "a/two"] {
+            backend
+                .put(key, Bytes::from_static(b"x"), ObjectMeta::default())
+                .await
+                .unwrap();
+        }
+        let options = MoveOptions::default();
+        let first = backend
+            .move_prefix("a/", "b/", None, 1, &options)
+            .await
+            .unwrap();
+        assert_eq!(first.objects_moved, 1);
+        assert!(!backend.exists("a/one").await.unwrap());
+        let cursor = first.next_cursor.unwrap();
+        drop(backend);
+
+        let resumed = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
+        let stale = resumed.list_page("a/", Some(&cursor), 1).await.unwrap_err();
+        assert!(matches!(stale, StorageError::InvalidCursor(_)));
+        let last = resumed
+            .move_prefix("a/", "b/", Some(&cursor), 1, &options)
+            .await
+            .unwrap();
+        assert_eq!(last.objects_moved, 1);
+        assert!(last.next_cursor.is_none());
+        assert!(!resumed.exists("a/two").await.unwrap());
+        assert!(resumed.exists("b/one").await.unwrap());
+        assert!(resumed.exists("b/two").await.unwrap());
     }
 
     #[test]

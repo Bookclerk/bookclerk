@@ -4,7 +4,7 @@
 //! of [`INDEX_CHUNK`] keys. Later pages binary-search that file. Memory during
 //! the build is one chunk plus a handful of merge heads, not the namespace.
 //! The index is node-local scratch under the storage root; it is not a
-//! portable checkpoint. A cursor whose key is gone returns
+//! portable checkpoint. A list cursor whose key is gone returns
 //! [`StorageError::InvalidCursor`] instead of restarting at page one.
 
 #![allow(clippy::missing_docs_in_private_items)]
@@ -73,6 +73,15 @@ fn note_chunk(len: usize) {
     let _ = len;
 }
 
+/// Which copy of the last returned key must still exist to resume a page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CursorSource {
+    /// A listing also checks that the indexed key still names a file.
+    LiveObject,
+    /// A prefix move removes the source file before returning its cursor.
+    MoveSnapshot,
+}
+
 /// One page from the on-disk index.
 pub(crate) fn list_page_indexed(
     root: &Path,
@@ -80,6 +89,7 @@ pub(crate) fn list_page_indexed(
     list_prefix: &str,
     cursor: Option<&str>,
     limit: usize,
+    cursor_source: CursorSource,
 ) -> Result<ListPage> {
     let path = index_path(root, storage_prefix, list_prefix);
     if cursor.is_none() {
@@ -90,7 +100,9 @@ pub(crate) fn list_page_indexed(
         ));
     }
     if let Some(cursor) = cursor {
-        if !cursor_key_exists(root, storage_prefix, cursor) {
+        if cursor_source == CursorSource::LiveObject
+            && !cursor_key_exists(root, storage_prefix, cursor)
+        {
             return Err(StorageError::InvalidCursor(
                 "stale or unknown list cursor".into(),
             ));
@@ -895,7 +907,8 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             joins.push(thread::spawn(move || {
                 REBUILD_GATE.with(|cell| cell.set(Some(barrier)));
-                list_page_indexed(&root_path, "", &prefix, None, 100).unwrap()
+                list_page_indexed(&root_path, "", &prefix, None, 100, CursorSource::LiveObject)
+                    .unwrap()
             }));
         }
         let pages: Vec<_> = joins.into_iter().map(|join| join.join().unwrap()).collect();
@@ -926,7 +939,7 @@ mod tests {
         let built = thread::spawn(move || {
             BEFORE_LOCK_ENTER.with(|cell| cell.set(Some(enter_build)));
             BEFORE_LOCK_RELEASE.with(|cell| cell.set(Some(release_build)));
-            list_page_indexed(&root_path, "", "", None, 10)
+            list_page_indexed(&root_path, "", "", None, 10, CursorSource::LiveObject)
         });
         enter.wait();
         let index = root.path().join(".bookclerk-list-index");
@@ -1011,7 +1024,8 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), root.path().join(".bookclerk-list-index"))
             .unwrap();
-        let err = list_page_indexed(root.path(), "", "", None, 10).unwrap_err();
+        let err =
+            list_page_indexed(root.path(), "", "", None, 10, CursorSource::LiveObject).unwrap_err();
         assert!(matches!(err, StorageError::InvalidKey(_)), "{err}");
     }
 }
