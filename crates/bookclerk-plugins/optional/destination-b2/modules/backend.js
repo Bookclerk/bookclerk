@@ -32,7 +32,7 @@
  * another writer got in first.
  */
 import { PluginError, } from "@bookclerk/plugin-sdk/workerd";
-import { B2ReplyError, MAX_B2_REPLY_BYTES, MAX_PARTS, compareNames, describeApiError, encodeFileName, expiredToken, fileNameProblem, isStored, notFound, parseApiError, parseAuthorization, parseB2Url, parseBuckets, parseDownloadHeaders, parseFileVersion, parseNamesPage, parsePart, parseUploadTarget, parseVersionsPage, retryable, utf8Length, } from "./b2-api.js";
+import { B2ReplyError, MAX_B2_REPLY_BYTES, MAX_FILE_INFO_ENTRIES, MAX_PARTS, compareNames, describeApiError, encodeFileName, expiredToken, fileNameProblem, isStored, notFound, parseApiError, parseAuthorization, parseB2Url, parseBuckets, parseDownloadHeaders, parseFileVersion, parseNamesPage, parsePart, parseUploadTarget, parseVersionsPage, retryable, utf8Length, } from "./b2-api.js";
 import { ownRules, ownRulesInPlace, parseNotificationRules, ruleNames, rulesWith, } from "./b2-events.js";
 import { Sha256Stream, hex, parseSha256Hex, sha1Hex } from "./hash.js";
 /** Where `b2_authorize_account` lives; every other URL comes from its reply. */
@@ -168,11 +168,14 @@ export function fileInfo(sha256Hex, commitToken) {
  */
 function tagPublication(name, info) {
     const key = "bookclerk-operation";
+    if (!info.has(key) && info.size >= MAX_FILE_INFO_ENTRIES)
+        return undefined;
     const tag = crypto.randomUUID();
-    let bytes = utf8Length(name) + utf8Length(key) + tag.length;
+    let bytes = encodeFileName(name).length + utf8Length(`X-Bz-Info-${key}`) + tag.length;
     for (const [field, value] of info) {
-        if (field !== key)
-            bytes += utf8Length(field) + utf8Length(value);
+        if (field !== key) {
+            bytes += utf8Length(`X-Bz-Info-${field}`) + encodeFileName(value).length;
+        }
     }
     if (bytes > 2048)
         return undefined;
@@ -1341,12 +1344,20 @@ export class B2Store {
      * @returns Bytes copied.
      */
     async copy(from, to) {
-        const source = await this.#stat(from);
-        if (source === null)
+        const head = await this.#stat(from);
+        if (head === null)
             throw fail("not_found", from);
-        const sourceId = source.fileId;
+        const sourceId = head.fileId;
         if (sourceId === null)
             throw remote("copy", "the source has no file id");
+        // HEAD projects some B2 file info into standard HTTP headers. Fetch the
+        // complete metadata for the immutable source before replacing it on copy.
+        const source = await this.#call("b2_get_file_info", { fileId: sourceId }, parseFileVersion);
+        if (source.fileId !== sourceId ||
+            source.fileName !== head.fileName ||
+            !isStored(source.action)) {
+            throw remote("copy", "the file info does not identify the requested source version");
+        }
         const toName = this.#nameFor(to);
         if (source.contentLength <= (this.#runtime.copyFileMaxBytes ?? COPY_FILE_MAX_BYTES)) {
             const info = new Map(source.fileInfo);

@@ -524,7 +524,10 @@ export class FakeB2 {
       "x-bz-upload-timestamp": String(v.uploadTimestamp),
       "content-type": v.contentType,
     };
-    for (const [k, val] of Object.entries(v.fileInfo)) out[`x-bz-info-${k}`] = encode(val);
+    for (const [k, val] of Object.entries(v.fileInfo)) {
+      if (k === "b2-content-encoding") out["content-encoding"] = val;
+      else out[`x-bz-info-${k}`] = encode(val);
+    }
     if (status === 206) out["content-range"] = `bytes ${start}-${end}/${size}`;
     return new Response(method === "HEAD" ? null : v.data.slice(start, end + 1), {
       status,

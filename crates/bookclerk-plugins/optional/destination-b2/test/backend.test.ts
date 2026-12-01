@@ -232,6 +232,25 @@ test("a copy with no room for a retry tag keeps its metadata and refuses ambiguo
   assert.equal(b2.count("b2_copy_file"), 1);
 });
 
+test("copy preserves source metadata at the encoded byte and entry limits", async () => {
+  const s = store();
+  for (const info of [
+    { note: "x".repeat(1971) },
+    { note: "é".repeat(329) },
+    Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`k${i}`, "x"])),
+  ]) {
+    b2.put("library/source", bytes("data"), info);
+    assert.equal(await s.copy("source", "target"), 4);
+    assert.deepEqual(b2.current("library/target")?.fileInfo, info);
+  }
+  const fields = Object.fromEntries(Array.from({ length: 63 }, (_, i) => [`k${i}`, "x"]));
+  b2.put("library/source", bytes("data"), { ...fields, "bookclerk-operation": "original" });
+  assert.equal(await s.copy("source", "target"), 4);
+  const { "bookclerk-operation": tag, ...copied } = b2.current("library/target")!.fileInfo;
+  assert.ok(tag && tag !== "original");
+  assert.deepEqual(copied, fields);
+});
+
 test("a lost finish reply is settled by reading the file back", async () => {
   const s = store();
   // B2 finishes the file, then the reply is lost; the retry is refused
@@ -331,11 +350,16 @@ test("a delete removes every version, oldest first, and cancels unfinished files
 
 test("copies run on B2 and keep the file info", async () => {
   const s = store("library/", { copyFileMaxBytes: 4, copyPartBytes: 3 });
-  b2.put("library/small", bytes("abc"), { "commit-token": "t1", sha256: "00".repeat(32) });
+  b2.put("library/small", bytes("abc"), {
+    "commit-token": "t1",
+    sha256: "00".repeat(32),
+    "b2-content-encoding": "gzip",
+  });
   b2.put("library/large", bytes("0123456789"), { "commit-token": "t2" });
   assert.equal(await s.copy("small", "copy-small"), 3);
   const copied = b2.current("library/copy-small");
   assert.equal(copied?.fileInfo["commit-token"], "t1");
+  assert.equal(copied?.fileInfo["b2-content-encoding"], "gzip");
   assert.equal(copied?.fileInfo["sha256"], "00".repeat(32));
   assert.equal(await s.copy("large", "copy-large"), 10);
   assert.equal(new TextDecoder().decode(b2.current("library/copy-large")?.data), "0123456789");

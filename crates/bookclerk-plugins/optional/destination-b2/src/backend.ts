@@ -46,6 +46,7 @@ import {
 import {
   B2ReplyError,
   MAX_B2_REPLY_BYTES,
+  MAX_FILE_INFO_ENTRIES,
   MAX_PARTS,
   compareNames,
   describeApiError,
@@ -274,10 +275,13 @@ export function fileInfo(
  */
 function tagPublication(name: string, info: Map<string, string>): string | undefined {
   const key = "bookclerk-operation";
+  if (!info.has(key) && info.size >= MAX_FILE_INFO_ENTRIES) return undefined;
   const tag = crypto.randomUUID();
-  let bytes = utf8Length(name) + utf8Length(key) + tag.length;
+  let bytes = encodeFileName(name).length + utf8Length(`X-Bz-Info-${key}`) + tag.length;
   for (const [field, value] of info) {
-    if (field !== key) bytes += utf8Length(field) + utf8Length(value);
+    if (field !== key) {
+      bytes += utf8Length(`X-Bz-Info-${field}`) + encodeFileName(value).length;
+    }
   }
   if (bytes > 2048) return undefined;
   info.set(key, tag);
@@ -1568,10 +1572,20 @@ export class B2Store implements ObjectStore {
    * @returns Bytes copied.
    */
   async copy(from: string, to: string): Promise<number> {
-    const source = await this.#stat(from);
-    if (source === null) throw fail("not_found", from);
-    const sourceId = source.fileId;
+    const head = await this.#stat(from);
+    if (head === null) throw fail("not_found", from);
+    const sourceId = head.fileId;
     if (sourceId === null) throw remote("copy", "the source has no file id");
+    // HEAD projects some B2 file info into standard HTTP headers. Fetch the
+    // complete metadata for the immutable source before replacing it on copy.
+    const source = await this.#call("b2_get_file_info", { fileId: sourceId }, parseFileVersion);
+    if (
+      source.fileId !== sourceId ||
+      source.fileName !== head.fileName ||
+      !isStored(source.action)
+    ) {
+      throw remote("copy", "the file info does not identify the requested source version");
+    }
     const toName = this.#nameFor(to);
     if (source.contentLength <= (this.#runtime.copyFileMaxBytes ?? COPY_FILE_MAX_BYTES)) {
       const info = new Map(source.fileInfo);
