@@ -392,6 +392,21 @@ pub(crate) async fn run_discover_embed(
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
+    run_embed_slice(state, payload, ctx, EMBED_SLICE).await
+}
+
+/// Runs one fenced claim with the given time slice, or finishes an unfenced
+/// synchronous invocation in one pass.
+///
+/// # Errors
+///
+/// Returns the routing, model, store, or checkpoint error.
+async fn run_embed_slice(
+    state: &AppState,
+    payload: &JobPayload,
+    ctx: Option<&JobExecCtx>,
+    duration: Duration,
+) -> anyhow::Result<String> {
     let node = this_node(state).await?;
     match payload.node_id.as_deref() {
         Some(pinned) if pinned == node => {}
@@ -437,7 +452,7 @@ pub(crate) async fn run_discover_embed(
             &library,
             embedder.as_mut(),
             &mut after,
-            ctx.map(|_| Instant::now() + EMBED_SLICE),
+            ctx.map(|_| Instant::now() + duration),
         )
         .await?
     };
@@ -816,6 +831,61 @@ pub(crate) mod tests {
         assert!(summary.contains("written=0"), "{summary}");
         assert!(summary.contains("reranked=0"), "{summary}");
         assert_eq!(model.texts.load(Ordering::SeqCst), 40);
+    }
+
+    /// A second worker restores a committed checkpoint after the first claim
+    /// released its lease. The new claim retains the first page's write count.
+    #[tokio::test]
+    async fn a_reclaimed_embedding_finishes_the_tail_and_preserves_progress() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let page = usize::try_from(bookclerk_discover::EMBED_PAGE_WORKS).unwrap();
+        let names: Vec<_> = (0..=page).map(|i| format!("Volume {i}")).collect();
+        let titles: Vec<_> = names.iter().map(String::as_str).collect();
+        let (state, library) = daemon(&files, &titles, Some(&model)).await;
+        let AdmitJob::Created(id) = enqueue_discover_embed(&state, JobTrigger::Api)
+            .await
+            .unwrap()
+        else {
+            panic!("expected a fresh embedding job");
+        };
+        for owner in ["first", "replacement"] {
+            let pending = library.get_job(&id).await.unwrap().unwrap();
+            assert_eq!(pending.state, JobState::Pending);
+            if let Ok(wait) = (pending.run_after - Utc::now()).to_std() {
+                tokio::time::sleep(wait).await;
+            }
+            let job = library
+                .claim_job_by_id(&id, pending.lease_generation, owner, 300)
+                .await
+                .unwrap()
+                .unwrap();
+            let ctx = JobExecCtx {
+                fence: job.fence().unwrap(),
+                cancel: Arc::default(),
+                attempt_count: job.attempt_count,
+                dedup_key: job.dedup_key,
+                lease_expires_at: job.lease_expires_at,
+                checkpoint: job.payload.checkpoint.clone(),
+                invocation_sequence: job.payload.invocation_sequence.unwrap_or(1),
+                host: None,
+                host_bindings: None,
+            };
+            let detail = run_embed_slice(&state, &job.payload, Some(&ctx), Duration::ZERO)
+                .await
+                .unwrap();
+            if owner == "first" {
+                assert!(detail.starts_with(crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX));
+                assert_eq!(model.texts_embedded(), page);
+            } else {
+                assert_eq!(ctx.invocation_sequence, 2);
+                assert!(
+                    detail.contains(&format!("written={}", titles.len())),
+                    "{detail}"
+                );
+                assert_eq!(model.texts_embedded(), titles.len());
+            }
+        }
     }
 
     #[tokio::test]
