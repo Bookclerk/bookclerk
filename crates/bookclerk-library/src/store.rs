@@ -1855,10 +1855,18 @@ impl LibraryStore {
     ///
     /// Returns an error when the operation fails.
     pub async fn set_user_role(&self, id: i64, role: UserRole) -> Result<UserRecord> {
-        if let Some(atomic) = &self.atomic {
-            return atomic.set_user_role(id, role).await;
-        }
-        crate::db_atomic::set_user_role(&self.db, id, role).await
+        let user = match &self.atomic {
+            Some(atomic) => atomic.set_user_role(id, role).await?,
+            None => crate::db_atomic::set_user_role(&self.db, id, role).await?,
+        };
+        // A role decides whether a scope applies at all, so a change is a
+        // visibility change: a taste or feed built under the earlier role
+        // reads as stale and is not shown. The counter moves after the
+        // role is stored; a taste published in between was built under
+        // the earlier role and reads as stale from here on.
+        self.bump_taste_inputs(taste_inputs::TasteInputKey::Scope)
+            .await?;
+        Ok(user)
     }
 
     /// Sets user role inside an open transaction; demoting the last active owner fails.
@@ -5498,6 +5506,9 @@ impl LibraryStore {
         sources: &[NewTitleRequestSource],
     ) -> Result<TitleRequestRecord> {
         let now = now_str();
+        // Whether a snapshot's series, genres or synopsis changed: the text
+        // a wished work is embedded from when the work itself lacks them.
+        let mut text_changed = false;
         for src in sources {
             let decoded;
             let src = if src.needs_html_entity_decode() {
@@ -5523,8 +5534,14 @@ impl LibraryStore {
                 .await
                 .map_err(LibraryError::Orm)?;
             if let Some(model) = existing {
+                let before = (
+                    model.series.clone(),
+                    model.categories.clone(),
+                    model.description.clone(),
+                );
                 let am = merged_source_active(model, src, &now);
-                am.update(&self.db).await.map_err(LibraryError::Orm)?;
+                let stored = am.update(&self.db).await.map_err(LibraryError::Orm)?;
+                text_changed |= before != (stored.series, stored.categories, stored.description);
             } else {
                 let am = title_request_sources::ActiveModel {
                     id: NotSet,
@@ -5559,8 +5576,18 @@ impl LibraryStore {
                     created_at: Set(now.clone()),
                     updated_at: Set(now.clone()),
                 };
-                am.insert(&self.db).await.map_err(LibraryError::Orm)?;
+                let stored = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
+                text_changed |= stored.series.is_some()
+                    || stored.categories.is_some()
+                    || stored.description.is_some();
             }
+        }
+        if text_changed {
+            // What a wish knows of its book is part of what a taste is built
+            // from: one built before this reads as stale, and one being
+            // built is not published.
+            self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
+                .await?;
         }
         let mut row = self
             .get_title_request_by_id(title_request_id)
@@ -7318,6 +7345,7 @@ pub(crate) mod scan_state;
 pub(crate) mod storage_scan;
 pub(crate) mod taste_choices;
 pub(crate) mod taste_inputs;
+mod taste_request;
 pub(crate) mod taste_titles;
 pub(crate) mod user_title_state;
 pub(crate) mod vectors;
@@ -7360,6 +7388,10 @@ pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
 pub use taste_choices::{
     LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
     TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
+};
+pub use taste_request::{
+    parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
+    AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
 };
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
 pub use vectors::{NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_TEXT, VECTOR_KIND_WORK};

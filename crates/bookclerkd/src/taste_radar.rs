@@ -34,8 +34,8 @@ use bookclerk_discover::{
     embed_text, BookFit, EmbedFields, Evidence, ProfileAxis, ProfileMember, SemanticProfile,
 };
 use bookclerk_library::{
-    LibraryStore, TasteChoices, TasteImportance, VectorSpace, WorkPageQuery, WorkScope,
-    VECTOR_KIND_TEXT,
+    LibraryStore, RadarBook, RadarRequest, TasteChoices, TasteImportance, VectorSpace,
+    WorkPageQuery, WorkScope, VECTOR_KIND_TEXT,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -54,11 +54,6 @@ const ROUTE: &str = "POST /api/discover/taste/radar";
 /// sleeping model plugin first loads the model, which takes seconds on a
 /// small machine.
 const EMBED_DEADLINE: Duration = Duration::from_secs(15);
-
-/// Most bytes the fields of a store title may take together. Only the
-/// first 1,200 characters of a description are embedded; this keeps a
-/// request from carrying far more than that.
-const MAX_TITLE_BYTES: usize = 16 * 1024;
 
 /// Subjects whose profiles are kept with the titles of their works.
 const PROFILE_CACHE_ENTRIES: usize = 32;
@@ -94,30 +89,6 @@ pub(crate) enum RadarState {
     /// ranking of the caller's shelves replaces it. A book has no score
     /// meanwhile; it does not score zero.
     Rebuilding,
-}
-
-/// Body of `POST /api/discover/taste/radar`: a library work by id, or a
-/// store title by what is known of it.
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-pub(crate) struct RadarRequest {
-    /// The library work to place. When set, the other fields are not read.
-    #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
-    work_id: Option<String>,
-    /// Display title of a store title; required without `work_id`.
-    #[schema(example = "The Left Hand of Darkness")]
-    title: Option<String>,
-    /// Its authors, as one comma-separated line.
-    #[schema(example = "Ursula K. Le Guin")]
-    authors: Option<String>,
-    /// Its series names, as one comma-separated line.
-    #[schema(example = "Hainish Cycle")]
-    series: Option<String>,
-    /// Its genres or categories, as one line.
-    #[schema(example = "Science Fiction, Classics")]
-    genres: Option<String>,
-    /// Its synopsis; only the first 1,200 characters are read.
-    #[schema(example = "An envoy is sent to a planet of perpetual winter.")]
-    description: Option<String>,
 }
 
 /// One of the works on an axis.
@@ -443,44 +414,6 @@ fn weighing_key(choices: &TasteChoices) -> String {
         .map(|choice| format!("{}={}", choice.axis_id.as_str(), choice.importance.factor()))
         .collect::<Vec<_>>()
         .join(",")
-}
-
-/// Refuses a request that names neither a work nor a title, or whose
-/// title fields are too long.
-///
-/// # Errors
-///
-/// A 400 saying which.
-fn check(request: &RadarRequest) -> Result<(), Response> {
-    let bad_request = |message: String| {
-        (StatusCode::BAD_REQUEST, Json(ErrorMessage::new(message))).into_response()
-    };
-    let named =
-        |field: &Option<String>| field.as_deref().is_some_and(|text| !text.trim().is_empty());
-    if named(&request.work_id) {
-        return Ok(());
-    }
-    if !named(&request.title) {
-        return Err(bad_request(
-            "a radar needs a work_id or a title".to_string(),
-        ));
-    }
-    let bytes: usize = [
-        &request.title,
-        &request.authors,
-        &request.series,
-        &request.genres,
-        &request.description,
-    ]
-    .into_iter()
-    .map(|field| field.as_deref().map_or(0, str::len))
-    .sum();
-    if bytes > MAX_TITLE_BYTES {
-        return Err(bad_request(format!(
-            "a title's fields take at most {MAX_TITLE_BYTES} bytes together"
-        )));
-    }
-    Ok(())
 }
 
 /// The vector of the store title in `request` in `space`, the space of
@@ -836,13 +769,18 @@ pub(crate) async fn taste_radar(
     headers: HeaderMap,
     Json(request): Json<RadarRequest>,
 ) -> Result<Json<TasteRadar>, Response> {
-    check(&request)?;
+    // The same check the fuzz target drives (`parse_taste_radar_request`).
+    let work_id = match request.book().map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorMessage::new(err.to_string())),
+        )
+            .into_response()
+    })? {
+        RadarBook::Work(id) => Some(id),
+        RadarBook::Title(_) => None,
+    };
     let library = state.library_snapshot().await;
-    let work_id = request
-        .work_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
     let scope = caller_scope(&state, &library, &headers, ROUTE)
         .await
         .map_err(IntoResponse::into_response)?;
@@ -1903,7 +1841,7 @@ pub(crate) mod tests {
 
         let long = RadarRequest {
             title: Some("Dragon Flight".into()),
-            description: Some("x".repeat(MAX_TITLE_BYTES)),
+            description: Some("x".repeat(bookclerk_library::MAX_RADAR_TITLE_BYTES)),
             ..RadarRequest::default()
         };
         assert_eq!(

@@ -142,6 +142,38 @@ pub(crate) fn taste_input_bump(key: TasteInputKey<'_>) -> [TypedDbStatement; 2] 
     ]
 }
 
+/// [`taste_input_bump`] for a write that only sometimes changes what a
+/// taste is built from: the counter moves only while `condition` holds
+/// when the batch reaches these statements.
+///
+/// # Arguments
+///
+/// * `key` - The counter.
+/// * `condition` - A SQL condition over what the batch wrote before.
+/// * `binds` - The condition's binds, in order.
+#[must_use]
+pub(crate) fn taste_input_bump_when(
+    key: TasteInputKey<'_>,
+    condition: &str,
+    binds: Vec<DbValue>,
+) -> [TypedDbStatement; 2] {
+    let mut update = vec![batch::text(key.as_str())];
+    update.extend(binds);
+    [
+        batch::exec(
+            "INSERT OR IGNORE INTO discover_input_revisions (fence_key, revision) VALUES (?, 0)",
+            vec![batch::text(key.as_str())],
+        ),
+        batch::exec(
+            &format!(
+                "UPDATE discover_input_revisions SET revision = revision + 1 \
+                 WHERE fence_key = ? AND {condition}"
+            ),
+            update,
+        ),
+    ]
+}
+
 /// The condition, for a statement of an activation, that the decision
 /// counters of `subject_key` still read as `fence` has them, with its
 /// binds. A counter with no row reads 0.
@@ -334,6 +366,98 @@ mod tests {
                 (0, 1, 3, 1),
                 "{name}"
             );
+        }
+    }
+
+    /// The evidence and scope counters as they stand.
+    async fn decisions(store: &LibraryStore) -> (i64, i64) {
+        let fence = store
+            .taste_input_fence(&DiscoverSubject::Operator)
+            .await
+            .unwrap();
+        (fence.evidence, fence.scope)
+    }
+
+    /// A role decides whether a scope applies, so a role change is a
+    /// visibility change: tastes and feeds from before it read as stale.
+    #[tokio::test]
+    async fn a_role_change_moves_the_scope_revision_under_every_profile() {
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            store
+                .create_user(crate::UserRole::Owner, Some("Olive"), None)
+                .await
+                .unwrap();
+            let admin = store
+                .create_user(crate::UserRole::Administrator, Some("Ada"), None)
+                .await
+                .unwrap();
+            let (_, before) = decisions(&store).await;
+            let demoted = store
+                .set_user_role(admin.id, crate::UserRole::Member)
+                .await
+                .unwrap();
+            assert_eq!(demoted.role, crate::UserRole::Member, "{name}");
+            let (_, after) = decisions(&store).await;
+            assert_eq!(after, before + 1, "{name}");
+        }
+    }
+
+    /// What a store says a wished book is about is part of what a taste
+    /// is built from; a price is not.
+    #[tokio::test]
+    async fn a_wishs_store_text_moves_the_evidence_revision_under_every_profile() {
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let wish = store
+                .create_title_request(&crate::NewTitleRequest {
+                    uuid: None,
+                    identity_id: None,
+                    title: "Overlord".into(),
+                    authors: None,
+                    asin: Some("B0WISH0001".into()),
+                    isbn: None,
+                    notes: None,
+                    status: crate::RequestStatus::Open,
+                    resolved_edition_id: None,
+                    cover_url: None,
+                })
+                .await
+                .unwrap();
+            let source =
+                |description: Option<&str>, price: Option<i64>| crate::NewTitleRequestSource {
+                    source: "audible".into(),
+                    product_id: "B0WISH0001".into(),
+                    description: description.map(str::to_string),
+                    price_cents: price,
+                    ..Default::default()
+                };
+            let (start, _) = decisions(&store).await;
+            // A snapshot with nothing a text is made from.
+            store
+                .upsert_title_request_sources(wish.id, &[source(None, Some(999))])
+                .await
+                .unwrap();
+            assert_eq!(decisions(&store).await.0, start, "{name}: a price only");
+            store
+                .upsert_title_request_sources(
+                    wish.id,
+                    &[source(Some("The Normandy landings."), Some(999))],
+                )
+                .await
+                .unwrap();
+            assert_eq!(decisions(&store).await.0, start + 1, "{name}: a synopsis");
+            // The same synopsis again, at another price.
+            store
+                .upsert_title_request_sources(
+                    wish.id,
+                    &[source(Some("The Normandy landings."), Some(799))],
+                )
+                .await
+                .unwrap();
+            assert_eq!(decisions(&store).await.0, start + 1, "{name}: unchanged");
         }
     }
 }

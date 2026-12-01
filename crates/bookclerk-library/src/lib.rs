@@ -274,6 +274,10 @@ pub use store::{
     WishWork, ACQUIRED_KEYS_MAX_PAGE, ACQUIRE_WRITER, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,
     HOLDING_REMOVED, MAX_COPY_ATTEMPTS, MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
 };
+pub use store::{
+    parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
+    AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
+};
 pub use store::{CompletedRecovery, RecoveryCompletion, RecoveryRefusal, RECOVERY_NOTICE_INTERVAL};
 pub use store::{
     LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,

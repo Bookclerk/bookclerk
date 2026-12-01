@@ -285,7 +285,7 @@ pub struct TasteAxisChange {
 ///
 /// [`LibraryError::Invalid`] when nothing is left or it is longer than
 /// [`MAX_TASTE_AXIS_NAME_CHARS`].
-fn clean_name(name: &str) -> Result<String> {
+pub(super) fn clean_name(name: &str) -> Result<String> {
     let cleaned = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if cleaned.is_empty() {
         return Err(LibraryError::Invalid(

@@ -31,11 +31,11 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_discover::{Evidence, ProfileMember, SemanticProfile};
 use bookclerk_library::{
-    DiscoverSubject, JobTrigger, LibraryError, LibraryPrior, LibraryStore, TasteAxisChange,
-    TasteAxisId, TasteChoices, TasteImportance, TasteWorkId, WorkScope,
+    AxisChoiceBody, DiscoverSubject, JobTrigger, LibraryError, LibraryPrior, LibraryStore,
+    TasteAxisId, TasteChoices, TasteImportance, TasteSettingsBody, TasteWorkId, WorkScope,
 };
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
@@ -155,37 +155,6 @@ pub(crate) struct MyTaste {
     unplaced: usize,
     /// The works the caller left out, by title.
     excluded: Vec<TasteWork>,
-}
-
-/// Body of `PATCH /api/discover/taste/axes/{axis_id}`: each field left
-/// out stays as it is.
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AxisChoiceBody {
-    /// The caller's name for the axis, at most 60 characters; `null`
-    /// gives back the profile's name.
-    #[serde(default, deserialize_with = "present")]
-    #[schema(value_type = Option<String>, example = "Cosy mysteries")]
-    name: Option<Option<String>>,
-    /// How much the axis should count.
-    importance: Option<TasteImportance>,
-}
-
-/// Body of `PATCH /api/discover/taste`.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TasteSettingsBody {
-    /// Whether the library's shelves may stand in while the caller has few
-    /// books of their own.
-    library_prior: LibraryPrior,
-}
-
-/// Reads a field that is present, `null` included, as `Some`.
-fn present<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Some(Option::<String>::deserialize(deserializer)?))
 }
 
 /// The caller's subject and the scope their library reads are made in.
@@ -521,7 +490,7 @@ pub(crate) async fn patch_my_taste(
     let library = state.library_snapshot().await;
     let caller = caller(&state, &library, &headers).await?;
     if library
-        .set_taste_library_prior(&caller.subject, body.library_prior)
+        .set_taste_library_prior(&caller.subject, body.library_prior())
         .await
         .map_err(|err| failed(&err))?
     {
@@ -563,6 +532,8 @@ pub(crate) async fn patch_taste_axis(
             .into_response()
     };
     let axis_id = TasteAxisId::parse(&axis_id).ok_or_else(not_found)?;
+    // The same check the fuzz target drives (`parse_taste_axis_request`).
+    let change = body.validate().map_err(|err| refused(&err))?;
     let library = state.library_snapshot().await;
     let caller = caller(&state, &library, &headers).await?;
     let current: Vec<TasteAxisId> = bookclerk_discover::stored_profile(&library, &caller.subject)
@@ -588,15 +559,7 @@ pub(crate) async fn patch_taste_axis(
         return Err(not_found());
     }
     library
-        .set_taste_axis_choice(
-            &caller.subject,
-            &axis_id,
-            TasteAxisChange {
-                name: body.name,
-                importance: body.importance,
-            },
-            &current,
-        )
+        .set_taste_axis_choice(&caller.subject, &axis_id, change, &current)
         .await
         .map_err(|err| refused(&err))?;
     Ok(Json(my_taste(&state, &library, &caller).await?))

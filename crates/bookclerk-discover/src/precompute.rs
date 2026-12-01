@@ -597,19 +597,57 @@ pub async fn load_subject_taste(
         Some(scope) => {
             // A wished work is asked about too: a wish for a book the
             // person may not see shapes nothing either.
+            let wished: std::collections::BTreeSet<String> = open_wishes
+                .iter()
+                .filter(|wish| !wish.work_id.is_empty())
+                .map(|wish| wish.work_id.clone())
+                .collect();
             let ids = household
                 .iter()
                 .map(|book| book.work_id.clone())
-                .chain(
-                    open_wishes
-                        .iter()
-                        .filter(|wish| !wish.work_id.is_empty())
-                        .map(|wish| wish.work_id.clone()),
-                )
+                .chain(wished.iter().cloned())
                 .collect::<std::collections::BTreeSet<String>>()
                 .into_iter()
                 .collect();
-            library.works_hidden_by(scope, ids).await?
+            let mut hidden = library.works_hidden_by(scope, ids).await?;
+            // A work nobody holds has no row for the scope to judge, so
+            // it comes back hidden. A wish for one is the person's own
+            // words and stays theirs, unless it names by ASIN or ISBN a
+            // book the library holds as another work and the scope
+            // hides: that wish shapes nothing, as one for the held work
+            // itself shapes nothing.
+            let unjudged: Vec<String> = wished
+                .into_iter()
+                .filter(|id| hidden.contains(id))
+                .collect();
+            if !unjudged.is_empty() {
+                let held = library.held_works(&unjudged).await?;
+                let hidden_books: Vec<TasteTitle> = household
+                    .iter()
+                    .filter(|book| hidden.contains(&book.work_id))
+                    .cloned()
+                    .collect();
+                let (asins, isbns, _) = crate::recommend::owned_identity_sets(&hidden_books);
+                let names_hidden_book = |wish: &bookclerk_library::TitleRequestRecord| {
+                    wish.asin
+                        .as_deref()
+                        .is_some_and(|asin| asins.contains(&asin.to_ascii_uppercase()))
+                        || wish.isbn.as_deref().is_some_and(|isbn| {
+                            isbns.contains(&bookclerk_enrich::canonicalize_isbn(isbn))
+                        })
+                };
+                let kept: HashSet<&str> = open_wishes
+                    .iter()
+                    .filter(|wish| names_hidden_book(wish))
+                    .map(|wish| wish.work_id.as_str())
+                    .collect();
+                for id in &unjudged {
+                    if !held.contains(id) && !kept.contains(id.as_str()) {
+                        hidden.remove(id);
+                    }
+                }
+            }
+            hidden
         }
         None => HashSet::new(),
     };
@@ -3379,6 +3417,36 @@ mod tests {
         .unwrap();
         let (_, scoped) = Reach::of(&library, &subject).await;
         assert!(!scoped.has(&grim.work_id, "Grim Book"));
+    }
+
+    /// A scope cannot judge a book nobody holds, so a scoped patron's
+    /// wish for one still shapes their taste.
+    #[tokio::test]
+    async fn a_scoped_patrons_wish_for_an_unheld_work_shapes_their_taste() {
+        use bookclerk_library::control_plane::{
+            set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+        };
+        let (library, alice) = two_member_library().await;
+        let ana = alice.user_id.unwrap();
+        let subject = DiscoverSubject::User(ana);
+        let far = wish_of(&library, alice.id, "Far Book", "9780000000004").await;
+        assert!(!far.work_id.is_empty(), "the wish names a work");
+        set_patron_scope(
+            &library,
+            ana,
+            Some(PatronScope {
+                rules: vec![ScopeRule {
+                    field: ScopeField::Genre,
+                    value: "Horror".into(),
+                    effect: RuleEffect::Exclude,
+                }],
+                explicit: Default::default(),
+            }),
+        )
+        .await
+        .unwrap();
+        let (_, scoped) = Reach::of(&library, &subject).await;
+        assert!(scoped.has(&far.work_id, "Far Book"));
     }
 
     /// A work a member left out is no seed, and with the library's books

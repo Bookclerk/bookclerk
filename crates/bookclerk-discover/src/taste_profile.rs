@@ -859,10 +859,10 @@ impl SemanticProfile {
                     })
                     .map_or("", |(member, _)| member.work_id.as_str());
                 let mut id = axis_id(middle, 0);
-                let mut salt = 0_u32;
+                let mut nth = 0_u32;
                 while taken.contains(&id) {
-                    salt += 1;
-                    id = axis_id(middle, salt);
+                    nth += 1;
+                    id = axis_id(middle, nth);
                 }
                 taken.push(id.clone());
                 let mut members: Vec<ProfileMember> = group
@@ -1068,11 +1068,11 @@ impl SemanticProfile {
                 axis.id.clone_from(id);
                 continue;
             }
-            let mut salt = 0_u32;
+            let mut nth = 0_u32;
             let own = axis.id.clone();
             while taken.contains(&axis.id) {
-                salt += 1;
-                axis.id = axis_id(&own, salt);
+                nth += 1;
+                axis.id = axis_id(&own, nth);
             }
             taken.push(axis.id.clone());
         }
@@ -1465,12 +1465,13 @@ fn best_matching(likeness: &[Vec<f64>]) -> Vec<(usize, usize)> {
     best.1
 }
 
-/// The id of the axis whose middle work is `work_id`; `salt` tells apart
-/// two axes of one profile that would share it.
-fn axis_id(work_id: &str, salt: u32) -> String {
+/// The id of the axis whose middle work is `work_id`; `nth` tells apart
+/// two axes of one profile that would share it (0 for the first). The
+/// digest only shortens the id; nothing secret goes in or comes out.
+fn axis_id(work_id: &str, nth: u32) -> String {
     let mut digest = Sha256::new();
     digest.update(work_id.as_bytes());
-    digest.update(salt.to_le_bytes());
+    digest.update(nth.to_le_bytes());
     let mut hex = hex::encode(digest.finalize());
     hex.truncate(10);
     format!("ax_{hex}")

@@ -745,7 +745,10 @@ in and the library's taste as a whole. A hidden work so shapes no
 centroid, name, count or score. The scope is read against the library's
 page index; until that is built a scoped patron's taste has no library
 books (nothing is assumed visible), and a scope that cannot be read
-builds no taste. The operator has no scope.
+builds no taste. The operator has no scope. A work nobody holds has no
+row for a scope to judge, so a patron's own wish for one still counts.
+A wish for a held work their scope hides does not, nor does a wish
+that names such a book by ASIN or ISBN.
 
 **Grouping.** The 400 heaviest seed works with a vector are grouped, with
 nothing left to chance, so the same taste gives the same axes:
@@ -1043,8 +1046,8 @@ reads and moves the same rows.
 | Revision | Moves with | Checked |
 | --- | --- | --- |
 | The subject's (`user:7`) | A work left out or taken back, the library setting, an axis renamed or weighed, the choices reset or forgotten | In the activating statement, when a feed is stored, and on each read |
-| `*scope` | A patron's visibility rules or a membership | The same |
-| `*evidence` | A finish, a rating, a tag, a wish, listening, a store account linked or unlinked | The same |
+| `*scope` | A patron's visibility rules, a membership or a role change | The same |
+| `*evidence` | A finish (marked by hand or by the player reaching the end), a rating, a tag, a wish, a change to the series, genres or synopsis a store gave for a wish, listening, a store account linked or unlinked | The same |
 | `library` | Holdings, editions and scans (the live topic) | By readers of the taste |
 | `*catalog` | A work vector stored or made again, an edition's metadata filled in | By readers of the taste |
 
@@ -1063,10 +1066,11 @@ the next ranking, and its digest is compared again at step 2.
 
 > [!NOTE]
 > A write made as one batch moves its revision in that batch: taste
-> choices, a person's state on a book, a store account's sign-in and a
-> patron scope. A write that is a single statement on the store
-> connection (a listening batch, a wish, an account link, a work vector,
-> a metadata fill) moves it right after it commits. A build between the
+> choices, a person's state on a book, a finish the player reports, a
+> store account's sign-in and a patron scope. A write that is a single
+> statement on the store connection or a named operation (a listening
+> batch, a wish and its store details, an account link, a role change,
+> a work vector, a metadata fill) moves it right after it commits. A build between the
 > two can publish a taste from before the write; the revision then marks
 > it as such and the next ranking builds it again. A scan's own writes
 > move the `library` revision when its job ends.
