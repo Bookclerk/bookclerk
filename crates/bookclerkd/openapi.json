@@ -48723,7 +48723,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Totals over the items the patron may see (runtimes over the first 20000).",
+            "description": "Totals over the items the patron may see.",
             "content": {
               "application/json": {
                 "schema": {
