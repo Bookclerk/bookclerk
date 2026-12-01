@@ -2700,6 +2700,32 @@ mod tests {
     use super::*;
     use bookclerk_library::{LibraryStore, NewBook};
 
+    /// Each take refusal answers the branch with its own stable reason,
+    /// the ones `docs/server/branches.md` and the commit's 422 name.
+    #[test]
+    fn each_take_refusal_has_its_own_reason() {
+        let reasons = [
+            TakeRefused::UnknownTitle,
+            TakeRefused::NoDestination,
+            TakeRefused::NotTaken,
+            TakeRefused::Failed,
+            TakeRefused::EditionAcquired,
+            TakeRefused::FenceLost,
+        ]
+        .map(TakeRefused::reason);
+        assert_eq!(
+            reasons,
+            [
+                "unknown_title",
+                "no_destination",
+                "copy_not_taken",
+                "take_failed",
+                "edition_acquired",
+                "fence_lost",
+            ]
+        );
+    }
+
     /// A paced run sorts pending audio first, missing PDFs of acquired
     /// titles next and earlier failures last, keeping each group's order.
     #[test]

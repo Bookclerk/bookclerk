@@ -5333,6 +5333,21 @@ async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
     assert!(session.files.iter().all(|file| file.copies.is_empty()));
 
     assert!(record_upload_file(&w.store, &second, 0).await.unwrap());
+    // A take that wrote its copy and then failed records the download
+    // without committing, once however often, and an unknown offer
+    // records nothing.
+    record_offer_download(&w.store, "no-such-offer")
+        .await
+        .unwrap();
+    assert_eq!(ledger_len(&w.store, "riley-acct").await, 0);
+    for _ in 0..2 {
+        record_offer_download(&w.store, &second).await.unwrap();
+    }
+    assert_eq!(ledger_len(&w.store, "riley-acct").await, 1);
+    assert_eq!(
+        load_upload(&w.store, &second).await.unwrap().unwrap().state,
+        "open"
+    );
     assert_eq!(
         commit_upload(&w.store, &second, None, SETTINGS.limits)
             .await

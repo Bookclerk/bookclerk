@@ -2533,12 +2533,14 @@ mod results_and_uploads {
         let (_handle, _stop) = start(&world, guests.clone()).await;
         // A take re-reads its offer once it holds the work lock: an offer
         // that is no longer open (superseded while it waited) takes nothing.
-        let take_unknown = || async {
+        let world_ref = &world;
+        let take_unknown = move |holding_id: String| async move {
+            let world = world_ref;
             crate::jobs::take_offered_copy(
                 &world.state,
                 &world.owner,
                 "no-such-upload",
-                &book.holding_id,
+                &holding_id,
                 "no-such-job",
                 Arc::new(crate::node_api::offers::StagedCopies::empty(
                     world
@@ -2552,7 +2554,21 @@ mod results_and_uploads {
             .await
             .map(|_| ())
         };
-        assert_eq!(take_unknown().await.unwrap_err().reason(), "copy_not_taken");
+        assert_eq!(
+            take_unknown(book.holding_id.clone())
+                .await
+                .unwrap_err()
+                .reason(),
+            "copy_not_taken"
+        );
+        // A take for a title the library does not hold takes nothing.
+        assert_eq!(
+            take_unknown("no-such-holding".into())
+                .await
+                .unwrap_err()
+                .reason(),
+            "unknown_title"
+        );
 
         let job_id = enqueue_acquire_with_attempts(&world.owner, 1).await;
         eventually("the host acquire to end", || async {
@@ -2601,7 +2617,10 @@ mod results_and_uploads {
         // A take that starts after an earlier one acquired the title (that
         // of a superseded offer, say) does not write the copy again.
         assert_eq!(
-            take_unknown().await.unwrap_err().reason(),
+            take_unknown(book.holding_id.clone())
+                .await
+                .unwrap_err()
+                .reason(),
             "edition_acquired"
         );
     }
