@@ -71,8 +71,8 @@ runs:
         if [ -n "$IMAGE" ]; then
           target="image-$(printf '%s' "$IMAGE" | sha256sum | cut -c1-12)"
         else
-          . /etc/os-release
-          target="${ID}-${VERSION_CODENAME}-$(dpkg --print-architecture)"
+          # In a subshell: os-release sets NAME too.
+          target="$(. /etc/os-release && printf '%s-%s' "$ID" "$VERSION_CODENAME")-$(dpkg --print-architecture)"
         fi
         prefix="apt-debs-${NAME}-${target}-${set_hash}-"
         {

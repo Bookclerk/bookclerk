@@ -35,14 +35,30 @@ dir="${1:?usage: install-debs.sh <dir> [package...]}"
 shift
 required=("$@")
 
+# Whether a package, or an installed package that provides it (apt installs
+# libfuse2t64 for `libfuse2`), is installed.
+is_installed() {
+  case "$(dpkg-query -W -f '${db:Status-Abbrev}' "$1" 2>/dev/null || true)" in
+    "ii "*) return 0 ;;
+  esac
+  dpkg-query -W -f '${db:Status-Abbrev}\t${Provides}\n' 2>/dev/null \
+    | awk -F '\t' -v want="$1" '
+        $1 ~ /^ii/ {
+          n = split($2, provides, /, */)
+          for (i = 1; i <= n; i++) {
+            sub(/ .*/, "", provides[i])
+            sub(/:.*/, "", provides[i])
+            if (provides[i] == want) { found = 1 }
+          }
+        }
+        END { exit !found }'
+}
+
 # Fails unless every package named after the directory is installed.
 check_required() {
   local package missing=()
   for package in ${required[@]+"${required[@]}"}; do
-    case "$(dpkg-query -W -f '${db:Status-Abbrev}' "$package" 2>/dev/null || true)" in
-      "ii "*) ;;
-      *) missing+=("$package") ;;
-    esac
+    is_installed "$package" || missing+=("$package")
   done
   if [ "${#missing[@]}" -gt 0 ]; then
     echo "install-debs: ${dir} does not provide ${missing[*]}" >&2
