@@ -1035,7 +1035,12 @@ One `cpu.max` core means one media worker.
 
 #### Calibrating latency
 
-From the same checkout, set up a dedicated seed directory and build the
+Run **Small-VPS calibration** from GitHub Actions, or apply the
+`calibrate-envelope` label to an in-repository PR with an account that can
+write to the repository. The job builds the release platform and seed once
+and uploads three pairs in the `envelope-calibration` artifact.
+
+To run it locally, set up a dedicated seed directory and build the
 release binaries once. The seed replaces the database and objects in that
 directory.
 
