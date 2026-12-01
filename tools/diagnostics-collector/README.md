@@ -17,6 +17,8 @@ fallback).
 | `GET` | `/lookup` | anyone | none (the form page; no script) |
 | `POST` | `/lookup`, `/lookup/delete` | a report's sender | the report's access code in the body (see [Access codes](../../docs/server/diagnostics.md#access-codes)) |
 | `POST` | `/checkin` | Bookclerk clients that share usage | none (strict body, daily cap; see [Share usage](../../docs/server/diagnostics.md#share-usage)) |
+| `GET` | `/report?queue=1[&unfiled=1]` | GitHub Action, bounded pending reports | `Authorization: Bearer <REPORT_API_KEY>` |
+| `POST` | `/report/cursor?queue=1` | GitHub Action, acknowledges the completed batch | `Authorization: Bearer <REPORT_API_KEY>` |
 | `GET` | `/report?since=<ms>&after=<name>[&unfiled=1]` | GitHub Action | `Authorization: Bearer <REPORT_API_KEY>` |
 | `POST` | `/triage` | GitHub Action | `Authorization: Bearer <REPORT_API_KEY>` |
 | `POST` | `/issues/attach` | GitHub Action | `Authorization: Bearer <REPORT_API_KEY>` |

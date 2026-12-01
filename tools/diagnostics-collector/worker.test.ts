@@ -7,9 +7,11 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "vitest";
 import type { Env } from "./env.ts";
 import { createD1 } from "./test-support/d1.ts";
+import { enqueue, PENDING_BATCH } from "./ingest-queue.ts";
 import { MAX_SUBMIT_BYTES } from "./submit.ts";
 import worker, {
   UpstreamError,
+  reconcileQueue,
   type CursorAnswer,
   type ErrorAnswer,
   type ReportAnswer,
@@ -555,6 +557,99 @@ describe("GET /report?unfiled=1 against closed issues", () => {
       (await pull(next)).reports.map((r) => r.regression_of?.issue),
       [412],
     );
+  });
+});
+
+describe("queued ingestion", () => {
+  it("resumes reconciliation by bucket name and admits the same file once", async () => {
+    const db = createD1();
+    const starts: unknown[] = [];
+    const nextName = "diagnostics/2.0.0/page2";
+    const file = {
+      fileName: `diagnostics/2.0.0/${crypto.randomUUID()}.json`,
+      fileId: "existing-id",
+      action: "upload",
+      contentLength: 100,
+      uploadTimestamp: Date.now(),
+    };
+    globalThis.fetch = async (input, init) => {
+      if (String(input).includes("b2_authorize_account"))
+        return Response.json({ apiUrl: "https://b2.test", authorizationToken: "t" });
+      assert.ok(String(input).includes("b2_list_file_names"));
+      const request = JSON.parse(String(init?.body));
+      starts.push(request.startFileName ?? null);
+      assert.equal(request.maxFileCount, 100);
+      return Response.json({
+        files: [file],
+        nextFileName: request.startFileName ? null : nextName,
+      });
+    };
+    const env = { ...ENV, DASHBOARD_DB: db };
+    await reconcileQueue(env, db);
+    await reconcileQueue(env, db);
+    assert.deepEqual(starts, [null, nextName]);
+    assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM ingest_queue").first("n"), 1);
+  });
+
+  it("reads a bounded admission page, retries it until acknowledged, and never lists B2", async () => {
+    const db = createD1();
+    const env = { ...ENV, DASHBOARD_DB: db };
+    const entries = Array.from({ length: PENDING_BATCH + 1 }, (_, i) => ({
+      fileName: `diagnostics/1.0.0/${crypto.randomUUID()}.json`,
+      fileId: `exact-${i}`,
+      uploadTimestamp: Date.now() - i,
+      contentLength: 10,
+    }));
+    await enqueue(db, entries).run();
+    let downloads = 0;
+    stubFetch({
+      b2_authorize_account: () =>
+        Response.json({
+          apiUrl: "https://b2.test",
+          downloadUrl: "https://d.test",
+          authorizationToken: "t",
+        }),
+      b2_download_file_by_id: () => {
+        downloads++;
+        return Response.json({ report_id: "test" });
+      },
+    });
+    const headers = { authorization: `Bearer ${KEY}` };
+    const pull = async (): Promise<ReportAnswer> => {
+      const res = await worker.fetch(
+        new Request("https://collector.test/report?queue=1&unfiled=1&baseline_version=", {
+          headers,
+        }),
+        env,
+        CTX,
+      );
+      assert.equal(res.status, 200);
+      return res.json<ReportAnswer>();
+    };
+    const first = await pull();
+    assert.equal(first.count, PENDING_BATCH);
+    assert.equal(first.examined, PENDING_BATCH);
+    assert.equal(first.truncated, true);
+    assert.equal(first.reports[0]?.file_id, "exact-0");
+    assert.ok(first.queue_through);
+    assert.equal((await pull()).queue_through, first.queue_through);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ack = await worker.fetch(
+        new Request("https://collector.test/report/cursor?queue=1", {
+          headers,
+          method: "POST",
+          body: JSON.stringify({ since: first.queue_through }),
+        }),
+        env,
+        CTX,
+      );
+      assert.equal(ack.status, 200);
+    }
+    const last = await pull();
+    assert.equal(last.count, 1);
+    assert.equal(last.truncated, false);
+    assert.equal(last.reports[0]?.file_id, `exact-${PENDING_BATCH}`);
+    assert.equal(downloads, PENDING_BATCH * 2 + 1);
   });
 });
 

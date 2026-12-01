@@ -19,7 +19,8 @@ TRIAGE_DAILY_NEURONS = "2000"
 # cannot spend the D1 write allowance (100,000 rows a day on the free plan).
 # Each indexed report writes six rows, and its access code two more (the
 # code and its own daily count, capped at the same number; report-access.ts),
-# so this spends at most 80,000.
+# so dashboard indexing and access codes spend at most 80,000. Ingest
+# admissions and acknowledgements have separate D1 costs.
 DASHBOARD_INDEX_DAILY_ROWS = "10000"
 # Most usage check-ins /checkin stores per UTC day, for the same reason.
 # Each writes four rows, so this spends at most 20,000.

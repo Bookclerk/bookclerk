@@ -84,23 +84,6 @@ jobs:
           echo "Using collector URL: $BASE"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve cursor
-        id: cursor
-        env:
-          FORCE: ${{ inputs.force_full }}
-        run: |
-          set -euo pipefail
-          # The collector stores the cursor (POST /report/cursor below), so a
-          # run starts where the last one ended. Forced runs pull from epoch;
-          # the stored cursor never moves backwards.
-          if [ "${FORCE:-false}" = "true" ]; then
-            echo "query=since=0" >> "$GITHUB_OUTPUT"
-            echo "Pulling from epoch (force_full)"
-          else
-            echo "query=cursor=stored" >> "$GITHUB_OUTPUT"
-            echo "Pulling from the collector's stored cursor"
-          fi
-
       - name: Resolve release baseline
         id: baseline
         env:
@@ -126,29 +109,30 @@ jobs:
           echo "Release baseline: ${TAG:-(none, all versions)}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Pull /report
+      - name: Drain pending reports
+        if: inputs.force_full != true
+        env:
+          COLLECTOR_BASE_URL: ${{ steps.collector.outputs.base }}
+          REPORT_API_KEY: ${{ secrets.DIAGNOSTICS_REPORT_API_KEY }}
+          BASELINE_TAG: ${{ steps.baseline.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/diagnostics-collector/scripts/drain-pending.sh
+
+      - name: Pull /report from epoch
+        if: inputs.force_full == true
         id: pull
         env:
           BASE: ${{ steps.collector.outputs.base }}
           KEY: ${{ secrets.DIAGNOSTICS_REPORT_API_KEY }}
-          CURSOR_QUERY: ${{ steps.cursor.outputs.query }}
           BASELINE_TAG: ${{ steps.baseline.outputs.tag }}
-          FORCE: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/diagnostics-batch
-          # unfiled=1 has the collector pass over reports an issue already
-          # lists, so a re-pull (a forced run, or a failed filing retried)
-          # cannot file them again.
-          UNFILED_Q="&unfiled=1"
-          if [ "${FORCE:-false}" = "true" ]; then
-            UNFILED_Q=""
-          fi
           # The key goes in a header read from stdin, never on argv.
           HTTP=$(printf 'header = "Authorization: Bearer %s"\n' "$KEY" \
             | curl -sS --config - -o /tmp/diagnostics-batch/report.json -w "%{http_code}" \
             -H "Accept: application/json" \
-            "${BASE}/report?${CURSOR_QUERY}${UNFILED_Q}&baseline_version=${BASELINE_TAG}")
+            "${BASE}/report?since=0&baseline_version=${BASELINE_TAG}")
           if [ "$HTTP" != "200" ]; then
             echo "::error::Worker /report returned HTTP $HTTP"
             head -c 2000 /tmp/diagnostics-batch/report.json || true
@@ -172,7 +156,7 @@ jobs:
 
       - name: Triage and file issues
         id: triage
-        if: steps.pull.outputs.count != '0'
+        if: steps.pull.outcome == 'success' && steps.pull.outputs.count != '0'
         env:
           COLLECTOR_BASE_URL: ${{ steps.collector.outputs.base }}
           REPORT_API_KEY: ${{ secrets.DIAGNOSTICS_REPORT_API_KEY }}

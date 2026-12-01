@@ -783,7 +783,9 @@ Because `/submit` is open, indexing stops at `DASHBOARD_INDEX_DAILY_ROWS`
 reports a UTC day. The default is 10,000. Each report writes six D1 rows,
 and its access code two more (the code and its own daily count, capped at
 the same number), so that is at most 80,000 of D1's 100,000 free daily row
-writes. A report past the cap is still stored.
+writes for the dashboard and access codes. The ingest queue adds its own D1
+admission and acknowledgement writes even above that dashboard cap. A
+queue write failure leaves the B2 object recoverable by reconciliation.
 
 `/checkin` is open too, so it stores at most `CHECKIN_DAILY_ROWS` check-ins
 a UTC day (default 5,000) and answers 429 past that. Each writes four
@@ -1102,16 +1104,22 @@ inside Workers Free's daily allowance, because indexing is capped (above).
 
 ## Ingest cursor
 
-The collector keeps `diagnostics-ingest`'s place in the stored reports in
-its D1 database.
+With D1 bound, the collector records each accepted submission's B2 file ID
+and object name in its ingest queue before returning 201. The daily run pulls
+up to ten batches of 25, downloading by file ID. Each batch is acknowledged
+only after filing succeeds. A retry picks up unacknowledged admissions in
+insertion order, including reports recovered with older upload timestamps.
+The run logs rows examined, reports delivered and oldest pending age.
 
-1. The run pulls with `GET /report?cursor=stored`.
-2. Once every report in the batch is filed, it stores where the pull
-   ended with `POST /report/cursor` (with the same key as `/report`). So a
-   failed filing is retried by the next run.
+The half-hourly cron reconciles one page of 100 bucket names and checkpoints
+the next name in D1. This recovers pre-upgrade reports beyond the legacy
+cursor and uploads interrupted before queue admission. Receipts prevent
+repeat admissions and expire with the 180-day report retention. Sender
+deletion removes a queued report from pending work.
 
-A stored cursor only moves forward. A `force_full` run pulls from the
-start (`since=0`) and leaves the stored cursor where it was.
+Manual pulls with `since`/`after` or `cursor=stored` retain timestamp
+pagination. A `force_full` run uses that path from epoch. Apply the D1
+migrations and deploy the collector before running the updated ingest workflow.
 
 ## Version filter on ingest
 
