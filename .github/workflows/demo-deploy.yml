@@ -120,6 +120,7 @@ jobs:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
+          echo "started=$(date -u +%s)" >> "$GITHUB_OUTPUT"
           if [ -z "$CF_TOKEN" ] || [ -z "$CF_ACCOUNT" ]; then
             echo "::notice::No demo deploy: set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (see the workflow header)"
             echo "ready=false" >> "$GITHUB_OUTPUT"
@@ -193,11 +194,9 @@ jobs:
               live=$(python3 scripts/demo_image.py live <<<"$body")
             fi
           fi
-          # Whether a run in the last 12 hours already baked a fresh seed: a
-          # push (which builds its image), an after-publish deploy (which
-          # deploys the image that publish just built) or a refresh. A
-          # release run does not count, since it can deploy an image built
-          # days earlier.
+          # Count deploys that both passed smoke checks and actually baked a
+          # seed or adopted the image just built by the nightly. A Worker-only
+          # deploy can reuse a much older seed.
           seed_is_fresh() {
             local since runs run
             since=$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)
@@ -206,7 +205,9 @@ jobs:
               --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_run" or (.event == "workflow_dispatch" and .display_title == "Refresh demo seed")) | .id' \
               2>/dev/null || true)
             for run in $runs; do
-              if checked "$run"; then return 0; fi
+              if checked "$run" && gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
+                --jq 'any(.jobs[].steps[]?; .name == "Record fresh demo seed" and .conclusion == "success")' \
+                | grep -qx true; then return 0; fi
             done
             return 1
           }
@@ -604,6 +605,32 @@ jobs:
             echo "::error::$URL/api/status without a session answered $status, expected 401"
             exit 1
           fi
+
+      # A successful marker is also how the next nightly knows that this
+      # deployment refreshed the seed, even when the Worker SHA changed.
+      - name: Record fresh demo seed
+        if: >-
+          steps.gate.outputs.deploy == 'true' &&
+          (steps.gate.outputs.refresh == 'true' || steps.gate.outputs.image == '' ||
+           github.event_name == 'workflow_run')
+        run: echo "Published a freshly built or refreshed seed." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report demo build and deployment time
+        if: always() && steps.gate.outputs.deploy == 'true'
+        env:
+          STARTED: ${{ steps.secrets.outputs.started }}
+          IMAGE: ${{ steps.gate.outputs.image }}
+          REFRESH: ${{ steps.gate.outputs.refresh }}
+          DEPLOY_RESULT: ${{ steps.deploy.outcome }}
+        run: |
+          set -euo pipefail
+          runtime=reused
+          seed=reused
+          if [ -z "$IMAGE" ]; then runtime=built; seed=built; fi
+          if [ "$REFRESH" = true ]; then seed=refreshed; fi
+          elapsed=$(( $(date -u +%s) - STARTED ))
+          printf 'Worker deployment: %s. Runtime: %s. Seed: %s. Elapsed runner time: %dm %ds.\n' \
+            "$DEPLOY_RESULT" "$runtime" "$seed" "$((elapsed / 60))" "$((elapsed % 60))" >> "$GITHUB_STEP_SUMMARY"
 
       # Only the workers.dev URL needs storing; DOMAIN readers derive theirs.
       - name: Check whether the demo URL variable needs writing
