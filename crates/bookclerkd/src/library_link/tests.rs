@@ -2305,12 +2305,148 @@ mod results_and_uploads {
         }
     }
 
+    /// A copy offer lists the primary destination's files as the scratch
+    /// acquire recorded them: the primary audio first, numbered 1, with its
+    /// probe, then the edition's other files without a track; nothing when
+    /// the destination records no primary audio.
+    #[tokio::test]
+    async fn an_offer_lists_the_primary_destinations_recorded_files() {
+        let world = linked().await;
+        let book = world
+            .owner
+            .scope(PLUGIN, "test")
+            .upsert_book(&owner_book("riley-acct", "t1"))
+            .await
+            .unwrap();
+        let title = world
+            .owner
+            .acquire_title_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let owner = world
+            .owner
+            .file_owner_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let key = "Author/Title t1/Title t1.m4b";
+        let cover = "Author/Title t1/Title t1.jpg";
+        assert!(super::super::host_jobs::outbox_copy(
+            &world.owner,
+            &title.edition_id,
+            "local",
+            key
+        )
+        .await
+        .unwrap()
+        .is_empty());
+        for (file, role) in [
+            (key, bookclerk_library::FileRole::Audio),
+            (cover, bookclerk_library::FileRole::Cover),
+        ] {
+            assert!(world
+                .owner
+                .record_edition_file("local", file, &owner, role)
+                .await
+                .unwrap());
+        }
+        assert!(world
+            .owner
+            .set_edition_file_probe(
+                "local",
+                key,
+                &owner,
+                &bookclerk_library::FileProbe {
+                    content_type: "audio/mp4".into(),
+                    bitrate_kbps: Some(64),
+                    lossless: false,
+                    source_store: Some("audible".into()),
+                },
+            )
+            .await
+            .unwrap());
+        let copy =
+            super::super::host_jobs::outbox_copy(&world.owner, &title.edition_id, "local", key)
+                .await
+                .unwrap();
+        let listed: Vec<_> = copy
+            .iter()
+            .map(|part| (part.key.as_str(), part.file.role, part.file.track))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (key, bookclerk_node_proto::CopyRole::Audio, Some(1)),
+                (cover, bookclerk_node_proto::CopyRole::Cover, None),
+            ]
+        );
+        assert_eq!(
+            copy[0]
+                .file
+                .probe
+                .as_ref()
+                .and_then(|probe| probe.bitrate_kbps),
+            Some(64)
+        );
+        assert!(copy[1].file.probe.is_none());
+    }
+
+    /// The library takes a host's offered copy through its own acquire: the
+    /// title is acquired under the key the library's own naming gives it,
+    /// its file is on the library's destination with what the host sent,
+    /// the job completes with its closing upload, and nothing stays aside.
+    #[tokio::test]
+    async fn the_library_takes_an_offered_copy_through_its_own_acquire() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let world = linked().await;
+        let owner_out = tempfile::tempdir().unwrap();
+        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
+        let book = world
+            .owner
+            .scope(PLUGIN, "test")
+            .upsert_book(&owner_book("riley-acct", "t1"))
+            .await
+            .unwrap();
+        let guests = StubGuests {
+            payload: Arc::new(bookclerk_tags::fixtures::tagged_m4b()),
+            offer_copy: true,
+            work: world.host_files.path().join("library-work"),
+            ..StubGuests::default()
+        };
+        let (_handle, _stop) = start(&world, guests.clone()).await;
+
+        let job_id = enqueue_acquire_with_attempts(&world.owner, 1).await;
+        eventually("the host acquire to end", || async {
+            matches!(
+                job(&world.owner, &job_id).await.state,
+                JobState::Succeeded | JobState::Failed
+            )
+        })
+        .await;
+        let ended = job(&world.owner, &job_id).await;
+        assert_eq!(ended.state, JobState::Succeeded, "{:?}", ended.progress);
+        let title = world
+            .owner
+            .acquire_title_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(title.status, bookclerk_library::AcquireStatus::Acquired);
+        let key = title.storage_key.unwrap_or_default();
+        assert!(
+            owner_out.path().join(&key).is_file(),
+            "the library wrote {key} itself"
+        );
+        assert!(files_under(&world.owner_files.path().join("offers")).is_empty());
+    }
+
     /// A host offers the library its copy instead of uploading it: the
     /// owner grants the offer, keeps the file aside, and at the commit runs
     /// its own acquire of the title. Here that acquire cannot take the copy
-    /// (the owner has no output destination deployed for its own acquire),
-    /// so the commit is refused, the title fails on the host, nothing is
-    /// written as acquired, and the files kept aside are deleted.
+    /// (the file is not audio), so the commit is refused, the title fails
+    /// on the host, it is not acquired, and the files kept aside are
+    /// deleted.
     #[tokio::test]
     async fn an_offered_copy_the_library_cannot_take_fails_the_title() {
         let _dek = crate::auth::tests::process_dek_lock().await;
@@ -2351,9 +2487,18 @@ mod results_and_uploads {
             .unwrap()
             .unwrap();
         assert_ne!(title.status, bookclerk_library::AcquireStatus::Acquired);
+        // The destination's own listing index is not a copy of the book.
+        let reached: Vec<_> = files_under(owner_out.path())
+            .into_iter()
+            .filter(|path| {
+                !path
+                    .components()
+                    .any(|part| part.as_os_str() == ".bookclerk-list-index")
+            })
+            .collect();
         assert!(
-            files_under(owner_out.path()).is_empty(),
-            "nothing reached the owner's destination"
+            reached.is_empty(),
+            "nothing reached the owner's destination: {reached:?}"
         );
         eventually("the offer's staged files to go", || async {
             files_under(&world.owner_files.path().join("offers")).is_empty()

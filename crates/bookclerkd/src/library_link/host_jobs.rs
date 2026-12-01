@@ -1023,7 +1023,7 @@ async fn acquire_into(
 /// # Errors
 ///
 /// Returns an error when the scratch library cannot be read.
-async fn outbox_copy(
+pub(crate) async fn outbox_copy(
     scratch: &LibraryStore,
     edition_id: &str,
     destination: &str,

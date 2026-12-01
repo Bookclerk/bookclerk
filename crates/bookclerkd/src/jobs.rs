@@ -1108,8 +1108,7 @@ fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestina
 pub(crate) enum TakeRefused {
     /// The title's holding is gone.
     UnknownTitle,
-    /// No output destination is deployed on this node, or none is
-    /// reachable.
+    /// No output destination is deployed on this node.
     NoDestination,
     /// The acquire did not take the copy (it failed its probe, a
     /// destination refused a file, or the library failed).
@@ -1138,8 +1137,10 @@ impl TakeRefused {
 /// of the library fetches it.
 ///
 /// Runs under the node's work lock, as [`run_acquire`] does, and writes to
-/// the destinations reachable now, with their filters; one unreachable now
-/// gets its copy from a later run, as after a local acquire.
+/// this node's destinations ([`crate::node_api::uploads::owner_destinations`],
+/// the ones uploads write to) that take the title by their filters; one
+/// that fails to take its copy gets it from a later run, as after a local
+/// acquire.
 ///
 /// # Errors
 ///
@@ -1169,22 +1170,29 @@ pub(crate) async fn take_offered_copy(
     else {
         return Err(TakeRefused::UnknownTitle);
     };
-    let deployed = bookclerk_plugin_host::build_acquire_destinations(
-        &cfg,
-        &*state.destinations.read().await,
-        &std::collections::BTreeMap::new(),
-    )
-    .map_err(|err| fail("could not open this node's destinations", &err))?;
-    let (mut destinations, unreachable) = deployed
-        .reachable()
+    // The destinations the upload endpoint writes to, the primary first.
+    let owned = crate::node_api::uploads::owner_destinations(state)
         .await
-        .map_err(|err| fail("could not reach this node's destinations", &err))?;
-    for (id, error) in &unreachable {
-        warn!(destination = %id, %error, "a destination is unreachable; it gets the offered copy from a later run");
+        .map_err(|err| fail("could not open this node's destinations", &err))?;
+    let mut items = Vec::with_capacity(owned.len());
+    for destination in owned {
+        let id = bookclerk_config::DestinationId::new(destination.id.as_str())
+            .map_err(|err| fail("a destination id is invalid", &err))?;
+        items.push(bookclerk_acquire::AcquireDestination {
+            id,
+            backend: destination.backend,
+            options: destination.options,
+            filter: bookclerk_config::DestinationFilter::default(),
+        });
     }
-    if destinations.items.is_empty() {
+    let Some(primary) = items.first().map(|item| item.id.clone()) else {
         return Err(TakeRefused::NoDestination);
-    }
+    };
+    let mut destinations = bookclerk_acquire::AcquireDestinations {
+        items,
+        primary,
+        multi_destination: cfg.output.multi_destination,
+    };
     let ids: Vec<String> = destinations
         .items
         .iter()
