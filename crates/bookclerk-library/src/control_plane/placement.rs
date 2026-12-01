@@ -1031,6 +1031,9 @@ impl PlacementFence<'_> {
         mut values: Vec<bookclerk_plugin_abi::DbValue>,
     ) -> Result<bool> {
         let now = Utc::now().timestamp_millis();
+        if !self.lease.is_held_at(now) {
+            return Ok(false);
+        }
         let lease_args = || {
             vec![
                 text(SCHEDULER_LEASE),
@@ -1073,7 +1076,12 @@ impl PlacementFence<'_> {
         let mutation = statements.len();
         statements.push(exec(&guarded, values));
         let id = uuid::Uuid::new_v4().to_string();
-        let reply = batch::execute_host_batch(store, request(&id, statements)).await?;
+        let mut action = request(&id, statements);
+        // A queued adapter request must expire with the lease, even when the
+        // host stamped its age before sending the batch.
+        action.deadline_unix_ms = u64::try_from(self.lease.expires_at_ms)
+            .map_err(|_| invalid("scheduler lease expiry is outside the Unix epoch"))?;
+        let reply = batch::execute_host_batch(store, action).await?;
         Ok(batch::rows_affected(&reply, mutation) == 1)
     }
 
