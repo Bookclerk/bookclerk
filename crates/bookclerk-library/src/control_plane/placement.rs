@@ -1011,7 +1011,7 @@ pub struct ScheduleReport {
 
 /// One pass's authority over a particular instance. Orphan hand-back expects
 /// the placement to be absent. Normal writes expect the exact observed intent.
-struct PlacementFence<'a> {
+pub(super) struct PlacementFence<'a> {
     /// The successful scheduler acquisition for this pass.
     lease: &'a LibraryLease,
     /// Instance the observed placement controls.
@@ -1021,68 +1021,87 @@ struct PlacementFence<'a> {
 }
 
 impl PlacementFence<'_> {
-    /// Executes a single guarded mutation. The no-op updates take the lease
-    /// and placement row locks on Postgres until the batch commits; SQLite
-    /// serializes writers. The final predicates also protect an absent intent.
+    /// Runs the receipt-aware deployment batch or a single mutation under the
+    /// same lease and placement locks. Each indexed statement already has a
+    /// WHERE clause; append the same authority predicate to its writes.
+    pub(super) async fn execute(
+        &self,
+        store: &LibraryStore,
+        mut action: bookclerk_plugin_abi::ExecuteRequest,
+        guarded_statements: &[usize],
+    ) -> Result<Option<bookclerk_plugin_abi::ExecuteReply>> {
+        let now = Utc::now().timestamp_millis();
+        if !self.lease.is_held_at(now) {
+            return Ok(None);
+        }
+        let lease_match = "name = ? AND holder = ? AND token = ? AND expires_at_ms > ?";
+        let mut binds = vec![
+            text(SCHEDULER_LEASE),
+            text(&self.lease.holder),
+            int(self.lease.token),
+            int(now),
+        ];
+        let mut predicate =
+            format!(" AND EXISTS (SELECT 1 FROM library_leases WHERE {lease_match})");
+        let mut locks = vec![exec(
+            &format!("UPDATE library_leases SET renewed_at = renewed_at WHERE {lease_match}"),
+            binds.clone(),
+        )];
+        if let Some(intent) = self.placement {
+            let intent_match = "plugin_instance_id = ? AND revision = ? AND updated_at = ?";
+            let intent_binds = vec![
+                text(self.instance_id.as_str()),
+                int(intent.revision),
+                text(&intent.updated_at),
+            ];
+            locks.push(exec(
+                &format!("UPDATE plugin_placements SET revision = revision WHERE {intent_match}"),
+                intent_binds.clone(),
+            ));
+            predicate.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM plugin_placements WHERE {intent_match})"
+            ));
+            binds.extend(intent_binds);
+        } else {
+            predicate.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM plugin_placements WHERE plugin_instance_id = ?)",
+            );
+            binds.push(text(self.instance_id.as_str()));
+        }
+        for index in guarded_statements {
+            let statement = action
+                .statements
+                .get_mut(*index)
+                .ok_or_else(|| invalid("missing scheduler batch statement"))?;
+            statement.sql.push_str(&predicate);
+            statement.parameters.extend(binds.iter().cloned());
+        }
+        let lock_count = locks.len();
+        locks.append(&mut action.statements);
+        action.statements = locks;
+        action.deadline_unix_ms = u64::try_from(self.lease.expires_at_ms)
+            .map_err(|_| invalid("scheduler lease expiry is outside the Unix epoch"))?;
+        let mut reply = batch::execute_host_batch(store, action).await?;
+        if (0..lock_count).any(|index| batch::rows_affected(&reply, index) != 1) {
+            return Ok(None);
+        }
+        reply.statements = reply.statements.split_off(lock_count);
+        Ok(Some(reply))
+    }
+
+    /// Executes one guarded insert or status update and reports whether it won.
     async fn mutate(
         &self,
         store: &LibraryStore,
         sql: &str,
-        mut values: Vec<bookclerk_plugin_abi::DbValue>,
+        values: Vec<bookclerk_plugin_abi::DbValue>,
     ) -> Result<bool> {
-        let now = Utc::now().timestamp_millis();
-        if !self.lease.is_held_at(now) {
-            return Ok(false);
-        }
-        let lease_args = || {
-            vec![
-                text(SCHEDULER_LEASE),
-                text(&self.lease.holder),
-                int(self.lease.token),
-                int(now),
-            ]
-        };
-        let lease_match = "name = ? AND holder = ? AND token = ? AND expires_at_ms > ?";
-        let mut statements = vec![exec(
-            &format!("UPDATE library_leases SET renewed_at = renewed_at WHERE {lease_match}"),
-            lease_args(),
-        )];
-        let mut guarded =
-            format!("{sql} AND EXISTS (SELECT 1 FROM library_leases WHERE {lease_match})");
-        values.extend(lease_args());
-        if let Some(intent) = self.placement {
-            let intent_match = "plugin_instance_id = ? AND revision = ? AND updated_at = ?";
-            let intent_args = || {
-                vec![
-                    text(self.instance_id.as_str()),
-                    int(intent.revision),
-                    text(&intent.updated_at),
-                ]
-            };
-            statements.push(exec(
-                &format!("UPDATE plugin_placements SET revision = revision WHERE {intent_match}"),
-                intent_args(),
-            ));
-            guarded.push_str(&format!(
-                " AND EXISTS (SELECT 1 FROM plugin_placements WHERE {intent_match})"
-            ));
-            values.extend(intent_args());
-        } else {
-            guarded.push_str(
-                " AND NOT EXISTS (SELECT 1 FROM plugin_placements WHERE plugin_instance_id = ?)",
-            );
-            values.push(text(self.instance_id.as_str()));
-        }
-        let mutation = statements.len();
-        statements.push(exec(&guarded, values));
         let id = uuid::Uuid::new_v4().to_string();
-        let mut action = request(&id, statements);
-        // A queued adapter request must expire with the lease, even when the
-        // host stamped its age before sending the batch.
-        action.deadline_unix_ms = u64::try_from(self.lease.expires_at_ms)
-            .map_err(|_| invalid("scheduler lease expiry is outside the Unix epoch"))?;
-        let reply = batch::execute_host_batch(store, action).await?;
-        Ok(batch::rows_affected(&reply, mutation) == 1)
+        let action = request(&id, vec![exec(sql, values)]);
+        Ok(self
+            .execute(store, action, &[0])
+            .await?
+            .is_some_and(|reply| batch::rows_affected(&reply, 0) == 1))
     }
 
     /// Changes exactly the observed deployment, or creates a previously absent
@@ -1096,26 +1115,34 @@ impl PlacementFence<'_> {
     ) -> Result<bool> {
         let now = Utc::now().to_rfc3339();
         let instance = self.instance_id.as_str();
-        let (id, revision, applied) = if let Some(row) = existing {
-            let changed = self.mutate(store,
-                "UPDATE plugin_deployments SET desired = ?, revision = revision + 1, updated_at = ?, updated_by = ?
-                 WHERE deployment_id = ? AND revision = ? AND desired = ?",
-                vec![text(desired.as_str()), text(&now), text(ConfigActor::Scheduler.audit_id()),
-                    text(&row.deployment_id), int(row.revision), text(row.desired.as_str())],
-            ).await?;
-            (row.deployment_id.clone(), row.revision + 1, changed)
-        } else {
-            let id = uuid::Uuid::new_v4().to_string();
-            let created = self.mutate(store,
-                "INSERT OR IGNORE INTO plugin_deployments
-                 (deployment_id, plugin_instance_id, node_id, desired, revision, updated_at, updated_by)
-                 SELECT ?, ?, ?, ?, 1, ?, ? WHERE EXISTS (
-                    SELECT 1 FROM plugin_instances WHERE plugin_instance_id = ? AND owner_node_id IS NULL)",
-                vec![text(&id), text(instance), text(node_id), text(desired.as_str()), text(&now),
-                    text(ConfigActor::Scheduler.audit_id()), text(instance)],
-            ).await?;
-            (id, 1, created)
-        };
+        if let Some(row) = existing {
+            let operation_id = if desired.is_scheduled() {
+                format!("scheduler-{}-{}-{desired}", row.deployment_id, row.revision)
+            } else {
+                format!("orphan-hand-back-{}-{}", row.deployment_id, row.revision)
+            };
+            let result = super::deployments::replace_deployment_with_fence(
+                store,
+                &ConfigActor::Scheduler,
+                &row.deployment_id,
+                row.revision,
+                desired,
+                &operation_id,
+                Some(self),
+            )
+            .await?;
+            return Ok(!matches!(result, DeploymentReplace::Conflict { .. }));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let applied = self.mutate(
+            store,
+            "INSERT OR IGNORE INTO plugin_deployments
+             (deployment_id, plugin_instance_id, node_id, desired, revision, updated_at, updated_by)
+             SELECT ?, ?, ?, ?, 1, ?, ? WHERE EXISTS (
+                SELECT 1 FROM plugin_instances WHERE plugin_instance_id = ? AND owner_node_id IS NULL)",
+            vec![text(&id), text(instance), text(node_id), text(desired.as_str()), text(&now),
+                text(ConfigActor::Scheduler.audit_id()), text(instance)],
+        ).await?;
         if applied {
             super::node_queue::notify_node(
                 store,
@@ -1124,7 +1151,7 @@ impl PlacementFence<'_> {
                     deployment_id: id,
                     plugin_instance_id: instance.to_owned(),
                     desired: desired.as_str().to_owned(),
-                    revision,
+                    revision: 1,
                 },
             )
             .await;
@@ -1282,12 +1309,20 @@ pub async fn schedule_placements(
             }
         };
         if placed != placement.placed || detail != placement.detail {
-            if !fence.mutate(store,
-                "UPDATE plugin_placements SET placed = ?, detail = ?, scheduled_at = ? WHERE plugin_instance_id = ?",
-                vec![int(i64::from(placed)), text(&detail), text(&Utc::now().to_rfc3339()), text(instance_id.as_str())],
-            ).await? {
-                report.conflicts += 1;
-            }
+            let status_written = fence
+                .mutate(
+                    store,
+                    "UPDATE plugin_placements SET placed = ?, detail = ?, scheduled_at = ?
+                     WHERE plugin_instance_id = ?",
+                    vec![
+                        int(i64::from(placed)),
+                        text(&detail),
+                        text(&Utc::now().to_rfc3339()),
+                        text(instance_id.as_str()),
+                    ],
+                )
+                .await?;
+            report.conflicts += usize::from(!status_written);
         }
     }
     // Scheduler-owned rows whose placement is gone: a pass raced the
@@ -1320,6 +1355,123 @@ pub async fn schedule_placements(
         }
     }
     Ok(report)
+}
+
+/// A pass can pause after planning, before its first deployment has a row.
+/// A deployment CAS alone cannot protect that absent row or placement status.
+#[cfg(test)]
+#[tokio::test]
+async fn resumed_leader_cannot_apply_its_plan_after_takeover() {
+    use super::create_plugin_instance;
+    use super::leases::{acquire_lease, release_lease};
+    use super::placement_tests::{file_store, operator, spec, two_live_nodes};
+
+    let _key = crate::master_key::master_key_test_lock_async().await;
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("library.db");
+    let a = file_store(&path).await;
+    let b = file_store(&path).await;
+    let node = two_live_nodes(&a, files.path()).await;
+    let instance = create_plugin_instance(&a, &operator(), "path:file:///tmp/paused#paused", "")
+        .await
+        .unwrap();
+    put_plugin_placement(&a, &operator(), &instance.id, &spec(2, &[]), None)
+        .await
+        .unwrap();
+    let old = load_plugin_placement(&a, &instance.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let first = acquire_lease(&a, SCHEDULER_LEASE, &node, SCHEDULER_LEASE_TTL)
+        .await
+        .unwrap()
+        .unwrap();
+    release_lease(&a, &first).await.unwrap();
+    let next = acquire_lease(&b, SCHEDULER_LEASE, "node-b", SCHEDULER_LEASE_TTL)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(next.token > first.token);
+    put_plugin_placement(
+        &b,
+        &operator(),
+        &instance.id,
+        &spec(1, &[]),
+        Some(old.revision),
+    )
+    .await
+    .unwrap();
+    let report = schedule_placements(&b, &next).await.unwrap();
+    assert_eq!(report.added, 1);
+    let intent = load_plugin_placement(&a, &instance.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = list_deployments_for_instance(&b, &instance.id)
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 1);
+    let missing = if before[0].node_id == node {
+        "node-b"
+    } else {
+        &node
+    };
+    for (lease, observed) in [(&first, &intent), (&next, &old)] {
+        let fence = PlacementFence {
+            lease,
+            instance_id: &instance.id,
+            placement: Some(observed),
+        };
+        assert!(!fence
+            .write_deployment(&a, missing, None, DesiredState::Placed)
+            .await
+            .unwrap());
+        assert!(!fence
+            .write_deployment(
+                &a,
+                &before[0].node_id,
+                Some(&before[0]),
+                DesiredState::Unplaced
+            )
+            .await
+            .unwrap());
+    }
+    assert_eq!(
+        list_deployments_for_instance(&b, &instance.id)
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        load_plugin_placement(&b, &instance.id)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&intent)
+    );
+    // Both stale attempts used this same operation identity. Neither may
+    // poison the current holder's receipt, and a replay must not bump twice.
+    let current = PlacementFence {
+        lease: &next,
+        instance_id: &instance.id,
+        placement: Some(&intent),
+    };
+    for _ in 0..2 {
+        assert!(current
+            .write_deployment(
+                &b,
+                &before[0].node_id,
+                Some(&before[0]),
+                DesiredState::Unplaced
+            )
+            .await
+            .unwrap());
+    }
+    let after = list_deployments_for_instance(&a, &instance.id)
+        .await
+        .unwrap();
+    assert_eq!(after[0].revision, before[0].revision + 1);
+    assert_eq!(after[0].desired, DesiredState::Unplaced);
 }
 
 #[cfg(test)]
@@ -1547,95 +1699,4 @@ mod tests {
             .unwrap();
         assert_eq!(normalized.constraints, vec!["a", "b"]);
     }
-}
-
-/// A pass can pause after planning, before its first deployment has a row.
-/// A deployment CAS alone cannot protect that absent row or placement status.
-#[cfg(test)]
-#[tokio::test]
-async fn resumed_leader_cannot_apply_its_plan_after_takeover() {
-    use super::create_plugin_instance;
-    use super::leases::{acquire_lease, release_lease};
-    use super::placement_tests::{file_store, operator, spec, two_live_nodes};
-
-    let _key = crate::master_key::master_key_test_lock_async().await;
-    let files = tempfile::tempdir().unwrap();
-    let path = files.path().join("library.db");
-    let a = file_store(&path).await;
-    let b = file_store(&path).await;
-    let node = two_live_nodes(&a, files.path()).await;
-    let instance = create_plugin_instance(&a, &operator(), "path:file:///tmp/paused#paused", "")
-        .await
-        .unwrap();
-    put_plugin_placement(&a, &operator(), &instance.id, &spec(2, &[]), None)
-        .await
-        .unwrap();
-    let old = load_plugin_placement(&a, &instance.id)
-        .await
-        .unwrap()
-        .unwrap();
-    let first = acquire_lease(&a, SCHEDULER_LEASE, &node, SCHEDULER_LEASE_TTL)
-        .await
-        .unwrap()
-        .unwrap();
-    release_lease(&a, &first).await.unwrap();
-    let next = acquire_lease(&b, SCHEDULER_LEASE, "node-b", SCHEDULER_LEASE_TTL)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(next.token > first.token);
-    put_plugin_placement(
-        &b,
-        &operator(),
-        &instance.id,
-        &spec(1, &[]),
-        Some(old.revision),
-    )
-    .await
-    .unwrap();
-    let report = schedule_placements(&b, &next).await.unwrap();
-    assert_eq!(report.added, 1);
-    let intent = load_plugin_placement(&a, &instance.id)
-        .await
-        .unwrap()
-        .unwrap();
-    let before = list_deployments_for_instance(&b, &instance.id)
-        .await
-        .unwrap();
-    assert_eq!(before.len(), 1);
-    let missing = if before[0].node_id == node {
-        "node-b"
-    } else {
-        &node
-    };
-    for (lease, observed) in [(&first, &intent), (&next, &old)] {
-        let fence = PlacementFence {
-            lease,
-            instance_id: &instance.id,
-            placement: Some(observed),
-        };
-        assert!(!fence
-            .write_deployment(&a, missing, None, DesiredState::Placed)
-            .await
-            .unwrap());
-        assert!(!fence
-            .write_deployment(
-                &a,
-                &before[0].node_id,
-                Some(&before[0]),
-                DesiredState::Unplaced
-            )
-            .await
-            .unwrap());
-    }
-    assert_eq!(
-        list_deployments_for_instance(&b, &instance.id)
-            .await
-            .unwrap(),
-        before
-    );
-    assert_eq!(
-        load_plugin_placement(&b, &instance.id).await.unwrap(),
-        Some(intent)
-    );
 }

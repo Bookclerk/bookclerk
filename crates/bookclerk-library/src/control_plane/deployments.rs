@@ -254,6 +254,11 @@ pub async fn ensure_plugin_deployment(
     node_id: &str,
     desired: DesiredState,
 ) -> Result<PluginDeployment> {
+    if matches!(actor, ConfigActor::Scheduler) {
+        return Err(invalid(
+            "creating a scheduled deployment requires the scheduler lease",
+        ));
+    }
     authorize_create(actor, desired)?;
     validate_node_id(node_id)?;
     let Some(instance) = load_plugin_instance(store, instance_id).await? else {
@@ -327,6 +332,34 @@ pub async fn replace_plugin_deployment(
     desired: DesiredState,
     operation_id: &str,
 ) -> Result<DeploymentReplace> {
+    replace_deployment_with_fence(
+        store,
+        actor,
+        deployment_id,
+        expected_revision,
+        desired,
+        operation_id,
+        None,
+    )
+    .await
+}
+
+/// Runs the normal deployment CAS and receipt protocol. Scheduler writes also
+/// fence the slot admission and the deployment update in that transaction.
+pub(super) async fn replace_deployment_with_fence(
+    store: &LibraryStore,
+    actor: &ConfigActor,
+    deployment_id: &str,
+    expected_revision: i64,
+    desired: DesiredState,
+    operation_id: &str,
+    fence: Option<&super::placement::PlacementFence<'_>>,
+) -> Result<DeploymentReplace> {
+    if matches!(actor, ConfigActor::Scheduler) && fence.is_none() {
+        return Err(invalid(
+            "replacing a scheduled deployment requires the scheduler lease",
+        ));
+    }
     let hand_back = matches!(actor, ConfigActor::Scheduler) && !desired.is_scheduled();
     if !hand_back {
         authorize_replace(actor, desired)?;
@@ -359,50 +392,48 @@ pub async fn replace_plugin_deployment(
     let expires = (Utc::now() + Duration::hours(24)).to_rfc3339();
     let slot = format!("deploy-cas:{operation_id}");
     let next_revision = expected_revision + 1;
-    let reply = batch::execute_host_batch(
-        store,
-        request(
-            operation_id,
-            vec![
-                exec(
-                    "INSERT OR IGNORE INTO bookclerk_slots (slot_key, bump) \
+    let action = request(
+        operation_id,
+        vec![
+            exec(
+                "INSERT OR IGNORE INTO bookclerk_slots (slot_key, bump) \
                      SELECT ?, 0 WHERE NOT EXISTS ( \
                         SELECT 1 FROM bookclerk_receipts WHERE operation_id = ? \
                      )",
-                    vec![text(&slot), text(operation_id)],
-                ),
-                exec(
-                    "UPDATE plugin_deployments SET
+                vec![text(&slot), text(operation_id)],
+            ),
+            exec(
+                "UPDATE plugin_deployments SET
                         desired = ?, revision = revision + 1, updated_at = ?, updated_by = ?
                      WHERE deployment_id = ? AND revision = ?
                        AND NOT EXISTS (
                             SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?
                        )",
-                    vec![
-                        text(desired),
-                        text(&now),
-                        text(actor.audit_id()),
-                        text(deployment_id),
-                        int(expected_revision),
-                        text(operation_id),
-                    ],
-                ),
-                exec(
-                    "UPDATE bookclerk_slots SET bump = 1
+                vec![
+                    text(desired),
+                    text(&now),
+                    text(actor.audit_id()),
+                    text(deployment_id),
+                    int(expected_revision),
+                    text(operation_id),
+                ],
+            ),
+            exec(
+                "UPDATE bookclerk_slots SET bump = 1
                      WHERE slot_key = ? AND bump = 0
                        AND EXISTS (
                             SELECT 1 FROM plugin_deployments
                              WHERE deployment_id = ? AND revision = ? AND updated_at = ?
                        )",
-                    vec![
-                        text(&slot),
-                        text(deployment_id),
-                        int(next_revision),
-                        text(&now),
-                    ],
-                ),
-                exec(
-                    "INSERT INTO bookclerk_receipts (
+                vec![
+                    text(&slot),
+                    text(deployment_id),
+                    int(next_revision),
+                    text(&now),
+                ],
+            ),
+            exec(
+                "INSERT INTO bookclerk_receipts (
                         operation_id, operation_kind, request_hash, status, payload,
                         created_at, expires_at, consume_key
                      ) SELECT ?, ?, ?,
@@ -415,33 +446,48 @@ pub async fn replace_plugin_deployment(
                         AND NOT EXISTS (
                             SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?
                         )",
-                    vec![
-                        text(operation_id),
-                        text(REPLACE_DEPLOYMENT_KIND),
-                        text(&request_hash),
-                        text(&now),
-                        text(&expires),
-                        text(deployment_id),
-                        text(&slot),
-                        text(operation_id),
-                    ],
-                ),
-                exec(
-                    "DELETE FROM bookclerk_slots WHERE slot_key = ?",
-                    vec![text(&slot)],
-                ),
-                query(
-                    "SELECT status, request_hash, payload FROM bookclerk_receipts \
+                vec![
+                    text(operation_id),
+                    text(REPLACE_DEPLOYMENT_KIND),
+                    text(&request_hash),
+                    text(&now),
+                    text(&expires),
+                    text(deployment_id),
+                    text(&slot),
+                    text(operation_id),
+                ],
+            ),
+            exec(
+                "DELETE FROM bookclerk_slots WHERE slot_key = ?",
+                vec![text(&slot)],
+            ),
+            query(
+                "SELECT status, request_hash, payload FROM bookclerk_receipts \
                      WHERE operation_id = ?",
-                    vec![text(operation_id)],
-                    1,
-                ),
-            ],
-        ),
-    )
-    .await?;
+                vec![text(operation_id)],
+                1,
+            ),
+        ],
+    );
+    let reply = if let Some(fence) = fence {
+        // A lease loser must neither apply the mutation nor poison its stable
+        // operation id with a conflict receipt that the next holder would replay.
+        let Some(reply) = fence.execute(store, action, &[0, 1]).await? else {
+            return Ok(DeploymentReplace::Conflict {
+                current_revision: current.revision,
+            });
+        };
+        reply
+    } else {
+        batch::execute_host_batch(store, action).await?
+    };
     let rows = batch::rows(&reply, 5);
     let Some(row) = rows.first() else {
+        if fence.is_some() {
+            return Ok(DeploymentReplace::Conflict {
+                current_revision: current.revision,
+            });
+        }
         return Err(LibraryError::Other(anyhow::anyhow!(
             "plugin deployment replace did not record a receipt"
         )));
