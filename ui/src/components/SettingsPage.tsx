@@ -2058,8 +2058,8 @@ export function SettingsPage({
                           </h3>
                           {family === "database" ? (
                             <p className="text-sm text-ink/70">
-                              To change the active database, stop every writer and follow the offline
-                              cutover instructions in the server guide.
+                              To change the active database, stop every writer and follow the
+                              offline cutover instructions in the server guide.
                             </p>
                           ) : null}
                           <ul className="divide-y divide-ink/10 bg-card">
@@ -2200,7 +2200,11 @@ export function SettingsPage({
                                               : undefined
                                           }
                                           checked={enabled}
-                                          disabled={switchBusy || Boolean(plugin.placement) || family === "database"}
+                                          disabled={
+                                            switchBusy ||
+                                            Boolean(plugin.placement) ||
+                                            family === "database"
+                                          }
                                           onChange={(e) =>
                                             void onPluginEnabledChange(
                                               plugin,
@@ -2246,7 +2250,10 @@ export function SettingsPage({
                                             : "No additional settings beyond Enabled."}
                                         </p>
                                       ) : (
-                                        <fieldset disabled={family === "database" && enabled === true} className="grid gap-3 sm:grid-cols-2">
+                                        <fieldset
+                                          disabled={family === "database" && enabled === true}
+                                          className="grid gap-3 sm:grid-cols-2"
+                                        >
                                           {detailSettings.map((option) => {
                                             const control = renderPluginOption(plugin, option);
                                             if (option.value_type === "boolean") {

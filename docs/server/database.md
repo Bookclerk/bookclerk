@@ -273,9 +273,14 @@ To move an existing library offline with the portable recovery format:
    `bookclerk db backup create --path ./cutover.tar.gz` and
    `bookclerk db backup verify --from ./cutover.tar.gz`. Include
    `--include-plugin-databases` when the installation has plugin databases.
-3. Prepare a separate config for the destination. Restore the verified
-   archive to an empty destination using `bookclerk db restore --from
-   ./cutover.tar.gz`. Restore replaces the database it opens.
+3. Prepare `./destination.toml` with the destination adapter and its connection
+   settings. Confirm that it points to an empty database distinct from the
+   source. Restore replaces the database it opens. The destination adapter
+   must support atomic unit restore.
+
+   ```sh
+   bookclerk --config ./destination.toml db restore --from ./cutover.tar.gz
+   ```
 4. Verify the destination library identity, configuration revisions, jobs
    and data against the stopped source. Keep the source and the archive
    available. If verification fails, discard the candidate and resume the
