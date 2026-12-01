@@ -269,8 +269,8 @@ fn is_token_byte(byte: u8) -> bool {
 ///
 /// # Errors
 ///
-/// [`HeadError::BadTarget`] for userinfo, an empty host, a bad port, or an
-/// unterminated IPv6 literal.
+/// [`HeadError::BadTarget`] for userinfo, an empty host, a bad port, or
+/// brackets that are unterminated or hold anything but an IPv6 address.
 fn parse_target(
     authority: &str,
     default_port: Option<u16>,
@@ -285,7 +285,10 @@ fn parse_target(
             None if after.is_empty() => None,
             None => return Err(HeadError::BadTarget),
         };
-        if !host.contains(':') {
+        // Brackets hold an IPv6 address and nothing else (RFC 3986
+        // `IP-literal`), so a name such as `[a:b.example]` never reaches the
+        // STARTTLS suffix check or the host proxy as a bracketed name.
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(HeadError::BadTarget);
         }
         (host, port)
@@ -1327,6 +1330,15 @@ mod tests {
                 HeadError::BadTarget,
             ),
             (b"GET https://[::1/ HTTP/1.1\r\n\r\n", HeadError::BadTarget),
+            (
+                b"GET https://[a:b.example]/ HTTP/1.1\r\n\r\n",
+                HeadError::BadTarget,
+            ),
+            (b"CONNECT [1:2]:443 HTTP/1.1\r\n\r\n", HeadError::BadTarget),
+            (
+                b"CONNECT [2::1:b3.starttls.bookclerk.invalid]:8443 HTTP/1.1\r\n\r\n",
+                HeadError::BadTarget,
+            ),
             (b"GET https://x/ HTTP/1.0\r\n\r\n", HeadError::BadStartLine),
             (b"GET  https://x/ HTTP/1.1\r\n\r\n", HeadError::BadStartLine),
             (
