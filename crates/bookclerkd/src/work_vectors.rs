@@ -309,12 +309,6 @@ impl WorkVectors {
         self.held.lock().await.looked = None;
     }
 
-    /// Forgets the matrix and every query vector: the daemon reads another
-    /// library store now, whose vectors may carry the same stamp.
-    pub(crate) async fn reset(&self) {
-        *self.held.lock().await = Held::default();
-    }
-
     /// The vector an earlier page of the same search made for `text`.
     pub(crate) async fn cached_query(
         &self,
@@ -485,7 +479,6 @@ mod tests {
         let ids = |matrix: &WorkMatrix| matrix.ids.clone();
         assert_eq!(ids(&index.current(&old, &m).await.unwrap()), ["in-the-old"]);
         // The daemon swaps stores; no revalidation is due yet.
-        index.reset().await;
         assert_eq!(ids(&index.current(&new, &m).await.unwrap()), ["in-the-new"]);
         // A request that began before the swap still reads the old store,
         // and what it builds is not served to the new store's requests.
@@ -494,15 +487,6 @@ mod tests {
         // A clone of a store is that store: the matrix is reused.
         let again = index.current(&new.clone(), &m).await.unwrap();
         assert!(Arc::ptr_eq(&again, &index.current(&new, &m).await.unwrap()));
-    }
-
-    #[tokio::test]
-    async fn a_reset_forgets_the_query_vectors() {
-        let index = WorkVectors::default();
-        let m = space("m");
-        index.cache_query(&m, "q", Arc::new(vec![1.0])).await;
-        index.reset().await;
-        assert!(index.cached_query(&m, "q").await.is_none());
     }
 
     #[test]

@@ -4677,6 +4677,40 @@ type = "string"
     }
 
     #[tokio::test]
+    async fn refused_cutover_preserves_an_acknowledged_concurrent_revision() {
+        use axum::http::StatusCode;
+        use serde_json::json;
+
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (state, store, _node, files) = daemon_state().await;
+        let app = crate::api::router(state.clone(), None);
+        let config_path = files.path().join("config.toml");
+        let before = std::fs::read(&config_path).unwrap();
+        let actor = operator();
+        let body = events(9);
+        let (migration, write) = tokio::join!(
+            send(
+                &app,
+                "POST",
+                "/api/database/migrate",
+                json!({"to":"postgres", "force":true, "apply":true})
+            ),
+            replace_events(&store, &actor, 1, &body, "migration-concurrent-write")
+        );
+        assert_eq!(migration.0, StatusCode::CONFLICT, "{}", migration.1);
+        assert_eq!(migration.1["error"], "migration_requires_exclusivity");
+        let EventsReplace::Applied(ack) = write.unwrap() else {
+            panic!("concurrent write was refused");
+        };
+        let live = load_events_publication(&state.library_snapshot().await)
+            .await
+            .unwrap();
+        assert_eq!(live.document.revision, ack.revision);
+        assert_eq!(live.document.body.retention_days, 9);
+        assert_eq!(std::fs::read(&config_path).unwrap(), before);
+    }
+
+    #[tokio::test]
     async fn stale_read_cannot_replace_a_newer_publication() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         let (store, session, config, _files) = enrolled().await;

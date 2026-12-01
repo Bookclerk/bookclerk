@@ -1318,7 +1318,7 @@ pub struct IntegrationScanRequest {
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-/// Body for copying library rows between database plugins.
+/// Request a row count or an exclusive backend copy.
 struct DatabaseMigrateRequest {
     /// Source plugin id. Defaults to the active `[database].plugin` before reload.
     #[schema(example = "sqlite")]
@@ -1334,10 +1334,10 @@ struct DatabaseMigrateRequest {
     /// When true, overwrite a destination that is not empty.
     #[schema(example = false)]
     force: bool,
-    /// Update `[database].plugin` in config.toml after a successful copy.
-    #[serde(default)]
+    /// Legacy request to switch after copying. A dry run never switches.
+    #[serde(default, rename = "apply")]
     #[schema(example = false)]
-    apply: bool,
+    _apply: bool,
 }
 
 /// Every documented route group served under the root, with who may call it.
@@ -2490,23 +2490,39 @@ pub async fn start_integration_watchers(state: &AppState) {
     }
 }
 
-/// Fingerprint of host-owned database connect settings (occupancy + URLs).
-fn database_connect_fingerprint(cfg: &Config) -> String {
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}",
-        cfg.database.plugin,
-        cfg.database.postgres.url.as_deref().unwrap_or(""),
-        cfg.database
-            .postgres
-            .url_file
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
-        cfg.database.postgres.stored_credential,
-        cfg.database.d1.api_base,
-        cfg.database.d1.account_id,
-        cfg.database.d1.database_id
-    )
+/// Checks whether this reload can keep using the currently open connection.
+///
+/// A unique alias may be promoted to the running adapter's verified key.
+/// First-party adapters consume only their own settings. An unknown adapter
+/// gets the conservative comparison because the host cannot identify all
+/// settings that determine its target.
+fn same_database_target(
+    live: &bookclerk_config::DatabaseConfig,
+    candidate: &bookclerk_config::DatabaseConfig,
+    registry: &DatabaseRegistry,
+) -> bool {
+    use bookclerk_config::DatabasePluginKind;
+
+    if live == candidate {
+        return true;
+    }
+    let Some(active) = registry.active() else {
+        return false;
+    };
+    if live.plugin != candidate.plugin && candidate.plugin != active.adapter_plugin_key() {
+        return false;
+    }
+    match active.first_party_kind() {
+        Some(DatabasePluginKind::Sqlite) => live.sqlite == candidate.sqlite,
+        Some(DatabasePluginKind::Postgres) => live.postgres == candidate.postgres,
+        Some(DatabasePluginKind::D1) => live.d1 == candidate.d1,
+        None => {
+            live.plugins == candidate.plugins
+                && live.sqlite == candidate.sqlite
+                && live.postgres == candidate.postgres
+                && live.d1 == candidate.d1
+        }
+    }
 }
 
 /// Reload `config.toml` from disk and publish a complete candidate runtime.
@@ -2524,18 +2540,17 @@ pub async fn reload_daemon_config(state: &AppState) -> anyhow::Result<String> {
 /// integration, and destination this process runs. Reload re-enrolls local
 /// plugins (a newly installed plugin gets its instance and deployment row),
 /// republishes auth and config, and then runs one reconcile pass so the
-/// enrolled deployments come up without waiting for the next tick. A
-/// database connect change retires every guest so the pass respawns them
-/// against the new library.
+/// enrolled deployments come up without waiting for the next tick. Database
+/// changes require restarting onto an offline, verified destination.
 pub(crate) async fn reload_daemon_config_held(state: &AppState) -> anyhow::Result<String> {
-    let (files_dir, config_path, old_listen, old_db_fingerprint, old_auth_enabled, old_token) = {
+    let (files_dir, config_path, old_listen, old_database, old_auth_enabled, old_token) = {
         let cfg = state.config.read().await;
         let auth = state.auth.read().await;
         (
             cfg.paths().files_dir.clone(),
             cfg.paths().config_file.clone(),
             cfg.daemon.listen.clone(),
-            database_connect_fingerprint(&cfg),
+            cfg.database.clone(),
             auth.enabled,
             auth.token.clone(),
         )
@@ -2545,32 +2560,14 @@ pub(crate) async fn reload_daemon_config_held(state: &AppState) -> anyhow::Resul
     validate_daemon_listen(&new_cfg)?;
     new_cfg.warn_unsupported_options();
 
-    // Build the full candidate before mutating live state.
-    let db_plugin_changed = old_db_fingerprint != database_connect_fingerprint(&new_cfg);
-
-    let _job_runtime = if db_plugin_changed {
-        Some(
-            timeout(Duration::from_secs(60), state.job_runtime.write())
-                .await
-                .map_err(|_| {
-                    anyhow::anyhow!("timed out waiting for in-flight jobs before database swap")
-                })?,
-        )
-    } else {
-        None
-    };
-    let (candidate_db_registry, candidate_library) = if db_plugin_changed {
-        let registry = bookclerk_plugin_host::load_external_database(&new_cfg).await?;
-        let library = bookclerk_plugin_host::open_library_store(&new_cfg, &registry).await?;
-        (Some(registry), Some(library))
-    } else {
-        (None, None)
-    };
-
-    let library_for_auth = match &candidate_library {
-        Some(lib) => lib.clone(),
-        None => state.library_snapshot().await,
-    };
+    if !same_database_target(
+        &old_database,
+        &new_cfg.database,
+        &*state.database_registry.read().await,
+    ) {
+        anyhow::bail!(bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY);
+    }
+    let library_for_auth = state.library_snapshot().await;
     let bookclerk_plugin_host::NodeEnrollment {
         config: mut new_cfg,
         session: control_plane,
@@ -2620,21 +2617,6 @@ pub(crate) async fn reload_daemon_config_held(state: &AppState) -> anyhow::Resul
 
     // Publish.
     {
-        if let (Some(registry), Some(library)) = (candidate_db_registry, candidate_library) {
-            // Every guest was opened against the previous database; retire
-            // them so the reconcile pass below respawns each present
-            // deployment with bindings resolved from the new one.
-            let runtime = state.deployment_runtime();
-            let tracked =
-                bookclerk_plugin_host::DeploymentRuntime::tracked_instance_ids(runtime.as_ref())
-                    .await;
-            for instance_id in tracked {
-                runtime.retire_plugin_instance(&instance_id).await;
-            }
-            *state.database_registry.write().await = registry;
-            *state.library.write().await = library;
-        }
-
         // Auth before config / listen notify — security boundary.
         {
             let mut auth_guard = state.auth.write().await;
@@ -2646,31 +2628,17 @@ pub(crate) async fn reload_daemon_config_held(state: &AppState) -> anyhow::Resul
         }
         {
             let mut config = state.config.write().await;
-            crate::config_authority::finish_reload_events(
-                &config,
-                &mut new_cfg,
-                &fresh,
-                db_plugin_changed,
-            );
+            crate::config_authority::finish_reload_events(&config, &mut new_cfg, &fresh, false);
             crate::config_authority::finish_reload_output(
                 &config,
                 &mut new_cfg,
                 &fresh_output,
-                db_plugin_changed,
+                false,
             );
             // The ingress origin comes from the database, not the file.
             new_cfg.integrations.ingress_origin = config.integrations.ingress_origin.clone();
             *config = new_cfg.clone();
         }
-    }
-
-    if db_plugin_changed {
-        // Host clients hold the previous store's links and keys; the
-        // library-link supervisor stops them and dials the new store's
-        // active links.
-        state.library_swaps.send_modify(|swaps| *swaps += 1);
-        // The index holds the previous store's vectors.
-        state.work_vectors.reset().await;
     }
 
     bookclerk_plugin_host::reconcile_host_overlay_authority(&new_cfg);
@@ -2707,9 +2675,6 @@ pub(crate) async fn reload_daemon_config_held(state: &AppState) -> anyhow::Resul
         config_path.display(),
         new_cfg.auth_password().is_some()
     );
-    if db_plugin_changed {
-        detail.push_str("; database connect target updated");
-    }
     if token_changed {
         detail.push_str("; operator auth runtime updated");
     }
@@ -4929,6 +4894,14 @@ async fn patch_settings(
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
 
+    if !same_database_target(
+        &state.config.read().await.database,
+        &cfg.database,
+        &*state.database_registry.read().await,
+    ) {
+        return Err(cutover_conflict());
+    }
+
     cfg.write_toml_file(&config_path).map_err(|err| {
         tracing::error!(error = %err, "settings update write failed");
         StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -4971,131 +4944,65 @@ async fn reload_config(
     }
 }
 
-/// Write `[database].plugin` from a **fresh** config snapshot taken while
-/// holding `reload_lock`.
-///
-/// The migrate copy can run for a long time; callers must not apply a config
-/// cloned before that await. After the lock, load the then-current file so a
-/// concurrent OIDC PUT's secret generation is not rolled back.
-pub(crate) async fn apply_migrated_database_plugin(
-    state: &AppState,
-    to_plugin: String,
-) -> Result<PathBuf, StatusCode> {
-    let _reload_guard = state.reload_lock.lock().await;
-    let (files_dir, config_path) = {
-        let cfg = state.config.read().await;
-        (
-            cfg.paths().files_dir.clone(),
-            cfg.paths().config_file.clone(),
-        )
-    };
-    let mut new_cfg = Config::load(Some(files_dir), Some(config_path.clone()))
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    new_cfg.database.plugin = to_plugin;
-    new_cfg
-        .write_toml_file(&config_path)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    reload_daemon_config_held(state)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(config_path)
-}
-
-/// Copies library rows between database plugins and optionally switches `[database].plugin`.
+/// Previews the source row counts for a backend migration.
 #[utoipa::path(
     post,
     path = "/api/database/migrate",
     request_body = DatabaseMigrateRequest,
     responses(
-        (status = 200, description = "The rows were copied.", body = ActionResponse, example = json!({"ok": true, "message": "copied 1284 row(s) from `sqlite` to `postgres`; updated [database].plugin, wrote /home/bookclerk/BookclerkFiles/config.toml, and reloaded library connection", "job_id": ""})),
-        (status = 400, description = "The target is invalid.", body = crate::http_error::ErrorJson),
-        (status = 500, description = "The copy failed.", body = crate::http_error::ErrorJson),
-        (status = 409, description = "The migration target matches more than one database plugin."),
+        (status = 200, description = "Source rows were counted for a dry run.", body = ActionResponse),
+        (status = 400, description = "The source or target is invalid.", body = crate::http_error::ErrorJson),
+        (status = 409, description = "The adapters cannot exclude every writer through cutover.", body = crate::http_error::ErrorDetail),
     ),
 )]
 async fn migrate_database(
     State(state): State<Arc<AppState>>,
     Json(body): Json<DatabaseMigrateRequest>,
-) -> Result<Json<ActionResponse>, StatusCode> {
+) -> Result<Json<ActionResponse>, Response> {
+    if !body.dry_run {
+        return Err(cutover_conflict());
+    }
     let cfg = state.config.read().await.clone();
-    let from_plugin = body
-        .from
-        .unwrap_or_else(|| cfg.database.plugin.clone())
-        .trim()
-        .to_string();
-    let to_plugin = body.to.trim().to_string();
-    match bookclerk_plugin_host::migrate_database_plugin(
+    let from = body.from.as_deref().unwrap_or(&cfg.database.plugin).trim();
+    let to = body.to.trim();
+    if to.is_empty() || from.eq_ignore_ascii_case(to) {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
+    let summary = bookclerk_plugin_host::migrate_database_plugin(
         &cfg,
-        &from_plugin,
-        &to_plugin,
+        from,
+        to,
         &bookclerk_library::BackendMigrateOptions {
-            dry_run: body.dry_run,
+            dry_run: true,
             force: body.force,
         },
     )
     .await
-    {
-        Ok(summary) => {
-            let mut message = if body.dry_run {
-                format!(
-                    "dry-run: would copy {} row(s) from `{from_plugin}` to `{to_plugin}`",
-                    summary.total_rows()
-                )
-            } else {
-                format!(
-                    "copied {} row(s) from `{from_plugin}` to `{to_plugin}`",
-                    summary.total_rows()
-                )
-            };
-            if body.apply && !body.dry_run {
-                let files_dir = cfg.paths().files_dir.clone();
-                let discovered = discover_plugins_for_settings(&cfg).await;
-                let plugin =
-                    match bookclerk_plugin_host::resolve_plugin_ref(&discovered, &to_plugin) {
-                        Ok(plugin) => plugin,
-                        Err(err) => {
-                            tracing::warn!(
-                                %to_plugin,
-                                error = %err,
-                                "cannot apply migrate to database plugin"
-                            );
-                            return Err(if err.to_string().contains("ambiguous") {
-                                StatusCode::CONFLICT
-                            } else {
-                                StatusCode::BAD_REQUEST
-                            });
-                        }
-                    };
-                if let Err(err) = require_grant(&files_dir, plugin) {
-                    tracing::warn!(
-                        plugin = %to_plugin,
-                        error = %err,
-                        "database migrate apply blocked pending consent"
-                    );
-                    return Err(StatusCode::FORBIDDEN);
-                }
-                let path = apply_migrated_database_plugin(
-                    &state,
-                    plugin.plugin_key().canonical().to_string(),
-                )
-                .await?;
-                message.push_str(&format!(
-                    "; updated [database].plugin, wrote {}, and reloaded library connection",
-                    path.display()
-                ));
-            }
-            Ok(Json(ActionResponse {
-                ok: true,
-                message,
-                job_id: String::new(),
-                error: None,
-            }))
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "database migrate failed");
-            Err(StatusCode::BAD_REQUEST)
-        }
-    }
+    .map_err(|err| {
+        tracing::warn!(error = %err, "database migration preview failed");
+        StatusCode::BAD_REQUEST.into_response()
+    })?;
+    Ok(Json(ActionResponse {
+        ok: true,
+        message: format!(
+            "dry-run: would copy {} row(s) from `{from}` to `{to}`",
+            summary.total_rows()
+        ),
+        job_id: String::new(),
+        error: None,
+    }))
+}
+
+/// Reports an attempted cutover before a destination or bootstrap file is changed.
+fn cutover_conflict() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(crate::http_error::ErrorDetail::new(
+            "migration_requires_exclusivity",
+            bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY,
+        )),
+    )
+        .into_response()
 }
 
 /// Returns library counts, listen addresses, storage backends, and whether operator auth is on.

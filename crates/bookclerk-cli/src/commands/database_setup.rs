@@ -280,7 +280,7 @@ pub async fn run(
         );
         if !active {
             println!(
-                "the library still uses `{}`; move it with `bookclerk config database migrate --to d1 --apply`",
+                "the library still uses `{}`; select D1 before starting a new installation",
                 config.database.plugin
             );
         }

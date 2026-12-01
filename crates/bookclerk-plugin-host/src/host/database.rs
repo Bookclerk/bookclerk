@@ -1624,7 +1624,10 @@ pub async fn open_library_store_for_plugin(
     open_library_store(&cfg, &registry).await
 }
 
-/// Copy library data from one database plugin backend to another.
+/// Preview the source row counts without initializing a destination.
+///
+/// A write requires a writer fence on both backends that survives through
+/// verification and cutover. No current adapter advertises that guarantee.
 ///
 /// # Errors
 ///
@@ -1640,9 +1643,40 @@ pub async fn migrate_database_plugin(
             "source and destination database plugins are both `{from_plugin}`"
         )));
     }
-    let source = open_library_store_for_plugin(config, from_plugin).await?;
-    let dest = open_library_store_for_plugin(config, to_plugin).await?;
-    bookclerk_library::migrate_library_backend(&source, &dest, opts).await
+    if !opts.dry_run {
+        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
+            bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY
+        )));
+    }
+    let discovered = crate::discover_plugins(config)
+        .map_err(|err| bookclerk_library::LibraryError::Other(anyhow::anyhow!(err.to_string())))?;
+    let adapters = discovered
+        .into_iter()
+        .filter(|plugin| {
+            plugin
+                .manifest
+                .has_entrypoint(crate::Entrypoint::DatabaseAdapter)
+        })
+        .collect::<Vec<_>>();
+    let resolve = |spec: &str| {
+        crate::resolve_plugin_ref(&adapters, spec)
+            .map_err(|err| bookclerk_library::LibraryError::Other(anyhow::anyhow!(err.to_string())))
+    };
+    if resolve(from_plugin)?.plugin_key() == resolve(to_plugin)?.plugin_key() {
+        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
+            "source and destination resolve to the same database adapter"
+        )));
+    }
+    let mut cfg = config.clone();
+    cfg.database.plugin = from_plugin.trim().to_owned();
+    let registry = load_external_database(&cfg)
+        .await
+        .map_err(|err| bookclerk_library::LibraryError::Other(anyhow::anyhow!(err.to_string())))?;
+    let source = registry.active().ok_or_else(|| {
+        bookclerk_library::LibraryError::Other(anyhow::anyhow!("no active source database plugin"))
+    })?;
+    let (db, _) = source.connect_without_migrate(&cfg).await?;
+    bookclerk_library::preview_backend_migration(&db).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
