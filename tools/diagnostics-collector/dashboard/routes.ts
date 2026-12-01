@@ -1606,8 +1606,21 @@ export async function dashboardSummarySent(
 export async function dashboardFiledReportIds(
   env: Env,
   now: number = Date.now(),
+  ids?: string[],
 ): Promise<Set<string> | null> {
   if (!env.DASHBOARD_DB) return null;
+  if (ids) {
+    const rows = await all(
+      env.DASHBOARD_DB,
+      `SELECT value AS report_id FROM json_each(?) AS candidate
+       WHERE EXISTS (SELECT 1 FROM report_issue WHERE report_id = candidate.value AND source <> 'excluded')
+          OR EXISTS (SELECT 1 FROM reports r JOIN signature_mutes m ON m.signature = r.signature
+                     WHERE r.report_id = candidate.value AND (m.until IS NULL OR m.until > ?))`,
+      JSON.stringify(ids),
+      now,
+    );
+    return new Set(rows.map((r) => String(r.report_id)));
+  }
   const rows = await all(
     env.DASHBOARD_DB,
     `SELECT report_id FROM report_issue WHERE source <> 'excluded'
