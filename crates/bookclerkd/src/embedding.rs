@@ -362,6 +362,10 @@ struct EmbedCheckpoint {
     after: String,
     /// Vectors written in preceding slices; used to trigger feed updates.
     written: usize,
+    /// Model and revision serving when the sweep began. Earlier checkpoints
+    /// lack this field and conservatively rerank on completion.
+    #[serde(default)]
+    served_before: Option<(String, String)>,
 }
 
 /// Runs a `discover_embed` job: embeds every work whose vector is missing
@@ -392,7 +396,14 @@ pub(crate) async fn run_discover_embed(
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
-    run_embed_slice(state, payload, ctx, EMBED_SLICE).await
+    run_embed_slice(
+        state,
+        payload,
+        ctx,
+        EMBED_SLICE,
+        bookclerk_discover::serving_space,
+    )
+    .await
 }
 
 /// Runs one fenced claim with the given time slice, or finishes an unfenced
@@ -406,6 +417,7 @@ async fn run_embed_slice(
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
     duration: Duration,
+    serving_space: impl AsyncFn(&LibraryStore, &VectorSpace) -> Result<VectorSpace, DiscoverError>,
 ) -> anyhow::Result<String> {
     let node = this_node(state).await?;
     match payload.node_id.as_deref() {
@@ -421,7 +433,6 @@ async fn run_embed_slice(
         // make the stand-in's vectors themselves.
         return Ok(String::from("no text embedding model on this node"));
     }
-    let served_before = bookclerk_discover::serving_space(&library, &space).await?;
     let checkpoint = ctx
         .and_then(|ctx| ctx.checkpoint.as_ref())
         .map(|checkpoint| -> anyhow::Result<EmbedCheckpoint> {
@@ -435,12 +446,19 @@ async fn run_embed_slice(
         .filter(|checkpoint| {
             checkpoint.model == space.model && checkpoint.revision == space.revision
         });
-    let (mut after, written_before) = checkpoint.map_or((None, 0), |checkpoint| {
-        (Some(checkpoint.after), checkpoint.written)
-    });
     if job_cancelled(ctx, &library).await {
         anyhow::bail!("cancelled");
     }
+    let (mut after, written_before, served_before) = if let Some(checkpoint) = checkpoint {
+        (
+            Some(checkpoint.after),
+            checkpoint.written,
+            checkpoint.served_before,
+        )
+    } else {
+        let previous = serving_space(&library, &space).await?;
+        (None, 0, Some((previous.model, previous.revision)))
+    };
     let pass = {
         let _gate = state
             .discover_gate
@@ -464,6 +482,7 @@ async fn run_embed_slice(
             revision: space.revision,
             after: after.context("embedding slice did not advance")?,
             written,
+            served_before,
         };
         let checkpoint = bookclerk_plugin_abi::JobCheckpoint {
             schema_version: 1,
@@ -479,7 +498,7 @@ async fn run_embed_slice(
             crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX
         ));
     }
-    let serving = bookclerk_discover::serving_space(&library, &space).await?;
+    let serving = serving_space(&library, &space).await?;
     // Searches on this node read the new vectors at once.
     state.work_vectors.changed().await;
     let pruned = bookclerk_discover::prune_vectors(&library, &serving)
@@ -490,7 +509,9 @@ async fn run_embed_slice(
         });
     // Rankings read other vectors now: a work's changed, or the model
     // took over from what served before.
-    let reranked = if written > 0 || !serving.same_as(&served_before) {
+    let changed = served_before
+        .is_none_or(|(model, revision)| model != serving.model || revision != serving.revision);
+    let reranked = if written > 0 || changed {
         rerank_every_feed(state, &library).await
     } else {
         0
@@ -840,7 +861,7 @@ pub(crate) mod tests {
         let files = tempfile::tempdir().unwrap();
         let model = FakeModel::new();
         let page = usize::try_from(bookclerk_discover::EMBED_PAGE_WORKS).unwrap();
-        let names: Vec<_> = (0..=page).map(|i| format!("Volume {i}")).collect();
+        let names: Vec<_> = (0..=2 * page).map(|i| format!("Volume {i}")).collect();
         let titles: Vec<_> = names.iter().map(String::as_str).collect();
         let (state, library) = daemon(&files, &titles, Some(&model)).await;
         let AdmitJob::Created(id) = enqueue_discover_embed(&state, JobTrigger::Api)
@@ -849,7 +870,10 @@ pub(crate) mod tests {
         else {
             panic!("expected a fresh embedding job");
         };
-        for owner in ["first", "replacement"] {
+        // The coverage lookup reads count_works and work_vector_spaces. Only
+        // the first and final claims perform it, irrespective of sweep length.
+        let coverage_lookups = AtomicUsize::new(0);
+        for (ordinal, owner) in ["first", "replacement", "last"].into_iter().enumerate() {
             let pending = library.get_job(&id).await.unwrap().unwrap();
             assert_eq!(pending.state, JobState::Pending);
             if let Ok(wait) = (pending.run_after - Utc::now()).to_std() {
@@ -871,14 +895,27 @@ pub(crate) mod tests {
                 host: None,
                 host_bindings: None,
             };
-            let detail = run_embed_slice(&state, &job.payload, Some(&ctx), Duration::ZERO)
-                .await
-                .unwrap();
-            if owner == "first" {
+            let detail = run_embed_slice(
+                &state,
+                &job.payload,
+                Some(&ctx),
+                Duration::ZERO,
+                async |library, space| {
+                    coverage_lookups.fetch_add(1, Ordering::SeqCst);
+                    bookclerk_discover::serving_space(library, space).await
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                coverage_lookups.swap(0, Ordering::SeqCst),
+                usize::from(ordinal != 1)
+            );
+            if ordinal < 2 {
                 assert!(detail.starts_with(crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX));
-                assert_eq!(model.texts_embedded(), page);
+                assert_eq!(model.texts_embedded(), page * (ordinal + 1));
             } else {
-                assert_eq!(ctx.invocation_sequence, 2);
+                assert_eq!(ctx.invocation_sequence, 3);
                 assert!(
                     detail.contains(&format!("written={}", titles.len())),
                     "{detail}"

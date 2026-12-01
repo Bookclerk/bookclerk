@@ -487,6 +487,9 @@ After each unfinished slice it checkpoints the last completed work ID and
 model revision and releases its worker. The next claim resumes after that
 work, including after a daemon restart. A change of model or revision
 starts a fresh sweep. Orphan vectors are pruned at the start of a sweep.
+The checkpoint also records the previously serving model and revision.
+Coverage across the whole library is checked at the start and completion
+of the sweep. Intermediate claims read only their pages.
 
 When the job changed what rankings read, it queues a `discover_feed` job
 for every subject with a stored feed.
