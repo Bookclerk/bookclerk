@@ -327,11 +327,12 @@ jobs:
               fi
             elif [ "$deploy" = false ]; then
               :
-            elif [ "$strict" = true ]; then
+            elif [ "$strict" = true ] && [ "$refresh" != true ]; then
               echo "::notice::No published demo image for $SHA; nothing to deploy"
               deploy=false
             else
-              # A Worker change can deploy against an earlier attested runtime.
+              # A Worker deploy or its later seed refresh can use the same
+              # earlier attested runtime when the Worker has no image tag.
               # Only trust images from an ancestor with equivalent build inputs.
               candidates=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/images-publish.yml/runs?branch=main&status=success&per_page=20" \
                 --jq '.workflow_runs[] | select(.event != "pull_request") | .head_sha' || true)
@@ -350,7 +351,14 @@ jobs:
                 echo "::notice::Using verified runtime from $candidate ($action)"
                 break
               done
-              if [ -z "$image" ]; then echo "Building the demo image for $SHA"; fi
+              if [ -z "$image" ]; then
+                if [ "$refresh" = true ]; then
+                  echo "::notice::No compatible published runtime for $SHA; skipping the seed refresh"
+                  deploy=false
+                else
+                  echo "Building the demo image for $SHA"
+                fi
+              fi
             fi
           fi
           if [ "$deploy" != true ]; then refresh=false; fi
