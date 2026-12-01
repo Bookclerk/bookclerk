@@ -245,6 +245,54 @@ function memoryStore(options = {}) {
   assert.ok(cancelled);
 }
 
+// A failed cleanup or a lost copy reply keeps exactly one published version.
+for (const fault of ["cleanup", "copy reply"]) {
+  const backend = memoryStore();
+  const dest = new ObjectStoreDestination(backend);
+  const published = [];
+  const copy = backend.copy.bind(backend);
+  const remove = backend.delete.bind(backend);
+  let inject = true;
+  backend.copy = async (from, to) => {
+    const result = await copy(from, to);
+    published.push(backend.objects.get(to).meta.etag);
+    if (inject && fault === "copy reply") {
+      inject = false;
+      throw Error("copy reply lost");
+    }
+    return result;
+  };
+  backend.delete = async (key) => {
+    if (inject && fault === "cleanup") {
+      inject = false;
+      throw Error("stage delete failed");
+    }
+    return remove(key);
+  };
+  await dest.put("book", streamOf("book"), { stageOnly: true, commitToken: "retry" });
+  if (fault === "copy reply") await assert.rejects(dest.commit("book", "retry"), /copy reply lost/);
+  else await dest.commit("book", "retry");
+  assert.ok(backend.objects.has(stageKey("retry", "book")));
+  assert.equal((await dest.commit("book", "retry")).bytesWritten, 4);
+  assert.equal(published.length, 1);
+  assert.ok(!backend.objects.has(stageKey("retry", "book")));
+}
+
+// A reused token cannot remove a leftover stage with a different checksum.
+{
+  const backend = memoryStore();
+  const dest = new ObjectStoreDestination(backend);
+  const stage = stageKey("token", "book");
+  await dest.put("book", streamOf("first"), { stageOnly: true, commitToken: "token" });
+  await dest.commit("book", "token");
+  await dest.put("book", streamOf("other"), { stageOnly: true, commitToken: "token" });
+  backend.objects.get(stage).meta.sha256 = new Uint8Array(32).fill(1);
+  backend.objects.get("book").meta.sha256 = new Uint8Array(32).fill(2);
+  await rejectsWith(() => dest.commit("book", "token"), "conflict");
+  assert.ok(backend.objects.has(stage));
+  assert.equal(new TextDecoder().decode(backend.objects.get("book").bytes), "first");
+}
+
 // Conditional writes: the backend's own, or a probe first.
 for (const conditionalWrites of [undefined, "checked"]) {
   const backend = memoryStore({ conditionalWrites });

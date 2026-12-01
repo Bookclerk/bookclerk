@@ -462,6 +462,10 @@ The queue works like an SQS queue for the `s3` plugin (see
   drops when its retention runs out are found by the next scheduled
   listing.
 
+A replayed staged commit checks the published object's token, size and
+available digest. When a prior publication succeeded but stage cleanup
+failed, S3, R2 and B2 retry cleanup without creating another version.
+
 ## Backblaze B2
 
 The `b2` plugin writes to a Backblaze B2 bucket through B2's native API.
