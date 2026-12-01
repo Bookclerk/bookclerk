@@ -52,6 +52,26 @@ pub(crate) struct CatalogLease {
     retry: bool,
 }
 
+impl CatalogLease {
+    /// Renews the last verified catalog. A missing row or incomplete discovery
+    /// requires refreshing the membership and subscriptions from the sources.
+    async fn needs_refresh(&self) -> bool {
+        let Some((library, node)) = &self.target else {
+            return true;
+        };
+        if self.retry {
+            return true;
+        }
+        match library.renew_event_subscribers(node, &self.members).await {
+            Ok(count) => count != u64::try_from(self.members.len()).unwrap_or(u64::MAX),
+            Err(err) => {
+                warn!(error = %err, "catalog heartbeat failed");
+                true
+            }
+        }
+    }
+}
+
 /// Stores a permit if an install or deployment changes during registration.
 static MEMBERSHIP_CHANGED: std::sync::LazyLock<tokio::sync::Notify> =
     std::sync::LazyLock::new(tokio::sync::Notify::new);
@@ -77,19 +97,7 @@ async fn maintain_catalog(state: Arc<AppState>, mut grants: tokio::sync::watch::
                 true
             }
             _ = heartbeat.tick() => {
-                let lease = state.catalog_lease.lock().await;
-                match &lease.target {
-                    Some((library, node)) if !lease.retry => {
-                        match library.renew_event_subscribers(node, &lease.members).await {
-                            Ok(count) => count != u64::try_from(lease.members.len()).unwrap_or(u64::MAX),
-                            Err(err) => {
-                                warn!(error = %err, "catalog heartbeat failed");
-                                true
-                            }
-                        }
-                    }
-                    _ => true,
-                }
+                state.catalog_lease.lock().await.needs_refresh().await
             }
         };
         if refresh {
@@ -1962,6 +1970,53 @@ mod tests {
             ordering_key: String::new(),
             ..PublishDomainEventSpec::default()
         }
+    }
+
+    /// A heartbeat preserves verified subscriptions. A disappeared row or
+    /// incomplete discovery asks for a fresh registration.
+    #[tokio::test]
+    async fn heartbeat_repairs_only_incomplete_catalogs() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        assert!(state.catalog_lease.lock().await.needs_refresh().await);
+        store
+            .upsert_event_subscriber("n", "p", &[], false)
+            .await
+            .unwrap();
+        let mut lease = CatalogLease {
+            target: Some((store, "n".into())),
+            members: vec!["p".into()],
+            retry: false,
+        };
+        assert!(!lease.needs_refresh().await);
+        lease.members.push("missing".into());
+        assert!(lease.needs_refresh().await);
+        lease.members.pop();
+        lease.retry = true;
+        assert!(lease.needs_refresh().await);
+    }
+
+    /// A grant notification initializes the catalog before the next heartbeat.
+    /// Closing the watch ends maintenance without another registration pass.
+    #[tokio::test]
+    async fn a_grant_change_refreshes_the_catalog_without_waiting_for_heartbeat() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, _) = crate::node_api::tests::test_state(&files).await;
+        let (changed, grants) = tokio::sync::watch::channel(0);
+        let task = tokio::spawn(maintain_catalog(state.clone(), grants));
+        changed.send_replace(1);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !state.catalog_lease.lock().await.members.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(changed);
+        task.await.unwrap();
     }
 
     /// An idle dispatch leaves other workers asleep and preserves the row's heartbeat.
