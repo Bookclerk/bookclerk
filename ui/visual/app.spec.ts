@@ -623,11 +623,14 @@ for (const p of PAGES) {
         // What the phone's screen shows, then, when the page scrolls, the
         // whole page as if scrolled through, in its own screenshot that the
         // review comment links from this one's row.
-        await expect(page).toHaveScreenshot(`app--${p.name}--${theme}.png`);
+        // Soft, so a changed screen still lets the full page be compared:
+        // the baselines bot proposes only screenshots the comparison saw
+        // differ, and a stopped test would hide the full page's change.
+        await expect.soft(page).toHaveScreenshot(`app--${p.name}--${theme}.png`);
         if (await unroll(page, steady)) {
           // Recheck the grown page: content scrolled into view must pass too.
           await expectNoViolations(page);
-          await expect(page).toHaveScreenshot(`app--${p.name}--full--${theme}.png`, {
+          await expect.soft(page).toHaveScreenshot(`app--${p.name}--full--${theme}.png`, {
             fullPage: true,
           });
         }
