@@ -141,6 +141,15 @@ export interface ObjectStore {
    */
   copy(from: string, to: string): Promise<number>;
   /**
+   * Finish publishing a checksum stored separately from the object. Verify
+   * the bytes and identity of `current` before recording `expected` for
+   * that version. A mismatch must fail and leave the stage available.
+   *
+   * @param current - The published object with a matching token and size.
+   * @param expected - The SHA-256 recorded on its retained stage.
+   */
+  repairPublishedDigest?(current: StoredObject, expected: Uint8Array): Promise<void>;
+  /**
    * Removes the object at `key`; a missing object is not an error.
    *
    * @param key - Object key.
@@ -806,14 +815,23 @@ export class ObjectStoreDestination {
   async commit(key: string, commitToken: string): Promise<PutResult> {
     const staged = stageKey(commitToken, key);
     const stage = await this.store.head(staged);
-    const current = await this.store.head(key);
+    let current = await this.store.head(key);
     let published: StoredObject;
     if (current !== null && current.commitToken === commitToken) {
       const digest = stage?.sha256;
+      if (
+        digest !== undefined &&
+        current.sha256 === undefined &&
+        stage?.size === current.size &&
+        this.store.repairPublishedDigest !== undefined
+      ) {
+        await this.store.repairPublishedDigest(current, digest);
+        current = { ...current, sha256: digest };
+      }
+      const actual = current.sha256;
       const matchesDigest =
         digest === undefined ||
-        (current.sha256?.length === digest.length &&
-          digest.every((byte, index) => byte === current.sha256?.[index]));
+        (actual?.length === digest.length && digest.every((byte, index) => byte === actual[index]));
       if (stage !== null && (current.size !== stage.size || !matchesDigest)) {
         throw PluginError.fromWire("conflict", "published object differs from the staged commit");
       }

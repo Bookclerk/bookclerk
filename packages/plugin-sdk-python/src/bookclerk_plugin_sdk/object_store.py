@@ -103,7 +103,11 @@ class ObjectStore(Protocol):
     are dicts shaped like ``ObjectMetadata`` (``key``, ``size``, optional
     ``contentType``, ``etag``, ``sha256``, ``modifiedAtMs``, ``versionId``,
     ``signature``) plus an optional ``commitToken``. Every failure is a
-    :class:`PluginError`.
+    :class:`PluginError`. A backend that stores digests separately can
+    implement ``repair_published_digest(current, expected)``. It must read
+    the published version, verify its SHA-256 and repair that version's
+    metadata without rewriting the payload. It must raise on a changed
+    identity, mismatched digest or failed repair.
 
     Attributes:
         server_copy: Whether :meth:`copy` runs on the server.
@@ -664,20 +668,29 @@ class ObjectStoreDestination:
 
         Raises:
             PluginError: ``not_found`` when neither the stage nor a commit of
-                this token exists.
+                this token exists, or ``conflict`` when the publication
+                differs from the stage or its digest cannot be recovered.
         """
         staged = stage_key(commit_token, key)
         stage = await self.store.head(staged)
         current = await self.store.head(key)
         if current is not None and current.get("commitToken") == commit_token:
+            published = current
+            expected = stage.get("sha256") if stage is not None else None
+            digest = current.get("sha256")
             if stage is not None and (
                 current["size"] != stage["size"]
-                or (stage.get("sha256") is not None and current.get("sha256") != stage["sha256"])
+                or (expected is not None and digest is not None and digest != expected)
             ):
                 raise PluginError.from_wire(
                     "conflict", "published object differs from the staged commit"
                 )
-            published = current
+            if expected is not None and digest is None:
+                repair = getattr(self.store, "repair_published_digest", None)
+                if not callable(repair):
+                    raise PluginError.from_wire("conflict", "published digest cannot be recovered")
+                await repair(current, expected)
+                published = {**current, "sha256": expected}
         elif stage is not None:
             await self.store.copy(staged, key)
             published = stage

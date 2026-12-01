@@ -19441,11 +19441,16 @@ var ObjectStoreDestination = class {
   async commit(key, commitToken) {
     const staged = stageKey(commitToken, key);
     const stage = await this.store.head(staged);
-    const current = await this.store.head(key);
+    let current = await this.store.head(key);
     let published;
     if (current !== null && current.commitToken === commitToken) {
       const digest = stage?.sha256;
-      const matchesDigest = digest === void 0 || current.sha256?.length === digest.length && digest.every((byte, index) => byte === current.sha256?.[index]);
+      if (digest !== void 0 && current.sha256 === void 0 && stage?.size === current.size && this.store.repairPublishedDigest !== void 0) {
+        await this.store.repairPublishedDigest(current, digest);
+        current = { ...current, sha256: digest };
+      }
+      const actual = current.sha256;
+      const matchesDigest = digest === void 0 || actual?.length === digest.length && digest.every((byte, index) => byte === actual[index]);
       if (stage !== null && (current.size !== stage.size || !matchesDigest)) {
         throw PluginError.fromWire("conflict", "published object differs from the staged commit");
       }

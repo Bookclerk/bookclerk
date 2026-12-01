@@ -7,6 +7,7 @@ TypeScript SDK check too.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import unittest
 from pathlib import Path
@@ -380,10 +381,58 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
         backend.objects[stage][1]["sha256"] = bytes(32)
         await self._rejects(lambda: dest.commit("book", "tok"), "conflict")
         self.assertIn(stage, backend.objects)
+        backend.objects["book"][1]["sha256"] = bytes([1]) * 32
+        await self._rejects(lambda: dest.commit("book", "tok"), "conflict")
+        self.assertIn(stage, backend.objects)
         backend.objects["book"][1]["sha256"] = bytes(32)
         self.assertEqual(await dest.commit("book", "tok"), {**committed, "sha256": bytes(32)})
         self.assertNotIn(stage, backend.objects)
         self.assertEqual(backend.calls.count(f"copy {stage} book"), 1)
+
+    async def test_commit_repairs_only_the_published_versions_digest(self) -> None:
+        """A missing sidecar is repaired only after checking the retained payload."""
+        expected = hashlib.sha256(b"hello").digest()
+        stage = stage_key("tok", "book")
+
+        async def exercise(fault: str | None) -> None:
+            backend = _MemoryStore()
+            dest = ObjectStoreDestination(backend)
+            await dest.put("book", _Body("hello"), {"commitToken": "tok", "stageOnly": True})
+            backend.objects[stage][1]["sha256"] = expected
+            await backend.copy(stage, "book")
+            data, meta = backend.objects["book"]
+            del meta["sha256"]  # The payload landed, its integrity sidecar did not.
+            if fault == "body":
+                backend.objects["book"] = (b"wrong", meta)
+            version = backend.version
+
+            async def repair(current: dict[str, Any], digest: bytes) -> None:
+                key = current["key"]
+                if fault == "version":
+                    await backend.put(key, _Body("newer"), {"commitToken": "tok"})
+                stored, record = backend.objects[key]
+                if record["etag"] != current["etag"] or hashlib.sha256(stored).digest() != digest:
+                    raise PluginError.from_wire("conflict", key)
+                if fault == "sidecar":
+                    raise PluginError.from_wire("internal", "sidecar write failed")
+                record["sha256"] = digest
+
+            with patch.object(backend, "repair_published_digest", repair, create=True):
+                if fault is None:
+                    self.assertEqual((await dest.commit("book", "tok"))["sha256"], expected)
+                    self.assertEqual(backend.objects["book"], (data, {**meta, "sha256": expected}))
+                    self.assertNotIn(stage, backend.objects)
+                else:
+                    code = "internal" if fault == "sidecar" else "conflict"
+                    await self._rejects(lambda: dest.commit("book", "tok"), code)
+                    self.assertEqual(backend.objects[stage][0], b"hello")
+                    self.assertNotIn("sha256", backend.objects["book"][1])
+            self.assertEqual(backend.calls.count(f"copy {stage} book"), 1)
+            self.assertEqual(backend.version, version + int(fault == "version"))
+
+        for fault in ("body", "version", "sidecar", None):
+            with self.subTest(fault=fault):
+                await exercise(fault)
 
     async def test_conditional_writes(self) -> None:
         """The backend's own condition, or a probe first, keeps the rule."""
