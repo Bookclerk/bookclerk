@@ -2260,6 +2260,15 @@ pub(super) fn offer_falls_short(destinations: &[HostDestination]) -> Option<&'st
     {
         return Some("a destination keeps clips and bookmarks, which copies never carry");
     }
+    // A nested chapter tree comes from the store's chapter provider, which
+    // the library may not have: the copy's embedded chapters give only the
+    // flat list, so a destination that keeps the tree is uploaded to.
+    if destinations
+        .iter()
+        .any(|destination| destination.options.chapter_json_tree())
+    {
+        return Some("a destination keeps the nested chapter tree, which a copy cannot carry");
+    }
     let (primary, others) = destinations.split_first()?;
     // The library makes every copy from the one it is offered: a second
     // copy (an `original` beside an MP3, say), or another destination's

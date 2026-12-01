@@ -2438,7 +2438,22 @@ mod results_and_uploads {
         assert_eq!(offer_falls_short(&[covered, bare.clone()]), None);
         let mut with_pdf = bare.clone();
         with_pdf.options.download_pdf = true;
-        assert!(offer_falls_short(&[bare, with_pdf]).is_some());
+        assert!(offer_falls_short(&[bare.clone(), with_pdf]).is_some());
+        // The flat chapter list comes from the copy's own chapters; the
+        // nested tree needs the store's provider, so it is uploaded.
+        for (mode, short) in [
+            (bookclerk_config::ChapterJsonMode::Flat, false),
+            (bookclerk_config::ChapterJsonMode::Tree, true),
+            (bookclerk_config::ChapterJsonMode::Both, true),
+        ] {
+            let mut chapters = bare.clone();
+            chapters.options.chapter_json = mode;
+            assert_eq!(
+                offer_falls_short(&[bare.clone(), chapters]).is_some(),
+                short,
+                "{mode:?}"
+            );
+        }
     }
 
     /// Every file role the scratch library records keeps its kind in a copy
