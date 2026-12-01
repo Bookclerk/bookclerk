@@ -19441,22 +19441,26 @@ var ObjectStoreDestination = class {
   async commit(key, commitToken) {
     const staged = stageKey(commitToken, key);
     const stage = await this.store.head(staged);
+    const current = await this.store.head(key);
     let published;
-    if (stage !== null) {
+    if (current !== null && current.commitToken === commitToken) {
+      const digest = stage?.sha256;
+      const matchesDigest = digest === void 0 || current.sha256?.length === digest.length && digest.every((byte, index) => byte === current.sha256?.[index]);
+      if (stage !== null && (current.size !== stage.size || !matchesDigest)) {
+        throw PluginError.fromWire("conflict", "published object differs from the staged commit");
+      }
+      published = current;
+    } else if (stage !== null) {
       await this.store.copy(staged, key);
+      published = stage;
+    } else {
+      throw PluginError.fromWire("not_found", `staged object missing and \`${key}\` is not commit ${commitToken}`);
+    }
+    if (stage !== null) {
       try {
         await this.store.delete(staged);
       } catch {
       }
-      published = stage;
-    } else {
-      const current = await this.store.head(key);
-      if (current === null)
-        throw PluginError.fromWire("not_found", key);
-      if (current.commitToken !== commitToken) {
-        throw PluginError.fromWire("not_found", `staged object missing and \`${key}\` is not commit ${commitToken}`);
-      }
-      published = current;
     }
     const out = { key, bytesWritten: published.size, etag: commitToken };
     if (published.sha256 !== void 0)
