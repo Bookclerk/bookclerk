@@ -368,18 +368,11 @@ fn run() -> Result<()> {
             )
         }
         Commands::PackageDesktop { version } => {
-            let staging = std::time::Instant::now();
-            eprintln!("building and staging the desktop runtime");
             package::stage_desktop_runtime(
                 &root,
                 version.as_deref().unwrap_or(workspace_version()),
             )?;
-            eprintln!("desktop runtime staged in {:.1?}", staging.elapsed());
-            let bundling = std::time::Instant::now();
-            eprintln!("building desktop installers with Tauri");
-            let result = bundle_desktop(&root);
-            eprintln!("Tauri bundling took {:.1?}", bundling.elapsed());
-            result
+            bundle_desktop(&root)
         }
         Commands::Reset {
             yes,

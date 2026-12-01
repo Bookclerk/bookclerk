@@ -372,8 +372,9 @@ as a workflow artifact named for the operating system and full commit SHA,
 kept for 14 days. Nightly and manual main builds can reuse an unexpired
 archive with a SHA-256 digest from a scheduled or manual image publish on
 that revision. A failed macOS job can therefore be retried independently
-of the Linux and Windows jobs and the container images. The packaging log
-records the time spent staging the desktop runtime and building the installers.
+of the Linux and Windows jobs and the container images. The macOS packaging log samples build and installer processes once a
+minute, including elapsed time and CPU time, so a timeout leaves evidence
+of the last active build stage.
 For a release, the `publish` job attaches them to the GitHub release with a
 build-provenance attestation each. To check a downloaded package, replace
 `<owner>` with the repository's owner:

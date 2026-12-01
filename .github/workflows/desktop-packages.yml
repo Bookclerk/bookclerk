@@ -136,7 +136,21 @@ jobs:
 
       - name: Build the packages
         shell: bash
-        run: cargo package-desktop
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            # Keep evidence even when the runner times out inside the bundler.
+            # Record executable names, elapsed time and CPU, without arguments.
+            (
+              while sleep 60; do
+                date -u
+                ps -axo pid,ppid,etime,time,pcpu,comm | awk 'NR == 1 || /cargo|rustc|clang|hdiutil|codesign|productbuild|create-dmg|osascript/'
+              done
+            ) &
+            sampler=$!
+            trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          fi
+          time cargo package-desktop
 
       - name: Check each installer format
         shell: bash
