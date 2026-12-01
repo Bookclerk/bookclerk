@@ -8679,26 +8679,30 @@ fn expire_pages_fit_the_adapter_limits() {
 /// Renewing this node's verified ids cannot revive omitted subscribers or other nodes.
 #[tokio::test]
 async fn subscriber_heartbeat_only_renews_verified_rows_on_its_node() {
-    let store = test_store().await;
-    let old = chrono::Utc::now() - chrono::Duration::hours(1);
-    let subscriptions = vec![EventCatalogSubscription::new("book_acquired", vec![1])];
-    for (node, plugin) in [("a", "current"), ("a", "gone"), ("b", "current")] {
-        store
-            .upsert_event_subscriber_at(node, plugin, &subscriptions, true, old)
+    for profile in crate::test_support::Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
             .await
-            .unwrap();
+            .into_store();
+        let old = chrono::Utc::now() - chrono::Duration::hours(1);
+        let subscriptions = vec![EventCatalogSubscription::new("book_acquired", vec![1])];
+        for (node, plugin) in [("a", "current"), ("a", "gone"), ("b", "current")] {
+            store
+                .upsert_event_subscriber_at(node, plugin, &subscriptions, true, old)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .renew_event_subscribers("a", &[String::from("current"), String::from("absent")])
+                .await
+                .unwrap(),
+            1
+        );
+        let rows = store.list_live_event_subscriber_nodes(60).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((&*rows[0].node_id, &*rows[0].plugin_id), ("a", "current"));
+        assert_eq!(rows[0].subscriptions, subscriptions);
     }
-    assert_eq!(
-        store
-            .renew_event_subscribers("a", &[String::from("current"), String::from("absent")])
-            .await
-            .unwrap(),
-        1
-    );
-    let rows = store.list_live_event_subscriber_nodes(60).await.unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!((&*rows[0].node_id, &*rows[0].plugin_id), ("a", "current"));
-    assert_eq!(rows[0].subscriptions, subscriptions);
 }
 
 /// The live catalog reads in pages of the adapter's result limit, so every
