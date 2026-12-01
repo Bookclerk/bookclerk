@@ -350,6 +350,20 @@ pub(crate) async fn embed_if_needed(
     }
 }
 
+/// Last complete page of the node's pinned embedding job. A changed model
+/// starts a fresh sweep because work hashes are scoped to its vector space.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct EmbedCheckpoint {
+    /// Model name used to create the vectors.
+    model: String,
+    /// Model digest used for the completed pages.
+    revision: String,
+    /// Last fully processed work id, exclusive on resumption.
+    after: String,
+    /// Vectors written in preceding slices; used to trigger feed updates.
+    written: usize,
+}
+
 /// Runs a `discover_embed` job: embeds every work whose vector is missing
 /// or stale with this node's model, then ranks every stored feed again
 /// when the vectors rankings read changed.
@@ -393,29 +407,62 @@ pub(crate) async fn run_discover_embed(
         return Ok(String::from("no text embedding model on this node"));
     }
     let served_before = bookclerk_discover::serving_space(&library, &space).await?;
-    let mut written = 0usize;
-    loop {
-        if job_cancelled(ctx, &library).await {
-            anyhow::bail!("cancelled");
-        }
-        let pass = {
-            let _gate = state
-                .discover_gate
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| anyhow::anyhow!("discover gate closed"))?;
-            bookclerk_discover::embed_dirty_works(
-                &library,
-                embedder.as_mut(),
-                Some(Instant::now() + EMBED_SLICE),
-            )
-            .await?
+    let checkpoint = ctx
+        .and_then(|ctx| ctx.checkpoint.as_ref())
+        .map(|checkpoint| -> anyhow::Result<EmbedCheckpoint> {
+            anyhow::ensure!(
+                checkpoint.schema_version == 1,
+                "unknown embedding checkpoint"
+            );
+            Ok(serde_json::from_str(&checkpoint.json)?)
+        })
+        .transpose()?
+        .filter(|checkpoint| {
+            checkpoint.model == space.model && checkpoint.revision == space.revision
+        });
+    let (mut after, written_before) = checkpoint.map_or((None, 0), |checkpoint| {
+        (Some(checkpoint.after), checkpoint.written)
+    });
+    if job_cancelled(ctx, &library).await {
+        anyhow::bail!("cancelled");
+    }
+    let pass = {
+        let _gate = state
+            .discover_gate
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow::anyhow!("discover gate closed"))?;
+        bookclerk_discover::embed_dirty_works_slice(
+            &library,
+            embedder.as_mut(),
+            &mut after,
+            ctx.map(|_| Instant::now() + EMBED_SLICE),
+        )
+        .await?
+    };
+    let written = written_before.saturating_add(pass.written);
+    if !pass.finished {
+        let ctx = ctx.context("embedding continuation requires a job fence")?;
+        let checkpoint = EmbedCheckpoint {
+            model: space.model,
+            revision: space.revision,
+            after: after.context("embedding slice did not advance")?,
+            written,
         };
-        written += pass.written;
-        if pass.finished {
-            break;
-        }
+        let checkpoint = bookclerk_plugin_abi::JobCheckpoint {
+            schema_version: 1,
+            json: serde_json::to_string(&checkpoint)?,
+        };
+        let wake = Utc::now() + chrono::Duration::seconds(1);
+        anyhow::ensure!(
+            library.suspend_job(&ctx.fence, &checkpoint, wake).await?,
+            "embedding job lost its fence"
+        );
+        return Ok(format!(
+            "{}{wake}",
+            crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX
+        ));
     }
     let serving = bookclerk_discover::serving_space(&library, &space).await?;
     // Searches on this node read the new vectors at once.

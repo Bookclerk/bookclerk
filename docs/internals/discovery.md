@@ -483,9 +483,10 @@ read of the works, one read of their stored text hashes, and model runs
 of 16 texts for the works whose vector is missing or whose text changed.
 It embeds in 10-second slices under the Discover gate, so a ranking
 waits one slice at most, and it stops between slices when cancelled.
-Vectors written before a failure stay, and the next job continues from
-them. If the model changes revision while the job runs, the job fails
-and the next one starts on the new revision.
+After each unfinished slice it checkpoints the last completed work ID and
+model revision and releases its worker. The next claim resumes after that
+work, including after a daemon restart. A change of model or revision
+starts a fresh sweep. Orphan vectors are pruned at the start of a sweep.
 
 When the job changed what rankings read, it queues a `discover_feed` job
 for every subject with a stored feed.

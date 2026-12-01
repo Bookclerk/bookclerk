@@ -323,7 +323,7 @@ pub struct EmbedPass {
     /// Vectors written.
     pub written: usize,
     /// Whether every work was looked at. False when the deadline passed
-    /// first; the next call starts over and skips what is stored.
+    /// first; a sliced caller resumes from its last completed page.
     pub finished: bool,
 }
 
@@ -393,25 +393,41 @@ pub async fn embed_dirty_works(
     embedder: &mut dyn Embedder,
     deadline: Option<Instant>,
 ) -> Result<EmbedPass> {
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Ok(EmbedPass::default());
+    }
+    embed_dirty_works_slice(library, embedder, &mut None, deadline).await
+}
+
+/// Continues a keyset walk from the last fully committed page in this model revision.
+///
+/// A fresh sweep prunes orphans once. Each slice reads at least one page,
+/// even on a slow store. Save `after` with the model identity when a slice
+/// is unfinished, and discard it on a change of model or revision.
+///
+/// # Errors
+///
+/// Returns a library or embedding error. The cursor advances only after
+/// every dirty work in a page has been stored.
+pub async fn embed_dirty_works_slice(
+    library: &LibraryStore,
+    embedder: &mut dyn Embedder,
+    after: &mut Option<String>,
+    deadline: Option<Instant>,
+) -> Result<EmbedPass> {
     let space = embedder.space().clone();
     let dims = stored_dims(embedder)?;
-    library.prune_orphan_work_vectors().await?;
+    if after.is_none() {
+        library.prune_orphan_work_vectors().await?;
+    }
     let mut written = 0usize;
-    let mut after: Option<String> = None;
     loop {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Ok(EmbedPass {
-                written,
-                finished: false,
-            });
-        }
         let works = library
             .list_works_page(after.as_deref(), EMBED_PAGE_WORKS)
             .await?;
         let Some(last) = works.last() else {
             break;
         };
-        after = Some(last.id.clone());
         let ids: Vec<String> = works.iter().map(|work| work.id.clone()).collect();
         let stored = library
             .vector_text_hashes(VECTOR_KIND_WORK, &space, &ids)
@@ -444,8 +460,15 @@ pub async fn embed_dirty_works(
                 .await?;
             written += rows.len();
         }
+        *after = Some(last.id.clone());
         if works.len() < usize::try_from(EMBED_PAGE_WORKS).unwrap_or(usize::MAX) {
             break;
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok(EmbedPass {
+                written,
+                finished: false,
+            });
         }
     }
     Ok(EmbedPass {
@@ -940,6 +963,31 @@ mod tests {
             .unwrap();
         assert!(done.finished);
         assert_eq!(embedder.calls, [50, 50, 28, 3]);
+    }
+
+    #[tokio::test]
+    async fn a_clean_prefix_consuming_the_slice_still_reaches_the_dirty_tail() {
+        let page = usize::try_from(EMBED_PAGE_WORKS).unwrap();
+        let store = library_of(page + 3).await;
+        let mut model = FakeModel::new("@embedder/m", "r1");
+        let mut cursor = None;
+        let first = embed_dirty_works_slice(&store, &mut model, &mut cursor, Some(Instant::now()))
+            .await
+            .unwrap();
+        assert_eq!(first.written, page);
+        let end_of_prefix = cursor.clone();
+        cursor = None;
+        let clean = embed_dirty_works_slice(&store, &mut model, &mut cursor, Some(Instant::now()))
+            .await
+            .unwrap();
+        assert_eq!(clean.written, 0);
+        assert!(!clean.finished);
+        assert_eq!(cursor, end_of_prefix);
+        let tail = embed_dirty_works_slice(&store, &mut model, &mut cursor, Some(Instant::now()))
+            .await
+            .unwrap();
+        assert!(tail.finished);
+        assert_eq!(tail.written, 3);
     }
 
     #[tokio::test]
