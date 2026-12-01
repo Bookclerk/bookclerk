@@ -854,6 +854,180 @@ async fn the_window_merges_its_libraries_by_work_and_drops_what_they_stop_holdin
     assert_eq!(clear_window_books(&store, "beta").await.unwrap(), 2);
 }
 
+/// One stored edition shared by the profile and concurrent cleanup cases.
+fn cleanup_work() -> WindowWork {
+    WindowWork {
+        work: "Window work".into(),
+        identifiers: Vec::new(),
+        editions: vec![yours(edition("B0WINDOW01", "Window title"))],
+    }
+}
+
+/// Empty sweeps leave cached pages valid. Removing a matching edition advances
+/// the revision exactly once, including when a read is discarded or its link cleared.
+#[tokio::test]
+async fn window_cleanup_bumps_only_for_matching_inventory_on_every_profile() {
+    let topic = super::super::LiveTopic::Libraries;
+    for profile in crate::test_support::Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let page = [cleanup_work()];
+        let stamp = window_read_stamp();
+        record_window_page(&store, "lib", &stamp, &page)
+            .await
+            .unwrap();
+        let before = store.topic_counter(topic, false).await.unwrap();
+        assert_eq!(finish_window_read(&store, "lib", &stamp).await.unwrap(), 0);
+        assert_eq!(
+            discard_window_read(&store, "lib", "other").await.unwrap(),
+            0
+        );
+        assert_eq!(clear_window_books(&store, "absent").await.unwrap(), 0);
+        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before);
+
+        assert_eq!(discard_window_read(&store, "lib", &stamp).await.unwrap(), 1);
+        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before + 1);
+        record_window_page(&store, "lib", &stamp, &page)
+            .await
+            .unwrap();
+        let before = store.topic_counter(topic, false).await.unwrap();
+        assert_eq!(finish_window_read(&store, "lib", "other").await.unwrap(), 1);
+        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before + 1);
+        record_window_page(&store, "lib", &stamp, &page)
+            .await
+            .unwrap();
+        let before = store.topic_counter(topic, false).await.unwrap();
+        assert_eq!(clear_window_books(&store, "lib").await.unwrap(), 1);
+        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before + 1);
+
+        // An interrupted page can leave a piece without its edition row.
+        window_book_parts::ActiveModel {
+            parent_library_id: Set("lib".into()),
+            store: Set("audible".into()),
+            marketplace: Set("us".into()),
+            product_id: Set("orphan".into()),
+            version: Set("interrupted".into()),
+            seq: Set(0),
+            body: Set("piece".into()),
+        }
+        .insert(store.db())
+        .await
+        .unwrap();
+        assert_eq!(clear_window_books(&store, "lib").await.unwrap(), 0);
+        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before + 1);
+        assert!(window_book_parts::Entity::find()
+            .one(store.db())
+            .await
+            .unwrap()
+            .is_none());
+    }
+}
+
+/// A real recording batch holds its edition while waiting to advance the
+/// libraries counter. Both a clear and a finished read must queue on DELETE
+/// before they attempt the counter, so neither can invert those locks.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_window_recording_and_cleanup_lock_editions_before_the_counter() {
+    use super::super::tests::{postgres_stores, postgres_tests_enabled};
+    use sea_orm::{ConnectionTrait, TransactionTrait};
+    /// Return the SQL each blocked session is executing once both data paths have
+    /// reached the intended lock, using this test's private PostgreSQL database.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the activity query fails or the expected sessions fail to block within 30 seconds.
+    async fn waiting_window_statements(
+        holder: &sea_orm::DatabaseTransaction,
+        count: usize,
+    ) -> Vec<String> {
+        use sea_orm::{ConnectionTrait, Statement};
+        use std::time::Duration;
+
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                holder
+                    .execute_unprepared("SELECT pg_stat_clear_snapshot()")
+                    .await
+                    .unwrap();
+                let rows = holder
+                    .query_all_raw(Statement::from_string(
+                        holder.get_database_backend(),
+                        "SELECT query FROM pg_stat_activity WHERE datname = current_database() \
+                     AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+                    ))
+                    .await
+                    .unwrap();
+                if rows.len() == count {
+                    return rows
+                        .iter()
+                        .map(|r| r.try_get("", "query").unwrap())
+                        .collect();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("window writers reached their locks")
+    }
+
+    if !postgres_tests_enabled() {
+        return;
+    }
+    let (recording, cleaning) = postgres_stores().await;
+    let topic = super::super::LiveTopic::Libraries;
+    for clear in [false, true] {
+        record_window_page(&recording, "lib", "old", &[cleanup_work()])
+            .await
+            .unwrap();
+        let before = recording.topic_counter(topic, false).await.unwrap();
+        // The observer pauses real writers at the revision row without locking editions.
+        #[allow(clippy::disallowed_methods)]
+        let observer = recording.db().begin().await.unwrap();
+        observer
+            .execute_unprepared(
+                "SELECT 1 FROM live_topic_revisions WHERE topic = 'libraries' FOR UPDATE",
+            )
+            .await
+            .unwrap();
+        let writer = recording.clone();
+        let record = tokio::spawn(async move {
+            record_window_page(&writer, "lib", "recorded", &[cleanup_work()]).await
+        });
+        let first = waiting_window_statements(&observer, 1).await;
+        assert!(first[0].contains("live_topic_revisions"), "{first:?}");
+
+        let sweeper = cleaning.clone();
+        let cleanup = tokio::spawn(async move {
+            if clear {
+                clear_window_books(&sweeper, "lib").await
+            } else {
+                finish_window_read(&sweeper, "lib", "finished").await
+            }
+        });
+        let blocked = waiting_window_statements(&observer, 2).await;
+        assert!(
+            blocked.iter().any(|query| query
+                .to_ascii_lowercase()
+                .starts_with("delete from window_books")),
+            "{blocked:?}"
+        );
+        observer.commit().await.unwrap();
+        assert_eq!(record.await.unwrap().unwrap(), 1);
+        assert_eq!(cleanup.await.unwrap().unwrap(), 1);
+        assert_eq!(
+            recording.topic_counter(topic, false).await.unwrap(),
+            before + 2
+        );
+        assert!(window_books::Entity::find()
+            .all(cleaning.db())
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}
+
 /// Two accounts holding one edition with their books on different pages of
 /// one read: the second copy adds its formats instead of replacing them,
 /// and a later complete read still drops a format no longer held.

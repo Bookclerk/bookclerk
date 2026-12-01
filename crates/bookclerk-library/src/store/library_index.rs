@@ -385,6 +385,16 @@ impl WorkCursor {
     }
 }
 
+/// A scoped patron’s effective ownership at the time of a conditional read.
+/// Constructed by [`LibraryStore::pin_browse_accounts`] from the same store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowseOwnerAccounts {
+    /// The patron whose holdings can bypass their scope rules.
+    owner: i64,
+    /// Unique account keys in stable order, independent of the sign-in identity.
+    keys: Vec<(String, String)>,
+}
+
 /// Filters and position of one page of library works.
 #[derive(Debug, Clone, Default)]
 pub struct WorkPageQuery {
@@ -403,6 +413,9 @@ pub struct WorkPageQuery {
     /// Only works inside this patron scope; `None` for a caller who sees
     /// the whole library.
     pub scope: Option<WorkScope>,
+    /// Exact owner account keys from [`LibraryStore::pin_browse_accounts`] when
+    /// a conditional view needs a stable snapshot of the ownership exception.
+    pub owner_accounts: Option<BrowseOwnerAccounts>,
     /// Continue after this cursor.
     pub after: Option<WorkCursor>,
     /// Most rows to return; at least 1.
@@ -1249,6 +1262,65 @@ impl LibraryStore {
             .await
     }
 
+    /// Captures the ownership exception for conditional browsing in one indexed
+    /// read. Page selection and the revision token use these same account keys,
+    /// even when granting and revoking a link overlaps the page read.
+    ///
+    /// Returns false when the bounded read cannot prove it saw every link.
+    /// The caller then serves a fresh page with the live ownership join.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error if the ownership query fails.
+    pub async fn pin_browse_accounts(&self, query: &mut WorkPageQuery) -> Result<bool> {
+        use account_links::Column as Link;
+
+        query.owner_accounts = None;
+        let Some(owner) = query.scope.as_ref().and_then(|scope| scope.owner) else {
+            return Ok(true);
+        };
+        let identities = Query::select()
+            .column(portal_identities::Column::Id)
+            .from(portal_identities::Entity)
+            .and_where(portal_identities::Column::UserId.eq(owner))
+            .to_owned();
+        // Each account pins two bound values. Leave room for filters, the
+        // continuation key and the limit; request one extra link to detect overflow.
+        let max_accounts = self.max_binds.saturating_sub(24).div_euclid(2).min(32);
+        let probe = self.result_row_cap().min(u64::from(max_accounts) + 1);
+        let links = match account_links::Entity::find()
+            .filter(Link::IdentityId.in_subquery(identities))
+            .order_by_asc(Link::IdentityId)
+            .order_by_asc(Link::PluginKey)
+            .order_by_asc(Link::AccountId)
+            .limit(probe)
+            .all(self.db())
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                let err = LibraryError::from_db_err(err);
+                if err.limit().is_some() {
+                    return Ok(false);
+                }
+                return Err(err);
+            }
+        };
+        if links.len() as u64 >= probe {
+            return Ok(false);
+        }
+        let mut accounts: Vec<_> = links
+            .into_iter()
+            .map(|link| (link.plugin_key, link.account_id))
+            .collect();
+        accounts.sort_unstable();
+        query.owner_accounts = Some(BrowseOwnerAccounts {
+            owner,
+            keys: accounts,
+        });
+        Ok(true)
+    }
+
     /// Changed ids between two revisions when every intervening refresh was
     /// observed locally. Returns `None` after a missed or oversized update.
     /// These ids are internal until filtered through the caller's work scope.
@@ -1800,7 +1872,7 @@ impl LibraryStore {
         let held = || {
             let mut held = Condition::all().add(library_work_rows::Column::HoldingCount.gt(0));
             if let Some(scope) = scope {
-                held = held.add(scope_condition(scope));
+                held = held.add(scope_condition(scope, None));
             }
             Query::select()
                 .column(library_work_rows::Column::WorkId)
@@ -2128,14 +2200,14 @@ fn filtered_rows(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows::En
         select = select.filter(filter_condition(filter));
     }
     if let Some(scope) = &query.scope {
-        select = select.filter(scope_condition(scope));
+        select = select.filter(scope_condition(scope, query.owner_accounts.as_ref()));
     }
     select
 }
 
 /// The condition a [`WorkScope`] puts on `library_work_rows`; empty (no
 /// restriction) when the scope hides nothing.
-fn scope_condition(scope: &WorkScope) -> Condition {
+fn scope_condition(scope: &WorkScope, accounts: Option<&BrowseOwnerAccounts>) -> Condition {
     use library_work_rows::Column as C;
     if scope.sees_everything() {
         return Condition::all();
@@ -2152,12 +2224,30 @@ fn scope_condition(scope: &WorkScope) -> Condition {
         permitted =
             permitted.add(C::WorkId.not_in_subquery(scope_works_subquery(&key_set, SCOPE_EXCLUDE)));
     }
-    match scope.owner {
-        None => permitted,
-        Some(user_id) => Condition::any()
-            .add(permitted)
-            .add(C::WorkId.in_subquery(owner_works_subquery(user_id))),
-    }
+    let Some(owner) = scope.owner else {
+        return permitted;
+    };
+    let owned = match accounts
+        .filter(|snapshot| snapshot.owner == owner)
+        .map(|snapshot| snapshot.keys.as_slice())
+    {
+        None => owner_works_subquery(owner),
+        Some([]) => return permitted,
+        Some(accounts) => {
+            let mut held = Condition::any();
+            for (plugin, account) in accounts {
+                held = held.add(
+                    Condition::all()
+                        .add(holdings::Column::PluginKey.eq(plugin))
+                        .add(holdings::Column::AccountId.eq(account)),
+                );
+            }
+            held_works_subquery(held)
+        }
+    };
+    Condition::any()
+        .add(permitted)
+        .add(C::WorkId.in_subquery(owned))
 }
 
 /// The works with any of a stored scope's values of one effect: the facet

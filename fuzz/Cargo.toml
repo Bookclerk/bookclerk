@@ -740,6 +740,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "linked_works_page"
+path = "fuzz_targets/linked_works_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "notify_cursor"
 path = "fuzz_targets/notify_cursor.rs"
 test = false

@@ -1353,25 +1353,30 @@ async fn delete_window_rows(
     predicate: &str,
     binds: Vec<bookclerk_plugin_abi::DbValue>,
 ) -> Result<u64> {
+    let topic = super::LiveTopic::Libraries;
+    let probe = super::batch::query(
+        &format!("SELECT 1 FROM window_books WHERE {predicate} LIMIT 1"),
+        binds.clone(),
+        1,
+    );
+    // A negative probe is the end of this delete. A later insert then
+    // survives with its own revision, so a cached window cannot miss it.
+    if !store.probe_finds_a_row(topic, probe).await? {
+        return Ok(0);
+    }
+    // Recording also locks the edition before bumping the counter. Keep
+    // that order in the atomic batch for every window removal.
     let statement = exec(
         &format!("DELETE FROM window_books WHERE {predicate}"),
-        binds.clone(),
-    );
-    let probe = super::batch::query(
-        &format!("SELECT 1 FROM window_books WHERE {predicate}"),
         binds,
-        1,
     );
     let reply = store
         .execute_host_batch(super::batch::request(
             &format!("window-delete:{}", uuid::Uuid::new_v4()),
-            vec![
-                super::bump_if_any(super::LiveTopic::Libraries, probe),
-                statement,
-            ],
+            vec![statement, super::bump(topic)],
         ))
         .await?;
-    Ok(super::batch::rows_affected(&reply, 1))
+    Ok(super::batch::rows_affected(&reply, 0))
 }
 
 /// Drops the rows a read cut short by a settings change wrote (stamped
@@ -1411,35 +1416,28 @@ pub async fn discard_window_read(
 ///
 /// Returns the write error.
 pub async fn clear_window_books(store: &LibraryStore, parent_library_id: &str) -> Result<u64> {
-    // Most calls find nothing: read first so they write nothing.
-    let any = window_books::Entity::find()
-        .filter(window_books::Column::ParentLibraryId.eq(parent_library_id))
-        .one(store.db())
-        .await
-        .map_err(LibraryError::Orm)?;
-    let any_part = window_book_parts::Entity::find()
-        .filter(window_book_parts::Column::ParentLibraryId.eq(parent_library_id))
-        .one(store.db())
-        .await
-        .map_err(LibraryError::Orm)?;
-    if any.is_none() && any_part.is_none() {
-        return Ok(0);
-    }
     let dropped = delete_window_rows(
         store,
         "parent_library_id = ?",
         vec![text(parent_library_id)],
     )
     .await?;
-    run_batches(
-        store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_book_parts WHERE parent_library_id = ?",
-            vec![text(parent_library_id)],
-        )],
-    )
-    .await?;
+    if dropped == 0 {
+        // Most calls have no rows or leftover pieces to clear.
+        let part = window_book_parts::Entity::find()
+            .select_only()
+            .column(window_book_parts::Column::Seq)
+            .filter(window_book_parts::Column::ParentLibraryId.eq(parent_library_id))
+            .into_tuple::<i64>()
+            .one(store.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        if part.is_none() {
+            return Ok(0);
+        }
+    }
+    // A recording that committed after the delete still owns its pieces.
+    drop_unnamed_parts(store, parent_library_id).await?;
     Ok(dropped)
 }
 
@@ -1587,6 +1585,19 @@ impl WindowOrderKey {
 }
 
 impl WindowSnapshot {
+    /// Indexes the merged entries of a single linked-inventory revision.
+    #[must_use]
+    pub fn from_entries(revision: i64, entries: Vec<WindowEntry>) -> Self {
+        Self {
+            revision,
+            entries: entries
+                .into_iter()
+                .map(|entry| (entry.key.clone(), entry))
+                .collect(),
+            orders: Default::default(),
+        }
+    }
+
     /// Returns only the merged editions attached to the selected visible local works.
     ///
     /// # Errors
@@ -1678,16 +1689,10 @@ pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<Wind
     if let Some(snapshot) = cached.as_ref().filter(|view| view.revision == revision) {
         return Ok(std::sync::Arc::clone(snapshot));
     }
-    let entries = window_view(store)
-        .await?
-        .into_iter()
-        .map(|entry| (entry.key.clone(), entry))
-        .collect();
-    let view = std::sync::Arc::new(WindowSnapshot {
-        entries,
+    let view = std::sync::Arc::new(WindowSnapshot::from_entries(
         revision,
-        orders: Default::default(),
-    });
+        window_view(store).await?,
+    ));
     *cached = Some(std::sync::Arc::clone(&view));
     Ok(view)
 }

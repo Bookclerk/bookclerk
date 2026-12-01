@@ -113,9 +113,113 @@ describe("readWorks", () => {
 
   it("stops at the last page and starts from a given cursor", async () => {
     const { asked, fetchPage } = pager([{ works: [work("z")], next_cursor: null }]);
-    const read = await readWorks(fetchPage, {}, 40, "c9");
+    const read = await readWorks(fetchPage, {}, 40, { cursor: "c9" });
     expect(read).toEqual({ works: [work("z")], next: null });
-    expect(asked).toEqual([{ cursor: "c9", limit: 40 }]);
+    expect(asked).toEqual([{ cursor: "c9", since: "", limit: 40 }]);
+  });
+
+  it("appends after a fresh page confirms the same authorized revision", async () => {
+    const { asked, fetchPage } = pager([{ works: [work("next")], revision: "owner.3" }]);
+    const read = await readWorks(fetchPage, { since: "owner.3" }, 40, {
+      cursor: "c1",
+      revision: "owner.3",
+    });
+    expect(read).toEqual({ works: [work("next")], next: null, revision: "owner.3" });
+    expect(asked[0]).toMatchObject({ cursor: "c1", since: "" });
+  });
+
+  it.each([
+    ["member.3", "owner.3", "member.3"], // access changes and returns before the replacement
+    ["member.3", "member.4", "member.4"],
+    ["member.3", undefined, undefined], // account set now exceeds the provider cap
+    [undefined, "member.3", "member.3"], // account set becomes reusable again
+  ])(
+    "discards a continuation when its revision changes (%s, %s, %s)",
+    async (prior, next, fresh) => {
+      const { asked, fetchPage } = pager([
+        { works: [work("transient")], revision: next },
+        { works: [work("allowed")], next_cursor: "fresh-c1", revision: fresh },
+      ]);
+      let displayed = [work("old")];
+      const read = await readWorks(
+        async (query) => {
+          if (!query.cursor) expect(displayed).toEqual([]);
+          return fetchPage(query);
+        },
+        { sort: "title" },
+        40,
+        { cursor: "old-c1", revision: prior },
+        () => true,
+        () => {
+          displayed = [];
+        },
+      );
+      expect(asked.map(({ cursor, since }) => [cursor, since])).toEqual([
+        ["old-c1", ""],
+        [undefined, ""],
+      ]);
+      expect(read).toEqual({
+        works: [work("allowed")],
+        next: "fresh-c1",
+        revision: fresh,
+        replaced: true,
+      });
+    },
+  );
+
+  it("discards a partial first read when a short page belongs to a different scope", async () => {
+    const { asked, fetchPage } = pager([
+      { works: [work("old")], next_cursor: "c1", revision: "member.1" },
+      { works: [work("transient")], revision: "owner.1" },
+      { works: [work("allowed")], revision: "member.1" },
+    ]);
+    const read = await readWorks(fetchPage, { since: "previous" }, 2);
+    expect(asked.map(({ since }) => since)).toEqual(["previous", "", ""]);
+    expect(read).toEqual({
+      works: [work("allowed")],
+      next: null,
+      revision: "member.1",
+      replaced: true,
+    });
+  });
+
+  it("keeps cursor-specific budget fallbacks live until reload and checks later visible revisions", async () => {
+    const { asked, fetchPage } = pager([
+      { works: [work("discard")] },
+      { works: [work("start")], next_cursor: "c1", revision: "member.2" },
+      { works: [work("middle")], next_cursor: "c2" },
+      { works: [work("later")], next_cursor: "c3", revision: "member.2" },
+      { works: [work("discard-again")], revision: "owner.3" },
+      { works: [work("new-start")], revision: "owner.3" },
+    ]);
+    const first = await readWorks(fetchPage, {}, 1, { cursor: "c1", revision: "member.2" });
+    expect(first).toEqual({
+      works: [work("start")],
+      next: "c1",
+      replaced: true,
+      livePageRevision: "member.2",
+    });
+    const middle = await readWorks(fetchPage, {}, 1, {
+      cursor: "c1",
+      livePageRevision: first.livePageRevision,
+    });
+    const later = await readWorks(fetchPage, {}, 1, {
+      cursor: "c2",
+      livePageRevision: middle.livePageRevision,
+    });
+    expect(middle).toEqual({ works: [work("middle")], next: "c2", livePageRevision: "member.2" });
+    expect(later).toEqual({ works: [work("later")], next: "c3", livePageRevision: "member.2" });
+    const changed = await readWorks(fetchPage, {}, 1, {
+      cursor: "c3",
+      livePageRevision: later.livePageRevision,
+    });
+    expect(changed).toEqual({
+      works: [work("new-start")],
+      next: null,
+      revision: "owner.3",
+      replaced: true,
+    });
+    expect(asked.every((query) => query.since === "")).toBe(true);
   });
 
   it("asks for at most the daemon's page size", async () => {

@@ -24,7 +24,7 @@ export interface WindowBooksState {
  * Reads the books of every library this server is a branch of or holds a
  * library card for (`GET /api/config/join/window`), again whenever the
  * `libraries` live topic changes, and every minute while the live socket
- * is down.
+ * is down. Failed reads also retry once a minute while the socket is open.
  *
  * A caller who may not read the view (only the operator or an Owner may)
  * gets `view: null`. A refresh that fails for another reason keeps the
@@ -48,13 +48,14 @@ export function useWindowBooks(
     view: WindowBooks;
   } | null>(null);
   const view = enabled && loaded?.place === place && loaded.sort === sort ? loaded.view : null;
-  const [stale, setStale] = useState(false);
+  const [failure, setFailure] = useState<"refresh" | "append" | null>(null);
   // Only the latest refresh may change the view, so an older answer that
   // arrives late never replaces a newer one.
   const latest = useRef(0);
 
-  const cursor = useRef<string | undefined>(undefined);
-  const pageBusy = useRef(false);
+  const current = useRef<typeof loaded>(null);
+  const refreshing = useRef(false);
+  const appending = useRef(false);
   const local = place === "this";
   const yours = place === "yours";
   const host = place.startsWith("host:") ? place.slice(5) : undefined;
@@ -65,54 +66,67 @@ export function useWindowBooks(
   } | null>(null);
   const reload = useCallback(async () => {
     const request = ++latest.current;
-    cursor.current = undefined;
-    if (!enabled) return;
+    refreshing.current = enabled;
+    appending.current = false;
+    if (!enabled) {
+      current.current = null;
+      setLoaded(null);
+      setAttachments(null);
+      setFailure(null);
+      return;
+    }
     try {
       const next = local
         ? await fetchWindowBooks({ workIds: "" })
         : await fetchWindowBooks({ limit: 40, yours, host, sort });
       if (request !== latest.current) return;
-      setLoaded({ place, sort, view: next });
-      cursor.current = next.next_cursor;
-      setStale(false);
+      current.current = { place, sort, view: next };
+      setLoaded(current.current);
+      setFailure(null);
     } catch (err) {
       if (request !== latest.current) return;
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        current.current = null;
         setLoaded(null);
         setAttachments(null);
-        setStale(false);
+        setFailure(null);
       } else {
-        setStale(true);
+        setFailure("refresh");
       }
+    } finally {
+      if (request === latest.current) refreshing.current = false;
     }
   }, [enabled, local, yours, host, place, sort]);
 
   const append = useCallback(async () => {
-    const after = cursor.current;
-    if (!enabled || local || !after || pageBusy.current) return;
-    pageBusy.current = true;
+    const base = current.current;
+    if (!enabled || local || refreshing.current || appending.current) return;
+    if (base?.place !== place || base.sort !== sort || !base.view.next_cursor) return;
+    const after = base.view.next_cursor;
+    appending.current = true;
     const request = latest.current;
     try {
       const page = await fetchWindowBooks({ after, limit: 40, yours, host, sort });
       if (request !== latest.current) return;
-      cursor.current = page.next_cursor;
-      setLoaded((prev) => ({
+      current.current = {
         place,
         sort,
-        view: { ...page, books: [...(prev?.view.books ?? []), ...page.books] },
-      }));
-      setStale(false);
+        view: { ...page, books: [...base.view.books, ...page.books] },
+      };
+      setLoaded(current.current);
+      setFailure((prev) => (prev === "refresh" ? prev : null));
     } catch (err) {
       if (request !== latest.current) return;
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        cursor.current = undefined;
+        current.current = null;
         setLoaded(null);
         setAttachments(null);
+        setFailure(null);
       } else {
-        setStale(true);
+        setFailure((prev) => prev ?? "append");
       }
     } finally {
-      pageBusy.current = false;
+      if (request === latest.current) appending.current = false;
     }
   }, [enabled, local, yours, host, place, sort]);
   useEffect(() => {
@@ -123,6 +137,7 @@ export function useWindowBooks(
     });
     return () => {
       active = false;
+      ++latest.current;
     };
   }, [reload]);
   const linked = Boolean(view?.libraries.length || view?.cards.length);
@@ -141,14 +156,23 @@ export function useWindowBooks(
       active = false;
     };
   }, [enabled, linked, visibleIds, view]);
-  useLiveRefresh(["libraries"], reload, { pollMs: 60_000, enabled });
+  const live = useLiveRefresh(["libraries"], reload, { pollMs: 60_000, enabled });
+  const stale = enabled && failure !== null;
+  useEffect(() => {
+    if (!stale || live !== "open") return;
+    // Keep the existing subscription while the retry timer starts and stops.
+    const retry = setInterval(() => {
+      if (!refreshing.current) void reload();
+    }, 60_000);
+    return () => clearInterval(retry);
+  }, [stale, live, reload]);
   const books = new Map((local ? [] : (view?.books ?? [])).map((entry) => [entry.key, entry]));
   if (attachments?.owner === view && attachments.ids === visibleIds) {
     for (const entry of attachments.view.books) books.set(entry.key, entry);
   }
   return {
     view: enabled && view ? { ...view, books: [...books.values()] } : null,
-    stale: enabled && stale,
+    stale,
     reload,
     append,
     more: enabled && !local && Boolean(view?.next_cursor),

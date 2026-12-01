@@ -152,6 +152,8 @@ paths = [
 [[test_input]]
 package = "bookclerk-library"
 paths = [
+    "fuzz/corpus/linked_works_page/**",
+    "fuzz/oracles/linked_works_page.rs",
     "fuzz/corpus/notify_cursor/**",
     "fuzz/oracles/notify_cursor.rs",
     "fuzz/corpus/guest_sql_authz/**",

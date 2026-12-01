@@ -63,6 +63,91 @@ async fn walk_rows(store: &LibraryStore, mut query: WorkPageQuery) -> Vec<super:
     }
 }
 
+#[tokio::test]
+async fn conditional_page_and_delta_keep_the_ownership_used_by_their_token() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let user = store
+            .create_user(crate::UserRole::Member, Some("Patron"), None)
+            .await
+            .unwrap();
+        let identity = store
+            .ensure_local_portal_identity(user.id, None)
+            .await
+            .unwrap();
+        let work = scan(&store, "B001", "acct-2", "Dune", "Frank Herbert").await;
+        let ids = vec![work];
+        store.refresh_library_works(&ids).await.unwrap();
+        let query = WorkPageQuery {
+            scope: Some(WorkScope {
+                include: vec![(WorkFacet::Author, facet_key("Another author"))],
+                owner: Some(user.id),
+                ..WorkScope::default()
+            }),
+            limit: 1,
+            ..WorkPageQuery::default()
+        };
+        let mut before_link = query.clone();
+        assert!(store.pin_browse_accounts(&mut before_link).await.unwrap());
+        store
+            .link_account(identity.id, "audible", "acct-2", "test")
+            .await
+            .unwrap();
+        assert_eq!(
+            store.library_works_page(&query).await.unwrap().works.len(),
+            1
+        );
+        // The live join can see the new account here. Neither a replacement page
+        // nor a delta labeled with the previous ownership may see its work.
+        assert!(store
+            .library_works_page(&before_link)
+            .await
+            .unwrap()
+            .works
+            .is_empty());
+        assert!(store
+            .library_works_by_ids(&ids, &before_link)
+            .await
+            .unwrap()
+            .is_empty());
+        let mut during_link = query.clone();
+        let pinned = store.pin_browse_accounts(&mut during_link).await.unwrap();
+        assert_eq!(pinned, profile != Profile::Minimum, "{profile:?}");
+        store
+            .unlink_account(identity.id, "audible", "acct-2")
+            .await
+            .unwrap();
+        assert!(store
+            .library_works_page(&query)
+            .await
+            .unwrap()
+            .works
+            .is_empty());
+        if pinned {
+            assert_eq!(
+                store
+                    .library_works_page(&during_link)
+                    .await
+                    .unwrap()
+                    .works
+                    .len(),
+                1
+            );
+            assert_eq!(
+                store
+                    .library_works_by_ids(&ids, &during_link)
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+        let mut after_unlink = query;
+        assert!(store.pin_browse_accounts(&mut after_unlink).await.unwrap());
+        assert_eq!(before_link.owner_accounts, after_unlink.owner_accounts);
+    }
+}
+
 /// Every row of `query`, page by page, as work titles.
 async fn walk(store: &LibraryStore, query: WorkPageQuery) -> Vec<String> {
     walk_rows(store, query)

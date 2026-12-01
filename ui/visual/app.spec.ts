@@ -15,7 +15,7 @@
  * `app--<page>--<theme>.png`, beside the stories' baselines.
  */
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page, type Route, type WebSocketRoute } from "@playwright/test";
 import { NOW_MS, answer, type Scenario, type Viewer } from "./app/fixtures.ts";
 import { saveRecording, startRecording } from "./coverage.ts";
 import { documented, mismatches } from "./app/openapi.ts";
@@ -424,6 +424,7 @@ async function startPlaying(page: Page): Promise<void> {
  * @param page - The browser page.
  * @param viewer - Who is signed in.
  * @param scenario - The variation of the sample library, if any.
+ * @param live - Handles the live socket, which stays quiet by default.
  * @returns The problems found so far (filled in as requests arrive), and a
  *   wait for the page's API requests to settle.
  */
@@ -431,12 +432,12 @@ async function serveSamples(
   page: Page,
   viewer: Viewer,
   scenario?: Scenario,
+  live: (socket: WebSocketRoute) => void = () => {},
 ): Promise<{ problems: string[]; settled: () => Promise<void> }> {
   const problems: string[] = [];
   let pending = 0;
   let last = Date.now();
-  // Live updates: accept the socket and send nothing.
-  await page.routeWebSocket(/\/api\/live$/, () => {});
+  await page.routeWebSocket(/\/api\/live$/, live);
   const handle = async (route: Route): Promise<void> => {
     const request = route.request();
     const url = new URL(request.url());
@@ -501,6 +502,62 @@ function contrast(checks: { id: string; data?: unknown }[]): string {
   return ` [${data.fgColor} on ${data.bgColor ?? "?"}, ${data.contrastRatio ?? "?"}:1]`;
 }
 
+test("attachment-only filters show local matches past the linked page boundary", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner", "window");
+  const path = "/api/config/join/window";
+  const sample = answer("owner", "GET", path, null, "window")!.json as {
+    books: { work_id: string | null; editions: object[] }[];
+  };
+  const linked = sample.books.find((entry) => !entry.work_id)!;
+  const example = answer("owner", "GET", "/api/library/works", null)!.json as {
+    works: object[];
+  };
+  const local = ["Solo", "Zulu"].map((title) => ({
+    ...example.works[0]!,
+    id: title.toLowerCase(),
+    title,
+    acquire_status: "acquired",
+  }));
+  await page.route(/\/api\/library\/works\?/, (route) =>
+    route.fulfill({ json: { works: local, next_cursor: null } }),
+  );
+  const requests: (string | null)[] = [];
+  let filtered = false;
+  await page.route("**/api/config/join/window?**", (route) => {
+    const ids = new URL(route.request().url()).searchParams.get("work_ids");
+    if (filtered) requests.push(ids);
+    const books =
+      ids === null
+        ? Array.from({ length: 40 }, (_, n) => ({
+            ...linked,
+            key: `alpha-${n}`,
+            editions: [{ ...linked.editions[0]!, title: `Alpha ${String(n).padStart(2, "0")}` }],
+          }))
+        : ids.split(",").includes("zulu")
+          ? [{ ...linked, key: "work:zulu", work_id: "zulu" }]
+          : [];
+    return route.fulfill({
+      json: { ...sample, books, next_cursor: ids === null ? "more" : undefined },
+    });
+  });
+
+  await page.goto(APP_ORIGIN + "/library");
+  await expect(page.getByText("Alpha 00", { exact: true })).toBeVisible();
+  filtered = true;
+  await page.getByLabel("Acquire status").selectOption("acquired");
+  const zulu = page.getByText("Zulu", { exact: true });
+  await expect(zulu).toBeVisible();
+  await expect(page.getByText("Alpha 00", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Library", { exact: true }).selectOption("other");
+  await expect(zulu).toBeVisible();
+  await expect(page.getByText("Solo", { exact: true })).toHaveCount(0);
+  await expect.poll(() => requests.includes("solo,zulu")).toBe(true);
+  expect(requests).toContain("");
+  expect(requests).not.toContain(null);
+});
+
 for (const p of PAGES) {
   for (const theme of THEMES) {
     test(`app ${p.name} (${theme})`, async ({ page }, testInfo) => {
@@ -545,3 +602,96 @@ for (const p of PAGES) {
     });
   }
 }
+
+test("a failed linked Library read retries on a healthy socket and then goes idle", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner", "window", (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+  });
+  await page.clock.install();
+  let pages = 0;
+  await page.route("**/api/config/join/window?**", async (route) => {
+    if (new URL(route.request().url()).searchParams.has("work_ids")) return route.fallback();
+    if (++pages === 1) return route.fulfill({ status: 503, json: { error: "unavailable" } });
+    await route.fallback();
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const retry = page.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  await page.clock.fastForward(61_000);
+  await expect(page.getByText("Emma", { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await page.clock.fastForward(180_000);
+  expect(pages).toBe(2);
+});
+
+test("linked Library pagination retains its cursor across a failed replacement", async ({
+  page,
+}) => {
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", "window", (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+    live = socket;
+  });
+  let started!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let release!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const appends: string[] = [];
+  let replacing = false;
+  const path = "/api/config/join/window";
+  const sample = answer("owner", "GET", path, null, "window")!.json as {
+    books: { work_id: string | null; editions: object[] }[];
+  };
+  const example = sample.books.find((entry) => entry.work_id === null)!;
+  const entry = (title: string) => ({
+    ...example,
+    key: title,
+    editions: [{ ...example.editions[0], title }],
+  });
+  await page.route("**/api/config/join/window?**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has("work_ids")) return route.fulfill({ json: { ...sample, books: [] } });
+    const after = params.get("after");
+    if (after) {
+      appends.push(after);
+      return route.fulfill({ json: { ...sample, books: [entry("Second linked page")] } });
+    }
+    if (replacing) {
+      started();
+      await paused;
+      return route.fulfill({ status: 503, json: { error: "unavailable" } });
+    }
+    const books = Array.from({ length: 40 }, (_, i) =>
+      entry("Linked book " + String(i).padStart(2, "0")),
+    );
+    await route.fulfill({ json: { ...sample, books, next_cursor: "retained-page" } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const first = page.getByText("Linked book 00", { exact: true });
+  const last = page.getByText("Linked book 39", { exact: true });
+  await expect(first).toBeVisible();
+  replacing = true;
+  await expect.poll(() => Boolean(live)).toBe(true);
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["libraries"] }));
+  await pending;
+  await last.scrollIntoViewIfNeeded();
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
+  await first.scrollIntoViewIfNeeded();
+  expect(appends).toEqual([]);
+  release();
+  const retry = page.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  await last.scrollIntoViewIfNeeded();
+  await expect(page.getByText("Second linked page", { exact: true })).toBeVisible();
+  expect(appends).toEqual(["retained-page"]);
+  await expect(retry).toHaveCount(1);
+});

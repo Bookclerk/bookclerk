@@ -1156,29 +1156,37 @@ pub(crate) async fn list_works(
         account: query.account.filter(|a| !a.is_empty()),
         filter,
         scope: caller_scope(&state, &library, &headers, "GET /api/library/works").await?,
+        owner_accounts: None,
         after: None,
         limit: query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT),
     };
     let mut revision = None;
     // Search rankings and per-user progress/tags can change independently
     // of a page-index refresh. Always re-read those queries.
-    if let Some(since) = query.since.as_deref().filter(|_| {
+    let since = query.since.as_deref().filter(|_| {
         query.q.as_deref().unwrap_or("").trim().is_empty()
             && !matches!(
                 query.facet,
                 Some(WorkFacetParam::Progress | WorkFacetParam::Tag)
             )
-    }) {
+    });
+    let reusable = since.is_some()
+        && library
+            .pin_browse_accounts(&mut filters)
+            .await
+            .map_err(|err| read_failed("GET /api/library/works", &err))?;
+    if let Some(since) = since.filter(|_| reusable) {
         use sha2::{Digest, Sha256};
         let current = library
             .browse_revision()
             .await
             .map_err(|err| read_failed("GET /api/library/works", &err))?;
         let context = hex::encode(Sha256::digest(format!(
-            "{}|{:?}|{}",
+            "{}|{:?}|{}|{:?}",
             library.browse_epoch(),
             filters.sort,
-            search_filter_key(&filters)
+            search_filter_key(&filters),
+            filters.owner_accounts
         )));
         let token = format!("{context}.{current}");
         if let Some(previous) = since
@@ -1197,10 +1205,13 @@ pub(crate) async fn list_works(
             if let Some(ids) = library.browse_changed_ids(previous, current) {
                 // A deleted or newly hidden work requires a replacement page.
                 // Never include its id in the reply.
-                let visible = library
-                    .library_works_by_ids(&ids, &filters)
-                    .await
-                    .map_err(|err| read_failed("GET /api/library/works", &err))?;
+                let visible = match library.library_works_by_ids(&ids, &filters).await {
+                    Ok(rows) => rows,
+                    Err(err) if filters.owner_accounts.is_some() && err.limit().is_some() => {
+                        Vec::new()
+                    }
+                    Err(err) => return Err(read_failed("GET /api/library/works", &err)),
+                };
                 if !ids.is_empty() && visible.len() == ids.len() {
                     let works =
                         summaries(&state, &library, visible, "GET /api/library/works").await?;
@@ -1232,13 +1243,20 @@ pub(crate) async fn list_works(
                 filters.after =
                     Some(WorkCursor::decode(token).map_err(|err| bad_request(err.to_string()))?);
             }
-            let page = library
-                .library_works_page(&filters)
-                .await
-                .map_err(|err| match err {
-                    bookclerk_library::LibraryError::Invalid(message) => bad_request(message),
-                    other => read_failed("GET /api/library/works", &other),
-                })?;
+            let page = match library.library_works_page(&filters).await {
+                Err(err) if filters.owner_accounts.is_some() && err.limit().is_some() => {
+                    // Long account keys or a cursor can exceed a provider's byte cap.
+                    // Serve the bounded live query without labeling it as a snapshot.
+                    filters.owner_accounts = None;
+                    revision = None;
+                    library.library_works_page(&filters).await
+                }
+                result => result,
+            }
+            .map_err(|err| match err {
+                bookclerk_library::LibraryError::Invalid(message) => bad_request(message),
+                other => read_failed("GET /api/library/works", &other),
+            })?;
             (page.works, page.next.map(|c| c.encode()))
         }
     };

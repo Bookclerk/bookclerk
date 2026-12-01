@@ -238,6 +238,13 @@ input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.linked_works_page]
+crate = "bookclerk-library"
+boundary = "The after cursor and filtered, sorted keyset pages of GET /api/config/join/window"
+input_from = "signed-in operator or owner"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.notify_cursor]
 crate = "bookclerk-library"
 boundary = "The cursor query parameter of the notification delivery log and a patron's inbox: a token the caller sends back"

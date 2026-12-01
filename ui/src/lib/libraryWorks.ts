@@ -40,6 +40,10 @@ export function metaSearchQuery(kind: MetaSearchKind, value: string): string {
 export interface WorksRead {
   /** Revision at the start of this read, when the server supplied one. */
   revision?: string;
+  /** A continuation changed revisions and this result is a fresh first page. */
+  replaced?: boolean;
+  /** Revision observed on a live browse that cannot be conditionally cached. */
+  livePageRevision?: string;
   /** The client's previous rows and cursor are still current. */
   unchanged?: boolean;
   /** The works array holds only rows changed since the supplied revision. */
@@ -50,12 +54,19 @@ export interface WorksRead {
   next: string | null;
 }
 
+/** The authorized list a continuation would extend. */
+export interface WorksContinuation {
+  cursor: string;
+  revision?: string;
+  livePageRevision?: string;
+}
+
 /** Most works one request asks for (the daemon's own cap). */
 export const MAX_WORKS_PAGE = 200;
 
 /**
  * Reads pages of works until at least `wanted` are in hand or none are
- * left, starting at `cursor` (or the first page).
+ * left, starting at the continuation (or the first page).
  *
  * A filtered search page can come back short and still carry a cursor, so
  * a read keeps going while pages answer with one; it stops after an empty
@@ -64,29 +75,59 @@ export const MAX_WORKS_PAGE = 200;
  * @param fetchPage - Reads one page (`fetchWorks`).
  * @param query - Filters and order, without `cursor` or `limit`.
  * @param wanted - How many works to read at least.
- * @param cursor - Where to start; omitted for the first page.
+ * @param continuation - Prior cursor and revision when appending.
  * @param isCurrent - Checked between pages; a read for a stale query stops
  *   early, returning what it has.
+ * @param invalidate - Clears the displayed rows before replacing a changed scope.
  * @returns The works and the cursor after them.
  */
 export async function readWorks(
   fetchPage: (query: WorksQuery) => Promise<WorksPage>,
   query: Omit<WorksQuery, "cursor" | "limit">,
   wanted: number,
-  cursor?: string,
+  continuation?: WorksContinuation,
   isCurrent: () => boolean = () => true,
+  invalidate: () => void = () => {},
 ): Promise<WorksRead> {
   const works: WorkSummary[] = [];
-  let next: string | null = cursor ?? null;
+  let next: string | null = continuation?.cursor ?? null;
   let first = true;
-  let revision: string | undefined;
+  let revision = continuation?.revision;
   while (first || (next !== null && works.length < wanted && isCurrent())) {
     const page = await fetchPage({
       ...query,
+      ...(next !== null ? { since: "" } : {}),
       cursor: next ?? undefined,
       limit: Math.min(MAX_WORKS_PAGE, Math.max(1, wanted - works.length)),
     });
-    if (first) {
+    const changed =
+      continuation?.livePageRevision !== undefined
+        ? page.revision !== undefined && page.revision !== continuation.livePageRevision
+        : page.revision !== revision;
+    if (next !== null && changed) {
+      // The cursor belongs to the previous scope or ordering. Discard the
+      // continuation, even if the old scope becomes valid again on the retry.
+      if (!isCurrent()) return { works: [], next: null };
+      invalidate();
+      const fresh = await fetchPage({
+        ...query,
+        since: "",
+        limit: Math.min(MAX_WORKS_PAGE, Math.max(1, wanted)),
+      });
+      // Some providers can pin the account set for the first page but hit a
+      // limit with the extra cursor binds. Keep this whole browse live until
+      // its next reload, so it can scroll beyond that cursor without caching.
+      const mixed = (fresh.revision === undefined) !== (page.revision === undefined);
+      return {
+        works: fresh.works,
+        next: fresh.next_cursor ?? null,
+        replaced: true,
+        ...(mixed
+          ? { livePageRevision: fresh.revision ?? page.revision }
+          : { revision: fresh.revision }),
+      };
+    }
+    if (first && continuation?.livePageRevision === undefined) {
       revision = page.revision;
       if (revision !== undefined && page.changed_ids?.length === 0) {
         return { works: [], next: null, revision, unchanged: true };
@@ -99,7 +140,15 @@ export async function readWorks(
     next = page.next_cursor ?? null;
     first = false;
   }
-  return { works, next, ...(revision === undefined ? {} : { revision }) };
+  return {
+    works,
+    next,
+    ...(continuation?.livePageRevision !== undefined
+      ? { livePageRevision: continuation.livePageRevision }
+      : revision === undefined
+        ? {}
+        : { revision }),
+  };
 }
 
 /**

@@ -378,14 +378,22 @@ impl LibraryStore {
         Ok(rows_affected(&reply, 0))
     }
 
-    /// Whether `probe` finds a row now, read on its own just before a
-    /// [`Bump::IfAny`] write.
+    /// Whether `probe` finds a row before a write acquires data or counter locks.
     ///
-    /// A row that comes to match between this read and the write is
+    /// In a [`Bump::IfAny`] write, a row that comes to match between this read and the write is
     /// changed without a bump; that costs one missed notice, which the web
     /// app's periodic re-reads cover. A row that stops matching costs one
-    /// needless re-read.
-    async fn probe_finds_a_row(&self, topic: LiveTopic, probe: TypedDbStatement) -> Result<bool> {
+    /// needless re-read. A caller that must invalidate every change can return
+    /// on a negative probe and commit the write with a trailing bump otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns the probe batch's read error.
+    pub(super) async fn probe_finds_a_row(
+        &self,
+        topic: LiveTopic,
+        probe: TypedDbStatement,
+    ) -> Result<bool> {
         let reply = self
             .execute_host_batch(request(
                 &format!("live.probe.{}:{}", topic.as_str(), uuid::Uuid::new_v4()),

@@ -5,6 +5,7 @@ import {
   compareRows,
   mergeLibraryList,
   searchTerms,
+  showsStandaloneLinkedBooks,
   sortAuthor,
   sortSeries,
   sortTitle,
@@ -185,6 +186,28 @@ describe("mergeLibraryList", () => {
       remoteThrough: kim,
     });
     expect(labels(items)).toEqual(["w-alice", "@emma", "@kim"]);
+  });
+
+  it("keeps local matches beyond a linked boundary when standalone books cannot match", () => {
+    const zulu = work("w-zulu", "Zulu");
+    const attachment = entry("zulu-there", "Zulu", { yours: true }, zulu.id);
+    for (const filters of [
+      { status: "acquired" },
+      { facetApplied: true },
+      { media: "print" },
+      { place: "this" },
+      { place: "yours", status: "acquired" },
+      { place: "host:a.example", facetApplied: true },
+    ] as const) {
+      const options = { ...OPTIONS, ...filters, remoteThrough: kim, complete: false };
+      expect(showsStandaloneLinkedBooks(options)).toBe(false);
+      expect(mergeLibraryList([zulu], [kim, attachment], options)).toEqual([
+        { kind: "work", work: zulu, elsewhere: [attachment] },
+      ]);
+    }
+    for (const media of ["audio", "ebook", "all"] as const) {
+      expect(showsStandaloneLinkedBooks({ ...OPTIONS, media })).toBe(true);
+    }
   });
 
   it("gives a book its own row when its work is not shown", () => {

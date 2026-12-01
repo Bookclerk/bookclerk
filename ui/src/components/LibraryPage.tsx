@@ -16,6 +16,7 @@ import { ElsewhereNote, RemoteWorkRow } from "@/components/OtherLibraryRows";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  ApiError,
   acquirableEditions,
   fetchEventDeliveries,
   fetchFacetValues,
@@ -51,8 +52,19 @@ import {
   readWorks,
   patchWorks,
 } from "@/lib/libraryWorks";
-import { canChangeBranchSharing, windowLibraries } from "@/lib/join";
-import { comparePageEnds, mergeLibraryList, type LibraryPlace } from "@/lib/libraryMerge";
+import {
+  canChangeBranchSharing,
+  fetchWindowBooks,
+  windowLibraries,
+  type WindowBooks,
+  type WindowEntryView,
+} from "@/lib/join";
+import {
+  comparePageEnds,
+  mergeLibraryList,
+  showsStandaloneLinkedBooks,
+  type LibraryPlace,
+} from "@/lib/libraryMerge";
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { isDesktopWindow } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
@@ -178,6 +190,7 @@ export function LibraryPage({
   // so the next load reads from the right place before React re-renders.
   const worksRef = useRef<WorkSummary[]>([]);
   const revisionRef = useRef<string | undefined>(undefined);
+  const livePageRevisionRef = useRef<string | undefined>(undefined);
   const cursorRef = useRef<string | null>(null);
   const loadWorksRef = useRef<(kind: LoadKind) => Promise<void>>(async () => {});
   // Bumped after each successful load so the scroll sentinel checks again
@@ -186,15 +199,33 @@ export function LibraryPage({
   // Books of the libraries this server is a branch of or holds a card for.
   const [place, setPlace] = useState<LibraryPlace>("all");
   const [visibleIds, setVisibleIds] = useState("");
+  const standalone = showsStandaloneLinkedBooks({
+    place,
+    status: statusFilter,
+    media: mediaFilter,
+    facetApplied: appliedFacet !== "all",
+  });
+  // A linked-place filter needs to test each local page before rendering its
+  // matches; an observer cannot request attachments for rows not yet shown.
+  const filterByAttachment = !standalone && place !== "all" && place !== "this";
   const otherLibraries = useWindowBooks(
     canChangeBranchSharing(role),
-    place,
+    standalone ? place : "this",
     debouncedQ ? "title" : sortKey,
-    visibleIds,
+    filterByAttachment ? "" : visibleIds,
   );
+  const view = otherLibraries.view;
+  const attachmentLinks =
+    filterByAttachment && view && (view.libraries.length > 0 || view.cards.length > 0)
+      ? view.libraries
+      : null;
+  const [pageAttachments, setPageAttachments] = useState<{
+    links: WindowBooks["libraries"];
+    entries: WindowEntryView[];
+  } | null>(null);
   const rowsRef = useRef<HTMLDivElement | null>(null);
   const appendLinked = otherLibraries.append;
-  const moreLinked = otherLibraries.more;
+  const moreLinked = standalone && otherLibraries.more;
   const lastWork = works.at(-1);
   const pageOrder = debouncedQ
     ? -1
@@ -281,8 +312,7 @@ export function LibraryPage({
         const read = await readWorks(
           fetchWorks,
           {
-            since:
-              kind === "append" ? undefined : kind === "reload" ? (revisionRef.current ?? "") : "",
+            since: kind === "reload" ? (revisionRef.current ?? "") : "",
             q: debouncedQ || undefined,
             search: byMeaning ? "meaning" : undefined,
             sort: sortKey,
@@ -291,13 +321,42 @@ export function LibraryPage({
             ...facetQuery(appliedFacet, appliedValue),
           },
           wanted,
-          kind === "append" ? (cursorRef.current ?? undefined) : undefined,
+          kind === "append" && cursorRef.current !== null
+            ? {
+                cursor: cursorRef.current,
+                revision: revisionRef.current,
+                livePageRevision: livePageRevisionRef.current,
+              }
+            : undefined,
           () => generation === generationRef.current,
+          () => {
+            worksRef.current = [];
+            revisionRef.current = undefined;
+            livePageRevisionRef.current = undefined;
+            cursorRef.current = null;
+            setWorks([]);
+            setNextCursor(null);
+          },
         );
         if (generation !== generationRef.current) return;
         if (read.unchanged) {
           setError(null);
           return;
+        }
+        if (attachmentLinks) {
+          const ids = new Set(read.works.map((work) => work.id));
+          const attachments = ids.size
+            ? (await fetchWindowBooks({ workIds: [...ids].join(",") })).books
+            : [];
+          if (generation !== generationRef.current) return;
+          setPageAttachments((before) => {
+            const keep =
+              ((kind === "append" && !read.replaced) || read.delta) &&
+              before?.links === attachmentLinks
+                ? before.entries.filter((entry) => entry.work_id && !ids.has(entry.work_id))
+                : [];
+            return { links: attachmentLinks, entries: [...keep, ...attachments] };
+          });
         }
         if (read.delta) {
           const patched = patchWorks(worksRef.current, read.works);
@@ -311,12 +370,13 @@ export function LibraryPage({
           }
           return;
         }
-        if (kind === "append") {
+        if (kind === "append" && !read.replaced) {
           worksRef.current = [...worksRef.current, ...read.works];
         } else {
-          revisionRef.current = read.revision;
           worksRef.current = read.works;
         }
+        revisionRef.current = read.revision;
+        livePageRevisionRef.current = read.livePageRevision;
         setWorks(worksRef.current);
         cursorRef.current = read.next;
         setNextCursor(read.next);
@@ -325,6 +385,9 @@ export function LibraryPage({
         succeeded = true;
       } catch (err) {
         if (generation !== generationRef.current) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setPageAttachments(null);
+        }
         setError(err instanceof Error ? err.message : "Failed to load library");
         setLoaded(true);
       } finally {
@@ -342,7 +405,16 @@ export function LibraryPage({
         }
       }
     },
-    [debouncedQ, byMeaning, sortKey, statusFilter, mediaFilter, appliedFacet, appliedValue],
+    [
+      debouncedQ,
+      byMeaning,
+      sortKey,
+      statusFilter,
+      mediaFilter,
+      appliedFacet,
+      appliedValue,
+      attachmentLinks,
+    ],
   );
   // Declared before the effects that load, so a queued load runs the
   // version for the current search and filter.
@@ -493,18 +565,28 @@ export function LibraryPage({
       : place;
   const items = useMemo(
     () =>
-      mergeLibraryList(works, otherLibraries.view?.books ?? [], {
-        sort: sortKey,
-        q: debouncedQ,
-        status: statusFilter,
-        media: mediaFilter,
-        facetApplied: appliedFacet !== "all",
-        place: shownPlace,
-        complete: loaded && nextCursor === null,
-        remoteThrough: otherLibraries.through,
-      }),
+      mergeLibraryList(
+        works,
+        attachmentLinks
+          ? pageAttachments?.links === attachmentLinks
+            ? pageAttachments.entries
+            : []
+          : (otherLibraries.view?.books ?? []),
+        {
+          sort: sortKey,
+          q: debouncedQ,
+          status: statusFilter,
+          media: mediaFilter,
+          facetApplied: appliedFacet !== "all",
+          place: shownPlace,
+          complete: loaded && nextCursor === null,
+          remoteThrough: otherLibraries.through,
+        },
+      ),
     [
       works,
+      attachmentLinks,
+      pageAttachments,
       otherLibraries.view,
       otherLibraries.through,
       sortKey,

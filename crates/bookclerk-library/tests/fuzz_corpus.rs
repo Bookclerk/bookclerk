@@ -667,3 +667,20 @@ fn fuzz_corpus_chapter_request_replays() {
     assert!(accepted > 0, "no chapter_request seed was accepted");
     assert!(refused > 0, "every chapter_request seed was accepted");
 }
+
+/// The linked Library page's independent ordering and cursor oracle.
+#[path = "../../../fuzz/oracles/linked_works_page.rs"]
+mod linked_works_page_oracle;
+
+#[test]
+fn fuzz_corpus_linked_works_page_replays() {
+    for path in corpus_files("linked_works_page") {
+        let data = std::fs::read(&path).expect("read linked-page seed");
+        assert_eq!(
+            linked_works_page_oracle::check(&data),
+            !must_refuse(&path),
+            "{}",
+            path.display(),
+        );
+    }
+}

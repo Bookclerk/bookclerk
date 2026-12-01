@@ -184,8 +184,9 @@ pub use sql_plan::{
 pub use store::event_outbox::{EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS};
 pub use store::library_index::{
     facet_filter_keys, facet_key, genre_facet_values, genre_label_keys, genre_labels, sort_title,
-    FacetValue, FacetValuesOf, FacetValuesPage, LibraryWorkRow, UnheldItem, WorkCursor, WorkFacet,
-    WorkFilter, WorkPage, WorkPageQuery, WorkScope, WorkSort, LIBRARY_INDEX_LAYOUT,
+    BrowseOwnerAccounts, FacetValue, FacetValuesOf, FacetValuesPage, LibraryWorkRow, UnheldItem,
+    WorkCursor, WorkFacet, WorkFilter, WorkPage, WorkPageQuery, WorkScope, WorkSort,
+    LIBRARY_INDEX_LAYOUT,
 };
 pub use store::work_detail::{
     EditionDetail, EditionListing, HoldingHolder, ListingHolding, StoreGenres, WorkDetail,

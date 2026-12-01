@@ -64,6 +64,7 @@ boundary extends it.
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
+| `linked_works_page` | The `after` cursor and sorted, filtered linked holdings returned by `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSnapshot::page` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies and the hinted `list` page, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
@@ -618,6 +619,14 @@ only that. The others check:
   that reading's. An accepted address written out again reads back the
   same. The shared oracle is `fuzz/oracles/notify_address_body.rs`,
   replayed from `bookclerk-plugin-abi`.
+- **`linked_works_page`** selects one of the six Library sorts, a page size,
+  an ownership filter and a sequence of works before the first newline.
+  After the newline, optional bytes supply a caller's JSON cursor.
+  The oracle checks every page and continuation against independently
+  specified sort keys, including tied titles, series positions and
+  editions with different lengths. It checks that a valid external cursor
+  resumes strictly after its key and rejects malformed or wrong-sort cursors.
+  The Library replays `fuzz/oracles/linked_works_page.rs` against the seed corpus.
 - **`notify_cursor`**: the input is the token. It is accepted exactly
   when it is at most 512 bytes of unpadded base64url whose bytes are one
   JSON object with exactly the keys `created_at` and `id`, each written

@@ -46,6 +46,24 @@ export interface LibraryMergeOptions {
   remoteThrough?: WindowEntryView;
 }
 
+/**
+ * Whether a standalone linked book can satisfy this Library view.
+ * Other libraries supply audio and PDF formats; this server owns statuses and facets.
+ *
+ * @param options - The active Library filters.
+ * @returns Whether reading an ordered page of linked books could add a standalone row.
+ */
+export function showsStandaloneLinkedBooks(
+  options: Pick<LibraryMergeOptions, "place" | "status" | "media" | "facetApplied">,
+): boolean {
+  return (
+    options.place !== "this" &&
+    options.status === "all" &&
+    !options.facetApplied &&
+    options.media !== "print"
+  );
+}
+
 /** Leading articles a title's sort key drops (as the works index does). */
 const ARTICLES = ["the ", "a ", "an "];
 
@@ -219,7 +237,6 @@ function remoteShows(
   options: LibraryMergeOptions,
   terms: SearchTerm[],
 ): boolean {
-  if (options.status !== "all" || options.facetApplied) return false;
   if (options.media !== "all") {
     const wanted = options.media === "audio" ? "audio" : options.media === "ebook" ? "pdf" : null;
     if (!wanted || !entry.editions.some((e) => e.formats.includes(wanted))) return false;
@@ -383,6 +400,7 @@ export function mergeLibraryList(
     list.push(entry);
     byWork.set(entry.work_id, list);
   }
+  const standalone = showsStandaloneLinkedBooks(options);
   const placed = new Set<string>();
   const local: LibraryListItem[] = [];
   for (const work of works) {
@@ -393,11 +411,13 @@ export function mergeLibraryList(
       options.place === "this" ||
       elsewhere.some((entry) => entryInPlace(entry, options.place));
     const beyondRemote =
+      standalone &&
       !options.q &&
       options.remoteThrough &&
       comparePageEnds(options.sort, work, options.remoteThrough) > 0;
     if (shown && !beyondRemote) local.push({ kind: "work", work, elsewhere });
   }
+  if (!standalone) return local;
   const terms = searchTerms(options.q);
   const remote = entries
     .filter((entry) => !placed.has(entry.key) && remoteShows(entry, options, terms))

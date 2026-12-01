@@ -1060,6 +1060,109 @@ fn titles(page: &serde_json::Value) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn conditional_browse_follows_default_scope_and_account_link_revocation() {
+    use bookclerk_library::control_plane::{
+        revoke_account_link, set_default_patron_scope, ConfigActor, PatronScope, RuleEffect,
+        ScopeField, ScopeRule,
+    };
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-scope").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let first = scan(&library, "B001", "Dune", "Frank Herbert").await;
+    let second = scan(&library, "B002", "Foundation", "Isaac Asimov").await;
+    library
+        .refresh_library_works(&[first, second])
+        .await
+        .unwrap();
+    let cookie = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let identity = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .unwrap()
+        .unwrap();
+    set_default_patron_scope(
+        &library,
+        &ConfigActor::Operator { id: "test".into() },
+        PatronScope {
+            rules: vec![ScopeRule {
+                field: ScopeField::Author,
+                value: "Another author".into(),
+                effect: RuleEffect::Include,
+            }],
+            ..PatronScope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let page = async |since: &str| {
+        let uri = format!("/api/library/works?limit=1&since={since}");
+        let (status, page) = get_json(&app, Some(&cookie), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        page
+    };
+    let empty = page("").await;
+    assert!(titles(&empty).is_empty());
+    let old = empty["revision"].as_str().unwrap();
+    assert_eq!(page(old).await["changed_ids"], serde_json::json!([]));
+    library
+        .link_account(identity.id, "audible", "acct", "test")
+        .await
+        .unwrap();
+    let granted = page(old).await;
+    assert_eq!(titles(&granted), ["Dune"]);
+    assert!(granted["changed_ids"].is_null());
+    let granted_token = granted["revision"].as_str().unwrap();
+    assert_ne!(old, granted_token);
+    assert_eq!(
+        page(granted_token).await["changed_ids"],
+        serde_json::json!([])
+    );
+    library
+        .unlink_account(identity.id, "audible", "acct")
+        .await
+        .unwrap();
+    let removed = page(granted_token).await;
+    assert!(titles(&removed).is_empty() && removed["changed_ids"].is_null());
+    library
+        .link_account(identity.id, "audible", "acct", "test")
+        .await
+        .unwrap();
+    let relinked = page(old).await;
+    assert_eq!(titles(&relinked), ["Dune"]);
+    revoke_account_link(&library, identity.id, "audible", "acct")
+        .await
+        .unwrap();
+    let revoked = page(relinked["revision"].as_str().unwrap()).await;
+    assert!(titles(&revoked).is_empty() && revoked["changed_ids"].is_null());
+
+    // More than 32 accounts: repeated conditional reads return one bounded
+    // live page. They neither reuse an earlier token nor expose changed IDs.
+    library
+        .link_account(identity.id, "audible", "acct", "test")
+        .await
+        .unwrap();
+    for n in 0..32 {
+        let extra = format!("extra-{n}");
+        library
+            .upsert_account("audible", &extra, "us", None, true, "audible")
+            .await
+            .unwrap();
+        library
+            .link_account(identity.id, "audible", &extra, "test")
+            .await
+            .unwrap();
+    }
+    for since in [granted_token, ""] {
+        let capped = page(since).await;
+        assert_eq!(titles(&capped), ["Dune"]);
+        assert!(capped["revision"].is_null() && capped["changed_ids"].is_null());
+        assert!(capped["next_cursor"].is_string());
+    }
+}
+
+#[tokio::test]
 async fn a_scoped_member_sees_only_their_scope_on_every_library_screen() {
     use bookclerk_library::control_plane::{
         set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
@@ -1192,4 +1295,74 @@ async fn a_scoped_member_sees_only_their_scope_on_every_library_screen() {
     assert_eq!(titles(&page).len(), 3, "own books");
     let (status, _) = get_json(&app, Some(&cookie), &format!("/api/library/works/{dune}")).await;
     assert_eq!(status, StatusCode::OK, "own book's page");
+}
+
+/// Enrichment publishes the work cover before the edition's provenance. A
+/// partial failure and the successful retry each invalidate an open tab.
+#[tokio::test]
+async fn a_conditional_library_get_observes_each_committed_enrichment_cover() {
+    use bookclerk_library::EditionEnrichment;
+    use sea_orm::ConnectionTrait;
+
+    let (state, app, library) = crate::auth::tests::phase2_harness("op-token-scope").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let work = scan(&library, "B001", "Dune", "Frank Herbert").await;
+    library
+        .refresh_library_works(std::slice::from_ref(&work))
+        .await
+        .unwrap();
+    let (status, initial) = get_json(&app, None, "/api/library/works?since=").await;
+    assert_eq!(status, StatusCode::OK);
+    let edition = initial["works"][0]["cover_edition_id"].as_str().unwrap();
+    assert!(initial["works"][0]["cover_path"].is_null());
+    let conditional = |page: &serde_json::Value| {
+        format!(
+            "/api/library/works?since={}",
+            page["revision"].as_str().unwrap()
+        )
+    };
+
+    let fill = |url: &str| EditionEnrichment {
+        cover_url: Some(url.into()),
+        source: "metadata:test".into(),
+        ..Default::default()
+    };
+    let work_url = "https://img.example/work.jpg";
+    let edition_url = "https://img.example/edition.jpg";
+    library.db().execute_unprepared("CREATE TRIGGER fail_edition_enrichment BEFORE UPDATE ON editions BEGIN SELECT RAISE(FAIL, 'forced edition write failure'); END").await.unwrap();
+    assert!(library
+        .enrich_edition(edition, &fill(work_url))
+        .await
+        .is_err());
+    let (status, partial) = get_json(&app, None, &conditional(&initial)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        partial["works"][0]["cover_path"].as_str(),
+        state.covers.path_for(work_url).as_deref()
+    );
+    assert_ne!(partial["revision"], initial["revision"]);
+
+    library
+        .db()
+        .execute_unprepared("DROP TRIGGER fail_edition_enrichment")
+        .await
+        .unwrap();
+    library
+        .enrich_edition(edition, &fill(edition_url))
+        .await
+        .unwrap();
+    let (status, completed) = get_json(&app, None, &conditional(&partial)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        completed["works"][0]["cover_path"].as_str(),
+        state.covers.path_for(edition_url).as_deref()
+    );
+    assert_ne!(completed["revision"], partial["revision"]);
+
+    let (_, unchanged) = get_json(&app, None, &conditional(&completed)).await;
+    assert_eq!(unchanged["changed_ids"], serde_json::json!([]));
+    assert_eq!(unchanged["works"], serde_json::json!([]));
 }
