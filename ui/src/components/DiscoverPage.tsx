@@ -821,6 +821,7 @@ export function DiscoverPage({
             onSignOut={onSignOut}
             actions={
               <>
+                {/* Below `lg` the menu holds this link, under Discover. */}
                 <a
                   href={pathForView("taste")}
                   onClick={(e) => {
@@ -828,7 +829,7 @@ export function DiscoverPage({
                     e.preventDefault();
                     nav.onNavigate("taste");
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink"
+                  className="hidden items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink lg:inline-flex"
                 >
                   <SlidersHorizontal className="h-4 w-4" aria-hidden />
                   My taste
