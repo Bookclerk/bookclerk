@@ -834,7 +834,7 @@ pub(crate) async fn reconcile_deployments(state: &AppState) -> anyhow::Result<()
         bookclerk_library::control_plane::load_or_create_node_identity(&config.paths().files_dir)?;
     let packages = bookclerk_plugin_host::load_authorized_local_packages(&config.paths().files_dir)
         .map_err(|err| anyhow::anyhow!(err))?;
-    bookclerk_plugin_host::reconcile_local_deployments(
+    let snapshot = bookclerk_plugin_host::reconcile_deployment_catalog(
         &store,
         &config,
         &node.node_id,
@@ -842,6 +842,7 @@ pub(crate) async fn reconcile_deployments(state: &AppState) -> anyhow::Result<()
         runtime.as_ref(),
     )
     .await?;
+    crate::event_worker::deployment_reconciled(state, snapshot).await;
     Ok(())
 }
 
@@ -5127,6 +5128,183 @@ type = "string"
             state.integrations.read().await.all().is_empty(),
             "a storage guest with job triggers is not an integration"
         );
+    }
+
+    /// Installs the real native echo guest under a new manifest and grant.
+    async fn install_echo_consumer(
+        files: &std::path::Path,
+        store: &bookclerk_library::LibraryStore,
+        node_id: &str,
+        version: &str,
+        event: &str,
+    ) -> bookclerk_plugin_host::InstalledVersion {
+        let mut manifest = include_str!("../../../examples/plugins-echo-native-rust/plugin.toml")
+            .parse::<toml::Table>()
+            .unwrap();
+        manifest.insert("version".into(), version.into());
+        let mut consumer = toml::Table::new();
+        consumer.insert("type".into(), event.into());
+        consumer.insert("schema_versions".into(), toml::Value::Array(vec![1.into()]));
+        manifest["events"]["consumers"]
+            .as_array_mut()
+            .unwrap()
+            .push(consumer.into());
+        let manifest = toml::to_string(&manifest).unwrap();
+        let path = files.join(format!("echo-{version}.toml"));
+        std::fs::write(&path, manifest).unwrap();
+        let key = stage_plugin_package(
+            files,
+            &format!("echo-{version}"),
+            &path,
+            "bookclerk-plugin-echo-native-rust",
+            "integration",
+            "echo_native_rust",
+            "deny",
+        );
+        let packages = bookclerk_plugin_host::load_authorized_local_packages(files).unwrap();
+        let package = packages.get(&key).unwrap();
+        let coordinate = bookclerk_plugin_catalog::Installer::local_archive_coordinate(
+            &package.archive,
+            &package.manifest,
+        );
+        bookclerk_plugin_host::install_version(
+            store,
+            &bookclerk_library::control_plane::ConfigActor::Operator { id: "test".into() },
+            files,
+            node_id,
+            bookclerk_plugin_host::InstallRequest {
+                package: package.manifest.clone(),
+                coordinate,
+                archive: Some(package.archive.clone()),
+                target: None,
+                offline: true,
+                activate: true,
+                approve: true,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn installed_upgrade_registers_new_events_before_replacing_the_guest() {
+        use bookclerk_library::control_plane::{
+            ensure_plugin_deployment, load_observation, undeploy_instance, ConfigActor,
+            DeploymentStatus, DesiredState,
+        };
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let files = tempfile::tempdir().unwrap();
+        let (state, store) =
+            crate::node_api::tests::test_state_with(&files, "[plugins]\nisolation = \"off\"\n")
+                .await;
+        let node = bookclerk_library::control_plane::load_or_create_node_identity(files.path())
+            .unwrap()
+            .node_id;
+        let old = install_echo_consumer(files.path(), &store, &node, "0.1.0", "echo_old").await;
+        let instance = &old.instance.id;
+        let actor = ConfigActor::Operator { id: "test".into() };
+        let deployment =
+            ensure_plugin_deployment(&store, &actor, instance, &node, DesiredState::Present)
+                .await
+                .unwrap();
+
+        let registered_guest = || async {
+            state
+                .integrations
+                .read()
+                .await
+                .get(instance.as_str())
+                .expect("registered integration")
+        };
+        let events = |guest: &dyn bookclerk_integrations::Integration| {
+            guest
+                .event_subscriptions()
+                .into_iter()
+                .map(|s| s.event_type)
+                .collect::<Vec<_>>()
+        };
+        let catalog_events = || async {
+            let row = store
+                .list_live_event_subscribers()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.plugin_id == instance.as_str() && row.enabled)
+                .unwrap();
+            row.subscriptions
+                .into_iter()
+                .filter(|s| s.queue.is_empty())
+                .map(|s| s.event_type)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let expected = |extra: &str| {
+            ["book_acquired".to_owned(), extra.to_owned()]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+
+        super::reconcile_deployments(&state).await.unwrap();
+        let observation = load_observation(&store, &deployment.deployment_id, &node)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            observation.status,
+            DeploymentStatus::Healthy,
+            "{}",
+            observation.detail
+        );
+        crate::event_worker::upsert_event_subscriber_catalog(&state).await;
+        assert_eq!(catalog_events().await, expected("echo_old"));
+        let old_guest = registered_guest().await;
+
+        let new = install_echo_consumer(files.path(), &store, &node, "0.2.0", "echo_new").await;
+        assert_eq!(new.instance.id, *instance);
+        assert!(new.active);
+        let config = state.config.read().await.clone();
+        assert!(
+            !bookclerk_plugin_host::discover_plugins(&config)
+                .unwrap()
+                .iter()
+                .any(|p| p.manifest.id == "echo_native_rust"),
+            "this node runs the installed digest only"
+        );
+
+        // Deliver the install wake to registration first, while v1 is still serving.
+        assert_eq!(events(old_guest.as_ref()), ["book_acquired", "echo_old"]);
+        crate::event_worker::upsert_event_subscriber_catalog(&state).await;
+        let inherited = catalog_events().await;
+        assert_eq!(inherited.into_iter().collect::<Vec<_>>(), ["book_acquired"]);
+
+        // The inherited grant admits only the shared event. Approving v2
+        // admits its new consumer while the v1 process is still registered.
+        let _approval = crate::plugin_installs::approve_plugin_version(
+            axum::extract::State(state.clone()),
+            axum::extract::Path((new.version.plugin_key, new.version.version)),
+        )
+        .await
+        .unwrap();
+        crate::event_worker::upsert_event_subscriber_catalog(&state).await;
+        assert_eq!(catalog_events().await, expected("echo_new"));
+        assert!(std::sync::Arc::ptr_eq(
+            &registered_guest().await,
+            &old_guest
+        ));
+
+        super::reconcile_deployments(&state).await.unwrap();
+        let new_guest = registered_guest().await;
+        assert!(!std::sync::Arc::ptr_eq(&old_guest, &new_guest));
+        assert_eq!(events(new_guest.as_ref()), ["book_acquired", "echo_new"]);
+        assert_eq!(catalog_events().await, expected("echo_new"));
+
+        undeploy_instance(&store, &actor, instance).await.unwrap();
+        super::reconcile_deployments(&state).await.unwrap();
+        assert!(state
+            .integrations
+            .read()
+            .await
+            .get(instance.as_str())
+            .is_none());
     }
 
     #[tokio::test]

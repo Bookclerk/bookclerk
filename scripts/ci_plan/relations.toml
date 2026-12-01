@@ -637,6 +637,7 @@ ensure_workerd = true
 
 [test_guests.bookclerkd]
 build = [
+    "bookclerk-plugin-echo-native-rust",
     "bookclerk-plugin-source-audible",
     "bookclerk-plugin-destination-local",
     "bookclerk-jail",

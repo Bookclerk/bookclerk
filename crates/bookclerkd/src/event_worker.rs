@@ -48,6 +48,8 @@ pub(crate) struct CatalogLease {
     target: Option<(LibraryStore, String)>,
     /// Current host and plugin row keys.
     members: Vec<String>,
+    /// Membership inputs from the last deployment reconciliation, including missed wakes.
+    deployments: Option<bookclerk_plugin_host::DeploymentCatalogSnapshot>,
     /// A transient read or write failure requires a fresh discovery pass.
     retry: bool,
 }
@@ -79,6 +81,25 @@ static MEMBERSHIP_CHANGED: std::sync::LazyLock<tokio::sync::Notify> =
 /// Requests fresh membership after a control-plane change.
 pub(crate) fn membership_changed() {
     MEMBERSHIP_CHANGED.notify_one();
+}
+
+/// Recovers committed changes whose best-effort wake was lost. The deployment
+/// backstop already read these inputs. An unchanged pass performs no catalog
+/// discovery, row renewal or registration.
+pub(crate) async fn deployment_reconciled(
+    state: &AppState,
+    snapshot: bookclerk_plugin_host::DeploymentCatalogSnapshot,
+) {
+    let mut lease = state.catalog_lease.lock().await;
+    if lease.deployments.as_ref() == Some(&snapshot) {
+        return;
+    }
+    lease.deployments = Some(snapshot);
+    // The initial startup reconciliation precedes initial catalog registration.
+    if lease.target.is_some() {
+        drop(lease);
+        upsert_event_subscriber_catalog(state).await;
+    }
 }
 
 /// Renews verified rows independently of work traffic. A node that dies
@@ -279,16 +300,12 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
             .map(|deployed| deployed.instance_id.clone())
             .collect()
     });
-    let dormant: Vec<DeployedSubscriber> = deployed
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|deployed| !loaded_instances.contains(deployed.instance_id.as_str()))
-        .collect();
+    let deployed = deployed.unwrap_or_default();
     let instance_keys: std::collections::HashSet<String> = loaded
         .iter()
         .filter(|row| row.instance_id.is_some())
         .map(|row| row.key.clone())
-        .chain(dormant.iter().map(|deployed| deployed.key.clone()))
+        .chain(deployed.iter().map(|deployed| deployed.key.clone()))
         .collect();
     let mut granted_by_key =
         std::collections::HashMap::<String, Vec<EventCatalogSubscription>>::new();
@@ -301,14 +318,19 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     match discovered {
         Ok(Ok(plugins)) => {
             for plugin in plugins {
+                let plugin_id = plugin.plugin_key().canonical().to_string();
                 if !plugin.manifest.consumes_events() && plugin.manifest.queues.consumers.is_empty()
                 {
+                    // An updated local manifest can explicitly remove every
+                    // consumer while the old instance is still loaded.
+                    if instance_keys.contains(&plugin_id) {
+                        granted_by_key.insert(plugin_id, Vec::new());
+                    }
                     continue;
                 }
                 // Not loaded on this node: no present deployment runs it here,
                 // so its catalog row is recorded disabled until one does.
                 let enabled = false;
-                let plugin_id = plugin.plugin_key().canonical().to_string();
                 let grant = bookclerk_plugin_host::PluginGrantStore::load(&cfg.paths().files_dir)
                     .ok()
                     .and_then(|store| {
@@ -350,23 +372,31 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
             warn!(error = %err, "plugin discovery task for event catalog failed");
         }
     }
-    for deployed in &dormant {
-        // Resolve what would run the way deployment reconcile does: the
-        // active installed version first, then a host-local tree found by
-        // discovery. A plugin with neither cannot run here; its row is left
-        // to expire with the heartbeat TTL.
-        let subs = match active_version_subscriptions(&library, &deployed.key).await {
-            ActiveVersion::Subscriptions(subs) => subs,
-            ActiveVersion::NotInstalled => match granted_by_key.get(&deployed.key) {
-                Some(subs) => subs.clone(),
-                None => continue,
-            },
-            // Reconcile stops on the same read error, so the local tree is
-            // not what runs; skip this tick and let the row ride its TTL.
-            ActiveVersion::Unreadable => {
-                retry = true;
-                continue;
-            }
+    // A loaded guest may still advertise the previous version during an
+    // upgrade. The installed manifest and its approved grant take precedence
+    // for both loaded and dormant instances.
+    let mut installed = std::collections::HashMap::new();
+    for key in &instance_keys {
+        installed.insert(
+            key.clone(),
+            active_version_subscriptions(&library, key).await,
+        );
+    }
+    let subscriptions =
+        |key: &str, runtime: Option<&Vec<EventCatalogSubscription>>| match installed.get(key) {
+            Some(ActiveVersion::Subscriptions(subs)) => Some(subs.clone()),
+            Some(ActiveVersion::NotInstalled) => granted_by_key.get(key).or(runtime).cloned(),
+            _ => None,
+        };
+    retry |= installed
+        .values()
+        .any(|v| matches!(v, ActiveVersion::Unreadable));
+    for deployed in &deployed {
+        if loaded_instances.contains(deployed.instance_id.as_str()) {
+            continue;
+        }
+        let Some(subs) = subscriptions(&deployed.key, None) else {
+            continue;
         };
         if let Err(err) = library
             .upsert_event_subscriber(&node_id, &deployed.instance_id, &subs, true)
@@ -385,10 +415,9 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     }
     for row in &loaded {
         if let Some(instance_id) = &row.instance_id {
-            let subs = granted_by_key
-                .get(&row.key)
-                .cloned()
-                .unwrap_or_else(|| row.runtime_subs.clone());
+            let Some(subs) = subscriptions(&row.key, Some(&row.runtime_subs)) else {
+                continue;
+            };
             // A guest whose deployment is gone stays loaded until deployment
             // reconcile retires it; its row is disabled meanwhile so dispatch
             // stops creating deliveries for it.
@@ -435,11 +464,36 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     }
     members.sort_unstable();
     members.dedup();
-    *lease = CatalogLease {
-        target: Some((library, node_id)),
-        members,
-        retry,
-    };
+    // A removed guest may already be gone from the runtime. Disable its
+    // previous row now instead of letting an old subscription live to its TTL.
+    if !retry
+        && lease
+            .target
+            .as_ref()
+            .is_some_and(|(_, node)| node == &node_id)
+    {
+        for previous in &lease.members {
+            if members.binary_search(previous).is_err() {
+                if let Err(err) = library
+                    .upsert_event_subscriber(&node_id, previous, &[], false)
+                    .await
+                {
+                    warn!(plugin_id = %previous, error = %err, "could not disable retired subscriber");
+                    retry = true;
+                }
+            }
+        }
+    }
+    if retry {
+        // A failed pass never renews its rows. Remember them so a successful
+        // retry can still disable an instance that retired during the error.
+        members.extend_from_slice(&lease.members);
+        members.sort_unstable();
+        members.dedup();
+    }
+    lease.target = Some((library, node_id));
+    lease.members = members;
+    lease.retry = retry;
 }
 
 /// A plugin instance the deployment table runs on this node.
@@ -1986,7 +2040,7 @@ mod tests {
         let mut lease = CatalogLease {
             target: Some((store, "n".into())),
             members: vec!["p".into()],
-            retry: false,
+            ..Default::default()
         };
         assert!(!lease.needs_refresh().await);
         lease.members.push("missing".into());
@@ -2456,6 +2510,107 @@ queue = "other"
                 .collect::<Vec<_>>(),
             ["book_acquired"]
         );
+    }
+
+    /// Both deployment notifications fail to publish. The same reconciliation
+    /// that the slow timer runs registers a dormant subscriber and retires it.
+    #[tokio::test]
+    async fn deployment_backstop_recovers_lost_wakes_without_idle_catalog_writes() {
+        use bookclerk_library::control_plane as cp;
+        let files = tempfile::tempdir().unwrap();
+        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let node = event_node_id(files.path());
+        let actor = cp::ConfigActor::Bootstrap;
+        cp::add_plugin_version(&store, &actor, installed_echo(installed_echo_grant()))
+            .await
+            .unwrap();
+        cp::activate_version(&store, &actor, INSTALLED_ECHO_KEY, "0.1.0", &node)
+            .await
+            .unwrap();
+        let instance = cp::create_plugin_instance(&store, &actor, INSTALLED_ECHO_KEY, "")
+            .await
+            .unwrap();
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        upsert_event_subscriber_catalog(&state).await;
+
+        // Deployment authority commits even when its separate wakeup cannot.
+        break_table(&store, "CREATE TRIGGER refuse_node_wake BEFORE INSERT ON domain_events WHEN NEW.queue_name <> '' BEGIN SELECT RAISE(FAIL, 'queue unavailable'); END").await;
+        let row = cp::ensure_plugin_deployment(
+            &store,
+            &actor,
+            &instance.id,
+            &node,
+            DesiredState::Present,
+        )
+        .await
+        .unwrap();
+        let message = cp::NodeMessage::DeploymentChanged {
+            deployment_id: row.deployment_id,
+            plugin_instance_id: instance.id.to_string(),
+            desired: "present".into(),
+            revision: row.revision,
+        };
+        assert!(cp::publish_node_message(&store, &node, &message)
+            .await
+            .is_err());
+        assert!(!store
+            .list_live_event_subscribers()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.plugin_id == instance.id.as_str()));
+
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        let registered = store.list_live_event_subscribers().await.unwrap();
+        let member = registered
+            .iter()
+            .find(|r| r.plugin_id == instance.id.as_str())
+            .unwrap();
+        assert!(member.enabled);
+        assert_eq!(member.subscriptions[0].event_type, "book_acquired");
+        assert!(
+            state.integrations.read().await.all().is_empty(),
+            "the guest is still dormant"
+        );
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        let idle = store.list_live_event_subscribers().await.unwrap();
+        assert_eq!(
+            registered, idle,
+            "an unchanged backstop must not rewrite even a heartbeat"
+        );
+
+        // Even a dormant guest in spawn backoff observes approval changes on
+        // the same installed version when the install wake is also lost.
+        cp::approve_version_grant(&store, &actor, INSTALLED_ECHO_KEY, "0.1.0", "")
+            .await
+            .unwrap();
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        let revoked = store.list_live_event_subscribers().await.unwrap();
+        let member = revoked
+            .iter()
+            .find(|r| r.plugin_id == instance.id.as_str())
+            .unwrap();
+        assert!(member.enabled && member.subscriptions.is_empty());
+
+        cp::undeploy_instance(
+            &store,
+            &cp::ConfigActor::Operator { id: "test".into() },
+            &instance.id,
+        )
+        .await
+        .unwrap();
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        assert!(!catalog_enabled(&store, instance.id.as_str()).await);
     }
 
     /// Runs `sql` on the store's connection to break a table the way a
