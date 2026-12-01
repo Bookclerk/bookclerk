@@ -72,7 +72,7 @@ pub struct LibraryStore {
     sql_exec: bookclerk_db_exec::SqlExecTarget,
     /// Identifier of this store opening. A tab reconnecting after a restart or
     /// backend change must replace its page, even when revision numbers happen to match.
-    pub browse_epoch: uuid::Uuid,
+    browse_epoch: uuid::Uuid,
     /// Recent page-index refreshes committed on this store, by durable topic revision.
     /// A gap (another node, scope change or eviction) requires a fresh page.
     browse_changes: Arc<std::sync::Mutex<std::collections::BTreeMap<i64, Vec<String>>>>,
@@ -187,6 +187,12 @@ impl LibraryStore {
     #[must_use]
     pub fn same_store(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.caps, &other.caps)
+    }
+
+    /// Opaque identity of this open store; clones share it, a reopened database gets a new one.
+    #[must_use]
+    pub fn browse_epoch(&self) -> uuid::Uuid {
+        self.browse_epoch
     }
 
     /// Records the full negotiated [`bookclerk_plugin_abi::DbCapabilities`].

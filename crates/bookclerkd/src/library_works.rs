@@ -1174,7 +1174,7 @@ pub(crate) async fn list_works(
             .map_err(|err| read_failed("GET /api/library/works", &err))?;
         let context = hex::encode(Sha256::digest(format!(
             "{}|{:?}|{}",
-            library.browse_epoch,
+            library.browse_epoch(),
             filters.sort,
             search_filter_key(&filters)
         )));

@@ -1525,6 +1525,8 @@ fn join_parts(mut parts: Vec<window_book_parts::Model>) -> HashMap<PartsKey, Sto
 
 /// Merged edition groups indexed by entry key and local work for paged reads.
 pub struct WindowSnapshot {
+    /// Store this snapshot was read from; a new store starts a different revision sequence.
+    epoch: uuid::Uuid,
     /// Monotonic revision of the links and the entries read.
     pub revision: i64,
     /// Merged entries in stable key order.
@@ -1532,18 +1534,22 @@ pub struct WindowSnapshot {
 }
 
 /// One cached snapshot, released when the daemon switches stores or the links change.
-static WINDOW_SNAPSHOT: tokio::sync::Mutex<Option<(uuid::Uuid, std::sync::Arc<WindowSnapshot>)>> =
+static WINDOW_SNAPSHOT: tokio::sync::Mutex<Option<std::sync::Arc<WindowSnapshot>>> =
     tokio::sync::Mutex::const_new(None);
 
 /// Shares the transitive identifier merge across pages of the same linked inventory.
+///
+/// # Errors
+///
+/// Returns the database read error when the revision or linked inventory cannot be read.
 pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<WindowSnapshot>> {
     let mut cached = WINDOW_SNAPSHOT.lock().await;
     let revision = store
         .topic_counter(super::LiveTopic::Libraries, false)
         .await?;
-    if let Some((_, snapshot)) = cached
+    if let Some(snapshot) = cached
         .as_ref()
-        .filter(|(epoch, view)| *epoch == store.browse_epoch && view.revision == revision)
+        .filter(|view| view.epoch == store.browse_epoch() && view.revision == revision)
     {
         return Ok(std::sync::Arc::clone(snapshot));
     }
@@ -1552,8 +1558,12 @@ pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<Wind
         .into_iter()
         .map(|entry| (entry.key.clone(), entry))
         .collect();
-    let view = std::sync::Arc::new(WindowSnapshot { entries, revision });
-    *cached = Some((store.browse_epoch, std::sync::Arc::clone(&view)));
+    let view = std::sync::Arc::new(WindowSnapshot {
+        entries,
+        revision,
+        epoch: store.browse_epoch(),
+    });
+    *cached = Some(std::sync::Arc::clone(&view));
     Ok(view)
 }
 
