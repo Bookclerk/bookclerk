@@ -289,9 +289,9 @@ existing `plugin-grants.json` approval carried onto it.
 - The reconciler respawns a guest that has exited, even when the last
   observation was healthy.
 - The daemon keeps one guest map for the process.
-- A config reload enrolls the node again and leaves running guests in
-  place, unless the database connection changed. Then every guest is
-  retired, and the reconciler brings the present deployments back.
+- A config reload enrolls the node again and keeps its running guests.
+  To switch the library database, stop the nodes and restart them on the
+  verified destination as described in [Switch backends](database.md#switch-backends).
 
 ### Plugins that sleep when idle
 
