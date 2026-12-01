@@ -85,7 +85,14 @@ import {
 import { sweepDemoRuns } from "./demo-runs.ts";
 import { lookupFetch } from "./lookup.ts";
 import { newAccessCode, pruneAccess, storeAccess } from "./report-access.ts";
-import { PENDING_BATCH, acknowledge, enqueue, pending } from "./ingest-queue.ts";
+import {
+  acknowledge,
+  admit,
+  remainingQuota,
+  pending,
+  queueCap,
+  repairPage,
+} from "./ingest-queue.ts";
 import { MAX_CURSOR_CHARS, commitCursor, parseCursor, readCursor } from "./ingest-cursor.ts";
 import { handleTriage, readCapped } from "./triage.ts";
 import { looksLikeSecretLeak, MAX_SUBMIT_BYTES, parseSubmit } from "./submit.ts";
@@ -572,7 +579,8 @@ async function handleCursorCommit(request: Request, env: Env): Promise<Response>
     return json({ error: "no DASHBOARD_DB binding to store the cursor in" }, 503);
   if (new URL(request.url).searchParams.get("queue") === "1") {
     if (next.after !== "") return json({ error: "expected a queue sequence" }, 400);
-    await acknowledge(env.DASHBOARD_DB, next.since);
+    if (!(await acknowledge(env.DASHBOARD_DB, next.since, Date.now(), queueCap(env, "ack"))))
+      return json({ error: "daily acknowledgement limit reached" }, 429);
     return json({ ok: true });
   }
   const { advanced, cursor } = await commitCursor(env.DASHBOARD_DB, next);
@@ -683,7 +691,9 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   let key: string | null = null;
   if (env.DASHBOARD_DB && isInstallId(installId)) {
     try {
-      key = await installKey(env.DASHBOARD_DB, installId, receivedAt);
+      // An over-budget upload still reaches B2 without creating a new monthly salt.
+      if (await remainingQuota(env.DASHBOARD_DB, receivedAt, queueCap(env, "submit"), "submit"))
+        key = await installKey(env.DASHBOARD_DB, installId, receivedAt);
     } catch (err) {
       console.error(`install key failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -726,9 +736,16 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   const db = env.DASHBOARD_DB;
   let accessCode: string | null = null;
   if (db) {
-    // Admission is durable before 201, independently of dashboard budgets.
+    // B2 already holds the object. On saturation the separate reconciliation
+    // allowance can admit it without issuing an access code or indexing it here.
     try {
-      await enqueue(db, [{ ...file, fileName: objectKey, uploadTimestamp: receivedAt }]).run();
+      const recorded = await admit(
+        db,
+        [{ ...file, fileName: objectKey, uploadTimestamp: receivedAt }],
+        Date.now(),
+        queueCap(env, "submit"),
+      );
+      if (!recorded) return json({ error: "daily ingest limit reached" }, 429);
     } catch (err) {
       console.error(`ingest queue unavailable: ${errorText(err)}`);
       return json({ error: "ingest queue unavailable" }, 503);
@@ -834,6 +851,12 @@ async function handleReport(request: Request, env: Env, url: URL): Promise<Respo
   const queued = url.searchParams.get("queue") === "1";
   if (queued && !env.DASHBOARD_DB) return json({ error: "no ingest queue binding" }, 503);
 
+  const batch =
+    queued && env.DASHBOARD_DB
+      ? await pending(env.DASHBOARD_DB, Date.now(), queueCap(env, "ack"))
+      : null;
+  if (batch?.capped) return json({ error: "daily acknowledgement limit reached" }, 429);
+
   // Optional override for tests/ops; otherwise resolve latest stable from GitHub.
   let baselineVersion: string | null = null;
   let baselineSource = "all";
@@ -847,7 +870,6 @@ async function handleReport(request: Request, env: Env, url: URL): Promise<Respo
     baselineSource = resolved.source;
   }
 
-  const batch = queued && env.DASHBOARD_DB ? await pending(env.DASHBOARD_DB, PENDING_BATCH) : null;
   let auth: B2Auth | undefined;
   let listTruncated = false;
   let newer: B2File[];
@@ -1421,7 +1443,8 @@ export async function reconcileQueue(env: Env, db: D1Database): Promise<void> {
     1,
     MAX_REPORT_FILES,
   );
-  const retentionFloor = Date.now() - 180 * 86_400_000;
+  const now = Date.now();
+  const retentionFloor = now - 180 * 86_400_000;
   const files = page.files.filter(
     (f) =>
       f.action === "upload" &&
@@ -1431,19 +1454,7 @@ export async function reconcileQueue(env: Env, db: D1Database): Promise<void> {
       reportIdOf(f.fileName) &&
       isAfterCursor(f, legacy.since, legacy.after),
   );
-  await db.batch([
-    enqueue(db, files),
-    db
-      .prepare(
-        "DELETE FROM ingest_queue WHERE sequence IN (SELECT sequence FROM ingest_queue WHERE done = 1 AND uploaded_at < ? ORDER BY uploaded_at LIMIT 1000)",
-      )
-      .bind(retentionFloor),
-    db
-      .prepare(
-        "INSERT INTO sync_state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      )
-      .bind(stateKey, page.next ?? ""),
-  ]);
+  await repairPage(db, files, now, env, start ?? "", page.next ?? "");
 }
 
 /**

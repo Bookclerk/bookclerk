@@ -37,6 +37,10 @@ checks (`docs/contributing/ui/visual-testing.md`); a new page template gets a
 sample there and an entry in `visual/pages.ts`, which also lists the building
 blocks (cards, tables, forms) screenshotted on their own.
 
+With D1 enabled, `/submit` returns 201 after queue admission. When its UTC
+quota is full it returns 429. The uploaded B2 object remains eligible for
+the scheduled recovery sweep, which uses its own allowance.
+
 Each `/submit` is assigned a **`report_id` UUID**; the B2 object is
 `diagnostics/<version>/<report_id>.json`. Triage issues list these IDs
 for manual review. With the dashboard database, the reply also carries an

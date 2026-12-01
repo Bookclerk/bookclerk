@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "vitest";
 import type { Env } from "./env.ts";
 import { createD1 } from "./test-support/d1.ts";
-import { enqueue, PENDING_BATCH } from "./ingest-queue.ts";
+import { admit, PENDING_BATCH } from "./ingest-queue.ts";
 import { reportIdOf } from "./dashboard/report-ids.ts";
 import { markDeleted, storeAccess } from "./report-access.ts";
 import { MAX_SUBMIT_BYTES } from "./submit.ts";
@@ -592,7 +592,7 @@ describe("queued ingestion", () => {
       fileId: "still-present",
       uploadTimestamp: 1,
     };
-    await enqueue(db, [ancient]).run();
+    await admit(db, [ancient], Date.now(), 1000);
     const env = { ...ENV, DASHBOARD_DB: db };
     const tasks: Promise<unknown>[] = [];
     const ctx = {
@@ -622,7 +622,7 @@ describe("queued ingestion", () => {
       uploadTimestamp: Date.now(),
       contentLength: 20,
     }));
-    await enqueue(db, files).run();
+    await admit(db, files, Date.now(), 1000);
     let status = 503;
     stubFetch({
       b2_authorize_account: () =>
@@ -667,7 +667,7 @@ describe("queued ingestion", () => {
       uploadTimestamp: Date.now() - i,
       contentLength: 10,
     }));
-    await enqueue(db, entries).run();
+    await admit(db, entries, Date.now(), 1000);
     let downloads = 0;
     stubFetch({
       b2_authorize_account: () =>

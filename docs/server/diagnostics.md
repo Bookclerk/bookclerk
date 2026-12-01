@@ -779,20 +779,41 @@ apart. Raw messages stay in B2. The report page
 downloads that one object with the Worker's B2 credentials, never
 `REPORT_API_KEY`.
 
-Because `/submit` is open, indexing stops at `DASHBOARD_INDEX_DAILY_ROWS`
-reports a UTC day. The default is 10,000. Each report writes six D1 rows,
-and its access code two more (the code and its own daily count, capped at
-the same number), so that is at most 80,000 of D1's 100,000 free daily row
-writes for the dashboard and access codes. The ingest queue adds its own D1
-admission and acknowledgement writes even above that dashboard cap. A
-queue write failure leaves the B2 object recoverable by reconciliation.
+The collector budgets public submissions and queue maintenance against D1's
+100,000 free row writes per UTC day. The default limits reserve capacity for
+old reports even on a day the public endpoint fills its quota.
 
-`/checkin` is open too, so it stores at most `CHECKIN_DAILY_ROWS` check-ins
-a UTC day (default 5,000) and answers 429 past that. Each writes four
-rows (the check-in, its indexes and its day's counter), at most 20,000 a
-day. The rest is left for sign-ins, the access log,
-the sync and triage marks. The cron deletes check-in rows after 35 days
-and every month's salt but the current one.
+| Operation | Default maximum per UTC day | Maximum budgeted D1 row writes |
+| --- | ---: | ---: |
+| New uploads admitted to the queue (`INGEST_SUBMIT_DAILY_ROWS`) | 2,000 | 14,000 |
+| Existing B2 objects admitted by reconciliation (`INGEST_REPAIR_DAILY_ROWS`) | 500 | 3,500 |
+| Acknowledged queue entries | 2,500 | 10,000 |
+| Expired queue receipts removed | 2,500 | 10,000 |
+| Dashboard entries and sender access codes (`DASHBOARD_INDEX_DAILY_ROWS`) | 2,000 each | 16,002 |
+| Usage check-ins (`CHECKIN_DAILY_ROWS`) | 5,000 | 20,000 |
+
+A queue admission budgets seven writes: the row, the unique object key,
+three further indexes, SQLite's sequence and the quota ledger. Acknowledging
+or removing an entry budgets four writes: the row, two indexes and the ledger.
+Each of these two daily limits equals the sum of the upload and repair caps.
+The dashboard budgets six writes per indexed report and two per access code,
+plus the two daily counter indexes on first use. Each check-in budgets four.
+These defaults total 73,502 writes. Raising either queue cap also raises the
+acknowledgement and expiry limits. Recalculate the table when changing them.
+
+The remainder covers the sweep's bucket-name checkpoint (at most 48 scheduled
+updates a day), monthly install salts, sender deletions, expired check-ins and
+access codes, and other dashboard activity including sign-ins, access logs,
+mutes, triage and sync. A catch-up after a missed maintenance run and manual
+administrative activity can use more of that headroom. Check-ins live for 35
+days; the cron also drops prior months' salts.
+
+`/submit` uploads the validated report to B2 first. A full admission quota
+returns 429 with the B2 object available to the scheduled sweep. The request
+gets no access code or dashboard index row. Failed queue writes return 503
+and leave the same recovery path. Setting either queue cap to zero disables
+that admission lane. With no D1 binding the collector keeps its B2-only
+behavior. `/checkin` also returns 429 after its cap.
 
 The hosted demo's runs take one row each (see
 [Hosted demo runs](#hosted-demo-runs)), kept 400 days.
@@ -1111,11 +1132,16 @@ only after filing succeeds. A retry picks up unacknowledged admissions in
 insertion order, including reports recovered with older upload timestamps.
 The run logs rows examined, reports delivered and oldest pending age.
 
-The half-hourly cron reconciles one page of 100 bucket names and checkpoints
-the next name in D1. This recovers pre-upgrade reports beyond the legacy
-cursor and uploads interrupted before queue admission. Receipts prevent
+The half-hourly cron reconciles one page of 100 bucket names. If only part of
+a page fits today's repair quota, it keeps the current cursor and skips
+already recorded objects on the next attempt. It checkpoints the next bucket
+name once every eligible object on the page is accounted for. This recovers
+pre-upgrade reports beyond the legacy cursor and uploads interrupted before queue admission. Receipts prevent
 repeat admissions and expire with the 180-day report retention after
-acknowledgement. Pending reports remain available for a later drain. Sender
+acknowledgement. A pull shrinks to the number of entries the day can still
+acknowledge. If pending work remains with no allowance, the pull returns 429
+before downloading B2 files. When overlapping drains consume that allowance,
+an acknowledgement returns 429 and leaves the whole batch pending. Sender
 deletion removes a queued report from pending work.
 
 Manual pulls with `since`/`after` or `cursor=stored` retain timestamp

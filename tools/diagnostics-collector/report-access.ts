@@ -303,7 +303,7 @@ export async function markDeleted(db: D1Database, reportId: string, now: number)
   await db.batch([
     db
       .prepare(
-        "UPDATE ingest_queue SET done = 1 WHERE object_key = (SELECT object_key FROM report_access WHERE report_id = ?)",
+        "UPDATE ingest_queue SET done = 1 WHERE done = 0 AND object_key = (SELECT object_key FROM report_access WHERE report_id = ?)",
       )
       .bind(reportId),
     db
