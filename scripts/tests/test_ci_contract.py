@@ -43,6 +43,10 @@ FAIL_FAST_JOB = "merge-queue-fail-fast"
 # Checks out the OSV remediation workflow's sealed lockfile bump.
 PRIVATE_HEAD_ACTION = "./.github/actions/osv-remediation-head"
 CAPNPROTO_ACTION = "./.github/actions/install-capnproto"
+# Installs apt packages (or fetches them for an image) from main's cached
+# .deb files when Ubuntu's archive is down; install-capnproto wraps it.
+APT_DEBS_ACTION = "./.github/actions/apt-debs"
+CFLITE_APT_DEBS_ACTION = "./.github/actions/cflite-apt-debs"
 # The gate of a step that compiles another job's check on a build-only push.
 HOSTED_BUILD_IF = "env.CI_BUILD_ONLY == 'true' && runner.os == 'Windows' && needs.plan.outputs.check_%s == 'true'"
 # Picks a pull request run's slot for CodeQL's short languages by its run
@@ -377,8 +381,9 @@ class WorkflowContractTests(unittest.TestCase):
         # after that step, in the same job, with the same environment.
         build = next(i for i, s in enumerate(job["steps"]) if "ci-exec.py run release" in s.get("run", ""))
         self.assertLess(build, job["steps"].index(runs[0]))
-        for step in (job["steps"][build], runs[0]):
-            self.assertNotIn("env", step, step.get("name"))
+        self.assertNotIn("env", job["steps"][build])
+        # Only the container's fetched apt packages, which Cargo never reads.
+        self.assertEqual(set(runs[0].get("env", {})), {"ENVELOPE_DEBS"})
 
     def test_only_pull_requests_relax_release_lto(self) -> None:
         """The merge queue, main and OSV remediation keep the shipping profile."""
@@ -824,7 +829,7 @@ class WorkflowContractTests(unittest.TestCase):
                     )
 
     def test_actions_are_pinned(self) -> None:
-        local = (PRIVATE_HEAD_ACTION, CAPNPROTO_ACTION)
+        local = (PRIVATE_HEAD_ACTION, CAPNPROTO_ACTION, APT_DEBS_ACTION, CFLITE_APT_DEBS_ACTION)
         for name, job in self.jobs.items():
             for step in job.get("steps", []):
                 uses = step.get("uses")
@@ -835,25 +840,47 @@ class WorkflowContractTests(unittest.TestCase):
         for path in local:
             action = yaml.safe_load((REPO / path / "action.yml").read_text(encoding="utf-8"))
             for step in action["runs"]["steps"]:
-                if "uses" in step:
+                if "uses" in step and step["uses"] not in local:
                     self.assertRegex(step["uses"], r"@[0-9a-f]{40}$", path)
 
-    def test_linux_capnproto_comes_from_the_shared_action(self) -> None:
+    def test_apt_packages_come_from_the_shared_action(self) -> None:
         """An Ubuntu archive outage must not fail a job that main's cached packages can serve."""
         for workflow in sorted((REPO / ".github" / "workflows").glob("*.yml")):
             text = workflow.read_text(encoding="utf-8")
-            self.assertNotRegex(
-                text,
-                r"apt-get install -y --no-install-recommends capnproto\n",
-                f"{workflow.name}: install capnproto alone through {CAPNPROTO_ACTION}",
-            )
-        action = yaml.safe_load((REPO / CAPNPROTO_ACTION / "action.yml").read_text(encoding="utf-8"))
+            self.assertNotIn("apt-get install", text, f"{workflow.name}: install apt packages through {APT_DEBS_ACTION}")
+        action = yaml.safe_load((REPO / APT_DEBS_ACTION / "action.yml").read_text(encoding="utf-8"))
         steps = {step["name"]: step for step in action["runs"]["steps"]}
         save = steps["Save the packages for this week"]
         self.assertIn("github.ref == 'refs/heads/main'", save["if"])
         self.assertIn("github.event_name != 'pull_request'", save["if"])
         self.assertIn("github.event_name != 'pull_request_target'", save["if"])
-        self.assertIn("Acquire::Retries=", steps["Install capnproto"]["run"])
+        install = steps["Install the packages"]
+        self.assertIn("Acquire::Retries=", install["run"])
+        # Cached files go through the script that never reaches a mirror:
+        # `apt-get install ./x.deb` still prefers the mirrors' copy.
+        self.assertEqual(install["env"]["INSTALL_DEBS"], "${{ github.workspace }}/scripts/ci/install-debs.sh")
+        self.assertIn('bash "$INSTALL_DEBS"', install["run"])
+
+    def test_cflite_builds_fetch_the_image_packages_first(self) -> None:
+        """Every ClusterFuzzLite image build has its apt packages fetched just before it."""
+        dockerfile = (REPO / ".clusterfuzzlite" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertNotIn("apt-get", dockerfile, "install through .clusterfuzzlite/install-packages.sh")
+        self.assertIn("RUN /tmp/cflite/install-packages.sh", dockerfile)
+        self.assertIn("COPY scripts/ci/install-debs.sh /tmp/cflite/", dockerfile)
+        builds = 0
+        for name in ("cflite-pr.yml", "cflite-batch.yml"):
+            jobs = yaml.safe_load((REPO / ".github" / "workflows" / name).read_text(encoding="utf-8"))["jobs"]
+            for job_name, job in jobs.items():
+                steps = job.get("steps", [])
+                for i, step in enumerate(steps):
+                    if not str(step.get("uses", "")).startswith("google/clusterfuzzlite/actions/build_fuzzers@"):
+                        continue
+                    builds += 1
+                    with self.subTest(workflow=name, job=job_name, step=step.get("name")):
+                        fetch = steps[i - 1]
+                        self.assertEqual(fetch.get("uses"), CFLITE_APT_DEBS_ACTION)
+                        self.assertEqual(fetch.get("if"), step.get("if"))
+        self.assertEqual(builds, 5)
 
     # --- OSV remediation runs (workflow_call with private-head) -------------
 

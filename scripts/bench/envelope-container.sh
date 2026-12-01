@@ -11,6 +11,34 @@
 
 set -euo pipefail
 
+# The hosts are built on this machine and link its glibc and libssl, so the
+# container runs the same Ubuntu release: an older one cannot load them
+# (ubuntu-latest moving to a newer release made bookclerkd exit at once).
+# Hosts that are not Ubuntu fall back to the LTS the envelope was sized on.
+image="ubuntu:24.04"
+if [[ -r /etc/os-release ]]; then
+  host_id="$(. /etc/os-release && printf '%s' "${ID:-}")"
+  host_version="$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")"
+  if [[ "${host_id}" == "ubuntu" && "${host_version}" =~ ^[0-9]{2}\.[0-9]{2}$ ]]; then
+    image="ubuntu:${host_version}"
+  fi
+fi
+# What the container installs with apt: the daemon's libssl, the load's
+# python3 and curl.
+packages=(python3 curl ca-certificates libssl3)
+# `--image` and `--packages` print those and stop: CI fetches the packages for
+# the image ahead of time (docs/contributing/ci.md#apt-packages-in-ci).
+case "${1:-}" in
+  --image)
+    printf '%s\n' "${image}"
+    exit 0
+    ;;
+  --packages)
+    printf '%s\n' "${packages[*]}"
+    exit 0
+    ;;
+esac
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FILES="${BOOKCLERK_FILES_DIR:-$ROOT/BookclerkFiles/envelope}"
 DAEMON="${BOOKCLERK_DAEMON_BIN:-$ROOT/target/release/bookclerkd}"
@@ -41,18 +69,6 @@ seed="$(
   exit 1
 }
 
-# The hosts are built on this machine and link its glibc and libssl, so the
-# container runs the same Ubuntu release: an older one cannot load them
-# (ubuntu-latest moving to a newer release made bookclerkd exit at once).
-# Hosts that are not Ubuntu fall back to the LTS the envelope was sized on.
-image="ubuntu:24.04"
-if [[ -r /etc/os-release ]]; then
-  host_id="$(. /etc/os-release && printf '%s' "${ID:-}")"
-  host_version="$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")"
-  if [[ "${host_id}" == "ubuntu" && "${host_version}" =~ ^[0-9]{2}\.[0-9]{2}$ ]]; then
-    image="ubuntu:${host_version}"
-  fi
-fi
 echo "envelope: container image ${image}"
 
 parent="$(dirname "${FILES}")"
@@ -62,6 +78,13 @@ case "${parent}" in
   "${ROOT}"|"${ROOT}"/*) ;;
   *) mounts+=(-v "${parent}:${parent}") ;;
 esac
+# Packages fetched for this image (ENVELOPE_DEBS, a directory of .deb files),
+# so the container installs them without reaching Ubuntu's archive.
+debs_env=()
+if [[ -n "${ENVELOPE_DEBS:-}" && -d "${ENVELOPE_DEBS}" ]]; then
+  mounts+=(-v "${ENVELOPE_DEBS}:${ENVELOPE_DEBS}:ro")
+  debs_env=(-e ENVELOPE_DEBS="${ENVELOPE_DEBS}")
+fi
 
 exec docker run --rm \
   --memory=1g \
@@ -74,5 +97,7 @@ exec docker run --rm \
   -e BOOKCLERK_CLI_BIN="${CLI}" \
   -e ENVELOPE_LABEL="${LABEL}" \
   -e ENVELOPE_SEED_BIN="${seed}" \
+  -e ENVELOPE_PACKAGES="${packages[*]}" \
+  ${debs_env[@]+"${debs_env[@]}"} \
   "${image}" \
   bash "${ROOT}/scripts/bench/envelope-inside.sh"

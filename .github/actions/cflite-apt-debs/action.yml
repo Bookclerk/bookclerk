@@ -1,0 +1,32 @@
+# Fetch the packages .clusterfuzzlite/apt-packages lists for the image
+# .clusterfuzzlite/Dockerfile starts FROM, into .clusterfuzzlite/debs, where
+# the image build installs them without reaching Ubuntu's archive. Run it
+# after checkout and before build_fuzzers.
+# See docs/contributing/ci.md#apt-packages-in-ci.
+
+name: Fetch ClusterFuzzLite packages
+description: Fetch the ClusterFuzzLite image's apt packages, from main's cached packages when apt is unavailable.
+
+runs:
+  using: composite
+  steps:
+    - name: Read the base image and package list
+      id: read
+      shell: bash
+      run: |
+        set -euo pipefail
+        image="$(sed -n 's/^FROM[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' .clusterfuzzlite/Dockerfile | head -n 1)"
+        packages="$(grep -v '^#' .clusterfuzzlite/apt-packages | xargs)"
+        test -n "$image" && test -n "$packages"
+        {
+          echo "image=${image}"
+          echo "packages=${packages}"
+        } >>"$GITHUB_OUTPUT"
+
+    - name: Fetch the packages
+      uses: ./.github/actions/apt-debs
+      with:
+        name: cflite
+        packages: ${{ steps.read.outputs.packages }}
+        image: ${{ steps.read.outputs.image }}
+        dir: ${{ github.workspace }}/.clusterfuzzlite/debs

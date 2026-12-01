@@ -85,3 +85,6 @@ fuzz/artifacts/
 
 # Mutation testing scratch (mutmut copies the Python SDK here)
 packages/plugin-sdk-python/mutants/
+
+# Packages the ClusterFuzzLite workflows fetch for the image build.
+/.clusterfuzzlite/debs/
