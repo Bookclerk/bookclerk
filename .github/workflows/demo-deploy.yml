@@ -65,6 +65,7 @@ on:
     branches: [main]
     paths:
       - "tools/demo/**"
+      - "!tools/demo/**/*.md"
       - "packaging/demo/**"
       - ".github/workflows/demo-deploy.yml"
   release:
@@ -132,6 +133,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.secrets.outputs.ready == 'true'
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       # Release and after-publish runs can name a commit the live demo already
@@ -328,7 +330,26 @@ jobs:
               echo "::notice::No published demo image for $SHA; nothing to deploy"
               deploy=false
             else
-              echo "No published demo image for $SHA; building it here"
+              # A Worker change can deploy against an earlier attested runtime.
+              # Only trust images from an ancestor with equivalent build inputs.
+              candidates=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/images-publish.yml/runs?branch=main&status=success&per_page=20" \
+                --jq '.workflow_runs[] | select(.event != "pull_request") | .head_sha' || true)
+              for candidate in $candidates; do
+                [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || continue
+                git merge-base --is-ancestor "$candidate" "$SHA" || continue
+                action=$(python3 scripts/demo_inputs.py "$candidate" "$SHA")
+                [ "$action" != build ] || continue
+                manifest=$(docker buildx imagetools inspect "$repo:sha-${candidate:0:12}" --format '{{json .Manifest}}' 2>/dev/null) || continue
+                previous=$(python3 scripts/demo_image.py digest <<<"$manifest") || continue
+                gh attestation verify "oci://$repo@$previous" --repo "$GITHUB_REPOSITORY" \
+                  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/images-publish.yml" \
+                  --source-digest "$candidate" --deny-self-hosted-runners >/dev/null || continue
+                image="$repo@$previous"
+                if [ "$action" = refresh ]; then refresh=true; fi
+                echo "::notice::Using verified runtime from $candidate ($action)"
+                break
+              done
+              if [ -z "$image" ]; then echo "Building the demo image for $SHA"; fi
             fi
           fi
           if [ "$deploy" != true ]; then refresh=false; fi
