@@ -2393,8 +2393,8 @@ mod results_and_uploads {
     }
 
     /// A title whose destinations keep clips and bookmarks, want more than
-    /// the one offered copy, or whose catalog record only a secondary
-    /// destination keeps, is uploaded, not offered: the offer would not
+    /// the one offered copy, or whose cover, PDF or catalog record only a
+    /// secondary destination keeps, is uploaded, not offered: the offer would not
     /// carry them faithfully.
     #[test]
     fn an_offer_that_would_leave_files_out_is_not_made() {
@@ -2427,6 +2427,17 @@ mod results_and_uploads {
         }];
         assert!(offer_falls_short(&[two_copies.clone()]).is_some());
         assert!(offer_falls_short(&[destination(false, false), two_copies]).is_some());
+        // So would a cover or PDF only a secondary destination keeps.
+        let mut bare = destination(false, false);
+        bare.options.download_cover = false;
+        bare.options.download_pdf = false;
+        let mut covered = bare.clone();
+        covered.options.download_cover = true;
+        assert!(offer_falls_short(&[bare.clone(), covered.clone()]).is_some());
+        assert_eq!(offer_falls_short(&[covered, bare.clone()]), None);
+        let mut with_pdf = bare.clone();
+        with_pdf.options.download_pdf = true;
+        assert!(offer_falls_short(&[bare, with_pdf]).is_some());
     }
 
     /// Every file role the scratch library records keeps its kind in a copy

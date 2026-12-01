@@ -867,8 +867,8 @@ host never names a file on the library.
    offer would leave something out of: clips and bookmarks a destination
    keeps (copies never carry them), a second copy or another destination's
    different copy (the library would make it from the offered copy rather
-   than the store's audio), or a `.metadata.json` only a destination other
-   than the primary keeps. The library answers
+   than the store's audio), or a cover, PDF or `.metadata.json` only a
+   destination other than the primary keeps. The library answers
    `upload.granted`, as for an upload. A title whose edition the library
    already holds is answered `edition_acquired`, and the host counts it as
    acquired. A copy larger in total than the library's `jobs.temp_quota_bytes`
