@@ -1011,7 +1011,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         role: viewer,
         default_view: "library",
         can_acquire: true,
-        elevated: true,
+        // Neither viewer is an elevated Owner, so pages show no elevation
+        // banner; the `elevated` scenario is the one that does.
+        elevated: false,
         administers_nodes: true,
         user: operator ? null : OWNER,
         second_factor: operator
@@ -1885,6 +1887,25 @@ export const SCENARIOS = {
         ],
         integrations: [{ id: "echo", name: "Echo Books" }],
         require_second_factor: false,
+      },
+    }),
+  },
+  /**
+   * The Owner elevated to the operator: an operator session that names them,
+   * as the daemon answers it, so the app shows the elevation banner.
+   */
+  elevated: {
+    "GET /api/auth/me": () => ({
+      json: {
+        authenticated: true,
+        role: "operator",
+        default_view: "library",
+        can_acquire: true,
+        elevated: true,
+        administers_nodes: true,
+        user: OWNER,
+        second_factor: null,
+        see_prices: true,
       },
     }),
   },
