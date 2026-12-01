@@ -522,6 +522,11 @@ pub(super) async fn upload_grant(
     let scoped = if request.holding_id.is_empty() {
         Vec::new()
     } else {
+        // An offered copy of this title is being taken here: the upload
+        // waits for it rather than write the same destinations alongside.
+        if super::offers::offer_taking(request.holding_id) {
+            return Ok(error(id, "unavailable", "copy_offer_taking"));
+        }
         let title = library.acquire_title_of_holding(request.holding_id).await?;
         // Only a title `acquire.plan` would hand out now: one whose audio
         // is already acquired on its edition, or that the plan leaves out

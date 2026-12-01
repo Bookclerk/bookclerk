@@ -5246,6 +5246,19 @@ mod results_and_uploads {
             .await;
             assert_eq!(refusal(&body), reason, "{key}");
         }
+        // While an offered copy of the title is being taken, an upload of
+        // it waits rather than write the same destinations alongside.
+        let taking = crate::node_api::offers::HoldingTaken::mark("an-offer", &holding_id);
+        let body = grant(vec![
+            local_file(&format!("{dir}/Title t1 [{id}].m4b"), b"audio"),
+            local_file(&format!("{dir}/Title t1 [{id}].jpg"), b"jpeg"),
+        ])
+        .await;
+        assert!(
+            matches!(&body, Body::Error { code, message } if code == "unavailable" && message == "copy_offer_taking"),
+            "{body:?}"
+        );
+        drop(taking);
         let body = grant(vec![
             local_file(&format!("{dir}/Title t1 [{id}].m4b"), b"audio"),
             local_file(&format!("{dir}/Title t1 [{id}].jpg"), b"jpeg"),

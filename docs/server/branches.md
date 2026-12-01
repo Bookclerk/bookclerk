@@ -895,7 +895,10 @@ The acquire writes to the destinations reachable at the time, with their
 filters. A companion PDF the host didn't offer isn't fetched; a later
 acquire of the library fetches it. An offer that's aborted (its fence
 lost, or the title offered again) has its files deleted by the same
-sweep as an upload's.
+sweep as an upload's. While an offered copy of a title is being taken, an upload grant for
+that title is answered `unavailable` (`copy_offer_taking`), so an upload
+never writes the title's destinations alongside the take; once the take
+ends, the title is acquired and its upload is not planned.
 
 Uploads stay for one release beside offers, so a branch and a library
 of different releases still work together. The host still writes every
