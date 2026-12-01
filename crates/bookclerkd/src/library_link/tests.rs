@@ -2392,20 +2392,31 @@ mod results_and_uploads {
         assert!(copy[1].file.probe.is_none());
     }
 
-    /// A title whose destinations keep clips and bookmarks is uploaded, not
-    /// offered: a copy never carries them.
+    /// A title whose destinations keep clips and bookmarks, or whose catalog
+    /// record only a secondary destination keeps, is uploaded, not offered:
+    /// the offer would not carry them.
     #[test]
-    fn a_destination_keeping_clips_turns_offers_off() {
-        use super::super::host_jobs::{wants_annotations, HostDestination};
-        let destination = |clips: bool| HostDestination {
+    fn an_offer_that_would_leave_files_out_is_not_made() {
+        use super::super::host_jobs::{offer_falls_short, HostDestination};
+        let destination = |clips: bool, record: bool| HostDestination {
             id: bookclerk_config::DestinationId::new("local").unwrap(),
             options: bookclerk_source::DownloadOptions {
                 download_clips_bookmarks: clips,
+                save_metadata_json: record,
                 ..bookclerk_source::DownloadOptions::default()
             },
         };
-        assert!(!wants_annotations(&[destination(false)]));
-        assert!(wants_annotations(&[destination(false), destination(true)]));
+        assert_eq!(offer_falls_short(&[]), None);
+        assert_eq!(
+            offer_falls_short(&[destination(false, true), destination(false, false)]),
+            None
+        );
+        assert!(
+            offer_falls_short(&[destination(false, false), destination(true, false)]).is_some()
+        );
+        assert!(
+            offer_falls_short(&[destination(false, false), destination(false, true)]).is_some()
+        );
     }
 
     /// Every file role the scratch library records keeps its kind in a copy

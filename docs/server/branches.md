@@ -863,7 +863,10 @@ host never names a file on the library.
    `sidecar` and so on), its size and SHA-256, the probe of the audio, and
    for the primary audio and parts their place in playing order
    (`track`, the primary 1 and its parts 2 to n). A copy whose parts
-   can't be numbered that way is uploaded instead. The library answers
+   can't be numbered that way is uploaded instead, and so is a title the
+   offer would leave something out of: clips and bookmarks a destination
+   keeps (copies never carry them), or a `.metadata.json` only a
+   destination other than the primary keeps. The library answers
    `upload.granted`, as for an upload. A title whose edition the library
    already holds is answered `edition_acquired`, and the host counts it as
    acquired. A copy larger in total than the library's `jobs.temp_quota_bytes`

@@ -2242,14 +2242,32 @@ struct KeptCopy<'a> {
 /// owner's acquire of it runs.
 const OFFER_POLL: Duration = Duration::from_secs(2);
 
-/// Whether any of the library's destinations keeps the account's clips
-/// and bookmarks (`download_clips_bookmarks`): a copy offer never carries
-/// them (`docs/adr/copy-sources.md`), so such a title is uploaded, which
-/// delivers the `.clips.json` the host wrote.
-pub(super) fn wants_annotations(destinations: &[HostDestination]) -> bool {
-    destinations
+/// What of the title a copy offer would not carry to the library, so the
+/// title is uploaded instead; `None` when the offer carries everything the
+/// destinations ask for.
+///
+/// A copy never carries the account's clips and bookmarks
+/// (`docs/adr/copy-sources.md`), and an offer lists only the primary
+/// destination's files, so a catalog record (`.metadata.json`) only another
+/// destination asks for would be lost. The upload delivers both.
+pub(super) fn offer_falls_short(destinations: &[HostDestination]) -> Option<&'static str> {
+    if destinations
         .iter()
         .any(|destination| destination.options.download_clips_bookmarks)
+    {
+        return Some("a destination keeps clips and bookmarks, which copies never carry");
+    }
+    let (primary, others) = destinations.split_first()?;
+    if !primary.options.save_metadata_json
+        && others
+            .iter()
+            .any(|destination| destination.options.save_metadata_json)
+    {
+        return Some(
+            "only another destination keeps the catalog record, which the offer would not list",
+        );
+    }
+    None
 }
 
 /// The refusal a library answers a copy-offer commit with when its own
@@ -2292,8 +2310,8 @@ async fn offer_title(
     if acquired.copy.is_empty() {
         return Ok(Offered::Declined);
     }
-    if wants_annotations(&title.destinations) {
-        tracing::info!(job_id = %host.job.job.id, book_uuid, "a destination keeps clips and bookmarks, which copies never carry; uploading the title");
+    if let Some(why) = offer_falls_short(&title.destinations) {
+        tracing::info!(job_id = %host.job.job.id, book_uuid, why, "the offer would leave something out; uploading the title");
         return Ok(Offered::Declined);
     }
     let dir = destination_outbox(outbox, 0);
