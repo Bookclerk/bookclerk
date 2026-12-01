@@ -1541,10 +1541,10 @@ mod reconcile_integration {
                 std::fs::write(root.path().join(format!("unrelated-{batch}-{n}.m4b")), []).unwrap();
                 library
                     .upsert_book(&NewBook::minimal(
-                        &format!("B0{batch}{n:07}"),
+                        format!("B0{batch}{n:07}"),
                         "acct",
                         "us",
-                        &format!("Unrelated {batch}-{n}"),
+                        format!("Unrelated {batch}-{n}"),
                     ))
                     .await
                     .unwrap();
