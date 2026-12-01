@@ -70,6 +70,12 @@ pub struct LibraryStore {
     /// so the sqlite-shaped proxy never physically lowers. Native in-process
     /// tests set [`bookclerk_db_exec::SqlExecTarget::InProcess`].
     sql_exec: bookclerk_db_exec::SqlExecTarget,
+    /// Identifier of this store opening. A tab reconnecting after a restart or
+    /// backend change must replace its page, even when revision numbers happen to match.
+    pub browse_epoch: uuid::Uuid,
+    /// Recent page-index refreshes committed on this store, by durable topic revision.
+    /// A gap (another node, scope change or eviction) requires a fresh page.
+    browse_changes: Arc<std::sync::Mutex<std::collections::BTreeMap<i64, Vec<String>>>>,
     /// Where the last bounded delivery-expiry scan stopped, as the
     /// `(created_at, id)` of the last delivery it examined. The next scan
     /// resumes after it, so deliveries that cannot expire yet do not keep a
@@ -103,6 +109,8 @@ impl LibraryStore {
             caps: Arc::new(bookclerk_plugin_abi::DbCapabilities::advertised_d1()),
             sql_exec: bookclerk_db_exec::SqlExecTarget::Canonical,
             expire_cursor: Arc::default(),
+            browse_epoch: uuid::Uuid::new_v4(),
+            browse_changes: Arc::default(),
         }
     }
 

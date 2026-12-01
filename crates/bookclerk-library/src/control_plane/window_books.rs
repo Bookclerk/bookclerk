@@ -1162,7 +1162,8 @@ async fn run_groups(
     groups: Vec<Vec<bookclerk_plugin_abi::TypedDbStatement>>,
 ) -> Result<()> {
     let mut batches =
-        crate::store::write_batches::WriteBatches::new(store.db_capabilities(), "window book");
+        crate::store::write_batches::WriteBatches::new(store.db_capabilities(), "window book")
+            .with_trailer(super::bump(super::LiveTopic::Libraries))?;
     let mut full = Vec::new();
     for group in groups {
         if let Some(batch) = batches.push_group(group)? {
@@ -1336,17 +1337,41 @@ pub async fn finish_window_read(
     parent_library_id: &str,
     seen_at: &str,
 ) -> Result<u64> {
-    let dropped = run_batches(
+    let dropped = delete_window_rows(
         store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_books WHERE parent_library_id = ? AND seen_at <> ?",
-            vec![text(parent_library_id), text(seen_at)],
-        )],
+        "parent_library_id = ? AND seen_at <> ?",
+        vec![text(parent_library_id), text(seen_at)],
     )
     .await?;
     drop_unnamed_parts(store, parent_library_id).await?;
     Ok(dropped)
+}
+
+/// Drops window rows and invalidates merged pages if any were selected.
+async fn delete_window_rows(
+    store: &LibraryStore,
+    predicate: &str,
+    binds: Vec<bookclerk_plugin_abi::DbValue>,
+) -> Result<u64> {
+    let statement = exec(
+        &format!("DELETE FROM window_books WHERE {predicate}"),
+        binds.clone(),
+    );
+    let probe = super::batch::query(
+        &format!("SELECT 1 FROM window_books WHERE {predicate}"),
+        binds,
+        1,
+    );
+    let reply = store
+        .execute_host_batch(super::batch::request(
+            &format!("window-delete:{}", uuid::Uuid::new_v4()),
+            vec![
+                super::bump_if_any(super::LiveTopic::Libraries, probe),
+                statement,
+            ],
+        ))
+        .await?;
+    Ok(super::batch::rows_affected(&reply, 1))
 }
 
 /// Drops the rows a read cut short by a settings change wrote (stamped
@@ -1365,13 +1390,10 @@ pub async fn discard_window_read(
     parent_library_id: &str,
     seen_at: &str,
 ) -> Result<u64> {
-    let dropped = run_batches(
+    let dropped = delete_window_rows(
         store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_books WHERE parent_library_id = ? AND seen_at = ?",
-            vec![text(parent_library_id), text(seen_at)],
-        )],
+        "parent_library_id = ? AND seen_at = ?",
+        vec![text(parent_library_id), text(seen_at)],
     )
     .await?;
     drop_unnamed_parts(store, parent_library_id).await?;
@@ -1403,13 +1425,10 @@ pub async fn clear_window_books(store: &LibraryStore, parent_library_id: &str) -
     if any.is_none() && any_part.is_none() {
         return Ok(0);
     }
-    let dropped = run_batches(
+    let dropped = delete_window_rows(
         store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_books WHERE parent_library_id = ?",
-            vec![text(parent_library_id)],
-        )],
+        "parent_library_id = ?",
+        vec![text(parent_library_id)],
     )
     .await?;
     run_batches(
@@ -1502,6 +1521,40 @@ fn join_parts(mut parts: Vec<window_book_parts::Model>) -> HashMap<PartsKey, Sto
             Some((key, book))
         })
         .collect()
+}
+
+/// Merged edition groups indexed by entry key and local work for paged reads.
+pub struct WindowSnapshot {
+    /// Monotonic revision of the links and the entries read.
+    pub revision: i64,
+    /// Merged entries in stable key order.
+    pub entries: BTreeMap<String, WindowEntry>,
+}
+
+/// One cached snapshot, released when the daemon switches stores or the links change.
+static WINDOW_SNAPSHOT: tokio::sync::Mutex<Option<(uuid::Uuid, std::sync::Arc<WindowSnapshot>)>> =
+    tokio::sync::Mutex::const_new(None);
+
+/// Shares the transitive identifier merge across pages of the same linked inventory.
+pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<WindowSnapshot>> {
+    let mut cached = WINDOW_SNAPSHOT.lock().await;
+    let revision = store
+        .topic_counter(super::LiveTopic::Libraries, false)
+        .await?;
+    if let Some((_, snapshot)) = cached
+        .as_ref()
+        .filter(|(epoch, view)| *epoch == store.browse_epoch && view.revision == revision)
+    {
+        return Ok(std::sync::Arc::clone(snapshot));
+    }
+    let entries = window_view(store)
+        .await?
+        .into_iter()
+        .map(|entry| (entry.key.clone(), entry))
+        .collect();
+    let view = std::sync::Arc::new(WindowSnapshot { entries, revision });
+    *cached = Some((store.browse_epoch, std::sync::Arc::clone(&view)));
+    Ok(view)
 }
 
 /// One edition of a [`WindowEntry`], and the library that holds it.

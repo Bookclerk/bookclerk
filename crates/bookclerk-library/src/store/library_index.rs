@@ -1220,10 +1220,54 @@ impl LibraryStore {
         }
         let changed = self.write_work_rows(&writes, &refreshed_at).await?;
         if changed > 0 {
-            self.bump_live_topic(crate::control_plane::LiveTopic::Library)
+            let revision = self
+                .topic_counter(crate::control_plane::LiveTopic::Library, true)
                 .await?;
+            let mut history = self
+                .browse_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A rebuild can change more works than any tab can patch in one reply.
+            if writes.len() <= 200 {
+                history.insert(
+                    revision,
+                    writes.iter().map(|(id, _, _)| id.clone()).collect(),
+                );
+            }
+            history.retain(|key, _| *key > revision.saturating_sub(128));
         }
         Ok(changed)
+    }
+
+    /// Reads the durable revision of the library topic for a conditional browse request.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database read error.
+    pub async fn browse_revision(&self) -> Result<i64> {
+        self.topic_counter(crate::control_plane::LiveTopic::Library, false)
+            .await
+    }
+
+    /// Changed ids between two revisions when every intervening refresh was
+    /// observed locally. Returns `None` after a missed or oversized update.
+    /// These ids are internal until filtered through the caller's work scope.
+    pub fn browse_changed_ids(&self, after: i64, until: i64) -> Option<Vec<String>> {
+        if after < 0 || after > until || until - after > 128 {
+            return None;
+        }
+        let history = self
+            .browse_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut ids = BTreeSet::new();
+        for revision in after.checked_add(1)?..=until {
+            ids.extend(history.get(&revision)?.iter().cloned());
+            if ids.len() > 200 {
+                return None;
+            }
+        }
+        Some(ids.into_iter().collect())
     }
 
     /// Writes (or, for a work that is gone, deletes) each work's row and its

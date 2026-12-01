@@ -38,6 +38,12 @@ export function metaSearchQuery(kind: MetaSearchKind, value: string): string {
 
 /** Works read from the first page on, and where the next page starts. */
 export interface WorksRead {
+  /** Revision at the start of this read, when the server supplied one. */
+  revision?: string;
+  /** The client's previous rows and cursor are still current. */
+  unchanged?: boolean;
+  /** The works array holds only rows changed since the supplied revision. */
+  delta?: boolean;
   /** The works, in page order. */
   works: WorkSummary[];
   /** Cursor of the page after them; `null` when they are the last. */
@@ -73,17 +79,56 @@ export async function readWorks(
   const works: WorkSummary[] = [];
   let next: string | null = cursor ?? null;
   let first = true;
+  let revision: string | undefined;
   while (first || (next !== null && works.length < wanted && isCurrent())) {
     const page = await fetchPage({
       ...query,
       cursor: next ?? undefined,
       limit: Math.min(MAX_WORKS_PAGE, Math.max(1, wanted - works.length)),
     });
+    if (first) {
+      revision = page.revision;
+      if (revision !== undefined && page.changed_ids?.length === 0) {
+        return { works: [], next: null, revision, unchanged: true };
+      }
+      if (revision !== undefined && page.changed_ids) {
+        return { works: page.works, next: null, revision, delta: true };
+      }
+    }
     works.push(...page.works);
     next = page.next_cursor ?? null;
     first = false;
   }
-  return { works, next };
+  return { works, next, ...(revision === undefined ? {} : { revision }) };
+}
+
+/**
+ * Replaces changed rows in place when each is present and its sort keys
+ * are stable. A newly visible row or a changed order needs a fresh first page.
+ *
+ * @param loaded - The current list.
+ * @param updated - Visible rows in the revision delta.
+ * @returns The patched list, or null to restart the query.
+ */
+export function patchWorks(loaded: WorkSummary[], updated: WorkSummary[]): WorkSummary[] | null {
+  const changes = new Map(updated.map((row) => [row.id, row]));
+  const keys = [
+    "title",
+    "authors",
+    "series",
+    "series_position",
+    "added_at",
+    "length_minutes",
+    "purchased_at",
+  ] as const;
+  const rows = [];
+  for (const row of loaded) {
+    const change = changes.get(row.id);
+    if (change && keys.some((key) => change[key] !== row[key])) return null;
+    rows.push(change ?? row);
+    changes.delete(row.id);
+  }
+  return changes.size ? null : rows;
 }
 
 /** The library page's facet filter choices (`all` filters by none). */

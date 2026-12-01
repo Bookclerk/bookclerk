@@ -66,7 +66,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
@@ -1844,6 +1844,24 @@ pub struct WindowEntryView {
     pub editions: Vec<WindowEditionView>,
 }
 
+/// Optional bounded selection for linked works. The default serves the full legacy view.
+#[derive(Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct WindowQuery {
+    /// Last key from the preceding page.
+    after: Option<String>,
+    /// Most entries in a page, clamped to 1–200.
+    limit: Option<usize>,
+    /// Comma-separated visible local work ids, up to 200. An empty list requests links alone.
+    work_ids: Option<String>,
+    /// Limit pages to entries held by this linked library.
+    library_id: Option<String>,
+    /// Limit pages to entries at this URL authority (the UI's host filter).
+    host: Option<String>,
+    /// Limit pages to the install owner's own holdings in linked libraries.
+    yours: Option<bool>,
+}
+
 /// JSON body for `GET /api/config/join/window`.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct WindowBooks {
@@ -1851,6 +1869,9 @@ pub struct WindowBooks {
     pub libraries: Vec<super::api::LibraryLinkView>,
     /// The libraries this install holds an active library card for.
     pub cards: Vec<crate::clerk_link::api::ClerkLinkView>,
+    /// Exclusive key for the next page; omitted at the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     /// Their books, every one they list for a member, one entry per work,
     /// by title; each edition says whether it is this install's person's.
     pub books: Vec<WindowEntryView>,
@@ -1863,6 +1884,7 @@ pub struct WindowBooks {
 #[utoipa::path(
     get,
     path = "/api/config/join/window",
+    params(WindowQuery),
     responses(
         (status = 200, description = "The libraries this install is a branch of or holds a card for, and their books.", body = WindowBooks),
         (status = 401, description = "The caller is not signed in."),
@@ -1877,6 +1899,7 @@ pub struct WindowBooks {
 pub async fn get_join_window(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
+    Query(query): Query<WindowQuery>,
 ) -> Response {
     if let Err(refused) = require_branch_admin(&state, caller).await {
         return refused;
@@ -1890,9 +1913,58 @@ pub async fn get_join_window(
         Ok(cards) => cards,
         Err(err) => return crate::config_authority::events_error(err),
     };
-    let entries = match bookclerk_library::control_plane::window_view(&store).await {
-        Ok(entries) => entries,
-        Err(err) => return crate::config_authority::events_error(err),
+    let mut next_cursor = None;
+    let entries = if query.work_ids.as_deref() == Some("") {
+        Vec::new()
+    } else if query.limit.is_some() || query.work_ids.is_some() {
+        let snapshot = match bookclerk_library::control_plane::window_snapshot(&store).await {
+            Ok(view) => view,
+            Err(err) => return crate::config_authority::events_error(err),
+        };
+        if let Some(ids) = query.work_ids {
+            let ids: std::collections::BTreeSet<_> = ids.split(',').collect();
+            if ids.len() > 200 {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            ids.into_iter()
+                .filter_map(|id| snapshot.entries.get(&format!("work:{id}")).cloned())
+                .collect()
+        } else {
+            use std::ops::Bound::{Excluded, Unbounded};
+            let start = query.after.map_or(Unbounded, Excluded);
+            let limit = query.limit.unwrap_or(40).clamp(1, 200);
+            let mut entries: Vec<_> = snapshot
+                .entries
+                .range((start, Unbounded))
+                .filter(|(_, entry)| {
+                    entry.editions.iter().any(|edition| {
+                        query
+                            .library_id
+                            .as_ref()
+                            .is_none_or(|id| id == &edition.parent_library_id)
+                            && query.host.as_ref().is_none_or(|host| {
+                                url::Url::parse(&edition.owner_origin).is_ok_and(|url| {
+                                    &url[url::Position::BeforeHost..url::Position::AfterPort]
+                                        == host
+                                })
+                            })
+                            && (!query.yours.unwrap_or(false) || edition.yours)
+                    })
+                })
+                .take(limit + 1)
+                .map(|(_, entry)| entry.clone())
+                .collect();
+            if entries.len() > limit {
+                entries.truncate(limit);
+                next_cursor = entries.last().map(|e| e.key.clone());
+            }
+            entries
+        }
+    } else {
+        match bookclerk_library::control_plane::window_view(&store).await {
+            Ok(entries) => entries,
+            Err(err) => return crate::config_authority::events_error(err),
+        }
     };
     // Only a library this install holds a card for is asked with the card.
     let carded: std::collections::BTreeSet<&str> = cards
@@ -1956,6 +2028,7 @@ pub async fn get_join_window(
         })
         .collect();
     let mut answer = Json(WindowBooks {
+        next_cursor,
         libraries: links
             .iter()
             .filter(|link| link.is_active())

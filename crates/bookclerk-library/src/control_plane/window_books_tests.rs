@@ -649,6 +649,12 @@ async fn the_window_merges_its_libraries_by_work_and_drops_what_they_stop_holdin
     .unwrap();
 
     let view = window_view(&store).await.unwrap();
+    let snapshot = window_snapshot(&store).await.unwrap();
+    assert_eq!(snapshot.entries.len(), 4);
+    assert!(std::sync::Arc::ptr_eq(
+        &snapshot,
+        &window_snapshot(&store).await.unwrap()
+    ));
     let titles: Vec<&str> = view.iter().map(WindowEntry::title).collect();
     assert_eq!(
         titles,
@@ -676,6 +682,9 @@ async fn the_window_merges_its_libraries_by_work_and_drops_what_they_stop_holdin
         finish_window_read(&store, "alpha", &second).await.unwrap(),
         1
     );
+    let newer = window_snapshot(&store).await.unwrap();
+    assert!(newer.revision > snapshot.revision);
+    assert_eq!(newer.entries.len(), 3);
     let titles: Vec<String> = window_view(&store)
         .await
         .unwrap()

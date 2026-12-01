@@ -37,6 +37,29 @@ async fn library_with_three_works(
     (state, library, ids)
 }
 
+#[tokio::test]
+async fn conditional_pages_skip_unchanged_rows_and_recover_after_missed_refreshes() {
+    let files = tempfile::tempdir().expect("tempdir");
+    let (state, library, ids) = library_with_three_works(&files).await;
+    let browse = |revision| WorksQuery {
+        since: Some(revision),
+        limit: Some(1),
+        ..WorksQuery::default()
+    };
+    let first = list(&state, browse(String::new())).await;
+    let revision = first.revision.unwrap();
+    assert_eq!(first.works.len(), 1);
+    let unchanged = list(&state, browse(revision.clone())).await;
+    assert_eq!(unchanged.changed_ids, Some(Vec::new()));
+    assert!(unchanged.works.is_empty());
+    library.refresh_library_works(&ids[..1]).await.unwrap();
+    let updated = list(&state, browse(revision)).await;
+    assert_eq!(updated.changed_ids, Some(ids[..1].to_vec()));
+    let expired = list(&state, browse("other-store.1".into())).await;
+    assert_eq!(expired.works.len(), 1);
+    assert_eq!(expired.changed_ids, None);
+}
+
 /// Lists works with `query`, unwrapping a success.
 async fn list(state: &Arc<AppState>, query: WorksQuery) -> WorksPage {
     list_works(State(state.clone()), HeaderMap::new(), Query(query))

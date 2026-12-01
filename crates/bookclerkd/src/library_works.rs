@@ -373,6 +373,8 @@ pub(crate) struct WorksQuery {
     /// `next_cursor` of the previous page, under the same `sort` (or the
     /// same `q`).
     pub(crate) cursor: Option<String>,
+    /// Opaque revision of a previous browse. An empty value requests an initial revision.
+    pub(crate) since: Option<String>,
     /// Page size, clamped to 1–200 (default 40).
     pub(crate) limit: Option<u64>,
 }
@@ -433,6 +435,13 @@ pub(crate) struct WorkSummaryJson {
 /// A page of `GET /api/library/works`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct WorksPage {
+    /// Revision of the authorized query at the start of this read, when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) revision: Option<String>,
+    /// Visible work ids changed since the client's revision. An empty list
+    /// means the client can keep its rows; absence requires using this fresh page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) changed_ids: Option<Vec<String>>,
     /// The works, in the requested order.
     pub(crate) works: Vec<WorkSummaryJson>,
     /// Pass as `cursor` for the next page; absent on the last page.
@@ -1148,6 +1157,62 @@ pub(crate) async fn list_works(
         after: None,
         limit: query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT),
     };
+    let mut revision = None;
+    // Search rankings and per-user progress/tags can change independently
+    // of a page-index refresh. Always re-read those queries.
+    if let Some(since) = query.since.as_deref().filter(|_| {
+        query.q.as_deref().unwrap_or("").trim().is_empty()
+            && !matches!(
+                query.facet,
+                Some(WorkFacetParam::Progress | WorkFacetParam::Tag)
+            )
+    }) {
+        use sha2::{Digest, Sha256};
+        let current = library
+            .browse_revision()
+            .await
+            .map_err(|err| read_failed("GET /api/library/works", &err))?;
+        let context = hex::encode(Sha256::digest(format!(
+            "{}|{:?}|{}",
+            library.browse_epoch,
+            filters.sort,
+            search_filter_key(&filters)
+        )));
+        let token = format!("{context}.{current}");
+        if let Some(previous) = since
+            .strip_prefix(&context)
+            .and_then(|s| s.strip_prefix('.'))
+            .and_then(|s| s.parse::<i64>().ok())
+        {
+            if previous == current {
+                return Ok(Json(WorksPage {
+                    works: Vec::new(),
+                    next_cursor: None,
+                    revision: Some(token),
+                    changed_ids: Some(Vec::new()),
+                }));
+            }
+            if let Some(ids) = library.browse_changed_ids(previous, current) {
+                // A deleted or newly hidden work requires a replacement page.
+                // Never include its id in the reply.
+                let visible = library
+                    .library_works_by_ids(&ids, &filters)
+                    .await
+                    .map_err(|err| read_failed("GET /api/library/works", &err))?;
+                if !ids.is_empty() && visible.len() == ids.len() {
+                    let works =
+                        summaries(&state, &library, visible, "GET /api/library/works").await?;
+                    return Ok(Json(WorksPage {
+                        works,
+                        next_cursor: None,
+                        revision: Some(token),
+                        changed_ids: Some(ids),
+                    }));
+                }
+            }
+        }
+        revision = Some(token);
+    }
     let (rows, next_cursor) = match query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
         Some(q) => {
             search_page(
@@ -1176,7 +1241,12 @@ pub(crate) async fn list_works(
         }
     };
     let works = summaries(&state, &library, rows, "GET /api/library/works").await?;
-    Ok(Json(WorksPage { works, next_cursor }))
+    Ok(Json(WorksPage {
+        works,
+        next_cursor,
+        revision,
+        changed_ids: None,
+    }))
 }
 
 /// `rows` as the API lists works, each with the path of its cover.

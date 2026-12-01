@@ -49,8 +49,9 @@ import {
   facetOptionGroups,
   type FacetOption,
   readWorks,
+  patchWorks,
 } from "@/lib/libraryWorks";
-import { canChangeBranchSharing, windowEntryIsYours, windowLibraries } from "@/lib/join";
+import { canChangeBranchSharing, windowLibraries } from "@/lib/join";
 import { mergeLibraryList, type LibraryPlace } from "@/lib/libraryMerge";
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { isDesktopWindow } from "@/lib/desktop";
@@ -175,15 +176,20 @@ export function LibraryPage({
   const generationRef = useRef(0);
   // Works shown and the cursor after them, kept in step with every write
   // so the next load reads from the right place before React re-renders.
-  const loadedRef = useRef(0);
+  const worksRef = useRef<WorkSummary[]>([]);
+  const revisionRef = useRef<string | undefined>(undefined);
   const cursorRef = useRef<string | null>(null);
   const loadWorksRef = useRef<(kind: LoadKind) => Promise<void>>(async () => {});
   // Bumped after each successful load so the scroll sentinel checks again
   // whether it is still in view (the list may not have grown).
   const [sentinelCheck, setSentinelCheck] = useState(0);
   // Books of the libraries this server is a branch of or holds a card for.
-  const otherLibraries = useWindowBooks(canChangeBranchSharing(role));
   const [place, setPlace] = useState<LibraryPlace>("all");
+  const [visibleIds, setVisibleIds] = useState("");
+  const otherLibraries = useWindowBooks(canChangeBranchSharing(role), place, visibleIds);
+  const rowsRef = useRef<HTMLDivElement | null>(null);
+  const appendLinked = otherLibraries.append;
+  const moreLinked = otherLibraries.more;
 
   useEffect(() => {
     // A search by meaning runs the model once per query, so it waits for
@@ -236,8 +242,8 @@ export function LibraryPage({
    *
    * `replace` reads the first page (a new search or filter, or an explicit
    * refresh) and supersedes a load in flight. `reload` re-reads the works
-   * already shown (at least one page), keeping how far the list was
-   * scrolled; it waits for a load in flight instead of discarding it.
+   * conditionally and keeps the loaded list at an unchanged revision. A
+   * changed revision starts at a new first page in the current order.
    * `append` reads the next page and is dropped while another load runs
    * (the sentinel asks again afterwards).
    */
@@ -255,16 +261,17 @@ export function LibraryPage({
       if (kind === "append" && cursorRef.current === null) return;
       loadingRef.current = true;
       const generation = kind === "append" ? generationRef.current : ++generationRef.current;
-      const wanted =
-        kind === "reload"
-          ? Math.max(1, Math.ceil(loadedRef.current / PAGE_SIZE)) * PAGE_SIZE
-          : PAGE_SIZE;
+      // A changed order or expired revision starts a new bounded page. An
+      // unchanged reply retains every loaded row and the current cursor.
+      const wanted = PAGE_SIZE;
       if (kind === "append") setLoadingMore(true);
       let succeeded = false;
       try {
         const read = await readWorks(
           fetchWorks,
           {
+            since:
+              kind === "append" ? undefined : kind === "reload" ? (revisionRef.current ?? "") : "",
             q: debouncedQ || undefined,
             search: byMeaning ? "meaning" : undefined,
             sort: sortKey,
@@ -277,13 +284,29 @@ export function LibraryPage({
           () => generation === generationRef.current,
         );
         if (generation !== generationRef.current) return;
-        if (kind === "append") {
-          loadedRef.current += read.works.length;
-          setWorks((prev) => [...prev, ...read.works]);
-        } else {
-          loadedRef.current = read.works.length;
-          setWorks(read.works);
+        if (read.unchanged) {
+          setError(null);
+          return;
         }
+        if (read.delta) {
+          const patched = patchWorks(worksRef.current, read.works);
+          if (patched) {
+            worksRef.current = patched;
+            setWorks(patched);
+            revisionRef.current = read.revision;
+            setError(null);
+          } else {
+            pendingRef.current = "replace";
+          }
+          return;
+        }
+        if (kind === "append") {
+          worksRef.current = [...worksRef.current, ...read.works];
+        } else {
+          revisionRef.current = read.revision;
+          worksRef.current = read.works;
+        }
+        setWorks(worksRef.current);
         cursorRef.current = read.next;
         setNextCursor(read.next);
         setLoaded(true);
@@ -354,13 +377,8 @@ export function LibraryPage({
     openPollMs: 30_000,
     enabled: canAcquire,
   });
-  // Works follow the `library` topic for everyone who can browse them (a
-  // scan or acquire on any node), keeping the search, filter and scroll.
-  // While the socket is down the list is not polled, as before; the
-  // reconnect refreshes it. While it is up a slow reconciliation runs: a
-  // change stamped earlier than the newest one the socket compared (a
-  // write that committed late, or a shared node whose clock runs behind)
-  // does not move the revision.
+  // An idle tab sends its last authorized revision. Reconnection after a
+  // missed change or a backend switch starts from the current first page.
   useLiveRefresh(["library"], reloadWorks, { pollMs: 0, openPollMs: 120_000 });
 
   useEffect(() => {
@@ -370,8 +388,8 @@ export function LibraryPage({
       (entries) => {
         const hit = entries.some((e) => e.isIntersecting);
         if (!hit) return;
-        if (cursorRef.current === null) return;
-        void loadWorks("append");
+        if (cursorRef.current !== null) void loadWorks("append");
+        if (moreLinked) void appendLinked();
       },
       { root: null, rootMargin: "200px", threshold: 0 },
     );
@@ -379,7 +397,49 @@ export function LibraryPage({
     // so re-creating it after each load keeps pagination going.
     obs.observe(el);
     return () => obs.disconnect();
-  }, [works.length, nextCursor, loadWorks, sentinelCheck]);
+  }, [
+    works.length,
+    nextCursor,
+    loadWorks,
+    sentinelCheck,
+    appendLinked,
+    moreLinked,
+    otherLibraries.view?.books.length,
+  ]);
+
+  useEffect(() => {
+    const container = rowsRef.current;
+    if (!container || !canChangeBranchSharing(role)) return;
+    const visible = new Set<Element>();
+    const publish = () => {
+      const ids = Array.from(visible, (row) => row.getAttribute("data-work-id") ?? "");
+      setVisibleIds(ids.filter(Boolean).sort().slice(0, 200).join(","));
+    };
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting && container.contains(entry.target)) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      publish();
+    });
+    const sync = () => {
+      container.querySelectorAll("[data-work-id]").forEach((row) => observer.observe(row));
+      for (const row of visible) {
+        if (!container.contains(row)) {
+          visible.delete(row);
+          observer.unobserve(row);
+        }
+      }
+      publish();
+    };
+    sync();
+    const changes = new MutationObserver(sync);
+    changes.observe(container, { childList: true });
+    return () => {
+      changes.disconnect();
+      observer.disconnect();
+    };
+  }, [role]);
 
   // The open work's detail, read when a row is opened; a detail read for
   // another work is never shown.
@@ -412,15 +472,10 @@ export function LibraryPage({
     () => (otherLibraries.view ? windowLibraries(otherLibraries.view) : []),
     [otherLibraries.view],
   );
-  const anyYoursElsewhere = useMemo(
-    () => (otherLibraries.view?.books ?? []).some(windowEntryIsYours),
-    [otherLibraries.view],
-  );
   // A place that no longer exists (the library left) shows everything.
   const shownPlace: LibraryPlace =
     otherHosts.length === 0 ||
-    (place.startsWith("host:") && !otherHosts.includes(place.slice("host:".length))) ||
-    (place === "yours" && !anyYoursElsewhere)
+    (place.startsWith("host:") && !otherHosts.includes(place.slice("host:".length)))
       ? "all"
       : place;
   const items = useMemo(
@@ -611,9 +666,7 @@ export function LibraryPage({
                   <option value="all">Every library</option>
                   <option value="this">This library</option>
                   <option value="other">Other libraries</option>
-                  {anyYoursElsewhere ? (
-                    <option value="yours">Yours in other libraries</option>
-                  ) : null}
+                  <option value="yours">Yours in other libraries</option>
                   {otherHosts.length > 1
                     ? otherHosts.map((host) => (
                         <option key={host} value={`host:${host}`}>
@@ -721,7 +774,10 @@ export function LibraryPage({
         <main className={cn("w-full", pageWidthClass)}>
           {/* Only on the unfiltered library: a search is for finding something else. */}
           {canListen && !debouncedQ && appliedFacet === "all" ? <ContinueListening /> : null}
-          <div className="animate-[rowIn_500ms_ease-out] bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]">
+          <div
+            ref={rowsRef}
+            className="animate-[rowIn_500ms_ease-out] bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]"
+          >
             {otherLibraries.stale ? (
               <div
                 className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"

@@ -510,6 +510,38 @@ impl LibraryStore {
         }
     }
 
+    /// Reads a committed topic counter, optionally bumping it in the same batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot provide a counter.
+    pub(crate) async fn topic_counter(&self, topic: LiveTopic, advance: bool) -> Result<i64> {
+        let mut statements = Vec::new();
+        if advance {
+            statements.push(bump(topic));
+        }
+        statements.push(query(
+            "SELECT revision FROM live_topic_revisions WHERE topic = ?",
+            vec![text(topic.as_str())],
+            1,
+        ));
+        let reply = self
+            .execute_host_batch(request(
+                &format!("live.counter:{}", uuid::Uuid::new_v4()),
+                statements,
+            ))
+            .await?;
+        match reply
+            .statements
+            .last()
+            .and_then(|s| s.rows.first())
+            .and_then(|r| r.values.first())
+        {
+            Some(DbValue::Int64(revision)) => Ok(*revision),
+            _ => Err(LibraryError::Invalid("missing live topic revision".into())),
+        }
+    }
+
     /// Bumps `topic` in a batch of its own, for a write the counter cannot
     /// join ([`Self::bump_after_oversized_write`]).
     ///

@@ -9,6 +9,7 @@ import {
   metaSearchQuery,
   readFacetValues,
   readWorks,
+  patchWorks,
 } from "@/lib/libraryWorks";
 
 /**
@@ -66,6 +67,27 @@ describe("metaSearchQuery", () => {
 });
 
 describe("readWorks", () => {
+  it("patches a visible row and requests a fresh page after reordering or insertion", () => {
+    const loaded = [work("alpha"), work("beta")];
+    const changed = { ...loaded[1], cover_path: "/art/new" };
+    expect(patchWorks(loaded, [changed])).toEqual([loaded[0], changed]);
+    expect(patchWorks(loaded, [{ ...changed, title: "aardvark" }])).toBeNull();
+    expect(patchWorks(loaded, [work("gamma")])).toBeNull();
+  });
+  it("reconciles a 2,000-row tab in one request with no item transfer", async () => {
+    const asked: WorksQuery[] = [];
+    const read = await readWorks(
+      async (query) => {
+        asked.push(query);
+        return { works: [], revision: "r.8", changed_ids: [] };
+      },
+      { since: "r.8" },
+      2000,
+    );
+    expect(asked).toHaveLength(1);
+    expect(read).toEqual({ works: [], next: null, revision: "r.8", unchanged: true });
+  });
+
   it("reads one page when it holds enough", async () => {
     const { asked, fetchPage } = pager([{ works: [work("a"), work("b")], next_cursor: "c1" }]);
     const read = await readWorks(fetchPage, { sort: "title" }, 2);

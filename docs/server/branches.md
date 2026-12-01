@@ -1590,3 +1590,8 @@ shared stay in the library, marked as from a branch that left (see
 - [Managing plugins](plugins.md): deploy plugins to nodes.
 - [Branches](../guide/branches.md) on the Use Bookclerk shelf: joining a
   library in plain language.
+
+The Library tab reads linked books a page at a time. In **This library**, it
+requests linked editions for the local works visible on screen. An unchanged
+local browse keeps its scroll position when the live connection reconciles.
+A changed ordering or an expired browse revision starts a new first page.

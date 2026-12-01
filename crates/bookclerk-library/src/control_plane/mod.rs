@@ -393,8 +393,8 @@ pub use webhooks::{
 pub(crate) use window_books::cut as cut_text;
 pub use window_books::{
     clear_window_books, discard_window_read, finish_window_read, person_books_page,
-    record_window_page, window_books_page, window_read_stamp, window_view, WindowEntry,
-    WindowEntryEdition, WINDOW_BOOKS_READ,
+    record_window_page, window_books_page, window_read_stamp, window_snapshot, window_view,
+    WindowEntry, WindowEntryEdition, WindowSnapshot, WINDOW_BOOKS_READ,
 };
 
 use documents::{import_if_absent, load_document, replace_document};
