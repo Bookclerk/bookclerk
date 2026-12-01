@@ -2099,7 +2099,7 @@ impl LibraryStore {
 
 /// The rows a page of `query` reads from: held works that pass its media
 /// kind, kind, status and account filters (not its order or cursor).
-fn filtered_rows(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows::Entity> {
+pub(super) fn filtered_rows(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows::Entity> {
     use library_work_rows::Column as C;
     let mut select = library_work_rows::Entity::find().filter(C::HoldingCount.gt(0));
     if let Some(kind) = query.media_kind {
