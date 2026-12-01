@@ -18,13 +18,12 @@
 //! A test fails when a new table is neither copied nor listed there.
 
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, EntityName, EntityTrait, FromQueryResult, PaginatorTrait,
-    Statement, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, EntityName, EntityTrait, Iterable,
+    ModelTrait, PaginatorTrait, PrimaryKeyToColumn, QueryFilter, Select, TransactionTrait, Value,
 };
 
-use bookclerk_db_exec::canonical_statement;
+use crate::store::keyset::{after_key, read_keyset_limit, result_page, KeyOrder};
 
-use crate::column_read::only_column;
 use crate::control_plane::{load_artifact_blob, put_artifact_blob};
 use crate::entities::{
     account_credential_revisions, account_downloads, account_links, account_mail_settings,
@@ -43,14 +42,14 @@ use crate::entities::{
     notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
     operator_sessions, patron_controls, patron_scope_keys, patron_scopes, pending_joins,
     playback_progress, playback_sessions, player_card_tokens, player_cards, player_passwords,
-    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs, plugin_instances,
-    plugin_kv, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
-    portal_identities, portal_sessions, recovery_codes, recovery_policy, remote_plugin_consents,
-    resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
-    series_entries, store_listings, title_request_sources, title_requests, user_invites,
-    user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
-    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
-    work_text_parts, works,
+    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
+    plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
+    recovery_policy, remote_plugin_consents, resolution_conflicts, resolution_overrides,
+    saved_filters, security_audit_events, series, series_entries, store_listings,
+    title_request_sources, title_requests, user_invites, user_preferences, user_title_state,
+    user_work_tags, users, webauthn_challenges, webauthn_credentials, window_book_parts,
+    window_books, work_identifiers, work_tags, work_text_parts, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
@@ -204,7 +203,7 @@ impl BackendMigrateSummary {
     }
 }
 
-/// Calls `$each!(entity_module)` for every table copied row by row, in an
+/// Calls `$each!(entity_module)` for every table copied in pages, in an
 /// order that inserts each row after the rows its foreign keys name.
 macro_rules! copied_entities {
     ($each:ident) => {
@@ -303,6 +302,7 @@ macro_rules! copied_entities {
         $each!(plugin_versions);
         $each!(plugin_installs);
         $each!(plugin_instances);
+        $each!(plugin_instance_defaults);
         // Drop folder items, so `leave` folders are not added again.
         $each!(intake_items);
         $each!(plugin_deployments);
@@ -334,27 +334,6 @@ macro_rules! copied_entities {
         $each!(event_outbox_stats);
         $each!(bookclerk_receipts);
     };
-}
-
-/// Tables with no SeaORM entity, copied with canonical SQL after the
-/// entity tables: `(table, row shape)`. Every column is read and written
-/// by name.
-const RAW_TABLES: &[(&str, RawTable)] = &[("plugin_instance_defaults", RawTable::InstanceDefaults)];
-
-/// The row shape of one [`RAW_TABLES`] entry.
-#[derive(Debug, Clone, Copy)]
-enum RawTable {
-    /// `plugin_instance_defaults (plugin_key, plugin_instance_id)`.
-    InstanceDefaults,
-}
-
-/// One `plugin_instance_defaults` row: the default instance claim of a plugin key.
-#[derive(Debug, FromQueryResult)]
-struct InstanceDefaultRow {
-    /// Canonical plugin key the claim is for.
-    plugin_key: String,
-    /// The instance hosts route to when a job pins none.
-    plugin_instance_id: String,
 }
 
 /// Explains why a data-copy request cannot safely start on today's adapters.
@@ -451,7 +430,7 @@ async fn migrate_with_access(
         copy_artifacts(source, dest).await?,
     );
 
-    let source_db = source.db();
+    let max_binds = dest.db_capabilities().max_binds;
     // The transaction the probe above showed the destination accepts.
     #[allow(clippy::disallowed_methods)]
     let txn = dest.db().begin().await.map_err(LibraryError::Orm)?;
@@ -460,22 +439,32 @@ async fn migrate_with_access(
 
     macro_rules! copy {
         (works) => {{
-            let n = copy_works(source_db, &txn).await?;
+            // Parentless shows precede episodes even when the child's key sorts first.
+            let mut n = 0;
+            for parents in [true, false] {
+                let filter = if parents {
+                    works::Column::ParentWorkId.is_null()
+                } else {
+                    works::Column::ParentWorkId.is_not_null()
+                };
+                n += copy_entity(
+                    source,
+                    &txn,
+                    works::Entity::find().filter(filter),
+                    max_binds,
+                )
+                .await?;
+            }
             summary.tables.insert(works::Entity.table_name().into(), n);
         }};
         ($entity:ident) => {{
-            let n = copy_entity::<$entity::Entity>(source_db, &txn).await?;
+            let n = copy_entity(source, &txn, $entity::Entity::find(), max_binds).await?;
             summary
                 .tables
                 .insert($entity::Entity.table_name().into(), n);
         }};
     }
     copied_entities!(copy);
-    for (table, shape) in RAW_TABLES {
-        let n = copy_raw(source_db, &txn, *shape).await?;
-        summary.tables.insert((*table).into(), n);
-    }
-
     txn.commit().await.map_err(LibraryError::Orm)?;
     Ok(summary)
 }
@@ -483,104 +472,113 @@ async fn migrate_with_access(
 /// Copies every stored plugin archive through the destination's chunked
 /// writer, so the chunks fit the destination's advertised limits.
 async fn copy_artifacts(source: &LibraryStore, dest: &LibraryStore) -> Result<usize> {
-    let headers = plugin_artifacts::Entity::find()
-        .all(source.db())
-        .await
-        .map_err(LibraryError::Orm)?;
+    let mut after = None;
     let mut copied = 0usize;
-    for header in headers {
-        let bytes = load_artifact_blob(source, &header.sha256)
-            .await?
-            .ok_or_else(|| {
-                LibraryError::Other(anyhow::anyhow!(
-                    "plugin artifact {} has a header but no stored bytes",
-                    header.sha256
-                ))
-            })?;
-        let written = put_artifact_blob(dest, &bytes).await?;
-        if written.strip_prefix("blob:sha256:") != Some(header.sha256.as_str()) {
-            return Err(LibraryError::Other(anyhow::anyhow!(
-                "plugin artifact {} read back as {written}",
-                header.sha256
-            )));
+    loop {
+        let mut query = plugin_artifacts::Entity::find();
+        if let Some(last) = &after {
+            query = query.filter(plugin_artifacts::Column::Sha256.gt(last));
         }
-        copied += 1;
+        let headers = read_keyset_limit(
+            source,
+            query,
+            &[plugin_artifacts::Column::Sha256],
+            KeyOrder::Ascending,
+            result_page(source),
+        )
+        .await?;
+        let Some(last) = headers.last() else { break };
+        after = Some(last.sha256.clone());
+        for header in headers {
+            let bytes = load_artifact_blob(source, &header.sha256)
+                .await?
+                .ok_or_else(|| {
+                    LibraryError::Other(anyhow::anyhow!(
+                        "plugin artifact {} has a header but no stored bytes",
+                        header.sha256
+                    ))
+                })?;
+            let written = put_artifact_blob(dest, &bytes).await?;
+            if written.strip_prefix("blob:sha256:") != Some(header.sha256.as_str()) {
+                return Err(LibraryError::Other(anyhow::anyhow!(
+                    "plugin artifact {} read back as {written}",
+                    header.sha256
+                )));
+            }
+            copied += 1;
+        }
     }
     Ok(copied)
 }
 
-/// Copies every row of one SeaORM entity from `source` into the destination transaction.
-async fn copy_entity<E>(source: &DatabaseConnection, dest: &impl ConnectionTrait) -> Result<usize>
+/// Copies a primary-key-ordered page at a time. Composite key comparisons
+/// use the library's canonical SQL keyset helpers.
+///
+/// # Errors
+///
+/// Returns a source or destination error. The caller owns the transaction.
+async fn copy_entity<E>(
+    source: &LibraryStore,
+    dest: &impl ConnectionTrait,
+    select: Select<E>,
+    max_binds: u32,
+) -> Result<usize>
 where
     E: EntityTrait,
-    E::Model: Into<<E as EntityTrait>::ActiveModel>,
+    E::Model: Into<E::ActiveModel>,
 {
-    let models = E::find().all(source).await.map_err(LibraryError::Orm)?;
-    let count = models.len();
-    for model in models {
-        let active: E::ActiveModel = model.into();
-        E::insert(active)
-            .exec(dest)
-            .await
-            .map_err(LibraryError::Orm)?;
-    }
-    Ok(count)
-}
-
-/// Copies `works` parents first, so an engine that checks the
-/// self-referencing `parent_work_id` key on every insert accepts each row.
-///
-/// Only shows are parents and they have no parent of their own, so one
-/// pass that puts parentless works first is enough.
-async fn copy_works(source: &DatabaseConnection, dest: &impl ConnectionTrait) -> Result<usize> {
-    let mut models = works::Entity::find()
-        .all(source)
-        .await
-        .map_err(LibraryError::Orm)?;
-    models.sort_by_key(|m| m.parent_work_id.is_some());
-    let count = models.len();
-    for model in models {
-        let active: works::ActiveModel = model.into();
-        works::Entity::insert(active)
-            .exec(dest)
-            .await
-            .map_err(LibraryError::Orm)?;
-    }
-    Ok(count)
-}
-
-/// A canonical (SQL-v1) statement with no parameters.
-fn canonical(sql: &str) -> Statement {
-    canonical_statement(sql, [])
-}
-
-/// Copies one table that has no SeaORM entity, reading and writing every
-/// column by name with canonical SQL.
-async fn copy_raw(
-    source: &DatabaseConnection,
-    dest: &impl ConnectionTrait,
-    shape: RawTable,
-) -> Result<usize> {
-    let inserts: Vec<Statement> = match shape {
-        RawTable::InstanceDefaults => InstanceDefaultRow::find_by_statement(canonical(
-            "SELECT plugin_key, plugin_instance_id FROM plugin_instance_defaults",
-        ))
-        .all(source)
-        .await
-        .map_err(LibraryError::Orm)?
-        .into_iter()
-        .map(|row| {
-            canonical_statement(
-                "INSERT INTO plugin_instance_defaults (plugin_key, plugin_instance_id) \
-                 VALUES (?, ?)",
-                [row.plugin_key.into(), row.plugin_instance_id.into()],
-            )
-        })
-        .collect(),
-    };
-    let count = inserts.len();
-    for insert in inserts {
-        dest.execute_raw(insert).await.map_err(LibraryError::Orm)?;
+    let key: Vec<_> = E::PrimaryKey::iter()
+        .map(PrimaryKeyToColumn::into_column)
+        .collect();
+    let mut last: Option<Vec<Value>> = None;
+    let mut count = 0;
+    let page = result_page(source);
+    let mut batch = usize::try_from(max_binds)
+        .unwrap_or(usize::MAX)
+        .checked_div(E::Column::iter().count())
+        .unwrap_or(1)
+        .max(1);
+    loop {
+        let mut query = select.clone();
+        if let Some(last) = &last {
+            query = query.filter(after_key(&key, last));
+        }
+        let models = read_keyset_limit(source, query, &key, KeyOrder::Ascending, page).await?;
+        let Some(tail) = models.last() else { break };
+        last = Some(key.iter().map(|column| tail.get(*column)).collect());
+        let mut rest = models.as_slice();
+        while !rest.is_empty() {
+            let size = batch.min(rest.len());
+            let active = rest[..size]
+                .iter()
+                .cloned()
+                .map(Into::<E::ActiveModel>::into);
+            match E::insert_many(active).exec_without_returning(dest).await {
+                Ok(_) => rest = &rest[size..],
+                Err(err) => {
+                    let error = LibraryError::from_db_err(err);
+                    if size > 1
+                        && error.limit().is_some_and(|limit| {
+                            matches!(
+                                limit.limit.as_str(),
+                                "maxPayloadBytes"
+                                    | "maxRequestBytes"
+                                    | "maxBinds"
+                                    | "maxLoweredStatementBytes"
+                            )
+                        })
+                    {
+                        batch = size / 2;
+                    } else {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        count += models.len();
+        if u64::try_from(models.len()).unwrap_or(u64::MAX) < page {
+            break;
+        }
     }
     Ok(count)
 }
@@ -663,22 +661,6 @@ async fn dry_run_counts(
     }
     count!(plugin_artifacts);
     copied_entities!(count);
-    for (table, _) in RAW_TABLES {
-        let row = source
-            .query_one_raw(canonical(&format!("SELECT COUNT(*) AS n FROM {table}")))
-            .await
-            .map_err(LibraryError::Orm)?;
-        let n = match row {
-            Some(row) => only_column::<i64>(&row).map_err(LibraryError::Orm)?,
-            None => 0,
-        };
-        tables.insert(
-            (*table).into(),
-            usize::try_from(n).map_err(|_| {
-                LibraryError::Other(anyhow::anyhow!("{table} reported a negative row count"))
-            })?,
-        );
-    }
     Ok(tables)
 }
 
@@ -687,6 +669,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use crate::column_read::only_column;
     use crate::control_plane::{
         assigned_patron_scope, audit_count, bootstrap_control_plane, change_count,
         default_instance_for_key, ensure_plugin_instance, load_default_patron_scope,
@@ -697,6 +680,7 @@ mod tests {
     use crate::master_key::master_key_test_lock_async;
     use crate::models::UserRole;
     use bookclerk_config::{Config, NamingProfile, OutputConfig};
+    use bookclerk_db_exec::canonical_statement;
     use sea_orm::{ActiveModelTrait, ActiveValue::Set, IntoActiveModel};
     use tempfile::tempdir;
 
@@ -760,7 +744,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_download_ledger_copies_so_the_pace_window_survives() {
-        let source = memory_store().await;
+        let source = memory_store().await.with_plan_limits(64, 2, 256 * 1024);
         let dest = memory_store().await;
         accounts::ActiveModel {
             id: Set(1),
@@ -777,29 +761,56 @@ mod tests {
         .insert(source.db())
         .await
         .unwrap();
-        for (id, paced) in [("d1", 1), ("d2", 0)] {
+        for n in 1..=7 {
             account_downloads::ActiveModel {
-                id: Set(id.into()),
+                id: Set(format!("d{n}")),
                 plugin_key: Set("path:file:///tmp/store#store".into()),
                 account_id: Set("acct".into()),
                 started_at_ms: Set(1_767_225_600_000),
                 job_id: Set(None),
-                paced: Set(paced),
+                paced: Set(n % 2),
             }
             .insert(source.db())
             .await
             .unwrap();
         }
         let summary = migrate_fixture(&source, &dest, &apply()).await.unwrap();
-        assert_eq!(summary.tables["account_downloads"], 2);
+        assert_eq!(summary.tables["account_downloads"], 7);
         let copied = account_downloads::Entity::find()
             .all(dest.db())
             .await
             .unwrap();
-        assert_eq!(copied.len(), 2, "the destination keeps the rolling window");
-        assert!(copied
-            .iter()
-            .any(|row| row.id == "d1" && row.paced == 1 && row.account_id == "acct"));
+        assert_eq!(copied.len(), 7, "the destination keeps the rolling window");
+        let mut copied = copied;
+        copied.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut expected = account_downloads::Entity::find()
+            .all(source.db())
+            .await
+            .unwrap();
+        expected.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(copied, expected);
+    }
+
+    /// An interrupted second page rolls back the first page's successful inserts.
+    #[tokio::test]
+    async fn failed_later_copy_page_rolls_back_earlier_rows() {
+        let source = memory_store().await.with_plan_limits(64, 2, 256 * 1024);
+        let dest = memory_store().await;
+        for id in ["a", "b", "c"] {
+            work(id, "book").insert(source.db()).await.unwrap();
+        }
+        dest.db()
+            .execute_unprepared(
+                "CREATE TRIGGER interrupt_copy BEFORE INSERT ON works WHEN NEW.id = 'c' \
+             BEGIN SELECT RAISE(ABORT, 'interrupted copy'); END",
+            )
+            .await
+            .unwrap();
+        let error = migrate_fixture(&source, &dest, &apply())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("interrupted copy"), "{error}");
+        assert_eq!(works::Entity::find().count(dest.db()).await.unwrap(), 0);
     }
 
     #[tokio::test]
@@ -1050,9 +1061,10 @@ mod tests {
         let store = memory_store().await;
         let rows = store
             .db()
-            .query_all_raw(canonical(
+            .query_all_raw(canonical_statement(
                 "SELECT name FROM sqlite_master WHERE type = 'table' \
                  AND name NOT LIKE 'sqlite_%'",
+                [],
             ))
             .await
             .unwrap();

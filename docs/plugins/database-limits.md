@@ -265,6 +265,12 @@ interactive transaction fails Clippy; the native-connection tools (backend
 migration, backup restore) and the in-process fallbacks a store without an
 atomic backend takes carry a narrow allow with the reason beside it.
 
+The backend copier reads tables in primary-key order, one result page at a
+time (up to 256 rows). Each multi-row insert fits the destination bind
+limit. A refused payload is retried with fewer rows in the same transaction.
+Plugin archives are transferred one archive at a time through the chunked
+writer. A row-copy failure rolls back the destination row transaction.
+
 ## Reading columns by name in host code
 
 The host reaches the database plugin through SeaORM's proxy connection,
