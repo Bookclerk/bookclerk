@@ -91,6 +91,7 @@ test("describe declares what B2 does natively", async () => {
     "storage.translateKeys",
     "storage.checkedWrite",
     "storage.changes",
+    "storage.deleteIfMatch",
   ]) {
     assert.ok(described.rpcFeatures?.includes(feature), feature);
   }
@@ -138,6 +139,15 @@ test("the storage entrypoint delegates every call to the destination", async (t)
   const read = await storage.get("k");
   assert.equal(await new Response(read.body).text(), "v");
   assert.equal((await storage.copy("k", "k2")).bytesCopied, 1);
+  const listed = (await storage.list({})).objects.find((object) => object.key === "k2");
+  assert.ok(listed?.etag);
+  await storage.put("k2", stream(bytes("replacement")), {});
+  await storage.deleteIfMatch("k2", listed.etag);
+  assert.equal(await new Response((await storage.get("k2")).body).text(), "replacement");
+  assert.deepEqual(
+    b2.files.get(`${prefix}k2`)?.map((file) => file.fileId),
+    [(await storage.head("k2"))?.etag],
+  );
   await storage.delete("k2");
   assert.equal(await storage.head("k2"), null);
   await storage.put("s", stream(bytes("x")), { commitToken: "t", stageOnly: true });

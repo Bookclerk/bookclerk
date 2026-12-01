@@ -309,6 +309,14 @@ mod tests {
         ) -> std::result::Result<(), bookclerk_plugin_sdk::PluginError> {
             Ok(())
         }
+        async fn delete_if_match(
+            &self,
+            key: &str,
+            etag: &str,
+        ) -> std::result::Result<(), bookclerk_plugin_sdk::PluginError> {
+            assert_eq!((key, etag), ("drop/book", "version-2"));
+            Ok(())
+        }
         async fn move_object(
             &self,
             _from: &str,
@@ -420,6 +428,17 @@ mod tests {
         assert_eq!(page.next_cursor.as_deref(), Some("c1+"));
         assert!(page.atomic);
         assert_eq!(page.objects_moved, 1);
+
+        let deletion = run_storage_op(
+            &dest,
+            StorageOp::DeleteIfMatch {
+                key: "drop/book".into(),
+                etag: "version-2".into(),
+            },
+        )
+        .await
+        .expect("conditional delete");
+        assert!(matches!(deletion, StorageOpReply::DeletedIfMatch));
 
         let StorageOpReply::DeleteMany(outcomes) =
             run_storage_op(&dest, StorageOp::DeleteMany(vec!["x".into()]))

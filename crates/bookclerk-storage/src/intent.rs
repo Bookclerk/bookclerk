@@ -631,12 +631,19 @@ mod tests {
         assert!(require_disjoint_prefixes("a/", "ab/").is_ok());
     }
 
-    /// A local backend where another writer rewrites `a` while it is being
-    /// copied (right after the streamed write lands).
+    #[derive(Clone, Copy, PartialEq)]
+    enum ReplaceAt {
+        Never,
+        BeforeOpen,
+        AfterCopy,
+        BeforeDelete,
+    }
+
+    /// A local backend with a competing writer scheduled at a specific operation.
     #[derive(Clone)]
     struct RewritesSourceDuringCopy {
         local: LocalFsBackend,
-        replace_on_delete: bool,
+        replace_at: ReplaceAt,
     }
 
     #[async_trait::async_trait]
@@ -646,7 +653,7 @@ mod tests {
         }
         fn capabilities(&self) -> StorageCapabilities {
             StorageCapabilities {
-                delete_if_match: self.replace_on_delete,
+                delete_if_match: true,
                 ..StorageCapabilities::default()
             }
         }
@@ -670,13 +677,15 @@ mod tests {
         }
         async fn delete(&self, key: &str) -> Result<()> {
             // A key-only delete would erase the replacement in the final gap.
-            if self.replace_on_delete {
+            if self.replace_at == ReplaceAt::BeforeDelete {
                 put(&self.local, key, b"new upload").await;
             }
             self.local.delete(key).await
         }
         async fn delete_if_match(&self, key: &str, expected: &str) -> Result<()> {
-            put(&self.local, key, b"new upload").await;
+            if self.replace_at == ReplaceAt::BeforeDelete {
+                put(&self.local, key, b"new upload").await;
+            }
             if self.local.probe(key).await?.etag.as_deref() != Some(expected) {
                 return Err(StorageError::Conflict("version was replaced".into()));
             }
@@ -698,6 +707,9 @@ mod tests {
             ObjectProbe,
             std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
         )> {
+            if self.replace_at == ReplaceAt::BeforeOpen {
+                put(&self.local, key, b"new upload").await;
+            }
             self.local.get_stream(key, range).await
         }
         async fn put_stream(
@@ -707,7 +719,7 @@ mod tests {
             meta: crate::ObjectMeta,
         ) -> Result<PutStreamResult> {
             let put = self.local.put_stream(key, body, meta).await?;
-            if !self.replace_on_delete {
+            if self.replace_at == ReplaceAt::AfterCopy {
                 self.local
                     .put(
                         "a",
@@ -726,7 +738,7 @@ mod tests {
         put(&local, "a", b"1").await;
         let b = RewritesSourceDuringCopy {
             local,
-            replace_on_delete: false,
+            replace_at: ReplaceAt::AfterCopy,
         };
         assert!(
             !b.supports_server_copy(),
@@ -747,7 +759,7 @@ mod tests {
         let expected = local.probe("a").await.unwrap().etag.unwrap();
         let backend = RewritesSourceDuringCopy {
             local,
-            replace_on_delete: true,
+            replace_at: ReplaceAt::BeforeDelete,
         };
         let options = MoveOptions {
             if_source_match: Some(expected),
@@ -757,6 +769,58 @@ mod tests {
         assert!(matches!(result, Err(StorageError::Conflict(_))));
         assert_eq!(backend.get("a").await.unwrap().as_ref(), b"new upload");
         assert_eq!(backend.get("b").await.unwrap().as_ref(), b"original");
+    }
+
+    #[tokio::test]
+    async fn conditioned_move_checks_both_capabilities_before_copying() {
+        let (_dir, local) = backend().await;
+        put(&local, "drop", b"original").await;
+        let expected = local.probe("drop").await.unwrap().etag.unwrap();
+        let options = MoveOptions {
+            if_source_match: Some(expected.clone()),
+            no_overwrite: true,
+        };
+        assert!(matches!(
+            local.delete_if_match("drop", &expected).await,
+            Err(StorageError::Conflict(_))
+        ));
+        assert!(matches!(
+            fallback_move(&local, "drop", "out", &options).await,
+            Err(StorageError::Conflict(_))
+        ));
+        let versioned = RewritesSourceDuringCopy {
+            local,
+            replace_at: ReplaceAt::Never,
+        };
+        assert!(matches!(
+            fallback_move(&versioned, "drop", "out", &options).await,
+            Err(StorageError::Conflict(_))
+        ));
+        assert_eq!(versioned.get("drop").await.unwrap().as_ref(), b"original");
+        assert!(!versioned.exists("out").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn conditioned_move_copies_only_the_opened_version() {
+        for replace_at in [ReplaceAt::BeforeOpen, ReplaceAt::Never] {
+            let (_dir, local) = backend().await;
+            put(&local, "drop", b"original").await;
+            let options = MoveOptions {
+                if_source_match: local.probe("drop").await.unwrap().etag,
+                ..Default::default()
+            };
+            let versioned = RewritesSourceDuringCopy { local, replace_at };
+            let moved = fallback_move(&versioned, "drop", "out", &options).await;
+            if replace_at == ReplaceAt::BeforeOpen {
+                assert!(matches!(moved, Err(StorageError::Conflict(_))));
+                assert_eq!(versioned.get("drop").await.unwrap().as_ref(), b"new upload");
+                assert!(!versioned.exists("out").await.unwrap());
+            } else {
+                assert!(moved.is_ok());
+                assert!(!versioned.exists("drop").await.unwrap());
+                assert_eq!(versioned.get("out").await.unwrap().as_ref(), b"original");
+            }
+        }
     }
 
     #[tokio::test]

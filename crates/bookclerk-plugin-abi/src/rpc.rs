@@ -6807,6 +6807,55 @@ mod tests {
             self.store.lock().expect("lock").remove(key);
             Ok(())
         }
+
+        async fn delete_if_match(&self, key: &str, etag: &str) -> Result<()> {
+            let mut store = self.store.lock().expect("lock");
+            if store.get(key).map(Vec::as_slice) != Some(etag.as_bytes()) {
+                return Err(PluginError::conflict("source version changed"));
+            }
+            store.remove(key);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn conditional_delete_round_trips_identity_and_errors() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let object = Arc::new(MemDest {
+                    store: Mutex::new(HashMap::from([("drop".into(), b"v2".to_vec())])),
+                });
+                let serve = |dest: Arc<dyn Destination>| {
+                    DestinationClient::new(
+                        capnp_rpc::new_client(DestinationServer::new(dest, 32)),
+                        32,
+                    )
+                };
+                let client = serve(object.clone());
+                for (key, etag, code) in [
+                    ("", "v2", crate::PluginErrorCode::InvalidParams),
+                    ("drop", "", crate::PluginErrorCode::InvalidParams),
+                    ("drop", "v1", crate::PluginErrorCode::Conflict),
+                ] {
+                    assert_eq!(
+                        client.delete_if_match(key, etag).await.unwrap_err().code,
+                        code
+                    );
+                }
+                let old_guest = serve(Arc::new(DestClone(object.clone())));
+                assert_eq!(
+                    old_guest
+                        .delete_if_match("drop", "v2")
+                        .await
+                        .unwrap_err()
+                        .code,
+                    crate::PluginErrorCode::Unsupported
+                );
+                assert!(client.head("drop").await.unwrap().is_some());
+                client.delete_if_match("drop", "v2").await.unwrap();
+                assert!(client.head("drop").await.unwrap().is_none());
+            })
+            .await;
     }
 
     struct FailAfter {

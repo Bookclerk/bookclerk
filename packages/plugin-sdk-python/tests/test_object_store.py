@@ -447,6 +447,46 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(backend.objects["drop"][0], b"newer")
         self.assertNotIn("delete drop", backend.calls)
 
+    async def test_conditioned_move_keeps_a_replacement_seen_when_opening_the_body(self) -> None:
+        """A changed read is cancelled; a retry naming the new version may move it."""
+        backend = _MemoryStore()
+        dest = ObjectStoreDestination(backend)
+        await dest.put("drop", _Body("first"), {})
+        first = backend.objects["drop"][1]["etag"]
+        get = backend.get
+        opened: list[_Body] = []
+        deleted: list[str] = []
+
+        async def replace_before_get(
+            key: str, byte_range: dict[str, int] | None
+        ) -> tuple[dict[str, Any], _Body]:
+            await dest.put(key, _Body("second"), {})
+            stored, body = await get(key, byte_range)
+            opened.append(body)
+            return stored, body
+
+        async def delete_version(key: str, identity: str) -> None:
+            self.assertEqual(backend.objects[key][1]["etag"], identity)
+            deleted.append(identity)
+            await backend.delete(key)
+
+        with patch.object(backend, "delete_if_match", delete_version, create=True):
+            with patch.object(backend, "get", replace_before_get):
+                await self._rejects(
+                    lambda: dest.move("drop", "archive", {"ifSourceMatch": first}), "conflict"
+                )
+            self.assertTrue(opened[0].cancelled)
+            self.assertEqual(deleted, [])
+            self.assertNotIn("archive", backend.objects)
+            self.assertEqual(backend.objects["drop"][0], b"second")
+
+            second = backend.objects["drop"][1]["etag"]
+            result = await dest.move("drop", "archive", {"ifSourceMatch": second})
+            self.assertEqual(result, {"atomic": False, "alreadyMoved": False})
+            self.assertEqual(deleted, [second])
+            self.assertEqual(backend.objects["archive"][0], b"second")
+            self.assertNotIn("drop", backend.objects)
+
     async def test_batches(self) -> None:
         """Pairs, prefix pages, deletes, probes, translation, list, get and copy."""
         backend = _MemoryStore()
