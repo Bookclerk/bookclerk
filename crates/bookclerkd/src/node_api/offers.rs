@@ -83,6 +83,9 @@ pub(crate) async fn discard_staged(files_dir: &Path, upload_id: &str) -> bool {
 /// a failed delete, or an offer another shared node aborted is found here,
 /// from the folder itself.
 pub(crate) async fn sweep_orphaned_staging(library: &LibraryStore, files_dir: &Path) -> usize {
+    // Before the directory read, so settled takes expire even when no
+    // `offers` folder exists.
+    evict_settled_takes();
     let Ok(mut entries) = tokio::fs::read_dir(files_dir.join("offers")).await else {
         return 0;
     };
@@ -110,7 +113,6 @@ pub(crate) async fn sweep_orphaned_staging(library: &LibraryStore, files_dir: &P
             }
         }
     }
-    evict_settled_takes();
     deleted
 }
 
