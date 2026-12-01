@@ -1751,6 +1751,11 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     is a safe non-negative integer, and whose `after` (absent or null
     meaning empty) is a string of at most 1,024 characters with no control
     characters.
+- **B2 upload receipt** (`parseB2UploadReceipt` in `worker.ts`). It reads
+  the file ID the diagnostics queue uses to download the stored report.
+  - Test and corpus: `b2-receipt.fuzz.test.ts`, `corpus/b2_receipt/`.
+  - Oracle: a JSON object up to 64 KiB whose top-level `fileId` contains
+    1 to 256 visible ASCII characters. The reader keeps that exact ID.
 - **B2 error-code reader** (`b2ErrorCode` in `worker.ts`). It picks the
   `code` out of a B2 error body for logs and authenticated responses.
   - Test and corpus: `b2-error.fuzz.test.ts`, `corpus/b2_error/`.

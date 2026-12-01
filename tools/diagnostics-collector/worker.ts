@@ -231,6 +231,27 @@ export class UpstreamError extends Error {
 /** Longest B2 error body, in UTF-16 units, parsed when looking for its error code. */
 const MAX_B2_ERROR_CHARS = 4096;
 
+/** Byte limit for a single diagnostics upload's B2 file metadata. */
+const MAX_B2_RECEIPT_BYTES = 64 * 1024;
+
+/**
+ * @param text - The B2 upload response body, or null if reading it failed.
+ * @returns Its opaque file ID, using the B2 destination's 1–256 visible
+ * ASCII byte limit, or null for an invalid or oversized receipt.
+ */
+export function parseB2UploadReceipt(text: string | null): string | null {
+  if (text === null || text.length > MAX_B2_RECEIPT_BYTES) return null;
+  if (new TextEncoder().encode(text).byteLength > MAX_B2_RECEIPT_BYTES) return null;
+  try {
+    const id = asObject(JSON.parse(text)).fileId;
+    return typeof id === "string" && id.length > 0 && id.length <= 256 && !/[^!-~]/.test(id)
+      ? id
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Reads B2's error code from an error response body. Sans-IO, so the fuzz
  * test drives the same code the Worker runs.
@@ -1321,10 +1342,10 @@ async function b2Upload(
     body: bytes,
   });
   if (!res.ok) throw await b2Error("b2 upload", res);
-  const result = asObject(await res.json());
-  if (typeof result.fileId !== "string" || !result.fileId)
-    throw new UpstreamError("b2 upload receipt");
-  return { fileId: result.fileId, contentLength: bytes.length };
+  const text = await readCapped(res, MAX_B2_RECEIPT_BYTES).catch(() => null);
+  const fileId = parseB2UploadReceipt(text);
+  if (fileId === null) throw new UpstreamError("b2 upload receipt");
+  return { fileId, contentLength: bytes.length };
 }
 
 /**
