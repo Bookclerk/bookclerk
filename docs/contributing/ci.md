@@ -1062,11 +1062,16 @@ Three pairs take at least twelve minutes of timed traffic.
 The printed output directory contains the checkout SHA, binary hashes,
 per-run mixes, memory samples, and a `summary.json` with p95 and sample
 variance across repeats. It reports daemon and cgroup anonymous memory
-separately. To compare two summaries collected on equivalent hardware
-with the same repeat count, run:
+separately. The checked-in baseline records three pairs measured on
+December 1, 2026 at `78149a37`, with 21,293 requests across twelve windows
+and zero errors. Its source is the [calibration artifact](https://github.com/Bookclerk/bookclerk/actions/runs/46576121411/artifacts/15455298461).
+
+To compare a new three-pair run on equivalent hardware with the same
+workload, use its `summary.json` as the second argument:
 
 ```sh
-python3 scripts/bench/calibrate_envelope.py compare baseline/summary.json candidate/summary.json
+python3 scripts/bench/calibrate_envelope.py compare \
+  scripts/bench/envelope-baseline.json candidate/summary.json
 ```
 
 The comparison flags a route if its fastest candidate p95 exceeds the

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -249,6 +250,26 @@ class CalibrationTests(unittest.TestCase):
         issues = self.calibration.regressions(before, summary(samples))
         self.assertEqual(len(issues), 1)
         self.assertIn("api_with_rebuild warm works_page", issues[0])
+
+    def test_recorded_baseline_and_a_selective_slowdown_through_compare(self):
+        baseline = BENCH / "envelope-baseline.json"
+        command = [sys.executable, str(BENCH / "calibrate_envelope.py"), "compare", str(baseline)]
+        unchanged = subprocess.run([*command, str(baseline)], capture_output=True, text=True)
+        self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
+
+        candidate = json.loads(baseline.read_text(encoding="utf-8"))
+        p95 = candidate["windows"]["api_with_rebuild"]["warm"]["routes"]["works_page"]["p95_ms"]
+        # Move this route's observed range just beyond the measured maximum.
+        shift = p95["max"] - p95["min"] + 1
+        for key in ("min", "median", "max"):
+            p95[key] += shift
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.json"
+            path.write_text(json.dumps(candidate), encoding="utf-8")
+            slower = subprocess.run([*command, str(path)], capture_output=True, text=True)
+        self.assertEqual(slower.returncode, 1)
+        self.assertEqual(len(slower.stderr.splitlines()), 1)
+        self.assertIn("api_with_rebuild warm works_page", slower.stderr)
 
     def test_calibration_refuses_incomplete_and_incomparable_results(self):
         with self.assertRaises(ValueError):
