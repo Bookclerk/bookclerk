@@ -11,6 +11,7 @@ import json
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from bookclerk_plugin_sdk.object_store import (
     NO_FEED_CURSOR,
@@ -420,6 +421,31 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
         await dest.put("t", _Body("2"), {})
         await self._rejects(lambda: dest.move("s", "t", {"noOverwrite": True}), "conflict")
         self.assertIn("put_conditional t ifNoneMatch", backend.calls)
+
+    async def test_conditioned_move_requires_provider_identity(self) -> None:
+        """Only the observed version may be copied and deleted during cleanup."""
+        backend = _MemoryStore()
+        dest = ObjectStoreDestination(backend)
+        await dest.put("drop", _Body("first"), {})
+        identity = backend.objects["drop"][1]["etag"]
+        options = {"ifSourceMatch": identity}
+        await self._rejects(lambda: dest.move("drop", "archive", options), "unsupported")
+        await self._rejects(lambda: dest.delete_if_match("drop", identity), "unsupported")
+        await self._rejects(lambda: dest.delete_if_match("drop", ""), "invalid_params")
+        self.assertNotIn("archive", backend.objects)
+
+        async def replace_before_delete(key: str, etag: str) -> None:
+            self.assertEqual((key, etag), ("drop", identity))
+            await dest.put(key, _Body("newer"), {})
+            if backend.objects[key][1]["etag"] != etag:
+                raise PluginError.from_wire("conflict", key)
+            await backend.delete(key)
+
+        with patch.object(backend, "delete_if_match", replace_before_delete, create=True):
+            await self._rejects(lambda: dest.move("drop", "archive", options), "conflict")
+        self.assertEqual(backend.objects["archive"][0], b"first")
+        self.assertEqual(backend.objects["drop"][0], b"newer")
+        self.assertNotIn("delete drop", backend.calls)
 
     async def test_batches(self) -> None:
         """Pairs, prefix pages, deletes, probes, translation, list, get and copy."""
