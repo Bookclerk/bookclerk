@@ -29,6 +29,12 @@ const REVALIDATE_EVERY: Duration = Duration::from_secs(5);
 /// Query vectors kept, so the pages of one search embed its text once.
 const QUERY_CACHE_ENTRIES: usize = 32;
 
+/// Maximum distinct ordered searches retained by a matrix.
+const RANKING_CACHE_ENTRIES: usize = 8;
+
+/// Maximum combined heap payload of cached queries and ordered ids per matrix.
+const RANKING_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
 /// Store hit vectors kept ([`WorkVectors::cached_hits`]). A vector is a
 /// few kilobytes at most, so this stays within a few megabytes.
 const HIT_CACHE_ENTRIES: usize = 4096;
@@ -53,8 +59,63 @@ pub(crate) struct WorkMatrix {
     rows: HashMap<String, usize>,
     /// `ids.len() * dims` numbers; each row has length 1 (or is all zero).
     data: Vec<f32>,
-    /// The last query and its ordered ids in exactly this matrix generation.
-    last_search: std::sync::Mutex<Option<(String, Arc<Vec<String>>)>>,
+    /// Recent ordered searches in exactly this matrix generation.
+    searches: std::sync::Mutex<RankingCache>,
+}
+
+/// One cached query, including the heap allocations retained for its result.
+#[derive(Debug)]
+struct Ranking {
+    /// Exact query embedded in this vector space.
+    text: String,
+    /// Results above the standing threshold in descending order.
+    ids: Arc<Vec<String>>,
+    /// Bytes of variable-sized allocations counted against the cache budget.
+    bytes: usize,
+}
+
+/// Recently read searches, ordered from oldest to most recently used.
+#[derive(Debug, Default)]
+struct RankingCache {
+    /// At most a handful of entries, so a linear lookup avoids duplicating query keys.
+    entries: VecDeque<Ranking>,
+    /// Total variable-sized payload owned by the retained rankings.
+    bytes: usize,
+}
+
+impl RankingCache {
+    /// Reuses a result and moves it to the most recently read end of the queue.
+    fn get(&mut self, text: &str) -> Option<Arc<Vec<String>>> {
+        let position = self.entries.iter().position(|entry| entry.text == text)?;
+        let ranking = self.entries.remove(position)?;
+        let ids = Arc::clone(&ranking.ids);
+        self.entries.push_back(ranking);
+        Some(ids)
+    }
+
+    /// Keeps this result if it fits. Large one-off searches leave the cache intact.
+    fn remember(&mut self, text: String, ids: &Arc<Vec<String>>) {
+        let bytes = text.capacity()
+            + ids.capacity() * size_of::<String>()
+            + ids.iter().map(String::capacity).sum::<usize>();
+        if bytes > RANKING_CACHE_BYTES {
+            return;
+        }
+        while self.entries.len() >= RANKING_CACHE_ENTRIES
+            || self.bytes + bytes > RANKING_CACHE_BYTES
+        {
+            let Some(old) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= old.bytes;
+        }
+        self.bytes += bytes;
+        self.entries.push_back(Ranking {
+            text,
+            ids: Arc::clone(ids),
+            bytes,
+        });
+    }
 }
 
 /// One work and how alike it is to what was asked.
@@ -94,7 +155,7 @@ impl WorkMatrix {
             ids: Vec::with_capacity(stored.len()),
             rows: HashMap::with_capacity(stored.len()),
             data: Vec::new(),
-            last_search: std::sync::Mutex::default(),
+            searches: std::sync::Mutex::default(),
         };
         for (work_id, bytes) in stored {
             let mut vector = bookclerk_discover::bytes_to_vector(&bytes);
@@ -130,12 +191,12 @@ impl WorkMatrix {
     /// Returns ids above the standing threshold, reusing the previous page's ranking.
     /// Runs on a blocking thread; simultaneous pages for the same query share the sort.
     pub(crate) fn matches(&self, text: String, query: &[f32]) -> Arc<Vec<String>> {
-        let mut last = self
-            .last_search
+        let mut cache = self
+            .searches
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, ids)) = last.as_ref().filter(|(q, _)| *q == text) {
-            return Arc::clone(ids);
+        if let Some(ids) = cache.get(&text) {
+            return ids;
         }
         let ids = Arc::new(
             standing_out(self.ranked(query, None), MATCH_STANDING)
@@ -143,7 +204,7 @@ impl WorkMatrix {
                 .map(|scored| scored.work_id)
                 .collect(),
         );
-        *last = Some((text, Arc::clone(&ids)));
+        cache.remember(text, &ids);
         ids
     }
 
@@ -468,9 +529,34 @@ mod tests {
     fn repeated_query_shares_ids_only_on_the_same_matrix() {
         let old = WorkMatrix::build(space("m"), vec![stored("a", &[1.0])]);
         let first = old.matches("query".into(), &[1.0]);
+        let second = old.matches("different".into(), &[-1.0]);
+        assert!(!Arc::ptr_eq(&first, &second));
         assert!(Arc::ptr_eq(&first, &old.matches("query".into(), &[1.0])));
         let new = WorkMatrix::build(space("m"), vec![stored("b", &[1.0])]);
         assert_eq!(new.matches("query".into(), &[1.0]).as_slice(), ["b"]);
+    }
+
+    #[test]
+    fn ranking_cache_evicts_by_recency_and_heap_payload() {
+        let mut cache = RankingCache::default();
+        let tiny = Arc::new(vec!["small".to_string()]);
+        for key in 0..RANKING_CACHE_ENTRIES {
+            cache.remember(key.to_string(), &tiny);
+        }
+        assert!(cache.get("0").is_some());
+        cache.remember("next".into(), &tiny);
+        assert!(cache.get("1").is_none());
+        assert!(cache.get("0").is_some());
+
+        let half = Arc::new(vec!["x".repeat(RANKING_CACHE_BYTES / 2)]);
+        cache.remember("first half".into(), &half);
+        cache.remember("second half".into(), &half);
+        assert!(cache.get("first half").is_none());
+        let huge = Arc::new(vec!["x".repeat(RANKING_CACHE_BYTES)]);
+        cache.remember("too big".into(), &huge);
+        assert!(cache.get("too big").is_none());
+        assert!(cache.get("second half").is_some());
+        assert!(cache.bytes <= RANKING_CACHE_BYTES);
     }
 
     #[test]
