@@ -4877,7 +4877,7 @@ async fn patch_settings(
     }
 
     let resolved = stamp_settings_occupancy(&mut cfg, &discovered, &enabling).map_err(|err| {
-        tracing::warn!(error = %err, "cannot resolve enabled database adapter");
+        tracing::warn!(error = %err, "cannot stamp occupancy for enable");
         if err.contains("ambiguous") {
             StatusCode::CONFLICT.into_response()
         } else {
