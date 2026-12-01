@@ -66,18 +66,18 @@ pub(crate) struct TasteTitlesCache(Arc<Mutex<Option<KeptTitles>>>);
 
 impl TasteTitlesCache {
     /// The kept titles, when they were read at `at` and are not older
-    /// than [`TASTE_TITLES_KEPT`]. Titles kept too long are dropped.
+    /// than [`TASTE_TITLES_KEPT`]. Titles kept too long, or read at other
+    /// revisions, are dropped at once: while the library keeps changing
+    /// (an import), no stale copy is held beside the one being read.
     fn get(&self, at: (i64, i64)) -> Option<Arc<Vec<TasteTitle>>> {
         let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if slot
             .as_ref()
-            .is_some_and(|kept| kept.kept.elapsed() > TASTE_TITLES_KEPT)
+            .is_some_and(|kept| kept.at != at || kept.kept.elapsed() > TASTE_TITLES_KEPT)
         {
             *slot = None;
         }
-        slot.as_ref()
-            .filter(|kept| kept.at == at)
-            .map(|kept| Arc::clone(&kept.titles))
+        slot.as_ref().map(|kept| Arc::clone(&kept.titles))
     }
 
     /// Keeps `titles` as read at `at`, and drops them again after
