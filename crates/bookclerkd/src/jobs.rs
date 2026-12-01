@@ -1118,6 +1118,10 @@ pub(crate) enum TakeRefused {
     /// acquired: the branch must not upload it, and its next attempt finds
     /// the edition acquired.
     Failed,
+    /// The title was acquired before this take could start (by an earlier
+    /// take of a superseded offer, say): nothing is taken again, and the
+    /// branch shares the files the library holds.
+    EditionAcquired,
 }
 
 impl TakeRefused {
@@ -1128,6 +1132,7 @@ impl TakeRefused {
             Self::NoDestination => "no_destination",
             Self::NotTaken => "copy_not_taken",
             Self::Failed => "take_failed",
+            Self::EditionAcquired => "edition_acquired",
         }
     }
 }
@@ -1156,6 +1161,7 @@ impl TakeRefused {
 pub(crate) async fn take_offered_copy(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
+    upload_id: &str,
     holding_id: &str,
     job_id: &str,
     copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
@@ -1178,6 +1184,20 @@ pub(crate) async fn take_offered_copy(
     else {
         return Err(TakeRefused::UnknownTitle);
     };
+    // Takes run one at a time under the work lock, so each one re-reads
+    // what the last one left: an offer superseded while it waited writes
+    // nothing, and a take whose title an earlier take already acquired
+    // does not write the copy again.
+    if title.status == bookclerk_library::AcquireStatus::Acquired {
+        return Err(TakeRefused::EditionAcquired);
+    }
+    let open = bookclerk_library::control_plane::load_upload(library, upload_id)
+        .await
+        .map_err(|err| fail("could not read the offer's upload", &err))?
+        .is_some_and(|session| session.state == "open");
+    if !open {
+        return Err(TakeRefused::NotTaken);
+    }
     // The destinations the upload endpoint writes to, the primary first.
     let owned = crate::node_api::uploads::owner_destinations(state)
         .await

@@ -885,8 +885,11 @@ host never names a file on the library.
    or `422 refused` with `copy_not_taken`. That refusal means the
    library's acquire could not take the copy (for example, an output that
    splits by chapter needs MP4 audio and the copy is one MP3), and the host
-   uploads the title's packaged files instead. The files kept aside are
-   deleted either way.
+   uploads the title's packaged files instead. If an earlier take of the
+   same title (a superseded offer's) acquired it first, the commit is
+   refused `edition_acquired` and the host shares the library's files, as
+   it does when the offer itself is refused that way. The files kept aside
+   are deleted either way.
 
 The acquire writes to the destinations reachable at the time, with their
 filters. A companion PDF the host didn't offer isn't fetched; a later

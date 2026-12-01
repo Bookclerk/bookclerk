@@ -282,6 +282,7 @@ async fn take(
     if let Err(refusal) = crate::jobs::take_offered_copy(
         state,
         library,
+        &session.upload_id,
         &session.holding_id,
         &session.job_id,
         Arc::new(copies),
@@ -332,6 +333,18 @@ pub(crate) struct StagedCopies {
     dir: PathBuf,
     /// What each staged file is, in upload order.
     files: Vec<OfferedFile>,
+}
+
+#[cfg(test)]
+impl StagedCopies {
+    /// A staging folder holding no offered files, for tests that drive a
+    /// take directly.
+    pub(crate) fn empty(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            files: Vec::new(),
+        }
+    }
 }
 
 #[async_trait::async_trait]

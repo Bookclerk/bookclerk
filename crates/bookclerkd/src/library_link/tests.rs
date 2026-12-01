@@ -2498,6 +2498,28 @@ mod results_and_uploads {
             ..StubGuests::default()
         };
         let (_handle, _stop) = start(&world, guests.clone()).await;
+        // A take re-reads its offer once it holds the work lock: an offer
+        // that is no longer open (superseded while it waited) takes nothing.
+        let take_unknown = || async {
+            crate::jobs::take_offered_copy(
+                &world.state,
+                &world.owner,
+                "no-such-upload",
+                &book.holding_id,
+                "no-such-job",
+                Arc::new(crate::node_api::offers::StagedCopies::empty(
+                    world
+                        .owner_files
+                        .path()
+                        .join("offers")
+                        .join("no-such-upload"),
+                )),
+                false,
+            )
+            .await
+            .map(|_| ())
+        };
+        assert_eq!(take_unknown().await.unwrap_err().reason(), "copy_not_taken");
 
         let job_id = enqueue_acquire_with_attempts(&world.owner, 1).await;
         eventually("the host acquire to end", || async {
@@ -2533,6 +2555,12 @@ mod results_and_uploads {
             1
         );
         assert!(files_under(&offers).is_empty());
+        // A take that starts after an earlier one acquired the title (that
+        // of a superseded offer, say) does not write the copy again.
+        assert_eq!(
+            take_unknown().await.unwrap_err().reason(),
+            "edition_acquired"
+        );
     }
 
     /// A host offers the library its copy instead of uploading it: the

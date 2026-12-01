@@ -2406,6 +2406,12 @@ async fn offer_title(
                     tracing::warn!(job_id = %host.job.job.id, book_uuid, "the library could not take the title's offered copy; uploading it");
                     return Ok(Offered::Declined);
                 }
+                // An earlier take of this title (a superseded offer's)
+                // acquired it while this one waited: its files are shared.
+                if matches!(&err, OwnerCallError::Refused(reason) if reason == "edition_acquired") {
+                    tracing::info!(job_id = %host.job.job.id, book_uuid, "an earlier take acquired the title first; sharing its files");
+                    return Ok(Offered::Shared);
+                }
                 return Err(owner_error("the offered copy's commit", &err));
             }
         }
