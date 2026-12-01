@@ -1128,7 +1128,6 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         state: "ready",
         profile_revision: "9f2c4e6a8b0d1f35",
         ranked_by: TASTE_AXES[0].id,
-        calibrated: true,
         axes: TASTE_AXES.map((axis, i) => ({
           id: axis.id,
           name: axis.name,
@@ -1153,7 +1152,6 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         profile_revision: "9f2c4e6a8b0d1f35",
         built_at: ago(2 * 60),
         up_to_date: true,
-        calibrated: true,
         library_prior: "on",
         uses_library: false,
         axes: TASTE_AXES.map((axis, i) => ({

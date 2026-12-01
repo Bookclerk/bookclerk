@@ -518,7 +518,7 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
                 className="h-8 shrink-0 px-2 text-xs"
                 disabled={busy}
                 onClick={() => onLeaveOut(work)}
-                aria-label={`Leave ${work.title} out of your taste`}
+                aria-label={`Leave out ${work.title}`}
               >
                 Leave out
               </Button>
