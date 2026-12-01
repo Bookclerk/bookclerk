@@ -82,10 +82,10 @@ pub enum DatabaseCommand {
         /// Report row counts only; do not write to the destination.
         #[arg(long)]
         dry_run: bool,
-        /// Allow copying into a destination that already has library rows.
+        /// Request a copy into an occupied destination. Requires exclusive access.
         #[arg(long)]
         force: bool,
-        /// After a successful migrate, set `[database].plugin` to `--to` and write config.toml.
+        /// Request a backend switch after copying. Requires exclusive access and has no effect in a dry-run.
         #[arg(long)]
         apply: bool,
     },

@@ -4679,6 +4679,8 @@ type = "string"
     #[tokio::test]
     async fn refused_cutover_preserves_an_acknowledged_concurrent_revision() {
         use axum::http::StatusCode;
+        use bookclerk_library::entities::configuration_changes::{Column, Entity};
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
         use serde_json::json;
 
         let _dek = crate::auth::tests::process_dek_lock().await;
@@ -4702,11 +4704,20 @@ type = "string"
         let EventsReplace::Applied(ack) = write.unwrap() else {
             panic!("concurrent write was refused");
         };
-        let live = load_events_publication(&state.library_snapshot().await)
-            .await
-            .unwrap();
+        let active_store = state.library_snapshot().await;
+        let live = load_events_publication(&active_store).await.unwrap();
         assert_eq!(live.document.revision, ack.revision);
         assert_eq!(live.document.body.retention_days, 9);
+        let latest_notice = Entity::find()
+            .filter(Column::ScopeType.eq(ack.scope_type))
+            .filter(Column::ScopeId.eq(ack.scope_id))
+            .filter(Column::Namespace.eq(ack.namespace))
+            .order_by_desc(Column::Id)
+            .one(active_store.db())
+            .await
+            .unwrap()
+            .expect("latest transactional change notice");
+        assert_eq!(latest_notice.revision, ack.revision);
         assert_eq!(std::fs::read(&config_path).unwrap(), before);
     }
 

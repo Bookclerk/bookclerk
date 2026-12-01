@@ -14856,7 +14856,7 @@
         "tags": [
           "Settings"
         ],
-        "summary": "Copies library rows between database plugins and optionally switches `[database].plugin`.",
+        "summary": "Previews the source row counts for a backend migration.",
         "operationId": "migrate_database",
         "requestBody": {
           "content": {
@@ -14870,7 +14870,7 @@
         },
         "responses": {
           "200": {
-            "description": "The rows were copied.",
+            "description": "Source rows were counted for a dry run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14878,14 +14878,14 @@
                 },
                 "example": {
                   "job_id": "",
-                  "message": "copied 1284 row(s) from `sqlite` to `postgres`; updated [database].plugin, wrote /home/bookclerk/BookclerkFiles/config.toml, and reloaded library connection",
+                  "message": "dry-run: would copy 1284 row(s) from `sqlite` to `postgres`",
                   "ok": true
                 }
               }
             }
           },
           "400": {
-            "description": "The target is invalid. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The source or target is invalid. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14936,16 +14936,15 @@
             }
           },
           "409": {
-            "description": "The migration target matches more than one database plugin.",
+            "description": "The adapters cannot exclude every writer through cutover.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 },
                 "example": {
-                  "error": "conflict",
-                  "message": "Conflict",
-                  "status": 409
+                  "detail": "database migration requires exclusive access to every writer through copy, verification and cutover; the configured adapters cannot establish that guarantee",
+                  "error": "migration_requires_exclusivity"
                 }
               }
             }
@@ -14969,21 +14968,6 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: missing field `to` at line 1 column 2"
-              }
-            }
-          },
-          "500": {
-            "description": "The copy failed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorJson"
-                },
-                "example": {
-                  "error": "internal_error",
-                  "message": "Something went wrong on the Bookclerk daemon.",
-                  "status": 500
-                }
               }
             }
           },
@@ -60747,7 +60731,7 @@
       },
       "DatabaseMigrateRequest": {
         "type": "object",
-        "description": "Body for copying library rows between database plugins.",
+        "description": "Request a row count or an exclusive backend copy.",
         "required": [
           "to"
         ],
@@ -60775,7 +60759,7 @@
           },
           "apply": {
             "type": "boolean",
-            "description": "Update `[database].plugin` in config.toml after a successful copy.",
+            "description": "Legacy request to switch after copying. A dry run never switches.",
             "example": false
           }
         }

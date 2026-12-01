@@ -4950,9 +4950,9 @@ async fn reload_config(
     path = "/api/database/migrate",
     request_body = DatabaseMigrateRequest,
     responses(
-        (status = 200, description = "Source rows were counted for a dry run.", body = ActionResponse),
+        (status = 200, description = "Source rows were counted for a dry run.", body = ActionResponse, example = json!({"ok": true, "message": "dry-run: would copy 1284 row(s) from `sqlite` to `postgres`", "job_id": ""})),
         (status = 400, description = "The source or target is invalid.", body = crate::http_error::ErrorJson),
-        (status = 409, description = "The adapters cannot exclude every writer through cutover.", body = crate::http_error::ErrorDetail),
+        (status = 409, description = "The adapters cannot exclude every writer through cutover.", body = crate::http_error::ErrorDetail, example = json!({"error": "migration_requires_exclusivity", "detail": bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY})),
     ),
 )]
 async fn migrate_database(
