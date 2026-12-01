@@ -26037,6 +26037,63 @@
         ],
         "summary": "`GET /api/config/join/window`: \"Books in other libraries\" for the\noperator or an Owner: every book of each library this install is a\nbranch of, or holds a library card for, merged by work, each edition marked when it\nis this install's person's (`{libraries, cards, books}`).",
         "operationId": "get_join_window",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Last key from the preceding page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most entries in a page, clamped to 1–200.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "work_ids",
+            "in": "query",
+            "description": "Comma-separated visible local work ids, up to 200. An empty list requests links alone.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "library_id",
+            "in": "query",
+            "description": "Limit pages to entries held by this linked library.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "description": "Limit pages to entries at this URL authority (the UI's host filter).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "yours",
+            "in": "query",
+            "description": "Limit pages to the install owner's own holdings in linked libraries.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The libraries this install is a branch of or holds a card for, and their books.",
@@ -28673,6 +28730,15 @@
             "name": "cursor",
             "in": "query",
             "description": "`next_cursor` of the previous page, under the same `sort` (or the\nsame `q`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Opaque revision of a previous browse. An empty value requests an initial revision.",
             "required": false,
             "schema": {
               "type": "string"
@@ -79742,6 +79808,13 @@
             },
             "description": "The libraries this install holds an active library card for."
           },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exclusive key for the next page; omitted at the end."
+          },
           "books": {
             "type": "array",
             "items": {
@@ -80493,6 +80566,23 @@
           "works"
         ],
         "properties": {
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Revision of the authorized query at the start of this read, when requested."
+          },
+          "changed_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Visible work ids changed since the client's revision. An empty list\nmeans the client can keep its rows; absence requires using this fresh page."
+          },
           "works": {
             "type": "array",
             "items": {
