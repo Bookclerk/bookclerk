@@ -1,0 +1,29 @@
+import { describe, expect, it } from "vitest";
+import { bindingLabel, hostEnvVariable, hostValueReasons } from "./hostGrants";
+
+describe("host value grants", () => {
+  it("names the prefixed variable the host reads", () => {
+    expect(hostEnvVariable("s3", "AWS_PROFILE")).toBe("BOOKCLERK_PLUGIN_S3_AWS_PROFILE");
+    expect(bindingLabel("host_env:AWS_PROFILE", "s3")).toEqual({
+      label: "Read the value you set for AWS_PROFILE",
+      detail: "BOOKCLERK_PLUGIN_S3_AWS_PROFILE",
+    });
+    expect(bindingLabel("host_env:X", undefined).detail).toBe("BOOKCLERK_PLUGIN_<ID>_X");
+  });
+
+  it("shows file paths as read-only and leaves other bindings alone", () => {
+    expect(bindingLabel("host_file:~/.aws", "s3")).toEqual({
+      label: "Read this file or folder (read-only)",
+      detail: "~/.aws",
+    });
+    expect(bindingLabel("secrets", "s3")).toEqual({ label: "secrets" });
+  });
+
+  it("lists a reason only for the kinds requested", () => {
+    expect(hostValueReasons(["secrets"], "a", "b")).toEqual([]);
+    expect(hostValueReasons(["host_env:A", "host_file:~/x"], " AWS chain. ", null)).toEqual([
+      "Values you set: AWS chain.",
+      "Files: no reason given",
+    ]);
+  });
+});

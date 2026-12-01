@@ -6,7 +6,9 @@ import type {
   PurchaseHint,
   QueueWisher,
   StoreEdition,
+  StoreGenres,
   TitleReview,
+  WorkGenre,
 } from "@/lib/api";
 import { acquirableEditions } from "@/lib/api";
 import { withAudibleEditionFromAsin, type CatalogTitle } from "@/lib/catalogTitle";
@@ -45,6 +47,13 @@ export type TitleDetail = {
   length_minutes?: number | null;
   published_at?: string | null;
   categories?: string | null;
+  /**
+   * The library work's genres as vocabulary concepts. When present the
+   * dialog shows these instead of the raw `categories` labels.
+   */
+  genre_concepts?: WorkGenre[];
+  /** Each source's own genre labels, for the "What the stores say" list. */
+  store_genres?: StoreGenres[];
   tags?: string | null;
   language?: string | null;
   /** `true` abridged / `false` unabridged when known. */
@@ -199,6 +208,8 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     user_state: work.state ?? null,
     can_edit_state: work.can_edit_state ?? false,
     description: work.description,
+    genre_concepts: work.genres ?? [],
+    store_genres: work.store_genres ?? [],
     length_minutes: first((e) => e.duration_minutes),
     published_at: first((e) => e.published_at),
     language: first((e) => e.language),

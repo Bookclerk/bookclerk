@@ -7,6 +7,7 @@ use bookclerkd::embedded::{
 };
 use tauri::ipc::Channel;
 use tauri::{Manager as _, RunEvent, State, Url, Webview, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt as _, FilePath};
 use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
 
@@ -168,6 +169,77 @@ async fn notify(webview: Webview, title: String, body: String) -> Result<(), Str
         .map_err(|err| format!("the notification did not run: {err}"))?
 }
 
+/// What the consent form asks the system's picker for.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum HostPathKind {
+    /// One file, such as a credentials file.
+    File,
+    /// One folder.
+    Folder,
+}
+
+/// Opens the system's own file or folder picker so the operator can point a
+/// plugin's requested host file somewhere else on this computer (the
+/// consent form's "Read from" field). The page gets the chosen absolute
+/// path, or nothing when the operator cancels; the host still checks it
+/// against the protected folders when the grant is approved and on every
+/// read, and the plugin never sees it.
+///
+/// Only the window offers this, because only here does the host run on the
+/// same computer as the person choosing.
+///
+/// # Arguments
+///
+/// * `webview` - The calling webview; refused unless it is the main window
+///   on one of the app's own pages.
+/// * `kind` - Whether to pick a file or a folder.
+///
+/// # Returns
+///
+/// The chosen path, or `None` when the picker was closed without a choice.
+///
+/// # Errors
+///
+/// Returns an error for a foreign caller, or when the choice is not a path
+/// on this computer or not valid UTF-8.
+#[tauri::command]
+async fn pick_host_path(webview: Webview, kind: HostPathKind) -> Result<Option<String>, String> {
+    own_page(&webview)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let dialog = webview
+        .dialog()
+        .file()
+        .set_parent(&webview.window())
+        .set_title(match kind {
+            HostPathKind::File => "Choose the file to read",
+            HostPathKind::Folder => "Choose the folder to read",
+        });
+    let done = move |chosen: Option<FilePath>| {
+        // The page may have gone; then nobody waits for the answer.
+        let _ = tx.send(chosen);
+    };
+    // The callback forms run the picker on the main thread and answer here,
+    // so this command never blocks the UI or a runtime worker.
+    match kind {
+        HostPathKind::File => dialog.pick_file(done),
+        HostPathKind::Folder => dialog.pick_folder(done),
+    }
+    let Some(chosen) = rx
+        .await
+        .map_err(|_| "the picker closed without answering")?
+    else {
+        return Ok(None);
+    };
+    let path = chosen
+        .into_path()
+        .map_err(|err| format!("the choice is not a path on this computer: {err}"))?;
+    path.into_os_string()
+        .into_string()
+        .map(Some)
+        .map_err(|_| "the chosen path is not valid UTF-8".into())
+}
+
 /// Starts the host, opens the window and runs until it closes.
 ///
 /// # Errors
@@ -197,9 +269,11 @@ pub fn run() -> anyhow::Result<()> {
     };
     let app = tauri::Builder::default()
         .manage(live_feed)
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             live,
             notify,
+            pick_host_path,
             player,
             player_events
         ])

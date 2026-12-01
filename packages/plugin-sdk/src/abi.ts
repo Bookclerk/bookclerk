@@ -322,6 +322,21 @@ export const MAX_KV_METADATA_BYTES = 1024 as const;
  */
 export const MAX_NETWORK_GRANT_ENTRIES = 256 as const;
 
+/** Longest `Bindings.hostEnv` value, in bytes; a longer variable is left out. */
+export const MAX_HOST_ENV_VALUE_BYTES = 8192 as const;
+
+/** Longest `Bindings.hostFiles` file, in bytes; a larger file is left out. */
+export const MAX_HOST_FILE_BYTES = 16384 as const;
+
+/**
+ * Most bytes of all `Bindings.hostFiles` contents together; files past it
+ * are left out.
+ */
+export const MAX_HOST_FILES_TOTAL_BYTES = 32768 as const;
+
+/** Most entries in `Bindings.hostFiles`. */
+export const MAX_HOST_FILE_ENTRIES = 64 as const;
+
 /** Maximum already-separated operations in one plugin-owned migration. */
 export const MAX_PLUGIN_MIGRATION_OPS = 256 as const;
 

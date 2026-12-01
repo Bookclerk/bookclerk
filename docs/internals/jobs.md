@@ -438,13 +438,32 @@ cursor issued for one `sort` is refused under another.
 
 The same refresh writes the work's filter values to
 `library_work_facets`: its authors and narrators (from credits and
-listings), series, genres (the work's and listings' categories, split by
-`genre_labels`: on `;`, `|` and `>` when the text holds any of them,
-so a store category such as *Mystery, Thriller & Suspense* stays one
-genre, otherwise on commas), publishers, the storefronts it is held
+listings), series, genres, publishers, the storefronts it is held
 through, its library tags (`work_tags`) and the collections whose
 storage prefixes hold one of its editions' files (`core.collections`),
-and `explicit` when a store marks one of its listings explicit, each under its lower-cased key. The row write, the removal of
+and `explicit` when a store marks one of its listings explicit, each under its lower-cased key. Genres are vocabulary concepts instead
+(see the [genre vocabulary ADR](../adr/genre-vocabulary.md)): the work's
+and every listing's categories are read back into label paths
+(`genre_labels_from_text`), the `bookclerk-genres` matcher turns each
+path into concepts of the four facets (genre, audience, form, theme),
+using the record's other concepts as context for a lone flat tag, and
+each concept is written with its ancestors, keyed by its id and labelled
+with its name, so filtering by *Fantasy* also finds *Epic Fantasy*. A
+label that matches no concept is left out of the filter. Every label is
+also stored as written under `genre_label`, which the Library doesn't
+list in its menu: a patron scope's genre rule matches it too, so a rule
+naming a store label outside the vocabulary still shows or hides the
+books carrying it, and a genre filter value that is not a concept's id
+or name matches it beside the concepts, so a label no record resolves on
+its own (*Epic* with no *Fantasy*) still finds its books. A concept
+matches only its own subtree. A store label in a filter or rule keys the whole label plus
+the pieces the stored labels are split into: a ladder (*Fiction > Sea
+Stories*) adds its last piece, a list each of its labels. A genre filter
+value (and a patron scope's genre rule) may be a concept id, a concept
+name, or any label the matcher files under a concept (a composite label
+such as *Science Fiction & Fantasy* matches any of its concepts, and a
+word stores use only under a parent, such as *Epic*, matches what it names
+there). The row write, the removal of
 the old values and as many new values as fit share one atomic batch; the
 rest follow in further batches, each checking that the row still carries
 this refresh's stamp, so a later refresh's values are never mixed with an

@@ -849,6 +849,17 @@ class Bindings(TypedDict):
         webhooks: `WEBHOOKS`: the instance's inbound webhooks, their URLs and the
             deliveries the host stored; null unless `[[webhooks]]` is declared and
             granted. Null when the guest does not export this capability.
+        hostEnv: `HOST_ENV`: the `[capabilities.host_env]` names the operator approved,
+            each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>_<NAME>`; a
+            name whose variable is unset (or longer than `maxHostEnvValueBytes`) is left
+            out. Sorted by `key`; empty when none is declared or approved.
+        hostFiles: `HOST_FILES`: the contents of the `[capabilities.host_files]` files
+            the operator approved, read by the host at open. `key` is the path as the
+            manifest writes it (a granted folder contributes the regular UTF-8 files
+            directly inside it, as `<folder>/<file>`). Unreadable, non-UTF-8 or
+            oversized files are left out; see `maxHostFileBytes`,
+            `maxHostFilesTotalBytes` and `maxHostFileEntries`. Sorted by `key`; empty
+            when none is declared or approved.
     """
 
     config: ExtensibleConfig
@@ -866,6 +877,21 @@ class Bindings(TypedDict):
     origin: NotRequired[Origin | None]
     ai: NotRequired[AiRunner | None]
     webhooks: NotRequired[Webhooks | None]
+    hostEnv: list[HostValue]
+    hostFiles: list[HostValue]
+
+
+class HostValue(TypedDict):
+    """One read-only value the host hands a guest: a `HOST_ENV` variable or a
+    `HOST_FILES` file.
+
+    Attributes:
+        key: The variable's short name, or the file's manifest path.
+        value: The variable's value, or the file's UTF-8 contents.
+    """
+
+    key: str
+    value: str
 
 
 class NetworkGrant(TypedDict):
@@ -9416,6 +9442,7 @@ __all__ = [
     "OidcClientsReply",
     "ExtensibleConfig",
     "Bindings",
+    "HostValue",
     "NetworkGrant",
     "SettingNetworkGrant",
     "Entrypoints",

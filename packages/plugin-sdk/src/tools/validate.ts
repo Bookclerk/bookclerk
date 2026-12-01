@@ -213,6 +213,13 @@ export type Manifest = {
        */
       own_user_agent?: { hosts: string[]; reason: string };
     };
+    /**
+     * Values the operator sets for this plugin as
+     * `BOOKCLERK_PLUGIN_<ID>_<NAME>`, delivered as `env.HOST_ENV`.
+     */
+    host_env?: { names: string[]; reason: string };
+    /** Host files or folders (`~/…`, `xdg-config/…` and the other named folders, or absolute), delivered as `env.HOST_FILES`. */
+    host_files?: { paths: string[]; reason: string };
   };
   /** Optional CLI schema block (`[[cli.commands]]`) mirrored into describe metadata. */
   cli?: unknown;
@@ -1702,6 +1709,7 @@ export function validateManifest(m: Manifest): void {
   }
   validateNetworkGrants(m);
   validateOwnUserAgent(m);
+  validateHostGrants(m);
   validateSurface(m);
   if (m.cli != null && !entrypoints.includes("cli")) {
     throw new Error('plugin.toml: `[cli]` requires `"cli"` in `entrypoints`');
@@ -1936,7 +1944,19 @@ function validateOwnUserAgent(m: Manifest): void {
       );
     }
   }
-  const reason = typeof own.reason === "string" ? own.reason.trim() : "";
+  validateConsentReason(field, own.reason);
+}
+
+/**
+ * Validates a consent `reason` the way the host does: one line of 1 to
+ * {@link MAX_OWN_USER_AGENT_REASON_CHARS} characters.
+ *
+ * @param field - Table path for the error message.
+ * @param raw - The raw value.
+ * @throws {Error} When the reason is missing, empty, too long or has a control character.
+ */
+function validateConsentReason(field: string, raw: unknown): void {
+  const reason = typeof raw === "string" ? raw.trim() : "";
   // eslint-disable-next-line no-control-regex
   const hasControl = /[\u0000-\u001f\u007f-\u009f]/.test(reason);
   if (!reason || [...reason].length > MAX_OWN_USER_AGENT_REASON_CHARS || hasControl) {
@@ -1944,6 +1964,254 @@ function validateOwnUserAgent(m: Manifest): void {
       `${field}.reason must be one line of 1 to ${MAX_OWN_USER_AGENT_REASON_CHARS} characters`,
     );
   }
+}
+
+/** Most variables one `[capabilities.host_env]` table may list. */
+export const MAX_HOST_ENV_NAMES = 32;
+
+/** Longest `host_env` variable name, in bytes. */
+export const MAX_HOST_ENV_NAME_LEN = 64;
+
+/** Most paths one `[capabilities.host_files]` table may list. */
+export const MAX_HOST_FILE_PATHS = 8;
+
+/** Longest `host_files` path, in bytes. */
+export const MAX_HOST_FILE_PATH_LEN = 200;
+
+/** Variable-name prefix a `host_env` entry may never start with. */
+export const RESERVED_HOST_ENV_PREFIX = "BOOKCLERK_";
+
+/** Prefix of the host variables that carry `host_env` values. */
+export const HOST_ENV_PLUGIN_PREFIX = "BOOKCLERK_PLUGIN_";
+
+/**
+ * The host variable that carries `name` for plugin `pluginId`.
+ *
+ * @param pluginId - The manifest `id`.
+ * @param name - A `[capabilities.host_env].names` entry.
+ * @returns `BOOKCLERK_PLUGIN_<ID>_<NAME>` with the id upper-cased.
+ */
+export function hostEnvVariable(pluginId: string, name: string): string {
+  return `${HOST_ENV_PLUGIN_PREFIX}${pluginId.toUpperCase()}_${name}`;
+}
+
+/**
+ * True when `name` may be listed in `[capabilities.host_env]`.
+ *
+ * @param name - Variable name as written in `plugin.toml`.
+ * @returns Whether it is `[A-Z_][A-Z0-9_]*`, at most 64 bytes, and not under `BOOKCLERK_`.
+ */
+export function isValidHostEnvName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name.length <= MAX_HOST_ENV_NAME_LEN &&
+    /^[A-Z_][A-Z0-9_]*$/.test(name) &&
+    !name.startsWith(RESERVED_HOST_ENV_PREFIX)
+  );
+}
+
+/** Named folders a `host_files` path may start with. */
+export const HOST_PATH_ROOTS = [
+  "xdg-config",
+  "xdg-data",
+  "xdg-cache",
+  "xdg-documents",
+  "xdg-download",
+  "xdg-music",
+] as const;
+
+/** System folders on Linux and macOS no plugin may read (Flatpak's reserved paths, plus macOS's). */
+export const PROTECTED_UNIX_PATHS = [
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib32",
+  "/lib64",
+  "/libx32",
+  "/usr",
+  "/boot",
+  "/etc",
+  "/root",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/run",
+  "/var",
+  "/app",
+  "/efi",
+  "/System",
+  "/Library",
+  "/private",
+  "/cores",
+] as const;
+
+/** Folders inside {@link PROTECTED_UNIX_PATHS} that stay readable (removable media, immutable distributions' `/var` user data). */
+export const UNPROTECTED_UNIX_HOLES = [
+  "/run/media",
+  "/var/home",
+  "/var/mnt",
+  "/var/media",
+] as const;
+
+/** Folders on a Windows drive no plugin may read, compared without case. */
+export const PROTECTED_WINDOWS_PATHS = [
+  "Windows",
+  "Program Files",
+  "Program Files (x86)",
+  "ProgramData",
+  "System Volume Information",
+  "$Recycle.Bin",
+  "Recovery",
+] as const;
+
+/** Folders under the home folder no plugin may read: other programs' keys. */
+export const PROTECTED_HOME_PATHS = [
+  ".ssh",
+  ".gnupg",
+  ".pki",
+  ".password-store",
+  ".local/share/keyrings",
+  "Library/Keychains",
+] as const;
+
+/**
+ * Whether `parts` starts with the `/`-separated parts of `prefix`.
+ *
+ * @param parts - Path parts.
+ * @param prefix - A protected path, without its leading `/`.
+ * @param ignoreCase - Compare ASCII without case (Windows).
+ * @returns `true` when it does.
+ */
+function startsWithParts(parts: string[], prefix: string, ignoreCase: boolean): boolean {
+  const wanted = prefix.split("/");
+  return (
+    wanted.length <= parts.length &&
+    wanted.every((want, i) =>
+      ignoreCase ? want.toLowerCase() === (parts[i] ?? "").toLowerCase() : want === parts[i],
+    )
+  );
+}
+
+/**
+ * True when `path` may be listed in `[capabilities.host_files]`: `~/<path>`,
+ * one of {@link HOST_PATH_ROOTS} optionally followed by `/<path>`, `/<path>` or
+ * `C:/<path>`, with no empty, `.` or `..` part and no backslash, colon or
+ * control character, at most 200 bytes, and not naming a protected folder.
+ *
+ * @param path - Path as written in `plugin.toml`.
+ * @returns Whether a host may read it.
+ */
+export function isValidHostFilePath(path: string): boolean {
+  if (new TextEncoder().encode(path).length > MAX_HOST_FILE_PATH_LEN) return false;
+  let kind: "home" | "unix" | "drive" | "named";
+  let rest: string | undefined;
+  if (path.startsWith("~/")) {
+    kind = "home";
+    rest = path.slice(2);
+  } else if (path.startsWith("/")) {
+    kind = "unix";
+    rest = path.slice(1);
+  } else if (/^[A-Za-z]:\//.test(path)) {
+    kind = "drive";
+    rest = path.slice(3);
+  } else {
+    const slash = path.indexOf("/");
+    const word = slash < 0 ? path : path.slice(0, slash);
+    if (!(HOST_PATH_ROOTS as readonly string[]).includes(word)) return false;
+    kind = "named";
+    rest = slash < 0 ? undefined : path.slice(slash + 1);
+  }
+  const parts = rest === undefined ? [] : rest.split("/");
+  const partOk = (part: string): boolean =>
+    // eslint-disable-next-line no-control-regex
+    part !== "" && part !== "." && part !== ".." && !/[\\:\u0000-\u001f\u007f-\u009f]/.test(part);
+  if (!parts.every(partOk)) return false;
+  if (kind !== "named" && parts.length === 0) return false;
+  const inside = (list: readonly string[], ignoreCase = false): boolean =>
+    list.some((p) => startsWithParts(parts, p.replace(/^\//, ""), ignoreCase));
+  switch (kind) {
+    case "home":
+      return !inside(PROTECTED_HOME_PATHS);
+    case "unix":
+      return !(inside(PROTECTED_UNIX_PATHS) && !inside(UNPROTECTED_UNIX_HOLES));
+    case "drive":
+      return !inside(PROTECTED_WINDOWS_PATHS, true);
+    case "named":
+      return true;
+  }
+}
+
+/** What a valid `host_files` path looks like, for the error message. */
+const HOST_FILE_RULE =
+  "`~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` " +
+  "or `xdg-music` folder, `/<path>` or `C:/<path>`, with no empty, `.` or `..` part, at most " +
+  `${MAX_HOST_FILE_PATH_LEN} bytes, and not inside a protected system folder`;
+
+/**
+ * Validates one of `[capabilities.host_env]` / `[capabilities.host_files]`.
+ *
+ * @param src - The table, when present.
+ * @param table - `host_env` or `host_files`.
+ * @param key - The list key, `names` or `paths`.
+ * @param limit - Most entries the list may hold.
+ * @param valid - Predicate for one entry.
+ * @param rule - What a valid entry looks like, for the error message.
+ * @throws {Error} When the table is present and malformed.
+ */
+function validateHostList(
+  src: Record<string, unknown> | undefined,
+  table: string,
+  key: string,
+  limit: number,
+  valid: (entry: string) => boolean,
+  rule: string,
+): void {
+  if (src === undefined) return;
+  const field = `plugin.toml: capabilities.${table}`;
+  const unknown = Object.keys(src).filter((k) => k !== key && k !== "reason");
+  if (unknown.length > 0) {
+    throw new Error(`${field}: unknown field \`${unknown[0]}\` (expected ${key}, reason)`);
+  }
+  const entries = Array.isArray(src[key]) ? (src[key] as unknown[]) : [];
+  const noun = key === "names" ? "variables" : "paths";
+  if (entries.length === 0 || entries.length > limit) {
+    throw new Error(`${field}.${key} must list between 1 and ${limit} ${noun}`);
+  }
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (typeof entry !== "string" || !valid(entry)) {
+      throw new Error(`${field}.${key} entry \`${String(entry)}\` must be ${rule}`);
+    }
+    if (seen.has(entry)) throw new Error(`${field}.${key} lists \`${entry}\` more than once`);
+    seen.add(entry);
+  }
+  validateConsentReason(field, src.reason);
+}
+
+/**
+ * Validates `[capabilities.host_env]` and `[capabilities.host_files]` the way
+ * the host does.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When either table is present and malformed.
+ */
+function validateHostGrants(m: Manifest): void {
+  validateHostList(
+    m.capabilities?.host_env as Record<string, unknown> | undefined,
+    "host_env",
+    "names",
+    MAX_HOST_ENV_NAMES,
+    isValidHostEnvName,
+    `\`[A-Z_][A-Z0-9_]*\`, at most ${MAX_HOST_ENV_NAME_LEN} bytes, and not start with \`${RESERVED_HOST_ENV_PREFIX}\``,
+  );
+  validateHostList(
+    m.capabilities?.host_files as Record<string, unknown> | undefined,
+    "host_files",
+    "paths",
+    MAX_HOST_FILE_PATHS,
+    isValidHostFilePath,
+    HOST_FILE_RULE,
+  );
 }
 
 /**
@@ -2021,6 +2289,11 @@ function validateBindings(m: Manifest): void {
         "plugin.toml: [[databases]] binding `NETWORK` is reserved for the network grant",
       );
     }
+    if (name === "HOST_ENV" || name === "HOST_FILES") {
+      throw new Error(
+        `plugin.toml: [[databases]] binding \`${name}\` is reserved for the host grants`,
+      );
+    }
     if (bindings.has(name)) {
       throw new Error(`plugin.toml: [[databases]] binding \`${name}\` is duplicated`);
     }
@@ -2055,7 +2328,13 @@ function validateBindings(m: Manifest): void {
     if ((table === "kv_namespaces" || table === "queues.producers") && reserved.has(name)) {
       throw new Error(`plugin.toml: [${table}][${index}] binding collides with another binding`);
     }
-    if (name === "CONFIG" || name === "NETWORK" || bindings.has(name)) {
+    if (
+      name === "CONFIG" ||
+      name === "NETWORK" ||
+      name === "HOST_ENV" ||
+      name === "HOST_FILES" ||
+      bindings.has(name)
+    ) {
       throw new Error(`plugin.toml: [${table}][${index}] binding collides with another binding`);
     }
   }

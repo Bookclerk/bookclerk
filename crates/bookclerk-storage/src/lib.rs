@@ -34,15 +34,6 @@ mod local;
 #[cfg(feature = "watch")]
 mod local_watch;
 mod placement;
-#[cfg(feature = "s3")]
-mod s3;
-pub mod s3_events;
-#[cfg(feature = "s3")]
-pub mod s3_guest;
-#[cfg(all(feature = "s3", any(unix, windows)))]
-mod s3_http;
-#[cfg(feature = "s3")]
-mod s3_queue;
 /// [`StorageBackend`] trait plus object metadata and audio-key helpers.
 mod traits;
 /// Source-to-destination copy that stays within stream windows.
@@ -61,10 +52,6 @@ pub use intent::{
 };
 pub use local::LocalFsBackend;
 pub use placement::node_placement_id;
-#[cfg(feature = "s3")]
-pub use s3::{S3Backend, S3Credentials, S3Settings};
-#[cfg(feature = "s3")]
-pub use s3_queue::QueueUrl;
 pub use traits::{
     bookclerk_meta_sidecar_key, is_audio_key, ByteRange, ListPage, ObjectInfo, ObjectMeta,
     ObjectProbe, PutStreamResult, StorageBackend, AUDIO_EXTENSIONS,

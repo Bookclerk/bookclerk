@@ -10,7 +10,7 @@ import { test } from "node:test";
 import "./sdk.ts";
 
 const { EMPTY_SHA256, amzDate, canonicalQuery, objectPath, signRequest, uriEncode } =
-  await import("../src/sigv4.ts");
+  await import("@bookclerk/bucket-store/sigv4");
 
 /** The documentation's example key. */
 const CREDENTIALS = {

@@ -156,6 +156,119 @@ pub struct WorkDetail {
     pub series_position: Option<String>,
     /// Editions, by id; a show's episodes' editions included.
     pub editions: Vec<EditionDetail>,
+    /// The genre vocabulary concepts the work's labels resolve to, most
+    /// specific only (the page index adds their ancestors).
+    pub genres: Vec<WorkGenre>,
+    /// The genre labels each source gave, as stored: the work's own
+    /// metadata first, then each store listing that has any.
+    pub store_genres: Vec<StoreGenres>,
+}
+
+/// One genre vocabulary concept of a work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkGenre {
+    /// The concept's stable id, which the `genre` filter takes.
+    pub id: String,
+    /// The concept's name as shown.
+    pub label: String,
+    /// The vocabulary facet: `genre`, `audience`, `form` or `theme`.
+    pub facet: &'static str,
+}
+
+/// The genre labels one source gave a work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreGenres {
+    /// The storefront plugin of the listing; `None` for the work's own
+    /// metadata (a metadata source or a file's tags).
+    pub plugin_key: Option<String>,
+    /// Each label path, its pieces joined with `" > "`.
+    pub labels: Vec<String>,
+}
+
+/// The labels of one stored genre text, each path's pieces joined with
+/// `" > "`.
+///
+/// # Arguments
+///
+/// * `text` - A stored `categories` value.
+fn label_lines(text: &str) -> Vec<String> {
+    bookclerk_plugin_abi::genre_labels::genre_labels_from_text(text)
+        .into_iter()
+        .map(|label| {
+            label
+                .path
+                .iter()
+                .map(|piece| piece.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" > ")
+        })
+        .collect()
+}
+
+/// A work's genre concepts and per-source labels from its stored texts.
+///
+/// # Arguments
+///
+/// * `own` - The work's own `categories`.
+/// * `listings` - Each listing's plugin key and `categories`.
+///
+/// # Returns
+///
+/// The most specific concepts and the labels by source.
+fn work_genres(
+    own: Option<&str>,
+    listings: &[(String, Option<String>)],
+) -> (Vec<WorkGenre>, Vec<StoreGenres>) {
+    let mut store_genres: Vec<StoreGenres> = Vec::new();
+    let mut texts: Vec<&str> = Vec::new();
+    let sources = std::iter::once((None, own)).chain(
+        listings
+            .iter()
+            .map(|(key, text)| (Some(key), text.as_deref())),
+    );
+    for (plugin_key, text) in sources {
+        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        texts.push(text);
+        let labels = label_lines(text);
+        let known = store_genres
+            .iter()
+            .any(|g| g.plugin_key.as_ref() == plugin_key && g.labels == labels);
+        if !labels.is_empty() && !known {
+            store_genres.push(StoreGenres {
+                plugin_key: plugin_key.cloned(),
+                labels,
+            });
+        }
+    }
+    let labels: Vec<bookclerk_plugin_abi::GenreLabel> = texts
+        .iter()
+        .flat_map(|t| bookclerk_plugin_abi::genre_labels::genre_labels_from_text(t))
+        .collect();
+    let paths: Vec<Vec<bookclerk_genres::LabelPiece<'_>>> = labels
+        .iter()
+        .map(|label| {
+            label
+                .path
+                .iter()
+                .map(|piece| bookclerk_genres::LabelPiece {
+                    name: &piece.name,
+                    source_id: piece.source_id.as_deref(),
+                })
+                .collect()
+        })
+        .collect();
+    let genres = bookclerk_genres::Vocabulary::bundled()
+        .record_concepts(&paths)
+        .into_iter()
+        .map(|c| WorkGenre {
+            id: c.id.as_str().to_string(),
+            label: c.label.clone(),
+            facet: c.facet.as_str(),
+        })
+        .collect();
+    (genres, store_genres)
 }
 
 /// Reads a stored holding; `None` when its holder kind or entitlement is
@@ -275,6 +388,11 @@ impl LibraryStore {
         )
         .await?;
         let listing_ids: Vec<String> = listings.iter().map(|l| l.id.clone()).collect();
+        let listing_genres: Vec<(String, Option<String>)> = listings
+            .iter()
+            .map(|l| (l.plugin_key.clone(), l.categories.clone()))
+            .collect();
+        let (genres, store_genres) = work_genres(work.categories.as_deref(), &listing_genres);
         let mut holdings_by_listing: HashMap<String, Vec<ListingHolding>> = HashMap::new();
         for holding in find_chunked_paged::<holdings::Entity, _>(
             self,
@@ -372,6 +490,8 @@ impl LibraryStore {
             series,
             series_position,
             editions,
+            genres,
+            store_genres,
         }))
     }
 
@@ -523,6 +643,29 @@ impl LibraryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn genres_resolve_across_sources_and_keep_each_sources_labels() {
+        let listings = vec![
+            (
+                "audible".to_string(),
+                Some("Science Fiction & Fantasy > Fantasy > Epic".to_string()),
+            ),
+            ("libro".to_string(), Some("Fantasy; Audiobooks".to_string())),
+            ("chirp".to_string(), None),
+        ];
+        let (genres, store_genres) = work_genres(Some("Young Adult"), &listings);
+        let ids: Vec<&str> = genres.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["teen", "epic-fantasy"]);
+        assert_eq!(genres[0].facet, "audience");
+        assert_eq!(store_genres.len(), 3);
+        assert_eq!(store_genres[0].plugin_key, None);
+        assert_eq!(
+            store_genres[1].labels,
+            ["Science Fiction & Fantasy > Fantasy > Epic"]
+        );
+        assert_eq!(store_genres[2].labels, ["Fantasy", "Audiobooks"]);
+    }
 
     /// A stored holding row with the given holder columns.
     fn holding(

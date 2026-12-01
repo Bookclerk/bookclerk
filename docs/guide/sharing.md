@@ -52,6 +52,11 @@ only** books with that value or **hides** them:
 - With any "show only" rule, a book needs to match at least one of them.
 - A "hide" rule always wins.
 - Values match without case, so `kids` matches `Kids`.
+- A genre rule names one of Bookclerk's genres, such as *Children's* or
+  *Fantasy*, and covers the narrower genres under it. A store's own word
+  for a genre, such as `Kids`, means the genre Bookclerk files it under,
+  and a word that isn't on Bookclerk's list still matches the books a
+  store labels with it.
 - A scope holds up to 16 rules, fewer when their values are long.
 
 A scope can also **hide books marked explicit**: books a store (such as

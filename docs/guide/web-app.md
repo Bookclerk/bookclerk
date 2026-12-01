@@ -21,7 +21,12 @@ gives you.
   [how it fits your taste](discover.md#how-a-book-fits-your-taste). Filter by acquire
   status, format, or one author, series, genre, narrator, publisher,
   store, your own tags or your progress, and sort by title, author,
-  series, purchase date, date added or duration. Open a book to mark it
+  series, purchase date, date added or duration. Genres are Bookclerk's
+own list, so every store's books share one menu: the **Genre** filter
+lists genres, audiences (such as *Teen*), forms and themes, with each
+genre's narrower ones under it, and choosing one includes the narrower
+ones. A book's page shows its genres; **What the stores say** under them
+lists each store's own words. Open a book to mark it
   finished, rate it (overall, story and narration) and give it your own
   tags under **Your copy**; these are yours alone, even when you share a
   store account. Press **Play** on a book to listen to it; books you are

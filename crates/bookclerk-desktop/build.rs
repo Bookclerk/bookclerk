@@ -1,6 +1,6 @@
 //! Generates the Tauri context (`tauri.conf.json`, and the capability in
 //! `capabilities/` that allows the page its commands: `live`, `notify`,
-//! `player` and `player_events`) when the
+//! `pick_host_path`, `player` and `player_events`) when the
 //! `window` feature is on; does nothing otherwise.
 
 fn main() {
@@ -13,6 +13,7 @@ fn main() {
             tauri_build::AppManifest::new().commands(&[
                 "live",
                 "notify",
+                "pick_host_path",
                 "player",
                 "player_events",
             ]),

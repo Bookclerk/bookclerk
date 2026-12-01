@@ -30,6 +30,7 @@ window = [
     "dep:tauri",
     "dep:tauri-build",
     "dep:notify-rust",
+    "dep:tauri-plugin-dialog",
 ]
 
 [dependencies]
@@ -54,6 +55,10 @@ tauri = { version = "2.12.5", default-features = false, features = ["wry", "comm
 # Windows. Held on 4.18, the last line on the zbus 5 that the media
 # controls already bring, so the window carries one D-Bus stack.
 notify-rust = { version = "~4.18.0", optional = true }
+# The system's own file and folder picker, which the consent form opens to
+# point a plugin's requested host file somewhere else (GTK 3 on Linux, the
+# same toolkit the webview already brings).
+tauri-plugin-dialog = { version = "2.8.4", optional = true }
 
 [build-dependencies]
 tauri-build = { version = "2.5", default-features = false, optional = true , features = [] }

@@ -8,6 +8,8 @@ import type {
   PluginSettingDestination,
   PluginSettingDestinationApproval,
 } from "@/lib/api";
+import { HOST_FILE_TOKEN_PREFIX, bindingLabel, hostValueReasons } from "@/lib/hostGrants";
+import { hostPathPicker, pickHostPath, type HostPathKind } from "@/lib/hostPathPicker";
 import { domainLabel, fetchHostsSummary } from "@/lib/networkGrant";
 import { cn } from "@/lib/utils";
 
@@ -19,6 +21,8 @@ export type PluginConsentGrantDraft = {
   allowUndeclaredPublicRedirects?: boolean;
   ownUserAgentHosts?: string[];
   bindings: string[];
+  /** Where the operator points requested host files instead, by manifest path. */
+  hostFileTargets?: Record<string, string>;
   compatibilityFlags: string[];
   cpuMs?: number;
   subrequests?: number;
@@ -348,6 +352,68 @@ function SettingDestinationsGrant({
 }
 
 /**
+ * Where one requested host file is read from: the manifest path unless the
+ * operator points it elsewhere. The plugin never sees the target.
+ *
+ * @param props.path - The path the manifest asks for.
+ * @param props.value - The operator's target, or empty for the manifest path.
+ * @param props.disabled - Whether the form is busy.
+ * @param props.onChange - Takes a new target (empty to read the manifest path).
+ * @param props.onPick - Opens the system's picker, in the desktop window only.
+ */
+function HostFileTarget({
+  path,
+  value,
+  disabled,
+  onChange,
+  onPick,
+}: {
+  path: string;
+  value: string;
+  disabled: boolean;
+  onChange: (target: string) => void;
+  onPick?: (kind: HostPathKind) => void | Promise<void>;
+}) {
+  return (
+    <div className="ml-6 mt-1.5 space-y-1">
+      <label className="block text-xs text-ink/70">
+        Read from (the plugin still sees {path})
+        <Input
+          className="mt-1 font-mono text-xs"
+          value={value}
+          placeholder={path}
+          disabled={disabled}
+          spellCheck={false}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      </label>
+      {onPick ? (
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            className="px-2 py-1 text-xs"
+            disabled={disabled}
+            onClick={() => void onPick("file")}
+          >
+            Choose file…
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            className="px-2 py-1 text-xs"
+            disabled={disabled}
+            onClick={() => void onPick("folder")}
+          >
+            Choose folder…
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * Branded plugin consent dialog in an OAuth-style grant review layout.
  *
  * Default view lists clear permission summaries. Each section expands for
@@ -393,6 +459,8 @@ export function PluginConsentDialog({
   const [allowUndeclaredPublicRedirects, setAllowUndeclaredPublicRedirects] = useState(false);
   const [ownUserAgentHosts, setOwnUserAgentHosts] = useState<string[]>([]);
   const [bindings, setBindings] = useState<string[]>([]);
+  const [hostFileTargets, setHostFileTargets] = useState<Record<string, string>>({});
+  const picker = useMemo(() => hostPathPicker(), []);
   const [compatibilityFlags, setCompatibilityFlags] = useState<string[]>([]);
   const [flagDraft, setFlagDraft] = useState("");
   const [cpuMs, setCpuMs] = useState("");
@@ -438,6 +506,7 @@ export function PluginConsentDialog({
       ),
     );
     setBindings(initialList(request.bindings, existing?.bindings));
+    setHostFileTargets({ ...(existing?.hostFileTargets ?? {}) });
     setCompatibilityFlags(initialList(request.compatibilityFlags, existing?.compatibilityFlags));
     setCpuMs(String(existing?.cpuMs ?? request.cpuMs ?? limits.cpu_ms ?? ""));
     setSubrequests(
@@ -1002,14 +1071,47 @@ export function PluginConsentDialog({
                         {checked ? (
                           <Check className="h-3.5 w-3.5 text-teal-text" aria-hidden />
                         ) : null}
-                        <span>{binding}</span>
+                        <BindingName token={binding} pluginId={request.pluginId} />
                         {!requested ? <span className="text-xs text-ink/70">extra</span> : null}
                       </span>
                     </label>
+                    {checked && binding.startsWith(HOST_FILE_TOKEN_PREFIX) ? (
+                      <HostFileTarget
+                        path={binding.slice(HOST_FILE_TOKEN_PREFIX.length)}
+                        value={hostFileTargets[binding.slice(HOST_FILE_TOKEN_PREFIX.length)] ?? ""}
+                        disabled={busy}
+                        onChange={(target) =>
+                          setHostFileTargets((current) => ({
+                            ...current,
+                            [binding.slice(HOST_FILE_TOKEN_PREFIX.length)]: target,
+                          }))
+                        }
+                        onPick={
+                          picker
+                            ? async (kind) => {
+                                const picked = await pickHostPath(picker, kind);
+                                if (picked !== null) {
+                                  setHostFileTargets((current) => ({
+                                    ...current,
+                                    [binding.slice(HOST_FILE_TOKEN_PREFIX.length)]: picked,
+                                  }));
+                                }
+                              }
+                            : undefined
+                        }
+                      />
+                    ) : null}
                   </li>
                 );
               })}
             </ul>
+            {hostValueReasons(request.bindings, request.hostEnvReason, request.hostFilesReason).map(
+              (line) => (
+                <p key={line} className="text-xs text-ink/70">
+                  Plugin&apos;s reason. {line}
+                </p>
+              ),
+            )}
           </ConsentSection>
 
           <ConsentSection
@@ -1222,6 +1324,11 @@ export function PluginConsentDialog({
                   networkMode === "deny" ? false : allowUndeclaredPublicRedirects,
                 ownUserAgentHosts: networkMode === "deny" ? [] : ownUserAgentHosts,
                 bindings,
+                hostFileTargets: Object.fromEntries(
+                  Object.entries(hostFileTargets).filter(([path]) =>
+                    bindings.includes(`${HOST_FILE_TOKEN_PREFIX}${path}`),
+                  ),
+                ),
                 compatibilityFlags: isWorkerd ? compatibilityFlags : [],
                 cpuMs: isWorkerd ? parsePositiveInt(cpuMs, limits.max_cpu_ms) : undefined,
                 subrequests: isWorkerd
@@ -1249,5 +1356,19 @@ export function PluginConsentDialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * One binding token as the consent form names it: the token itself, or for
+ * a host value, what the host reads and from where.
+ */
+function BindingName({ token, pluginId }: { token: string; pluginId?: string }) {
+  const { label, detail } = bindingLabel(token, pluginId);
+  return (
+    <span>
+      {label}
+      {detail ? <span className="ml-1.5 font-mono text-[12px] text-ink/80">{detail}</span> : null}
+    </span>
   );
 }

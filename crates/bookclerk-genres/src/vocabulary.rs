@@ -838,6 +838,23 @@ mod tests {
     }
 
     #[test]
+    fn bundled_labels_are_in_title_case() {
+        const SMALL: [&str; 11] = [
+            "a", "an", "and", "for", "in", "of", "on", "or", "the", "to", "with",
+        ];
+        for concept in Vocabulary::bundled().concepts() {
+            for (i, word) in concept.label.split(' ').enumerate() {
+                let small = i > 0 && SMALL.contains(&word);
+                for part in word.split('-') {
+                    let first = part.chars().find(|c| c.is_alphanumeric());
+                    let lower = first.is_some_and(char::is_lowercase);
+                    assert_eq!(lower, small, "{:?} is not in Title Case", concept.label);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_bisac_pair_points_at_a_known_thema_code() {
         let vocabulary = Vocabulary::bundled();
         for (bisac, codes) in &vocabulary.bisac {

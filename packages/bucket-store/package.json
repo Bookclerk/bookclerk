@@ -1,0 +1,25 @@
+{
+  "name": "@bookclerk/bucket-store",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Build-time S3 bucket library for Bookclerk's R2 and S3 destination plugins: the SigV4 signer, the object store and the S3 XML readers",
+  "type": "module",
+  "exports": {
+    "./body": "./src/body.ts",
+    "./hash": "./src/hash.ts",
+    "./s3-xml": "./src/s3-xml.ts",
+    "./sigv4": "./src/sigv4.ts",
+    "./store": "./src/store.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "devDependencies": {
+    "@bookclerk/plugin-sdk": "file:../plugin-sdk"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "license": "AGPL-3.0-or-later"
+}

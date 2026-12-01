@@ -96,7 +96,11 @@ said and an administrator can fix a match.
 
 - One splitter and one matcher replace the per-crate string handling, and
   every store feeds the same filters.
-- Until the library stores matched concepts, the host keeps each record's
+- The library index matches at refresh time: a work's facet rows carry
+  concept ids with their ancestors, the work detail returns its concepts
+  and each source's labels, and the stored claims tables, administrator
+  overrides and store-search pushdown follow in later changes. Until
+  those tables exist, the host keeps each record's
   labels as text, each path's pieces joined with `" > "` and paths with
   `"; "`, so ladders survive and can be read back. Piece names are
   HTML-entity decoded before separators inside them are neutralized, and

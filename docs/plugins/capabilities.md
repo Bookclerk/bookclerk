@@ -313,6 +313,109 @@ network reach: the plugin only reads requests the host already checked
 and stored, for its own instance and rows. The consent token is
 `webhooks`.
 
+### Values from the host
+
+A plugin may ask to read two kinds of value from the computer it runs on.
+It never gets an environment variable or a file handle: the host reads
+the values itself and hands them over as read-only bindings.
+
+```toml
+[capabilities.host_env]
+names = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE"]
+reason = "The AWS credential chain, when no keys are saved in Settings."
+
+[capabilities.host_files]
+paths = ["~/.aws"]
+reason = "Shared AWS credentials and profiles."
+```
+
+- **`host_env`** lists 1 to 32 exact names (`[A-Z_][A-Z0-9_]*`, at most
+  64 bytes, never starting with `BOOKCLERK_`). The host reads name `N`
+  only from `BOOKCLERK_PLUGIN_<ID>_N`, where `<ID>` is the manifest `id`
+  in upper case, so the operator sets each value explicitly for that
+  plugin. `AWS_PROFILE` for the `s3` plugin comes from
+  `BOOKCLERK_PLUGIN_S3_AWS_PROFILE`. Nothing outside that prefix reaches
+  a plugin. The plugin reads the values as
+  [`env.HOST_ENV`](abi.md#host-values-envhost_env-and-envhost_files), by
+  the short name; a name whose variable is unset is absent.
+- **`host_files`** lists 1 to 8 paths, written the same way on every
+  operating system (at most 200 bytes; parts separated by `/`, none
+  empty, `.` or `..`, and no backslash or colon in a part):
+
+  | Form | Where it points |
+  | --- | --- |
+  | `~/<path>` | Under the home folder of the user the host runs as |
+  | `xdg-config[/<path>]` | Per-user settings: `$XDG_CONFIG_HOME` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows |
+  | `xdg-data[/<path>]` | Per-user data: `$XDG_DATA_HOME`, `~/Library/Application Support`, `%APPDATA%` |
+  | `xdg-cache[/<path>]` | Per-user caches: `$XDG_CACHE_HOME`, `~/Library/Caches`, `%LOCALAPPDATA%` |
+  | `xdg-documents`, `xdg-download`, `xdg-music` `[/<path>]` | The user's documents, downloads and music folders |
+  | `/<path>` | An absolute path on Linux or macOS, such as a mounted drive (`/mnt/books/key`) |
+  | `C:/<path>` (any drive letter) | An absolute path on Windows (`D:/Books/key`) |
+
+  A path for another operating system is simply not read there. A file is
+  read as itself. A folder contributes the regular UTF-8 files directly
+  inside it, not its subfolders. The plugin reads the contents as
+  [`env.HOST_FILES`](abi.md#host-values-envhost_env-and-envhost_files),
+  keyed by the path as the manifest writes it (`~/.aws/credentials`).
+- **Protected folders stay out of reach** on every operating system,
+  whatever the operator approves:
+  - system folders: on Linux and macOS `/bin`, `/sbin`, `/lib*`, `/usr`,
+    `/boot`, `/etc`, `/root`, `/proc`, `/sys`, `/dev`, `/run`, `/var`,
+    `/app`, `/efi`, `/System`, `/Library`, `/private` and `/cores`
+    (except removable media under `/run/media` and the user data an
+    immutable distribution keeps under `/var/home`, `/var/mnt` and
+    `/var/media`); on Windows `Windows`, `Program Files`,
+    `Program Files (x86)`, `ProgramData`, `System Volume Information`,
+    `$Recycle.Bin` and `Recovery` on any drive;
+  - other programs' keys in the home folder: `~/.ssh`, `~/.gnupg`,
+    `~/.pki`, `~/.password-store`, `~/.local/share/keyrings` and
+    `~/Library/Keychains`;
+  - Bookclerk's own state in the files directory: `master.key`,
+    `operator.token`, the database and its sidecars, `node-identity.json`,
+    `config.toml`, `plugin-grants.json`, `plugin-databases`, `plugins`,
+    `plugin-state`, the Widevine device files (`widevine.wvd`, `cdm`), the
+    search index, `library-work`, `uploads`, `avatars`, `backups`,
+    `stage-journal` and `logs`, and the configuration file, database,
+    search index and log folder wherever the configuration actually keeps
+    them.
+
+  A manifest naming one is refused when it is checked or installed. The
+  host checks again on every read, after following symlinks, so a link
+  inside an approved folder that points at a protected one is skipped.
+  The same list guards the local destination's output root, which also
+  may not hold a protected folder (so it can't be `/`, a drive's root,
+  the home folder or the files directory itself).
+- Both are **read-only**. There is no way for a manifest to ask for
+  write access, and the host never writes these paths.
+- Each table needs a one-line reason of at most 300 characters. The
+  consent form shows every name with the variable it comes from, every
+  path, and the reasons. The operator approves or clears each one. The
+  consent tokens are `host_env:<NAME>` and `host_file:<path>`.
+- The operator may **point a requested path elsewhere**: under each
+  approved path the consent form has a "Read from" field for an absolute
+  path on the host, and the desktop window adds "Choose file…" and
+  "Choose folder…" buttons that open the system's own picker. The plugin
+  still reads the value under the path its manifest wrote and never sees
+  where it came from. A target inside a protected folder is refused when
+  approved and skipped on every read. The field takes `/…` on Linux and
+  macOS and `C:\…` or `C:/…` on Windows, with no `.` or `..` parts.
+  Leaving the field empty reads the manifest's path.
+- The host reads the values again each time it opens the plugin. A
+  changed value (a rotated key in a granted file) reopens the plugin with
+  the new one, and a revoked grant removes it.
+- Values are registered for log redaction: every `HOST_ENV` value, and in
+  a granted file the whole file, every `key = value` value, every other
+  line that is not a section or a comment, and every JSON string, each
+  when it is 16 characters or more.
+- Limits: a value over 8 KiB, a file over 16 KiB, files past 32 KiB in
+  total or past 64 entries are left out, and are never read. A folder
+  with more than 1,024 entries is not read at all.
+
+> [!NOTE]
+> Values come from the computer that runs the plugin. A plugin deployed on
+> several nodes reads each node's own variables and files, the way an
+> instance role differs per machine.
+
 ### What a manifest can't ask for
 
 > [!IMPORTANT]
@@ -320,6 +423,8 @@ and stored, for its own instance and rows. The consent token is
 > allowlist can't be widened from a manifest**. A manifest ships with the
 > plugin it describes, so anything it can ask for, a hostile plugin can
 > ask for too. Consent and review are the operator's controls.
+> [Values from the host](#values-from-the-host) don't widen it either:
+> the host reads them and the guest gets only their contents.
 
 Guest file system access stays the install folder (read-only) plus the
 host-managed `plugin-state/<PluginKey fs-id>/data` and
@@ -328,8 +433,9 @@ host-managed `plugin-state/<PluginKey fs-id>/data` and
 Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, `[[kv_namespaces]]`,
 `[[databases]]`), every `[[events.producers]]` type, every
-`[triggers] crons` schedule (`cron:<schedule>`) and every model task under
-`[ai].calls` (`ai:<task>`). There is no separate method list.
+`[triggers] crons` schedule (`cron:<schedule>`), every model task under
+`[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
+`host_file:<path>`). There is no separate method list.
 
 ### Plugins that can message people
 

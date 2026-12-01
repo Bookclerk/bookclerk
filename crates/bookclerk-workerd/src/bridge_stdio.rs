@@ -194,6 +194,9 @@ impl WorkerdRoot {
             notify_token: None,
             origin_token: None,
             ai_token: None,
+            // Host values, like secrets, go only to the native guest.
+            host_env: BTreeMap::new(),
+            host_files: BTreeMap::new(),
         };
         let requested = self.manifest_families();
         let reply: OpenReply = call(
@@ -480,6 +483,8 @@ impl WorkerdRoot {
             notify_token,
             origin_token,
             ai_token,
+            host_env: bindings.host_env,
+            host_files: bindings.host_files,
         };
         let ctx_json = context_header(&ctx)?;
         let grants = Rc::new(OpenGrants {
@@ -726,6 +731,14 @@ struct BridgeContext {
     /// `[ai].calls` and the operator approved it.
     #[serde(skip_serializing_if = "Option::is_none")]
     ai_token: Option<String>,
+    /// `HOST_ENV`: approved host variables by short name, which the adapter
+    /// hands the author as `env.HOST_ENV`; omitted when empty.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    host_env: bookclerk_plugin_abi::HostValues,
+    /// `HOST_FILES`: approved host file contents by manifest path, which the
+    /// adapter hands the author as `env.HOST_FILES`; omitted when empty.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    host_files: bookclerk_plugin_abi::HostValues,
 }
 
 /// `JobRunner.job` context: the durable job id on top of the open context.
@@ -1190,6 +1203,8 @@ mod tests {
             notify_token: None,
             origin_token: Some("otok".into()),
             ai_token: None,
+            host_env: BTreeMap::from([("AWS_PROFILE".to_string(), "prod".to_string())]),
+            host_files: BTreeMap::new(),
         };
         let json = context_header(&JobBridgeContext {
             job_id: &base.invocation.id,
@@ -1208,5 +1223,7 @@ mod tests {
         assert_eq!(v["webhooksToken"], "wtok");
         assert!(v.get("config").is_some());
         assert_eq!(v["network"]["outbound"], false, "{v}");
+        assert_eq!(v["hostEnv"]["AWS_PROFILE"], "prod");
+        assert!(v.get("hostFiles").is_none(), "empty maps are omitted: {v}");
     }
 }

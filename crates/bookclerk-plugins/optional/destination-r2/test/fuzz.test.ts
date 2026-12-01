@@ -34,7 +34,7 @@ import { test } from "node:test";
 
 import "./sdk.ts";
 
-const xmlReaders = await import("../src/s3-xml.ts");
+const xmlReaders = await import("@bookclerk/bucket-store/s3-xml");
 const {
   MAX_ERROR_TEXT_CHARS,
   MAX_KEY_BYTES,
@@ -73,7 +73,7 @@ const {
   parseMintedToken,
 } = api;
 
-const store = await import("../src/store.ts");
+const store = await import("@bookclerk/bucket-store/store");
 const { parseSidecar } = store;
 
 /** The ETags the `sidecar` target's byte 0 picks from. */

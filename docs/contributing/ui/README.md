@@ -87,10 +87,13 @@ network can reach this host's web API.
   return (to `http://localhost/join/callback` or
   `http://localhost/clerk/callback`) is handed to the app scheme. Navigation
   anywhere else is refused.
-- The page may call four Tauri commands: `live`, which takes nothing from
+- The page may call five Tauri commands: `live`, which takes nothing from
   the page but its channel, `notify`, which posts one system notification
-  for a new inbox entry (below), and `player` and `player_events` for the
-  window's own audio player (below). The capability in
+  for a new inbox entry (below), `pick_host_path`, which opens the
+  system's own file or folder picker (`tauri-plugin-dialog`, called from
+  Rust only) for the plugin consent form's "Read from" field and returns
+  the chosen path (`ui/src/lib/hostPathPicker.ts`), and `player` and
+  `player_events` for the window's own audio player (below). The capability in
   `crates/bookclerk-desktop/capabilities/main.json` allows them for the
   main window's own pages only, so the library's sign-in pages, which are
   remote, can't call them, and each command checks the calling webview and

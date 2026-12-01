@@ -46,6 +46,8 @@ import {
   facetQuery,
   metaSearchQuery,
   readFacetValues,
+  facetOptionGroups,
+  type FacetOption,
   readWorks,
 } from "@/lib/libraryWorks";
 import { canChangeBranchSharing, windowEntryIsYours, windowLibraries } from "@/lib/join";
@@ -155,7 +157,7 @@ export function LibraryPage({
   const [facetReads, setFacetReads] = useState(0);
   const [facetMenu, setFacetMenu] = useState<{
     facet: WorkFacet;
-    values: { value: string; label: string }[];
+    values: FacetOption[];
   } | null>(null);
   const [selected, setSelected] = useState<WorkSummary | null>(null);
   // The detail read for an opened work, with the id it was read for.
@@ -645,11 +647,20 @@ export function LibraryPage({
                   disabled={facetValues === null}
                 >
                   <option value="">{facetValues === null ? "Loading…" : "Any"}</option>
-                  {(facetValues ?? []).map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
+                  {facetOptionGroups(facetValues ?? []).map(({ group, options }) => {
+                    const items = options.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ));
+                    return group ? (
+                      <optgroup key={group} label={group}>
+                        {items}
+                      </optgroup>
+                    ) : (
+                      items
+                    );
+                  })}
                 </select>
               ) : null}
               <select
@@ -807,14 +818,15 @@ export function LibraryPage({
               ) : null}
             </>
           }
-          onMetaSearch={(kind: TitleMetaSearchKind, value: string) => {
+          onMetaSearch={(kind: TitleMetaSearchKind, value: string, conceptId?: string) => {
             setSelected(null);
             setLoadedDetail(null);
             if (kind === "genres") {
               // Genres are not in the search index: filter by the genre.
               setQ("");
               setFacet("genre");
-              setFacetValue(value);
+              // The menu's values are concept ids; a raw label still filters.
+              setFacetValue(conceptId ?? value);
             } else {
               // A field query (`author:"…"`) is read by its words.
               setSearchMode("words");

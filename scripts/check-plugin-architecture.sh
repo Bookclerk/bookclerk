@@ -226,15 +226,12 @@ else
 fi
 
 # A deployed instance's network host (S3 `endpoint`, Audiobookshelf
-# `base_url`) is granted from the instance document the spawn resolved, never
-# read back from config.toml or keyed on a display alias.
-if grep -A12 'fn overlay_deployed_endpoint' crates/bookclerk-plugin-host/src/consent.rs \
-    | grep -q 'overlay_http_url' \
-  && ! grep -A12 'fn overlay_deployed_endpoint' crates/bookclerk-plugin-host/src/consent.rs \
-    | grep -q 'config\.'; then
-  ok "deployed endpoint overlay grants the instance document's host only"
+# `base_url`) is approved through a `network = "fetch"` setting on the
+# consent form, never granted behind the operator's back by a host overlay.
+if grep -q 'fn overlay_deployed_endpoint\|deployed_endpoint' crates/bookclerk-plugin-host/src/consent.rs; then
+  fail "a host overlay grants a deployed instance's endpoint; approve it as a network setting instead"
 else
-  fail "deployed endpoint overlay reads config.toml or an alias instead of the instance document"
+  ok "deployed endpoints are approved as network settings, not host overlays"
 fi
 
 if grep -q 'fn overlay_s3_endpoint\|fn overlay_audiobookshelf_url' crates/bookclerk-plugin-host/src/consent.rs; then

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pick-host-path"
+description = "Enables the pick_host_path command without any pre-configured scope."
+commands.allow = ["pick_host_path"]
+
+[[permission]]
+identifier = "deny-pick-host-path"
+description = "Denies the pick_host_path command without any pre-configured scope."
+commands.deny = ["pick_host_path"]

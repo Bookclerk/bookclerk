@@ -345,8 +345,9 @@ Store credentials and other runtime secrets are stored in the
 - store credentials for Audible, Libro.fm, Chirp and GraphicAudio;
 - Widevine CDMs;
 - S3 destination keys, which are `secret` settings of the `s3` plugin
-  instance. With none set, the guest falls back to the AWS SDK default
-  provider chain.
+  instance. With none set, the guest uses the AWS credentials the operator
+  shares with it (see
+  [Credentials](output.md#credentials)).
 - R2 destination keys and its queue API token, which are `secret`
   settings of the `r2` plugin instance.
 - The B2 destination's application key, which is a pair of `secret`
@@ -1043,7 +1044,10 @@ library holds as works, expressions and editions:
   [Library index](../internals/jobs.md#library-index).
 - `library_work_facets`: the page index's filter values, one row per
   author, narrator, series, genre, publisher, source or library tag a
-  held top-level work has, keyed by the lower-cased value. Written with the work's
+  held top-level work has, keyed by the lower-cased value (a genre by its
+  vocabulary concept id, ancestors included), plus each source genre label
+  as written under `genre_label`, which patron scopes and genre filters
+  for a store's word (not a concept id or name) match beside the concepts. Written with the work's
   `library_work_rows` row and fenced by its refresh stamp; an unheld work
   has none. A refresh's facets can span several batches, so the row's
   `facets_ready` is 0 until the last of them is written, and a patron

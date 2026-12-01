@@ -35,10 +35,6 @@ pub(crate) const MULTIPART_PART_SIZE: usize = 8 * 1024 * 1024;
 /// S3's part count limit for one multipart upload.
 pub(crate) const S3_MAX_PARTS: i32 = 10_000;
 
-/// AWS `CopyObject` inclusive ceiling. Larger copies use `UploadPartCopy`.
-#[cfg(any(feature = "s3", test))]
-pub const COPY_OBJECT_MAX_BYTES: u64 = 5 * 1024 * 1024 * 1024;
-
 /// How a ranged read is applied after rejecting ambiguous internal lengths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadSpan {
@@ -259,13 +255,6 @@ pub fn clamp_page_limit(limit: u32) -> usize {
     requested.clamp(1, MAX_LIST_PAGE) as usize
 }
 
-/// True when a single `CopyObject` is within the AWS 5 GiB ceiling.
-#[cfg(any(feature = "s3", test))]
-#[must_use]
-pub fn copy_uses_single_request(size: u64) -> bool {
-    size <= COPY_OBJECT_MAX_BYTES
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,13 +334,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, StorageError::InvalidKey(_)));
-    }
-
-    #[test]
-    fn copy_boundary_is_five_gib() {
-        assert!(copy_uses_single_request(COPY_OBJECT_MAX_BYTES));
-        assert!(!copy_uses_single_request(COPY_OBJECT_MAX_BYTES + 1));
-        assert!(copy_uses_single_request(0));
     }
 
     #[test]

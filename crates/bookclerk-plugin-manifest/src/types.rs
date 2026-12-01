@@ -845,6 +845,12 @@ pub struct BindingCapabilities {
     pub webhooks: bool,
     /// Named plugin-owned database bindings (`[[databases]] binding = "DB"`).
     pub databases: Vec<String>,
+    /// Host environment variables requested by `[capabilities.host_env]`,
+    /// in declaration order.
+    pub host_env: Vec<String>,
+    /// Host file paths requested by `[capabilities.host_files]`, in
+    /// declaration order.
+    pub host_files: Vec<String>,
 }
 
 /// One `[[databases]]` row — an isolated plugin-owned database binding.
@@ -1057,6 +1063,132 @@ impl TriggersManifest {
 pub struct CapabilitiesManifest {
     /// Network mode and optional workerd domain allowlist.
     pub network: NetworkCapabilities,
+    /// Host environment variables the plugin asks to read
+    /// (`[capabilities.host_env]`), delivered as [`HOST_ENV_BINDING`] once
+    /// the operator approves them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_env: Option<HostEnvCapability>,
+    /// Host files or folders the plugin asks to read
+    /// (`[capabilities.host_files]`), delivered as [`HOST_FILES_BINDING`]
+    /// once the operator approves them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_files: Option<HostFilesCapability>,
+}
+
+/// Binding name of the approved host environment variables on `env`.
+pub const HOST_ENV_BINDING: &str = "HOST_ENV";
+
+/// Binding name of the approved host files on `env`.
+pub const HOST_FILES_BINDING: &str = "HOST_FILES";
+
+/// Most variables one [`HostEnvCapability`] may list.
+pub const MAX_HOST_ENV_NAMES: usize = 32;
+
+/// Longest variable name a [`HostEnvCapability`] may list, in bytes.
+pub const MAX_HOST_ENV_NAME_LEN: usize = 64;
+
+/// Most paths one [`HostFilesCapability`] may list.
+pub const MAX_HOST_FILE_PATHS: usize = 8;
+
+/// Longest path a [`HostFilesCapability`] may list, in bytes.
+pub const MAX_HOST_FILE_PATH_LEN: usize = 200;
+
+/// Variable-name prefix a plugin may never ask for: the host's own settings
+/// and secrets (operator token, `master.key` password) live under it.
+pub const RESERVED_HOST_ENV_PREFIX: &str = "BOOKCLERK_";
+
+/// Prefix of every host environment variable a plugin can be given:
+/// `BOOKCLERK_PLUGIN_<ID>_<NAME>`, see [`host_env_variable`].
+pub const HOST_ENV_PLUGIN_PREFIX: &str = "BOOKCLERK_PLUGIN_";
+
+/// The host environment variable that carries `name` for plugin `plugin_id`:
+/// `BOOKCLERK_PLUGIN_<ID>_<NAME>`, with the id upper-cased.
+///
+/// # Arguments
+///
+/// * `plugin_id` - The manifest `id` (`[a-z0-9_]{2,32}`).
+/// * `name` - A [`HostEnvCapability::names`] entry.
+///
+/// # Returns
+///
+/// The variable the operator sets, such as
+/// `BOOKCLERK_PLUGIN_S3_AWS_ACCESS_KEY_ID`.
+#[must_use]
+pub fn host_env_variable(plugin_id: &str, name: &str) -> String {
+    format!(
+        "{HOST_ENV_PLUGIN_PREFIX}{}_{name}",
+        plugin_id.to_ascii_uppercase()
+    )
+}
+
+/// `[capabilities.host_env]`: values the operator sets in the host's
+/// environment for this plugin, such as the AWS SDK's `AWS_ACCESS_KEY_ID`.
+///
+/// The host reads only its own prefix: name `N` of plugin `id` comes from
+/// `BOOKCLERK_PLUGIN_<ID>_N` ([`host_env_variable`]), never from `N` itself,
+/// so nothing outside that prefix reaches a plugin. The consent form shows
+/// every name, the variable it comes from and the reason; the operator
+/// approves or clears each one. Approved variables that are set reach the
+/// guest under the short name as the read-only [`HOST_ENV_BINDING`] binding
+/// (never as process environment), and their values are registered for log
+/// redaction.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HostEnvCapability {
+    /// Exact variable names, `[A-Z_][A-Z0-9_]*`, between 1 and
+    /// [`MAX_HOST_ENV_NAMES`] unique entries of at most
+    /// [`MAX_HOST_ENV_NAME_LEN`] bytes, none under
+    /// [`RESERVED_HOST_ENV_PREFIX`].
+    pub names: Vec<String>,
+    /// One sentence for the operator on what the plugin reads them for.
+    /// Non-empty, at most [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters, no
+    /// control characters.
+    pub reason: String,
+}
+
+/// `[capabilities.host_files]`: files or folders on the host that a plugin
+/// asks to read, such as `~/.aws` or `xdg-config/rclone`.
+///
+/// The consent form shows every path and the reason; the operator approves
+/// or clears each one. The host reads approved paths itself when it opens
+/// the guest and hands the contents over as the read-only
+/// [`HOST_FILES_BINDING`] binding; the guest never gets a file handle.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HostFilesCapability {
+    /// Paths in one of the [`crate::HostPath`] forms, none inside a
+    /// protected folder; between 1 and [`MAX_HOST_FILE_PATHS`] unique
+    /// entries of at most [`MAX_HOST_FILE_PATH_LEN`] bytes. A folder
+    /// grants the regular files directly inside it, not its subfolders.
+    pub paths: Vec<String>,
+    /// One sentence for the operator on what the plugin reads them for.
+    /// Non-empty, at most [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters, no
+    /// control characters.
+    pub reason: String,
+}
+
+/// True when `name` is a variable name a plugin may ask to read: the
+/// `[A-Z_][A-Z0-9_]*` grammar, at most [`MAX_HOST_ENV_NAME_LEN`] bytes, and
+/// not under [`RESERVED_HOST_ENV_PREFIX`].
+#[must_use]
+pub fn is_valid_host_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_HOST_ENV_NAME_LEN
+        && name.starts_with(|c: char| c == '_' || c.is_ascii_uppercase())
+        && name
+            .chars()
+            .all(|c| c == '_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+        && !name.starts_with(RESERVED_HOST_ENV_PREFIX)
+}
+
+/// True when `path` is a host file path a plugin may ask to read: one of
+/// the [`crate::HostPath`] forms (`~/<path>`, an `xdg-*` folder, `/<path>`
+/// or `C:/<path>`), at most [`MAX_HOST_FILE_PATH_LEN`] bytes, and not
+/// naming a protected folder ([`crate::HostPath::is_protected`]).
+#[must_use]
+pub fn is_valid_host_file_path(path: &str) -> bool {
+    path.len() <= MAX_HOST_FILE_PATH_LEN
+        && crate::HostPath::parse(path).is_some_and(|parsed| !parsed.is_protected())
 }
 
 /// One `[[events.consumers]]` row — a durable domain-event trigger for the
@@ -1915,6 +2047,18 @@ impl PluginManifest {
             sockets: self.sockets.is_some(),
             webhooks: !self.webhooks.is_empty(),
             databases: self.databases.iter().map(|d| d.binding.clone()).collect(),
+            host_env: self
+                .capabilities
+                .host_env
+                .as_ref()
+                .map(|env| env.names.clone())
+                .unwrap_or_default(),
+            host_files: self
+                .capabilities
+                .host_files
+                .as_ref()
+                .map(|files| files.paths.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -3042,6 +3186,12 @@ impl PluginManifest {
         if let Some(own) = &self.capabilities.network.own_user_agent {
             validate_own_user_agent(self.capabilities.network.mode, own)?;
         }
+        if let Some(env) = &self.capabilities.host_env {
+            validate_host_env(env)?;
+        }
+        if let Some(files) = &self.capabilities.host_files {
+            validate_host_files(files)?;
+        }
         if self.entrypoints.is_empty()
             && !self.consumes_events()
             && !self.consumes_queues()
@@ -3098,6 +3248,12 @@ impl PluginManifest {
                         "plugin.toml: [[databases]] binding `NETWORK` is reserved for the network \
                          grant",
                     ));
+                }
+                if name == HOST_ENV_BINDING || name == HOST_FILES_BINDING {
+                    return Err(Error::message(format!(
+                        "plugin.toml: [[databases]] binding `{name}` is reserved for the host \
+                         grants"
+                    )));
                 }
                 if !seen.insert(name) {
                     return Err(Error::message(format!(
@@ -3158,7 +3314,12 @@ impl PluginManifest {
                         "plugin.toml: [{table}][{index}] binding collides with another binding"
                     )));
                 }
-                if name == CONFIG_BINDING || name == NETWORK_BINDING || seen.contains(name) {
+                if name == CONFIG_BINDING
+                    || name == NETWORK_BINDING
+                    || name == HOST_ENV_BINDING
+                    || name == HOST_FILES_BINDING
+                    || seen.contains(name)
+                {
                     return Err(Error::message(format!(
                         "plugin.toml: [{table}][{index}] binding collides with another binding"
                     )));
@@ -3354,16 +3515,90 @@ fn validate_own_user_agent(mode: NetworkMode, own: &OwnUserAgent) -> Result<()> 
             )));
         }
     }
-    let reason = own.reason.trim();
+    validate_consent_reason(FIELD, &own.reason)
+}
+
+/// Checks a consent `reason` at `field`: one line of 1 to
+/// [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters.
+///
+/// # Errors
+///
+/// Returns an error when the reason is empty, too long or holds control
+/// characters.
+fn validate_consent_reason(field: &str, reason: &str) -> Result<()> {
+    let reason = reason.trim();
     if reason.is_empty()
         || reason.chars().count() > MAX_OWN_USER_AGENT_REASON_CHARS
         || reason.chars().any(char::is_control)
     {
         return Err(Error::message(format!(
-            "{FIELD}.reason must be one line of 1 to {MAX_OWN_USER_AGENT_REASON_CHARS} characters"
+            "{field}.reason must be one line of 1 to {MAX_OWN_USER_AGENT_REASON_CHARS} characters"
         )));
     }
     Ok(())
+}
+
+/// Checks `[capabilities.host_env]`.
+///
+/// # Errors
+///
+/// Returns an error when the name list is empty, too long, repeats a name
+/// or holds an invalid or reserved name, or the reason is invalid.
+fn validate_host_env(env: &HostEnvCapability) -> Result<()> {
+    const FIELD: &str = "plugin.toml: capabilities.host_env";
+    if env.names.is_empty() || env.names.len() > MAX_HOST_ENV_NAMES {
+        return Err(Error::message(format!(
+            "{FIELD}.names must list between 1 and {MAX_HOST_ENV_NAMES} variables"
+        )));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for name in &env.names {
+        if !is_valid_host_env_name(name) {
+            return Err(Error::message(format!(
+                "{FIELD}.names entry `{name}` must be `[A-Z_][A-Z0-9_]*`, at most \
+                 {MAX_HOST_ENV_NAME_LEN} bytes, and not start with `{RESERVED_HOST_ENV_PREFIX}`"
+            )));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(Error::message(format!(
+                "{FIELD}.names lists `{name}` more than once"
+            )));
+        }
+    }
+    validate_consent_reason(FIELD, &env.reason)
+}
+
+/// Checks `[capabilities.host_files]`.
+///
+/// # Errors
+///
+/// Returns an error when the path list is empty, too long, repeats a path
+/// or holds a path that is not a usable [`crate::HostPath`], or the reason is
+/// invalid.
+fn validate_host_files(files: &HostFilesCapability) -> Result<()> {
+    const FIELD: &str = "plugin.toml: capabilities.host_files";
+    if files.paths.is_empty() || files.paths.len() > MAX_HOST_FILE_PATHS {
+        return Err(Error::message(format!(
+            "{FIELD}.paths must list between 1 and {MAX_HOST_FILE_PATHS} paths"
+        )));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for path in &files.paths {
+        if !is_valid_host_file_path(path) {
+            return Err(Error::message(format!(
+                "{FIELD}.paths entry `{path}` must be `~/<path>`, an `xdg-config`, `xdg-data`, \
+                 `xdg-cache`, `xdg-documents`, `xdg-download` or `xdg-music` folder, `/<path>` \
+                 or `C:/<path>`, with no empty, `.` or `..` part, at most \
+                 {MAX_HOST_FILE_PATH_LEN} bytes, and not inside a protected system folder"
+            )));
+        }
+        if !seen.insert(path.as_str()) {
+            return Err(Error::message(format!(
+                "{FIELD}.paths lists `{path}` more than once"
+            )));
+        }
+    }
+    validate_consent_reason(FIELD, &files.reason)
 }
 
 /// Rejects an invalid or host-reserved queue name at `field`.
@@ -3620,6 +3855,131 @@ mode = "deny"
         assert!(
             PluginManifest::parse(&top_level("storefront", "credentials = \"copied\"")).is_err()
         );
+    }
+
+    /// A native manifest with `tables` appended after `[capabilities.network]`.
+    fn with_host_tables(tables: &str) -> String {
+        format!(
+            r#"
+api_version = 3
+id = "echo"
+runtime = "native"
+command = "./echo"
+entrypoints = ["remoteLibrary"]
+[capabilities.network]
+mode = "deny"
+{tables}
+"#
+        )
+    }
+
+    #[test]
+    fn host_env_and_files_parse_into_the_bindings_view() {
+        let m = PluginManifest::parse(&with_host_tables(
+            "[capabilities.host_env]\nnames = [\"AWS_PROFILE\", \"_X1\"]\nreason = \"AWS chain.\"\n\
+             [capabilities.host_files]\npaths = [\"~/.aws\", \"~/.config/x/creds.ini\"]\n\
+             reason = \"Shared credentials.\"",
+        ))
+        .unwrap();
+        let b = m.bindings();
+        assert_eq!(
+            b.host_env,
+            vec!["AWS_PROFILE".to_string(), "_X1".to_string()]
+        );
+        assert_eq!(
+            b.host_files,
+            vec!["~/.aws".to_string(), "~/.config/x/creds.ini".to_string()]
+        );
+        let none = PluginManifest::parse(&with_host_tables(""))
+            .unwrap()
+            .bindings();
+        assert!(none.host_env.is_empty() && none.host_files.is_empty());
+    }
+
+    #[test]
+    fn host_env_and_files_reject_bad_tables() {
+        let cases = [
+            (
+                "[capabilities.host_env]\nnames = []\nreason = \"r\"",
+                "between 1 and",
+            ),
+            (
+                "[capabilities.host_env]\nnames = [\"aws_x\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_env]\nnames = [\"1X\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_env]\nnames = [\"BOOKCLERK_OPERATOR_TOKEN\"]\nreason = \"r\"",
+                "BOOKCLERK_",
+            ),
+            (
+                "[capabilities.host_env]\nnames = [\"A\", \"A\"]\nreason = \"r\"",
+                "more than once",
+            ),
+            (
+                "[capabilities.host_env]\nnames = [\"A\"]\nreason = \" \"",
+                "reason",
+            ),
+            (
+                "[capabilities.host_files]\npaths = []\nreason = \"r\"",
+                "between 1 and",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"/etc/passwd\"]\nreason = \"r\"",
+                "protected",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/.ssh\"]\nreason = \"r\"",
+                "protected",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"relative/x\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/../x\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a//b\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a/./b\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a\\\\b\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/C:x\"]\nreason = \"r\"",
+                "must be",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a\", \"~/a\"]\nreason = \"r\"",
+                "more than once",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a\"]\nreason = \"\"",
+                "reason",
+            ),
+            (
+                "[capabilities.host_files]\npaths = [\"~/a\"]\nreason = \"r\"\nextra = 1",
+                "unknown field",
+            ),
+        ];
+        for (tables, needle) in cases {
+            let err = PluginManifest::parse(&with_host_tables(tables)).unwrap_err();
+            assert!(err.to_string().contains(needle), "{tables}: {err}");
+        }
     }
 
     /// A native outbound manifest with `own` as its own-agent table body.

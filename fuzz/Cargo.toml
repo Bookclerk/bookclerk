@@ -51,9 +51,7 @@ bookclerk-library = { path = "../crates/bookclerk-library" }
 bookclerk-player-api = { path = "../crates/bookclerk-player-api" }
 bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platform/database-sqlite", features = ["host-helpers"] }
 bookclerk-storefront = { path = "../crates/bookclerk-storefront" }
-# s3_event reads bucket notification messages and cloudflare_api the
-# D1 setup's API replies (no `s3` feature: the parsers have no network
-# client).
+# cloudflare_api reads the D1 setup's API replies.
 bookclerk-storage = { path = "../crates/bookclerk-storage" }
 # window_policy drives the desktop window's custom-scheme policy.
 bookclerk-window-policy = { path = "../crates/bookclerk-window-policy" }
@@ -163,6 +161,13 @@ bench = false
 [[bin]]
 name = "cron_schedule"
 path = "fuzz_targets/cron_schedule.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "host_file_target"
+path = "fuzz_targets/host_file_target.rs"
 test = false
 doc = false
 bench = false
@@ -688,13 +693,6 @@ bench = false
 [[bin]]
 name = "window_policy"
 path = "fuzz_targets/window_policy.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "s3_event"
-path = "fuzz_targets/s3_event.rs"
 test = false
 doc = false
 bench = false

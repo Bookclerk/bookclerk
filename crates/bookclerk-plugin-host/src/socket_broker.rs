@@ -632,7 +632,6 @@ async fn start(inner: &Arc<Inner>) -> AbiResult<Link> {
         serde_json::Value::Null,
         &env,
         None,
-        None,
     )
     .await
     .map_err(unavailable)?;
@@ -663,7 +662,6 @@ async fn start(inner: &Arc<Inner>) -> AbiResult<Link> {
             &inner.plugin,
             &inner.config,
             &identity,
-            None,
         ) {
             spawned.cancel.store(true, Ordering::SeqCst);
             crate::rpc_session::abandon_spawned(spawned);

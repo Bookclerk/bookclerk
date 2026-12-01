@@ -1,5 +1,5 @@
-//! Replays the checked-in `plugin_manifest`, `egress_policy` and
-//! `cron_schedule` fuzz corpora in PR CI (no libFuzzer required), with the
+//! Replays the checked-in `plugin_manifest`, `egress_policy`,
+//! `cron_schedule` and `host_file_target` fuzz corpora in PR CI (no libFuzzer required), with the
 //! same oracles as the targets, so an input that once broke a manifest or
 //! policy check stays fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -471,6 +471,18 @@ fn fuzz_corpus_cron_schedule_replays() {
     for path in corpus_files("cron_schedule") {
         let bytes = std::fs::read(&path).expect("read");
         cron_oracle::check(&bytes);
+    }
+}
+
+/// The `host_file_target` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/host_file_target.rs"]
+mod host_file_target_oracle;
+
+#[test]
+fn fuzz_corpus_host_file_target_replays() {
+    for path in corpus_files("host_file_target") {
+        let bytes = std::fs::read(&path).expect("read");
+        host_file_target_oracle::check(&bytes);
     }
 }
 

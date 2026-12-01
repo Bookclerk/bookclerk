@@ -1,0 +1,22 @@
+api_version = 3
+id = "s3"
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["storage"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+
+[capabilities.network]
+mode = "outbound"
+domains = ["*.amazonaws.com", "169.254.169.254:80"]
+address_cidrs = ["169.254.169.254/32"]
+
+[capabilities.host_env]
+names = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE"]
+reason = "The AWS credential chain."
+
+[capabilities.host_files]
+paths = ["~/.aws", "~/../escape", "~/a//b"]
+reason = "Shared AWS credentials."

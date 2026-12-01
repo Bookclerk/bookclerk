@@ -89,6 +89,7 @@ pub(crate) mod host_envelope;
 mod host_roles;
 #[cfg(feature = "host")]
 mod host_rpc;
+pub mod host_values;
 mod jobs;
 pub mod json_bytes;
 pub mod kind;
@@ -271,6 +272,10 @@ pub use features::{
     FEATURE_STORAGE_DELETE_MANY, FEATURE_STORAGE_HEAD_MANY, FEATURE_STORAGE_MOVE,
     FEATURE_STORAGE_MOVE_MANY, FEATURE_STORAGE_TRANSLATE_KEYS, FEATURE_STREAMS,
     STORAGE_OPERATION_FEATURES,
+};
+pub use host_values::{
+    bound_host_env, bound_host_files, HostValues, MAX_HOST_ENV_ENTRIES, MAX_HOST_ENV_VALUE_BYTES,
+    MAX_HOST_FILES_TOTAL_BYTES, MAX_HOST_FILE_BYTES, MAX_HOST_FILE_ENTRIES,
 };
 pub use jobs::{read_all, stream_copy_keys, StreamCopyHandler, StreamCopySpec};
 pub use limits::{

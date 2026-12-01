@@ -3,7 +3,9 @@ import type { FacetValuesPage, WorkFacet, WorkSummary, WorksPage, WorksQuery } f
 import {
   MAX_WORKS_PAGE,
   NO_SERIES,
+  facetOptionGroups,
   facetQuery,
+  genreMenu,
   metaSearchQuery,
   readFacetValues,
   readWorks,
@@ -159,5 +161,30 @@ describe("facetQuery", () => {
     expect(facetQuery("genre", null)).toEqual({});
     expect(facetQuery("genre", "Fantasy")).toEqual({ facet: "genre", value: "Fantasy" });
     expect(facetQuery("series", NO_SERIES)).toEqual({ facet: "series", value: "" });
+  });
+});
+
+describe("genreMenu", () => {
+  it("lists concepts as a tree under their facet headings", () => {
+    const menu = genreMenu([
+      { value: "Teen", works: 1, id: "teen", group: "audience" },
+      { value: "Epic Fantasy", works: 2, id: "epic-fantasy", parent: "fantasy", group: "genre" },
+      { value: "Fantasy", works: 3, id: "fantasy", group: "genre" },
+      { value: "Cozy", works: 1, id: "cozy", parent: "mood", group: "theme" },
+      { value: "Unmapped", works: 4 },
+    ]);
+    expect(menu).toEqual([
+      { value: "fantasy", label: "Fantasy (3)", group: "Genre" },
+      { value: "epic-fantasy", label: "   Epic Fantasy (2)", group: "Genre" },
+      { value: "teen", label: "Teen (1)", group: "Audience" },
+      { value: "cozy", label: "Cozy (1)", group: "Theme" },
+      { value: "Unmapped", label: "Unmapped (4)" },
+    ]);
+    expect(facetOptionGroups(menu).map((run) => [run.group, run.options.length])).toEqual([
+      ["Genre", 2],
+      ["Audience", 1],
+      ["Theme", 1],
+      [undefined, 1],
+    ]);
   });
 });

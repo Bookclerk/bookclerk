@@ -32,8 +32,6 @@ Other clients pick aws-lc-rs through their features:
 - `reqwest` 0.13 (storefront guests, plugin SDK) uses its default
   `rustls` feature, which is aws-lc-rs. The plugin SDK also installs
   aws-lc-rs as the process default in guests.
-- The AWS SDK (S3 destination) uses `default-https-client`, which is rustls
-  on aws-lc-rs.
 - Postgres connections (sqlx, under SeaORM) use sqlx's
   `tls-rustls-aws-lc-rs` feature. `bookclerk-db-guest` enables it, so every
   database guest has it. SeaORM's own `runtime-tokio-rustls` feature is left

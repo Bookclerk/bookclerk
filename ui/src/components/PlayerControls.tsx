@@ -7,6 +7,12 @@ import { cn } from "@/lib/utils";
 /** Sleep timer choices, in minutes. */
 const SLEEP_MINUTES = [5, 10, 15, 30, 45, 60];
 
+/** What the transport buttons and the timeline command: the book or the sample player. */
+export type Transport = Pick<Player, "toggle" | "skip" | "seek">;
+
+/** What the transport buttons and the timeline show. */
+export type TransportState = Pick<PlayerState, "status" | "positionMs" | "durationMs">;
+
 const iconButton =
   "inline-flex items-center justify-center rounded-full text-ink transition-colors hover:bg-ink/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal disabled:opacity-40";
 
@@ -16,15 +22,16 @@ const selectClass =
 /**
  * Back thirty seconds, play or pause, forward thirty seconds.
  *
- * @param props - The player, its state, and `large` for the now-playing view.
+ * @param props - The player (book or sample), its state, and `large` for
+ *   the now-playing view.
  */
 export function TransportButtons({
   player,
   state,
   large = false,
 }: {
-  player: Player;
-  state: PlayerState;
+  player: Transport;
+  state: TransportState;
   large?: boolean;
 }) {
   const playing = state.status === "playing";
@@ -79,11 +86,12 @@ export function TransportButtons({
 }
 
 /**
- * The timeline slider. Disabled until the book's length is known.
+ * The timeline slider. Disabled until the book's (or sample's) length is
+ * known.
  *
- * @param props - The player and its state.
+ * @param props - The player (book or sample) and its state.
  */
-export function Scrubber({ player, state }: { player: Player; state: PlayerState }) {
+export function Scrubber({ player, state }: { player: Transport; state: TransportState }) {
   const duration = state.durationMs ?? 0;
   return (
     <input

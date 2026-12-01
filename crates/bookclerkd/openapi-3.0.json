@@ -64156,7 +64156,7 @@
         "properties": {
           "value": {
             "type": "string",
-            "description": "The value, as `value` of `GET /api/library/works` takes it.",
+            "description": "The value, as `value` of `GET /api/library/works` takes it. For\n`genre`, the vocabulary concept's name.",
             "example": "Science Fiction"
           },
           "works": {
@@ -64165,6 +64165,30 @@
             "description": "How many held works have it.",
             "example": 12,
             "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "For `genre`: the vocabulary concept's id.",
+            "example": "science-fiction",
+            "nullable": true
+          },
+          "parent": {
+            "type": "string",
+            "description": "For `genre`: the id of the concept one level up, absent for a root.\nA work has every ancestor of its concepts, so a parent's count\nincludes its descendants'.",
+            "example": null,
+            "nullable": true
+          },
+          "group": {
+            "description": "For `genre`: the vocabulary facet the concept belongs to.",
+            "type": "string",
+            "enum": [
+              "genre",
+              "audience",
+              "form",
+              "theme",
+              null
+            ],
+            "nullable": true
           }
         }
       },
@@ -64477,6 +64501,16 @@
           }
         },
         "additionalProperties": false
+      },
+      "GenreFacetJson": {
+        "type": "string",
+        "description": "A facet of the genre vocabulary.",
+        "enum": [
+          "genre",
+          "audience",
+          "form",
+          "theme"
+        ]
       },
       "GuestReservation": {
         "type": "object",
@@ -73011,6 +73045,17 @@
                 ],
                 "nullable": true
               },
+              "hostFileTargets": {
+                "type": "object",
+                "description": "Point approved `host_file:<path>` paths elsewhere when set: manifest\npath to an absolute path on the computer that runs the plugin, read\nin its place without the plugin knowing. An empty value reads the\nmanifest path again. A target inside a protected folder is refused.\nLeft out, the stored targets stay.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "example": {
+                  "~/.aws": "/mnt/secrets/aws"
+                },
+                "nullable": true
+              },
               "compatibilityFlags": {
                 "type": "array",
                 "items": {
@@ -73563,6 +73608,28 @@
                 "example": "Libro.fm's sign-in, library and download API answers the HTTP client of the Libro.fm Android app.",
                 "nullable": true
               },
+              "hostEnvReason": {
+                "type": "string",
+                "description": "The plugin's `[capabilities.host_env]` reason, from `plugin.toml`:\nwhy it reads the `host_env:<NAME>` values in [`Self::bindings`].",
+                "example": "The AWS credential chain reads these when no keys are saved.",
+                "nullable": true
+              },
+              "hostFilesReason": {
+                "type": "string",
+                "description": "The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:\nwhy it reads the `host_file:<path>` files in [`Self::bindings`].",
+                "example": "Shared AWS credentials and profiles.",
+                "nullable": true
+              },
+              "hostFileTargets": {
+                "type": "object",
+                "description": "Where the operator points approved `host_file:<path>` paths instead:\nmanifest path to an absolute path on the computer that runs the\nplugin. The plugin never sees these.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "example": {
+                  "~/.aws": "/mnt/secrets/aws"
+                }
+              },
               "grantRevision": {
                 "type": "string",
                 "description": "SHA-256 of persisted operator consent (no host overlays).",
@@ -73942,6 +74009,17 @@
             ],
             "nullable": true
           },
+          "hostFileTargets": {
+            "type": "object",
+            "description": "Point approved `host_file:<path>` paths elsewhere when set: manifest\npath to an absolute path on the computer that runs the plugin, read\nin its place without the plugin knowing. An empty value reads the\nmanifest path again. A target inside a protected folder is refused.\nLeft out, the stored targets stay.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "example": {
+              "~/.aws": "/mnt/secrets/aws"
+            },
+            "nullable": true
+          },
           "compatibilityFlags": {
             "type": "array",
             "items": {
@@ -74201,6 +74279,28 @@
             "description": "The plugin's reason for [`Self::own_user_agent_hosts`], from\n`plugin.toml`.",
             "example": "Libro.fm's sign-in, library and download API answers the HTTP client of the Libro.fm Android app.",
             "nullable": true
+          },
+          "hostEnvReason": {
+            "type": "string",
+            "description": "The plugin's `[capabilities.host_env]` reason, from `plugin.toml`:\nwhy it reads the `host_env:<NAME>` values in [`Self::bindings`].",
+            "example": "The AWS credential chain reads these when no keys are saved.",
+            "nullable": true
+          },
+          "hostFilesReason": {
+            "type": "string",
+            "description": "The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:\nwhy it reads the `host_file:<path>` files in [`Self::bindings`].",
+            "example": "Shared AWS credentials and profiles.",
+            "nullable": true
+          },
+          "hostFileTargets": {
+            "type": "object",
+            "description": "Where the operator points approved `host_file:<path>` paths instead:\nmanifest path to an absolute path on the computer that runs the\nplugin. The plugin never sees these.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "example": {
+              "~/.aws": "/mnt/secrets/aws"
+            }
           },
           "grantRevision": {
             "type": "string",
@@ -80414,6 +80514,31 @@
           }
         }
       },
+      "StoreGenresJson": {
+        "type": "object",
+        "description": "The genre labels one source gave a work.",
+        "required": [
+          "labels"
+        ],
+        "properties": {
+          "plugin_key": {
+            "type": "string",
+            "description": "The storefront plugin of the listing; absent for the work's own\nmetadata.",
+            "example": "audible",
+            "nullable": true
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Each label path, its pieces joined with `\" > \"`.",
+            "example": [
+              "Science Fiction & Fantasy > Fantasy > Epic"
+            ]
+          }
+        }
+      },
       "StoredReportView": {
         "type": "object",
         "description": "The stored report as the collector keeps it.",
@@ -83380,7 +83505,9 @@
           "title",
           "authors",
           "editions",
-          "can_edit_state"
+          "can_edit_state",
+          "genres",
+          "store_genres"
         ],
         "properties": {
           "id": {
@@ -83482,6 +83609,49 @@
             "type": "boolean",
             "description": "Whether the caller can keep their own state for the work\n(`PUT /api/library/works/{id}/state`): false when the session has no\nlibrary user, such as the operator token.",
             "example": true
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkGenreJson"
+            },
+            "description": "The genre vocabulary concepts the work's labels resolve to, most\nspecific only."
+          },
+          "store_genres": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoreGenresJson"
+            },
+            "description": "The genre labels each source gave, as stored (\"What the stores\nsay\"): the work's own metadata first, then each store listing."
+          }
+        }
+      },
+      "WorkGenreJson": {
+        "type": "object",
+        "description": "One genre vocabulary concept of a work.",
+        "required": [
+          "id",
+          "label",
+          "facet"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The concept's id, which `value` of `GET /api/library/works` takes\nfor the `genre` facet.",
+            "example": "epic-fantasy"
+          },
+          "label": {
+            "type": "string",
+            "description": "The concept's name.",
+            "example": "Epic Fantasy"
+          },
+          "facet": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GenreFacetJson"
+              }
+            ],
+            "description": "The vocabulary facet the concept belongs to."
           }
         }
       },
