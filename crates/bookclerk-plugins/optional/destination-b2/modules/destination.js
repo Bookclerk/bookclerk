@@ -5,7 +5,7 @@
  * main module as an entrypoint, so that module exports only entrypoint
  * classes.
  */
-import { FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, ObjectStoreDestination, PluginError, } from "@bookclerk/plugin-sdk/workerd";
+import { FEATURE_SCALAR_LIMITS, FEATURE_STORAGE_DELETE_IF_MATCH, FEATURE_STREAMS, ObjectStoreDestination, PluginError, } from "@bookclerk/plugin-sdk/workerd";
 import { B2Store } from "./backend.js";
 import { B2SigningSecret } from "./b2-events.js";
 import { B2ChangeFeed } from "./feed.js";
@@ -14,6 +14,7 @@ export const WEBHOOK = "changes";
 /** What every B2 destination does natively, whatever its settings. */
 export const RPC_FEATURES = [
     FEATURE_SCALAR_LIMITS,
+    FEATURE_STORAGE_DELETE_IF_MATCH,
     FEATURE_STREAMS,
     ...ObjectStoreDestination.features({ conditionalWrites: "checked" }, { changes: true }),
 ];

@@ -8332,6 +8332,37 @@ _destination_translate_keys_results_codec = _Codec(0, 1, _write_destination_tran
 """Wire codec for ``DestinationTranslateKeysResults`` (0 data words, 1 pointers)."""
 
 
+def _write_destination_delete_if_match_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["key"])
+    s.set_text(1, v["etag"])
+
+
+def _read_destination_delete_if_match_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "key": s.get_text(0),
+        "etag": s.get_text(1),
+    }
+
+
+_destination_delete_if_match_params_codec = _Codec(0, 2, _write_destination_delete_if_match_params, _read_destination_delete_if_match_params)
+"""Wire codec for ``DestinationDeleteIfMatchParams`` (0 data words, 2 pointers)."""
+
+
+def _write_destination_delete_if_match_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _empty_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_destination_delete_if_match_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _empty_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_destination_delete_if_match_results_codec = _Codec(0, 1, _write_destination_delete_if_match_results, _read_destination_delete_if_match_results)
+"""Wire codec for ``DestinationDeleteIfMatchResults`` (0 data words, 1 pointers)."""
+
+
 def _write_source_open_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["key"])
 

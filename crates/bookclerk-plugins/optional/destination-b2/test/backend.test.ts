@@ -202,6 +202,17 @@ test("a body that differs from what was declared is refused and nothing stays", 
   await rejectsWith(s.put("bad\\name", stream(bytes("x")), {}), "invalid_params");
 });
 
+test("cleanup deletes only the version that was listed, even when its key was replaced", async () => {
+  const s = store();
+  const old = b2.put("library/drop", bytes("old"));
+  const replacement = b2.put("library/drop", bytes("new"));
+  await s.deleteIfMatch("drop", old.fileId);
+  await s.deleteIfMatch("drop", old.fileId);
+  assert.equal(b2.files.get("library/drop")?.length, 1);
+  assert.equal(b2.current("library/drop")?.fileId, replacement.fileId);
+  await rejectsWith(s.deleteIfMatch("drop", ""), "invalid_params");
+});
+
 test("a lost finish reply is settled by reading the file back", async () => {
   const s = store();
   // B2 finishes the file, then the reply is lost; the retry is refused

@@ -1363,6 +1363,33 @@ impl dest_iface::Server for DestinationServer {
         Ok(())
     }
 
+    async fn delete_if_match(
+        self: Rc<Self>,
+        params: dest_iface::DeleteIfMatchParams,
+        mut results: dest_iface::DeleteIfMatchResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let mut result = results.get().init_result();
+        let decoded = strict_text(p.get_key()).and_then(|key| {
+            let etag = strict_text(p.get_etag())?;
+            if key.is_empty() || etag.is_empty() {
+                return Err(PluginError::invalid_params(
+                    "deleteIfMatch requires a key and identity",
+                ));
+            }
+            Ok((key, etag))
+        });
+        let deleted = match decoded {
+            Ok((key, etag)) => self.inner.delete_if_match(&key, &etag).await,
+            Err(err) => Err(err),
+        };
+        match deleted {
+            Ok(()) => result.set_ok(()),
+            Err(err) => write_error(result.init_err(), &err),
+        }
+        Ok(())
+    }
+
     async fn move_(
         self: Rc<Self>,
         params: dest_iface::MoveParams,
@@ -1684,6 +1711,22 @@ impl Destination for DestinationClient {
     async fn delete(&self, key: &str) -> Result<()> {
         let mut req = self.client.delete_request();
         req.get().set_key(key);
+        let reply = req.send().promise.await.map_err(from_capnp)?;
+        let result = reply
+            .get()
+            .map_err(from_capnp)?
+            .get_result()
+            .map_err(from_capnp)?;
+        match result.which().map_err(from_capnp)? {
+            empty_reply::Ok(()) => Ok(()),
+            empty_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+        }
+    }
+
+    async fn delete_if_match(&self, key: &str, etag: &str) -> Result<()> {
+        let mut req = self.client.delete_if_match_request();
+        req.get().set_key(key);
+        req.get().set_etag(etag);
         let reply = req.send().promise.await.map_err(from_capnp)?;
         let result = reply
             .get()

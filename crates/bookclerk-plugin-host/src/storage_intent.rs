@@ -30,6 +30,13 @@ pub(crate) enum StorageOp {
     },
     /// `Destination.moveMany`.
     MoveMany(MoveManyRequest),
+    /// Delete only the listed object identity.
+    DeleteIfMatch {
+        /// Object key.
+        key: String,
+        /// Provider identity.
+        etag: String,
+    },
     /// `Destination.deleteMany`.
     DeleteMany(Vec<String>),
     /// `Destination.headMany`.
@@ -46,6 +53,8 @@ pub(crate) enum StorageOpReply {
     Move(MoveResult),
     /// Answer to [`StorageOp::MoveMany`].
     MoveMany(MoveManyPage),
+    /// The provider removed the specified identity.
+    DeletedIfMatch,
     /// Answer to [`StorageOp::DeleteMany`].
     DeleteMany(Vec<KeyOutcome>),
     /// Answer to [`StorageOp::HeadMany`].
@@ -72,6 +81,10 @@ pub(crate) async fn run_storage_op(
             .await
             .map(StorageOpReply::Move),
         StorageOp::MoveMany(request) => dest.move_many(request).await.map(StorageOpReply::MoveMany),
+        StorageOp::DeleteIfMatch { key, etag } => dest
+            .delete_if_match(&key, &etag)
+            .await
+            .map(|()| StorageOpReply::DeletedIfMatch),
         StorageOp::DeleteMany(keys) => dest.delete_many(keys).await.map(StorageOpReply::DeleteMany),
         StorageOp::HeadMany(keys) => dest.head_many(keys).await.map(StorageOpReply::HeadMany),
         StorageOp::Changes(request) => dest.changes(request).await.map(StorageOpReply::Changes),
@@ -91,6 +104,7 @@ pub(crate) fn capabilities_from_features(has: impl Fn(&str) -> bool) -> StorageC
     StorageCapabilities {
         move_object: has(bookclerk_plugin_sdk::FEATURE_STORAGE_MOVE),
         move_many: has(bookclerk_plugin_sdk::FEATURE_STORAGE_MOVE_MANY),
+        delete_if_match: has(bookclerk_plugin_sdk::FEATURE_STORAGE_DELETE_IF_MATCH),
         delete_many: has(bookclerk_plugin_sdk::FEATURE_STORAGE_DELETE_MANY),
         head_many: has(bookclerk_plugin_sdk::FEATURE_STORAGE_HEAD_MANY),
         conditional_write: has(bookclerk_plugin_sdk::FEATURE_STORAGE_CONDITIONAL_WRITE),
@@ -485,6 +499,13 @@ mod tests {
         let caps = capabilities_from_features(|f| f == bookclerk_plugin_sdk::FEATURE_STORAGE_MOVE);
         assert!(caps.move_object);
         assert!(!caps.delete_many);
+        assert!(!caps.delete_if_match);
+        assert!(
+            capabilities_from_features(
+                |f| f == bookclerk_plugin_sdk::FEATURE_STORAGE_DELETE_IF_MATCH
+            )
+            .delete_if_match
+        );
         assert!(
             !caps.translate_keys,
             "no feature: host keys stored as written"

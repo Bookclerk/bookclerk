@@ -2293,6 +2293,7 @@ instead.
 | --- | --- | --- |
 | `storage.move` | `move(from, to, options)` | Moves one object. |
 | `storage.moveMany` | `moveMany(request)` | Moves explicit pairs, or one page of every object under a prefix. |
+| `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. An already removed version may succeed. An empty identity is invalid. |
 | `storage.deleteMany` | `deleteMany(keys)` | Removes up to `maxBatchKeys` (256) objects. |
 | `storage.headMany` | `headMany(keys)` | Probes up to `maxBatchKeys` objects. |
 | `storage.translateKeys` | `translateKeys(keys)` | Turns up to `maxBatchKeys` host keys into the keys it stores ([Translating keys](#translating-keys)). |
@@ -2463,7 +2464,7 @@ The optional `b2` destination is a TypeScript workerd guest on Backblaze
 B2's native API, built on the SDK's storage helpers (`ObjectStoreDestination`
 over its own `ObjectStore`, and `QueueFeed` over its webhook row). It
 declares `storage.translateKeys` (with the `s3` key rules),
-`storage.checkedWrite` and `storage.changes` besides copies: B2 has no
+`storage.checkedWrite`, `storage.deleteIfMatch` and `storage.changes` besides copies: B2 has no
 conditional writes, so the guest writes, reads the name's versions and
 withdraws its write when another got in first, and moves, batch deletes
 and batch probes use the host's fallbacks. Its `changes` feed reads B2's

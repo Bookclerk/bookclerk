@@ -473,6 +473,7 @@ class StorageOperationTests(unittest.IsolatedAsyncioTestCase):
             [{"key": "a"}, {"key": "b"}],
         )
         calls = {
+            "deleteIfMatch": ("a", "v1"),
             "move": ("a", "b", {}),
             "moveMany": ({"target": {"kind": "pairs", "value": []}},),
             "headMany": (["a"],),

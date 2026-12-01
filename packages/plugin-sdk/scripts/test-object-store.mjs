@@ -245,6 +245,30 @@ function memoryStore(options = {}) {
   assert.ok(cancelled);
 }
 
+// A replacement between copying and cleanup survives a source-conditioned move.
+{
+  const backend = memoryStore({ conditionalWrites: "checked" });
+  const dest = new ObjectStoreDestination(backend);
+  await dest.put("incoming", streamOf("old"));
+  const original = (await dest.head("incoming")).etag;
+  await rejectsWith(
+    () => dest.move("incoming", "imported", { noOverwrite: true, ifSourceMatch: original }),
+    "unsupported",
+  );
+  backend.deleteIfMatch = async (key, expected) => {
+    await dest.put(key, streamOf("replacement"));
+    if (backend.objects.get(key).meta.etag !== expected)
+      throw PluginError.fromWire("conflict", key);
+    await backend.delete(key);
+  };
+  await rejectsWith(
+    () => dest.move("incoming", "imported", { noOverwrite: true, ifSourceMatch: original }),
+    "conflict",
+  );
+  assert.equal(new TextDecoder().decode(backend.objects.get("imported").bytes), "old");
+  assert.equal(new TextDecoder().decode(backend.objects.get("incoming").bytes), "replacement");
+}
+
 // Conditional writes: the backend's own, or a probe first.
 for (const conditionalWrites of [undefined, "checked"]) {
   const backend = memoryStore({ conditionalWrites });

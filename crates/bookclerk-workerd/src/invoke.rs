@@ -156,6 +156,7 @@ const INTERFACES: &[InterfaceEntry] = &[
             "headMany",
             "changes",
             "translateKeys",
+            "deleteIfMatch",
         ],
     },
     InterfaceEntry {

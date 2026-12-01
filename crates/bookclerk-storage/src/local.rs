@@ -59,6 +59,7 @@ impl LocalFsBackend {
     pub const CAPABILITIES: StorageCapabilities = StorageCapabilities {
         move_object: true,
         move_many: true,
+        delete_if_match: false,
         delete_many: true,
         head_many: true,
         conditional_write: true,

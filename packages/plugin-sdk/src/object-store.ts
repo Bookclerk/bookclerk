@@ -148,6 +148,12 @@ export interface ObjectStore {
    */
   delete(key: string): Promise<void>;
   /**
+   * Removes only the named identity using a provider-enforced condition or version id.
+   * @param key - Source key.
+   * @param etag - Nonempty ETag from the listing or probe.
+   */
+  deleteIfMatch?(key: string, etag: string): Promise<void>;
+  /**
    * A conditional write, when the backend has one. Leave it out and
    * {@link ObjectStoreDestination} probes first (not atomic).
    *
@@ -796,6 +802,17 @@ export class ObjectStoreDestination {
   }
 
   /**
+   * Deletes precisely the requested source identity.
+   * @param key - Object key.
+   * @param etag - Identity returned by the backend.
+   */
+  async deleteIfMatch(key: string, etag: string): Promise<void> {
+    if (etag.length === 0) throw PluginError.fromWire("invalid_params", "missing object identity");
+    if (!this.store.deleteIfMatch) throw PluginError.fromWire("unsupported", "deleteIfMatch");
+    await this.store.deleteIfMatch(key, etag);
+  }
+
+  /**
    * Publish a staged write. Committing again after the stage is gone
    * succeeds when the object carries the same commit token.
    *
@@ -853,13 +870,19 @@ export class ObjectStoreDestination {
    * @param source - The source object.
    * @param to - Target key.
    * @param condition - A precondition on the target.
+   * @param expected - Required identity of the opened source stream.
    */
   private async copyStreamed(
     source: StoredObject,
     to: string,
     condition: WriteCondition | null,
+    expected?: string,
   ): Promise<void> {
     const { object, body } = await this.store.get(source.key, undefined);
+    if (expected !== undefined && object.etag !== expected) {
+      await body.cancel();
+      throw PluginError.fromWire("conflict", `${source.key} changed before opening its body`);
+    }
     const write: ObjectWrite = { contentLength: object.size };
     if (object.contentType !== undefined) write.contentType = object.contentType;
     if (object.sha256 !== undefined) write.sha256 = object.sha256;
@@ -883,18 +906,25 @@ export class ObjectStoreDestination {
         return { atomic: false, alreadyMoved: true };
       throw PluginError.fromWire("not_found", from);
     }
-    if (options.ifSourceMatch !== undefined && source.etag !== options.ifSourceMatch) {
+    if (
+      options.ifSourceMatch !== undefined &&
+      (!options.ifSourceMatch || source.etag !== options.ifSourceMatch)
+    ) {
       throw PluginError.fromWire("conflict", `${from} changed since it was read`);
     }
     if (from === to) return { atomic: true, alreadyMoved: false };
+    if (options.ifSourceMatch !== undefined && this.store.deleteIfMatch === undefined) {
+      throw PluginError.fromWire("unsupported", "cannot enforce the source identity of this move");
+    }
     if (options.noOverwrite === true && this.store.conditionalWrites !== undefined) {
-      await this.copyStreamed(source, to, { kind: "ifNoneMatch" });
+      await this.copyStreamed(source, to, { kind: "ifNoneMatch" }, options.ifSourceMatch);
     } else {
       if (options.noOverwrite === true && (await this.store.head(to)) !== null) {
         throw PluginError.fromWire("conflict", `${to} already exists`);
       }
-      if (this.store.serverCopy) await this.store.copy(from, to);
-      else await this.copyStreamed(source, to, null);
+      if (this.store.serverCopy && options.ifSourceMatch === undefined)
+        await this.store.copy(from, to);
+      else await this.copyStreamed(source, to, null, options.ifSourceMatch);
     }
     // Check the copy landed whole before touching the source.
     const copied = await this.store.head(to);
@@ -903,6 +933,10 @@ export class ObjectStoreDestination {
         "internal",
         `integrity: ${to} does not match ${from} after the copy; the source was kept`,
       );
+    }
+    if (options.ifSourceMatch !== undefined) {
+      await this.deleteIfMatch(from, options.ifSourceMatch);
+      return { atomic: false, alreadyMoved: false };
     }
     const now = await this.store.head(from);
     if (now !== null) {

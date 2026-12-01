@@ -917,7 +917,20 @@ async fn relocate(
         };
         let from = format!("{prefix}{}", member.key);
         let to = format!("{prefix}{target}/{item_key}{rest}");
-        if let Err(err) = backend.move_object(&from, &to, &options).await {
+        let moved = if backend.capabilities().delete_if_match {
+            // Read the listed version and remove it through the provider's
+            // precondition. A native move need not offer this guarantee.
+            if options.if_source_match.is_none() {
+                Err(StorageError::Conflict(format!(
+                    "{from} has no listed identity"
+                )))
+            } else {
+                bookclerk_storage::intent::fallback_move(backend, &from, &to, &options).await
+            }
+        } else {
+            backend.move_object(&from, &to, &options).await
+        };
+        if let Err(err) = moved {
             return Cleanup::Stopped {
                 reason: format!("moving {} to {target}/ failed: {err}", member.key),
                 remaining: item.members.get(index..).unwrap_or_default().to_vec(),
@@ -946,6 +959,15 @@ async fn remove(
             remaining: item.members.get(index..).unwrap_or_default().to_vec(),
             moved_any: index > 0,
         };
+        if backend.capabilities().delete_if_match {
+            let Some(listed) = listing.etags.get(&member.key) else {
+                return stopped(format!("{} has no listed identity", member.key));
+            };
+            if let Err(err) = backend.delete_if_match(&key, listed).await {
+                return stopped(format!("deleting {} failed: {err}", member.key));
+            }
+            continue;
+        }
         if let Some(listed) = listing.etags.get(&member.key) {
             match backend.head(&key).await {
                 Ok(Some(probe)) if probe.etag.as_deref() == Some(listed.as_str()) => {}
@@ -1045,7 +1067,7 @@ async fn prune_imported(
                 prefix: root.clone(),
                 cursor: cursor.clone(),
                 limit: MAX_LIST_PAGE,
-                with_signatures: false,
+                with_signatures: backend.capabilities().delete_if_match,
                 modified_since_ms: None,
             })
             .await?;
@@ -1061,7 +1083,7 @@ async fn prune_imported(
                 continue;
             };
             if day_folder(date) == day && date < oldest_kept {
-                expired.push(info.key.clone());
+                expired.push((info.key.clone(), info.etag.clone()));
             }
         }
         cursor = next_cursor(&mut seen, page.page.next_cursor)?;
@@ -1070,8 +1092,16 @@ async fn prune_imported(
         }
     }
     let mut deleted = 0;
-    for key in expired {
-        match backend.delete(&key).await {
+    for (key, etag) in expired {
+        let removal = if backend.capabilities().delete_if_match {
+            let Some(expected) = etag.filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            backend.delete_if_match(&key, &expected).await
+        } else {
+            backend.delete(&key).await
+        };
+        match removal {
             Ok(()) => deleted += 1,
             Err(err) => warn!(key = %key, error = %err, "could not prune an imported file"),
         }
@@ -1112,7 +1142,9 @@ pub(crate) fn spawn_intake_runner(state: Arc<AppState>) {
             for intake in intakes {
                 let id = intake.id.as_str().to_string();
                 let settings = match intake_settings(&library, &id).await {
-                    Ok(Some(settings)) => intake.settings.effective_intake(settings),
+                    Ok(Some(settings)) => intake
+                        .settings
+                        .effective_intake(settings, intake.backend.capabilities()),
                     Ok(None) => continue,
                     Err(err) => {
                         warn!(plugin_instance_id = %id, error = %err, "drop folder settings unreadable");
@@ -1320,11 +1352,14 @@ mod tests {
             let (store, id) = store_and_folder().await;
             let dir = tempfile::tempdir().unwrap();
             let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
-            let settings = destination.effective_intake(IntakeSettings {
-                after_ingest: policy,
-                prune_imported_days: (policy == AfterIngest::Move).then_some(7),
-                ..IntakeSettings::for_patron(5)
-            });
+            let settings = destination.effective_intake(
+                IntakeSettings {
+                    after_ingest: policy,
+                    prune_imported_days: (policy == AfterIngest::Move).then_some(7),
+                    ..IntakeSettings::for_patron(5)
+                },
+                bookclerk_storage::StorageCapabilities::default(),
+            );
             assert_eq!(settings.after_ingest, AfterIngest::Leave);
             assert!(settings.prune_imported_days.is_none());
             let folder = folder(&store, &id, &backend, &settings);

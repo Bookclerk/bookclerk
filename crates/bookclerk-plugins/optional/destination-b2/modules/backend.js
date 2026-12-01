@@ -1332,6 +1332,21 @@ export class B2Store {
         }
     }
     /**
+     * Removes only the immutable B2 file version exposed as this key's ETag.
+     * @param key - Host key scoped to this instance.
+     * @param etag - Version id supplied by a listing or probe.
+     */
+    async deleteIfMatch(key, etag) {
+        if (etag.length === 0)
+            throw fail("invalid_params", "missing B2 file id");
+        const name = this.#nameFor(key);
+        // b2_delete_file_version names no bucket. Establish that this immutable
+        // id belongs to our bucket and key before handing it to that API.
+        if ((await this.#versionsOf(name)).some((v) => v.fileId === etag && isStored(v.action))) {
+            await this.#deleteVersion(name, etag);
+        }
+    }
+    /**
      * Removes every version of `key`, oldest first, so the current version
      * goes last and a delete that fails part way never uncovers an older one.
      *

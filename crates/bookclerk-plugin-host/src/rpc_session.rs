@@ -5140,6 +5140,22 @@ impl StorageBackend for PluginStorage {
         }
     }
 
+    async fn delete_if_match(&self, key: &str, etag: &str) -> bookclerk_storage::Result<()> {
+        if !self.capabilities().delete_if_match || etag.is_empty() {
+            return Err(StorageError::Conflict(format!(
+                "cannot enforce source identity for {key}"
+            )));
+        }
+        let op = StorageOp::DeleteIfMatch {
+            key: key.into(),
+            etag: etag.into(),
+        };
+        match self.session.storage_op(op).await.map_err(Self::map_err)? {
+            StorageOpReply::DeletedIfMatch => Ok(()),
+            other => Err(unexpected_reply("deleteIfMatch", &other)),
+        }
+    }
+
     async fn delete_many(
         &self,
         keys: &[String],
