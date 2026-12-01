@@ -250,6 +250,9 @@ pub(super) async fn commit(
     let Some(offer) = session.offer.clone() else {
         return refused("not_an_offer");
     };
+    // Read before the take is marked running: nothing awaits between the
+    // mark and the spawn, so a dropped request cannot strand the mark.
+    let files_dir = state.config.read().await.paths().files_dir.clone();
     {
         let mut takes = takes();
         match takes.get(&session.upload_id).map(|(take, _)| *take) {
@@ -260,7 +263,6 @@ pub(super) async fn commit(
         takes.insert(session.upload_id.clone(), (Take::Running, Instant::now()));
     }
     let held = HoldingTaken::mark(&session.upload_id, &session.holding_id);
-    let files_dir = state.config.read().await.paths().files_dir.clone();
     let state = Arc::clone(state);
     let session = session.clone();
     let upload_id = session.upload_id.clone();
