@@ -542,8 +542,10 @@ questions, both in the Library:
 it before it offers either.
 
 **The index.** Each node keeps the work vectors of the serving space in
-memory as one flat matrix of unit-length rows, and scans all of it for
-every question. The scan is exact; there is no approximate index and no
+memory as one flat matrix of unit-length rows. A search by meaning caches
+its last ordered result on the matrix, so the next page of that query reuses
+the same scores. Replacing the matrix drops the ranking. At most two
+blocking workers score meaning searches at once. The scan is exact; there is no approximate index and no
 engine-specific vector type. The `embeddings` table stays the one
 durable copy:
 

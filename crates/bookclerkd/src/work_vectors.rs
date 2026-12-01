@@ -53,6 +53,8 @@ pub(crate) struct WorkMatrix {
     rows: HashMap<String, usize>,
     /// `ids.len() * dims` numbers; each row has length 1 (or is all zero).
     data: Vec<f32>,
+    /// The last query and its ordered ids in exactly this matrix generation.
+    last_search: std::sync::Mutex<Option<(String, Arc<Vec<String>>)>>,
 }
 
 /// One work and how alike it is to what was asked.
@@ -92,6 +94,7 @@ impl WorkMatrix {
             ids: Vec::with_capacity(stored.len()),
             rows: HashMap::with_capacity(stored.len()),
             data: Vec::new(),
+            last_search: std::sync::Mutex::default(),
         };
         for (work_id, bytes) in stored {
             let mut vector = bookclerk_discover::bytes_to_vector(&bytes);
@@ -122,6 +125,26 @@ impl WorkMatrix {
     pub(crate) fn vector_of(&self, work_id: &str) -> Option<&[f32]> {
         let row = *self.rows.get(work_id)?;
         self.data.get(row * self.dims..(row + 1) * self.dims)
+    }
+
+    /// Returns ids above the standing threshold, reusing the previous page's ranking.
+    /// Runs on a blocking thread; simultaneous pages for the same query share the sort.
+    pub(crate) fn matches(&self, text: String, query: &[f32]) -> Arc<Vec<String>> {
+        let mut last = self
+            .last_search
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, ids)) = last.as_ref().filter(|(q, _)| *q == text) {
+            return Arc::clone(ids);
+        }
+        let ids = Arc::new(
+            standing_out(self.ranked(query, None), MATCH_STANDING)
+                .into_iter()
+                .map(|scored| scored.work_id)
+                .collect(),
+        );
+        *last = Some((text, Arc::clone(&ids)));
+        ids
     }
 
     /// Every work's similarity to `query`, best first; ties in work id
@@ -225,6 +248,8 @@ pub(crate) struct WorkVectors {
     hits: Mutex<HitCache>,
     /// The store searches whose model work is under way.
     pub(crate) search_work: SearchSlots,
+    /// Blocking CPU searches allowed at once, including superseded matrices.
+    pub(crate) rank_work: SearchSlots,
 }
 
 /// Most store searches whose model work may be under way at once. A model
@@ -437,6 +462,15 @@ mod tests {
         assert!(WorkMatrix::build(space("m"), Vec::new())
             .ranked(&[1.0], None)
             .is_empty());
+    }
+
+    #[test]
+    fn repeated_query_shares_ids_only_on_the_same_matrix() {
+        let old = WorkMatrix::build(space("m"), vec![stored("a", &[1.0])]);
+        let first = old.matches("query".into(), &[1.0]);
+        assert!(Arc::ptr_eq(&first, &old.matches("query".into(), &[1.0])));
+        let new = WorkMatrix::build(space("m"), vec![stored("b", &[1.0])]);
+        assert_eq!(new.matches("query".into(), &[1.0]).as_slice(), ["b"]);
     }
 
     #[test]

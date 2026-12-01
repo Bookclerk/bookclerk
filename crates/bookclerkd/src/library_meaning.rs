@@ -27,7 +27,7 @@ use crate::http_error::ErrorMessage;
 use crate::library_works::{
     caller_scope, read_failed, require_in_scope, summaries, WorkSummaryJson, WorksError,
 };
-use crate::work_vectors::{standing_out, WorkMatrix, MATCH_STANDING};
+use crate::work_vectors::WorkMatrix;
 
 /// How long a search waits for the model to embed its query. A sleeping
 /// model plugin first loads the model, which takes seconds on a small
@@ -233,7 +233,7 @@ async fn matrix(
 
 /// The works that match `q` by meaning, best first: every work that
 /// stands out from the rest of the library for this query
-/// ([`MATCH_STANDING`]).
+/// ([`crate::work_vectors::MATCH_STANDING`]).
 ///
 /// # Errors
 ///
@@ -244,7 +244,7 @@ pub(crate) async fn matches(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     q: &str,
-) -> Result<Vec<String>, WorksError> {
+) -> Result<Arc<Vec<String>>, WorksError> {
     /// The route these errors are logged under.
     const ROUTE: &str = "GET /api/library/works";
     if q.len() > MAX_QUERY_BYTES {
@@ -291,10 +291,23 @@ pub(crate) async fn matches(
         }
     };
     let matrix = matrix(state, library, &space, ROUTE).await?;
-    Ok(standing_out(matrix.ranked(&query, None), MATCH_STANDING)
-        .into_iter()
-        .map(|scored| scored.work_id)
-        .collect())
+    let permit = Arc::clone(&state.work_vectors.rank_work.0)
+        .acquire_owned()
+        .await
+        .map_err(|_| unavailable("the search service is stopping"))?;
+    let text = q.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        matrix.matches(text, &query)
+    })
+    .await
+    .map_err(|err| {
+        tracing::error!(%err, "semantic search scoring task failed");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage::new("search scoring failed")),
+        )
+    })
 }
 
 /// Says whether search by meaning and similar works are ready.

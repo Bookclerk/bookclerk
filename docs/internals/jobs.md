@@ -300,6 +300,11 @@ Reserved classes (no worker in this release): `media`, `transcription`,
 
 ## Search index
 
+Keyword search shares a reader for the committed Tantivy generation on this
+node. Each page reads stored work IDs up to the requested page size first.
+When filtering discards candidates, it expands the read up to the existing
+1,000-candidate scan budget. A commit becomes visible to the next request.
+
 Searches read a Tantivy works index on the node's own disk, so each
 daemon keeps its own copy current. `GET /api/library/works?q=` and
 `bookclerk library search` read it, under `search_index_works/`, with one
