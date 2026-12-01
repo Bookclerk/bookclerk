@@ -38,7 +38,7 @@ use crate::naming::{
     audio_basename, chapter_storage_key_with_folder, sidecar_key, storage_key_with_contexts,
     NamingContext,
 };
-use crate::reconcile::{find_existing_for_request, StorageIndex};
+use crate::reconcile::StorageIndex;
 use crate::record::{recording_copy_destinations, recording_destinations, AcquireRun};
 use crate::split::split_audio_by_chapters;
 
@@ -1658,7 +1658,8 @@ async fn plan_existing_destinations(
             }
         };
         return Ok(
-            match find_existing_for_request(lookup, dest.backend.as_ref(), library, &dest_req)
+            match lookup
+                .existing_on_destination(dest, library, &dest_req)
                 .await?
             {
                 Some(_) if extra.missing_on(library, req, dest).await => ExistingPlan::Fetch {
@@ -1702,11 +1703,10 @@ async fn plan_existing_destinations(
         // treated as lacking the title, so the write to it fails on its own
         // and is retried, rather than failing the whole acquire here.
         let empty = StorageIndex::default();
-        let lookup = index
-            .filter(|index| index.named_title().is_some())
-            .unwrap_or(&empty);
-        let found =
-            find_existing_for_request(lookup, dest.backend.as_ref(), library, &dest_req).await;
+        let lookup = index.filter(|index| index.is_named()).unwrap_or(&empty);
+        let found = lookup
+            .existing_on_destination(dest, library, &dest_req)
+            .await;
         let found = match found {
             Ok(found) => found,
             Err(err) => {

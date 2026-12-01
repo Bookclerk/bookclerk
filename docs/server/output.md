@@ -5,9 +5,11 @@ bucket, or both. It also covers file naming and formats. For a
 plain-language overview, see [Where your books go](../guide/where-books-go.md).
 
 When an acquire job names a single title, Bookclerk resolves its holdings
-and checks recorded and planned output keys. Destination change tracking
-keeps known copies current. To discover files elsewhere in the bucket or
-repair their layout, run storage matching across the library.
+and checks each destination’s recorded copy and planned output keys. It
+can reuse an adopted file under its original name or a surviving copy on
+a secondary destination. Destination change tracking keeps known copies
+current. To discover files elsewhere in the bucket or repair their
+layout, run storage matching across the library.
 
 ## How destinations work
 

@@ -1198,7 +1198,6 @@ pub async fn run_acquire(
         .iter()
         .map(|dest| dest.id.as_str().to_string())
         .collect();
-    let storage = destinations.listing_backend()?;
     // The primary destination's options carry its naming overrides and
     // prefix, so match, layout, and acquire agree on keys.
     if mode.copies_only {
@@ -1214,7 +1213,7 @@ pub async fn run_acquire(
     // Layout repair needs a full inventory and belongs to unrestricted runs.
     let mut index = bookclerk_acquire::prepare_acquire_index(
         &library,
-        storage.as_ref(),
+        &destinations,
         title,
         MatchStorageOptions {
             account: account.map(str::to_string),

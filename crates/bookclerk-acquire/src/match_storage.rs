@@ -138,19 +138,117 @@ pub async fn match_storage_to_library(
 /// Propagates storage, database and checkpoint errors before acquisition starts.
 pub async fn prepare_acquire_index(
     library: &LibraryStore,
-    storage: &dyn StorageBackend,
+    destinations: &crate::AcquireDestinations,
     title: Option<&str>,
-    mut options: MatchStorageOptions,
+    options: MatchStorageOptions,
     fence: Option<&bookclerk_library::JobFence>,
     prior: Option<&bookclerk_plugin_abi::JobCheckpoint>,
 ) -> Result<crate::StorageIndex> {
-    let index = if let Some(title) = title {
-        options.fix_layout = false;
-        crate::StorageIndex::for_title(title)
-    } else {
-        crate::scan_storage(library, storage, fence, prior, true).await?
-    };
-    match_storage_using_index(library, storage, options, &index).await?;
+    if let Some(title) = title {
+        return prepare_named(library, destinations, title, &options).await;
+    }
+    let storage = destinations.listing_backend()?;
+    let index = crate::scan_storage(library, storage.as_ref(), fence, prior, true).await?;
+    match_storage_using_index(library, storage.as_ref(), options, &index).await?;
+    Ok(index)
+}
+
+/// Resolve each reachable destination independently before changing the
+/// edition's shared acquisition state. Its primary key can be stale after
+/// a move, and adopted files can predate destination copy rows.
+async fn prepare_named(
+    library: &LibraryStore,
+    destinations: &crate::AcquireDestinations,
+    id: &str,
+    options: &MatchStorageOptions,
+) -> Result<crate::StorageIndex> {
+    let mut index = crate::StorageIndex::for_named_acquire();
+    let titles = library
+        .acquire_titles_named(options.account.as_deref(), id)
+        .await?;
+    let editions: Vec<_> = titles
+        .iter()
+        .map(|title| title.edition_id.clone())
+        .collect();
+    let copies = library.copies_of_editions(&editions).await?;
+    let mut walk = TitleWalk::default();
+    for title in titles {
+        if !crate::reconcile::title_is_named(&title, &options.asins) {
+            continue;
+        }
+        let mut found = None;
+        for dest in &destinations.items {
+            let tracked = copies
+                .iter()
+                .find(|row| {
+                    row.edition_id == title.edition_id
+                        && row.destination == dest.id.as_str()
+                        && row.state == bookclerk_library::CopyState::Stored
+                })
+                .and_then(|row| row.storage_key.as_deref());
+            let mut key = None;
+            // A legacy acquisition key has no destination field. Probe it
+            // on each holder only until a copy row identifies its location.
+            let legacy = title.storage_key.as_deref().filter(|legacy| {
+                Some(*legacy) != tracked
+                    && !copies.iter().any(|row| {
+                        row.edition_id == title.edition_id
+                            && row.destination != dest.id.as_str()
+                            && row.storage_key.as_deref() == Some(*legacy)
+                    })
+            });
+            for known in tracked.into_iter().chain(legacy) {
+                if is_audio_key(known)
+                    && crate::reconcile::exists_here(dest.backend.as_ref(), known).await?
+                {
+                    key = Some(known.to_owned());
+                    break;
+                }
+            }
+            if key.is_none() {
+                let mut req = request_from_title(&title, &dest.options);
+                req.destination_keys = crate::DestinationKeys::of(dest.backend.as_ref());
+                key = crate::reconcile::find_existing_for_request(
+                    &index,
+                    dest.backend.as_ref(),
+                    library,
+                    &req,
+                )
+                .await?;
+            }
+            if let Some(key) = key {
+                if dest.id == destinations.primary || found.is_none() {
+                    found = Some(key.clone());
+                }
+                index.confirm(&title.holding_id, &dest.id, key);
+            }
+        }
+        match title_update(&title, &walk, found.as_deref()) {
+            TitleUpdate::Acquired(key) if !options.only_clear_missing => {
+                library
+                    .set_holding_acquire_status(
+                        &title.holding_id,
+                        AcquireStatus::Acquired,
+                        Some(&key),
+                        None,
+                    )
+                    .await?;
+                walk.record_match(&title);
+            }
+            TitleUpdate::Cleared if options.clear_missing && !options.only_mark_found => {
+                library
+                    .set_holding_acquire_status(
+                        &title.holding_id,
+                        AcquireStatus::NotAcquired,
+                        None,
+                        None,
+                    )
+                    .await?;
+                walk.record_clear(&title);
+            }
+            _ => {}
+        }
+    }
     Ok(index)
 }
 
@@ -176,18 +274,9 @@ pub async fn match_storage_using_index(
     let mut walk = TitleWalk::default();
     let mut after = None;
     loop {
-        let account = options.account.as_deref();
-        let page = match index.named_title() {
-            Some(title) => bookclerk_library::AcquireTitlePage {
-                titles: library.acquire_titles_named(account, title).await?,
-                next: None,
-            },
-            None => {
-                library
-                    .acquire_titles_page(account, after.as_deref(), 64)
-                    .await?
-            }
-        };
+        let page = library
+            .acquire_titles_page(options.account.as_deref(), after.as_deref(), 64)
+            .await?;
         for title in &page.titles {
             if !filter.is_empty() {
                 let ids = title_identity_tokens(title);

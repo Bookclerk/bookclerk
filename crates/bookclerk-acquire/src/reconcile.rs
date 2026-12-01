@@ -28,8 +28,8 @@ pub struct StorageIndex {
     all_keys: HashMap<String, ()>,
     /// Durable scan generation in `storage_scan_rows`, when one was built.
     scan_id: Option<String>,
-    /// Holding or store identity for an acquire restricted to exact key probes.
-    named_title: Option<String>,
+    /// Exact keys confirmed during named preparation, by holding and destination.
+    named_keys: Option<HashMap<String, HashMap<bookclerk_config::DestinationId, String>>>,
 }
 
 impl StorageIndex {
@@ -51,16 +51,48 @@ impl StorageIndex {
     /// Restricts matching to this title's recorded and planned keys. A miss
     /// never enumerates unrelated objects, even with multiple destinations.
     #[must_use]
-    pub(crate) fn for_title(title: &str) -> Self {
+    pub(crate) fn for_named_acquire() -> Self {
         Self {
-            named_title: Some(title.to_owned()),
+            named_keys: Some(HashMap::new()),
             ..Self::default()
         }
     }
 
-    /// The holding or store identity that bounds this index's lookups.
-    pub(crate) fn named_title(&self) -> Option<&str> {
-        self.named_title.as_deref()
+    pub(crate) fn is_named(&self) -> bool {
+        self.named_keys.is_some()
+    }
+
+    pub(crate) fn confirm(
+        &mut self,
+        holding: &str,
+        destination: &bookclerk_config::DestinationId,
+        key: String,
+    ) {
+        if let Some(keys) = &mut self.named_keys {
+            keys.entry(holding.to_owned())
+                .or_default()
+                .insert(destination.clone(), key);
+        }
+    }
+
+    /// A prepared key is valid only for the holding and destination on which
+    /// it was seen. Recheck its existence before choosing to skip or copy.
+    pub(crate) async fn existing_on_destination(
+        &self,
+        dest: &crate::AcquireDestination,
+        library: &LibraryStore,
+        req: &AcquireRequest,
+    ) -> Result<Option<String>> {
+        let confirmed = req
+            .holding_id
+            .as_ref()
+            .and_then(|holding| self.named_keys.as_ref()?.get(holding)?.get(&dest.id));
+        if let Some(key) = confirmed {
+            if exists_here(dest.backend.as_ref(), key).await? {
+                return Ok(Some(key.clone()));
+            }
+        }
+        find_existing_for_request(self, dest.backend.as_ref(), library, req).await
     }
 
     /// Overlay plus a durable scan id.
@@ -439,7 +471,7 @@ async fn key_present(
 /// # Errors
 ///
 /// Returns any other storage error.
-async fn exists_here(storage: &dyn StorageBackend, key: &str) -> Result<bool> {
+pub(crate) async fn exists_here(storage: &dyn StorageBackend, key: &str) -> Result<bool> {
     match storage.exists(key).await {
         Ok(found) => Ok(found),
         Err(bookclerk_storage::StorageError::InvalidKey(_)) => Ok(false),
@@ -461,7 +493,7 @@ async fn best_identity(
     if let Some(scan_id) = index.scan_id() {
         return first_live_scan_identity(storage, library, scan_id, id).await;
     }
-    if index.named_title().is_some() {
+    if index.is_named() {
         return Ok(None);
     }
     stream_identity(storage, id).await
@@ -582,8 +614,12 @@ pub async fn find_existing_for_request(
 
     // 2. Wildcard planned path — pickup liberations from another OS/backend.
     let wildcard_rules = reconciliation_wildcard_rules(&req.options.replacement_characters);
-    if let Some(key) = find_wildcard_planned(index, storage, library, req, &wildcard_rules).await? {
-        return Ok(Some(key));
+    if !index.is_named() {
+        if let Some(key) =
+            find_wildcard_planned(index, storage, library, req, &wildcard_rules).await?
+        {
+            return Ok(Some(key));
+        }
     }
 
     // 3. When templates differ from profile defaults, probe raw template path without
@@ -646,7 +682,7 @@ async fn find_pattern(
     if let Some(scan_id) = index.scan_id() {
         return find_pattern_in_scan(storage, library, scan_id, pattern).await;
     }
-    if index.named_title().is_some() {
+    if index.is_named() {
         return Ok(None);
     }
     find_pattern_remote(storage, pattern).await
@@ -1473,40 +1509,78 @@ mod reconcile_integration {
         assert_eq!(found.as_deref(), Some("live.mp3"));
     }
 
-    /// Counts actual SQL executions on the SQLite proxy during one measured lookup.
-    #[derive(Clone, Default)]
-    struct StatementCount(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    /// Counts real SQL at this test database's boundary. Parallel tests use
+    /// independent connections and cannot enable, disable or inflate it.
+    #[derive(Debug)]
+    struct CountSql {
+        inner: bookclerk_plugin_database_sqlite::sqlite::SqliteProxy,
+        statements: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
 
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementCount {
-        fn on_new_span(
+    #[async_trait::async_trait]
+    impl sea_orm::ProxyDatabaseTrait for CountSql {
+        async fn query(
             &self,
-            attrs: &tracing::span::Attributes<'_>,
-            _: &tracing::span::Id,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let meta = attrs.metadata();
-            if meta.target() == "sea_orm::driver::proxy"
-                && matches!(meta.name(), "execute" | "query_all" | "query_one")
-            {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
+            statement: sea_orm::Statement,
+        ) -> std::result::Result<Vec<sea_orm::ProxyRow>, sea_orm::DbErr> {
+            self.statements
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.query(statement).await
         }
+        async fn execute(
+            &self,
+            statement: sea_orm::Statement,
+        ) -> std::result::Result<sea_orm::ProxyExecResult, sea_orm::DbErr> {
+            self.statements
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.execute(statement).await
+        }
+        async fn begin(&self) {
+            self.inner.begin().await;
+        }
+        async fn commit(&self) {
+            self.inner.commit().await;
+        }
+        async fn rollback(&self) {
+            self.inner.rollback().await;
+        }
+        fn start_rollback(&self) {
+            self.inner.start_rollback();
+        }
+        async fn ping(&self) -> std::result::Result<(), sea_orm::DbErr> {
+            self.inner.ping().await
+        }
+    }
+
+    async fn counted_store(
+        connection: rusqlite::Connection,
+    ) -> (LibraryStore, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let statements = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let proxy = CountSql {
+            inner: bookclerk_plugin_database_sqlite::sqlite::SqliteProxy::new(connection).unwrap(),
+            statements: statements.clone(),
+        };
+        let db = sea_orm::Database::connect_proxy(
+            sea_orm::DbBackend::Sqlite,
+            std::sync::Arc::new(Box::new(proxy)),
+        )
+        .await
+        .unwrap();
+        bookclerk_library::apply_host_schema(&db).await.unwrap();
+        (LibraryStore::from_connection(db), statements)
     }
 
     #[tokio::test]
     async fn a_named_acquire_does_fixed_work_as_the_store_grows() {
         use std::sync::atomic::Ordering;
-        use tracing::instrument::WithSubscriber;
-        use tracing_subscriber::prelude::*;
         let root = tempdir().unwrap();
         let store = CountLists {
             inner: LocalFsBackend::new(root.path().to_owned()).unwrap(),
             lists: Default::default(),
             heads: Default::default(),
         };
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
-            .await
-            .unwrap();
+        let (library, statements) =
+            counted_store(rusqlite::Connection::open_in_memory().unwrap()).await;
         library
             .upsert_account("audible", "acct", "us", None, true, "audible")
             .await
@@ -1549,9 +1623,9 @@ mod reconcile_integration {
                     .await
                     .unwrap();
             }
-            let statements = StatementCount::default();
+            statements.store(0, Ordering::Relaxed);
             store.heads.store(0, Ordering::Relaxed);
-            async {
+            {
                 let (destinations, offline) = deployed
                     .reachable_for_title(&library, &title)
                     .await
@@ -1560,7 +1634,7 @@ mod reconcile_integration {
                 assert_eq!(destinations.len(), 1);
                 let index = crate::prepare_acquire_index(
                     &library,
-                    &store,
+                    &destinations,
                     Some(id),
                     Default::default(),
                     None,
@@ -1569,22 +1643,147 @@ mod reconcile_integration {
                 .await
                 .unwrap();
                 assert!(index.scan_id().is_none());
-                assert!(find_existing_for_request(&index, &store, &library, &req)
+                assert!(index
+                    .existing_on_destination(destinations.primary_destination(), &library, &req)
                     .await
                     .unwrap()
                     .is_none());
             }
-            .with_subscriber(tracing_subscriber::registry().with(statements.clone()))
-            .await;
             assert_eq!(store.lists.load(Ordering::Relaxed), 0);
             counts.push((
                 store.heads.load(Ordering::Relaxed),
-                statements.0.load(Ordering::Relaxed),
+                statements.load(Ordering::Relaxed),
             ));
         }
         assert!(counts[0].0 > 0, "exact planned keys were probed");
         assert!(counts[0].1 > 0, "SQL queries were counted");
         assert_eq!(counts[0], counts[1]);
+    }
+
+    #[tokio::test]
+    async fn a_named_acquire_keeps_adopted_moved_and_planned_keys_on_their_destinations() {
+        use std::sync::atomic::Ordering;
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        library
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let target = "B00EXAMPLE1";
+        let title = library
+            .upsert_book(&NewBook::minimal(target, "acct", "us", "Book"))
+            .await
+            .unwrap();
+        let root = tempdir().unwrap();
+        let lists = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let destinations = crate::AcquireDestinations {
+            items: ["primary", "secondary"]
+                .into_iter()
+                .map(|name| crate::AcquireDestination {
+                    id: bookclerk_config::DestinationId::new(name).unwrap(),
+                    backend: Box::new(CountLists {
+                        inner: LocalFsBackend::new(root.path().join(name)).unwrap(),
+                        lists: lists.clone(),
+                        heads: Default::default(),
+                    }),
+                    options: Default::default(),
+                    filter: Default::default(),
+                })
+                .collect(),
+            primary: bookclerk_config::DestinationId::new("primary").unwrap(),
+            multi_destination: bookclerk_config::MultiDestinationMode::SyncMissing,
+        };
+        let req = request_from_title(&title, &Default::default());
+        let check = |primary: Option<String>, secondary: Option<String>| {
+            let library = &library;
+            let req = &req;
+            let destinations = &destinations;
+            let lists = &lists;
+            let title = &title;
+            async move {
+                let index = crate::prepare_acquire_index(
+                    library,
+                    destinations,
+                    Some(target),
+                    Default::default(),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+                let acquired = library
+                    .edition_acquisition(&title.edition_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let expected = primary.as_ref().or(secondary.as_ref());
+                assert_eq!(
+                    acquired.status,
+                    if expected.is_some() {
+                        AcquireStatus::Acquired
+                    } else {
+                        AcquireStatus::NotAcquired
+                    }
+                );
+                assert_eq!(acquired.storage_key.as_ref(), expected);
+                for (dest, key) in destinations.items.iter().zip([primary, secondary]) {
+                    assert_eq!(
+                        index
+                            .existing_on_destination(dest, library, req)
+                            .await
+                            .unwrap(),
+                        key
+                    );
+                }
+                assert_eq!(lists.load(Ordering::Relaxed), 0);
+            }
+        };
+        let primary = &destinations.items[0].backend;
+        let secondary = &destinations.items[1].backend;
+        let legacy = "Imported/adopted-title.m4b";
+        primary
+            .put(legacy, Bytes::new(), ObjectMeta::default())
+            .await
+            .unwrap();
+        library
+            .set_holding_acquire_status(
+                &title.holding_id,
+                AcquireStatus::Acquired,
+                Some(legacy),
+                None,
+            )
+            .await
+            .unwrap();
+        check(Some(legacy.into()), None).await;
+
+        let moved = "Archive/after-move.m4b";
+        primary.delete(legacy).await.unwrap();
+        secondary
+            .put(moved, Bytes::new(), ObjectMeta::default())
+            .await
+            .unwrap();
+        library
+            .set_copy_stored(&title.edition_id, "secondary", moved)
+            .await
+            .unwrap();
+        // The same path on the primary is a different object.
+        primary
+            .put(moved, Bytes::new(), ObjectMeta::default())
+            .await
+            .unwrap();
+        check(None, Some(moved.into())).await;
+        check(None, Some(moved.into())).await;
+
+        secondary.delete(moved).await.unwrap();
+        let key = crate::planned_storage_key(&library, &req).await;
+        primary
+            .put(&key, Bytes::new(), ObjectMeta::default())
+            .await
+            .unwrap();
+        check(Some(key.clone()), None).await;
+        primary.delete(&key).await.unwrap();
+        check(None, None).await;
     }
 
     #[tokio::test]
