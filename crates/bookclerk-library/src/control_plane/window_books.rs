@@ -1525,17 +1525,127 @@ fn join_parts(mut parts: Vec<window_book_parts::Model>) -> HashMap<PartsKey, Sto
 
 /// Merged edition groups indexed by entry key and local work for paged reads.
 pub struct WindowSnapshot {
-    /// Store this snapshot was read from; a new store starts a different revision sequence.
-    epoch: uuid::Uuid,
     /// Monotonic revision of the links and the entries read.
     pub revision: i64,
-    /// Merged entries in stable key order.
+    /// Keysets for the Library's sort orders, populated when each is first used.
+    orders: [std::sync::OnceLock<Vec<WindowOrderKey>>; 6],
+    /// Merged entries by stable identity.
     pub entries: BTreeMap<String, WindowEntry>,
 }
 
-/// One cached snapshot, released when the daemon switches stores or the links change.
-static WINDOW_SNAPSHOT: tokio::sync::Mutex<Option<std::sync::Arc<WindowSnapshot>>> =
-    tokio::sync::Mutex::const_new(None);
+/// The selected sort value, its secondary title, and the final stable identity.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+struct WindowOrderKey(
+    /// Primary order value, in ascending comparison order.
+    String,
+    /// Title key breaks ties in the selected order.
+    String,
+    /// Entry identity makes each cursor unique.
+    String,
+);
+
+impl WindowOrderKey {
+    /// Builds the same order the Library uses for a remote entry. Remote
+    /// works without a date keep their title order in either date view.
+    fn of(entry: &WindowEntry, sort: crate::WorkSort) -> Self {
+        use crate::WorkSort;
+        let first = entry.editions.first().map(|held| &held.edition.metadata);
+        let title = crate::sort_title(entry.title());
+        let value = match sort {
+            WorkSort::Title | WorkSort::Added | WorkSort::Purchased => String::new(),
+            WorkSort::Author => {
+                let first = first
+                    .and_then(|meta| meta.authors.as_deref())
+                    .unwrap_or("")
+                    .split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                first.rsplit_once(' ').map_or_else(
+                    || first.to_lowercase(),
+                    |(given, last)| format!("{last}, {given}").to_lowercase(),
+                )
+            }
+            WorkSort::Series => {
+                let series =
+                    first.and_then(|meta| Some((meta.series.clone()?, meta.series_index.clone())));
+                crate::store::library_index::series_sort_key(series.as_ref())
+            }
+            WorkSort::Length => {
+                let duration = entry
+                    .editions
+                    .iter()
+                    .filter_map(|held| held.edition.metadata.length_minutes)
+                    .max()
+                    .unwrap_or_default()
+                    .max(0);
+                format!("{:019}", i64::MAX - duration)
+            }
+        };
+        Self(value, title, entry.key.clone())
+    }
+}
+
+impl WindowSnapshot {
+    /// Returns one keyset page of matching entries in the requested Library
+    /// order. The cursor includes sort values so removing its work between
+    /// pages does not invalidate it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-input error for a malformed cursor or one issued under another sort.
+    pub fn page(
+        &self,
+        sort: crate::WorkSort,
+        after: Option<&str>,
+        limit: usize,
+        matches: impl Fn(&WindowEntry) -> bool,
+    ) -> Result<(Vec<WindowEntry>, Option<String>)> {
+        use crate::WorkSort;
+        let slot = match sort {
+            WorkSort::Title => 0,
+            WorkSort::Author => 1,
+            WorkSort::Added => 2,
+            WorkSort::Series => 3,
+            WorkSort::Purchased => 4,
+            WorkSort::Length => 5,
+        };
+        let keys = self.orders[slot].get_or_init(|| {
+            let mut keys: Vec<_> = self
+                .entries
+                .values()
+                .map(|entry| WindowOrderKey::of(entry, sort))
+                .collect();
+            keys.sort_unstable();
+            keys
+        });
+        let mut start = 0;
+        if let Some(token) = after {
+            let (previous, key): (WorkSort, WindowOrderKey) = serde_json::from_str(token)
+                .map_err(|_| LibraryError::Invalid("invalid linked works cursor".into()))?;
+            if previous != sort {
+                return Err(LibraryError::Invalid("linked works sort changed".into()));
+            }
+            start = keys.partition_point(|k| k <= &key);
+        }
+        let limit = limit.clamp(1, 200);
+        let mut entries = Vec::new();
+        let mut last = None;
+        for key in &keys[start..] {
+            let Some(entry) = self.entries.get(&key.2).filter(|entry| matches(entry)) else {
+                continue;
+            };
+            if entries.len() == limit {
+                let token = serde_json::to_string(&(sort, last))
+                    .map_err(|err| LibraryError::Other(err.into()))?;
+                return Ok((entries, Some(token)));
+            }
+            last = Some(key);
+            entries.push(entry.clone());
+        }
+        Ok((entries, None))
+    }
+}
 
 /// Shares the transitive identifier merge across pages of the same linked inventory.
 ///
@@ -1543,14 +1653,11 @@ static WINDOW_SNAPSHOT: tokio::sync::Mutex<Option<std::sync::Arc<WindowSnapshot>
 ///
 /// Returns the database read error when the revision or linked inventory cannot be read.
 pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<WindowSnapshot>> {
-    let mut cached = WINDOW_SNAPSHOT.lock().await;
+    let mut cached = store.window_snapshot.lock().await;
     let revision = store
         .topic_counter(super::LiveTopic::Libraries, false)
         .await?;
-    if let Some(snapshot) = cached
-        .as_ref()
-        .filter(|view| view.epoch == store.browse_epoch() && view.revision == revision)
-    {
+    if let Some(snapshot) = cached.as_ref().filter(|view| view.revision == revision) {
         return Ok(std::sync::Arc::clone(snapshot));
     }
     let entries = window_view(store)
@@ -1561,7 +1668,7 @@ pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<Wind
     let view = std::sync::Arc::new(WindowSnapshot {
         entries,
         revision,
-        epoch: store.browse_epoch(),
+        orders: Default::default(),
     });
     *cached = Some(std::sync::Arc::clone(&view));
     Ok(view)

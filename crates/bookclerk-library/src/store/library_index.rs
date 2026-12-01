@@ -890,7 +890,7 @@ const SERIES_KEY_SEPARATOR: char = '\u{1}';
 /// # Arguments
 ///
 /// * `series` - The work's first series name and its position there.
-fn series_sort_key(series: Option<&(String, Option<String>)>) -> String {
+pub(crate) fn series_sort_key(series: Option<&(String, Option<String>)>) -> String {
     let Some((name, position)) = series else {
         return "1".to_string();
     };

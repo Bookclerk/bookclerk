@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError } from "@/lib/api";
-import { fetchWindowBooks, type WindowBooks } from "@/lib/join";
+import { ApiError, type WorkSort } from "@/lib/api";
+import { fetchWindowBooks, type WindowBooks, type WindowEntryView } from "@/lib/join";
 import type { LibraryPlace } from "@/lib/libraryMerge";
 import { useLiveRefresh } from "@/lib/live";
 
@@ -14,6 +14,8 @@ export interface WindowBooksState {
   reload: () => Promise<void>;
   /** Whether the current linked view has another page. */
   more: boolean;
+  /** Last ordered remote entry while more pages remain. */
+  through?: WindowEntryView;
   /** Appends the next stable keyset page. */
   append: () => Promise<void>;
 }
@@ -30,16 +32,22 @@ export interface WindowBooksState {
  *
  * @param enabled - False to read nothing (the caller may not read it).
  * @param place - Which linked books are needed for the current view.
+ * @param sort - Order in the current Library view.
  * @param visibleIds - Visible local work ids requested for their attachments.
  * @returns The view, whether it is stale, and a reload.
  */
 export function useWindowBooks(
   enabled: boolean,
   place: LibraryPlace,
+  sort: WorkSort,
   visibleIds: string,
 ): WindowBooksState {
-  const [loaded, setLoaded] = useState<{ place: LibraryPlace; view: WindowBooks } | null>(null);
-  const view = enabled && loaded?.place === place ? loaded.view : null;
+  const [loaded, setLoaded] = useState<{
+    place: LibraryPlace;
+    sort: WorkSort;
+    view: WindowBooks;
+  } | null>(null);
+  const view = enabled && loaded?.place === place && loaded.sort === sort ? loaded.view : null;
   const [stale, setStale] = useState(false);
   // Only the latest refresh may change the view, so an older answer that
   // arrives late never replaces a newer one.
@@ -62,9 +70,9 @@ export function useWindowBooks(
     try {
       const next = local
         ? await fetchWindowBooks({ workIds: "" })
-        : await fetchWindowBooks({ limit: 40, yours, host });
+        : await fetchWindowBooks({ limit: 40, yours, host, sort });
       if (request !== latest.current) return;
-      setLoaded({ place, view: next });
+      setLoaded({ place, sort, view: next });
       cursor.current = next.next_cursor;
       setStale(false);
     } catch (err) {
@@ -77,7 +85,7 @@ export function useWindowBooks(
         setStale(true);
       }
     }
-  }, [enabled, local, yours, host, place]);
+  }, [enabled, local, yours, host, place, sort]);
 
   const append = useCallback(async () => {
     const after = cursor.current;
@@ -85,11 +93,12 @@ export function useWindowBooks(
     pageBusy.current = true;
     const request = latest.current;
     try {
-      const page = await fetchWindowBooks({ after, limit: 40, yours, host });
+      const page = await fetchWindowBooks({ after, limit: 40, yours, host, sort });
       if (request !== latest.current) return;
       cursor.current = page.next_cursor;
       setLoaded((prev) => ({
         place,
+        sort,
         view: { ...page, books: [...(prev?.view.books ?? []), ...page.books] },
       }));
       setStale(false);
@@ -105,9 +114,16 @@ export function useWindowBooks(
     } finally {
       pageBusy.current = false;
     }
-  }, [enabled, local, yours, host, place]);
+  }, [enabled, local, yours, host, place, sort]);
   useEffect(() => {
-    void reload();
+    // Coalesce strict-mode's cleanup/remount pair before starting network I/O.
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void reload();
+    });
+    return () => {
+      active = false;
+    };
   }, [reload]);
   const linked = Boolean(view?.libraries.length || view?.cards.length);
   useEffect(() => {
@@ -136,5 +152,6 @@ export function useWindowBooks(
     reload,
     append,
     more: enabled && !local && Boolean(view?.next_cursor),
+    through: view?.next_cursor ? view.books.at(-1) : undefined,
   };
 }

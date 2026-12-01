@@ -1591,7 +1591,9 @@ shared stay in the library, marked as from a branch that left (see
 - [Branches](../guide/branches.md) on the Use Bookclerk shelf: joining a
   library in plain language.
 
-The Library tab reads linked books a page at a time. In **This library**, it
+The Library tab reads linked books a page at a time in the selected sort order.
+It appends local and linked pages as each reaches the end of the list on screen.
+In **This library**, it
 requests linked editions for the local works visible on screen. An unchanged
 local browse keeps its scroll position when the live connection reconciles.
 A changed ordering or an expired browse revision starts a new first page.

@@ -179,6 +179,14 @@ describe("mergeLibraryList", () => {
     expect(labels(mergeLibraryList([], [emma], OPTIONS))).toEqual(["@emma"]);
   });
 
+  it("defers local rows after the next linked page begins", () => {
+    const items = mergeLibraryList([alice, moby, war], [emma, kim], {
+      ...OPTIONS,
+      remoteThrough: kim,
+    });
+    expect(labels(items)).toEqual(["w-alice", "@emma", "@kim"]);
+  });
+
   it("gives a book its own row when its work is not shown", () => {
     expect(labels(mergeLibraryList([alice], [mobyThere], OPTIONS))).toEqual(["w-alice", "@moby-a"]);
   });

@@ -651,6 +651,14 @@ async fn the_window_merges_its_libraries_by_work_and_drops_what_they_stop_holdin
     let view = window_view(&store).await.unwrap();
     let snapshot = window_snapshot(&store).await.unwrap();
     assert_eq!(snapshot.entries.len(), 4);
+    let (page, after) = snapshot
+        .page(crate::WorkSort::Title, None, 1, |_| true)
+        .unwrap();
+    assert_eq!(page[0].title(), "Alpha only");
+    let after = after.unwrap();
+    assert!(snapshot
+        .page(crate::WorkSort::Author, Some(&after), 1, |_| true)
+        .is_err());
     assert!(std::sync::Arc::ptr_eq(
         &snapshot,
         &window_snapshot(&store).await.unwrap()
@@ -685,6 +693,11 @@ async fn the_window_merges_its_libraries_by_work_and_drops_what_they_stop_holdin
     let newer = window_snapshot(&store).await.unwrap();
     assert!(newer.revision > snapshot.revision);
     assert_eq!(newer.entries.len(), 3);
+    // The cursor retains its sort value even after the preceding entry is deleted.
+    let (page, _) = newer
+        .page(crate::WorkSort::Title, Some(&after), 1, |_| true)
+        .unwrap();
+    assert_eq!(page[0].title(), "Gamma");
     let titles: Vec<String> = window_view(&store)
         .await
         .unwrap()

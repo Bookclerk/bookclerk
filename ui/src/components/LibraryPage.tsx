@@ -52,7 +52,7 @@ import {
   patchWorks,
 } from "@/lib/libraryWorks";
 import { canChangeBranchSharing, windowLibraries } from "@/lib/join";
-import { mergeLibraryList, type LibraryPlace } from "@/lib/libraryMerge";
+import { comparePageEnds, mergeLibraryList, type LibraryPlace } from "@/lib/libraryMerge";
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { isDesktopWindow } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
@@ -186,10 +186,21 @@ export function LibraryPage({
   // Books of the libraries this server is a branch of or holds a card for.
   const [place, setPlace] = useState<LibraryPlace>("all");
   const [visibleIds, setVisibleIds] = useState("");
-  const otherLibraries = useWindowBooks(canChangeBranchSharing(role), place, visibleIds);
+  const otherLibraries = useWindowBooks(
+    canChangeBranchSharing(role),
+    place,
+    debouncedQ ? "title" : sortKey,
+    visibleIds,
+  );
   const rowsRef = useRef<HTMLDivElement | null>(null);
   const appendLinked = otherLibraries.append;
   const moreLinked = otherLibraries.more;
+  const lastWork = works.at(-1);
+  const pageOrder = debouncedQ
+    ? -1
+    : lastWork && otherLibraries.through
+      ? comparePageEnds(sortKey, lastWork, otherLibraries.through)
+      : 0;
 
   useEffect(() => {
     // A search by meaning runs the model once per query, so it waits for
@@ -388,8 +399,9 @@ export function LibraryPage({
       (entries) => {
         const hit = entries.some((e) => e.isIntersecting);
         if (!hit) return;
-        if (cursorRef.current !== null) void loadWorks("append");
-        if (moreLinked) void appendLinked();
+        const moreHere = cursorRef.current !== null;
+        if (moreHere && (!moreLinked || pageOrder <= 0)) void loadWorks("append");
+        if (moreLinked && (!moreHere || pageOrder > 0)) void appendLinked();
       },
       { root: null, rootMargin: "200px", threshold: 0 },
     );
@@ -404,6 +416,7 @@ export function LibraryPage({
     sentinelCheck,
     appendLinked,
     moreLinked,
+    pageOrder,
     otherLibraries.view?.books.length,
   ]);
 
@@ -488,10 +501,12 @@ export function LibraryPage({
         facetApplied: appliedFacet !== "all",
         place: shownPlace,
         complete: loaded && nextCursor === null,
+        remoteThrough: otherLibraries.through,
       }),
     [
       works,
       otherLibraries.view,
+      otherLibraries.through,
       sortKey,
       debouncedQ,
       statusFilter,
@@ -763,7 +778,7 @@ export function LibraryPage({
           ) : (
             <p className="text-xs text-ink/70">
               Showing {items.length} {items.length === 1 ? "title" : "titles"}
-              {nextCursor !== null ? " · scroll for more" : ""}
+              {nextCursor !== null || moreLinked ? " · scroll for more" : ""}
               {loadingMore ? " · loading more…" : ""}
             </p>
           )}
@@ -801,7 +816,7 @@ export function LibraryPage({
                 <WaveformThrobber size="sm" />
                 <span className="sr-only">Loading the library…</span>
               </div>
-            ) : items.length === 0 && nextCursor === null ? (
+            ) : items.length === 0 && nextCursor === null && !moreLinked ? (
               <p className="px-4 py-16 text-center text-sm text-ink/70">
                 No books match this view.
                 {canAcquire ? " Run a scan or adjust filters." : " Link a store under Accounts."}

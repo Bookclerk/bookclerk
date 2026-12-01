@@ -1848,12 +1848,15 @@ pub struct WindowEntryView {
 #[derive(Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct WindowQuery {
-    /// Last key from the preceding page.
+    /// Opaque cursor from the preceding page in the same order.
     after: Option<String>,
     /// Most entries in a page, clamped to 1–200.
     limit: Option<usize>,
     /// Comma-separated visible local work ids, up to 200. An empty list requests links alone.
     work_ids: Option<String>,
+    /// Library ordering for the keyset, default title.
+    #[param(inline)]
+    sort: Option<crate::library_works::WorkSortParam>,
     /// Limit pages to entries held by this linked library.
     library_id: Option<String>,
     /// Limit pages to entries at this URL authority (the UI's host filter).
@@ -1887,6 +1890,7 @@ pub struct WindowBooks {
     params(WindowQuery),
     responses(
         (status = 200, description = "The libraries this install is a branch of or holds a card for, and their books.", body = WindowBooks),
+        (status = 400, description = "The linked-work cursor or attachment selection is invalid.", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "invalid linked works cursor"})),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The user is not an active Owner (`forbidden`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::ErrorAnswer, examples(
             ("forbidden" = (summary = "The user is not an active Owner.", value = json!({"error": "forbidden"}))),
@@ -1916,7 +1920,14 @@ pub async fn get_join_window(
     let mut next_cursor = None;
     let entries = if query.work_ids.as_deref() == Some("") {
         Vec::new()
-    } else if query.limit.is_some() || query.work_ids.is_some() {
+    } else if query.limit.is_some()
+        || query.work_ids.is_some()
+        || query.sort.is_some()
+        || query.after.is_some()
+        || query.host.is_some()
+        || query.library_id.is_some()
+        || query.yours.is_some()
+    {
         let snapshot = match bookclerk_library::control_plane::window_snapshot(&store).await {
             Ok(view) => view,
             Err(err) => return crate::config_authority::events_error(err),
@@ -1924,41 +1935,44 @@ pub async fn get_join_window(
         if let Some(ids) = query.work_ids {
             let ids: std::collections::BTreeSet<_> = ids.split(',').collect();
             if ids.len() > 200 {
-                return StatusCode::BAD_REQUEST.into_response();
+                return join_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "at most 200 work ids may be requested",
+                );
             }
             ids.into_iter()
                 .filter_map(|id| snapshot.entries.get(&format!("work:{id}")).cloned())
                 .collect()
         } else {
-            use std::ops::Bound::{Excluded, Unbounded};
-            let start = query.after.map_or(Unbounded, Excluded);
-            let limit = query.limit.unwrap_or(40).clamp(1, 200);
-            let mut entries: Vec<_> = snapshot
-                .entries
-                .range((start, Unbounded))
-                .filter(|(_, entry)| {
-                    entry.editions.iter().any(|edition| {
-                        query
-                            .library_id
-                            .as_ref()
-                            .is_none_or(|id| id == &edition.parent_library_id)
-                            && query.host.as_ref().is_none_or(|host| {
-                                url::Url::parse(&edition.owner_origin).is_ok_and(|url| {
-                                    &url[url::Position::BeforeHost..url::Position::AfterPort]
-                                        == host
-                                })
+            let matches = |entry: &bookclerk_library::control_plane::WindowEntry| {
+                entry.editions.iter().any(|edition| {
+                    query
+                        .library_id
+                        .as_ref()
+                        .is_none_or(|id| id == &edition.parent_library_id)
+                        && query.host.as_ref().is_none_or(|host| {
+                            url::Url::parse(&edition.owner_origin).is_ok_and(|url| {
+                                &url[url::Position::BeforeHost..url::Position::AfterPort] == host
                             })
-                            && (!query.yours.unwrap_or(false) || edition.yours)
-                    })
+                        })
+                        && (!query.yours.unwrap_or(false) || edition.yours)
                 })
-                .take(limit + 1)
-                .map(|(_, entry)| entry.clone())
-                .collect();
-            if entries.len() > limit {
-                entries.truncate(limit);
-                next_cursor = entries.last().map(|e| e.key.clone());
+            };
+            match snapshot.page(
+                query.sort.unwrap_or_default().into(),
+                query.after.as_deref(),
+                query.limit.unwrap_or(40),
+                matches,
+            ) {
+                Ok((entries, next)) => {
+                    next_cursor = next;
+                    entries
+                }
+                Err(err) => {
+                    return join_error(StatusCode::BAD_REQUEST, "invalid_request", &err.to_string())
+                }
             }
-            entries
         }
     } else {
         match bookclerk_library::control_plane::window_view(&store).await {

@@ -25,7 +25,7 @@
  *   never through this SPA.
  */
 
-import { ApiError, type ConfigNodeView } from "@/lib/api";
+import { ApiError, type ConfigNodeView, type WorkSort } from "@/lib/api";
 import type { ClerkCardView } from "@/lib/clerk";
 
 /** What a library says about itself, read by this install's daemon. */
@@ -788,6 +788,7 @@ export interface WindowBooks {
  * @returns The libraries and their books.
  */
 export function fetchWindowBooks(query?: {
+  sort?: WorkSort;
   after?: string;
   limit?: number;
   workIds?: string;
@@ -798,6 +799,7 @@ export function fetchWindowBooks(query?: {
   if (query?.after) params.set("after", query.after);
   if (query?.limit) params.set("limit", String(query.limit));
   if (query?.workIds !== undefined) params.set("work_ids", query.workIds);
+  if (query?.sort) params.set("sort", query.sort);
   if (query?.host) params.set("host", query.host);
   if (query?.yours) params.set("yours", "true");
   return request(`/api/config/join/window${params.size ? `?${params}` : ""}`);

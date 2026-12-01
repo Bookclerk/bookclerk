@@ -76,6 +76,9 @@ pub struct LibraryStore {
     /// Recent page-index refreshes committed on this store, by durable topic revision.
     /// A gap (another node, scope change or eviction) requires a fresh page.
     browse_changes: Arc<std::sync::Mutex<std::collections::BTreeMap<i64, Vec<String>>>>,
+    /// Latest transitive merge of linked books, shared by this open store and its clones.
+    pub(crate) window_snapshot:
+        Arc<tokio::sync::Mutex<Option<Arc<crate::control_plane::WindowSnapshot>>>>,
     /// Where the last bounded delivery-expiry scan stopped, as the
     /// `(created_at, id)` of the last delivery it examined. The next scan
     /// resumes after it, so deliveries that cannot expire yet do not keep a
@@ -111,6 +114,7 @@ impl LibraryStore {
             expire_cursor: Arc::default(),
             browse_epoch: uuid::Uuid::new_v4(),
             browse_changes: Arc::default(),
+            window_snapshot: Arc::default(),
         }
     }
 

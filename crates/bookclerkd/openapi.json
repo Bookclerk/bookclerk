@@ -26041,7 +26041,7 @@
           {
             "name": "after",
             "in": "query",
-            "description": "Last key from the preceding page.",
+            "description": "Opaque cursor from the preceding page in the same order.",
             "required": false,
             "schema": {
               "type": "string"
@@ -26064,6 +26064,24 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Library ordering for the keyset, default title.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "How a page of works is ordered.",
+              "enum": [
+                "title",
+                "author",
+                "added",
+                "series",
+                "purchased",
+                "length"
+              ]
             }
           },
           {
@@ -26101,6 +26119,20 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WindowBooks"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The linked-work cursor or attachment selection is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "invalid linked works cursor",
+                  "error": "invalid_request"
                 }
               }
             }

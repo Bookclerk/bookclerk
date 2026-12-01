@@ -42,6 +42,8 @@ export interface LibraryMergeOptions {
   place: LibraryPlace;
   /** True once the last page of this library's works is loaded. */
   complete: boolean;
+  /** End of the fetched remote keyset when further remote rows remain. */
+  remoteThrough?: WindowEntryView;
 }
 
 /** Leading articles a title's sort key drops (as the works index does). */
@@ -337,6 +339,19 @@ function entryFields(entry: WindowEntryView): SortFields {
 }
 
 /**
+ * Compares the ends of the loaded local and remote pages. The scroll sentinel
+ * extends whichever list ends first in the active browse order.
+ *
+ * @param sort - The browse order.
+ * @param work - Last local work.
+ * @param entry - Last linked entry.
+ * @returns Negative when the local page ends first.
+ */
+export function comparePageEnds(sort: WorkSort, work: WorkSummary, entry: WindowEntryView): number {
+  return compareRows(sort, workFields(work), entryFields(entry));
+}
+
+/**
  * Merges this library's works with the books other libraries hold into
  * the one list the Library page shows.
  *
@@ -377,7 +392,11 @@ export function mergeLibraryList(
       options.place === "all" ||
       options.place === "this" ||
       elsewhere.some((entry) => entryInPlace(entry, options.place));
-    if (shown) local.push({ kind: "work", work, elsewhere });
+    const beyondRemote =
+      !options.q &&
+      options.remoteThrough &&
+      comparePageEnds(options.sort, work, options.remoteThrough) > 0;
+    if (shown && !beyondRemote) local.push({ kind: "work", work, elsewhere });
   }
   const terms = searchTerms(options.q);
   const remote = entries
