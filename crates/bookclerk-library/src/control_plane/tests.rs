@@ -1754,3 +1754,143 @@ async fn postgres_connection_killed_mid_commit_replays_once_after_reconnect() {
         changes + 1
     );
 }
+
+/// Enqueues one subject fetch or a child pinned to a storefront.
+async fn enqueue_storefront_fetch(
+    store: &LibraryStore,
+    subject: &str,
+    instance: Option<&str>,
+    parent: Option<&str>,
+) -> String {
+    use crate::{EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload, StorefrontAllowance};
+    let spec = EnqueueJobSpec {
+        kind: JobKind::DiscoverCandidates,
+        payload: JobPayload {
+            subject: Some(subject.into()),
+            plugin_instance_id: instance.map(str::to_owned),
+            storefront_allowance: parent.map(|id| StorefrontAllowance {
+                fetch_id: id.into(),
+                calls: 2,
+            }),
+            ..Default::default()
+        },
+        priority: 0,
+        max_attempts: 3,
+        max_pending: 32,
+        run_after: None,
+    };
+    let EnqueueOutcome::Created { id } = store.enqueue_job(spec).await.unwrap() else {
+        panic!("expected fresh storefront job")
+    };
+    id
+}
+
+/// Completes a fresh job, then ages it past the default seven-day retention.
+async fn expire_storefront_fetch(store: &LibraryStore, id: &str) {
+    use crate::entities::jobs;
+    use sea_orm::{sea_query::Expr, ColumnTrait, QueryFilter};
+    let job = store
+        .claim_job_by_id(id, 0, "local", 60)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store
+        .complete_job(&job.fence().unwrap(), None)
+        .await
+        .unwrap());
+    let old = (chrono::Utc::now() - chrono::Duration::days(8)).to_rfc3339();
+    jobs::Entity::update_many()
+        .col_expr(jobs::Column::FinishedAt, Expr::value(old))
+        .filter(jobs::Column::Id.eq(id))
+        .exec(store.db())
+        .await
+        .unwrap();
+}
+
+/// An offline store inherits the parent's remaining budget after retention;
+/// independent terminal work and the finished family's slots can be pruned.
+async fn verify_storefront_retention(local: &LibraryStore, remote: &LibraryStore) {
+    use crate::entities::{discover_call_slots, jobs};
+    use sea_orm::{sea_query::Expr, ColumnTrait, PaginatorTrait, QueryFilter};
+
+    let parent = enqueue_storefront_fetch(local, "subject", None, None).await;
+    assert!(local
+        .reserve_discover_call(&parent, "shop", "deals", 2)
+        .await
+        .unwrap());
+    let child = enqueue_storefront_fetch(local, "subject", Some("shop"), Some(&parent)).await;
+    let sibling = enqueue_storefront_fetch(local, "subject", Some("sibling"), Some(&parent)).await;
+    expire_storefront_fetch(local, &parent).await;
+    let unrelated = enqueue_storefront_fetch(local, "other", None, None).await;
+    expire_storefront_fetch(local, &unrelated).await;
+    enqueue_storefront_fetch(local, "legacy", Some("no-allowance"), None).await;
+    let invalid = enqueue_storefront_fetch(local, "legacy", Some("bad-json"), None).await;
+    jobs::Entity::update_many()
+        .col_expr(jobs::Column::Payload, Expr::value("{"))
+        .filter(jobs::Column::Id.eq(invalid))
+        .exec(local.db())
+        .await
+        .unwrap();
+
+    assert_eq!(local.prune_terminal_jobs(7).await.unwrap(), 1);
+    assert!(local.get_job(&unrelated).await.unwrap().is_none());
+    assert!(local.get_job(&parent).await.unwrap().is_some());
+    let claimed = remote
+        .claim_job_by_id(&child, 0, "remote", 60)
+        .await
+        .unwrap()
+        .unwrap();
+    let share = claimed.payload.storefront_allowance.as_ref().unwrap();
+    for (request, admitted) in [("deals", false), ("price", true), ("extra", false)] {
+        assert_eq!(
+            remote
+                .reserve_discover_call(&share.fetch_id, "shop", request, share.calls)
+                .await
+                .unwrap(),
+            admitted
+        );
+    }
+    let receipts = || {
+        discover_call_slots::Entity::find().filter(discover_call_slots::Column::FetchId.eq(&parent))
+    };
+    assert_eq!(receipts().count(local.db()).await.unwrap(), 2);
+    assert!(remote
+        .complete_job(&claimed.fence().unwrap(), None)
+        .await
+        .unwrap());
+    let last = remote
+        .claim_job_by_id(&sibling, 0, "remote", 60)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.prune_terminal_jobs(7).await.unwrap(), 0);
+    assert!(remote
+        .complete_job(&last.fence().unwrap(), None)
+        .await
+        .unwrap());
+
+    assert_eq!(local.prune_terminal_jobs(7).await.unwrap(), 1);
+    assert!(local.get_job(&parent).await.unwrap().is_none());
+    assert!(remote.get_job(&child).await.unwrap().is_some());
+    assert_eq!(receipts().count(local.db()).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn delayed_storefront_retention_across_adapter_profiles() {
+    for profile in crate::test_support::Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        verify_storefront_retention(&store, &store).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_delayed_storefront_retention_across_pools() {
+    if !postgres_tests_enabled() {
+        return;
+    }
+    let (local, remote) = postgres_stores().await;
+    verify_storefront_retention(&local, &remote).await;
+}

@@ -689,10 +689,8 @@ pub async fn fetch_allocated_subject_candidates(
             })
             .collect();
         if !fetched.complete {
-            // Some title could not be placed in the pool this time. Keep
-            // the store's stored rows the new answer does not name, so a
-            // title the store still sells is not dropped until a complete
-            // fetch replaces them.
+            // An incomplete answer can omit titles saved by an earlier
+            // attempt. Keep those rows until a complete fetch replaces them.
             let kept = library
                 .list_discover_candidates(subject)
                 .await?
@@ -776,13 +774,30 @@ async fn price_candidates(
     let unpriced = if let Some(allowance) = allowance {
         let mut admitted = Vec::new();
         for i in unpriced {
-            if !allowance
+            if allowance
                 .reserve(library, &format!("price:{}", candidates[i].listing_id))
                 .await
             {
-                break;
+                admitted.push(i);
+                continue;
             }
-            admitted.push(i);
+            // A lost attempt may have reserved this listing before pricing
+            // started. A fresh listing can still use a different free slot.
+            match library
+                .discover_call_allowance_remaining(
+                    allowance.fetch_id,
+                    allowance.store_id,
+                    allowance.calls,
+                )
+                .await
+            {
+                Ok(true) => continue,
+                Ok(false) => break,
+                Err(err) => {
+                    tracing::warn!(error = %err, store = allowance.store_id, "could not read the remaining price allowance");
+                    break;
+                }
+            }
         }
         if admitted.is_empty() {
             return priced;
@@ -1065,9 +1080,8 @@ struct StoreFetch {
     /// success, and those must not erase the store's shelves, so a fetch
     /// with no answer keeps the stored rows.
     answered: bool,
-    /// Whether every answer was stored whole. `false` when a title could
-    /// not be placed in the pool this time; the store's stored rows are
-    /// then kept beside the new ones, so the title is not dropped.
+    /// Whether every answer was available in full. An incomplete fetch
+    /// keeps the store's previously saved candidates beside the new ones.
     complete: bool,
 }
 
@@ -1075,8 +1089,7 @@ struct StoreFetch {
 struct StoreAnswer {
     /// The answer's candidates, in its order.
     candidates: Vec<PooledCandidate>,
-    /// `false` when some of its titles could not be placed in the pool this
-    /// time and are missing from `candidates` (the answer was not cached).
+    /// Whether the pool supplied a full answer to this request.
     complete: bool,
 }
 
@@ -1128,7 +1141,8 @@ struct StoreRef<'a> {
 /// failure is logged, not cached. An empty answer is returned but not cached either, since it may
 /// be a guest failure the adapter softened, so the next subject asks again.
 /// An answer with titles that could not be placed in the pool is returned
-/// without them, marked incomplete, and not cached.
+/// without them, marked incomplete, and not cached. When the durable
+/// allowance prevents repeating an uncached call, the answer is incomplete.
 async fn cached_or_call<F, Fut>(
     library: &LibraryStore,
     store: &StoreRef<'_>,
@@ -1151,7 +1165,13 @@ where
     }
     if let Some(allowance) = store.allowance {
         if !allowance.reserve(library, key).await {
-            return (None, false);
+            return (
+                Some(StoreAnswer {
+                    candidates: Vec::new(),
+                    complete: false,
+                }),
+                false,
+            );
         }
     }
     (call_and_pool(library, store, cache, key, call).await, true)
@@ -2522,6 +2542,52 @@ mod tests {
         candidates_from(store, &hits, &cache.listings).unwrap()
     }
 
+    #[tokio::test]
+    async fn replay_skips_an_unanswered_price_reservation_and_spends_only_remaining_slots() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let fetch_id = enqueue_subject_fetch(&library, &DiscoverSubject::Operator).await;
+        let prices = std::sync::Arc::default();
+        let store = FakeStore {
+            id: "price-replay",
+            calls: std::sync::Arc::default(),
+            deals: Some(Vec::new()),
+            price_calls: std::sync::Arc::clone(&prices),
+        };
+        let allowance = CallAllowance {
+            fetch_id: &fetch_id,
+            store_id: store.id,
+            calls: 2,
+        };
+        let mut titles = pooled_titles(&library, store.id, &["a", "b", "c"]).await;
+        // Simulate a crash before the first batch was sent. Its price call
+        // is ambiguous and stays charged even though it produced no offer.
+        assert!(
+            allowance
+                .reserve(&library, &format!("price:{}", titles[0].listing_id))
+                .await
+        );
+        assert_eq!(
+            price_candidates(&library, &store, &mut titles, "us", Some(allowance)).await,
+            1
+        );
+        assert_eq!(prices.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            titles
+                .iter()
+                .map(|p| p.candidate.price_cents.is_some())
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        let mut again = pooled_titles(&library, store.id, &["a", "b", "c"]).await;
+        assert_eq!(
+            price_candidates(&library, &store, &mut again, "us", Some(allowance)).await,
+            1
+        );
+        assert_eq!(prices.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     /// Prices answered once are stored on the listings for every later
     /// fetch, so a refresh only asks the store about titles it has not priced.
     #[tokio::test]
@@ -2738,13 +2804,10 @@ mod tests {
         );
     }
 
-    /// A restarted subject or pinned job spends the same durable two slots.
-    #[tokio::test]
-    async fn five_storefronts_share_two_calls_across_retries_including_price_lookups() {
+    /// Enqueues the parent job whose id owns the storefront call reservations.
+    async fn enqueue_subject_fetch(library: &LibraryStore, subject: &DiscoverSubject) -> String {
         use bookclerk_library::{EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload};
 
-        let (library, _) = two_member_library().await;
-        let subject = DiscoverSubject::Operator;
         let EnqueueOutcome::Created { id: fetch_id } = library
             .enqueue_job(EnqueueJobSpec {
                 kind: JobKind::DiscoverCandidates,
@@ -2762,7 +2825,69 @@ mod tests {
         else {
             panic!("expected a fresh fetch");
         };
+        fetch_id
+    }
 
+    #[tokio::test]
+    async fn replaying_cached_deals_preserves_a_previously_saved_uncached_seed() {
+        let (library, _) = two_member_library().await;
+        let subject = DiscoverSubject::Operator;
+        let fetch_id = enqueue_subject_fetch(&library, &subject).await;
+        let plan = std::collections::BTreeMap::from([("one".into(), 2)]);
+        let calls = std::sync::Arc::default();
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FakeStore {
+            id: "one",
+            deals: Some(vec!["d1"]),
+            calls: std::sync::Arc::clone(&calls),
+            price_calls: std::sync::Arc::default(),
+        }));
+
+        for attempt in 1..=2 {
+            if attempt == 2 {
+                // A partially pooled seed answer leaves candidate rows but no
+                // cached answer. Reproduce that state, keeping deals cached.
+                let key = call_key("one", "deals", &[]);
+                let deals = library
+                    .get_discover_store_call(&key, STORE_CALL_MAX_AGE)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let cutoff = Utc::now() + chrono::Duration::hours(1);
+                assert_eq!(library.prune_discover_store_calls(cutoff).await.unwrap(), 2);
+                library
+                    .put_discover_store_call(&key, "one", &deals)
+                    .await
+                    .unwrap();
+            }
+            let report = fetch_allocated_subject_candidates(
+                &library,
+                &registry,
+                &subject,
+                &RecommendOptions::default(),
+                Some((Some(&fetch_id), &plan)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+            assert_eq!(report.stores_saved, 1);
+            let rows = library.list_discover_candidates(&subject).await.unwrap();
+            assert_eq!(rows.len(), 2, "attempt {attempt}");
+            assert!(rows.iter().any(|row| row.listing.product_id == "d1"));
+            assert!(
+                rows.iter()
+                    .any(|row| row.listing.product_id.starts_with("near-")
+                        && row.seed_title.is_some())
+            );
+        }
+    }
+
+    /// A restarted subject or pinned job spends the same durable two slots.
+    #[tokio::test]
+    async fn five_storefronts_share_two_calls_across_retries_including_price_lookups() {
+        let (library, _) = two_member_library().await;
+        let subject = DiscoverSubject::Operator;
+        let fetch_id = enqueue_subject_fetch(&library, &subject).await;
         let calls = std::sync::Arc::default();
         let prices = std::sync::Arc::default();
         // The first two of five stores received one slot from the parent.

@@ -2328,6 +2328,10 @@ async fn storefront_slots_survive_replay_and_enforce_each_allowance() {
         else {
             panic!("expected new job");
         };
+        let has_room =
+            |store_id, allowance| store.discover_call_allowance_remaining(&id, store_id, allowance);
+        assert!(!has_room("x", 0).await.unwrap());
+        assert!(has_room("a", 2).await.unwrap());
         assert!(!store
             .reserve_discover_call(&id, "x", "deals", 0)
             .await
@@ -2340,6 +2344,8 @@ async fn storefront_slots_survive_replay_and_enforce_each_allowance() {
             .reserve_discover_call(&id, "a", "deals", 2)
             .await
             .unwrap());
+        // A duplicate leaves the second slot available to a different request.
+        assert!(has_room("a", 2).await.unwrap());
         assert!(store
             .reserve_discover_call(&id, "a", "seed", 2)
             .await
@@ -2348,10 +2354,13 @@ async fn storefront_slots_survive_replay_and_enforce_each_allowance() {
             .reserve_discover_call(&id, "a", "prices", 2)
             .await
             .unwrap());
+        assert!(!has_room("a", 2).await.unwrap());
+        assert!(has_room("b", 1).await.unwrap());
         assert!(store
             .reserve_discover_call(&id, "b", "deals", 1)
             .await
             .unwrap());
+        assert!(!has_room("b", 1).await.unwrap());
     }
 }
 

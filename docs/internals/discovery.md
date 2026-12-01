@@ -106,7 +106,11 @@ operator, a household user, or a portal identity) has a **subject key**
    An uncached call reserves a durable slot before it reaches the store,
    including one slot per uncached title sent for pricing. A source can
    implement batch pricing as a separate request for each title. A timeout
-   or lost response keeps the reserved slots spent across retries. An answer from the 24-hour cache is free, so
+   or lost response keeps the reserved slots spent across retries. Job
+   retention keeps the subject fetch and its spent slots while a pinned
+   store is waiting or running. The next retention pass can remove the
+   expired fetch and its slots after the last pinned job finishes.
+   An answer from the 24-hour cache is free, so
    a new wish is asked about on top of the books whose answers are cached
    instead of pushing their titles off the shelves.
    Stores run concurrently, each call has a 10 s timeout, a store stops

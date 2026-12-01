@@ -371,6 +371,29 @@ impl LibraryStore {
         Ok(batch::rows_affected(&reply, 0) == 1)
     }
 
+    /// Whether a denied reservation can still be followed by a different
+    /// request for this fetch and store. Only a successful reservation
+    /// authorizes a call; a later claimant may take any remaining slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error if the number of reservations cannot be read.
+    pub async fn discover_call_allowance_remaining(
+        &self,
+        fetch_id: &str,
+        store_id: &str,
+        allowance: usize,
+    ) -> Result<bool> {
+        use crate::entities::discover_call_slots::{Column, Entity};
+        use sea_orm::PaginatorTrait as _;
+        let used = Entity::find()
+            .filter(Column::FetchId.eq(fetch_id))
+            .filter(Column::StoreId.eq(store_id))
+            .count(self.db())
+            .await?;
+        Ok(used < u64::try_from(allowance).unwrap_or(u64::MAX))
+    }
+
     /// Replaces every candidate one store returned for one subject.
     ///
     /// Each row is upserted with this call's fetch time, then the store's
