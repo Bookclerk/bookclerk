@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use bookclerk_config::{Config, DestinationId, DestinationNaming, NamingProfile};
+use bookclerk_config::{
+    AfterIngest, Config, DestinationId, DestinationNaming, IntakeSettings, NamingProfile,
+};
 use bookclerk_storage::StorageBackend;
 
 use crate::discover::DiscoveredPlugin;
@@ -122,6 +124,8 @@ pub struct DestinationSettings {
     /// between the grant's files (a moved `root`, another bucket) refuses
     /// the rest instead of splitting the title across two backends.
     pub config_revision: i64,
+    /// Whether the host verified the installed platform filesystem backend at spawn.
+    platform_filesystem: bool,
 }
 
 impl DestinationSettings {
@@ -147,7 +151,21 @@ impl DestinationSettings {
                 chapter_file_template: text("chapter_file_template"),
             },
             config_revision: 0,
+            platform_filesystem: false,
         }
+    }
+
+    /// Applies the drop folder policy supported by this deployment.
+    ///
+    /// Bucket plugins have no version-conditioned delete in the current ABI.
+    /// Keep their source objects, including unsuccessful imports and old archives.
+    #[must_use]
+    pub fn effective_intake(&self, mut settings: IntakeSettings) -> IntakeSettings {
+        if !self.platform_filesystem {
+            settings.after_ingest = AfterIngest::Leave;
+            settings.prune_imported_days = None;
+        }
+        settings
     }
 }
 
@@ -518,12 +536,13 @@ pub(crate) async fn spawn_deployed_storage(
 ) -> PluginResult<SpawnedDestination> {
     let settings = DestinationSettings {
         config_revision: prepared.config_revision,
+        platform_filesystem: crate::is_first_party_local_output(plugin),
         ..DestinationSettings::from_granted_config(&prepared.granted_config)
     };
     // First-party identity is the PluginKey plus verified provenance, never
     // the manifest alias: a `local` alias twin spawns as a generic storage
     // guest.
-    if crate::is_first_party_local_output(plugin) {
+    if settings.platform_filesystem {
         let (storage, session) =
             super::destination_local::spawn_local_prepared(plugin, config, prepared).await?;
         return Ok(SpawnedDestination {
