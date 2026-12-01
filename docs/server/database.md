@@ -281,6 +281,7 @@ To move an existing library offline with the portable recovery format:
    ```sh
    bookclerk --config ./destination.toml db restore --from ./cutover.tar.gz
    ```
+
 4. Verify the destination library identity, configuration revisions, jobs
    and data against the stopped source. Keep the source and the archive
    available. If verification fails, discard the candidate and resume the
