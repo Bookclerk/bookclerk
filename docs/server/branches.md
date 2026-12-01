@@ -867,6 +867,8 @@ host never names a file on the library.
    offer would leave something out of: clips and bookmarks a destination
    keeps (copies never carry them), a nested chapter tree a destination
    keeps (it comes from the store's chapter provider, not the copy), a
+   flat chapter list or CUE sheet a destination keeps when the primary
+   destination doesn't fix up tags (the copy may not embed its chapters), a
    second copy or another destination's
    different copy (the library would make it from the offered copy rather
    than the store's audio), or a cover, PDF or `.metadata.json` only a

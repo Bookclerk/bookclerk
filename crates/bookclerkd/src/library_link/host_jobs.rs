@@ -2270,6 +2270,16 @@ pub(super) fn offer_falls_short(destinations: &[HostDestination]) -> Option<&'st
         return Some("a destination keeps the nested chapter tree, which a copy cannot carry");
     }
     let (primary, others) = destinations.split_first()?;
+    // The library rebuilds a flat chapter list or a CUE sheet from the
+    // offered copy's embedded chapters; a copy packaged without its tags
+    // fixed up may carry none, so those sidecars would be lost.
+    if !primary.options.fixup_metadata
+        && destinations.iter().any(|destination| {
+            destination.options.create_cue || destination.options.chapter_json.wants_flat()
+        })
+    {
+        return Some("the copy may not embed the chapters a destination keeps as a sidecar");
+    }
     // The library makes every copy from the one it is offered: a second
     // copy (an `original` beside an MP3, say), or another destination's
     // different copy, would be made from the packaged main copy instead of

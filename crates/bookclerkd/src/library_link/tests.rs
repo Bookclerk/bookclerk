@@ -2454,6 +2454,17 @@ mod results_and_uploads {
                 "{mode:?}"
             );
         }
+        // A flat list or CUE sheet is rebuilt from the copy's embedded
+        // chapters, which a copy whose tags were not fixed up may lack.
+        let mut unfixed = bare.clone();
+        unfixed.options.fixup_metadata = false;
+        let mut flat = unfixed.clone();
+        flat.options.chapter_json = bookclerk_config::ChapterJsonMode::Flat;
+        assert!(offer_falls_short(&[flat]).is_some());
+        let mut cue = unfixed.clone();
+        cue.options.create_cue = true;
+        assert!(offer_falls_short(&[cue]).is_some());
+        assert_eq!(offer_falls_short(&[unfixed]), None);
     }
 
     /// Every file role the scratch library records keeps its kind in a copy
