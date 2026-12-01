@@ -744,7 +744,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_download_ledger_copies_so_the_pace_window_survives() {
-        let source = memory_store().await.with_plan_limits(64, 2, 256 * 1024);
+        let _lock = master_key_test_lock_async().await;
+        let dir = tempdir().unwrap();
+        let (source, caps) = crate::control_plane::capped_store(dir.path()).await;
+        let source = source.with_plan_limits(64, 2, 256 * 1024);
         let dest = memory_store().await;
         accounts::ActiveModel {
             id: Set(1),
@@ -763,7 +766,7 @@ mod tests {
         .unwrap();
         for n in 1..=7 {
             account_downloads::ActiveModel {
-                id: Set(format!("d{n}")),
+                id: Set(format!("d{n}{}", "x".repeat(1024))),
                 plugin_key: Set("path:file:///tmp/store#store".into()),
                 account_id: Set("acct".into()),
                 started_at_ms: Set(1_767_225_600_000),
@@ -774,6 +777,13 @@ mod tests {
             .await
             .unwrap();
         }
+        let mut expected = account_downloads::Entity::find()
+            .all(source.db())
+            .await
+            .unwrap();
+        expected.sort_by(|a, b| a.id.cmp(&b.id));
+        // Each row fits the reply cap, but a two-row page needs to shrink.
+        caps.reply.store(1500, std::sync::atomic::Ordering::SeqCst);
         let summary = migrate_fixture(&source, &dest, &apply()).await.unwrap();
         assert_eq!(summary.tables["account_downloads"], 7);
         let copied = account_downloads::Entity::find()
@@ -783,11 +793,6 @@ mod tests {
         assert_eq!(copied.len(), 7, "the destination keeps the rolling window");
         let mut copied = copied;
         copied.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut expected = account_downloads::Entity::find()
-            .all(source.db())
-            .await
-            .unwrap();
-        expected.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(copied, expected);
     }
 
@@ -806,9 +811,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let error = migrate_fixture(&source, &dest, &apply())
-            .await
-            .unwrap_err();
+        let error = migrate_fixture(&source, &dest, &apply()).await.unwrap_err();
         assert!(error.to_string().contains("interrupted copy"), "{error}");
         assert_eq!(works::Entity::find().count(dest.db()).await.unwrap(), 0);
     }
