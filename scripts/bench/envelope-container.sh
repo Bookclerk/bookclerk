@@ -55,6 +55,12 @@ if [[ -r /etc/os-release ]]; then
 fi
 echo "envelope: container image ${image}"
 
+calibration=()
+if [[ -n "${ENVELOPE_CALIBRATION_PAIRS:-}" ]]; then
+  calibration+=(-e ENVELOPE_CALIBRATION_PAIRS)
+  calibration+=(-e "ENVELOPE_REVISION=$(git -C "${ROOT}" rev-parse HEAD)")
+fi
+
 parent="$(dirname "${FILES}")"
 mkdir -p "${FILES}"
 mounts=(-v "${ROOT}:${ROOT}")
@@ -67,7 +73,7 @@ exec docker run --rm \
   --memory=1g \
   --memory-swap=1g \
   --cpus=1 \
-  "${mounts[@]}" \
+  "${mounts[@]}" "${calibration[@]}" \
   -w "${ROOT}" \
   -e BOOKCLERK_FILES_DIR="${FILES}" \
   -e BOOKCLERK_DAEMON_BIN="${DAEMON}" \
