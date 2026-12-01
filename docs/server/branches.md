@@ -866,7 +866,9 @@ host never names a file on the library.
    can't be numbered that way is uploaded instead. The library answers
    `upload.granted`, as for an upload. A title whose edition the library
    already holds is answered `edition_acquired`, and the host counts it as
-   acquired.
+   acquired. A copy larger in total than the library's `jobs.temp_quota_bytes`
+   is answered `copy_too_large` before anything is kept aside, since its
+   acquire could never hold it, and the host uploads the title instead.
 2. **Send.** The host sends each file to the upload endpoint, as for an
    upload, in parts and resumably. The receiving shared node checks the
    size, digest and fence the same way, but keeps the files aside in
@@ -875,8 +877,11 @@ host never names a file on the library.
    acquire of the title with the offered files as its copy, which never
    asks the store, and answers `202 taking`. The host commits again every
    2 seconds until the answer is `200 committed` (the title is acquired)
-   or `422 refused` with `copy_not_taken`, and the title then fails on
-   the host, to be retried. The files kept aside are deleted either way.
+   or `422 refused` with `copy_not_taken`. That refusal means the
+   library's acquire could not take the copy (for example, an output that
+   splits by chapter needs MP4 audio and the copy is one MP3), and the host
+   uploads the title's packaged files instead. The files kept aside are
+   deleted either way.
 
 The acquire writes to the destinations reachable at the time, with their
 filters. A companion PDF the host didn't offer isn't fetched; a later

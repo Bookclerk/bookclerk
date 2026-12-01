@@ -2478,11 +2478,11 @@ mod results_and_uploads {
     /// A host offers the library its copy instead of uploading it: the
     /// owner grants the offer, keeps the file aside, and at the commit runs
     /// its own acquire of the title. Here that acquire cannot take the copy
-    /// (the file is not audio), so the commit is refused, the title fails
-    /// on the host, it is not acquired, and the files kept aside are
-    /// deleted.
+    /// (the file is not audio), so the commit is refused `copy_not_taken`,
+    /// the files kept aside are deleted, and the host uploads its packaged
+    /// files instead, as a library without offers would receive them.
     #[tokio::test]
-    async fn an_offered_copy_the_library_cannot_take_fails_the_title() {
+    async fn an_offered_copy_the_library_cannot_take_is_uploaded_instead() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         let logs = Captured::default();
         let subscriber = tracing_subscriber::fmt()
@@ -2510,29 +2510,27 @@ mod results_and_uploads {
         let (_handle, _stop) = start(&world, guests.clone()).await;
 
         let job_id = enqueue_acquire_with_attempts(&world.owner, 1).await;
-        eventually("the host acquire to fail", || async {
-            job(&world.owner, &job_id).await.state == JobState::Failed
+        eventually("the host acquire to end", || async {
+            matches!(
+                job(&world.owner, &job_id).await.state,
+                JobState::Succeeded | JobState::Failed
+            )
         })
         .await;
+        let ended = job(&world.owner, &job_id).await;
+        assert_eq!(ended.state, JobState::Succeeded, "{:?}", ended.progress);
         let title = world
             .owner
             .acquire_title_of_holding(&book.holding_id)
             .await
             .unwrap()
             .unwrap();
-        assert_ne!(title.status, bookclerk_library::AcquireStatus::Acquired);
-        // The destination's own listing index is not a copy of the book.
-        let reached: Vec<_> = files_under(owner_out.path())
-            .into_iter()
-            .filter(|path| {
-                !path
-                    .components()
-                    .any(|part| part.as_os_str() == ".bookclerk-list-index")
-            })
-            .collect();
-        assert!(
-            reached.is_empty(),
-            "nothing reached the owner's destination: {reached:?}"
+        assert_eq!(title.status, bookclerk_library::AcquireStatus::Acquired);
+        let key = title.storage_key.unwrap_or_default();
+        assert_eq!(
+            std::fs::read(owner_out.path().join(&key)).unwrap(),
+            b"not really audio",
+            "the upload delivered {key}"
         );
         eventually("the offer's staged files to go", || async {
             files_under(&world.owner_files.path().join("offers")).is_empty()
@@ -2541,8 +2539,8 @@ mod results_and_uploads {
         let logs = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
         assert!(logs.contains("granted a host's copy offer"), "{logs}");
         assert!(
-            !logs.contains("granted a host upload"),
-            "the title was offered, not uploaded"
+            logs.contains("granted a host upload"),
+            "the refused offer fell back to an upload: {logs}"
         );
     }
 
@@ -5202,6 +5200,28 @@ mod results_and_uploads {
             .expect("the owner answers")
             .body;
         assert_eq!(refusal(&body), "edition_acquired");
+        // A copy larger than the library's scratch quota could never be
+        // taken, so it is refused before anything is staged.
+        let body = handle
+            .request(Body::CopyOffer {
+                job_id: job_id.clone(),
+                fence,
+                holding_id: holding_id.clone(),
+                files: vec![bookclerk_node_proto::OfferedFile {
+                    name: format!("Title t1 [{id}].m4b"),
+                    role: bookclerk_node_proto::CopyRole::Audio,
+                    size: 8 << 30,
+                    sha256: "0".repeat(64),
+                    content_type: None,
+                    probe: None,
+                    track: Some(1),
+                }],
+            })
+            .await
+            .expect("the owner answers")
+            .body;
+        assert_eq!(refusal(&body), "copy_too_large");
+        assert!(files_under(&world.owner_files.path().join("offers")).is_empty());
         assert!(files_under(owner_out.path()).is_empty());
     }
 

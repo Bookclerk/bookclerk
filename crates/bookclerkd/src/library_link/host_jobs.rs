@@ -2242,6 +2242,11 @@ struct KeptCopy<'a> {
 /// owner's acquire of it runs.
 const OFFER_POLL: Duration = Duration::from_secs(2);
 
+/// The refusal a library answers a copy-offer commit with when its own
+/// acquire could not take the copy (`TakeRefused::NotTaken` on the
+/// library): the title is uploaded instead.
+const COPY_NOT_TAKEN: &str = "copy_not_taken";
+
 /// How offering one title's copy ended ([`offer_title`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Offered {
@@ -2338,8 +2343,19 @@ async fn offer_title(
             Ok(OfferCommit::Taking) => tokio::time::sleep(OFFER_POLL).await,
             Ok(OfferCommit::Taken) => break,
             Err(err) => {
-                if matches!(err, OwnerCallError::Refused(_)) && !ambiguous.load(Ordering::SeqCst) {
+                let settled =
+                    matches!(err, OwnerCallError::Refused(_)) && !ambiguous.load(Ordering::SeqCst);
+                if settled {
                     commit_unsettled.store(false, Ordering::SeqCst);
+                }
+                // The library's acquire could not take this copy (an output
+                // its take cannot make from it, say) and nothing reached its
+                // destinations: the packaged files are uploaded instead.
+                if settled
+                    && matches!(&err, OwnerCallError::Refused(reason) if reason == COPY_NOT_TAKEN)
+                {
+                    tracing::warn!(job_id = %host.job.job.id, book_uuid, "the library could not take the title's offered copy; uploading it");
+                    return Ok(Offered::Declined);
                 }
                 return Err(owner_error("the offered copy's commit", &err));
             }
