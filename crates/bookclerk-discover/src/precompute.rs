@@ -821,6 +821,31 @@ pub async fn load_subject_taste(
     // What they rated low themselves: no wish of theirs for it shapes
     // the taste. Another person's low rating does not undo their wish.
     let mut barred = disliked_works(&own);
+    // A wished work nobody holds is no book above, so what they said of
+    // it is read here: a low rating of their own counts over the wish
+    // there too.
+    let known: HashSet<&str> = work_ids.iter().map(String::as_str).collect();
+    let wished_only: Vec<String> = open_wishes
+        .iter()
+        .filter(|wish| own_wish(wish) && !wish.work_id.is_empty())
+        .filter(|wish| !known.contains(wish.work_id.as_str()))
+        .map(|wish| wish.work_id.clone())
+        .collect();
+    if !users.is_empty() && !wished_only.is_empty() {
+        barred.extend(
+            library
+                .user_title_states_for_works(&wished_only)
+                .await?
+                .into_iter()
+                .filter(|state| users.contains(&state.user_id))
+                .filter(|state| {
+                    state
+                        .rating_overall
+                        .is_some_and(|rating| rating > 0.0 && rating < f64::from(DISLIKED_BELOW))
+                })
+                .map(|state| state.work_id),
+        );
+    }
     barred.extend(hidden.iter().cloned());
     // Every wish of theirs that may shape the taste; only the newest few
     // are also asked of the stores.
@@ -3323,6 +3348,20 @@ mod tests {
             .unwrap();
         let (_, still) = Reach::of(&library, &subject).await;
         assert!(still.has(&wished.work_id, "Hail Mary"));
+        // Her own low rating of it does, though nobody holds the book.
+        library
+            .set_user_title_state(
+                ana,
+                &wished.work_id,
+                &bookclerk_library::UserBookFields {
+                    rating_overall: Some(2.0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (_, rated) = Reach::of(&library, &subject).await;
+        assert!(!rated.has(&wished.work_id, "Hail Mary"));
     }
 
     /// The identifiers the library holds, as the operator's taste reads
