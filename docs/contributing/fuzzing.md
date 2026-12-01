@@ -153,7 +153,8 @@ only that. The others check:
   framing promises.
 - **`egress_relay_head`**: byte 0 picks a request head (even) or a
   response head (odd). Every head the relay accepts is one `httparse` reads
-  the same way (method, target, status). A rewritten request is in origin
+  the same way (method, target, status), and a bracketed authority names
+  an IPv6 address and nothing else. A rewritten request is in origin
   form with exactly one `host` naming the tunnel target, one `connection:
   close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   and every other header intact. A final response head carries exactly one
