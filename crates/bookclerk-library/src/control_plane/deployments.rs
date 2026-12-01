@@ -255,8 +255,8 @@ pub async fn ensure_plugin_deployment(
     desired: DesiredState,
 ) -> Result<PluginDeployment> {
     if matches!(actor, ConfigActor::Scheduler) {
-        return Err(invalid(
-            "creating a scheduled deployment requires the scheduler lease",
+        return Err(LibraryError::Forbidden(
+            "creating a scheduled deployment requires the scheduler lease".into(),
         ));
     }
     authorize_create(actor, desired)?;
@@ -356,8 +356,8 @@ pub(super) async fn replace_deployment_with_fence(
     fence: Option<&super::placement::PlacementFence<'_>>,
 ) -> Result<DeploymentReplace> {
     if matches!(actor, ConfigActor::Scheduler) && fence.is_none() {
-        return Err(invalid(
-            "replacing a scheduled deployment requires the scheduler lease",
+        return Err(LibraryError::Forbidden(
+            "replacing a scheduled deployment requires the scheduler lease".into(),
         ));
     }
     let hand_back = matches!(actor, ConfigActor::Scheduler) && !desired.is_scheduled();
