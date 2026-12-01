@@ -653,7 +653,7 @@ class ObjectStoreDestination:
         await self.store.delete(key)
 
     async def commit(self, key: str, commit_token: str) -> dict[str, Any]:
-        """Publish a staged write; again after the stage is gone, check the token.
+        """Reconcile the publication token before copying a staged write.
 
         Args:
             key: Object key.
@@ -668,22 +668,28 @@ class ObjectStoreDestination:
         """
         staged = stage_key(commit_token, key)
         stage = await self.store.head(staged)
-        if stage is not None:
+        current = await self.store.head(key)
+        if current is not None and current.get("commitToken") == commit_token:
+            if stage is not None and (
+                current["size"] != stage["size"]
+                or (stage.get("sha256") is not None and current.get("sha256") != stage["sha256"])
+            ):
+                raise PluginError.from_wire(
+                    "conflict", "published object differs from the staged commit"
+                )
+            published = current
+        elif stage is not None:
             await self.store.copy(staged, key)
+            published = stage
+        else:
+            raise PluginError.from_wire(
+                "not_found", f"staged object missing and `{key}` is not commit {commit_token}"
+            )
+        if stage is not None:
             try:
                 await self.store.delete(staged)
             except Exception:  # noqa: BLE001  (a leftover stage costs space only)
                 pass
-            published = stage
-        else:
-            current = await self.store.head(key)
-            if current is None:
-                raise PluginError.from_wire("not_found", key)
-            if current.get("commitToken") != commit_token:
-                raise PluginError.from_wire(
-                    "not_found", f"staged object missing and `{key}` is not commit {commit_token}"
-                )
-            published = current
         out: dict[str, Any] = {"key": key, "bytesWritten": published["size"], "etag": commit_token}
         if published.get("sha256") is not None:
             out["sha256"] = published["sha256"]

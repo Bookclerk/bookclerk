@@ -11,6 +11,7 @@ import json
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from bookclerk_plugin_sdk.object_store import (
     NO_FEED_CURSOR,
@@ -366,6 +367,23 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(refused.cancelled)
         plain = await dest.put("p", _Body("x"), {"commitToken": ""})
         self.assertEqual(plain["etag"], "")
+
+    async def test_commit_recovers_after_cleanup_failure(self) -> None:
+        """A retained stage is cleaned on retry without publishing another version."""
+        backend = _MemoryStore()
+        dest = ObjectStoreDestination(backend)
+        stage = stage_key("tok", "book")
+        await dest.put("book", _Body("hello"), {"commitToken": "tok", "stageOnly": True})
+        with patch.object(backend, "delete", side_effect=OSError("cleanup interrupted")):
+            committed = await dest.commit("book", "tok")
+        self.assertIn(stage, backend.objects)
+        backend.objects[stage][1]["sha256"] = bytes(32)
+        await self._rejects(lambda: dest.commit("book", "tok"), "conflict")
+        self.assertIn(stage, backend.objects)
+        backend.objects["book"][1]["sha256"] = bytes(32)
+        self.assertEqual(await dest.commit("book", "tok"), {**committed, "sha256": bytes(32)})
+        self.assertNotIn(stage, backend.objects)
+        self.assertEqual(backend.calls.count(f"copy {stage} book"), 1)
 
     async def test_conditional_writes(self) -> None:
         """The backend's own condition, or a probe first, keeps the rule."""
