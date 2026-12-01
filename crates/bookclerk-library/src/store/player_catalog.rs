@@ -12,12 +12,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use bookclerk_resolve::MediaKind;
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::{Expr, LikeExpr};
+use sea_orm::sea_query::Expr;
 use sea_orm::{
     ColumnTrait, EntityTrait, PaginatorTrait as _, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
 };
 
-use super::edition_files::like_escaped;
 use super::library_index::{facet_key, filtered_rows, FacetValue, WorkFacet, WorkPageQuery};
 use super::library_model::find_chunked_paged;
 use super::playback::{Bookmark, PlaybackSession};
@@ -102,6 +101,55 @@ pub struct PlayerCatalogTotals {
     pub genres: u64,
 }
 
+/// Scoped facet groups compiled into the canonical SQL accepted by all database adapters.
+fn matching_facet_query(
+    query: &WorkPageQuery,
+    facet: WorkFacet,
+    text: &str,
+) -> sea_orm::Select<library_work_facets::Entity> {
+    use library_work_facets::Column as F;
+    let visible = filtered_rows(query)
+        .select_only()
+        .column(library_work_rows::Column::WorkId)
+        .into_query();
+    let needle = facet_key(text);
+    let matches = library_work_facets::Entity::find()
+        .select_only()
+        .column(F::Key)
+        .column_as(F::Value.min(), "value")
+        .column_as(F::WorkId.count(), "works")
+        .filter(F::WorkId.in_subquery(visible))
+        .filter(F::Facet.eq(facet.as_str()))
+        .group_by(F::Key)
+        .order_by_asc(F::Key);
+    if needle.is_empty() {
+        matches
+    } else {
+        // SQL-v1 replace() treats every byte of the bound needle literally.
+        matches.filter(Expr::cust_with_values(
+            "replace(library_work_facets.key, ?, '') <> library_work_facets.key",
+            [needle],
+        ))
+    }
+}
+
+/// Scoped counts and minutes of the representative acquired audio edition of each work.
+fn player_runtime_query(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows::Entity> {
+    use library_work_rows::Column as W;
+    // Integer SUM already has the Int64 wire type. The PostgreSQL adapter
+    // lowers it to BIGINT; a further SQL INTEGER cast would narrow it.
+    filtered_rows(query)
+        .select_only()
+        .column_as(W::WorkId.count(), "items")
+        .column_as(Expr::cust(
+            "COALESCE(SUM((SELECT CASE WHEN e.duration_minutes > 0 THEN e.duration_minutes ELSE 0 END \
+             FROM expressions x JOIN editions e ON e.expression_id = x.id \
+             JOIN edition_acquisitions a ON a.edition_id = e.id \
+             WHERE x.work_id = library_work_rows.work_id AND e.media_kind = 'audio' AND a.status = 'acquired' \
+             ORDER BY a.updated_at DESC, e.id DESC LIMIT 1)), 0)"
+        ), "minutes")
+}
+
 impl LibraryStore {
     /// Returns at most `limit` display values containing the literal search text
     /// in their normalized keys, counting only works visible through `query`.
@@ -126,28 +174,16 @@ impl LibraryStore {
             /// Number of visible works with this key.
             works: i64,
         }
-        use library_work_facets::Column as F;
         self.ensure_scope_keys(query.scope.as_ref()).await?;
-        let visible = filtered_rows(query)
-            .select_only()
-            .column(library_work_rows::Column::WorkId)
-            .into_query();
-        let pattern = format!("%{}%", like_escaped(&facet_key(text)));
-        let matches = library_work_facets::Entity::find()
-            .select_only()
-            .column(F::Key)
-            .column_as(F::Value.min(), "value")
-            .column_as(F::WorkId.count(), "works")
-            .filter(F::WorkId.in_subquery(visible))
-            .filter(F::Facet.eq(facet.as_str()))
-            .filter(F::Key.like(LikeExpr::new(pattern).escape('\\')))
-            .group_by(F::Key)
-            .order_by_asc(F::Key);
-        let values = crate::control_plane::read_shrinking(
+        let matches = matching_facet_query(query, facet, text);
+        let values = crate::control_plane::read_shrinking_with_tail(
             self.result_row_cap(),
             Some(limit),
-            |offset, size| {
-                let page = matches.clone().offset(offset).limit(size);
+            |_, previous: Option<&Group>, size| {
+                let mut page = matches.clone().limit(size);
+                if let Some(previous) = previous {
+                    page = page.filter(library_work_facets::Column::Key.gt(previous.key.as_str()));
+                }
                 async move {
                     page.into_model::<Group>()
                         .all(self.db())
@@ -197,16 +233,7 @@ impl LibraryStore {
         use library_work_facets::Column as F;
         use library_work_rows::Column as W;
         self.ensure_scope_keys(query.scope.as_ref()).await?;
-        let Items { items, minutes } = filtered_rows(query)
-            .select_only()
-            .column_as(W::WorkId.count(), "items")
-            .column_as(Expr::cust(
-                "CAST(COALESCE(SUM((SELECT CASE WHEN e.duration_minutes > 0 THEN e.duration_minutes ELSE 0 END \
-                 FROM expressions x JOIN editions e ON e.expression_id = x.id \
-                 JOIN edition_acquisitions a ON a.edition_id = e.id \
-                 WHERE x.work_id = library_work_rows.work_id AND e.media_kind = 'audio' AND a.status = 'acquired' \
-                 ORDER BY a.updated_at DESC, e.id DESC LIMIT 1)), 0) AS BIGINT)"
-            ), "minutes")
+        let Items { items, minutes } = player_runtime_query(query)
             .into_model::<Items>()
             .one(self.db())
             .await
