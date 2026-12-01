@@ -1115,6 +1115,12 @@ no fit. That is reported as such and never as a fit of 0: the radar
 answers `rebuilding`, a search keeps the stores' order, and a ranking
 builds the profile again before it scores.
 
+Building a taste reads every held work with its credits, series and
+editions. Those lookups bind as many ids per statement as the database
+allows, up to 900 (90 on a database with D1's bind cap), so a library of
+20,000 works is read in tens of statements per table rather than
+hundreds.
+
 > [!NOTE]
 > The wish weight, the group counts and the naming thresholds are first
 > settings. The scale's two ends and the best-axis score were chosen by
