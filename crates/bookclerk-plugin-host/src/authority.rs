@@ -96,6 +96,18 @@ fn grant_file_notify() -> &'static Notify {
     NOTIFY.get_or_init(Notify::new)
 }
 
+/// Monotonic notification of a grants file generation the watcher has applied.
+fn grant_changes() -> &'static tokio::sync::watch::Sender<u64> {
+    static CHANGES: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+    CHANGES.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+
+/// Subscribes to applied changes, including grant files written by the CLI.
+#[must_use]
+pub fn subscribe_grant_changes() -> tokio::sync::watch::Receiver<u64> {
+    grant_changes().subscribe()
+}
+
 /// Wake the grant watcher in **this** process (same-process save / tests).
 ///
 /// Cross-process CLI writes are observed by polling the grants file.
@@ -378,6 +390,7 @@ pub async fn watch_grants_loop(files_dir: PathBuf, stop: Arc<AtomicBool>) {
             Ok(store) => {
                 apply_grant_store(&store);
                 last = next;
+                grant_changes().send_modify(|generation| *generation = generation.wrapping_add(1));
             }
             Err(err) => {
                 tracing::warn!(
