@@ -108,7 +108,10 @@ impl ProxyDatabaseTrait for WriteLimits {
 
 /// Apply schema before adding the request limits, just as an external adapter
 /// opens its own database before the host starts writing through it.
-async fn destination(profile: Profile) -> (LibraryStore, Arc<Mutex<Vec<Attempt>>>) {
+async fn destination(
+    profile: Profile,
+    backend: DbBackend,
+) -> (LibraryStore, Arc<Mutex<Vec<Attempt>>>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.sqlite");
     let db = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
@@ -123,7 +126,7 @@ async fn destination(profile: Profile) -> (LibraryStore, Arc<Mutex<Vec<Attempt>>
         caps: caps.clone(),
         inserts: Arc::clone(&inserts),
     };
-    let db = Database::connect_proxy(DbBackend::Sqlite, Arc::new(Box::new(proxy)))
+    let db = Database::connect_proxy(backend, Arc::new(Box::new(proxy)))
         .await
         .unwrap();
     (
@@ -136,7 +139,6 @@ async fn destination(profile: Profile) -> (LibraryStore, Arc<Mutex<Vec<Attempt>>
 /// description so the source can return each cell, even when that row's
 /// combined values exceed the destination's statement payload limit.
 async fn source(payload_sizes: &[usize]) -> LibraryStore {
-    use sea_orm::ConnectionTrait;
     let db = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
         .await
         .unwrap();
@@ -153,8 +155,9 @@ async fn source(payload_sizes: &[usize]) -> LibraryStore {
             id.into(),
             "x".repeat(size - size / 2).into(),
         ];
-        let statement = Statement::from_sql_and_values(DbBackend::Sqlite, sql, values);
-        store.db().execute_raw(statement).await.unwrap();
+        bookclerk_db_exec::execute_canonical(store.db(), sql, values)
+            .await
+            .unwrap();
     }
     store
 }
@@ -171,7 +174,7 @@ async fn destination_copy_enforces_bind_and_payload_limits_and_retries() {
         let mut descriptions = [17; 12];
         descriptions[..2].fill(payload * 3 / 5);
         let source = source(&descriptions).await;
-        let (dest, inserts) = destination(profile).await;
+        let (dest, inserts) = destination(profile, DbBackend::Sqlite).await;
         let opts = BackendMigrateOptions {
             dry_run: false,
             force: false,
@@ -216,7 +219,7 @@ async fn destination_copy_rolls_back_when_a_single_row_exceeds_the_payload_limit
     for profile in Profile::ALL {
         let cap = usize::try_from(profile.capabilities().max_payload_bytes).unwrap();
         let source = source(&[7, cap + 1]).await;
-        let (dest, inserts) = destination(profile).await;
+        let (dest, inserts) = destination(profile, DbBackend::Sqlite).await;
         let opts = BackendMigrateOptions {
             dry_run: false,
             force: false,
