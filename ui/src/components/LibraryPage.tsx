@@ -233,6 +233,24 @@ export function LibraryPage({
     entries: WindowEntryView[];
   } | null>(null);
   const attachmentCache = useRef<typeof pageAttachments>(null);
+  const [attachmentFailure, setAttachmentFailure] = useState<{
+    links: WindowBooks["libraries"];
+    scope: string | null;
+    message: string;
+    denied: boolean;
+  } | null>(null);
+  const failure =
+    attachmentFailure?.links === attachmentLinks && attachmentFailure.scope === attachmentScope
+      ? attachmentFailure
+      : null;
+  const denied = failure?.denied === true;
+  const [attachmentAttempt, setAttachmentAttempt] = useState(0);
+  const retryPageAttachments = useCallback(() => setAttachmentAttempt((n) => n + 1), []);
+  useEffect(() => {
+    if (!failure || failure.denied) return;
+    const timer = window.setTimeout(retryPageAttachments, 60_000);
+    return () => window.clearTimeout(timer);
+  }, [failure, retryPageAttachments]);
   // An attachment-only filter must finish checking the local rows before the
   // sentinel decides whether there are enough visible matches to fill the page.
   const attachmentsReady =
@@ -243,6 +261,8 @@ export function LibraryPage({
   useEffect(() => {
     let current = true;
     const refreshAttachments = async () => {
+      if (denied) return;
+      setAttachmentFailure(null);
       if (!attachmentLinks) {
         attachmentCache.current = null;
         setPageAttachments(null);
@@ -253,28 +273,45 @@ export function LibraryPage({
         before?.links === attachmentLinks && before.scope === attachmentScope ? before.works : [],
       );
       const missing = works.filter((work) => !known.has(work));
-      const retained = new Set(works.filter((work) => known.has(work)).map((work) => work.id));
+      const confirmed = works.filter((work) => known.has(work));
+      const retained = new Set(confirmed.map((work) => work.id));
       const entries = (before?.entries ?? []).filter(
         (entry) => entry.work_id && retained.has(entry.work_id),
       );
       try {
         for (let i = 0; i < missing.length; i += PAGE_SIZE) {
-          const workIds = missing
-            .slice(i, i + PAGE_SIZE)
-            .map((work) => work.id)
-            .join(",");
+          const batch = missing.slice(i, i + PAGE_SIZE);
+          const workIds = batch.map((work) => work.id).join(",");
           const page = await fetchWindowBooks({ workIds });
           if (!current) return;
           entries.push(...page.books);
+          confirmed.push(...batch);
         }
         const snapshot = { links: attachmentLinks, scope: attachmentScope, works, entries };
         attachmentCache.current = snapshot;
         setPageAttachments(snapshot);
       } catch (err) {
         if (!current) return;
-        attachmentCache.current = null;
-        setPageAttachments(null);
-        setError(err instanceof Error ? err.message : "Failed to load linked books");
+        const forbidden = err instanceof ApiError && (err.status === 401 || err.status === 403);
+        if (forbidden) {
+          attachmentCache.current = null;
+          setPageAttachments(null);
+        } else {
+          // Resume from the failing batch. Keep the displayed snapshot for
+          // this scope while the remaining attachments retry.
+          attachmentCache.current = {
+            links: attachmentLinks,
+            scope: attachmentScope,
+            works: confirmed,
+            entries,
+          };
+        }
+        setAttachmentFailure({
+          links: attachmentLinks,
+          scope: attachmentScope,
+          denied: forbidden,
+          message: err instanceof Error ? err.message : "Failed to load linked books",
+        });
       }
     };
     // Coalesce a discarded render before starting its requests.
@@ -284,7 +321,7 @@ export function LibraryPage({
     return () => {
       current = false;
     };
-  }, [attachmentLinks, attachmentScope, works]);
+  }, [attachmentLinks, attachmentScope, works, attachmentAttempt, denied]);
   const rowsRef = useRef<HTMLDivElement | null>(null);
   const appendLinked = otherLibraries.append;
   const moreLinked = standalone && otherLibraries.more;
@@ -554,6 +591,7 @@ export function LibraryPage({
     moreLinked,
     pageOrder,
     otherLibraries.view?.books.length,
+    otherLibraries.refreshGeneration,
   ]);
 
   useEffect(() => {
@@ -940,6 +978,23 @@ export function LibraryPage({
             ref={rowsRef}
             className="animate-[rowIn_500ms_ease-out] bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]"
           >
+            {failure ? (
+              <div
+                className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"
+                role="status"
+              >
+                <span>Couldn&apos;t load linked matches. {failure.message}</span>
+                {failure.denied ? null : (
+                  <Button
+                    variant="secondary"
+                    className="h-7 px-2 text-xs"
+                    onClick={retryPageAttachments}
+                  >
+                    Retry linked matches
+                  </Button>
+                )}
+              </div>
+            ) : null}
             {otherLibraries.stale ? (
               <div
                 className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"

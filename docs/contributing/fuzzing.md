@@ -65,7 +65,7 @@ boundary extends it.
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
-| `linked_works_page` | The `after` cursor and sorted, filtered linked holdings returned by `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSnapshot::page` |
+| `linked_works_page` | The `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSnapshot::page`, `attachments` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies and the hinted `list` page, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
@@ -635,6 +635,11 @@ only that. The others check:
   specified sort keys, including tied titles, series positions and
   editions with different lengths. It checks that a valid external cursor
   resumes strictly after its key and rejects malformed or wrong-sort cursors.
+  An initial `@` selects the attachment check. It compares the response with
+  a scan of local work IDs, including each selected work's full set of editions.
+  Empty fields and repeated IDs add no results. Unknown IDs count toward the
+  200-ID limit. The first byte after `@` sets the inventory size and the rest
+  supplies the raw comma-separated selection.
   The Library replays `fuzz/oracles/linked_works_page.rs` against the seed corpus.
 - **`notify_cursor`**: the input is the token. It is accepted exactly
   when it is at most 512 bytes of unpadded base64url whose bytes are one

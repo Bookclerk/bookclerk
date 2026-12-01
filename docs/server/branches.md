@@ -1600,6 +1600,9 @@ In **This library**, it
 requests linked editions for the local works visible on screen. An unchanged
 local browse keeps its scroll position when the live connection reconciles.
 A changed ordering or an expired browse revision starts a new first page.
+A browse revision covers the effective page size (1–200). Changing that size
+requests a full page. If the index changes while Bookclerk reads the page,
+Bookclerk returns its rows without a reusable revision.
 For a patron with a restricted scope, the revision includes the store accounts
 whose holdings the patron can see. Linking or revoking an account replaces the
 page on the next refresh. If the database cannot return the complete set of

@@ -75,7 +75,7 @@ pub struct LibraryStore {
     browse_epoch: uuid::Uuid,
     /// Recent page-index refreshes committed on this store, by durable topic revision.
     /// A gap (another node, scope change or eviction) requires a fresh page.
-    browse_changes: Arc<std::sync::Mutex<std::collections::BTreeMap<i64, Vec<String>>>>,
+    browse_changes: Arc<std::sync::Mutex<library_index::BrowseHistory>>,
     /// Latest transitive merge of linked books, shared by this open store and its clones.
     pub(crate) window_snapshot:
         Arc<tokio::sync::Mutex<Option<Arc<crate::control_plane::WindowSnapshot>>>>,

@@ -1,6 +1,7 @@
-//! Independent ordering and cursor checks for the linked Library page.
-//! Bytes before the first newline select a sort, page limit, ownership filter
-//! and works. Bytes after the newline are an optional caller-supplied cursor.
+//! Independent checks of linked Library pages and exact local work attachments.
+//! An initial @ selects attachments, followed by the fixture size and raw
+//! comma-separated work IDs. Other inputs supply a sort, limit, ownership
+//! filter and works before a newline, then an optional caller-supplied cursor.
 
 use bookclerk_library::control_plane::{WindowEntry, WindowEntryEdition, WindowSnapshot};
 use bookclerk_library::{LibraryError, WorkSort};
@@ -111,9 +112,52 @@ fn read_cursor(text: &str, tag: &str) -> Option<[String; 3]> {
     ])
 }
 
-/// Checks every continuation against a separately sorted, filtered list.
-/// Returns whether the optional raw cursor is admissible.
+/// Compares complete entries with a scan of a local/remote inventory. Unknown
+/// IDs count toward the limit, and only a local work ID can match an attachment.
+fn check_attachments(input: &[u8]) -> bool {
+    let (size, raw) = input.split_first().unwrap_or((&0, &[]));
+    let selector = String::from_utf8_lossy(raw);
+    let mut requested: Vec<_> = selector
+        .split_terminator(',')
+        .filter(|id| !id.is_empty())
+        .collect();
+    requested.sort_unstable();
+    requested.dedup();
+
+    let mut inventory = vec![entry(3, "edition:other/shop/remote-only", true)];
+    for id in (0..*size)
+        .rev()
+        .map(|n| n.to_string())
+        .chain(["Ω".to_string(), " x ".to_string()])
+    {
+        let mut work = entry(inventory.len() % 4, &format!("work:{id}"), true);
+        work.work_id = Some(id);
+        inventory.push(work);
+    }
+    let snapshot = WindowSnapshot::from_entries(1, inventory.clone());
+    let result = snapshot.attachments(&selector);
+    if requested.len() > 200 {
+        assert!(matches!(result, Err(LibraryError::Invalid(_))));
+        return false;
+    }
+    inventory.retain(|work| {
+        work.work_id
+            .as_ref()
+            .is_some_and(|id| requested.binary_search(&id.as_str()).is_ok())
+    });
+    inventory.sort_unstable_by(|a, b| a.work_id.cmp(&b.work_id));
+    let selected =
+        result.unwrap_or_else(|err| panic!("valid attachment selection was rejected: {err}"));
+    assert_eq!(selected, inventory);
+    true
+}
+
+/// Checks either the exact attachment selection or the independently ordered
+/// pages and continuations. Returns whether the selected HTTP input is valid.
 pub fn check(input: &[u8]) -> bool {
+    if let Some(raw) = input.strip_prefix(b"@") {
+        return check_attachments(raw);
+    }
     let mut parts = input.splitn(2, |&b| b == b'\n');
     let layout = parts.next().unwrap_or_default();
     let (tag, sort) = SORTS[usize::from(layout.first().copied().unwrap_or(0)) % SORTS.len()];

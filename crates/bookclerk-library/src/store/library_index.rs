@@ -122,6 +122,33 @@ const BROWSE_REVISION_WINDOW: i64 = 128;
 /// Most distinct changed works a conditional Library read can patch.
 const BROWSE_CHANGE_LIMIT: usize = 200;
 
+/// Bounded history shared by all refreshes on this store. Their database
+/// transactions may commit in a different order from their replies.
+#[derive(Default)]
+pub(super) struct BrowseHistory {
+    /// Greatest committed revision observed, including batches without known IDs.
+    highest: i64,
+    /// Complete changes for retained revisions. Missing entries require replacement.
+    changes: BTreeMap<i64, Vec<String>>,
+}
+
+impl BrowseHistory {
+    /// Records a committed batch, retaining at most the last window of revisions.
+    fn record(&mut self, revision: i64, changes: Option<Vec<String>>) {
+        if revision > self.highest {
+            self.highest = revision;
+            let expired = self.highest.saturating_sub(BROWSE_REVISION_WINDOW);
+            self.changes.retain(|key, _| *key > expired);
+        }
+        if revision <= self.highest.saturating_sub(BROWSE_REVISION_WINDOW) {
+            return;
+        }
+        if let Some(ids) = changes {
+            self.changes.insert(revision, ids);
+        }
+    }
+}
+
 /// How to answer a conditional Library read for the caller's current query and scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowseRevisionDecision {
@@ -1384,7 +1411,7 @@ impl LibraryStore {
             .browse_changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        reconcile_browse_revision(since, context, current, &history)
+        reconcile_browse_revision(since, context, current, &history.changes)
     }
 
     /// Writes (or, for a work that is gone, deletes) each work's row and its
@@ -1531,13 +1558,10 @@ impl LibraryStore {
                 .browse_changes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if complete {
-                history.insert(
-                    revision,
-                    writes.iter().map(|(id, _, _)| id.clone()).collect(),
-                );
-            }
-            history.retain(|key, _| *key > revision.saturating_sub(BROWSE_REVISION_WINDOW));
+            history.record(
+                revision,
+                complete.then(|| writes.iter().map(|(id, _, _)| id.clone()).collect()),
+            );
         }
         Ok(changed)
     }
@@ -2510,6 +2534,40 @@ fn held_works_subquery(holding: Condition) -> sea_orm::sea_query::SelectStatemen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_refresh_replies_respect_the_highest_committed_revision() {
+        let mut history = BrowseHistory::default();
+        let changes = || Some(vec!["work".to_owned()]);
+        history.record(1, changes());
+        // Even a split refresh, which supplies no usable delta, advances the window.
+        let latest = BROWSE_REVISION_WINDOW + 2;
+        history.record(latest, None);
+        assert!(history.changes.is_empty());
+        for late in (1..latest).rev() {
+            history.record(late, changes());
+        }
+        assert_eq!(
+            history.changes.first_key_value().map(|(key, _)| *key),
+            Some(3)
+        );
+        assert_eq!(
+            history.changes.len(),
+            usize::try_from(BROWSE_REVISION_WINDOW - 1).unwrap()
+        );
+        assert_eq!(
+            reconcile_browse_revision("scope.2", "scope", latest - 1, &history.changes),
+            BrowseRevisionDecision::Changed(vec!["work".into()])
+        );
+        assert_eq!(
+            reconcile_browse_revision("scope.1", "scope", latest - 1, &history.changes),
+            BrowseRevisionDecision::Replace
+        );
+        assert_eq!(
+            reconcile_browse_revision("scope.2", "scope", latest, &history.changes),
+            BrowseRevisionDecision::Replace
+        );
+    }
 
     /// Genre text is split the way stores list it: a `;` list keeps a
     /// category's own comma, a plain comma list splits on commas, and `&`

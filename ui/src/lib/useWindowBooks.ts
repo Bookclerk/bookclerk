@@ -14,6 +14,8 @@ export interface WindowBooksState {
   reload: () => Promise<void>;
   /** Whether the current linked view has another page. */
   more: boolean;
+  /** Changes when a successful refresh replaces the linked pages. */
+  refreshGeneration?: number;
   /** Last ordered remote entry while more pages remain. */
   through?: WindowEntryView;
   /** Appends the next stable keyset page. */
@@ -63,7 +65,7 @@ export function useWindowBooks(
   const host = place.startsWith("host:") ? place.slice(5) : undefined;
   const [attachments, setAttachments] = useState<{
     ids: string;
-    view: WindowBooks;
+    view: WindowBooks | null;
     owner: number;
   } | null>(null);
   const reload = useCallback(async () => {
@@ -142,24 +144,59 @@ export function useWindowBooks(
     };
   }, [reload]);
   const linked = Boolean(view?.libraries.length || view?.cards.length);
-  useEffect(() => {
-    let active = true;
-    if (linked && visibleIds && attachmentOwner !== undefined) {
-      void fetchWindowBooks({ workIds: visibleIds })
-        .then((next) => {
-          if (active) setAttachments({ ids: visibleIds, view: next, owner: attachmentOwner });
-        })
-        .catch(() => {
-          if (active) setAttachments(null);
-        });
+  const attachmentRequest = useRef(0);
+  const attachmentPending = useRef(false);
+  const readAttachments = useCallback(async () => {
+    if (!linked || !visibleIds || attachmentOwner === undefined || attachmentPending.current)
+      return;
+    const request = ++attachmentRequest.current;
+    attachmentPending.current = true;
+    try {
+      const next = await fetchWindowBooks({ workIds: visibleIds });
+      if (
+        request === attachmentRequest.current &&
+        current.current?.generation === attachmentOwner
+      ) {
+        setAttachments({ ids: visibleIds, view: next, owner: attachmentOwner });
+      }
+    } catch (err) {
+      if (request !== attachmentRequest.current || current.current?.generation !== attachmentOwner)
+        return;
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        ++latest.current;
+        refreshing.current = false;
+        appending.current = false;
+        current.current = null;
+        setLoaded(null);
+        setAttachments(null);
+        setFailure(null);
+      } else {
+        setAttachments({ ids: visibleIds, owner: attachmentOwner, view: null });
+      }
+    } finally {
+      if (request === attachmentRequest.current) attachmentPending.current = false;
     }
-    return () => {
-      active = false;
-    };
   }, [linked, visibleIds, attachmentOwner]);
+  useEffect(() => {
+    void readAttachments();
+    return () => {
+      ++attachmentRequest.current;
+      attachmentPending.current = false;
+    };
+  }, [readAttachments]);
   const live = useLiveRefresh(["libraries"], reload, { pollMs: 0, enabled });
-  const retry = failure === "append" ? append : reload;
-  const stale = enabled && failure !== null;
+  const visibleAttachments =
+    attachments && attachments.owner === attachmentOwner && attachments.ids === visibleIds
+      ? attachments
+      : null;
+  const missingAttachments = visibleAttachments?.view === null;
+  const retry =
+    failure === "append"
+      ? append
+      : failure === "refresh" || !missingAttachments
+        ? reload
+        : readAttachments;
+  const stale = enabled && (failure !== null || missingAttachments);
   const socketOpen = live === "open";
   useEffect(() => {
     if (!enabled || (socketOpen && !stale)) return;
@@ -170,14 +207,15 @@ export function useWindowBooks(
     return () => clearInterval(timer);
   }, [enabled, stale, socketOpen, retry]);
   const books = new Map((local ? [] : (view?.books ?? [])).map((entry) => [entry.key, entry]));
-  if (attachments && attachments.owner === attachmentOwner && attachments.ids === visibleIds) {
-    for (const entry of attachments.view.books) books.set(entry.key, entry);
+  if (visibleAttachments?.view) {
+    for (const entry of visibleAttachments.view.books) books.set(entry.key, entry);
   }
   return {
     view: enabled && view ? { ...view, books: [...books.values()] } : null,
     stale,
     reload: retry,
     append,
+    refreshGeneration: attachmentOwner,
     more: enabled && !local && Boolean(view?.next_cursor),
     through: view?.next_cursor ? view.books.at(-1) : undefined,
   };

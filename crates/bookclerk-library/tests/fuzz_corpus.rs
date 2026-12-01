@@ -675,7 +675,7 @@ mod linked_works_page_oracle;
 #[test]
 fn fuzz_corpus_linked_works_page_replays() {
     for path in corpus_files("linked_works_page") {
-        let data = std::fs::read(&path).expect("read linked-page seed");
+        let data = std::fs::read(&path).expect("read linked page or attachment selection seed");
         assert_eq!(
             linked_works_page_oracle::check(&data),
             !must_refuse(&path),

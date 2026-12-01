@@ -1,5 +1,5 @@
-//! Checks the HTTP linked-work cursor and page ordering against an independent
-//! oracle shared with the Library's corpus replay.
+//! Checks linked-work cursors, page ordering and exact attachment selection
+//! against an independent oracle shared with the Library's corpus replay.
 #![no_main]
 
 #[path = "../oracles/linked_works_page.rs"]

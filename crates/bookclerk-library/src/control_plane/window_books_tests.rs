@@ -1079,6 +1079,47 @@ async fn window_cleanup_bumps_only_for_matching_inventory_on_every_profile() {
     }
 }
 
+/// Return the SQL each blocked session is executing once both data paths have
+/// reached the intended lock, using this test's private PostgreSQL database.
+///
+/// # Panics
+///
+/// Panics if the activity query fails or the expected sessions fail to block within 30 seconds.
+async fn waiting_window_statements(
+    holder: &sea_orm::DatabaseTransaction,
+    count: usize,
+) -> Vec<String> {
+    use sea_orm::sea_query::{Alias, Expr, Query};
+    use sea_orm::ConnectionTrait;
+    use std::time::Duration;
+
+    let waiters = Query::select()
+        .column(Alias::new("query"))
+        .from(Alias::new("pg_stat_activity"))
+        .and_where(Expr::cust(
+            "datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+        ))
+        .to_owned();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            holder
+                .execute_unprepared("SELECT pg_stat_clear_snapshot()")
+                .await
+                .unwrap();
+            let rows = holder.query_all(&waiters).await.unwrap();
+            if rows.len() == count {
+                return rows
+                    .iter()
+                    .map(|r| r.try_get("", "query").unwrap())
+                    .collect();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("window writers reached their locks")
+}
+
 /// A real recording batch holds its edition while waiting to advance the
 /// libraries counter. Both a clear and a finished read must queue on DELETE
 /// before they attempt the counter, so neither can invert those locks.
@@ -1087,46 +1128,6 @@ async fn window_cleanup_bumps_only_for_matching_inventory_on_every_profile() {
 async fn postgres_window_recording_and_cleanup_lock_editions_before_the_counter() {
     use super::super::tests::{postgres_stores, postgres_tests_enabled};
     use sea_orm::{ConnectionTrait, TransactionTrait};
-    /// Return the SQL each blocked session is executing once both data paths have
-    /// reached the intended lock, using this test's private PostgreSQL database.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the activity query fails or the expected sessions fail to block within 30 seconds.
-    async fn waiting_window_statements(
-        holder: &sea_orm::DatabaseTransaction,
-        count: usize,
-    ) -> Vec<String> {
-        use sea_orm::{ConnectionTrait, Statement};
-        use std::time::Duration;
-
-        tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                holder
-                    .execute_unprepared("SELECT pg_stat_clear_snapshot()")
-                    .await
-                    .unwrap();
-                let rows = holder
-                    .query_all_raw(Statement::from_string(
-                        holder.get_database_backend(),
-                        "SELECT query FROM pg_stat_activity WHERE datname = current_database() \
-                     AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
-                    ))
-                    .await
-                    .unwrap();
-                if rows.len() == count {
-                    return rows
-                        .iter()
-                        .map(|r| r.try_get("", "query").unwrap())
-                        .collect();
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("window writers reached their locks")
-    }
-
     if !postgres_tests_enabled() {
         return;
     }
@@ -1180,6 +1181,122 @@ async fn postgres_window_recording_and_cleanup_lock_editions_before_the_counter(
             .unwrap()
             .is_empty());
     }
+}
+
+/// Forces a sweep between the publisher's successful piece count and commit,
+/// then reverses the order with a sweep blocked on a staged piece. The first
+/// keeps every published byte; the second refuses to expose a reclaimed version.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_window_sweep_orders_with_publication_of_staged_pieces() {
+    use super::super::tests::{postgres_stores, postgres_tests_enabled};
+    use sea_orm::{ConnectionTrait, TransactionTrait};
+
+    if !postgres_tests_enabled() {
+        return;
+    }
+    let (writer, cleaner) = postgres_stores().await;
+    let topic = super::super::LiveTopic::Libraries;
+    let mut work = cleanup_work();
+    record_window_page(&writer, "lib", "first", std::slice::from_ref(&work))
+        .await
+        .unwrap();
+    let base = writer.topic_counter(topic).await.unwrap();
+    work.editions[0].edition.metadata.title = "Published".into();
+    let next = prepare_window_page(&writer, "lib", "published", std::slice::from_ref(&work))
+        .await
+        .unwrap();
+    run_batches(&writer, "stage", next.pieces).await.unwrap();
+
+    // Pause publication on its last statement, after the header changed in
+    // the transaction but before any other connection can see the header.
+    #[allow(clippy::disallowed_methods)]
+    let observer = writer.db().begin().await.unwrap();
+    observer
+        .execute_unprepared(
+            "SELECT 1 FROM live_topic_revisions WHERE topic = 'libraries' FOR UPDATE",
+        )
+        .await
+        .unwrap();
+    let publisher = writer.clone();
+    let publish = tokio::spawn(async move { publish_window_rows(&publisher, next.rows).await });
+    let waits = waiting_window_statements(&observer, 1).await;
+    assert!(waits[0].contains("live_topic_revisions"), "{waits:?}");
+    let sweeping = cleaner.clone();
+    let mut sweep = tokio::spawn(async move { drop_unnamed_parts(&sweeping, "lib").await });
+    let waits = tokio::select! {
+        waits = waiting_window_statements(&observer, 2) => waits,
+        early = &mut sweep => panic!("sweep completed before publication committed: {early:?}"),
+    };
+    assert!(
+        waits.iter().any(|sql| sql.contains("bookclerk_slots")),
+        "{waits:?}"
+    );
+    observer.commit().await.unwrap();
+    publish.await.unwrap().unwrap();
+    sweep.await.unwrap().unwrap();
+    let edition = &work.editions[0].edition;
+    let key = (
+        edition.store.clone(),
+        edition.marketplace.clone(),
+        edition.product_id.clone(),
+    );
+    let current = published_editions(&writer, "lib", "published", std::slice::from_ref(&work))
+        .await
+        .unwrap()
+        .remove(&key)
+        .unwrap();
+    assert_eq!(current.book.unwrap().edition, work.editions[0].edition);
+    assert_eq!(writer.topic_counter(topic).await.unwrap(), base + 1);
+
+    // Now let the sweep take the slot first, holding its delete open so the
+    // publisher really overlaps it. Only the previous complete edition remains.
+    let mut lost_work = work.clone();
+    lost_work.editions[0].edition.metadata.title = "Reclaimed".into();
+    let lost = prepare_window_page(&writer, "lib", "lost", &[lost_work])
+        .await
+        .unwrap();
+    run_batches(&writer, "stage", lost.pieces).await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let observer = writer.db().begin().await.unwrap();
+    window_book_parts::Entity::find()
+        .filter(window_book_parts::Column::ParentLibraryId.eq("lib"))
+        .filter(window_book_parts::Column::Version.ne(&current.row.parts_version))
+        .lock_exclusive()
+        .one(&observer)
+        .await
+        .unwrap()
+        .unwrap();
+    let sweeping = cleaner.clone();
+    let sweep = tokio::spawn(async move { drop_unnamed_parts(&sweeping, "lib").await });
+    let waits = waiting_window_statements(&observer, 1).await;
+    assert!(
+        waits[0]
+            .to_ascii_lowercase()
+            .starts_with("delete from window_book_parts"),
+        "{waits:?}"
+    );
+    let publisher = writer.clone();
+    let publish = tokio::spawn(async move { publish_window_rows(&publisher, lost.rows).await });
+    let waits = waiting_window_statements(&observer, 2).await;
+    assert!(
+        waits.iter().any(|sql| sql.contains("bookclerk_slots")),
+        "{waits:?}"
+    );
+    observer.commit().await.unwrap();
+    sweep.await.unwrap().unwrap();
+    assert!(matches!(
+        publish.await.unwrap(),
+        Err(LibraryError::Conflict(_))
+    ));
+    let survivor = published_editions(&writer, "lib", "published", std::slice::from_ref(&work))
+        .await
+        .unwrap()
+        .remove(&key)
+        .unwrap();
+    assert_eq!(survivor.row, current.row);
+    assert_eq!(survivor.book.unwrap().edition, work.editions[0].edition);
+    assert_eq!(writer.topic_counter(topic).await.unwrap(), base + 1);
 }
 
 /// Two accounts holding one edition with their books on different pages of

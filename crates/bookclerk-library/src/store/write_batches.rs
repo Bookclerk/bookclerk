@@ -80,18 +80,29 @@ impl WriteBatches {
     ///
     /// Returns an error when the trailer cannot be encoded or leaves no slot for data.
     pub(crate) fn with_trailer(mut self, trailer: TypedDbStatement) -> Result<Self> {
-        let size = encoded_len(std::slice::from_ref(&trailer))?.saturating_sub(self.empty_bytes);
+        self.reserve_statement(&trailer)?;
+        self.trailer.push(trailer);
+        Ok(self)
+    }
+
+    /// Leaves a statement slot and its encoded bytes free in every batch.
+    /// Callers can then add a leading lock only to batches that need it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the statement cannot be encoded or leaves no slot for data.
+    pub(crate) fn reserve_statement(&mut self, statement: &TypedDbStatement) -> Result<()> {
+        let size = encoded_len(std::slice::from_ref(statement))?.saturating_sub(self.empty_bytes);
         if self.max_statements < 2 {
             return Err(LibraryError::Invalid(format!(
-                "no room for a {} write and its trailer",
+                "no room for a {} write and its reserved statement",
                 self.what
             )));
         }
         self.max_statements -= 1;
         self.max_bytes = self.max_bytes.saturating_sub(size);
         self.max_single_bytes = self.max_single_bytes.saturating_sub(size);
-        self.trailer.push(trailer);
-        Ok(self)
+        Ok(())
     }
 
     /// Takes the pending statements as one batch, ending with the trailer.
@@ -336,6 +347,21 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("request limit"), "{err}");
         assert!(batches.finish().is_none());
+    }
+
+    #[test]
+    fn an_optional_leading_statement_reserves_its_slot_and_bytes() {
+        let mut caps = DbCapabilities::advertised_sqlite();
+        caps.max_statements = 3;
+        caps.max_request_bytes = 4096;
+        let mut batches = WriteBatches::new(&caps, "test");
+        batches.reserve_statement(&stmt(&"x".repeat(2200))).unwrap();
+        let pair = vec![stmt("header"), stmt("revision")];
+        assert!(batches.push_group(pair.clone()).unwrap().is_none());
+        assert_eq!(batches.push(stmt("stamp")).unwrap(), Some(pair));
+        assert!(batches.push(stmt(&"y".repeat(1800))).is_err());
+        // The caller can omit the leading statement from a stamp-only batch.
+        assert_eq!(batches.finish(), Some(vec![stmt("stamp")]));
     }
 
     #[test]

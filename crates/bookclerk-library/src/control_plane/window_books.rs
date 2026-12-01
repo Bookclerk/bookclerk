@@ -1035,8 +1035,28 @@ const ALL_WINDOW_PIECES_STAGED: &str =
 struct WindowWrites {
     /// Immutable pieces under fresh versions, still invisible to readers.
     pieces: Vec<TypedDbStatement>,
-    /// Atomic edition writes; the counted positions are the data statements.
-    rows: CountedBatches,
+    /// Bounded header writes for this linked library.
+    rows: WindowPublications,
+}
+
+/// Publication batches and their shared lock on this library's staged versions.
+struct WindowPublications {
+    /// Acquired before the completeness check in batches publishing a new version.
+    slot: TypedDbStatement,
+    /// Counted positions are header writes. Any remaining statements announce them.
+    batches: CountedBatches,
+}
+
+/// Takes one transactional row lock per linked library. The upsert also
+/// creates the slot for a library that has never staged any inventory.
+/// Both a publisher and a sweep acquire it in their own first statement:
+/// subsequent reads see the winner's commit under PostgreSQL READ COMMITTED.
+fn window_pieces_lock(parent: &str) -> TypedDbStatement {
+    exec(
+        "INSERT INTO bookclerk_slots (slot_key, bump) VALUES (?, 0) \
+         ON CONFLICT (slot_key) DO UPDATE SET bump = 0",
+        vec![text(&format!("window-book-pieces:{parent}"))],
+    )
 }
 
 /// Published header and its decoded pieces. Missing or invalid pieces are
@@ -1139,9 +1159,15 @@ async fn prepare_window_page(
             );
         }
     }
+    let slot = window_pieces_lock(parent);
+    let mut batches = WriteBatches::new(store.db_capabilities(), "window book");
+    batches.reserve_statement(&slot)?;
     let mut plan = WindowWrites {
         pieces: Vec::new(),
-        rows: CountedBatches::new(WriteBatches::new(store.db_capabilities(), "window book")),
+        rows: WindowPublications {
+            slot,
+            batches: CountedBatches::new(batches),
+        },
     };
     let width = super::artifacts::chunk_bytes(store.db_capabilities());
     for (key, edition) in page {
@@ -1171,7 +1197,7 @@ async fn prepare_window_page(
             let mut params = vec![text(seen_at)];
             params.extend(key_params());
             params.extend([text(&prior.row.parts_version), text(&prior.row.seen_at)]);
-            plan.rows.push_group(vec![exec(
+            plan.rows.batches.push_group(vec![exec(
                 &format!("UPDATE window_books SET seen_at = ? WHERE {WINDOW_EDITION_FILTER} AND parts_version = ? AND seen_at = ?"),
                 params,
             )], 0)?;
@@ -1225,7 +1251,7 @@ async fn prepare_window_page(
                 1,
             ),
         );
-        plan.rows.push_group(vec![write, bump], 0)?;
+        plan.rows.batches.push_group(vec![write, bump], 0)?;
     }
     Ok(plan)
 }
@@ -1238,10 +1264,16 @@ async fn prepare_window_page(
 ///
 /// Returns a write error or a conflict if another writer replaced an observed
 /// edition or a sweep reclaimed its staging pieces.
-async fn publish_window_rows(store: &LibraryStore, rows: CountedBatches) -> Result<()> {
-    for (batch, data_positions) in rows.finish() {
+async fn publish_window_rows(store: &LibraryStore, rows: WindowPublications) -> Result<()> {
+    for (batch, data_positions) in rows.batches.finish() {
         let count = data_positions.len();
-        let mut writes = Vec::with_capacity(batch.len());
+        // A bump accompanies every changed version, and no stamp-only touch.
+        let publishing = batch.len() > count;
+        let mut writes = Vec::with_capacity(batch.len() + usize::from(publishing));
+        if publishing {
+            writes.push(rows.slot.clone());
+        }
+        let first_header = writes.len();
         let mut bumps = Vec::new();
         let mut positions = data_positions.into_iter().peekable();
         for (i, stmt) in batch.into_iter().enumerate() {
@@ -1256,7 +1288,8 @@ async fn publish_window_rows(store: &LibraryStore, rows: CountedBatches) -> Resu
         let reply = store
             .execute_host_batch(super::batch::request(&operation_id, writes))
             .await?;
-        if (0..count).any(|i| super::batch::rows_affected(&reply, i) == 0) {
+        if (first_header..first_header + count).any(|i| super::batch::rows_affected(&reply, i) == 0)
+        {
             return Err(LibraryError::Conflict(
                 "linked inventory changed while recording a page".into(),
             ));
@@ -1298,16 +1331,23 @@ async fn read_parts(
 ///
 /// Returns the write error.
 async fn drop_unnamed_parts(store: &LibraryStore, parent_library_id: &str) -> Result<()> {
-    run_batches(
-        store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_book_parts WHERE parent_library_id = ? AND version NOT IN \
+    // Once the slot is acquired, the new statement sees every publication
+    // that won it first. A publisher that follows the sweep checks the
+    // remaining pieces before it writes the header.
+    let operation = format!("window-sweep-{}", uuid::Uuid::new_v4());
+    store
+        .execute_host_batch(super::batch::request(
+            &operation,
+            vec![
+                window_pieces_lock(parent_library_id),
+                exec(
+                    "DELETE FROM window_book_parts WHERE parent_library_id = ? AND version NOT IN \
              (SELECT parts_version FROM window_books WHERE parent_library_id = ?)",
-            vec![text(parent_library_id), text(parent_library_id)],
-        )],
-    )
-    .await?;
+                    vec![text(parent_library_id), text(parent_library_id)],
+                ),
+            ],
+        ))
+        .await?;
     Ok(())
 }
 

@@ -93,12 +93,18 @@ export async function readWorks(
   let next: string | null = continuation?.cursor ?? null;
   let first = true;
   let revision = continuation?.revision;
+  const pageLimit = Math.min(MAX_WORKS_PAGE, Math.max(1, wanted));
   while (first || (next !== null && works.length < wanted && isCurrent())) {
     const page = await fetchPage({
       ...query,
       ...(next !== null ? { since: "" } : {}),
       cursor: next ?? undefined,
-      limit: Math.min(MAX_WORKS_PAGE, Math.max(1, wanted - works.length)),
+      // Page size is part of a browse revision. Short continuation pages
+      // must ask with the same limit even when fewer rows are still wanted.
+      limit:
+        revision !== undefined || continuation?.livePageRevision !== undefined
+          ? pageLimit
+          : Math.min(pageLimit, Math.max(1, wanted - works.length)),
     });
     const changed =
       continuation?.livePageRevision !== undefined
@@ -112,7 +118,7 @@ export async function readWorks(
       const fresh = await fetchPage({
         ...query,
         since: "",
-        limit: Math.min(MAX_WORKS_PAGE, Math.max(1, wanted)),
+        limit: pageLimit,
       });
       // Some providers can pin the account set for the first page but hit a
       // limit with the extra cursor binds. Keep this whole browse live until

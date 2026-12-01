@@ -111,6 +111,28 @@ describe("readWorks", () => {
     ]);
   });
 
+  it("retains the page limit in revision-bearing short continuations", async () => {
+    const asked: WorksQuery[] = [];
+    const read = await readWorks(
+      async (query) => {
+        asked.push(query);
+        return {
+          works: [work(query.cursor ?? "first")],
+          next_cursor: query.cursor === "b" ? null : query.cursor ? "b" : "a",
+          revision: `owner.limit-${query.limit}.3`,
+        };
+      },
+      { since: "" },
+      3,
+    );
+    expect(asked.map(({ limit }) => limit)).toEqual([3, 3, 3]);
+    expect(read).toEqual({
+      works: [work("first"), work("a"), work("b")],
+      next: null,
+      revision: "owner.limit-3.3",
+    });
+  });
+
   it("stops at the last page and starts from a given cursor", async () => {
     const { asked, fetchPage } = pager([{ works: [work("z")], next_cursor: null }]);
     const read = await readWorks(fetchPage, {}, 40, { cursor: "c9" });

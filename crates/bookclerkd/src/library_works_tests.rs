@@ -83,8 +83,8 @@ async fn conditional_pages_skip_unchanged_rows_and_recover_after_missed_refreshe
     assert_ne!(missed.revision.as_deref(), Some(latest.as_str()));
 }
 
-#[tokio::test]
-async fn conditional_http_browse_validates_cursors_pages_and_history_expiration() {
+/// The ordered library behind the conditional HTTP route tests.
+async fn indexed_browse_router() -> (axum::Router, LibraryStore, Vec<String>) {
     let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-scope").await;
     library
         .upsert_account("audible", "acct", "us", None, true, "audible")
@@ -99,6 +99,12 @@ async fn conditional_http_browse_validates_cursors_pages_and_history_expiration(
         ids.push(scan(&library, asin, title, "Author").await);
     }
     library.refresh_library_works(&ids).await.unwrap();
+    (app, library, ids)
+}
+
+#[tokio::test]
+async fn conditional_http_browse_validates_cursors_pages_and_history_expiration() {
+    let (app, library, ids) = indexed_browse_router().await;
     let base = "/api/library/works?limit=1&since=";
     let (status, first) = get_json(&app, None, base).await;
     assert_eq!(status, StatusCode::OK);
@@ -136,6 +142,128 @@ async fn conditional_http_browse_validates_cursors_pages_and_history_expiration(
     assert!(expired["revision"].is_string());
     assert_ne!(expired["revision"], first["revision"]);
     assert!(expired["changed_ids"].is_null());
+}
+
+#[tokio::test]
+async fn conditional_browse_uses_the_effective_page_limit() {
+    let (app, _, _) = indexed_browse_router().await;
+    let base = "/api/library/works?since=";
+    let (status, one) = get_json(&app, None, &format!("{base}&limit=1")).await;
+    assert_eq!(status, StatusCode::OK);
+    let token = one["revision"].as_str().unwrap();
+    let (_, two) = get_json(&app, None, &format!("{base}{token}&limit=2")).await;
+    assert_eq!(titles(&two), ["Anathem", "Dune"]);
+    assert!(two["next_cursor"].is_string());
+    assert!(two["changed_ids"].is_null());
+    assert_ne!(two["revision"], one["revision"]);
+    let (_, same) = get_json(&app, None, &format!("{base}{token}&limit=0")).await;
+    assert_eq!(same["revision"], one["revision"]);
+    assert_eq!(same["changed_ids"], serde_json::json!([]));
+
+    // The default and both clamp boundaries have canonical page sizes.
+    for (first, second) in [
+        (String::new(), DEFAULT_LIMIT),
+        (format!("&limit={}", MAX_LIMIT + 1), MAX_LIMIT),
+    ] {
+        let (_, page) = get_json(&app, None, &format!("{base}{first}")).await;
+        let token = page["revision"].as_str().unwrap();
+        let (_, same) = get_json(&app, None, &format!("{base}{token}&limit={second}")).await;
+        assert_eq!(same["changed_ids"], serde_json::json!([]));
+        assert_eq!(same["revision"], page["revision"]);
+    }
+}
+
+tokio::task_local! {
+    /// Pauses just this request after its first revision read.
+    static BROWSE_READ: Arc<tokio::sync::Barrier>;
+}
+
+/// Lets a test commit a rename while a page is being assembled.
+pub(super) async fn after_browse_revision_read() {
+    if let Ok(gate) = BROWSE_READ.try_with(Arc::clone) {
+        gate.wait().await;
+        gate.wait().await;
+    }
+}
+
+/// Moves a work in the ordered materialized index through its normal refresh.
+async fn rename_indexed_work(library: &LibraryStore, id: &str, title: &str) {
+    use bookclerk_library::entities::works;
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
+
+    let work = works::Entity::find_by_id(id)
+        .one(library.db())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut edited: works::ActiveModel = work.into();
+    edited.title = Set(title.to_owned());
+    edited.update(library.db()).await.unwrap();
+    library
+        .refresh_library_works(&[id.to_owned()])
+        .await
+        .unwrap();
+}
+
+/// Issues a real HTTP request and commits the rename between its revision and row reads.
+async fn get_during_rename(
+    app: &axum::Router,
+    uri: &str,
+    library: &LibraryStore,
+    id: &str,
+    title: &str,
+) -> serde_json::Value {
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let get = BROWSE_READ.scope(gate.clone(), get_json(app, None, uri));
+    let rename = async {
+        gate.wait().await;
+        rename_indexed_work(library, id, title).await;
+        gate.wait().await;
+    };
+    let ((status, page), ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(get, rename)
+    })
+    .await
+    .expect("request must reach the revision read");
+    assert_eq!(status, StatusCode::OK);
+    page
+}
+
+#[tokio::test]
+async fn conditional_browse_omits_revisions_and_deltas_across_a_concurrent_rename() {
+    let (app, library, ids) = indexed_browse_router().await;
+    let base = "/api/library/works?limit=1&since=";
+    let (_, first) = get_json(&app, None, base).await;
+    assert_eq!(titles(&first), ["Anathem"]);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let token = first["revision"].as_str().unwrap();
+    let append = get_during_rename(
+        &app,
+        &format!("{base}{token}&cursor={cursor}"),
+        &library,
+        &ids[1],
+        "Aardvark",
+    )
+    .await;
+    // The renamed work moved before the old cursor. A client can detect
+    // that this continuation no longer belongs to the loaded first page.
+    assert_eq!(titles(&append), ["Foundation"]);
+    assert!(append["revision"].is_null());
+    assert!(append["changed_ids"].is_null());
+    let (_, fresh) = get_json(&app, None, base).await;
+    assert_eq!(titles(&fresh), ["Aardvark"]);
+    let token = fresh["revision"].as_str().unwrap();
+
+    // A delta for the first change alone would omit the second rename.
+    rename_indexed_work(&library, &ids[0], "Zebra").await;
+    let raced =
+        get_during_rename(&app, &format!("{base}{token}"), &library, &ids[2], "Aachen").await;
+    assert_eq!(titles(&raced), ["Aachen"]);
+    assert!(raced["changed_ids"].is_null());
+    assert!(raced["revision"].is_null());
+    let (_, settled) = get_json(&app, None, base).await;
+    assert_eq!(titles(&settled), ["Aachen"]);
+    assert!(settled["revision"].is_string());
 }
 
 /// Lists works with `query`, unwrapping a success.

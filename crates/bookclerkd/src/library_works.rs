@@ -1179,16 +1179,16 @@ pub(crate) async fn list_works(
     if let Some(since) = since.filter(|_| reusable) {
         use bookclerk_library::BrowseRevisionDecision;
         use sha2::{Digest, Sha256};
-        let current = library
-            .browse_revision()
-            .await
-            .map_err(|err| read_failed("GET /api/library/works", &err))?;
+        let current = read_browse_revision(&library).await?;
+        #[cfg(test)]
+        tests::after_browse_revision_read().await;
         let context = hex::encode(Sha256::digest(format!(
-            "{}|{:?}|{}|{:?}",
+            "{}|{:?}|{}|{:?}|{}",
             library.browse_epoch(),
             filters.sort,
             search_filter_key(&filters),
-            filters.owner_accounts
+            filters.owner_accounts,
+            filters.limit
         )));
         let token = format!("{context}.{current}");
         let decision = if cursor.is_some() {
@@ -1218,17 +1218,21 @@ pub(crate) async fn list_works(
                 if visible.len() == ids.len() {
                     let works =
                         summaries(&state, &library, visible, "GET /api/library/works").await?;
-                    return Ok(Json(WorksPage {
-                        works,
-                        next_cursor: None,
-                        revision: Some(token),
-                        changed_ids: Some(ids),
-                    }));
+                    if read_browse_revision(&library).await? == current {
+                        return Ok(Json(WorksPage {
+                            works,
+                            next_cursor: None,
+                            revision: Some(token),
+                            changed_ids: Some(ids),
+                        }));
+                    }
+                    // Another commit may have changed works outside this
+                    // delta. Return a whole bounded page below.
                 }
             }
             BrowseRevisionDecision::Replace => {}
         }
-        revision = Some(token);
+        revision = Some((current, token));
     }
     let (rows, next_cursor) = match query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
         Some(q) => {
@@ -1265,12 +1269,28 @@ pub(crate) async fn list_works(
         }
     };
     let works = summaries(&state, &library, rows, "GET /api/library/works").await?;
+    // The ordered rows, cursor and cover summaries can span several reads.
+    // Only label a page if no index write committed across those reads.
+    let revision = match revision {
+        Some((before, token)) if read_browse_revision(&library).await? == before => Some(token),
+        _ => None,
+    };
     Ok(Json(WorksPage {
         works,
         next_cursor,
         revision,
         changed_ids: None,
     }))
+}
+
+/// Reads the committed index revision before or after assembling a browse response.
+async fn read_browse_revision(
+    library: &bookclerk_library::LibraryStore,
+) -> Result<i64, WorksError> {
+    library
+        .browse_revision()
+        .await
+        .map_err(|err| read_failed("GET /api/library/works", &err))
 }
 
 /// `rows` as the API lists works, each with the path of its cover.
