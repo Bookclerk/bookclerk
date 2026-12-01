@@ -1414,7 +1414,7 @@ export async function reconcileQueue(env: Env, db: D1Database): Promise<void> {
     enqueue(db, files),
     db
       .prepare(
-        "DELETE FROM ingest_queue WHERE sequence IN (SELECT sequence FROM ingest_queue WHERE uploaded_at < ? ORDER BY uploaded_at LIMIT 1000)",
+        "DELETE FROM ingest_queue WHERE sequence IN (SELECT sequence FROM ingest_queue WHERE done = 1 AND uploaded_at < ? ORDER BY uploaded_at LIMIT 1000)",
       )
       .bind(retentionFloor),
     db

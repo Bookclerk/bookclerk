@@ -1114,7 +1114,8 @@ The run logs rows examined, reports delivered and oldest pending age.
 The half-hourly cron reconciles one page of 100 bucket names and checkpoints
 the next name in D1. This recovers pre-upgrade reports beyond the legacy
 cursor and uploads interrupted before queue admission. Receipts prevent
-repeat admissions and expire with the 180-day report retention. Sender
+repeat admissions and expire with the 180-day report retention after
+acknowledgement. Pending reports remain available for a later drain. Sender
 deletion removes a queued report from pending work.
 
 Manual pulls with `since`/`after` or `cursor=stored` retain timestamp

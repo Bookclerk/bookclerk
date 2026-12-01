@@ -584,11 +584,24 @@ describe("queued ingestion", () => {
         nextFileName: request.startFileName ? null : nextName,
       });
     };
+    const ancient = {
+      ...file,
+      fileName: `diagnostics/2.0.0/${crypto.randomUUID()}.json`,
+      fileId: "still-present",
+      uploadTimestamp: 1,
+    };
+    await enqueue(db, [ancient]).run();
     const env = { ...ENV, DASHBOARD_DB: db };
     await reconcileQueue(env, db);
     await reconcileQueue(env, db);
     assert.deepEqual(starts, [null, nextName]);
-    assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM ingest_queue").first("n"), 1);
+    assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM ingest_queue").first("n"), 2);
+    assert.equal(
+      await db
+        .prepare("SELECT done FROM ingest_queue WHERE file_id = 'still-present'")
+        .first("done"),
+      0,
+    );
   });
 
   it("reads a bounded admission page, retries it until acknowledged, and never lists B2", async () => {
