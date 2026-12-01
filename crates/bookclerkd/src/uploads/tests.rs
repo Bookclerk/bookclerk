@@ -344,6 +344,70 @@ async fn an_intake_batch_is_queued_ingested_and_announced() {
     assert_eq!(body["intakeInstance"], "local");
 }
 
+/// Supplies a measured chapter start inside the test upload.
+struct UploadChapterProvider {
+    /// Running time of the tagged fixture, in milliseconds.
+    duration_ms: u64,
+}
+
+#[async_trait::async_trait]
+impl bookclerk_integrations::Integration for UploadChapterProvider {
+    fn id(&self) -> &str {
+        "test-chapters"
+    }
+
+    fn supports_metadata(&self) -> bool {
+        true
+    }
+
+    async fn metadata_chapters(
+        &self,
+        _params: bookclerk_plugin_abi::MetadataChaptersParams,
+    ) -> bookclerk_integrations::Result<bookclerk_plugin_abi::MetadataChapters> {
+        use bookclerk_plugin_abi::{MetadataChapter, MetadataChapters};
+        let chapters = [("One", 0), ("Two", self.duration_ms / 2)]
+            .into_iter()
+            .map(|(title, start_ms)| MetadataChapter {
+                title: title.into(),
+                start_ms,
+                ..Default::default()
+            })
+            .collect();
+        Ok(MetadataChapters {
+            found: true,
+            chapters,
+            runtime_ms: Some(self.duration_ms),
+            accurate: true,
+            ..Default::default()
+        })
+    }
+
+    async fn start(
+        &self,
+        _ctx: bookclerk_integrations::IntegrationContext,
+    ) -> bookclerk_integrations::Result<()> {
+        Ok(())
+    }
+
+    async fn deliver_domain_event(
+        &self,
+        _event: bookclerk_plugin_abi::DomainEvent,
+    ) -> bookclerk_integrations::Result<bookclerk_plugin_abi::EventResult> {
+        Ok(bookclerk_plugin_abi::EventResult::Ack)
+    }
+
+    async fn health(
+        &self,
+    ) -> bookclerk_integrations::Result<bookclerk_integrations::IntegrationHealth> {
+        Ok(bookclerk_integrations::IntegrationHealth {
+            id: self.id().into(),
+            enabled: true,
+            ok: true,
+            detail: None,
+        })
+    }
+}
+
 /// An uploaded file's tags are stored as its probe and stream, and the
 /// chapters it carries become its copy's file claim.
 #[tokio::test]
@@ -459,6 +523,50 @@ async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
         .download_cache_dir()
         .join(crate::chapter_align::SCRATCH_DIR);
     assert!(!scratch.exists(), "no layout needs no alignment scratch");
+
+    // A compatible provider now requires the interior of this file. The
+    // reservation must fit before the audio is read.
+    std::fs::write(storage.path().join(&file.storage_key), bytes).unwrap();
+    state
+        .integrations
+        .write()
+        .await
+        .register(std::sync::Arc::new(UploadChapterProvider {
+            duration_ms: file.stream.duration_ms.unwrap(),
+        }));
+    let size = u64::try_from(bytes.len()).unwrap();
+    let ctx = crate::job_handler::JobExecCtx {
+        fence: bookclerk_library::JobFence {
+            job_id: align.id.clone(),
+            owner: "test".into(),
+            generation: 1,
+        },
+        cancel: Default::default(),
+        attempt_count: 1,
+        dedup_key: align.id.clone(),
+        lease_expires_at: None,
+        checkpoint: None,
+        invocation_sequence: 0,
+        host: None,
+        host_bindings: None,
+    };
+    state.config.write().await.jobs.temp_quota_bytes = size - 1;
+    let error = crate::chapter_align::run_chapter_align(&state, &align.payload, Some(&ctx))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("scratch quota"), "{error}");
+    assert!(!scratch.exists());
+    state.config.write().await.jobs.temp_quota_bytes = size;
+    let completed = crate::chapter_align::run_chapter_align(&state, &align.payload, Some(&ctx))
+        .await
+        .unwrap();
+    assert!(completed.contains("2 chapters"), "{completed}");
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+    assert!(library
+        .list_job_temp_paths(&align.id)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
