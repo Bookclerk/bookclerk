@@ -771,6 +771,26 @@ async fn price_candidates(
     if unpriced.is_empty() || crate::purchase::store_breaker_open(&id, std::time::Instant::now()) {
         return priced;
     }
+    // A ContentSource may implement batch pricing as one request per title.
+    // Charge each admitted title so that fallback also obeys the fetch cap.
+    let unpriced = if let Some(allowance) = allowance {
+        let mut admitted = Vec::new();
+        for i in unpriced {
+            if !allowance
+                .reserve(library, &format!("price:{}", candidates[i].listing_id))
+                .await
+            {
+                break;
+            }
+            admitted.push(i);
+        }
+        if admitted.is_empty() {
+            return priced;
+        }
+        admitted
+    } else {
+        unpriced
+    };
     let opts: Vec<PurchaseHintOpts> = unpriced
         .iter()
         .map(|&i| {
@@ -787,11 +807,6 @@ async fn price_candidates(
             }
         })
         .collect();
-    if let Some(allowance) = allowance {
-        if !allowance.reserve(library, "prices").await {
-            return priced;
-        }
-    }
     let answers = match tokio::time::timeout(STORE_CALL_TIMEOUT, source.purchase_hints(&opts)).await
     {
         Ok(Ok(answers)) => answers,
@@ -2721,6 +2736,59 @@ mod tests {
             ["near-a1", "near-b1"],
             "the cached seed is read and the next seed asked"
         );
+    }
+
+    /// A restarted subject or pinned job spends the same durable two slots.
+    #[tokio::test]
+    async fn five_storefronts_share_two_calls_across_retries_including_price_lookups() {
+        use bookclerk_library::{EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload};
+
+        let (library, _) = two_member_library().await;
+        let subject = DiscoverSubject::Operator;
+        let EnqueueOutcome::Created { id: fetch_id } = library
+            .enqueue_job(EnqueueJobSpec {
+                kind: JobKind::DiscoverCandidates,
+                payload: JobPayload {
+                    subject: Some(subject.key()),
+                    ..JobPayload::default()
+                },
+                priority: 0,
+                max_attempts: 3,
+                max_pending: 10,
+                run_after: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected a fresh fetch");
+        };
+
+        let calls = std::sync::Arc::default();
+        let prices = std::sync::Arc::default();
+        // The first two of five stores received one slot from the parent.
+        let plan = std::collections::BTreeMap::from([("a".into(), 1), ("b".into(), 1)]);
+        for _attempt in 0..2 {
+            for id in ["e", "b", "d", "a", "c"] {
+                let mut registry = SourceRegistry::new();
+                registry.register(std::sync::Arc::new(FakeStore {
+                    id,
+                    deals: Some(vec!["d1", "d2", "d3"]),
+                    calls: std::sync::Arc::clone(&calls),
+                    price_calls: std::sync::Arc::clone(&prices),
+                }));
+                fetch_allocated_subject_candidates(
+                    &library,
+                    &registry,
+                    &subject,
+                    &RecommendOptions::default(),
+                    Some((Some(&fetch_id), &plan)),
+                )
+                .await
+                .unwrap();
+            }
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+            assert_eq!(prices.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
     }
 
     #[tokio::test]
