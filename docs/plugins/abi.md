@@ -1005,6 +1005,9 @@ supports_suspend = false
   `[[queues.consumers]]` rows of what the deployment would run: the active
   installed version and its grant, or the discovered manifest for a
   plugin with no library install.
+- Installation, deployment, configuration and grant changes refresh subscriber
+  membership. A separate 20-second heartbeat renews the verified rows.
+  Delivery wakes and backlog batches only dispatch or claim work.
 - The catalog key is the node id from `node-identity.json`. Nodes don't
   delete catalog rows they lack.
 

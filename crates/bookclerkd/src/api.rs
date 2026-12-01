@@ -119,6 +119,8 @@ pub struct AppState {
     /// the library-link supervisor restarts its host clients on the new
     /// store.
     pub library_swaps: tokio::sync::watch::Sender<u64>,
+    /// Membership last verified against deployment and grant authority.
+    pub(crate) catalog_lease: Mutex<crate::event_worker::CatalogLease>,
     /// Signs cover URLs into same-origin paths and serves the processed
     /// images (`GET /api/covers/{token}/{size}`).
     pub covers: Arc<crate::covers::CoverService>,
@@ -4478,6 +4480,7 @@ async fn post_plugin_consent(
         tracing::error!(error = %err, "failed to save plugin grants");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    crate::event_worker::upsert_event_subscriber_catalog(&state).await;
     let brand = plugin_consent_brand(&state, plugin).await;
     let limits = plugin_consent_limits(plugin, cfg.plugins.jail.cpu_rate_percent);
     let runtime = match plugin.manifest.runtime {
@@ -9094,6 +9097,7 @@ tcp = {tcp}
             deployment_runtime: std::sync::OnceLock::new(),
             node_api_tls_bound: std::sync::OnceLock::new(),
             in_window: std::sync::OnceLock::new(),
+            catalog_lease: Default::default(),
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
@@ -9723,6 +9727,7 @@ default_port = 5432
             deployment_runtime: std::sync::OnceLock::new(),
             node_api_tls_bound: std::sync::OnceLock::new(),
             in_window: std::sync::OnceLock::new(),
+            catalog_lease: Default::default(),
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
@@ -9829,6 +9834,7 @@ default_port = 5432
             deployment_runtime: std::sync::OnceLock::new(),
             node_api_tls_bound: std::sync::OnceLock::new(),
             in_window: std::sync::OnceLock::new(),
+            catalog_lease: Default::default(),
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
@@ -9993,6 +9999,7 @@ default_port = 5432
             deployment_runtime: std::sync::OnceLock::new(),
             node_api_tls_bound: std::sync::OnceLock::new(),
             in_window: std::sync::OnceLock::new(),
+            catalog_lease: Default::default(),
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),

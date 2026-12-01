@@ -66,12 +66,14 @@ pub fn wake_requirements_sweep() {
 pub fn wake_for(message: &NodeMessage) {
     match message {
         NodeMessage::DeploymentChanged { .. } => {
+            crate::event_worker::membership_changed();
             DEPLOYMENT_WAKEUP.notify_one();
             // Queued jobs may now need, or have lost, a common node.
             REQUIREMENTS_WAKEUP.notify_one();
         }
         NodeMessage::InstallChanged { .. } => {
             // A new install can add or drop targets, so placements may move.
+            crate::event_worker::membership_changed();
             DEPLOYMENT_WAKEUP.notify_one();
             PLACEMENT_WAKEUP.notify_one();
             REQUIREMENTS_WAKEUP.notify_one();
@@ -83,6 +85,7 @@ pub fn wake_for(message: &NodeMessage) {
             // Library settings feed the config reconciler; instance documents
             // change what a running guest was spawned with.
             CONFIG_WAKEUP.notify_one();
+            crate::event_worker::membership_changed();
             DEPLOYMENT_WAKEUP.notify_one();
         }
         NodeMessage::NodeRevoked { node_id } => {
