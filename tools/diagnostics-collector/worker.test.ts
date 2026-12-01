@@ -8,6 +8,8 @@ import { afterEach, describe, it } from "vitest";
 import type { Env } from "./env.ts";
 import { createD1 } from "./test-support/d1.ts";
 import { enqueue, PENDING_BATCH } from "./ingest-queue.ts";
+import { reportIdOf } from "./dashboard/report-ids.ts";
+import { markDeleted, storeAccess } from "./report-access.ts";
 import { MAX_SUBMIT_BYTES } from "./submit.ts";
 import worker, {
   UpstreamError,
@@ -646,6 +648,18 @@ describe("queued ingestion", () => {
     assert.equal(first.reports[0]?.file_id, "exact-0");
     assert.ok(first.queue_through);
     assert.equal((await pull()).queue_through, first.queue_through);
+    // The sender withdraws the last delivered report while triage files the others.
+    const terminal = entries[PENDING_BATCH - 1];
+    assert.ok(terminal);
+    const reportId = reportIdOf(terminal.fileName);
+    assert.ok(reportId);
+    await storeAccess(
+      db,
+      { report_id: reportId, object_key: terminal.fileName, created_at: Date.now() },
+      "K7QM3XRDPW9TH2CF",
+      3,
+    );
+    await markDeleted(db, reportId, Date.now());
     for (let attempt = 0; attempt < 2; attempt++) {
       const ack = await worker.fetch(
         new Request("https://collector.test/report/cursor?queue=1", {

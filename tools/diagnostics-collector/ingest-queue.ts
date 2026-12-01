@@ -58,10 +58,16 @@ export async function pending(db: D1Database, limit: number) {
 export async function acknowledge(db: D1Database, through: number): Promise<void> {
   await db
     .prepare(
-      `WITH page AS MATERIALIZED (SELECT sequence FROM ingest_queue WHERE done = 0 ORDER BY sequence LIMIT ?)
-    UPDATE ingest_queue SET done = 1 WHERE sequence IN (SELECT sequence FROM page WHERE sequence <= ?)
-    AND EXISTS (SELECT 1 FROM page WHERE sequence = ?)`,
+      `WITH page AS MATERIALIZED (
+        SELECT sequence FROM ingest_queue WHERE done = 0
+        UNION ALL
+        SELECT sequence FROM ingest_queue WHERE sequence = ?1 AND done = 1
+        ORDER BY sequence LIMIT ?2
+      )
+      UPDATE ingest_queue SET done = 1 WHERE done = 0
+        AND sequence IN (SELECT sequence FROM page WHERE sequence <= ?1)
+        AND EXISTS (SELECT 1 FROM page WHERE sequence = ?1)`,
     )
-    .bind(PENDING_BATCH, through, through)
+    .bind(through, PENDING_BATCH)
     .run();
 }
