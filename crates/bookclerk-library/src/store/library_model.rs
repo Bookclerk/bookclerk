@@ -2114,29 +2114,50 @@ impl LibraryStore {
             .into_iter()
             .map(|s| (s.id, s.name)),
         );
-        for work in works.iter_mut() {
-            work.credits = work_credits
-                .iter()
-                .filter(|c| c.target_id == work.id)
-                .filter_map(|c| names.get(&c.contributor_id).cloned())
-                .collect();
-            let mut narrators: Vec<String> = Vec::new();
-            for credit in narrator_credits
-                .iter()
-                .filter(|c| expression_work.get(&c.target_id) == Some(&work.id))
-            {
-                if let Some(name) = names.get(&credit.contributor_id) {
-                    if !narrators.contains(name) {
-                        narrators.push(name.clone());
-                    }
-                }
+        // Grouped by work once, in the order the rows were read, so a
+        // library of many works is one pass over each list rather than one
+        // pass per work.
+        let mut credits_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for credit in &work_credits {
+            if let Some(name) = names.get(&credit.contributor_id) {
+                credits_of
+                    .entry(credit.target_id.as_str())
+                    .or_default()
+                    .push(name.clone());
             }
-            work.narrators = narrators;
-            work.series = entries
-                .iter()
-                .filter(|e| e.work_id == work.id)
-                .filter_map(|e| names.get(&e.series_id).cloned())
-                .collect();
+        }
+        let mut narrators_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for credit in &narrator_credits {
+            let (Some(work_id), Some(name)) = (
+                expression_work.get(&credit.target_id),
+                names.get(&credit.contributor_id),
+            ) else {
+                continue;
+            };
+            let narrators = narrators_of.entry(work_id.as_str()).or_default();
+            if !narrators.contains(name) {
+                narrators.push(name.clone());
+            }
+        }
+        let mut series_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for entry in &entries {
+            if let Some(name) = names.get(&entry.series_id) {
+                series_of
+                    .entry(entry.work_id.as_str())
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+        for work in works.iter_mut() {
+            work.credits = credits_of
+                .get(work.id.as_str())
+                .cloned()
+                .unwrap_or_default();
+            work.narrators = narrators_of
+                .get(work.id.as_str())
+                .cloned()
+                .unwrap_or_default();
+            work.series = series_of.get(work.id.as_str()).cloned().unwrap_or_default();
         }
         Ok(())
     }
