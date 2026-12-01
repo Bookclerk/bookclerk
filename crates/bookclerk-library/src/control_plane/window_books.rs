@@ -51,6 +51,7 @@ use super::catalog_lookup::{
 };
 use super::clerk_links::list_clerk_links;
 use super::library_links::list_library_links;
+use crate::column_read::SelectColumnExt;
 use crate::entities::{
     account_links, edition_acquisitions, edition_files, holdings, nodes, portal_identities,
     store_listings, window_book_parts, window_books,
@@ -1425,10 +1426,8 @@ pub async fn clear_window_books(store: &LibraryStore, parent_library_id: &str) -
     if dropped == 0 {
         // Most calls have no rows or leftover pieces to clear.
         let part = window_book_parts::Entity::find()
-            .select_only()
-            .column(window_book_parts::Column::Seq)
             .filter(window_book_parts::Column::ParentLibraryId.eq(parent_library_id))
-            .into_tuple::<i64>()
+            .into_column::<i64, _>(window_book_parts::Column::Seq)
             .one(store.db())
             .await
             .map_err(LibraryError::Orm)?;
