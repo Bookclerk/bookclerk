@@ -2247,9 +2247,11 @@ const OFFER_POLL: Duration = Duration::from_secs(2);
 /// destinations ask for.
 ///
 /// A copy never carries the account's clips and bookmarks
-/// (`docs/adr/copy-sources.md`), and an offer lists only the primary
-/// destination's files, so a catalog record (`.metadata.json`) only another
-/// destination asks for would be lost. The upload delivers both.
+/// (`docs/adr/copy-sources.md`); an offer lists only the primary
+/// destination's one copy, so any other copy (a second format, or another
+/// destination's) would be made from it rather than from the store's
+/// audio; and a catalog record (`.metadata.json`) only another destination
+/// asks for would be lost. The upload delivers each as packaged.
 pub(super) fn offer_falls_short(destinations: &[HostDestination]) -> Option<&'static str> {
     if destinations
         .iter()
@@ -2258,6 +2260,18 @@ pub(super) fn offer_falls_short(destinations: &[HostDestination]) -> Option<&'st
         return Some("a destination keeps clips and bookmarks, which copies never carry");
     }
     let (primary, others) = destinations.split_first()?;
+    // The library makes every copy from the one it is offered: a second
+    // copy (an `original` beside an MP3, say), or another destination's
+    // different copy, would be made from the packaged main copy instead of
+    // the store's audio.
+    let main = primary.options.copies_to_make();
+    if main.len() > 1
+        || others
+            .iter()
+            .any(|destination| destination.options.copies_to_make() != main)
+    {
+        return Some("the destinations want copies the offered one could not faithfully make");
+    }
     if !primary.options.save_metadata_json
         && others
             .iter()

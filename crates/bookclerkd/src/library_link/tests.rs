@@ -2392,9 +2392,10 @@ mod results_and_uploads {
         assert!(copy[1].file.probe.is_none());
     }
 
-    /// A title whose destinations keep clips and bookmarks, or whose catalog
-    /// record only a secondary destination keeps, is uploaded, not offered:
-    /// the offer would not carry them.
+    /// A title whose destinations keep clips and bookmarks, want more than
+    /// the one offered copy, or whose catalog record only a secondary
+    /// destination keeps, is uploaded, not offered: the offer would not
+    /// carry them faithfully.
     #[test]
     fn an_offer_that_would_leave_files_out_is_not_made() {
         use super::super::host_jobs::{offer_falls_short, HostDestination};
@@ -2417,6 +2418,15 @@ mod results_and_uploads {
         assert!(
             offer_falls_short(&[destination(false, false), destination(false, true)]).is_some()
         );
+        // A second copy, or another destination's different copy, would be
+        // made from the offered one rather than the store's audio.
+        let mut two_copies = destination(false, false);
+        two_copies.options.copies = vec![bookclerk_config::OutputCopy {
+            format: bookclerk_config::CopyFormat::Original,
+            quality: bookclerk_config::CopyQuality::ORIGINAL,
+        }];
+        assert!(offer_falls_short(&[two_copies.clone()]).is_some());
+        assert!(offer_falls_short(&[destination(false, false), two_copies]).is_some());
     }
 
     /// Every file role the scratch library records keeps its kind in a copy
