@@ -594,7 +594,14 @@ describe("queued ingestion", () => {
     };
     await enqueue(db, [ancient]).run();
     const env = { ...ENV, DASHBOARD_DB: db };
-    await reconcileQueue(env, db);
+    const tasks: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(task: Promise<unknown>) {
+        tasks.push(task);
+      },
+    } as unknown as ExecutionContext;
+    await worker.scheduled({} as ScheduledController, env, ctx);
+    await Promise.all(tasks);
     await reconcileQueue(env, db);
     assert.deepEqual(starts, [null, nextName]);
     assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM ingest_queue").first("n"), 2);
@@ -604,6 +611,51 @@ describe("queued ingestion", () => {
         .first("done"),
       0,
     );
+  });
+
+  it("passes over erased queue entries but retries transient download failures", async () => {
+    const db = createD1();
+    const env = { ...ENV, DASHBOARD_DB: db };
+    const files = ["withdrawn", "available"].map((fileId) => ({
+      fileName: `diagnostics/1.0.0/${crypto.randomUUID()}.json`,
+      fileId,
+      uploadTimestamp: Date.now(),
+      contentLength: 20,
+    }));
+    await enqueue(db, files).run();
+    let status = 503;
+    stubFetch({
+      b2_authorize_account: () =>
+        Response.json({
+          apiUrl: "https://b2.test",
+          downloadUrl: "https://d.test",
+          authorizationToken: "t",
+        }),
+      "fileId=withdrawn": () =>
+        Response.json({ code: status === 400 ? "file_not_present" : "unavailable" }, { status }),
+      "fileId=available": () => Response.json({ report_id: "remaining" }),
+    });
+    const pull = () =>
+      worker.fetch(
+        new Request("https://collector.test/report?queue=1&baseline_version=", {
+          headers: { authorization: `Bearer ${KEY}` },
+        }),
+        env,
+        CTX,
+      );
+    assert.equal((await pull()).status, 502);
+    for (status of [404, 400]) {
+      const res = await pull();
+      assert.equal(res.status, 200);
+      const answer = await res.json<ReportAnswer>();
+      assert.equal(answer.examined, 2);
+      assert.equal(answer.skipped_corrupt, 1);
+      assert.deepEqual(
+        answer.reports.map((r) => r.file_id),
+        ["available"],
+      );
+      assert.ok(answer.queue_through);
+    }
   });
 
   it("reads a bounded admission page, retries it until acknowledged, and never lists B2", async () => {
