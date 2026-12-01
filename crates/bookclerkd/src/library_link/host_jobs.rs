@@ -1029,8 +1029,6 @@ pub(crate) async fn outbox_copy(
     destination: &str,
     primary_key: &str,
 ) -> anyhow::Result<Vec<OutboxCopyFile>> {
-    use bookclerk_library::FileRole;
-    use bookclerk_node_proto::CopyRole;
     let Some(files) =
         control_plane::stored_copy_files(scratch, edition_id, destination, primary_key).await?
     else {
@@ -1050,16 +1048,7 @@ pub(crate) async fn outbox_copy(
             OutboxCopyFile {
                 file: bookclerk_node_proto::CopyFile {
                     name: file.name,
-                    role: match file.role {
-                        FileRole::Audio => CopyRole::Audio,
-                        FileRole::Part => CopyRole::Part,
-                        FileRole::Chapter => CopyRole::Chapter,
-                        FileRole::Pdf => CopyRole::Pdf,
-                        FileRole::Cover => CopyRole::Cover,
-                        FileRole::Sidecar => CopyRole::Sidecar,
-                        FileRole::Transcript => CopyRole::Transcript,
-                        FileRole::Epub => CopyRole::Epub,
-                    },
+                    role: copy_role(file.role),
                     size: 0,
                     content_type: file.content_type,
                     probe,
@@ -1069,6 +1058,23 @@ pub(crate) async fn outbox_copy(
             }
         })
         .collect())
+}
+
+/// The role a copy offer gives a file the scratch library recorded as
+/// `role`: the same kind of file, named on the wire.
+pub(super) fn copy_role(role: bookclerk_library::FileRole) -> bookclerk_node_proto::CopyRole {
+    use bookclerk_library::FileRole;
+    use bookclerk_node_proto::CopyRole;
+    match role {
+        FileRole::Audio => CopyRole::Audio,
+        FileRole::Part => CopyRole::Part,
+        FileRole::Chapter => CopyRole::Chapter,
+        FileRole::Pdf => CopyRole::Pdf,
+        FileRole::Cover => CopyRole::Cover,
+        FileRole::Sidecar => CopyRole::Sidecar,
+        FileRole::Transcript => CopyRole::Transcript,
+        FileRole::Epub => CopyRole::Epub,
+    }
 }
 
 /// Every finished file under `dir`, as storage keys relative to it

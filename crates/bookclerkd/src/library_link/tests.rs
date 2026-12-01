@@ -2392,6 +2392,40 @@ mod results_and_uploads {
         assert!(copy[1].file.probe.is_none());
     }
 
+    /// Every file role the scratch library records keeps its kind in a copy
+    /// offer.
+    #[test]
+    fn an_offer_names_each_recorded_role_as_the_same_kind() {
+        use bookclerk_library::FileRole;
+        use bookclerk_node_proto::CopyRole;
+        let named: Vec<_> = [
+            FileRole::Audio,
+            FileRole::Part,
+            FileRole::Chapter,
+            FileRole::Pdf,
+            FileRole::Cover,
+            FileRole::Sidecar,
+            FileRole::Transcript,
+            FileRole::Epub,
+        ]
+        .into_iter()
+        .map(super::super::host_jobs::copy_role)
+        .collect();
+        assert_eq!(
+            named,
+            [
+                CopyRole::Audio,
+                CopyRole::Part,
+                CopyRole::Chapter,
+                CopyRole::Pdf,
+                CopyRole::Cover,
+                CopyRole::Sidecar,
+                CopyRole::Transcript,
+                CopyRole::Epub,
+            ]
+        );
+    }
+
     /// The library takes a host's offered copy through its own acquire: the
     /// title is acquired under the key the library's own naming gives it,
     /// its file is on the library's destination with what the host sent,
@@ -5147,6 +5181,27 @@ mod results_and_uploads {
             .expect("the owner answers")
             .body;
         assert_eq!(refusal(&body), "title_not_planned");
+        // Offered as a copy instead, the same title is refused as one whose
+        // edition the library already holds, so the host counts it shared.
+        let body = handle
+            .request(Body::CopyOffer {
+                job_id: job_id.clone(),
+                fence,
+                holding_id: holding_of(&world.owner, &other.holding_id).await,
+                files: vec![bookclerk_node_proto::OfferedFile {
+                    name: "Title t2.m4b".into(),
+                    role: bookclerk_node_proto::CopyRole::Audio,
+                    size: 5,
+                    sha256: "0".repeat(64),
+                    content_type: None,
+                    probe: None,
+                    track: Some(1),
+                }],
+            })
+            .await
+            .expect("the owner answers")
+            .body;
+        assert_eq!(refusal(&body), "edition_acquired");
         assert!(files_under(owner_out.path()).is_empty());
     }
 
