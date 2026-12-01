@@ -2,7 +2,7 @@
 
 A **drop folder** is a folder Bookclerk watches. Copy a book into it, and
 once the files stop changing, Bookclerk adds the book to the library and
-moves the files out of the way. It is the hands-off twin of uploading a
+can move the files out of the way. It is the hands-off twin of uploading a
 book in the web app: both go through the same ingest job, so a dropped
 book is matched, tagged and stored exactly like an uploaded one.
 
@@ -41,9 +41,14 @@ destination: acquired books are not written into it.
    (`<item>.bookclerk-error-2.txt`, …) is used. An item whose files changed
    while it was being added stays where it is and settles again.
 
-Moves never replace a file already at the target, and where the storage
-reports an ETag, a move or delete touches only the version that was
-listed. If one file of an item cannot be moved or deleted, the files
+Bucket drop folders keep the source after every ingest. This also applies to
+failed imports, previously configured `move` or `delete` policies, and
+pruning of old `_imported` folders. The storage plugin API cannot bind a
+delete to the object version that was ingested. Bookclerk remembers the
+outcome and a changed item can settle again. Only the verified platform
+`local` plugin performs automatic cleanup.
+
+Local moves preserve files already at the target. If one file of an item cannot be moved or deleted, the files
 already moved stay moved, the rest stay in place, and Bookclerk records
 why; the files left behind are not added again unless they change.
 
@@ -138,8 +143,9 @@ to run it again.
 
 > [!NOTE]
 > `delete` removes the files from the drop folder only after the book is
-> stored in every destination. Keep `move` if the drop folder is your only
-> copy until you have checked the result.
+> stored in every destination. This applies to the platform `local` plugin.
+> Keep `move` if the drop folder is your only copy until you have checked
+> the result.
 
 ## Next steps
 
