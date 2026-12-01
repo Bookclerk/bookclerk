@@ -115,7 +115,8 @@ test("a small write goes up in one upload and reads back", async () => {
   const v = b2.current("library/a b.m4b");
   assert.ok(v);
   assert.equal(written.etag, v.fileId);
-  assert.deepEqual(v.fileInfo, { sha256: sha256(body), "commit-token": "sc-1" });
+  assert.equal(v.fileInfo["sha256"], sha256(body));
+  assert.equal(v.fileInfo["commit-token"], "sc-1");
   assert.equal(v.contentType, "audio/mp4");
   assert.equal(b2.count("b2_authorize_account"), 1);
   assert.equal(b2.count("b2_list_buckets"), 1);
@@ -200,6 +201,30 @@ test("a body that differs from what was declared is refused and nothing stays", 
   );
   assert.equal(b2.files.get("library/big"), undefined, "the unfinished large file was cancelled");
   await rejectsWith(s.put("bad\\name", stream(bytes("x")), {}), "invalid_params");
+});
+
+test("lost whole-file upload and copy replies keep one billed version per operation", async () => {
+  const s = store();
+  b2.drops.add("upload_file");
+  await s.put("book", stream(bytes("data")), { commitToken: "token" });
+  b2.drops.add("b2_copy_file");
+  await s.copy("book", "published");
+  assert.equal(b2.files.get("library/book")?.length, 1);
+  assert.equal(b2.files.get("library/published")?.length, 1);
+  assert.equal(b2.count("upload_file"), 1);
+  assert.equal(b2.count("b2_copy_file"), 1);
+  assert.equal(await drain((await s.get("published", undefined)).body), "data");
+});
+
+test("a copy with no room for a retry tag keeps its metadata and refuses ambiguous replay", async () => {
+  const s = store();
+  const info = { note: "x".repeat(2000) };
+  b2.put("library/book", bytes("data"), info);
+  b2.drops.add("b2_copy_file");
+  await rejectsWith(s.copy("book", "published"), "internal", /no operation tag fit/);
+  assert.deepEqual(b2.current("library/published")?.fileInfo, info);
+  assert.equal(b2.files.get("library/published")?.length, 1);
+  assert.equal(b2.count("b2_copy_file"), 1);
 });
 
 test("a lost finish reply is settled by reading the file back", async () => {
@@ -304,10 +329,9 @@ test("copies run on B2 and keep the file info", async () => {
   b2.put("library/small", bytes("abc"), { "commit-token": "t1", sha256: "00".repeat(32) });
   b2.put("library/large", bytes("0123456789"), { "commit-token": "t2" });
   assert.equal(await s.copy("small", "copy-small"), 3);
-  assert.deepEqual(b2.current("library/copy-small")?.fileInfo, {
-    "commit-token": "t1",
-    sha256: "00".repeat(32),
-  });
+  const copied = b2.current("library/copy-small");
+  assert.equal(copied?.fileInfo["commit-token"], "t1");
+  assert.equal(copied?.fileInfo["sha256"], "00".repeat(32));
   assert.equal(await s.copy("large", "copy-large"), 10);
   assert.equal(new TextDecoder().decode(b2.current("library/copy-large")?.data), "0123456789");
   assert.equal(b2.current("library/copy-large")?.fileInfo["commit-token"], "t2");

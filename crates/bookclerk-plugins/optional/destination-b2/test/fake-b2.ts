@@ -343,8 +343,10 @@ export class FakeB2 {
       case "b2_copy_file": {
         const source = this.#byId(String(args["sourceFileId"]));
         if (source === undefined) return this.#error(404, "not_found");
-        const v = this.put(String(args["fileName"]), source.data, { ...source.fileInfo }, "copy");
-        v.contentType = source.contentType;
+        const replace = args["metadataDirective"] === "REPLACE";
+        const info = replace ? (args["fileInfo"] as Record<string, string>) : source.fileInfo;
+        const v = this.put(String(args["fileName"]), source.data, { ...info }, "copy");
+        v.contentType = replace ? String(args["contentType"]) : source.contentType;
         return this.#json(this.#wire(v));
       }
       case "b2_copy_part": {

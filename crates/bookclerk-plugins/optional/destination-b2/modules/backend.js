@@ -32,7 +32,7 @@
  * another writer got in first.
  */
 import { PluginError, } from "@bookclerk/plugin-sdk/workerd";
-import { B2ReplyError, MAX_B2_REPLY_BYTES, MAX_PARTS, compareNames, describeApiError, encodeFileName, expiredToken, fileNameProblem, isStored, notFound, parseApiError, parseAuthorization, parseB2Url, parseBuckets, parseDownloadHeaders, parseFileVersion, parseNamesPage, parsePart, parseUploadTarget, parseVersionsPage, retryable, } from "./b2-api.js";
+import { B2ReplyError, MAX_B2_REPLY_BYTES, MAX_PARTS, compareNames, describeApiError, encodeFileName, expiredToken, fileNameProblem, isStored, notFound, parseApiError, parseAuthorization, parseB2Url, parseBuckets, parseDownloadHeaders, parseFileVersion, parseNamesPage, parsePart, parseUploadTarget, parseVersionsPage, retryable, utf8Length, } from "./b2-api.js";
 import { ownRules, ownRulesInPlace, parseNotificationRules, ruleNames, rulesWith, } from "./b2-events.js";
 import { Sha256Stream, hex, parseSha256Hex, sha1Hex } from "./hash.js";
 /** Where `b2_authorize_account` lives; every other URL comes from its reply. */
@@ -72,6 +72,10 @@ const MIN_UPLOAD_BYTES_PER_SEC = 64 * 1024;
 const BODY_IDLE_MS = 60_000;
 /** Content type that asks B2 to pick one from the file name. */
 const AUTO_CONTENT_TYPE = "b2/x-auto";
+/** Whether B2 may have applied an operation even though the caller saw a failure. */
+function ambiguous(result) {
+    return result instanceof PluginError || (!result.ok && result.error.status >= 500);
+}
 /** Builds a plugin error. */
 const fail = (code, message) => PluginError.fromWire(code, message);
 /**
@@ -152,6 +156,28 @@ export function fileInfo(sha256Hex, commitToken) {
     if (commitToken !== undefined)
         info.set("commit-token", commitToken);
     return info;
+}
+/**
+ * Adds a per-request tag when it fits even the 2,048-byte encrypted-bucket
+ * name and file-info allowance. Preserve existing metadata when there is
+ * no room. An ambiguous untagged write must then stop without resending.
+ *
+ * @param name - Full B2 name including the storage prefix.
+ * @param info - Metadata to publish, updated when the tag fits.
+ * @returns The new tag, or undefined when no tag was added.
+ */
+function tagPublication(name, info) {
+    const key = "bookclerk-operation";
+    const tag = crypto.randomUUID();
+    let bytes = utf8Length(name) + utf8Length(key) + tag.length;
+    for (const [field, value] of info) {
+        if (field !== key)
+            bytes += utf8Length(field) + utf8Length(value);
+    }
+    if (bytes > 2048)
+        return undefined;
+    info.set(key, tag);
+    return tag;
 }
 /**
  * The part size for a write: at least the floor and B2's minimum, and for
@@ -655,6 +681,11 @@ export class B2Store {
                     throw err;
                 settled = err;
             }
+            if (options.reconcile !== undefined && ambiguous(settled)) {
+                const published = await options.reconcile();
+                if (published !== undefined)
+                    return published;
+            }
             if (settled instanceof PluginError) {
                 if (attempt < ATTEMPTS) {
                     await this.#backoff(attempt);
@@ -689,9 +720,11 @@ export class B2Store {
      * @param fetchTarget - Asks B2 for a new URL.
      * @param data - The bytes.
      * @param headers - Upload headers.
-     * @returns The reply body.
+     * @param parse - Reads a successful upload reply.
+     * @param reconcile - Finds a whole-file upload after an ambiguous failure.
+     * @returns The stored file or part.
      */
-    async #upload(target, fetchTarget, data, headers) {
+    async #upload(target, fetchTarget, data, headers, parse, reconcile) {
         const sha1 = await sha1Hex(data);
         const deadline = SEND_DEADLINE_MS + Math.floor(data.length / MIN_UPLOAD_BYTES_PER_SEC) * 1000;
         for (let attempt = 1;; attempt++) {
@@ -711,6 +744,11 @@ export class B2Store {
                     throw err;
                 settled = err;
             }
+            if (reconcile !== undefined && ambiguous(settled)) {
+                const published = await reconcile();
+                if (published !== undefined)
+                    return published;
+            }
             if (settled instanceof PluginError) {
                 target.current = null;
                 if (attempt < ATTEMPTS) {
@@ -720,7 +758,7 @@ export class B2Store {
                 throw settled;
             }
             if (settled.ok)
-                return settled.bytes;
+                return this.#parse("upload", parse, settled.bytes);
             target.current = null;
             if (attempt < ATTEMPTS && (retryable(settled.error) || settled.error.status === 401)) {
                 await this.#backoff(attempt);
@@ -740,14 +778,14 @@ export class B2Store {
      * @returns The stored version.
      */
     async #uploadSmall(session, name, data, contentType, info) {
+        const operation = tagPublication(name, info);
         const headers = {
             "X-Bz-File-Name": encodeFileName(name),
             "Content-Type": contentType,
         };
         for (const [key, value] of info)
             headers[`X-Bz-Info-${key}`] = encodeFileName(value);
-        const reply = await this.#upload({ current: null }, () => this.#call("b2_get_upload_url", { bucketId: session.bucketId }, (bytes) => parseUploadTarget(bytes)), data, headers);
-        const version = this.#parse("upload", parseFileVersion, reply);
+        const version = await this.#upload({ current: null }, () => this.#call("b2_get_upload_url", { bucketId: session.bucketId }, (bytes) => parseUploadTarget(bytes)), data, headers, parseFileVersion, () => this.#publishedVersion(name, operation));
         if (version.fileName !== name ||
             version.contentLength !== data.length ||
             version.contentSha1 !== (await sha1Hex(data))) {
@@ -765,8 +803,7 @@ export class B2Store {
      * @returns The part's SHA-1.
      */
     async #uploadPart(target, fileId, number, data) {
-        const reply = await this.#upload(target, () => this.#call("b2_get_upload_part_url", { fileId }, (bytes) => parseUploadTarget(bytes)), data, { "X-Bz-Part-Number": String(number) });
-        const part = this.#parse("upload part", parsePart, reply);
+        const part = await this.#upload(target, () => this.#call("b2_get_upload_part_url", { fileId }, (bytes) => parseUploadTarget(bytes)), data, { "X-Bz-Part-Number": String(number) }, parsePart);
         const sha1 = await sha1Hex(data);
         if (part.partNumber !== number || part.contentSha1 !== sha1) {
             throw remote("upload part", "the stored part does not match");
@@ -1063,6 +1100,19 @@ export class B2Store {
         throw remote("version listing", "the listing did not end");
     }
     /**
+     * Finds the version written by one request, even when a later writer replaced it.
+     *
+     * @param name - The exact stored name.
+     * @param operation - Random file-info tag shared by this request's attempts.
+     * @returns The tagged version when B2 has applied the request.
+     */
+    async #publishedVersion(name, operation) {
+        if (operation === undefined) {
+            throw remote("publication", "reply lost and no operation tag fit; verify the destination before retrying");
+        }
+        return (await this.#versionsOf(name)).find((version) => isStored(version.action) && version.fileInfo.get("bookclerk-operation") === operation);
+    }
+    /**
      * Whether the version `ours` of `name` may stand under `condition`,
      * judged by the version listed just before it (the one it replaced).
      *
@@ -1295,7 +1345,19 @@ export class B2Store {
             throw remote("copy", "the source has no file id");
         const toName = this.#nameFor(to);
         if (source.contentLength <= (this.#runtime.copyFileMaxBytes ?? COPY_FILE_MAX_BYTES)) {
-            const copied = await this.#call("b2_copy_file", { sourceFileId: sourceId, fileName: toName }, parseFileVersion);
+            const info = new Map(source.fileInfo);
+            const operation = tagPublication(toName, info);
+            const copied = await this.#call("b2_copy_file", {
+                sourceFileId: sourceId,
+                fileName: toName,
+                ...(operation === undefined
+                    ? {}
+                    : {
+                        metadataDirective: "REPLACE",
+                        contentType: contentTypeHeader(source.contentType),
+                        fileInfo: Object.fromEntries(info),
+                    }),
+            }, parseFileVersion, { reconcile: () => this.#publishedVersion(toName, operation) });
             if (copied.fileName !== toName || copied.contentLength !== source.contentLength) {
                 throw remote("copy", "the copy does not match its source");
             }

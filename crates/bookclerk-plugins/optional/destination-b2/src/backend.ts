@@ -65,6 +65,7 @@ import {
   parseUploadTarget,
   parseVersionsPage,
   retryable,
+  utf8Length,
   type ApiError,
   type Authorization,
   type DownloadHead,
@@ -162,6 +163,11 @@ interface Session {
 /** A settled reply: its body, or the API error it carries. */
 type Settled = { ok: true; bytes: Uint8Array } | { ok: false; error: ApiError };
 
+/** Whether B2 may have applied an operation even though the caller saw a failure. */
+function ambiguous(result: Settled | PluginError): boolean {
+  return result instanceof PluginError || (!result.ok && result.error.status >= 500);
+}
+
 /** What a download request found. */
 type Fetched =
   | { kind: "missing" }
@@ -255,6 +261,27 @@ export function fileInfo(
   if (sha256Hex !== undefined) info.set("sha256", sha256Hex);
   if (commitToken !== undefined) info.set("commit-token", commitToken);
   return info;
+}
+
+/**
+ * Adds a per-request tag when it fits even the 2,048-byte encrypted-bucket
+ * name and file-info allowance. Preserve existing metadata when there is
+ * no room. An ambiguous untagged write must then stop without resending.
+ *
+ * @param name - Full B2 name including the storage prefix.
+ * @param info - Metadata to publish, updated when the tag fits.
+ * @returns The new tag, or undefined when no tag was added.
+ */
+function tagPublication(name: string, info: Map<string, string>): string | undefined {
+  const key = "bookclerk-operation";
+  const tag = crypto.randomUUID();
+  let bytes = utf8Length(name) + utf8Length(key) + tag.length;
+  for (const [field, value] of info) {
+    if (field !== key) bytes += utf8Length(field) + utf8Length(value);
+  }
+  if (bytes > 2048) return undefined;
+  info.set(key, tag);
+  return tag;
 }
 
 /**
@@ -779,7 +806,7 @@ export class B2Store implements ObjectStore {
     op: string,
     body: Record<string, unknown>,
     parse: (bytes: Uint8Array) => T,
-    options: { path?: string; get?: boolean } = {},
+    options: { path?: string; get?: boolean; reconcile?: () => Promise<T | undefined> } = {},
   ): Promise<T> {
     let session = await this.#currentSession();
     let refreshed = false;
@@ -810,6 +837,10 @@ export class B2Store implements ObjectStore {
       } catch (err) {
         if (!(err instanceof PluginError)) throw err;
         settled = err;
+      }
+      if (options.reconcile !== undefined && ambiguous(settled)) {
+        const published = await options.reconcile();
+        if (published !== undefined) return published;
       }
       if (settled instanceof PluginError) {
         if (attempt < ATTEMPTS) {
@@ -844,14 +875,18 @@ export class B2Store implements ObjectStore {
    * @param fetchTarget - Asks B2 for a new URL.
    * @param data - The bytes.
    * @param headers - Upload headers.
-   * @returns The reply body.
+   * @param parse - Reads a successful upload reply.
+   * @param reconcile - Finds a whole-file upload after an ambiguous failure.
+   * @returns The stored file or part.
    */
-  async #upload(
+  async #upload<T>(
     target: { current: UploadTarget | null },
     fetchTarget: () => Promise<UploadTarget>,
     data: Uint8Array<ArrayBuffer>,
     headers: Record<string, string>,
-  ): Promise<Uint8Array> {
+    parse: (bytes: Uint8Array) => T,
+    reconcile?: () => Promise<T | undefined>,
+  ): Promise<T> {
     const sha1 = await sha1Hex(data);
     const deadline = SEND_DEADLINE_MS + Math.floor(data.length / MIN_UPLOAD_BYTES_PER_SEC) * 1000;
     for (let attempt = 1; ; attempt++) {
@@ -874,6 +909,10 @@ export class B2Store implements ObjectStore {
         if (!(err instanceof PluginError)) throw err;
         settled = err;
       }
+      if (reconcile !== undefined && ambiguous(settled)) {
+        const published = await reconcile();
+        if (published !== undefined) return published;
+      }
       if (settled instanceof PluginError) {
         target.current = null;
         if (attempt < ATTEMPTS) {
@@ -882,7 +921,7 @@ export class B2Store implements ObjectStore {
         }
         throw settled;
       }
-      if (settled.ok) return settled.bytes;
+      if (settled.ok) return this.#parse("upload", parse, settled.bytes);
       target.current = null;
       if (attempt < ATTEMPTS && (retryable(settled.error) || settled.error.status === 401)) {
         await this.#backoff(attempt);
@@ -909,12 +948,13 @@ export class B2Store implements ObjectStore {
     contentType: string,
     info: Map<string, string>,
   ): Promise<FileVersion> {
+    const operation = tagPublication(name, info);
     const headers: Record<string, string> = {
       "X-Bz-File-Name": encodeFileName(name),
       "Content-Type": contentType,
     };
     for (const [key, value] of info) headers[`X-Bz-Info-${key}`] = encodeFileName(value);
-    const reply = await this.#upload(
+    const version = await this.#upload(
       { current: null },
       () =>
         this.#call("b2_get_upload_url", { bucketId: session.bucketId }, (bytes) =>
@@ -922,8 +962,9 @@ export class B2Store implements ObjectStore {
         ),
       data,
       headers,
+      parseFileVersion,
+      () => this.#publishedVersion(name, operation),
     );
-    const version = this.#parse("upload", parseFileVersion, reply);
     if (
       version.fileName !== name ||
       version.contentLength !== data.length ||
@@ -949,13 +990,13 @@ export class B2Store implements ObjectStore {
     number: number,
     data: Uint8Array<ArrayBuffer>,
   ): Promise<string> {
-    const reply = await this.#upload(
+    const part = await this.#upload(
       target,
       () => this.#call("b2_get_upload_part_url", { fileId }, (bytes) => parseUploadTarget(bytes)),
       data,
       { "X-Bz-Part-Number": String(number) },
+      parsePart,
     );
-    const part = this.#parse("upload part", parsePart, reply);
     const sha1 = await sha1Hex(data);
     if (part.partNumber !== number || part.contentSha1 !== sha1) {
       throw remote("upload part", "the stored part does not match");
@@ -1257,6 +1298,29 @@ export class B2Store implements ObjectStore {
   }
 
   /**
+   * Finds the version written by one request, even when a later writer replaced it.
+   *
+   * @param name - The exact stored name.
+   * @param operation - Random file-info tag shared by this request's attempts.
+   * @returns The tagged version when B2 has applied the request.
+   */
+  async #publishedVersion(
+    name: string,
+    operation: string | undefined,
+  ): Promise<FileVersion | undefined> {
+    if (operation === undefined) {
+      throw remote(
+        "publication",
+        "reply lost and no operation tag fit; verify the destination before retrying",
+      );
+    }
+    return (await this.#versionsOf(name)).find(
+      (version) =>
+        isStored(version.action) && version.fileInfo.get("bookclerk-operation") === operation,
+    );
+  }
+
+  /**
    * Whether the version `ours` of `name` may stand under `condition`,
    * judged by the version listed just before it (the one it replaced).
    *
@@ -1507,10 +1571,23 @@ export class B2Store implements ObjectStore {
     if (sourceId === null) throw remote("copy", "the source has no file id");
     const toName = this.#nameFor(to);
     if (source.contentLength <= (this.#runtime.copyFileMaxBytes ?? COPY_FILE_MAX_BYTES)) {
+      const info = new Map(source.fileInfo);
+      const operation = tagPublication(toName, info);
       const copied = await this.#call(
         "b2_copy_file",
-        { sourceFileId: sourceId, fileName: toName },
+        {
+          sourceFileId: sourceId,
+          fileName: toName,
+          ...(operation === undefined
+            ? {}
+            : {
+                metadataDirective: "REPLACE",
+                contentType: contentTypeHeader(source.contentType),
+                fileInfo: Object.fromEntries(info),
+              }),
+        },
         parseFileVersion,
+        { reconcile: () => this.#publishedVersion(toName, operation) },
       );
       if (copied.fileName !== toName || copied.contentLength !== source.contentLength) {
         throw remote("copy", "the copy does not match its source");

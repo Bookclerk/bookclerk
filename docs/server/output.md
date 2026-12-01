@@ -493,7 +493,11 @@ It works like the other object stores, with these differences:
   part way never brings back an older version. A name with more than
   10,000 versions is refused instead of half deleted.
 - **Metadata.** Each file stores its SHA-256 and, for a staged write,
-  its commit token as B2 file info. A copy keeps both.
+  its commit token as B2 file info. A copy keeps both. Whole-file writes
+  and copies carry a request identifier when it fits in file info. If a
+  reply is lost, Bookclerk searches the exact name for the recorded version
+  before sending another request. Without room for an identifier, a lost
+  reply stops the operation for verification.
 - **Checked writes.** B2 cannot write a file only if it is new or
   unchanged. For such a write the plugin writes first, then reads the
   name's versions, and withdraws its own version when another program's
