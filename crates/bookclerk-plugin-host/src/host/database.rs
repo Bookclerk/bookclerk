@@ -3215,6 +3215,66 @@ mod tests {
 
     /// A file rotation cannot redirect a binding, a reopened pool, or a
     /// newly spawned guest from the running daemon's target.
+    /// A PostgreSQL guest can be described before its credential is installed.
+    /// Its first binding resolves the target. A hot reload then compares new
+    /// file bytes with that target even for a candidate cloned from live state.
+    #[tokio::test]
+    async fn a_described_postgres_guest_pins_its_first_available_binding_target() {
+        use super::super::rpc_proxy_like::{
+            approve_guest, guest_config, missing_guest, stage_first_party_guest,
+        };
+
+        let _live = crate::authority::test_live_lock();
+        let Some(staged) = stage_first_party_guest("postgres") else {
+            missing_guest("bookclerk-plugin-database-postgres");
+            return;
+        };
+        let mut cfg = guest_config(&staged, "postgres", None);
+        let file = cfg.paths().files_dir.join("database.url");
+        cfg.database.postgres.url_file = Some(file.clone());
+        approve_guest(&cfg, &staged.plugin);
+        let active = ExternalDatabase::spawn(&staged.plugin, &cfg).await.unwrap();
+        assert!(!active.accepts_runtime_config(&mut cfg.clone()));
+        let binding = || {
+            active.binding_open_values(
+                &cfg,
+                active.first_party_kind(),
+                "example",
+                "cache",
+                "example_cache",
+                false,
+            )
+        };
+        assert_eq!(
+            binding().unwrap_err().to_string(),
+            "the configured PostgreSQL connection could not be read"
+        );
+
+        let original = "postgres://one:first-secret@127.0.0.1:1/library";
+        let replacement = "postgres://two:second-secret@127.0.0.1:2/library";
+        std::fs::write(&file, format!(" {original}\n")).unwrap();
+        let binding_url = || {
+            let values = binding().unwrap();
+            let DbConnectParams::Postgres { url, .. } =
+                bookclerk_plugin_abi::connect_params_from_bindings(&values).unwrap()
+            else {
+                panic!("expected PostgreSQL binding");
+            };
+            url
+        };
+        assert!(binding_url() == original);
+        let mut live = cfg.clone();
+        assert!(active.accepts_runtime_config(&mut live));
+        assert!(live.connected_postgres_url.is_some());
+
+        std::fs::write(&file, replacement).unwrap();
+        assert!(!active.accepts_runtime_config(&mut live.clone()));
+        assert!(binding_url() == original);
+        std::fs::remove_file(&file).unwrap();
+        assert!(!active.accepts_runtime_config(&mut live.clone()));
+        assert!(binding_url() == original);
+    }
+
     #[tokio::test]
     #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and bookclerk-plugin-database-postgres"]
     async fn url_file_rotation_keeps_library_and_bindings_on_the_open_target_through_postgres_guest(
