@@ -2416,13 +2416,6 @@ async fn upload_title<G: HostGuests>(
 ) -> anyhow::Result<()> {
     let attempt = kept.and_then(|kept| kept.attempt);
     let book_uuid = title.holding_id.as_str();
-    let manifest = upload_manifest(
-        &title.destinations,
-        outbox,
-        acquired,
-        Some(title.book.source.as_str()),
-    )
-    .await?;
     let placed = match kept {
         Some(kept) => {
             copy_to_local_destinations(
@@ -2464,6 +2457,14 @@ async fn upload_title<G: HostGuests>(
             Offered::Declined => {}
         }
     }
+    // Built only now, so an offered copy is never hashed and probed twice.
+    let manifest = upload_manifest(
+        &title.destinations,
+        outbox,
+        acquired,
+        Some(title.book.source.as_str()),
+    )
+    .await?;
     let (files, paths): (Vec<UploadFile>, Vec<PathBuf>) = manifest.into_iter().unzip();
     let upload = match with_retries(|| {
         host.grant_upload(

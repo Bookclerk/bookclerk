@@ -2488,7 +2488,18 @@ mod results_and_uploads {
             owner_out.path().join(&key).is_file(),
             "the library wrote {key} itself"
         );
-        assert!(files_under(&world.owner_files.path().join("offers")).is_empty());
+        let offers = world.owner_files.path().join("offers");
+        assert!(files_under(&offers).is_empty());
+        // A staging folder whose offer is no longer open (a crash between
+        // the commit and the delete, say) is found and deleted by the sweep.
+        std::fs::create_dir_all(offers.join("left-behind")).unwrap();
+        std::fs::write(offers.join("left-behind").join("0.part"), b"audio").unwrap();
+        assert_eq!(
+            crate::node_api::offers::sweep_orphaned_staging(&world.owner, world.owner_files.path())
+                .await,
+            1
+        );
+        assert!(files_under(&offers).is_empty());
     }
 
     /// A host offers the library its copy instead of uploading it: the

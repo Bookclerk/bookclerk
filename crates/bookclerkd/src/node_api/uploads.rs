@@ -726,6 +726,7 @@ pub(crate) async fn sweep_uploads_once(state: &AppState) -> anyhow::Result<usize
             }
         }
     }
+    settled += super::offers::sweep_orphaned_staging(&library, &files_dir).await;
     Ok(settled)
 }
 

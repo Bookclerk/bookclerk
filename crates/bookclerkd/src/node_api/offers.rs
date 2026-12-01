@@ -37,7 +37,7 @@ use bookclerk_acquire::{
     LibraryCopies, LibraryCopy, LibraryCopyError, LibraryCopyFile, LibraryCopyListing,
 };
 use bookclerk_library::control_plane::{
-    commit_copy_offer, upload_fence_live, UploadCommit, UploadSession,
+    commit_copy_offer, load_upload, upload_fence_live, UploadCommit, UploadSession,
 };
 use bookclerk_library::{FileProbe, LibraryStore};
 use bookclerk_node_proto::{CopyRole, OfferedFile};
@@ -71,6 +71,42 @@ pub(crate) async fn discard_staged(files_dir: &Path, upload_id: &str) -> bool {
             false
         }
     }
+}
+
+/// Deletes every offer staging folder on this node whose upload is no
+/// longer open (committed, aborted, or gone) and whose take is not running
+/// here; answers how many it deleted.
+///
+/// The upload sweep settles sessions by their rows, and a committed or
+/// aborted offer leaves no row to sweep, so a folder left behind by a crash,
+/// a failed delete, or an offer another shared node aborted is found here,
+/// from the folder itself.
+pub(crate) async fn sweep_orphaned_staging(library: &LibraryStore, files_dir: &Path) -> usize {
+    let Ok(mut entries) = tokio::fs::read_dir(files_dir.join("offers")).await else {
+        return 0;
+    };
+    let mut deleted = 0;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let Some(upload_id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if takes().contains_key(&upload_id) {
+            continue;
+        }
+        match load_upload(library, &upload_id).await {
+            Ok(Some(session)) if session.state == "open" => {}
+            Ok(_) => {
+                if discard_staged(files_dir, &upload_id).await {
+                    tracing::info!(upload_id, "deleted an offer's staged files left behind");
+                    deleted += 1;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(upload_id, error = %err, "could not read a staged offer's upload; the next sweep retries");
+            }
+        }
+    }
+    deleted
 }
 
 /// Where the take of one offer stands in this process.
