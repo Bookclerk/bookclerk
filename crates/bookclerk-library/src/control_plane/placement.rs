@@ -1480,6 +1480,170 @@ mod tests {
 
     const GIB: i64 = 1 << 30;
 
+    /// Fenced writes use the external adapter's real conditional batches.
+    /// A stale guard must leave both the deployment and its receipt available
+    /// to the live holder, including when handing a row back to the operator.
+    #[tokio::test]
+    async fn fenced_deployments_and_receipts_fit_every_database_profile() {
+        use crate::control_plane::leases::{acquire_lease, release_lease};
+        use crate::control_plane::placement_tests::{heartbeat_consumer, operator, spec};
+        use crate::test_support::Profile;
+
+        let _key = crate::master_key::master_key_test_lock_async().await;
+        for profile in Profile::ALL {
+            let kit = crate::test_support::sqlite::memory(profile).await;
+            let store = kit.store();
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::control_plane::tests::bootstrap_pair(store, dir.path()).await;
+            let node = session.node.node_id.as_str();
+            heartbeat_consumer(store, node, Duration::ZERO).await;
+            let instance = crate::control_plane::create_plugin_instance(
+                store,
+                &operator(),
+                "path:file:///tmp/profiled#profiled",
+                "",
+            )
+            .await
+            .unwrap();
+            put_plugin_placement(store, &operator(), &instance.id, &spec(2, &[]), None)
+                .await
+                .unwrap();
+            let superseded = load_plugin_placement(store, &instance.id)
+                .await
+                .unwrap()
+                .unwrap();
+            put_plugin_placement(
+                store,
+                &operator(),
+                &instance.id,
+                &spec(1, &[]),
+                Some(superseded.revision),
+            )
+            .await
+            .unwrap();
+            let intent = load_plugin_placement(store, &instance.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let old = acquire_lease(store, SCHEDULER_LEASE, node, SCHEDULER_LEASE_TTL)
+                .await
+                .unwrap()
+                .unwrap();
+            release_lease(store, &old).await.unwrap();
+            let live = acquire_lease(store, SCHEDULER_LEASE, node, SCHEDULER_LEASE_TTL)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(live.token > old.token);
+            let begin = kit.batch_sizes().len();
+
+            // An absent deployment cannot rely on a row CAS. Both its insert
+            // and the status update describing the lost race are rejected.
+            let lost = schedule_placements(store, &old).await.unwrap();
+            assert_eq!(
+                (lost.added, lost.conflicts),
+                (0, 2),
+                "{profile:?}: {lost:?}"
+            );
+            assert!(list_deployments_for_instance(store, &instance.id)
+                .await
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                load_plugin_placement(store, &instance.id).await.unwrap(),
+                Some(intent.clone())
+            );
+            let won = schedule_placements(store, &live).await.unwrap();
+            assert_eq!((won.added, won.conflicts), (1, 0), "{profile:?}: {won:?}");
+            let stated = load_plugin_placement(store, &instance.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stated.placed, 1);
+            assert!(!stated.scheduled_at.is_empty());
+            let placed = list_deployments_for_instance(store, &instance.id)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            let fence = |lease, placement| PlacementFence {
+                lease,
+                instance_id: &instance.id,
+                placement,
+            };
+            for stale in [fence(&old, Some(&intent)), fence(&live, Some(&superseded))] {
+                assert!(!stale
+                    .write_deployment(store, node, Some(&placed), DesiredState::Unplaced)
+                    .await
+                    .unwrap());
+            }
+            let current = fence(&live, Some(&intent));
+            for _ in 0..2 {
+                assert!(current
+                    .write_deployment(store, node, Some(&placed), DesiredState::Unplaced)
+                    .await
+                    .unwrap());
+            }
+            let unplaced = list_deployments_for_instance(store, &instance.id)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert_eq!(
+                (unplaced.desired, unplaced.revision),
+                (DesiredState::Unplaced, placed.revision + 1)
+            );
+
+            // A hand-back requires both an absent intent and the current token.
+            let orphan = fence(&live, None);
+            assert!(!orphan
+                .write_deployment(store, node, Some(&unplaced), DesiredState::Absent)
+                .await
+                .unwrap());
+            crate::entities::plugin_placements::Entity::delete_by_id(
+                instance.id.as_str().to_owned(),
+            )
+            .exec(store.db())
+            .await
+            .unwrap();
+            assert!(!fence(&old, None)
+                .write_deployment(store, node, Some(&unplaced), DesiredState::Absent)
+                .await
+                .unwrap());
+            let report = schedule_placements(store, &live).await.unwrap();
+            assert_eq!(
+                (report.handed_back, report.conflicts),
+                (1, 0),
+                "{profile:?}: {report:?}"
+            );
+            assert!(orphan
+                .write_deployment(store, node, Some(&unplaced), DesiredState::Absent)
+                .await
+                .unwrap());
+            let handed = list_deployments_for_instance(store, &instance.id)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert_eq!(
+                (handed.desired, handed.revision),
+                (DesiredState::Absent, unplaced.revision + 1)
+            );
+            let sizes = kit.batch_sizes();
+            let fenced_sizes = &sizes[begin..];
+            let max = usize::try_from(kit.capabilities().max_statements).unwrap();
+            assert!(
+                fenced_sizes.iter().any(|n| *n > 2),
+                "{profile:?}: {fenced_sizes:?}"
+            );
+            assert!(
+                fenced_sizes.iter().all(|n| *n <= max),
+                "{profile:?}: {fenced_sizes:?} over {max}"
+            );
+            assert_eq!(kit.refused_begins(), 0, "{profile:?}");
+        }
+    }
+
     /// A live, schedulable node with `cores` of CPU headroom and `mem_gib`
     /// of memory headroom.
     fn node(id: &str, labels: &[&str], cores: i64, mem_gib: i64) -> NodeCandidate {
