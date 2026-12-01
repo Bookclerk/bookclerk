@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
+import os
 import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 BENCH = ROOT / "scripts" / "bench"
@@ -212,6 +215,81 @@ class AssertionTests(unittest.TestCase):
         preferred["windows"]["api"]["anon_max"] = 256 * 1024 * 1024
         preferred["windows"]["api_with_rebuild"]["rss_anon_max"] = 1024
         self.assertEqual(assertions.assert_envelope(preferred), [])
+
+
+class CalibrationTests(unittest.TestCase):
+    def setUp(self):
+        self.calibration = _load("calibrate_envelope", BENCH / "calibrate_envelope.py")
+
+    def mix(self, p95):
+        return {
+            "requests": 600, "errors": 0, "elapsed_s": 60,
+            "routes": {r: {"samples": 200, "p95_ms": p95} for r in self.calibration.ROUTES},
+            "memory": {"anon_max": 400, "rss_anon_max": 80},
+        }
+
+    def pair(self, p95):
+        return {
+            window: {cache: self.mix(p95) for cache in self.calibration.CACHES}
+            for window in self.calibration.WINDOWS
+        }
+
+    def test_paired_bounds_require_sustained_regression_in_the_same_window(self):
+        def summary(runs):
+            return {"pairs": len(runs), "workload": "fixed", "windows": self.calibration.summarize(runs)}
+
+        before = summary([self.pair(200), self.pair(240)])
+        stats = before["windows"]["api"]["cold"]
+        self.assertEqual(stats["routes"]["works_page"]["p95_ms"]["sample_variance"], 800)
+        self.assertEqual(stats["daemon_anon_peak_bytes"]["max"], 80)
+        self.assertEqual(stats["cgroup_anon_peak_bytes"]["max"], 400)
+        samples = [self.pair(235), self.pair(270)]
+        self.assertEqual(self.calibration.regressions(before, summary(samples)), [])
+        samples[0]["api_with_rebuild"]["warm"]["routes"]["works_page"]["p95_ms"] = 245
+        issues = self.calibration.regressions(before, summary(samples))
+        self.assertEqual(len(issues), 1)
+        self.assertIn("api_with_rebuild warm works_page", issues[0])
+
+    def test_calibration_refuses_incomplete_and_incomparable_results(self):
+        with self.assertRaises(ValueError):
+            self.calibration.summarize([self.pair(240)])
+        short = self.pair(240)
+        short["api"]["cold"]["elapsed_s"] = 59
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.calibration.summarize([short, self.pair(240)])
+        failed = self.pair(240)
+        failed["api_with_rebuild"]["warm"]["errors"] = 1
+        with self.assertRaisesRegex(ValueError, "failed"):
+            self.calibration.summarize([self.pair(240), failed])
+        with self.assertRaisesRegex(ValueError, "same workload"):
+            self.calibration.regressions({"workload": "a"}, {"workload": "b"})
+
+    def test_repeat_driver_records_provenance_and_each_controlled_window(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "binary"
+            binary.write_bytes(b"benchmark")
+            env = {name: str(binary) for name in ("BOOKCLERK_DAEMON_BIN", "BOOKCLERK_CLI_BIN", "ENVELOPE_SEED_BIN")}
+            env.update(ENVELOPE_CALIBRATION_PAIRS="2", BOOKCLERK_FILES_DIR=str(root / "fixture"), ENVELOPE_REVISION="abc")
+            order = []
+            def measure(_args, *, env, check):
+                self.assertTrue(check)
+                order.append(env["ENVELOPE_CALIBRATION_WINDOW"])
+                dest = Path(env["ENVELOPE_CALIBRATION_DIR"])
+                (dest / "cpu.max").write_text("100000 100000")
+                (dest / "memory.max").write_text(str(1024**3))
+                for cache in self.calibration.CACHES:
+                    mix = self.mix(120)
+                    (dest / f"{cache}-memory.json").write_text(json.dumps(mix.pop("memory")))
+                    (dest / f"{cache}.json").write_text(json.dumps(mix))
+            with patch.dict(os.environ, env), patch.object(self.calibration.subprocess, "run", measure):
+                self.calibration.main()
+            self.assertEqual(order, ["api", "api_with_rebuild", "api_with_rebuild", "api"])
+            report = json.loads(next(root.glob("*/summary.json")).read_text())
+            self.assertEqual(report["revision"], "abc")
+            self.assertEqual(report["pairs"], 2)
+            self.assertEqual(len(report["binary_sha256"]["seed"]), 64)
+            self.assertEqual(report["windows"]["api"]["warm"]["requests"]["median"], 600)
 
 
 class ContainerScriptTests(unittest.TestCase):

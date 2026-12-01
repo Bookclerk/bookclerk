@@ -466,7 +466,9 @@ fi
 
 drop_file_cache
 # From here a failed step still writes envelope-metrics.json.
-METRICS_STARTED=1
+if [[ -z "${ENVELOPE_CALIBRATION_WINDOW:-}" ]]; then
+  METRICS_STARTED=1
+fi
 
 export BOOKCLERK_FILES_DIR="${FILES}"
 log="${FILES}/bookclerkd-envelope.log"
@@ -686,12 +688,15 @@ def mix_for(seconds, include_search):
     buckets, errors = {}, 0
     lock = threading.Lock()
     stop = time.perf_counter() + seconds
-    def worker():
+    def worker(client):
         nonlocal errors
+        # Fixed per-client operation streams let paired calibration runs
+        # present the same workload without coupling request timing.
+        rng = random.Random(client) if os.environ.get("ENVELOPE_CALIBRATION_WINDOW") else random
         while time.perf_counter() < stop:
-            roll = random.random()
+            roll = rng.random()
             if roll < 0.70:
-                path, name = random.choice(pages), "works_page"
+                path, name = rng.choice(pages), "works_page"
             elif roll < 0.85:
                 path, name = "/api/status", "GET /api/status"
             elif roll < 0.95:
@@ -699,13 +704,13 @@ def mix_for(seconds, include_search):
             elif include_search:
                 path, name = "/api/library/works?q=Title&limit=40", "GET /api/library/works?q=Title"
             else:
-                path, name = random.choice(pages), "works_page"
+                path, name = rng.choice(pages), "works_page"
             code, ms, _total = fetch(path, True)
             with lock:
                 buckets.setdefault(name, []).append(ms)
                 if code != 200:
                     errors += 1
-    threads = [threading.Thread(target=worker) for _ in range(4)]
+    threads = [threading.Thread(target=worker, args=(client,)) for client in range(4)]
     started = time.perf_counter()
     for thread in threads:
         thread.start()
@@ -739,6 +744,44 @@ with open(out, "w", encoding="utf-8") as fh:
     json.dump(report, fh)
 PY
 }
+
+# Calibration takes two successive measurements in the same fresh daemon.
+# Each scenario starts this script separately, so neither API-only nor rebuild
+# inherits the other scenario's work. Ordinary CI keeps its existing windows.
+if [[ -n "${ENVELOPE_CALIBRATION_WINDOW:-}" ]]; then
+  out="${ENVELOPE_CALIBRATION_DIR:?}"
+  case "${ENVELOPE_CALIBRATION_WINDOW}" in
+    api|api_with_rebuild) ;;
+    *) fail "unknown calibration window: ${ENVELOPE_CALIBRATION_WINDOW}" ;;
+  esac
+  run_phase wait-works "${out}/ready.json"
+  python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["ready"] else 1)' "${out}/ready.json"
+  printf '%s\n' "${cpu_max}" >"${out}/cpu.max"
+  printf '%s\n' "${memory_max}" >"${out}/memory.max"
+  for cache in cold warm; do
+    poll="${out}/${cache}-samples.jsonl"
+    start_anon_poll "${poll}"
+    poll_pid="${REPLY}"
+    rebuild_pid=""
+    status=0
+    if [[ "${ENVELOPE_CALIBRATION_WINDOW}" == api_with_rebuild ]]; then
+      "${CLI}" library search --rebuild-index --limit 0 Title >"${out}/${cache}-rebuild.log" 2>&1 &
+      rebuild_pid=$!
+      move_into_cgroup "${rebuild_pid}"
+    fi
+    # Both scenarios use the page/status/jobs mix, so changes to search hit
+    # rates cannot explain a difference between the rebuild and API-only.
+    run_phase mix-pages "${out}/${cache}.json" || status=1
+    if [[ -n "${rebuild_pid}" ]]; then
+      wait "${rebuild_pid}" || status=1
+      grep -q 'works search index rebuilt: 10000 work(s)' "${out}/${cache}-rebuild.log" || status=1
+    fi
+    stop_anon_poll "${poll_pid}" "${poll}"
+    anon_window_max "${poll}" >"${out}/${cache}-memory.json"
+    [[ "${status}" == 0 ]] || fail "incomplete ${cache} ${ENVELOPE_CALIBRATION_WINDOW} window"
+  done
+  exit 0
+fi
 
 scratch_before_rebuild="$(scratch_snapshot)"
 peak_reset_rebuild="$(reset_peak)"

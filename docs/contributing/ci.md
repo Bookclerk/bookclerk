@@ -1033,6 +1033,42 @@ What is only recorded:
 
 One `cpu.max` core means one media worker.
 
+#### Calibrating latency
+
+From the same checkout, set up a dedicated seed directory and build the
+release binaries once. The seed replaces the database and objects in that
+directory.
+
+```sh
+export BOOKCLERK_FILES_DIR="$PWD/BookclerkFiles/envelope-calibration"
+cargo install-platform --release
+cargo test --release -p bookclerk-library --test envelope_seed --no-run
+ENVELOPE_CALIBRATION_PAIRS=3 bash scripts/bench/envelope-container.sh
+```
+
+Each repeat starts a fresh daemon for the API-only workload and a second
+fresh daemon for the concurrent rebuild. **Cold** measures the first
+60-second mix after prebuilding the indexes, requesting file-cache
+eviction and checking daemon readiness. **Warm** repeats the same mix
+in that daemon. Both use four clients with fixed per-client request
+streams. Each rebuild window must finish a 10,000-work rebuild.
+Three pairs take at least twelve minutes of timed traffic.
+
+The printed output directory contains the checkout SHA, binary hashes,
+per-run mixes, memory samples, and a `summary.json` with p95 and sample
+variance across repeats. It reports daemon and cgroup anonymous memory
+separately. To compare two summaries collected on equivalent hardware
+with the same repeat count, run:
+
+```sh
+python3 scripts/bench/calibrate_envelope.py compare baseline/summary.json candidate/summary.json
+```
+
+The comparison flags a route if its fastest candidate p95 exceeds the
+slowest observed baseline p95 in the same scenario. Inspect the raw
+request counts and memory samples alongside the latency change. Ordinary
+PRs keep the single envelope run.
+
 ### Website and collector Workers
 
 The job's checks are selected by path, with no Rust toolchain:
