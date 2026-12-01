@@ -1925,6 +1925,7 @@ impl LibraryStore {
             .exec(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
+        tracing::trace!(node_id, catalog_upserts = 1, "registered event subscriber");
         Ok(())
     }
 
@@ -1941,7 +1942,7 @@ impl LibraryStore {
         let now = now_str();
         let mut count = 0;
         for chunk in members.chunks(room) {
-            count += event_subscriber_nodes::Entity::update_many()
+            let renewed = event_subscriber_nodes::Entity::update_many()
                 .col_expr(
                     event_subscriber_nodes::Column::HeartbeatAt,
                     Expr::value(now.clone()),
@@ -1952,6 +1953,13 @@ impl LibraryStore {
                 .await
                 .map_err(LibraryError::Orm)?
                 .rows_affected;
+            tracing::trace!(
+                node_id = node,
+                catalog_heartbeat_writes = 1,
+                catalog_rows_renewed = renewed,
+                "renewed event catalog"
+            );
+            count += renewed;
         }
         Ok(count)
     }

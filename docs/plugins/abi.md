@@ -1007,7 +1007,11 @@ supports_suspend = false
   plugin with no library install.
 - Installation, deployment, configuration and grant changes refresh subscriber
   membership. A separate 20-second heartbeat renews the verified rows.
-  Delivery wakes and backlog batches only dispatch or claim work.
+  Delivery wakes and backlog batches only dispatch or claim work. With trace
+  logging, sum `catalog_upserts` and `catalog_heartbeat_writes` by
+  `node_id` over the sampling interval. The delivery worker emits
+  `empty_claims` and `claimed_deliveries` per completed claim, so the same
+  sample measures empty claims per leased delivery.
 - The catalog key is the node id from `node-identity.json`. Nodes don't
   delete catalog rows they lack.
 

@@ -1019,7 +1019,15 @@ async fn claim_group(
             )
             .await
         {
-            Ok(row) => return Ok(row),
+            Ok(row) => {
+                tracing::trace!(
+                    node_id,
+                    empty_claims = u64::from(row.is_none()),
+                    claimed_deliveries = u64::from(row.is_some()),
+                    "event claim completed"
+                );
+                return Ok(row);
+            }
             Err(bookclerk_library::LibraryError::Unavailable(msg)) => {
                 if Instant::now() >= deadline {
                     return Err(bookclerk_library::LibraryError::Unavailable(format!(
