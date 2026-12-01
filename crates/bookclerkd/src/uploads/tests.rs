@@ -435,7 +435,8 @@ async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
     assert_eq!(resolved.runtime_ms, tags.duration.map(|d| d.ms));
 
     // The file names an ASIN, so a provider alignment is queued; with no
-    // provider deployed it reads the copy and records nothing.
+    // provider deployed it must not open the destination object.
+    std::fs::remove_file(storage.path().join(&file.storage_key)).unwrap();
     let align = library
         .list_jobs(50)
         .await
@@ -457,8 +458,7 @@ async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
         .await
         .download_cache_dir()
         .join(crate::chapter_align::SCRATCH_DIR);
-    let left = std::fs::read_dir(&scratch).map_or(0, |dir| dir.count());
-    assert_eq!(left, 0, "the copy read for alignment is removed");
+    assert!(!scratch.exists(), "no layout needs no alignment scratch");
 }
 
 #[tokio::test]

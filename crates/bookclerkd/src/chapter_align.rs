@@ -12,15 +12,14 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::Context;
-use bookclerk_acquire::{realign_copy, CopyAudio, RealignOutcome, RealignTarget};
+use bookclerk_acquire::{CopyAudio, PreparedAlignment, RealignOutcome, RealignTarget};
 use bookclerk_config::OutputCopy;
 use bookclerk_library::{
-    EnqueueJobSpec, FileRole, JobKind, JobPayload, JobTrigger, LibraryStore, ProbedAudioFile,
+    EnqueueJobSpec, FileRole, JobKind, JobPayload, JobTrigger, ProbedAudioFile,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::api::AppState;
 use crate::job_handler::JobExecCtx;
@@ -116,40 +115,86 @@ pub(crate) async fn run_chapter_align(
     if job_cancelled(ctx, &library).await {
         anyhow::bail!("cancelled");
     }
-    let scratch = state
-        .config
-        .read()
-        .await
-        .download_cache_dir()
-        .join(SCRATCH_DIR)
-        .join(uuid::Uuid::new_v4().simple().to_string());
-    tokio::fs::create_dir_all(&scratch).await?;
+    let target = RealignTarget {
+        edition_id,
+        asin,
+        marketplace,
+    };
+    let copy_ms = copy.iter().fold(0u64, |sum, file| {
+        sum.saturating_add(file.stream.duration_ms.unwrap_or_default())
+    });
+    let providers = state.integrations.read().await.clone();
+    let Some(plan) =
+        PreparedAlignment::lookup(&providers, target, copy_ms, &destination.options).await
+    else {
+        return Ok(format!(
+            "edition {edition_id}: no provider has a chapter layout"
+        ));
+    };
+    let (scratch, quota) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.download_cache_dir()
+                .join(SCRATCH_DIR)
+                .join(uuid::Uuid::new_v4().simple().to_string()),
+            cfg.jobs.temp_quota_bytes,
+        )
+    };
     let scratch_path = scratch.to_string_lossy().into_owned();
+    let mut offset = 0u64;
+    let mut required = 0u64;
+    let mut transfers = Vec::new();
+    let mut audio = Vec::with_capacity(copy.len());
+    for (index, file) in copy.iter().enumerate() {
+        if job_cancelled(ctx, &library).await {
+            anyhow::bail!("cancelled");
+        }
+        let duration_ms = file.stream.duration_ms.unwrap_or_default();
+        let end = offset.saturating_add(duration_ms);
+        let path = scratch.join(format!("{index:04}.{}", extension(&file.storage_key)));
+        if plan.needs_audio(offset, end) {
+            let size = destination.backend.probe(&file.storage_key).await?.size;
+            required = required
+                .checked_add(size)
+                .context("chapter scratch size overflow")?;
+            transfers.push((file.storage_key.as_str(), path.clone(), size));
+        }
+        audio.push(CopyAudio { path, duration_ms });
+        offset = end;
+    }
+    anyhow::ensure!(
+        required <= quota,
+        "chapter alignment exceeds the scratch quota"
+    );
     if let Some(ctx) = ctx {
         library
-            .register_job_temp_path(&ctx.fence.job_id, &scratch_path)
+            .reserve_job_temp_path(&ctx.fence.job_id, &scratch_path, required, quota)
             .await?;
     }
-    let outcome = align_in(
-        state,
-        &library,
-        edition_id,
-        (asin, marketplace),
-        destination,
-        &copy,
-        &scratch,
-        ctx,
-    )
-    .await;
-    if let Err(err) = tokio::fs::remove_dir_all(&scratch).await {
-        tracing::warn!(path = %scratch.display(), error = %err, "could not remove alignment scratch");
+    let outcome: anyhow::Result<_> = async {
+        tokio::fs::create_dir_all(&scratch).await?;
+        for (key, path, size) in transfers {
+            if job_cancelled(ctx, &library).await {
+                anyhow::bail!("cancelled");
+            }
+            read_to(destination, key, &path, size).await?;
+        }
+        Ok(plan.record(&library, edition_id, &audio).await)
     }
-    if let Some(ctx) = ctx {
-        if let Err(err) = library
-            .unregister_job_temp_path(&ctx.fence.job_id, &scratch_path)
-            .await
-        {
-            tracing::warn!(error = %err, "could not unregister alignment scratch");
+    .await;
+    match tokio::fs::remove_dir_all(&scratch).await {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(path = %scratch.display(), error = %err, "could not remove alignment scratch");
+        }
+        _ => {
+            if let Some(ctx) = ctx {
+                if let Err(err) = library
+                    .unregister_job_temp_path(&ctx.fence.job_id, &scratch_path)
+                    .await
+                {
+                    tracing::warn!(error = %err, "could not unregister alignment scratch");
+                }
+            }
         }
     }
     Ok(match outcome? {
@@ -164,64 +209,30 @@ pub(crate) async fn run_chapter_align(
     })
 }
 
-/// Reads `copy` from `destination` into `scratch` and aligns the provider
-/// layout for `asin` to it.
-///
-/// # Errors
-///
-/// Fails when the job is cancelled or a file cannot be read.
-#[allow(clippy::too_many_arguments)] // One call site; a struct would only rename them.
-async fn align_in(
-    state: &AppState,
-    library: &LibraryStore,
-    edition_id: &str,
-    (asin, marketplace): (&str, &str),
-    destination: &OwnerDestination,
-    copy: &[&ProbedAudioFile],
-    scratch: &Path,
-    ctx: Option<&JobExecCtx>,
-) -> anyhow::Result<RealignOutcome> {
-    let mut audio = Vec::with_capacity(copy.len());
-    for (index, file) in copy.iter().enumerate() {
-        if job_cancelled(ctx, library).await {
-            anyhow::bail!("cancelled");
-        }
-        let path = scratch.join(format!("{index:04}.{}", extension(&file.storage_key)));
-        read_to(destination, &file.storage_key, &path).await?;
-        audio.push(CopyAudio {
-            path,
-            duration_ms: file.stream.duration_ms.unwrap_or_default(),
-        });
-    }
-    let providers: Arc<dyn bookclerk_enrich::MetadataProviders> =
-        Arc::new(state.integrations.read().await.clone());
-    Ok(realign_copy(
-        library,
-        providers.as_ref(),
-        RealignTarget {
-            edition_id,
-            asin,
-            marketplace,
-        },
-        &audio,
-        &destination.options,
-    )
-    .await)
-}
-
 /// Streams `key` on `destination` into the file at `path`.
 ///
 /// # Errors
 ///
 /// Fails when the object cannot be read or the file written.
-async fn read_to(destination: &OwnerDestination, key: &str, path: &Path) -> anyhow::Result<()> {
-    let (_, mut body) = destination
+async fn read_to(
+    destination: &OwnerDestination,
+    key: &str,
+    path: &Path,
+    size: u64,
+) -> anyhow::Result<()> {
+    let (probe, mut body) = destination
         .backend
         .get_stream(key, None)
         .await
         .with_context(|| format!("read {key} from {}", destination.id))?;
+    anyhow::ensure!(probe.size == size, "size of {key} changed before alignment");
     let mut out = tokio::fs::File::create(path).await?;
-    tokio::io::copy(&mut body, &mut out).await?;
+    let copied = tokio::io::copy(&mut (&mut body).take(size), &mut out).await?;
+    let mut extra = [0];
+    anyhow::ensure!(
+        copied == size && body.read(&mut extra).await? == 0,
+        "unexpected length of {key}"
+    );
     out.flush().await?;
     Ok(())
 }
