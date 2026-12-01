@@ -387,7 +387,7 @@ impl GuestJail {
         plugin: &DiscoveredPlugin,
         spawn: &SpawnPlan,
     ) -> Result<Self> {
-        Self::plan_with_local_root(config, plugin, spawn, None)
+        Self::plan_with_local_root(config, plugin, spawn, None, false)
     }
 
     /// [`Self::plan`] with a deployed local destination root.
@@ -404,7 +404,19 @@ impl GuestJail {
         plugin: &DiscoveredPlugin,
         spawn: &SpawnPlan,
         local_output_root: Option<&Path>,
+        sqlite_preview: bool,
     ) -> Result<Self> {
+        let sqlite_preview = sqlite_preview && is_sqlite_database_plugin(plugin);
+        if sqlite_preview
+            && !config
+                .database
+                .sqlite_path(&config.paths().files_dir)
+                .is_file()
+        {
+            return Err(PluginError::message(
+                "SQLite migration preview needs an existing source file",
+            ));
+        }
         let data = plugin_data_dir(config, plugin)?;
         let scratch = plugin_scratch_dir(config, plugin)?;
         let id = plugin.alias();
@@ -432,7 +444,7 @@ impl GuestJail {
         // SQLite needs the DB + journal sidecars to exist before the confinement
         // backend attaches file rules: Landlock opens each path with O_PATH at
         // confine time; AppContainer ACLs are likewise set on existing paths.
-        if is_sqlite_database_plugin(plugin) {
+        if is_sqlite_database_plugin(plugin) && !sqlite_preview {
             ensure_sqlite_library_files(config).map_err(|err| {
                 PluginError::message(format!("could not prepare sqlite library files: {err}"))
             })?;
@@ -504,7 +516,7 @@ impl GuestJail {
         #[cfg(windows)]
         let mut guest_appcontainer = None;
 
-        let (start, guest_start) = match isolation {
+        let (mut start, mut guest_start) = match isolation {
             Isolation::Off => plan_isolation_off(
                 config,
                 plugin,
@@ -619,6 +631,23 @@ impl GuestJail {
             }
         };
 
+        if sqlite_preview {
+            let paths = sqlite_library_paths(config);
+            let bindings = plugin_databases_dir(config);
+            for start in std::iter::once(&mut start).chain(guest_start.iter_mut()) {
+                let Start::Confined { spec, .. } = start else {
+                    continue;
+                };
+                // Only the SQLite guest (never its workerd gateway) receives
+                // the source or its existing journal files.
+                if spec.writes.contains(&paths[0]) {
+                    spec.writes
+                        .retain(|path| !paths.contains(path) && path != &bindings);
+                    spec.reads
+                        .extend(paths.iter().filter(|path| path.is_file()).cloned());
+                }
+            }
+        }
         Ok(Self {
             data,
             scratch,
@@ -1757,6 +1786,37 @@ entrypoints = ["{entrypoint}"]
         for path in sqlite_library_paths(&config) {
             assert!(path.is_file(), "expected {}", path.display());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sqlite_preview_jail_only_grants_existing_source_files_for_reading() {
+        let _live = crate::authority::test_live_lock();
+        let files = tempfile::tempdir().expect("tempdir");
+        let mut config = config_at(files.path());
+        // Inspect the planned rules without launching a process or requiring
+        // a particular kernel confinement backend.
+        config.plugins.isolation = Isolation::BestEffort;
+        config.plugins.jail_bin = Some(std::env::current_exe().expect("test executable"));
+        let plugin = sqlite_plugin_at(files.path());
+        let paths = sqlite_library_paths(&config);
+        std::fs::write(&paths[0], b"existing source").expect("source");
+        std::fs::write(&paths[1], b"existing WAL").expect("WAL");
+
+        let jail = GuestJail::plan_with_local_root(&config, &plugin, &direct(&plugin), None, true)
+            .expect("plan preview");
+        let Start::Confined { spec, .. } = &jail.start else {
+            panic!("expected the configured launcher");
+        };
+        for path in &paths {
+            assert_eq!(spec.reads.contains(path), path.is_file());
+            assert!(!spec.writes.contains(path));
+        }
+        assert!(!paths[2].exists());
+        assert!(!paths[3].exists());
+        let bindings = plugin_databases_dir(&config);
+        assert!(!bindings.exists());
+        assert!(!spec.writes.contains(&bindings));
     }
 
     /// The files dir is the parent of both the cache and every plugin's data

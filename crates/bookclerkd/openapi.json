@@ -13905,7 +13905,7 @@
             }
           },
           "409": {
-            "description": "`output.*` keys were sent with a stale `expected_output_revision`, or another write won; the body's `current_revision` is the revision to retry against (`revision_conflict`).",
+            "description": "A stale or concurrent output update returns `revision_conflict` with the `current_revision` to retry. An update that would change the live database returns `migration_requires_exclusivity`. An eligible plugin enable that needs approval returns `consent_required`. An ambiguous plugin selection also returns a conflict.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14778,6 +14778,10 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DatabaseMigrateRequest"
+              },
+              "example": {
+                "dry_run": true,
+                "to": "postgres"
               }
             }
           },
@@ -14785,7 +14789,7 @@
         },
         "responses": {
           "200": {
-            "description": "Source rows were counted for a dry run.",
+            "description": "The preview counted source rows and resolved the destination adapter id. It did not open or validate the destination database.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14793,14 +14797,14 @@
                 },
                 "example": {
                   "job_id": "",
-                  "message": "dry-run: would copy 1284 row(s) from `sqlite` to `postgres`",
+                  "message": "Counted 1284 source rows in `sqlite`. The preview did not open or validate the destination database for `postgres`.",
                   "ok": true
                 }
               }
             }
           },
           "400": {
-            "description": "The source or target is invalid. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The adapter selection is invalid or the source could not be counted. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -60418,7 +60422,7 @@
       },
       "DatabaseMigrateRequest": {
         "type": "object",
-        "description": "Request a row count or an exclusive backend copy.",
+        "description": "Preview the number of source rows available for migration. Send `dry_run: true`.",
         "required": [
           "to"
         ],
@@ -60428,27 +60432,27 @@
               "string",
               "null"
             ],
-            "description": "Source plugin id. Defaults to the active `[database].plugin` before reload.",
+            "description": "Source database adapter id. Defaults to the active `[database].plugin`.",
             "example": "sqlite"
           },
           "to": {
             "type": "string",
-            "description": "Destination database plugin id to copy into.",
+            "description": "Destination adapter id to resolve. The preview does not open or validate its database.",
             "example": "postgres"
           },
           "dry_run": {
             "type": "boolean",
-            "description": "When true, count rows without writing.",
+            "description": "Set to true to count source rows. A false or omitted value returns HTTP 409.",
             "example": true
           },
           "force": {
             "type": "boolean",
-            "description": "When true, overwrite a destination that is not empty.",
+            "description": "Legacy input. The preview ignores this flag.",
             "example": false
           },
           "apply": {
             "type": "boolean",
-            "description": "Legacy request to switch after copying. A dry run never switches.",
+            "description": "Legacy input. The preview ignores this flag and keeps the active database.",
             "example": false
           }
         }

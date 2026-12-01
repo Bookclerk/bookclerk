@@ -4676,6 +4676,112 @@ type = "string"
         assert_eq!(replayed["replayed"], true);
     }
 
+    /// Both Settings selectors reject a live switch before requesting access to
+    /// the installed target. Resolving an alias to the active adapter can still
+    /// request its missing grant.
+    #[tokio::test]
+    async fn cutover_guard_checks_the_target_before_requesting_plugin_consent() {
+        use axum::http::StatusCode;
+        use bookclerk_plugin_host::{discover_plugins, resolve_plugin_ref, PluginGrantStore};
+        use serde_json::json;
+
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (state, _, _, files) = daemon_state().await;
+        // The router discovers both adapters, but never needs to spawn either one.
+        for id in ["sqlite", "postgres"] {
+            let dir = files.path().join("plugins").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("guest"), b"").unwrap();
+            std::fs::write(
+                dir.join("plugin.toml"),
+                format!(
+                    r#"api_version = 3
+id = "{id}"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+entrypoints = ["databaseAdapter"]
+[capabilities.network]
+mode = "deny"
+"#
+                ),
+            )
+            .unwrap();
+        }
+
+        let config_path = files.path().join("config.toml");
+        let mut active = state.config.read().await.clone();
+        let installed = discover_plugins(&active).unwrap();
+        let sqlite = resolve_plugin_ref(&installed, "sqlite")
+            .unwrap()
+            .plugin_key()
+            .canonical()
+            .to_string();
+        let postgres = resolve_plugin_ref(&installed, "postgres")
+            .unwrap()
+            .plugin_key()
+            .canonical()
+            .to_string();
+        active.database.plugin.clone_from(&sqlite);
+        active.write_toml_file(&config_path).unwrap();
+        state
+            .config
+            .write()
+            .await
+            .database
+            .plugin
+            .clone_from(&sqlite);
+        let before = std::fs::read(&config_path).unwrap();
+        let app = crate::api::router(state.clone(), None);
+        for (key, value) in [
+            ("database.plugin", "postgres"),
+            ("database.plugin", postgres.as_str()),
+            ("database.postgres.enabled", "true"),
+            ("database.sqlite.enabled", "false"),
+        ] {
+            let (status, detail) = send(
+                &app,
+                "PATCH",
+                "/api/settings",
+                json!({"settings":[{"key":key,"value":value}]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{key}={value}: {detail}");
+            assert_eq!(
+                detail["error"], "migration_requires_exclusivity",
+                "{key}={value}: {detail}"
+            );
+        }
+        // Conflicting selectors must never prompt for an adapter that cannot become active.
+        let (status, _) = send(
+            &app,
+            "PATCH",
+            "/api/settings",
+            json!({"settings":[
+                {"key":"database.postgres.enabled","value":"true"},
+                {"key":"database.plugin","value":sqlite}
+            ]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, detail) = send(
+            &app,
+            "PATCH",
+            "/api/settings",
+            json!({"settings":[{"key":"database.plugin","value":"sqlite"}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{detail}");
+        assert_eq!(detail["error"], "consent_required", "{detail}");
+        assert_eq!(detail["plugin_id"], "sqlite", "{detail}");
+        assert!(PluginGrantStore::load(files.path())
+            .unwrap()
+            .grants
+            .is_empty());
+        assert_eq!(std::fs::read(config_path).unwrap(), before);
+        assert_eq!(state.config.read().await.database.plugin, sqlite);
+    }
+
     #[tokio::test]
     async fn cutover_guard_refuses_invalid_previews_and_live_config_changes() {
         use axum::http::StatusCode;

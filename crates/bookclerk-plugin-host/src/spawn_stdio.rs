@@ -293,7 +293,15 @@ pub(crate) async fn spawn_stdio_guest(
     // Unix takes the cgroup and guest IPC directory out of the jail. Windows
     // only moves fields, so `mut` is unused there.
     #[cfg_attr(windows, allow(unused_mut))]
-    let mut jail = GuestJail::plan_with_local_root(config, plugin, plan, local_output_root)?;
+    let mut jail = GuestJail::plan_with_local_root(
+        config,
+        plugin,
+        plan,
+        local_output_root,
+        extra_env
+            .iter()
+            .any(|(key, _)| *key == bookclerk_plugin_abi::SQLITE_PREVIEW_PATH_ENV),
+    )?;
     // A Python isolate starts from its stored snapshot, or saves one.
     let snapshot = python_snapshot_slot(config, plugin, plan, &mut jail);
     let mut snapshot_env: Vec<(&str, OsString)> = extra_env.to_vec();

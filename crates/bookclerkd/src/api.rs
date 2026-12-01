@@ -1318,23 +1318,23 @@ pub struct IntegrationScanRequest {
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-/// Request a row count or an exclusive backend copy.
+/// Preview the number of source rows available for migration. Send `dry_run: true`.
 struct DatabaseMigrateRequest {
-    /// Source plugin id. Defaults to the active `[database].plugin` before reload.
+    /// Source database adapter id. Defaults to the active `[database].plugin`.
     #[schema(example = "sqlite")]
     from: Option<String>,
-    /// Destination database plugin id to copy into.
+    /// Destination adapter id to resolve. The preview does not open or validate its database.
     #[schema(example = "postgres")]
     to: String,
     #[serde(default)]
-    /// When true, count rows without writing.
+    /// Set to true to count source rows. A false or omitted value returns HTTP 409.
     #[schema(example = true)]
     dry_run: bool,
-    #[serde(default)]
-    /// When true, overwrite a destination that is not empty.
+    /// Legacy input. The preview ignores this flag.
+    #[serde(default, rename = "force")]
     #[schema(example = false)]
-    force: bool,
-    /// Legacy request to switch after copying. A dry run never switches.
+    _force: bool,
+    /// Legacy input. The preview ignores this flag and keeps the active database.
     #[serde(default, rename = "apply")]
     #[schema(example = false)]
     _apply: bool,
@@ -2498,15 +2498,19 @@ pub async fn start_integration_watchers(state: &AppState) {
 /// settings that determine its target.
 fn same_database_target(
     live: &bookclerk_config::DatabaseConfig,
-    candidate: &bookclerk_config::DatabaseConfig,
+    candidate: &mut Config,
     registry: &DatabaseRegistry,
 ) -> bool {
+    let Some(active) = registry.active() else {
+        return live == &candidate.database;
+    };
+    if !active.accepts_runtime_config(candidate) {
+        return false;
+    }
+    let candidate = &candidate.database;
     if live == candidate {
         return true;
     }
-    let Some(active) = registry.active() else {
-        return false;
-    };
     same_connected_database_target(
         live,
         candidate,
@@ -2571,13 +2575,13 @@ pub(crate) async fn reload_daemon_config_held(state: &AppState) -> anyhow::Resul
         )
     };
 
-    let new_cfg = Config::load(Some(files_dir.clone()), Some(config_path.clone()))?;
+    let mut new_cfg = Config::load(Some(files_dir.clone()), Some(config_path.clone()))?;
     validate_daemon_listen(&new_cfg)?;
     new_cfg.warn_unsupported_options();
 
     if !same_database_target(
         &old_database,
-        &new_cfg.database,
+        &mut new_cfg,
         &*state.database_registry.read().await,
     ) {
         anyhow::bail!(bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY);
@@ -3751,25 +3755,31 @@ fn apply_database_enable_updates(
     Ok(())
 }
 
-/// Stamps PluginKey occupancy for newly enabled plugins, then upgrades unique aliases.
+/// Resolves the database selection to its installed key and returns the requested enables.
+/// Direct selection and enable toggles in one patch must name the same adapter.
 ///
 /// # Errors
 ///
 /// Returns when an enable target cannot be resolved uniquely or occupancy
 /// cannot be written (unmapped output family).
-fn stamp_settings_occupancy(
+fn stamp_settings_occupancy<'a>(
     cfg: &mut Config,
-    discovered: &[bookclerk_plugin_host::DiscoveredPlugin],
+    discovered: &'a [bookclerk_plugin_host::DiscoveredPlugin],
     enabling: &[String],
-) -> Result<(), String> {
+) -> Result<Vec<&'a bookclerk_plugin_host::DiscoveredPlugin>, String> {
+    bookclerk_plugin_host::upgrade_unique_alias_occupancy(cfg, discovered);
+    let mut resolved = Vec::with_capacity(enabling.len());
     for plugin_id in enabling {
         let plugin = bookclerk_plugin_host::resolve_plugin_ref(discovered, plugin_id)
             .map_err(|err| err.to_string())?;
+        if cfg.database.plugin != plugin.plugin_key().canonical() {
+            return Err("conflicting database plugin selections".into());
+        }
         bookclerk_plugin_host::stamp_occupancy_plugin_key(cfg, plugin)
             .map_err(|err| err.to_string())?;
+        resolved.push(plugin);
     }
-    bookclerk_plugin_host::upgrade_unique_alias_occupancy(cfg, discovered);
-    Ok(())
+    Ok(resolved)
 }
 
 /// True for truthy Settings strings (`1`, `true`, `yes`, `on`).
@@ -4698,7 +4708,7 @@ async fn get_settings(
     responses(
         (status = 200, description = "The settings after the change.", body = SettingsResponse),
         (status = 400, description = "A key is unknown or a value is invalid.", body = crate::http_error::ErrorJson),
-        (status = 409, description = "`output.*` keys were sent with a stale `expected_output_revision`, or another write won; the body's `current_revision` is the revision to retry against (`revision_conflict`)."),
+        (status = 409, description = "A stale or concurrent output update returns `revision_conflict` with the `current_revision` to retry. An update that would change the live database returns `migration_requires_exclusivity`. An eligible plugin enable that needs approval returns `consent_required`. An ambiguous plugin selection also returns a conflict."),
         (status = 500, description = "The settings could not be written.", body = crate::http_error::ErrorJson),
     ),
 )]
@@ -4767,62 +4777,6 @@ async fn patch_settings(
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
 
-    let files_dir = {
-        let cfg = state.config.read().await;
-        cfg.paths().files_dir.clone()
-    };
-    let config_path = {
-        let cfg = state.config.read().await;
-        cfg.paths().config_file.clone()
-    };
-    let current_database_plugin = {
-        let cfg = state.config.read().await;
-        cfg.database.plugin.clone()
-    };
-
-    let mut enabling = newly_enabled_plugin_ids(&updates, &editable_plugin_options);
-    // Direct `database.plugin` (and exclusive `database.<id>.enabled`) switches
-    // must not bypass consent — same bar as `bookclerk plugins deploy`.
-    for id in database_backends_requiring_grant(&updates, &current_database_plugin) {
-        if !enabling.iter().any(|e| e.eq_ignore_ascii_case(&id)) {
-            enabling.push(id);
-        }
-    }
-    let discovered = discover_plugins_for_settings(
-        &Config::load(Some(files_dir.clone()), Some(config_path.clone())).map_err(|err| {
-            tracing::error!(error = %err, "failed to load config for consent check");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        })?,
-    )
-    .await;
-    if !enabling.is_empty() {
-        for plugin_id in &enabling {
-            let plugin = match bookclerk_plugin_host::resolve_plugin_ref(&discovered, plugin_id) {
-                Ok(plugin) => plugin,
-                Err(err) => {
-                    let message = err.to_string();
-                    tracing::warn!(%plugin_id, error = %err, "cannot enable plugin");
-                    let status = if message.contains("ambiguous") {
-                        StatusCode::CONFLICT
-                    } else {
-                        StatusCode::BAD_REQUEST
-                    };
-                    return Err(status.into_response());
-                }
-            };
-            if let Err(err) = require_grant(&files_dir, plugin) {
-                let request = consent_request(&plugin.manifest, plugin.plugin_key());
-                let summary = consent_summary(&request);
-                tracing::warn!(%plugin_id, error = %err, "plugin enable blocked pending consent");
-                return Err(consent_required_response(
-                    plugin_id,
-                    err.to_string(),
-                    summary,
-                ));
-            }
-        }
-    }
-
     let mut normalized_pairs = Vec::<(String, String)>::new();
     let mut events_updates = Vec::<(String, String)>::new();
     let mut output_updates = Vec::<(String, String)>::new();
@@ -4874,18 +4828,36 @@ async fn patch_settings(
     if !cache_updates.is_empty() {
         crate::config_authority::commit_cache_settings(&state, &cache_updates).await?;
     }
-    if normalized_pairs.is_empty() && enabling.is_empty() {
+    if !authorities.contains(&SettingsAuthority::File) {
         drop(_reload_guard);
         return get_settings(State(state))
             .await
             .map_err(IntoResponse::into_response);
     }
 
-    let mut cfg = Config::load(Some(files_dir), Some(config_path.clone())).map_err(|err| {
-        tracing::error!(error = %err, "failed to load config for settings update");
-        StatusCode::INTERNAL_SERVER_ERROR.into_response()
-    })?;
+    let (files_dir, config_path, current_database_plugin) = {
+        let live = state.config.read().await;
+        (
+            live.paths().files_dir.clone(),
+            live.paths().config_file.clone(),
+            live.database.plugin.clone(),
+        )
+    };
+    let mut enabling = newly_enabled_plugin_ids(&updates, &editable_plugin_options);
+    // Direct `database.plugin` (and exclusive `database.<id>.enabled`) switches
+    // must not bypass consent — same bar as `bookclerk plugins deploy`.
+    for id in database_backends_requiring_grant(&updates, &current_database_plugin) {
+        if !enabling.iter().any(|e| e.eq_ignore_ascii_case(&id)) {
+            enabling.push(id);
+        }
+    }
+    let mut cfg =
+        Config::load(Some(files_dir.clone()), Some(config_path.clone())).map_err(|err| {
+            tracing::error!(error = %err, "failed to load config for settings update");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        })?;
 
+    let discovered = discover_plugins_for_settings(&cfg).await;
     apply_database_enable_updates(&mut cfg, &updates, &discovered).map_err(|err| {
         tracing::warn!(error = %err, "rejected database settings update");
         StatusCode::BAD_REQUEST.into_response()
@@ -4904,17 +4876,35 @@ async fn patch_settings(
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
 
-    if let Err(err) = stamp_settings_occupancy(&mut cfg, &discovered, &enabling) {
-        tracing::warn!(error = %err, "cannot stamp occupancy for enable");
-        return Err(StatusCode::BAD_REQUEST.into_response());
-    }
-
+    let resolved = stamp_settings_occupancy(&mut cfg, &discovered, &enabling).map_err(|err| {
+        tracing::warn!(error = %err, "cannot resolve enabled database adapter");
+        if err.contains("ambiguous") {
+            StatusCode::CONFLICT.into_response()
+        } else {
+            StatusCode::BAD_REQUEST.into_response()
+        }
+    })?;
     if !same_database_target(
         &state.config.read().await.database,
-        &cfg.database,
+        &mut cfg,
         &*state.database_registry.read().await,
     ) {
         return Err(cutover_conflict());
+    }
+
+    // A grant only authorizes the adapter. Ask for it after confirming that
+    // the running daemon can apply this candidate without switching databases.
+    for (plugin_id, plugin) in enabling.iter().zip(resolved) {
+        if let Err(err) = require_grant(&files_dir, plugin) {
+            let request = consent_request(&plugin.manifest, plugin.plugin_key());
+            let summary = consent_summary(&request);
+            tracing::warn!(%plugin_id, error = %err, "plugin enable blocked pending consent");
+            return Err(consent_required_response(
+                plugin_id,
+                err.to_string(),
+                summary,
+            ));
+        }
     }
 
     cfg.write_toml_file(&config_path).map_err(|err| {
@@ -4963,10 +4953,10 @@ async fn reload_config(
 #[utoipa::path(
     post,
     path = "/api/database/migrate",
-    request_body = DatabaseMigrateRequest,
+    request_body(content = DatabaseMigrateRequest, example = json!({"to": "postgres", "dry_run": true})),
     responses(
-        (status = 200, description = "Source rows were counted for a dry run.", body = ActionResponse, example = json!({"ok": true, "message": "dry-run: would copy 1284 row(s) from `sqlite` to `postgres`", "job_id": ""})),
-        (status = 400, description = "The source or target is invalid.", body = crate::http_error::ErrorJson),
+        (status = 200, description = "The preview counted source rows and resolved the destination adapter id. It did not open or validate the destination database.", body = ActionResponse, example = json!({"ok": true, "message": "Counted 1284 source rows in `sqlite`. The preview did not open or validate the destination database for `postgres`.", "job_id": ""})),
+        (status = 400, description = "The adapter selection is invalid or the source could not be counted.", body = crate::http_error::ErrorJson),
         (status = 409, description = "The adapters cannot exclude every writer through cutover.", body = crate::http_error::ErrorDetail, example = json!({"error": "migration_requires_exclusivity", "detail": bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY})),
     ),
 )]
@@ -4989,7 +4979,7 @@ async fn migrate_database(
         to,
         &bookclerk_library::BackendMigrateOptions {
             dry_run: true,
-            force: body.force,
+            force: false,
         },
     )
     .await
@@ -5000,7 +4990,7 @@ async fn migrate_database(
     Ok(Json(ActionResponse {
         ok: true,
         message: format!(
-            "dry-run: would copy {} row(s) from `{from}` to `{to}`",
+            "Counted {} source rows in `{from}`. The preview did not open or validate the destination database for `{to}`.",
             summary.total_rows()
         ),
         job_id: String::new(),

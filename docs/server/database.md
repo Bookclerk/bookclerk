@@ -212,6 +212,11 @@ BOOKCLERK_DATABASE_POSTGRES_URL_FILE=/run/secrets/postgres_url
 > Prefer `url_file` in production, so the password isn't in
 > `config.toml`.
 
+The daemon keeps using the URL it opened, including for plugin bindings.
+Reload refuses a changed or unreadable URL, even when `url_file` still
+names the same file. Restart the daemon to use a rotated credential. To
+move the library to another database, follow [Switch backends](#switch-backends).
+
 ### How the Postgres guest reaches the server
 
 The guest is native-behind-workerd.
@@ -257,7 +262,10 @@ that would replace the running database connection.
 
 To preview the source row counts, use the CLI or send
 `{"to":"postgres","dry_run":true}` to `POST /api/database/migrate`. A
-preview does not open the destination. Counts can change as writers run.
+preview does not open the destination. On first use, the CLI installs and
+discovers the bundled adapters. It opens an existing SQLite source read-only.
+If the source file or its parent directory is missing, the preview fails
+without creating either one. Counts can change as writers run.
 
 ```sh
 bookclerk config database migrate --from sqlite --to postgres --dry-run
@@ -275,8 +283,14 @@ To move an existing library offline with the portable recovery format:
    `--include-plugin-databases` when the installation has plugin databases.
 3. Prepare `./destination.toml` with the destination adapter and its connection
    settings. Confirm that it points to an empty database distinct from the
-   source. Restore replaces the database it opens. The destination adapter
-   must support atomic unit restore.
+   source. If the archive includes plugin databases, check the location that
+   the destination configuration resolves for each plugin binding. If both
+   sides use SQLite, use separate files directories for `plugin-databases/`.
+   If both use PostgreSQL, use separate clusters because binding database
+   names are derived from the plugin and binding IDs. Every destination
+   must be separate from every source database. Restore replaces the library and
+   each included plugin database at their resolved destination locations.
+   The destination adapter must support atomic unit restore.
 
    ```sh
    bookclerk --config ./destination.toml db restore --from ./cutover.tar.gz

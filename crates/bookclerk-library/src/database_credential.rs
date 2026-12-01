@@ -865,6 +865,9 @@ pub fn d1_api_token_configured(files_dir: &Path) -> bool {
 /// joined shared branch keeps its library's). A stored URL is registered for
 /// log redaction.
 ///
+/// A runtime config carries the URL already used by the verified adapter.
+/// Reopening a binding or sharing the library then uses those same bytes.
+///
 /// # Arguments
 ///
 /// * `config` - the loaded configuration.
@@ -880,7 +883,7 @@ pub fn resolve_postgres_url(config: &bookclerk_config::Config) -> Result<Zeroizi
             .url
             .as_deref()
             .is_some_and(|url| !url.trim().is_empty());
-    if configured || !postgres.stored_credential {
+    if config.connected_postgres_url.is_some() || configured || !postgres.stored_credential {
         return bookclerk_config::resolve_postgres_url(config)
             .map(Zeroizing::new)
             .map_err(|err| LibraryError::Invalid(err.to_string()));

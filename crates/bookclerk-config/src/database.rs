@@ -279,6 +279,29 @@ impl Default for DatabasePostgresConfig {
     }
 }
 
+/// The PostgreSQL URL a verified running adapter was opened with. Its
+/// last in-memory copy is zeroized and its debug representation is redacted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConnectedPostgresUrl(std::sync::Arc<zeroize::Zeroizing<String>>);
+
+impl ConnectedPostgresUrl {
+    /// Retains the already-resolved URL for this adapter and its bindings.
+    pub fn new(url: zeroize::Zeroizing<String>) -> Self {
+        Self(std::sync::Arc::new(url))
+    }
+
+    /// The exact URL to pass to a trusted PostgreSQL adapter.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Debug for ConnectedPostgresUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 /// Resolve the D1 API token from the environment (host-mediated secret).
 ///
 /// Uses `BOOKCLERK_D1_API_TOKEN`, falling back to `CLOUDFLARE_API_TOKEN`.
@@ -308,12 +331,16 @@ pub fn resolve_d1_api_token() -> Result<String> {
 
 /// Resolve the Postgres connection URL from config (env already applied).
 ///
-/// `url_file` takes precedence over `url`.
+/// A running verified adapter uses its pinned connection URL. For freshly
+/// loaded settings, `url_file` takes precedence over `url`.
 ///
 /// # Errors
 ///
 /// Returns an error when the operation fails.
 pub fn resolve_postgres_url(config: &crate::Config) -> Result<String> {
+    if let Some(url) = &config.connected_postgres_url {
+        return Ok(url.as_str().to_owned());
+    }
     if let Some(path) = &config.database.postgres.url_file {
         let raw = std::fs::read_to_string(path).map_err(|e| {
             ConfigError::Invalid(format!("reading postgres url_file {}: {e}", path.display()))
@@ -433,6 +460,31 @@ mod tests {
         };
         db.postgres.url = Some("postgres://user:pass@localhost/db".into());
         assert!(db.validate().is_ok());
+    }
+
+    #[test]
+    fn a_runtime_postgres_url_survives_same_path_replacement_without_serialization() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("url");
+        let original = "postgres://original:private-a@localhost/a";
+        let replacement = "postgres://replacement:private-b@localhost/b";
+        std::fs::write(&file, original).unwrap();
+        let mut disk = crate::Config::default();
+        disk.database.postgres.url_file = Some(file.clone());
+        let mut live = disk.clone();
+        live.connected_postgres_url = Some(ConnectedPostgresUrl::new(zeroize::Zeroizing::new(
+            resolve_postgres_url(&disk).unwrap(),
+        )));
+        std::fs::write(&file, replacement).unwrap();
+        assert!(resolve_postgres_url(&live).unwrap() == original);
+        assert!(resolve_postgres_url(&disk).unwrap() == replacement);
+        let serialized = toml::to_string(&live).unwrap();
+        for rendered in [&serialized, &format!("{live:?}")] {
+            assert!(!rendered.contains("private-a") && !rendered.contains("private-b"));
+        }
+        let fresh: crate::Config = toml::from_str(&serialized).unwrap();
+        assert!(fresh.connected_postgres_url.is_none());
+        assert!(resolve_postgres_url(&fresh).unwrap() == replacement);
     }
 
     #[test]

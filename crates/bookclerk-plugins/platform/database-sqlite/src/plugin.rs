@@ -133,6 +133,13 @@ async fn open_binding_connection(open: &BindingOpen) -> Result<DatabaseConnectio
 }
 
 async fn connect_from_bindings(values: &BindingValues) -> Result<()> {
+    if let Some(path) = std::env::var_os(bookclerk_plugin_abi::SQLITE_PREVIEW_PATH_ENV) {
+        let db = crate::sqlite::open_preview(std::path::Path::new(&path))
+            .await
+            .map_err(|e| PluginError::internal(e.to_string()))?;
+        set_connection(db).await;
+        return Ok(());
+    }
     let path = std::env::var("BOOKCLERK_SQLITE_PATH")
         .ok()
         .filter(|s| !s.is_empty())
