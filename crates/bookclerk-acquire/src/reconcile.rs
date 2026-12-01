@@ -28,6 +28,8 @@ pub struct StorageIndex {
     all_keys: HashMap<String, ()>,
     /// Durable scan generation in `storage_scan_rows`, when one was built.
     scan_id: Option<String>,
+    /// Holding or store identity for an acquire restricted to exact key probes.
+    named_title: Option<String>,
 }
 
 impl StorageIndex {
@@ -44,6 +46,21 @@ impl StorageIndex {
     pub async fn from_storage(storage: &dyn StorageBackend) -> Result<Self> {
         let _ = storage.instance_id();
         Ok(Self::default())
+    }
+
+    /// Restricts matching to this title's recorded and planned keys. A miss
+    /// never enumerates unrelated objects, even with multiple destinations.
+    #[must_use]
+    pub(crate) fn for_title(title: &str) -> Self {
+        Self {
+            named_title: Some(title.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// The holding or store identity that bounds this index's lookups.
+    pub(crate) fn named_title(&self) -> Option<&str> {
+        self.named_title.as_deref()
     }
 
     /// Overlay plus a durable scan id.
@@ -444,6 +461,9 @@ async fn best_identity(
     if let Some(scan_id) = index.scan_id() {
         return first_live_scan_identity(storage, library, scan_id, id).await;
     }
+    if index.named_title().is_some() {
+        return Ok(None);
+    }
     stream_identity(storage, id).await
 }
 
@@ -625,6 +645,9 @@ async fn find_pattern(
     }
     if let Some(scan_id) = index.scan_id() {
         return find_pattern_in_scan(storage, library, scan_id, pattern).await;
+    }
+    if index.named_title().is_some() {
+        return Ok(None);
     }
     find_pattern_remote(storage, pattern).await
 }
@@ -1450,6 +1473,120 @@ mod reconcile_integration {
         assert_eq!(found.as_deref(), Some("live.mp3"));
     }
 
+    /// Counts actual SQL executions on the SQLite proxy during one measured lookup.
+    #[derive(Clone, Default)]
+    struct StatementCount(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementCount {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _: &tracing::span::Id,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let meta = attrs.metadata();
+            if meta.target() == "sea_orm::driver::proxy"
+                && matches!(meta.name(), "execute" | "query_all" | "query_one")
+            {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_named_acquire_does_fixed_work_as_the_store_grows() {
+        use std::sync::atomic::Ordering;
+        use tracing::instrument::WithSubscriber;
+        use tracing_subscriber::prelude::*;
+        let root = tempdir().unwrap();
+        let store = CountLists {
+            inner: LocalFsBackend::new(root.path().to_owned()).unwrap(),
+            lists: Default::default(),
+            heads: Default::default(),
+        };
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        library
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let id = "B00EXAMPLE1";
+        library
+            .upsert_book(&NewBook::minimal(id, "acct", "us", "Book"))
+            .await
+            .unwrap();
+        let title = library
+            .acquire_title("audible", "acct", "us", id)
+            .await
+            .unwrap()
+            .unwrap();
+        let req = request_from_title(&title, &Default::default());
+        let id_local = bookclerk_config::DestinationId::new("local").unwrap();
+        let deployed = crate::AcquireDestinations {
+            items: vec![crate::AcquireDestination {
+                id: id_local.clone(),
+                backend: store.clone_box(),
+                options: Default::default(),
+                filter: Default::default(),
+            }],
+            primary: id_local,
+            multi_destination: bookclerk_config::MultiDestinationMode::SyncMissing,
+        };
+
+        let mut counts = Vec::new();
+        for batch in 0..2 {
+            // Empty audio objects suffice: none should even get a HEAD.
+            for n in 0..64 {
+                std::fs::write(root.path().join(format!("unrelated-{batch}-{n}.m4b")), []).unwrap();
+                library
+                    .upsert_book(&NewBook::minimal(
+                        &format!("B0{batch}{n:07}"),
+                        "acct",
+                        "us",
+                        &format!("Unrelated {batch}-{n}"),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            let statements = StatementCount::default();
+            store.heads.store(0, Ordering::Relaxed);
+            async {
+                let (destinations, offline) = deployed
+                    .reachable_for_title(&library, &title)
+                    .await
+                    .unwrap();
+                assert!(offline.is_empty());
+                assert_eq!(destinations.len(), 1);
+                let index = crate::prepare_acquire_index(
+                    &library,
+                    &store,
+                    Some(id),
+                    Default::default(),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(index.scan_id().is_none());
+                assert!(find_existing_for_request(&index, &store, &library, &req)
+                    .await
+                    .unwrap()
+                    .is_none());
+            }
+            .with_subscriber(tracing_subscriber::registry().with(statements.clone()))
+            .await;
+            assert_eq!(store.lists.load(Ordering::Relaxed), 0);
+            counts.push((
+                store.heads.load(Ordering::Relaxed),
+                statements.0.load(Ordering::Relaxed),
+            ));
+        }
+        assert!(counts[0].0 > 0, "exact planned keys were probed");
+        assert!(counts[0].1 > 0, "SQL queries were counted");
+        assert_eq!(counts[0], counts[1]);
+    }
+
     #[tokio::test]
     async fn wildcard_lookups_reuse_the_durable_inventory() {
         let dir = tempdir().unwrap();
@@ -1486,6 +1623,7 @@ mod reconcile_integration {
         let backend = CountLists {
             inner,
             lists: std::sync::Arc::clone(&lists),
+            heads: Default::default(),
         };
         library
             .storage_scan_register("scan-wild", "inst", None)
@@ -1522,6 +1660,7 @@ mod reconcile_integration {
 struct CountLists {
     inner: LocalFsBackend,
     lists: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    heads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[cfg(test)]
@@ -1534,6 +1673,7 @@ impl StorageBackend for CountLists {
         Box::new(Self {
             inner: self.inner.clone(),
             lists: std::sync::Arc::clone(&self.lists),
+            heads: std::sync::Arc::clone(&self.heads),
         })
     }
     async fn put(&self, key: &str, data: Bytes, meta: ObjectMeta) -> bookclerk_storage::Result<()> {
@@ -1543,6 +1683,8 @@ impl StorageBackend for CountLists {
         self.inner.get(key).await
     }
     async fn exists(&self, key: &str) -> bookclerk_storage::Result<bool> {
+        self.heads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.exists(key).await
     }
     async fn list(
@@ -1553,6 +1695,8 @@ impl StorageBackend for CountLists {
         self.inner.list(prefix).await
     }
     async fn probe(&self, key: &str) -> bookclerk_storage::Result<bookclerk_storage::ObjectProbe> {
+        self.heads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.probe(key).await
     }
     async fn copy(&self, from: &str, to: &str) -> bookclerk_storage::Result<()> {

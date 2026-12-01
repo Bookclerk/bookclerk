@@ -1178,10 +1178,17 @@ pub async fn run_acquire(
         &*state.destinations.read().await,
         &std::collections::BTreeMap::new(),
     )?;
-    // A destination that cannot be listed now sits this run out: the
-    // titles go to the ones that answer, and its missing copies are
-    // written by a later run once it is back.
-    let (mut destinations, unreachable) = deployed.reachable().await?;
+    // Local listing can build an entire inventory even with a page limit
+    // of one. For a named job, probe an exact key instead.
+    let (mut destinations, unreachable) = if let Some(id) = title {
+        let titles = library.acquire_titles_named(account, id).await?;
+        let Some(first) = titles.first() else {
+            return Ok("nothing to acquire".into());
+        };
+        deployed.reachable_for_title(&library, first).await?
+    } else {
+        deployed.reachable().await?
+    };
     for (id, error) in &unreachable {
         tracing::warn!(destination = %id, %error, "run_acquire: destination unreachable, left out of this run");
     }
@@ -1203,19 +1210,12 @@ pub async fn run_acquire(
     // A checkpoint is bound to the listing it was written for: a run whose
     // reachable destinations differ from the run that wrote it scans
     // afresh.
-    let mut index = bookclerk_acquire::scan_storage(
+    // A named acquire checks recorded and planned keys of its own holdings.
+    // Layout repair needs a full inventory and belongs to unrestricted runs.
+    let mut index = bookclerk_acquire::prepare_acquire_index(
         &library,
         storage.as_ref(),
-        ctx.map(|c| &c.fence),
-        ctx.and_then(|c| c.checkpoint.as_ref()),
-        true,
-    )
-    .await?;
-    // With a destination left out, a title missing from the listing may
-    // simply be there: nothing is cleared or moved.
-    let _ = bookclerk_acquire::match_storage_using_index(
-        &library,
-        storage.as_ref(),
+        title,
         MatchStorageOptions {
             account: account.map(str::to_string),
             clear_missing: !partial,
@@ -1223,7 +1223,8 @@ pub async fn run_acquire(
             download: options.clone(),
             ..Default::default()
         },
-        &index,
+        ctx.map(|c| &c.fence),
+        ctx.and_then(|c| c.checkpoint.as_ref()),
     )
     .await?;
 

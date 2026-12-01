@@ -1701,13 +1701,12 @@ async fn plan_existing_destinations(
         // A destination that cannot be listed now is unavailable: it is
         // treated as lacking the title, so the write to it fails on its own
         // and is retried, rather than failing the whole acquire here.
-        let found = match StorageIndex::from_storage(dest.backend.as_ref()).await {
-            Ok(dest_index) => {
-                find_existing_for_request(&dest_index, dest.backend.as_ref(), library, &dest_req)
-                    .await
-            }
-            Err(err) => Err(err),
-        };
+        let empty = StorageIndex::default();
+        let lookup = index
+            .filter(|index| index.named_title().is_some())
+            .unwrap_or(&empty);
+        let found =
+            find_existing_for_request(lookup, dest.backend.as_ref(), library, &dest_req).await;
         let found = match found {
             Ok(found) => found,
             Err(err) => {

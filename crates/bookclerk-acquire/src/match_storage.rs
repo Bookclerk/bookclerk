@@ -129,6 +129,31 @@ pub async fn match_storage_to_library(
     Ok(summary)
 }
 
+/// Prepares the storage index used throughout an acquire. A named acquire
+/// matches just its holdings against recorded keys; unrestricted jobs maintain
+/// the full library inventory and can relocate misplaced files.
+///
+/// # Errors
+///
+/// Propagates storage, database and checkpoint errors before acquisition starts.
+pub async fn prepare_acquire_index(
+    library: &LibraryStore,
+    storage: &dyn StorageBackend,
+    title: Option<&str>,
+    mut options: MatchStorageOptions,
+    fence: Option<&bookclerk_library::JobFence>,
+    prior: Option<&bookclerk_plugin_abi::JobCheckpoint>,
+) -> Result<crate::StorageIndex> {
+    let index = if let Some(title) = title {
+        options.fix_layout = false;
+        crate::StorageIndex::for_title(title)
+    } else {
+        crate::scan_storage(library, storage, fence, prior, true).await?
+    };
+    match_storage_using_index(library, storage, options, &index).await?;
+    Ok(index)
+}
+
 /// Match library rows against an existing scan index.
 ///
 /// Does not delete the generation. The caller finishes it when the job completes.
@@ -151,9 +176,18 @@ pub async fn match_storage_using_index(
     let mut walk = TitleWalk::default();
     let mut after = None;
     loop {
-        let page = library
-            .acquire_titles_page(options.account.as_deref(), after.as_deref(), 64)
-            .await?;
+        let account = options.account.as_deref();
+        let page = match index.named_title() {
+            Some(title) => bookclerk_library::AcquireTitlePage {
+                titles: library.acquire_titles_named(account, title).await?,
+                next: None,
+            },
+            None => {
+                library
+                    .acquire_titles_page(account, after.as_deref(), 64)
+                    .await?
+            }
+        };
         for title in &page.titles {
             if !filter.is_empty() {
                 let ids = title_identity_tokens(title);
