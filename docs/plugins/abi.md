@@ -2293,7 +2293,7 @@ instead.
 | --- | --- | --- |
 | `storage.move` | `move(from, to, options)` | Moves one object. |
 | `storage.moveMany` | `moveMany(request)` | Moves explicit pairs, or one page of every object under a prefix. |
-| `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. An already removed version may succeed. An empty identity is invalid. |
+| `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. Return `conflict` and retain the source if deleting it could expose an older object under the same key. An already removed version may succeed. An empty identity is invalid. |
 | `storage.deleteMany` | `deleteMany(keys)` | Removes up to `maxBatchKeys` (256) objects. |
 | `storage.headMany` | `headMany(keys)` | Probes up to `maxBatchKeys` objects. |
 | `storage.translateKeys` | `translateKeys(keys)` | Turns up to `maxBatchKeys` host keys into the keys it stores ([Translating keys](#translating-keys)). |

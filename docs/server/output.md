@@ -488,7 +488,9 @@ It works like the other object stores, with these differences:
   the bucket (and is billed) until a later delete of that name or a
   lifecycle rule removes it.
 - **Deleting versions.** B2 keeps old versions of a file. Drop folder
-  cleanup removes only the listed file version. An ordinary destination
+  cleanup removes only the listed file version. If an older upload, copy,
+  or unfinished large file could surface, cleanup keeps the listed file
+  and its history. An ordinary destination
   delete removes all of the file's versions, oldest
   first, so none stay billed behind a hide marker and a delete that stops
   part way never brings back an older version. A name with more than

@@ -126,6 +126,19 @@ test("a staged write commits through the storage entrypoint", async () => {
   assert.deepEqual(keys, ["book/a.m4b"]);
 });
 
+test("a conditioned drop-folder move reports that the ingested source was kept above older bytes", async () => {
+  const dest = destinationFrom(env(), b2.fetch);
+  const older = b2.put(`${prefix}drop`, bytes("first"));
+  const listed = b2.put(`${prefix}drop`, bytes("second"));
+  await assert.rejects(
+    dest.move("drop", "_imported/drop", { ifSourceMatch: listed.fileId, noOverwrite: true }),
+    (err: unknown) => err instanceof PluginError && err.code === "conflict",
+  );
+  assert.equal(await new Response((await dest.get("_imported/drop")).body).text(), "second");
+  assert.deepEqual(b2.files.get(`${prefix}drop`), [listed, older]);
+  assert.equal((await dest.head("drop"))?.etag, listed.fileId);
+});
+
 test("the storage entrypoint delegates every call to the destination", async (t) => {
   // The entrypoint sends with the isolate's own `fetch`; point it at the fake.
   t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => b2.fetch(input, init));

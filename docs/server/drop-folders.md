@@ -44,7 +44,10 @@ destination: acquired books are not written into it.
 Bucket drop folders move or delete files only when their plugin can remove
 the listed identity at the provider. The B2 plugin uses the immutable
 B2 file version ID. A newer upload to the same key stays in the bucket.
-B2 can expose an older version when the latest version is removed.
+If an older upload, copy, or unfinished large file exists under that key,
+B2 cleanup keeps the listed version too. Removing it could make older
+content visible to the drop folder again. Bookclerk records the cleanup
+failure and skips the retained item until its signature changes.
 A move reads the listed version and verifies the copy before removing the
 source. A file with no usable identity stays in place.
 
