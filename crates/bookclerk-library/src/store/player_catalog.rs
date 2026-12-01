@@ -116,6 +116,16 @@ impl LibraryStore {
         text: &str,
         limit: u64,
     ) -> Result<Vec<FacetValue>> {
+        /// Named columns of one matching facet group on a database proxy.
+        #[derive(sea_orm::FromQueryResult)]
+        struct Group {
+            /// Normalized filter key.
+            key: String,
+            /// Display spelling.
+            value: String,
+            /// Number of visible works with this key.
+            works: i64,
+        }
         use library_work_facets::Column as F;
         self.ensure_scope_keys(query.scope.as_ref()).await?;
         let visible = filtered_rows(query)
@@ -139,7 +149,7 @@ impl LibraryStore {
             |offset, size| {
                 let page = matches.clone().offset(offset).limit(size);
                 async move {
-                    page.into_tuple::<(String, String, i64)>()
+                    page.into_model::<Group>()
                         .all(self.db())
                         .await
                         .map_err(LibraryError::Orm)
@@ -149,10 +159,10 @@ impl LibraryStore {
         .await?;
         Ok(values
             .into_iter()
-            .map(|(key, value, works)| FacetValue {
-                key,
-                value,
-                works: u64::try_from(works).unwrap_or(0),
+            .map(|group| FacetValue {
+                key: group.key,
+                value: group.value,
+                works: u64::try_from(group.works).unwrap_or(0),
             })
             .collect())
     }
@@ -168,10 +178,26 @@ impl LibraryStore {
         &self,
         query: &WorkPageQuery,
     ) -> Result<PlayerCatalogTotals> {
+        /// Aggregate columns of the visible works query.
+        #[derive(Default, sea_orm::FromQueryResult)]
+        struct Items {
+            /// Visible works.
+            items: i64,
+            /// Their representative editions' runtime.
+            minutes: i64,
+        }
+        /// Aggregate columns of the visible facet query.
+        #[derive(Default, sea_orm::FromQueryResult)]
+        struct Facets {
+            /// Number of distinct authors.
+            authors: i64,
+            /// Number of distinct genres.
+            genres: i64,
+        }
         use library_work_facets::Column as F;
         use library_work_rows::Column as W;
         self.ensure_scope_keys(query.scope.as_ref()).await?;
-        let (items, minutes) = filtered_rows(query)
+        let Items { items, minutes } = filtered_rows(query)
             .select_only()
             .column_as(W::WorkId.count(), "items")
             .column_as(Expr::cust(
@@ -181,12 +207,12 @@ impl LibraryStore {
                  WHERE x.work_id = library_work_rows.work_id AND e.media_kind = 'audio' AND a.status = 'acquired' \
                  ORDER BY a.updated_at DESC, e.id DESC LIMIT 1)), 0) AS BIGINT)"
             ), "minutes")
-            .into_tuple::<(i64, i64)>()
+            .into_model::<Items>()
             .one(self.db())
             .await
             .map_err(LibraryError::Orm)?
             .unwrap_or_default();
-        let (authors, genres) = library_work_facets::Entity::find()
+        let Facets { authors, genres } = library_work_facets::Entity::find()
             .select_only()
             .column_as(
                 Expr::cust("COUNT(DISTINCT CASE WHEN facet = 'author' THEN key END)"),
@@ -205,7 +231,7 @@ impl LibraryStore {
                 ),
             )
             .filter(F::Facet.is_in([WorkFacet::Author.as_str(), WorkFacet::Genre.as_str()]))
-            .into_tuple::<(i64, i64)>()
+            .into_model::<Facets>()
             .one(self.db())
             .await
             .map_err(LibraryError::Orm)?
