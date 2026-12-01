@@ -2365,6 +2365,9 @@ mod tests {
         drop(backend);
 
         let resumed = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
+        // A regular inventory walk can start while the move is paused.
+        let listing = resumed.list_page("a/", None, 1).await.unwrap();
+        assert_eq!(listing.objects[0].key, "a/two");
         let stale = resumed.list_page("a/", Some(&cursor), 1).await.unwrap_err();
         assert!(matches!(stale, StorageError::InvalidCursor(_)));
         let last = resumed

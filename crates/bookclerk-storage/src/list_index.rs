@@ -78,7 +78,7 @@ fn note_chunk(len: usize) {
 pub(crate) enum CursorSource {
     /// A listing also checks that the indexed key still names a file.
     LiveObject,
-    /// A prefix move removes the source file before returning its cursor.
+    /// A move keeps its source inventory stable while ordinary listings refresh.
     MoveSnapshot,
 }
 
@@ -91,7 +91,19 @@ pub(crate) fn list_page_indexed(
     limit: usize,
     cursor_source: CursorSource,
 ) -> Result<ListPage> {
-    let path = index_path(root, storage_prefix, list_prefix);
+    let listing = index_path(root, storage_prefix, list_prefix);
+    let path = match cursor_source {
+        CursorSource::LiveObject => listing,
+        CursorSource::MoveSnapshot => {
+            let snapshot = listing.with_extension("move.idx");
+            // Moves begun by an older daemon used the ordinary listing index.
+            if cursor.is_some() && !snapshot.is_file() {
+                listing
+            } else {
+                snapshot
+            }
+        }
+    };
     if cursor.is_none() {
         rebuild_index(root, storage_prefix, list_prefix, &path)?;
     } else if !path.is_file() {
