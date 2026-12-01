@@ -1066,7 +1066,7 @@ struct StoreAnswer {
 }
 
 /// One store’s fixed share of a durable fetch.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct CallAllowance<'a> {
     /// Id of the original, unpinned subject job.
     fetch_id: &'a str,

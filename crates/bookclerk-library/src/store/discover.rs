@@ -351,8 +351,8 @@ impl LibraryStore {
     ) -> Result<bool> {
         let statement = batch::exec(
             "INSERT OR IGNORE INTO discover_call_slots (fetch_id, store_id, slot, request_key) \
-             SELECT ?, ?, COUNT(*), ? FROM discover_call_slots WHERE fetch_id = ? AND store_id = ? \
-             HAVING COUNT(*) < ?",
+             SELECT ?, ?, slots.used, ? FROM (SELECT COUNT(*) AS used FROM discover_call_slots \
+             WHERE fetch_id = ? AND store_id = ?) AS slots WHERE slots.used < ?",
             vec![
                 batch::text(fetch_id),
                 batch::text(store_id),
