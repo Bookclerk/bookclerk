@@ -113,7 +113,7 @@ runs:
         use() {
           has_debs "$1" || return 1
           if [ -z "$IMAGE" ]; then
-            sudo bash "$INSTALL_DEBS" "$1"
+            sudo bash "$INSTALL_DEBS" "$1" "${pkgs[@]}"
           fi
         }
         apt_opts=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)

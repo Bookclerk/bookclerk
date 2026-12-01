@@ -1500,8 +1500,11 @@ jobs:
       - name: Install capnproto and the webview's development files
         uses: ./.github/actions/apt-debs
         with:
+          # The same set as desktop-packages.yml (libfuse2 is for its
+          # AppImage), so the nightly packages build on main seeds this
+          # job's cache: main's build-only push skips this job.
           name: desktop
-          packages: capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev
+          packages: capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev libfuse2
 
       - name: Desktop window clippy
         run: python scripts/ci-exec.py run desktop

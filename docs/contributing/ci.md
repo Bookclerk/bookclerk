@@ -798,7 +798,10 @@ calls `apt-get install` itself. The action:
 [`scripts/ci/install-debs.sh`](../../scripts/ci/install-debs.sh). It skips
 packages the system already has at the same or a newer version, then runs
 apt with no package sources at all, so apt can only take the local files
-and stops before changing anything when a dependency is missing.
+and stops before changing anything when a dependency is missing. The files
+are only what the fetching system lacked, so it also checks that every
+requested package ends up installed; a set cached before a runner image
+dropped one of them falls back to apt instead of passing.
 
 Only `main` saves, so a pull request can't plant packages that another run
 installs. The package sets:
@@ -806,7 +809,7 @@ installs. The package sets:
 | Set | Where | Packages |
 | --- | --- | --- |
 | `capnproto` | Every Linux job that needs only the Cap'n Proto compiler, through [`.github/actions/install-capnproto`](../../.github/actions/install-capnproto/action.yml) | `capnproto` |
-| `desktop`, `desktop-packages` | The [desktop job](#desktop-job) and the desktop packages' Linux leg | `capnproto` and the WebKitGTK development files |
+| `desktop` | The [desktop job](#desktop-job) and the desktop packages' Linux leg (whose nightly run on `main` seeds it, since `main`'s build-only push skips the desktop job) | `capnproto`, the WebKitGTK development files and `libfuse2` |
 | `envelope` | The [small-VPS envelope](#small-vps-envelope)'s `ubuntu` container | The list in `scripts/bench/envelope-container.sh` |
 | `cflite` | Every ClusterFuzzLite image build, through [`.github/actions/cflite-apt-debs`](../../.github/actions/cflite-apt-debs/action.yml) | `.clusterfuzzlite/apt-packages` |
 

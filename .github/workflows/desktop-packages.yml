@@ -95,7 +95,9 @@ jobs:
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-debs
         with:
-          name: desktop-packages
+          # The same set as the desktop job in ci.yml, which shares this
+          # cache: this nightly build on main is what seeds it.
+          name: desktop
           packages: capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev libfuse2
 
       - name: Install capnproto (macOS)

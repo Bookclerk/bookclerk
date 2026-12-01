@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install a directory of .deb files without reaching any apt mirror.
 #
-#   scripts/ci/install-debs.sh <dir>
+#   scripts/ci/install-debs.sh <dir> [package...]
 #
 # The directory holds a package set `apt-get install --download-only` fetched
 # for this system: the packages asked for and every dependency the system did
@@ -18,14 +18,38 @@
 #    what is installed and fails before changing anything when a dependency
 #    is missing, instead of leaving `dpkg -i`'s half-configured packages.
 #
-# Exits 0 with the packages installed, or non-zero with nothing changed, so a
-# caller can fall back to the mirrors. Run it as root (or with sudo).
+# The files are only what that system lacked, so a set cached on one runner
+# image can miss a package a later image no longer ships. Name the packages
+# asked for after the directory and the script fails unless every one of them
+# is installed at the end.
+#
+# Exits 0 with the packages installed, or non-zero (with nothing changed when
+# apt refused the files), so a caller can fall back to the mirrors. Run it as
+# root (or with sudo).
 # See docs/contributing/ci.md#apt-packages-in-ci.
 
 set -euo pipefail
 shopt -s nullglob
 
-dir="${1:?usage: install-debs.sh <dir>}"
+dir="${1:?usage: install-debs.sh <dir> [package...]}"
+shift
+required=("$@")
+
+# Fails unless every package named after the directory is installed.
+check_required() {
+  local package missing=()
+  for package in ${required[@]+"${required[@]}"}; do
+    case "$(dpkg-query -W -f '${db:Status-Abbrev}' "$package" 2>/dev/null || true)" in
+      "ii "*) ;;
+      *) missing+=("$package") ;;
+    esac
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    echo "install-debs: ${dir} does not provide ${missing[*]}" >&2
+    return 1
+  fi
+}
+
 debs=("$dir"/*.deb)
 if [ "${#debs[@]}" -eq 0 ]; then
   echo "install-debs: no .deb files in ${dir}" >&2
@@ -60,6 +84,7 @@ done
 
 if [ "$wanted" -eq 0 ]; then
   echo "install-debs: every package in ${dir} is already installed"
+  check_required
   exit 0
 fi
 
@@ -71,3 +96,4 @@ apt-get install -y --no-install-recommends \
   -o Dir::Cache::pkgcache= \
   -o Dir::Cache::srcpkgcache= \
   "$work"/debs/*.deb
+check_required

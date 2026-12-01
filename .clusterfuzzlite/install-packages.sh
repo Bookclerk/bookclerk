@@ -7,10 +7,10 @@
 # See docs/contributing/ci.md#apt-packages-in-ci.
 
 here="$(cd "$(dirname "$0")" && pwd)"
-if ls "$here"/debs/*.deb >/dev/null 2>&1 && bash "$here/install-debs.sh" "$here/debs"; then
+mapfile -t packages < <(grep -v '^#' "$here/apt-packages" | grep -v '^$')
+if ls "$here"/debs/*.deb >/dev/null 2>&1 && bash "$here/install-debs.sh" "$here/debs" "${packages[@]}"; then
   exit 0
 fi
-mapfile -t packages < <(grep -v '^#' "$here/apt-packages" | grep -v '^$')
 # The workflow fetched nothing because the base image already has them all.
 missing=0
 for package in "${packages[@]}"; do

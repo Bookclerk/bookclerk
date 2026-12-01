@@ -13,7 +13,7 @@ read -ra packages <<<"${ENVELOPE_PACKAGES:?envelope-container.sh sets ENVELOPE_P
 # reaching Ubuntu's archive; fall back to apt when there are none or they no
 # longer fit the image (docs/contributing/ci.md#apt-packages-in-ci).
 if ! { [[ -n "${ENVELOPE_DEBS:-}" ]] && compgen -G "${ENVELOPE_DEBS}/*.deb" >/dev/null \
-  && bash "${ROOT}/scripts/ci/install-debs.sh" "${ENVELOPE_DEBS}"; }; then
+  && bash "${ROOT}/scripts/ci/install-debs.sh" "${ENVELOPE_DEBS}" "${packages[@]}"; }; then
   apt-get update
   apt-get install -y --no-install-recommends "${packages[@]}"
   rm -rf /var/lib/apt/lists/*
