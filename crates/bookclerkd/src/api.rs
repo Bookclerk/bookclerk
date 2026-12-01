@@ -2515,6 +2515,7 @@ fn same_database_target(
     )
 }
 
+/// Compares the settings consumed by the connected adapter, allowing its verified key as an alias upgrade.
 fn same_connected_database_target(
     live: &bookclerk_config::DatabaseConfig,
     candidate: &bookclerk_config::DatabaseConfig,
