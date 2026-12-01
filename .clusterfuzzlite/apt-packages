@@ -1,0 +1,10 @@
+# Packages the ClusterFuzzLite image installs with apt, one per line, through
+# install-packages.sh (docs/contributing/ci.md#apt-packages-in-ci).
+# bookclerk-plugin-abi compiles plugin.capnp in its build script;
+# bookclerk-libav's build script downloads (curl) and unpacks (xz) the pinned
+# FFmpeg release and builds it with make; build.sh zips the seed corpora.
+capnproto
+zip
+curl
+xz-utils
+make
