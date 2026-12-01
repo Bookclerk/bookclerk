@@ -525,60 +525,109 @@ const MAX_PAGE_HEIGHT = 16_384;
 /** Most times the viewport is grown before the page counts as unrolled. */
 const MAX_GROWS = 6;
 
+/** Data attribute that names a scrolling area between measurements. */
+const AREA_ATTR = "data-visual-area";
+
+/** One scrolling area: how tall it shows and how much it hides, in CSS pixels. */
+type Area = {
+  /** Its client height. */
+  shown: number;
+  /** How far its content runs past what it shows. */
+  hidden: number;
+};
+
 /**
- * How far the page's tallest scrolling area runs past what it shows, in CSS
- * pixels. Only areas at least half the viewport tall count: they are the
- * page's own scrolling, which grows with the screen, not a list with a
- * fixed height inside it.
+ * Measures every area of the page that scrolls vertically and hides
+ * something, the document included (key "document").
  *
  * @param page - The browser page.
- * @returns The hidden height; 0 when the page shows everything.
+ * @returns Each area by a key that stays the same between measurements.
  */
-async function hiddenHeight(page: Page): Promise<number> {
-  return page.evaluate(() => {
+async function scrollAreas(page: Page): Promise<Record<string, Area>> {
+  return page.evaluate((attr) => {
+    const areas: Record<string, Area> = {};
     const root = document.scrollingElement ?? document.documentElement;
-    let hidden = root.scrollHeight - root.clientHeight;
+    areas.document = { shown: root.clientHeight, hidden: root.scrollHeight - root.clientHeight };
+    let next = document.querySelectorAll(`[${attr}]`).length;
     for (const el of document.querySelectorAll<HTMLElement>("*")) {
       const { overflowY } = getComputedStyle(el);
       if (overflowY !== "auto" && overflowY !== "scroll") continue;
-      if (el.clientHeight < window.innerHeight / 2) continue;
-      hidden = Math.max(hidden, el.scrollHeight - el.clientHeight);
+      const hidden = el.scrollHeight - el.clientHeight;
+      if (hidden <= 0 && !el.hasAttribute(attr)) continue;
+      if (!el.hasAttribute(attr)) el.setAttribute(attr, String(next++));
+      areas[el.getAttribute(attr) ?? ""] = { shown: el.clientHeight, hidden };
     }
-    return Math.max(0, Math.ceil(hidden));
-  });
+    return areas;
+  }, AREA_ATTR);
 }
 
 /**
- * Grows the viewport until the page's own scrolling area shows all of its
+ * The most any of `keys` hides, or any area when `keys` is undefined.
+ *
+ * @param areas - From `scrollAreas`.
+ * @param keys - The areas that count.
+ * @returns The hidden height; 0 when they show everything.
+ */
+function mostHidden(areas: Record<string, Area>, keys?: Set<string>): number {
+  let most = 0;
+  for (const [key, area] of Object.entries(areas)) {
+    if (!keys || keys.has(key)) most = Math.max(most, Math.ceil(area.hidden));
+  }
+  return most;
+}
+
+/**
+ * Grows the viewport until the page's own scrolling shows all of its
  * content, as a screen tall enough for the whole page would.
  *
  * The app scrolls inside its layout rather than the document, so a plain
  * full-page screenshot is only the screen. A taller viewport lays the page
  * out at its full length instead (lazy images load, long lists render), and
  * an element pinned to the bottom of the screen ends up below everything.
+ * Only areas that grow with the screen count, whatever their height: a list
+ * with a fixed height inside the page keeps scrolling, so when nothing else
+ * hides anything the viewport goes back and there is no full page.
  *
  * @param page - The browser page.
  * @param steady - Waits for the page to settle after a resize.
- * @returns Whether the page scrolled at all (and so was grown).
+ * @returns Whether the page was unrolled (and so has a full page).
  */
 async function unroll(page: Page, steady: () => Promise<void>): Promise<boolean> {
   const viewport = page.viewportSize();
   if (!viewport) return false;
-  let hidden = await hiddenHeight(page);
+  const before = await scrollAreas(page);
+  let hidden = mostHidden(before);
   if (hidden === 0) return false;
-  let height = viewport.height;
-  for (let grows = 0; grows < MAX_GROWS && hidden > 0 && height < MAX_PAGE_HEIGHT; grows += 1) {
+  let height = Math.min(MAX_PAGE_HEIGHT, viewport.height + hidden);
+  await page.setViewportSize({ width: viewport.width, height });
+  await steady();
+  let areas = await scrollAreas(page);
+  // The areas the taller screen made taller (or showed more of).
+  const growing = new Set(
+    Object.entries(before)
+      .filter(([key, area]) => {
+        const now = areas[key];
+        return area.hidden > 0 && now !== undefined && (now.shown > area.shown || now.hidden <= 0);
+      })
+      .map(([key]) => key),
+  );
+  if (growing.size === 0) {
+    await page.setViewportSize(viewport);
+    await steady();
+    return false;
+  }
+  hidden = mostHidden(areas, growing);
+  for (let grows = 1; grows < MAX_GROWS && hidden > 0 && height < MAX_PAGE_HEIGHT; grows += 1) {
     height = Math.min(MAX_PAGE_HEIGHT, height + hidden);
     await page.setViewportSize({ width: viewport.width, height });
     await steady();
-    const left = await hiddenHeight(page);
-    // An area that does not grow with the screen stops the growing.
+    areas = await scrollAreas(page);
+    const left = mostHidden(areas, growing);
     if (left >= hidden) break;
     hidden = left;
   }
   return true;
 }
-
 for (const p of PAGES) {
   for (const theme of THEMES) {
     test(`app ${p.name} (${theme})`, async ({ page }, testInfo) => {
