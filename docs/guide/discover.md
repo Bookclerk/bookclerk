@@ -15,7 +15,7 @@ Discover shows rows of suggestions, each with its reason, for example:
 - **More from** an author, **If you like** an author, or **Narrated by** a
   narrator you like.
 - **Because you like** a genre you finish books in.
-- **Similar to books you finish** and **Top picks for you**.
+- **Similar to your books and wishes** and **Top picks for you**.
 - **Popular in** a genre your books and wishes lean to (or a few common
   genres while Discover is still learning your taste), ranked for you.
 - **Picked for you on** a store: the rest of your matches, each under the
@@ -50,6 +50,58 @@ shelves** until they land. **Refresh** asks for a rebuild right away.
 
 To hide rows you do not want, open **Preferences** in the top bar.
 
+## How a book fits your taste
+
+Open a book on Discover, the wishlist or the library and its details show
+**How it fits your taste**: a chart with one spoke for each part of your
+taste. Bookclerk groups the books you finish, rate and own with the books
+you wish for by what they are about, and names each group by what its
+books share: a genre, a series, or a phrase from their descriptions. The
+filled shape reaches further along a spoke the closer the book lands to
+that group, and sits at the centre where nothing in common was found.
+
+The dashed outline shows how much each group weighs in your taste. It
+belongs to you, not to the book: a book does not have to fill it to be a
+good match, and the gap between the two shapes is not a score.
+
+Point at a spoke, or tap it, to see how close the book is and which of
+your books and wishes it is nearest to. With a keyboard, move between
+spokes with <kbd>Tab</kbd>.
+
+The chart appears when your library has an
+[embedding model](../server/configuration.md#model-downloads) and your
+books and wishes make at least three groups. With one or two groups, each
+is shown as a row with a bar instead. Every book in the library counts a
+little, so a library nobody has rated yet still has a taste. A wish counts for more
+than a book that is only in the library, and for less than a book you
+finished or rated well. A book you rated one or two stars does not count
+towards your taste at all.
+
+Your rows use the same groups: a book close to one of them ranks higher,
+and a book close to several ranks higher still.
+
+## My taste
+
+Open **My taste** at the top of Discover to see the groups your rows are
+ranked by, the books behind each one, how much each weighs, and whether
+it is a settled interest or still taking shape. There you can:
+
+1. **Rename** a group. The name is yours alone and shows at once, on this
+   page and on every book's chart.
+2. Say how much a group should count: **Less**, **Usual** or **More**.
+   Your rows follow at their next ranking.
+3. **Leave out** a book you don't want to shape your taste. Bookclerk
+   works your taste out again without it within a minute or so, and lists
+   it under **Left out**, where **Take back** puts it back.
+4. Turn off **Let the library's books fill in while I have few of my
+   own**. While you have only a few books, the library's books stand in
+   for yours and count for less with each book of your own; with this off, only your own books and
+   wishes make your taste.
+5. **Reset my choices** to forget every name, weight and left-out book.
+
+A group keeps your name and weight while it is made of mostly the same
+books. A group that goes away keeps them in case it comes back.
+
 ## Search every store
 
 The search box at the top searches every store's catalog at once. Each
@@ -66,8 +118,9 @@ counts where you are a member.
 When your library has an embedding model, results sorted by relevance are
 ordered by what you asked for as well as by the stores' own ranking, so a
 description such as "a slow mystery in a small town" brings the closest
-titles of each page forward. The suggestions under the search box keep the
-stores' order.
+titles of each page forward. Between results that match equally well, the
+one closer to your taste comes first. The suggestions under the search box
+keep the stores' order.
 
 ## Available through a branch
 

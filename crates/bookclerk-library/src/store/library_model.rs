@@ -53,8 +53,29 @@ fn lookup_chunk(max_binds: u32) -> usize {
         .clamp(1, LOOKUP_CHUNK)
 }
 
+/// Most ids bound in one `IN (...)` lookup by the readers that size each
+/// statement to the backend ([`find_chunked`], [`find_chunked_paged`]):
+/// under the row cap first-party backends advertise, so a lookup by a
+/// unique key still answers in one reply.
+const WIDE_LOOKUP_CHUNK: usize = 900;
+
+/// Ids bound per `IN (...)` lookup by a reader that sizes each statement
+/// to the backend: as many as `max_binds` allows after
+/// [`LOOKUP_RESERVED_BINDS`], up to [`WIDE_LOOKUP_CHUNK`]. A backend with
+/// no more binds than D1 reads what [`lookup_chunk`] gives it; one with
+/// room reads a large library in a tenth of the round trips.
+fn wide_lookup_chunk(max_binds: u32) -> usize {
+    if max_binds <= bookclerk_plugin_abi::D1_MAX_BINDS {
+        return lookup_chunk(max_binds);
+    }
+    usize::try_from(max_binds)
+        .unwrap_or(LOOKUP_CHUNK)
+        .saturating_sub(LOOKUP_RESERVED_BINDS)
+        .clamp(1, WIDE_LOOKUP_CHUNK)
+}
+
 /// Rows of `E` that `query` selects for `ids`, read in chunks no wider than
-/// [`LibraryStore::lookup_chunk`] or the backend's `maxResultRows`, and
+/// [`LibraryStore::wide_lookup_chunk`] or the backend's `maxResultRows`, and
 /// narrowed further until each statement (SQL plus binds) fits the
 /// backend's `maxBinds`, `maxPayloadBytes` and `maxRequestBytes`, so a
 /// lookup of long ids (UUIDs on D1) never fails where reading them one by
@@ -77,7 +98,7 @@ where
 }
 
 /// [`find_chunked`] over composite keys that each bind `binds_per_key`
-/// values: chunks start [`LibraryStore::lookup_chunk`]` / binds_per_key`
+/// values: chunks start [`LibraryStore::wide_lookup_chunk`]` / binds_per_key`
 /// keys wide and narrow until the statement fits.
 ///
 /// # Errors
@@ -99,7 +120,7 @@ where
             .unwrap_or(true)
     };
     let caps = store.db_capabilities();
-    let mut width = (store.lookup_chunk() / binds_per_key.max(1)).max(1);
+    let mut width = (store.wide_lookup_chunk() / binds_per_key.max(1)).max(1);
     if caps.max_result_rows > 0 {
         // Lookups by a unique key return at most one row per key, so a
         // chunk no wider than the row cap fits it; other lookups narrow on
@@ -111,7 +132,7 @@ where
 
 /// Most rows read per page by [`find_chunked_paged`] when the backend sets
 /// no row cap.
-const PAGED_LOOKUP_PAGE: u64 = 500;
+const PAGED_LOOKUP_PAGE: u64 = 1_000;
 
 /// Rows of `E` that `query` selects for `ids`, for a lookup that can return
 /// several rows per id (credits or series entries of a work, identifiers or
@@ -167,7 +188,7 @@ where
     } else {
         PAGED_LOOKUP_PAGE
     };
-    let width = store.lookup_chunk().max(1);
+    let width = store.wide_lookup_chunk().max(1);
     let mut out = Vec::new();
     let mut rest = ids;
     while !rest.is_empty() {
@@ -1161,6 +1182,13 @@ impl LibraryStore {
         lookup_chunk(self.max_binds)
     }
 
+    /// Ids bound per `IN (...)` lookup by a reader that probes each
+    /// statement against this backend's limits and narrows it until it
+    /// fits ([`find_chunked`], [`find_chunked_paged`]).
+    pub(crate) fn wide_lookup_chunk(&self) -> usize {
+        wide_lookup_chunk(self.max_binds)
+    }
+
     /// True when an edition with id `edition_id` is in the library.
     ///
     /// # Errors
@@ -2114,29 +2142,50 @@ impl LibraryStore {
             .into_iter()
             .map(|s| (s.id, s.name)),
         );
-        for work in works.iter_mut() {
-            work.credits = work_credits
-                .iter()
-                .filter(|c| c.target_id == work.id)
-                .filter_map(|c| names.get(&c.contributor_id).cloned())
-                .collect();
-            let mut narrators: Vec<String> = Vec::new();
-            for credit in narrator_credits
-                .iter()
-                .filter(|c| expression_work.get(&c.target_id) == Some(&work.id))
-            {
-                if let Some(name) = names.get(&credit.contributor_id) {
-                    if !narrators.contains(name) {
-                        narrators.push(name.clone());
-                    }
-                }
+        // Grouped by work once, in the order the rows were read, so a
+        // library of many works is one pass over each list rather than one
+        // pass per work.
+        let mut credits_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for credit in &work_credits {
+            if let Some(name) = names.get(&credit.contributor_id) {
+                credits_of
+                    .entry(credit.target_id.as_str())
+                    .or_default()
+                    .push(name.clone());
             }
-            work.narrators = narrators;
-            work.series = entries
-                .iter()
-                .filter(|e| e.work_id == work.id)
-                .filter_map(|e| names.get(&e.series_id).cloned())
-                .collect();
+        }
+        let mut narrators_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for credit in &narrator_credits {
+            let (Some(work_id), Some(name)) = (
+                expression_work.get(&credit.target_id),
+                names.get(&credit.contributor_id),
+            ) else {
+                continue;
+            };
+            let narrators = narrators_of.entry(work_id.as_str()).or_default();
+            if !narrators.contains(name) {
+                narrators.push(name.clone());
+            }
+        }
+        let mut series_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for entry in &entries {
+            if let Some(name) = names.get(&entry.series_id) {
+                series_of
+                    .entry(entry.work_id.as_str())
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+        for work in works.iter_mut() {
+            work.credits = credits_of
+                .get(work.id.as_str())
+                .cloned()
+                .unwrap_or_default();
+            work.narrators = narrators_of
+                .get(work.id.as_str())
+                .cloned()
+                .unwrap_or_default();
+            work.series = series_of.get(work.id.as_str()).cloned().unwrap_or_default();
         }
         Ok(())
     }
@@ -3881,6 +3930,16 @@ mod store_tests {
         assert_eq!(lookup_chunk(32), 24);
         assert_eq!(lookup_chunk(1), 1);
         assert_eq!(lookup_chunk(u32::MAX), LOOKUP_CHUNK);
+        // A reader that probes its statements follows the backend: D1's
+        // cap reads as before, a roomier backend reads ten times as many.
+        assert_eq!(wide_lookup_chunk(100), LOOKUP_CHUNK);
+        assert_eq!(wide_lookup_chunk(32), 24);
+        assert_eq!(wide_lookup_chunk(1), 1);
+        assert_eq!(
+            wide_lookup_chunk(bookclerk_plugin_abi::SQLITE_MAX_BINDS),
+            WIDE_LOOKUP_CHUNK
+        );
+        assert_eq!(wide_lookup_chunk(u32::MAX), WIDE_LOOKUP_CHUNK);
     }
 
     #[tokio::test]

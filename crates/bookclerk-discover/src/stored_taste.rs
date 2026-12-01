@@ -9,10 +9,17 @@
 //! instead of the whole library, so its cost follows the subject's
 //! candidates, not the library's size.
 //!
-//! The cell is capped like a stored feed: the database plugins refuse a
-//! cell or result over 256 KiB, so a taste whose JSON would be larger
-//! keeps only its heaviest entries ([`StoredTaste::encode`]). Entries that
-//! are cut carry the least weight, so they move a score the least.
+//! The cell is the compact ranking context and is capped like a stored
+//! feed: the database plugins refuse a cell or result over 256 KiB, so a
+//! taste whose JSON would be larger keeps only its heaviest entries
+//! ([`StoredTaste::encode`]). Entries that are cut carry the least weight,
+//! so they move a score the least.
+//!
+//! The taste's profile ([`crate::taste_profile::SemanticProfile`]: its
+//! axes, their works and their scales) is not part of that cell and is
+//! never cut. It is stored whole beside it, in pieces when the database's
+//! statements are small, as one generation a reader sees whole or not at
+//! all (`LibraryStore::publish_discover_taste`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -21,12 +28,13 @@ use chrono::{DateTime, Duration, Utc};
 use crate::precompute::SubjectTaste;
 use crate::recommend::{build_taste_scores, reader_languages, shelf_taste, TasteScores};
 use crate::shelves::ShelfTaste;
+use crate::taste_profile::SemanticProfile;
 
 /// Format of the stored taste this release writes and reads.
 ///
 /// A stored taste with another format does not decode, counts as missing
 /// and is loaded from the library again.
-pub const STORED_TASTE_FORMAT: u32 = 1;
+pub const STORED_TASTE_FORMAT: u32 = 3;
 
 /// Most bytes a stored taste's JSON may take once escaped as a JSON string.
 ///
@@ -76,6 +84,11 @@ pub(crate) struct StoredTaste {
     /// Shelf titles and placement context, wish titles and linked stores
     /// included.
     pub(crate) shelf: ShelfTaste,
+    /// The taste's profile, stored beside the cell and joined when the
+    /// taste is read ([`Self::read`]); `None` when the taste was stored
+    /// without a model, or the profile does not read whole.
+    #[serde(skip)]
+    pub(crate) profile: Option<SemanticProfile>,
 }
 
 impl StoredTaste {
@@ -84,12 +97,43 @@ impl StoredTaste {
         let mut shelf = shelf_taste(&taste.books, &taste.weights, &taste.listening);
         shelf.wish_titles.clone_from(&taste.wish_titles);
         shelf.linked_sources.clone_from(&taste.linked_sources);
+        let mut scores = build_taste_scores(&taste.books, &taste.weights, &taste.listening);
+        // A wish is a seed too: the one signal of a person with no books.
+        scores
+            .seed_work_ids
+            .extend(taste.wish_work_ids.iter().cloned());
         Self {
             format: STORED_TASTE_FORMAT,
             languages: reader_languages(&taste.books).into_iter().collect(),
-            scores: build_taste_scores(&taste.books, &taste.weights, &taste.listening),
+            scores,
             shelf,
+            profile: None,
         }
+    }
+
+    /// Whether a ranking in `space` can use this taste as it is.
+    ///
+    /// Always for the stand-in, whose vectors are not grouped. For a
+    /// model's space: when the profile is of that space and was built
+    /// once most seed works had a vector. Otherwise the taste is built
+    /// again.
+    pub(crate) fn serves(&self, space: &bookclerk_library::VectorSpace) -> bool {
+        crate::embed::is_stand_in(space)
+            || self
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.serves(space) && profile.is_settled())
+    }
+
+    /// The stored taste of `row`: its cell with its profile joined.
+    /// `None` when the cell is not this release's format.
+    pub(crate) fn read(row: &bookclerk_library::StoredDiscoverTaste) -> Option<Self> {
+        let mut taste = Self::decode(&row.taste_json)?;
+        taste.profile = row
+            .profile_json
+            .as_deref()
+            .and_then(SemanticProfile::decode);
+        Some(taste)
     }
 
     /// The reader's languages, as ranking filters them.
@@ -227,6 +271,92 @@ mod tests {
             .scores
             .liked_authors
             .contains_key("author number 000499 with a long name"));
+    }
+
+    #[test]
+    fn the_profile_is_not_part_of_the_cell_and_is_never_cut_with_it() {
+        use crate::taste_profile::{AxisDraft, ProfileMember, SeedCoverage};
+        let space = bookclerk_library::VectorSpace {
+            model: "@embedder/test".into(),
+            revision: "r1".into(),
+            packs: String::new(),
+        };
+        let vectors: Vec<Vec<f32>> = (0..300_u16)
+            .map(|i| vec![1.0, f32::from(i) * 0.001, 0.0])
+            .collect();
+        let draft = AxisDraft {
+            name: "Wide".into(),
+            named_after: None,
+            members: vectors
+                .iter()
+                .enumerate()
+                .map(|(i, vector)| {
+                    (
+                        ProfileMember {
+                            work_id: format!("axis-work-{i:04}"),
+                            weight: 1.0,
+                            evidence: Vec::new(),
+                            also: Vec::new(),
+                            built_with: None,
+                        },
+                        vector.as_slice(),
+                    )
+                })
+                .collect(),
+        };
+        let profile = SemanticProfile::assemble(
+            &space,
+            vec![draft],
+            Vec::new(),
+            None,
+            SeedCoverage {
+                wanted: 300,
+                with_vector: 300,
+            },
+        );
+        let mut taste = wide(500);
+        taste.profile = Some(profile.clone());
+        // A budget that cuts the cell to a few entries leaves the profile
+        // with every work.
+        let d1 = taste_budget(bookclerk_plugin_abi::D1_MAX_PAYLOAD_BYTES);
+        let json = taste.encode(d1).unwrap();
+        assert!(
+            !json.contains("axis-work-0000"),
+            "the profile is not in the cell"
+        );
+        assert!(taste.scores.liked_authors.len() < 500);
+        assert_eq!(taste.profile.as_ref().unwrap().axes[0].members.len(), 300);
+        let row = bookclerk_library::StoredDiscoverTaste {
+            taste_json: json,
+            seed_scope: bookclerk_library::SeedScope::Own,
+            computed_at: Utc::now(),
+            profile_json: Some(profile.encode().unwrap()),
+            generation: bookclerk_library::TasteGeneration::new("g1"),
+            revision: bookclerk_library::TasteRevision::new(1),
+            input_digest: None,
+            input_fence: None,
+        };
+        let back = StoredTaste::read(&row).unwrap();
+        assert_eq!(back.profile, Some(profile));
+        // A profile that does not read whole is none, and the taste is
+        // then not served in a model's space.
+        let torn = bookclerk_library::StoredDiscoverTaste {
+            profile_json: row
+                .profile_json
+                .as_ref()
+                .map(|json| json[..200].to_string()),
+            ..row.clone()
+        };
+        let without = StoredTaste::read(&torn).unwrap();
+        assert_eq!(without.profile, None);
+        assert!(!without.serves(&space));
+        assert!(back.serves(&space));
+        assert!(without.serves(&crate::embed::stand_in_space()));
+        let other = bookclerk_library::VectorSpace {
+            revision: "r2".into(),
+            ..space
+        };
+        assert!(!back.serves(&other));
     }
 
     #[test]

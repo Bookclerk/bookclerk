@@ -294,7 +294,7 @@ pub async fn run_discover_candidates(
     if forget_if_removed(&library, &subject).await? {
         return Ok(format!("subject={} removed", subject.key()));
     }
-    let opts = discover_options(&cfg, None);
+    let opts = discover_options(&cfg, fetch_vectors(state, &library).await?);
     if let Some(instance) = payload
         .plugin_instance_id
         .as_deref()
@@ -569,6 +569,105 @@ fn catalog_prune_due(now: chrono::DateTime<Utc>) -> bool {
             .is_ok()
 }
 
+/// The stored vectors a candidate fetch builds the taste's profile from:
+/// those of the model's space that serves the library, or `None` while
+/// only the stand-in does.
+///
+/// A fetch stores the taste before it asks the stores. Built without the
+/// serving space it would be stored without a profile, taking away the
+/// one every reader was shown until the next ranking put it back, and the
+/// stores would be asked without the taste's interests. A fetch embeds
+/// nothing, so the source carries no embedder.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn fetch_vectors(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+) -> anyhow::Result<Option<bookclerk_discover::VectorSource>> {
+    let node = crate::embedding::node_embedder(state).await;
+    let serving = bookclerk_discover::serving_space(library, node.space()).await?;
+    let read = if bookclerk_discover::is_stand_in(&serving) {
+        // New works cost the model its cover; the taste is still built
+        // from the space that holds nearly all of them.
+        crate::library_meaning::nearly_covering(library, node.space()).await?
+    } else {
+        Some(serving)
+    };
+    Ok(read.map(|space| bookclerk_discover::VectorSource::new(space, None)))
+}
+
+/// Embeds the works this node's model has no vector for yet, for at most
+/// [`RANKING_EMBED_WAIT`], so a ranking that follows a candidate fetch
+/// reads the model's space and not the stand-in's.
+///
+/// A fetch writes the stores' listings as works. Each has no vector until
+/// it is embedded, which costs the model's space its cover of the library
+/// ([`bookclerk_discover::serving_space`]); the ranking that follows would
+/// then score with the stand-in and store a taste without a profile. A
+/// handful of new works takes the model a second, so they are embedded
+/// here first. A library the model has not embedded at all is left to the
+/// `discover_embed` job: only a space that already holds vectors is caught
+/// up. The caller holds the Discover gate.
+async fn catch_up_embedding(state: &AppState, library: &bookclerk_library::LibraryStore) {
+    let mut node = crate::embedding::node_embedder(state).await;
+    let current = node.space().clone();
+    if bookclerk_discover::is_stand_in(&current) {
+        return;
+    }
+    let started = match library.work_vector_spaces().await {
+        Ok(spaces) => spaces
+            .iter()
+            .any(|cover| cover.space.same_as(&current) && cover.works > 0),
+        Err(err) => {
+            tracing::warn!(error = %err, "could not read the vector spaces");
+            false
+        }
+    };
+    if !started {
+        return;
+    }
+    let deadline = std::time::Instant::now() + RANKING_EMBED_WAIT;
+    if let Err(err) =
+        bookclerk_discover::embed_dirty_works(library, node.as_mut(), Some(deadline)).await
+    {
+        tracing::warn!(error = %err, "could not embed new works before the ranking");
+        return;
+    }
+    // Searches on this node read the new vectors at once.
+    state.work_vectors.changed().await;
+}
+
+/// This node's model's vectors as a ranking's source while the model's
+/// space holds a vector for nearly every work but not all
+/// ([`crate::library_meaning::nearly_covering`]); `None` when it holds
+/// fewer, or the node's model is no longer the one of `current`.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn nearly_covered_source(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+    current: &bookclerk_library::VectorSpace,
+) -> anyhow::Result<Option<bookclerk_discover::VectorSource>> {
+    let nearly = crate::library_meaning::nearly_covering(library, current).await?;
+    if !nearly.is_some_and(|space| space.same_as(current)) {
+        return Ok(None);
+    }
+    let node = crate::embedding::node_embedder(state).await;
+    Ok(node
+        .space()
+        .same_as(current)
+        .then(|| bookclerk_discover::VectorSource::new(current.clone(), Some(node))))
+}
+
+/// Longest a ranking embeds new works with the node's model before it
+/// ranks ([`catch_up_embedding`]); past it the ranking reads whichever
+/// space serves and the `discover_embed` job finishes the rest.
+const RANKING_EMBED_WAIT: Duration = Duration::from_secs(10);
+
 /// The vectors a ranking on this node compares.
 ///
 /// The space is the one that serves the library now: this node's model
@@ -587,6 +686,26 @@ async fn ranking_vectors(
     let node = crate::embedding::node_embedder(state).await;
     let current = node.space().clone();
     let mut source = crate::embedding::vector_source(library, node).await?;
+    if bookclerk_discover::is_stand_in(&source.space) && !bookclerk_discover::is_stand_in(&current)
+    {
+        // New works since the model last covered the library: embed them
+        // and look again.
+        catch_up_embedding(state, library).await;
+        let node = crate::embedding::node_embedder(state).await;
+        source = crate::embedding::vector_source(library, node).await?;
+        if bookclerk_discover::is_stand_in(&source.space) {
+            // More new works than the wait embeds (a busy database, a
+            // large fetch): the job embeds the rest, and this ranking
+            // reads the node's model's space while it holds nearly every
+            // work. The few without a vector score no similarity; ranking
+            // on the stand-in would score none truly and store a taste
+            // without its profile.
+            crate::embedding::embed_if_needed(state, &current, &source.space).await;
+            if let Some(nearly) = nearly_covered_source(state, library, &current).await? {
+                return Ok(nearly);
+            }
+        }
+    }
     if bookclerk_discover::is_stand_in(&source.space) {
         // Embedding with the stand-in can give a model its cover back
         // only by never having lost it, so the space stays the stand-in's.
@@ -664,6 +783,21 @@ pub async fn run_discover_feed(
     };
     if forget_if_removed(&library, &subject).await? {
         return Ok(format!("subject={} removed", subject.key()));
+    }
+    if !report.stored {
+        // Every ranking was overtaken by a change. The stored feed is as
+        // it was, and reads as ranked before the change, so the next read
+        // or event ranks again.
+        info!(
+            subject = %subject.key(),
+            passes,
+            "discover feed not stored: what it was ranked by kept changing"
+        );
+        return Ok(format!(
+            "subject={} scope={} overtaken passes={passes} vectors={ranked_with}",
+            subject.key(),
+            report.scope.as_str(),
+        ));
     }
     info!(
         subject = %subject.key(),
@@ -782,6 +916,53 @@ pub fn refresh_needed(
     }
 }
 
+/// What a read of a subject's stored feed should queue, and whether the
+/// feed may be shown.
+///
+/// Beside [`refresh_needed`], the feed is compared with what it would be
+/// ranked by now ([`bookclerk_discover::feed_standing`]): one ranked by an
+/// earlier taste, earlier choices, earlier evidence or an earlier
+/// release's policy is ranked again, and one ranked before a visibility
+/// rule or a membership changed is ranked again and not shown meanwhile.
+/// The comparison is made on every read, so it does not depend on the
+/// event for the change having arrived.
+///
+/// # Errors
+///
+/// Returns the library read error: the caller then shows no feed.
+pub async fn feed_read_plan(
+    library: &bookclerk_library::LibraryStore,
+    subject: &DiscoverSubject,
+    feed: Option<&bookclerk_discover::StoredSubjectFeed>,
+    newest_candidates: Option<chrono::DateTime<Utc>>,
+    now: chrono::DateTime<Utc>,
+) -> anyhow::Result<(FeedRefresh, bool)> {
+    let refresh = refresh_needed(feed, newest_candidates, now);
+    let Some(feed) = feed else {
+        return Ok((refresh, false));
+    };
+    let standing = bookclerk_discover::feed_standing(library, subject, feed).await?;
+    Ok(read_plan(refresh, standing))
+}
+
+/// [`feed_read_plan`] for a stored feed that stands as `standing`.
+fn read_plan(
+    refresh: FeedRefresh,
+    standing: bookclerk_discover::FeedStanding,
+) -> (FeedRefresh, bool) {
+    use bookclerk_discover::FeedStanding;
+    let (current, shown) = match standing {
+        FeedStanding::Current => (true, true),
+        FeedStanding::Outdated => (false, true),
+        FeedStanding::Withheld => (false, false),
+    };
+    let refresh = match refresh {
+        FeedRefresh::None if !current => FeedRefresh::Rank,
+        FeedRefresh::None | FeedRefresh::Rank | FeedRefresh::Fetch => refresh,
+    };
+    (refresh, shown)
+}
+
 /// Queues whatever [`refresh_needed`] asks for, logging (not failing) on error.
 pub async fn queue_refresh(state: &AppState, subject: &DiscoverSubject, refresh: FeedRefresh) {
     let result = match refresh {
@@ -870,6 +1051,7 @@ mod tests {
             scope: SeedScope::Own,
             candidates_fetched_at: used,
             computed_at: Utc::now(),
+            scored: None,
         }
     }
 
@@ -987,6 +1169,65 @@ mod tests {
             refresh_needed(Some(&feed(Some(fresh))), Some(fresh), now),
             FeedRefresh::None
         );
+    }
+
+    /// A feed that is not current is ranked again even when its
+    /// candidates are; only one ranked before a visibility change is not
+    /// shown meanwhile. A fetch that is due stays a fetch.
+    #[test]
+    fn a_feed_ranked_before_a_change_is_ranked_again() {
+        use bookclerk_discover::FeedStanding;
+        assert_eq!(
+            read_plan(FeedRefresh::None, FeedStanding::Current),
+            (FeedRefresh::None, true)
+        );
+        assert_eq!(
+            read_plan(FeedRefresh::None, FeedStanding::Outdated),
+            (FeedRefresh::Rank, true)
+        );
+        assert_eq!(
+            read_plan(FeedRefresh::None, FeedStanding::Withheld),
+            (FeedRefresh::Rank, false)
+        );
+        for standing in [
+            FeedStanding::Current,
+            FeedStanding::Outdated,
+            FeedStanding::Withheld,
+        ] {
+            let shown = standing != FeedStanding::Withheld;
+            assert_eq!(
+                read_plan(FeedRefresh::Fetch, standing),
+                (FeedRefresh::Fetch, shown)
+            );
+            assert_eq!(
+                read_plan(FeedRefresh::Rank, standing),
+                (FeedRefresh::Rank, shown)
+            );
+        }
+    }
+
+    /// A preferences key that names no subject is refused, not read as
+    /// the operator's.
+    #[test]
+    fn a_key_that_names_no_subject_is_refused() {
+        use crate::auth::{discover_subject, CallerRefusal};
+        assert_eq!(
+            discover_subject("operator").ok(),
+            Some(DiscoverSubject::Operator)
+        );
+        assert_eq!(
+            discover_subject("user:7").ok(),
+            Some(DiscoverSubject::User(7))
+        );
+        for key in ["", "user:", "user:-1", "portal:x", "admin"] {
+            assert!(
+                matches!(
+                    discover_subject(key),
+                    Err(CallerRefusal::Status(axum::http::StatusCode::FORBIDDEN))
+                ),
+                "{key:?}"
+            );
+        }
     }
 
     #[test]
@@ -1467,6 +1708,76 @@ mod tests {
         assert!(report["candidates_fetched_at"].is_string());
         assert_eq!(report["updating"], false);
 
+        // A choice made since the ranking, whose event never arrived: the
+        // read sees the feed was ranked before it, still shows it, and
+        // queues a ranking.
+        let succeed = || async {
+            use sea_orm::ConnectionTrait;
+            library
+                .db()
+                .execute_unprepared("UPDATE jobs SET state = 'succeeded'")
+                .await
+                .unwrap();
+        };
+        library
+            .set_taste_exclusion(
+                &DiscoverSubject::Operator,
+                &bookclerk_library::TasteWorkId::parse("w1").unwrap(),
+                true,
+            )
+            .await
+            .unwrap();
+        let (_, feed) = get(&app, "/api/discover/recommendations").await;
+        assert_eq!(feed["state"], "refreshing");
+        assert!(feed["computed_at"].is_string());
+        assert_eq!(
+            queued(&library).await,
+            vec![(JobKind::DiscoverFeed, String::from("operator"))]
+        );
+        run_discover_feed(&state, &payload, None).await.unwrap();
+        succeed().await;
+        let (_, feed) = get(&app, "/api/discover/recommendations").await;
+        assert_eq!(feed["state"], "ready");
+        assert!(queued(&library).await.is_empty());
+
+        // What a patron may see changed while the feed was stored: it is
+        // not shown, to anyone, until it is ranked again.
+        let patron = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Patron"), None)
+            .await
+            .unwrap();
+        bookclerk_library::control_plane::set_patron_scope(
+            &library,
+            patron.id,
+            Some(bookclerk_library::control_plane::PatronScope {
+                rules: vec![bookclerk_library::control_plane::ScopeRule {
+                    field: bookclerk_library::control_plane::ScopeField::Genre,
+                    value: "Fantasy".into(),
+                    effect: bookclerk_library::control_plane::RuleEffect::Exclude,
+                }],
+                explicit: Default::default(),
+            }),
+        )
+        .await
+        .unwrap();
+        let (_, report) = get(&app, "/api/discover/status").await;
+        assert_eq!(report["ready"], false);
+        assert!(report["feed_computed_at"].is_null());
+        let (_, feed) = get(&app, "/api/discover/recommendations").await;
+        assert_eq!(feed["state"], "preparing");
+        assert_eq!(feed["shelves"], serde_json::json!([]));
+        assert!(feed["computed_at"].is_null());
+        assert_eq!(
+            queued(&library).await,
+            vec![(JobKind::DiscoverFeed, String::from("operator"))]
+        );
+        run_discover_feed(&state, &payload, None).await.unwrap();
+        succeed().await;
+        let (_, feed) = get(&app, "/api/discover/recommendations").await;
+        assert_eq!(feed["state"], "ready");
+        let (_, report) = get(&app, "/api/discover/status").await;
+        assert_eq!(report["ready"], true);
+
         // The Refresh button queues a fetch now and reports it.
         let (status, report) = post(&app, "/api/discover/refresh").await;
         assert_eq!(status, axum::http::StatusCode::OK, "{report}");
@@ -1521,6 +1832,145 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// A candidate fetch stores the taste with its profile, and the
+    /// ranking that follows works added since the model last covered the
+    /// library still reads the model's space: the works are embedded
+    /// first, so no taste is stored without a profile and no feed is
+    /// ranked on the stand-in.
+    #[tokio::test]
+    async fn a_fetch_and_the_ranking_after_new_works_keep_the_models_profile() {
+        use crate::taste_radar::tests::{embed, library as radar_library};
+        let files = tempfile::tempdir().unwrap();
+        let model = crate::embedding::tests::FakeModel::new();
+        let (state, library) = radar_library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let subject = DiscoverSubject::Operator;
+        let axes = |stored: Option<bookclerk_discover::StoredProfile>| {
+            stored
+                .and_then(|stored| stored.profile)
+                .map(|profile| (profile.space.model.clone(), profile.axes.len()))
+        };
+        let before = axes(
+            bookclerk_discover::stored_profile(&library, &subject)
+                .await
+                .unwrap(),
+        )
+        .expect("a profile after the embedding");
+        assert!(before.1 > 0);
+
+        let payload = JobPayload {
+            subject: Some(subject.key()),
+            ..JobPayload::default()
+        };
+        run_discover_candidates(&state, &payload, None)
+            .await
+            .unwrap();
+        let fetched = axes(
+            bookclerk_discover::stored_profile(&library, &subject)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(fetched, Some(before.clone()), "the fetch kept the profile");
+
+        // A store listing lands as a work the model has not read.
+        let mut book = bookclerk_library::NewBook::minimal("B900000", "acct", "us", "Dragon Hoard");
+        book.source = "libro".into();
+        book.plugin_key = "libro".into();
+        book.categories = Some("Fantasy".into());
+        library.upsert_book(&book).await.unwrap();
+        let node = crate::embedding::node_embedder(&state).await;
+        let current = node.space().clone();
+        let lost = bookclerk_discover::serving_space(&library, &current)
+            .await
+            .unwrap();
+        assert!(
+            bookclerk_discover::is_stand_in(&lost),
+            "the new work costs the model its cover"
+        );
+        let source = ranking_vectors(&state, &library).await.unwrap();
+        assert!(source.space.same_as(&current), "{:?}", source.space);
+        let summary = run_discover_feed(&state, &payload, None).await.unwrap();
+        assert!(!summary.contains("local-hash"), "{summary}");
+        let ranked = axes(
+            bookclerk_discover::stored_profile(&library, &subject)
+                .await
+                .unwrap(),
+        )
+        .expect("the ranking kept a profile");
+        assert_eq!(ranked.0, before.0);
+    }
+
+    /// While the node's model holds a vector for nearly every work, a
+    /// ranking and a fetch read its space though it no longer covers the
+    /// library; with many works unread they do not.
+    #[tokio::test]
+    async fn a_space_missing_only_the_newest_works_is_still_read() {
+        use crate::taste_radar::tests::{embed, library as radar_library};
+        let files = tempfile::tempdir().unwrap();
+        let model = crate::embedding::tests::FakeModel::new();
+        let (state, library) = radar_library(&files, Some(&model)).await;
+        let add = |n: usize| {
+            let library = library.clone();
+            async move {
+                let mut book = bookclerk_library::NewBook::minimal(
+                    format!("B8{n:05}"),
+                    "acct",
+                    "us",
+                    format!("A Listing {n}"),
+                );
+                book.source = "libro".into();
+                book.plugin_key = "libro".into();
+                library.upsert_book(&book).await.unwrap();
+            }
+        };
+        // Ten works embedded, then one more: ten in eleven have a vector.
+        for n in 0..3 {
+            add(n).await;
+        }
+        embed(&state, &library).await;
+        add(3).await;
+        let current = crate::embedding::node_embedder(&state)
+            .await
+            .space()
+            .clone();
+        let serving = bookclerk_discover::serving_space(&library, &current)
+            .await
+            .unwrap();
+        assert!(bookclerk_discover::is_stand_in(&serving));
+        let source = nearly_covered_source(&state, &library, &current)
+            .await
+            .unwrap()
+            .expect("nearly every work has a vector");
+        assert!(source.space.same_as(&current) && source.embedder.is_some());
+        let fetch = fetch_vectors(&state, &library).await.unwrap().unwrap();
+        assert!(fetch.space.same_as(&current) && fetch.embedder.is_none());
+        // The fetch stores the taste with its profile.
+        let payload = JobPayload {
+            subject: Some(DiscoverSubject::Operator.key()),
+            ..JobPayload::default()
+        };
+        run_discover_candidates(&state, &payload, None)
+            .await
+            .unwrap();
+        let stored = bookclerk_discover::stored_profile(&library, &DiscoverSubject::Operator)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored
+            .profile
+            .is_some_and(|profile| !profile.axes.is_empty()));
+
+        // Three more: ten in fourteen is not nearly all.
+        for n in 4..7 {
+            add(n).await;
+        }
+        assert!(nearly_covered_source(&state, &library, &current)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(fetch_vectors(&state, &library).await.unwrap().is_none());
     }
 
     #[tokio::test]

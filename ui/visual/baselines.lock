@@ -12,13 +12,13 @@ desktop/app--add-branch--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--add-branch--light.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
 
-desktop/app--book-details--dark.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+desktop/app--book-details--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-desktop/app--book-details--light.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+desktop/app--book-details--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-desktop/app--book-details-store-genres--dark.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+desktop/app--book-details-store-genres--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-desktop/app--book-details-store-genres--light.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+desktop/app--book-details-store-genres--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
 desktop/app--cancel-recovery--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
@@ -40,17 +40,17 @@ desktop/app--clerk-callback--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--clerk-callback--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/app--discover--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/app--discover--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-desktop/app--discover--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/app--discover--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-desktop/app--discover-details--dark.png b179a075afd9fec03ea4714797e0be8fa0796948
+desktop/app--discover-details--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-desktop/app--discover-details--light.png b179a075afd9fec03ea4714797e0be8fa0796948
+desktop/app--discover-details--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-desktop/app--discover-search--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/app--discover-search--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-desktop/app--discover-search--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/app--discover-search--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
 desktop/app--forgot-password--dark.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
 
@@ -71,6 +71,10 @@ desktop/app--library--light.png 504e2e168720c004f8d3e59d2892356ee9367435
 desktop/app--library-other-libraries--dark.png 2e978c4b280ee9ba1314f2b6a2910d5c8caca725
 
 desktop/app--library-other-libraries--light.png 2e978c4b280ee9ba1314f2b6a2910d5c8caca725
+
+desktop/app--my-taste--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/app--my-taste--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
 desktop/app--now-playing--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -315,6 +319,34 @@ desktop/collector--reports--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 desktop/collector--sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/collector--sign-in--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+
+desktop/discover-mytaste--from-the-librarys-shelves--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-mytaste--from-the-librarys-shelves--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-mytaste--renamed-counting-more--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-mytaste--renamed-counting-more--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-mytaste--strongest--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-mytaste--strongest--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-tasteradar--four-axes--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-tasteradar--four-axes--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-tasteradar--six-axes--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-tasteradar--six-axes--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-tasteradar--three-axes-far-from-all--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-tasteradar--three-axes-far-from-all--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-tasteradar--two-axes-as-rows--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+desktop/discover-tasteradar--two-axes-as-rows--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
 desktop/library-starrating--fractional--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -584,9 +616,9 @@ phone/app--add-branch--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/app--add-branch--light.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
 
-phone/app--book-details--dark.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+phone/app--book-details--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-phone/app--book-details--light.png 9d03ef187ecb43879c764bd4fab368d7e73df39d
+phone/app--book-details--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
 phone/app--book-details-store-genres--dark.png 3d38fac4c46e4d1353039ee7617212530928ddba
 
@@ -612,17 +644,17 @@ phone/app--clerk-callback--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/app--clerk-callback--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/app--discover--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+phone/app--discover--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-phone/app--discover--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+phone/app--discover--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-phone/app--discover-details--dark.png b179a075afd9fec03ea4714797e0be8fa0796948
+phone/app--discover-details--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-phone/app--discover-details--light.png b179a075afd9fec03ea4714797e0be8fa0796948
+phone/app--discover-details--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-phone/app--discover-search--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+phone/app--discover-search--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
 
-phone/app--discover-search--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+phone/app--discover-search--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
 phone/app--forgot-password--dark.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
 
@@ -643,6 +675,10 @@ phone/app--library--light.png a3d2818b5ffb41f600ff6a76bc113c9abf4c8f27
 phone/app--library-other-libraries--dark.png 2e978c4b280ee9ba1314f2b6a2910d5c8caca725
 
 phone/app--library-other-libraries--light.png 2e978c4b280ee9ba1314f2b6a2910d5c8caca725
+
+phone/app--my-taste--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/app--my-taste--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
 phone/app--now-playing--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -887,6 +923,34 @@ phone/collector--reports--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 phone/collector--sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/collector--sign-in--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+
+phone/discover-mytaste--from-the-librarys-shelves--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-mytaste--from-the-librarys-shelves--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-mytaste--renamed-counting-more--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-mytaste--renamed-counting-more--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-mytaste--strongest--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-mytaste--strongest--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-tasteradar--four-axes--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-tasteradar--four-axes--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-tasteradar--six-axes--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-tasteradar--six-axes--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-tasteradar--three-axes-far-from-all--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-tasteradar--three-axes-far-from-all--light.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-tasteradar--two-axes-as-rows--dark.png c8a9548c360e585f520539cffe773e232d9f0be3
+
+phone/discover-tasteradar--two-axes-as-rows--light.png c8a9548c360e585f520539cffe773e232d9f0be3
 
 phone/library-starrating--fractional--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 

@@ -304,10 +304,10 @@ pub use patron_scope::{
     assigned_patron_scope, default_patron_scope, default_work_scope, load_default_patron_scope,
     parse_default_scope_request, parse_user_scope_request, replace_default_patron_scope,
     replace_patron_scope, role_is_scoped, scope_for_user, set_default_patron_scope,
-    set_patron_scope, verify_patron_administrator, work_scope_for_user, AssignedScope,
-    ExplicitContent, PatronScope, PutDefaultScope, PutUserScope, RuleEffect, ScopeField, ScopeRule,
-    ScopeVersion, EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES, MAX_SCOPE_VALUE_BYTES,
-    PATRON_SCOPE_NAMESPACE,
+    set_patron_scope, verify_patron_administrator, work_scope_for_subject, work_scope_for_user,
+    AssignedScope, ExplicitContent, PatronScope, PutDefaultScope, PutUserScope, RuleEffect,
+    ScopeField, ScopeRule, ScopeVersion, EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES,
+    MAX_SCOPE_VALUE_BYTES, PATRON_SCOPE_NAMESPACE,
 };
 pub use pending_joins::{
     create_pending_join, finish_pending_join, open_pending_join, purge_expired_pending_joins,

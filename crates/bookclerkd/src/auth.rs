@@ -2142,6 +2142,27 @@ pub(crate) async fn caller_subject(
     }
 }
 
+/// The Discover subject a caller's preferences key names.
+///
+/// A key that names no subject is refused, never read as the operator's:
+/// the operator's taste and shelves are the whole library's, which a
+/// patron may not see.
+///
+/// # Errors
+///
+/// `CallerRefusal::Status` 403 for a key that is no subject's.
+pub fn discover_subject(
+    subject_key: &str,
+) -> Result<bookclerk_library::DiscoverSubject, CallerRefusal> {
+    bookclerk_library::DiscoverSubject::parse(subject_key).ok_or_else(|| {
+        tracing::error!(
+            subject = subject_key,
+            "a caller's preferences key names no Discover subject"
+        );
+        CallerRefusal::Status(StatusCode::FORBIDDEN)
+    })
+}
+
 /// Subject key + optional portal identity id for the caller's preferences row.
 ///
 /// Portal callers must resolve to their own prefs key. If the portal-identity
