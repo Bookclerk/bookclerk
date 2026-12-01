@@ -846,7 +846,10 @@ class WorkflowContractTests(unittest.TestCase):
         """An Ubuntu archive outage must not fail a job that main's cached packages can serve."""
         for workflow in sorted((REPO / ".github" / "workflows").glob("*.yml")):
             text = workflow.read_text(encoding="utf-8")
-            self.assertNotIn("apt-get install", text, f"{workflow.name}: install apt packages through {APT_DEBS_ACTION}")
+            self.assertIsNone(
+                re.search(r"\bapt(?:-get)?\s+(?:-\S+\s+)*install\b", text),
+                f"{workflow.name}: install apt packages through {APT_DEBS_ACTION}",
+            )
         action = yaml.safe_load((REPO / APT_DEBS_ACTION / "action.yml").read_text(encoding="utf-8"))
         steps = {step["name"]: step for step in action["runs"]["steps"]}
         save = steps["Save the packages for this week"]

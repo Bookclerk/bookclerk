@@ -11,8 +11,8 @@
 # 2. On an exact hit, use those files and skip apt's mirrors entirely.
 # 3. Otherwise fetch from apt with retries. When apt succeeds, use what it
 #    fetched; on main, save it as this week's files.
-# 4. When apt fails, use the older week's files with a warning, and fail only
-#    when there are none.
+# 4. When apt fails, use the older week's files with a warning. Fail when
+#    there are none, or when they no longer install on this runner.
 #
 # Without `image`, "use" means install on the runner with
 # scripts/ci/install-debs.sh, which never reaches a mirror. With `image`, apt

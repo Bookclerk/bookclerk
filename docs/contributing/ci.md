@@ -791,8 +791,9 @@ uses several mirrors (below). The action:
 2. Uses this week's files without reaching a mirror when they are there.
 3. Otherwise fetches from apt with retries and uses those. On `main` it
    saves what it fetched as this week's files.
-4. When apt fails, uses the older week's files with a warning, and fails
-   only when `main` has cached none.
+4. When apt fails, uses the older week's files with a warning. It fails
+   when `main` has cached none, or when those files no longer install on
+   the runner.
 
 "Uses" means installing with
 [`scripts/ci/install-debs.sh`](../../scripts/ci/install-debs.sh). It skips

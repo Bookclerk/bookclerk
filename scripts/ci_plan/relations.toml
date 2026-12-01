@@ -752,6 +752,9 @@ packages = [
 paths = [
     "scripts/bench/small-vps.sh",
     "scripts/bench/envelope-container.sh",
+    # How the envelope container gets its apt packages.
+    "scripts/ci/install-debs.sh",
+    ".github/actions/apt-debs/action.yml",
     "scripts/bench/envelope-inside.sh",
     "scripts/bench/envelope_limits.py",
     "scripts/bench/assert_envelope.py",

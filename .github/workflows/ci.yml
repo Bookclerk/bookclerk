@@ -1100,9 +1100,11 @@ jobs:
         if: needs.plan.outputs.check_envelope == 'true'
         shell: bash
         run: |
+          image="$(bash scripts/bench/envelope-container.sh --image)"
+          packages="$(bash scripts/bench/envelope-container.sh --packages)"
           {
-            echo "image=$(bash scripts/bench/envelope-container.sh --image)"
-            echo "packages=$(bash scripts/bench/envelope-container.sh --packages)"
+            echo "image=${image}"
+            echo "packages=${packages}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Fetch the envelope container's packages
