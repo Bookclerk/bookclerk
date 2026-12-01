@@ -19,10 +19,11 @@
 
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, EntityName, EntityTrait, Iterable,
-    ModelTrait, PaginatorTrait, PrimaryKeyToColumn, QueryFilter, Select, TransactionTrait, Value,
+    ModelTrait, PaginatorTrait, PrimaryKeyToColumn, QueryFilter, QueryOrder, Select,
+    TransactionTrait, Value,
 };
 
-use crate::store::keyset::{after_key, read_keyset_limit, result_page, KeyOrder};
+use crate::store::keyset::{after_key, read_result_page, result_page};
 
 use crate::control_plane::{load_artifact_blob, put_artifact_blob};
 use crate::entities::{
@@ -474,19 +475,14 @@ async fn migrate_with_access(
 async fn copy_artifacts(source: &LibraryStore, dest: &LibraryStore) -> Result<usize> {
     let mut after = None;
     let mut copied = 0usize;
+    let mut page = result_page(source);
     loop {
-        let mut query = plugin_artifacts::Entity::find();
+        let mut query =
+            plugin_artifacts::Entity::find().order_by_asc(plugin_artifacts::Column::Sha256);
         if let Some(last) = &after {
             query = query.filter(plugin_artifacts::Column::Sha256.gt(last));
         }
-        let headers = read_keyset_limit(
-            source,
-            query,
-            &[plugin_artifacts::Column::Sha256],
-            KeyOrder::Ascending,
-            result_page(source),
-        )
-        .await?;
+        let headers = read_result_page(source, query, &mut page).await?;
         let Some(last) = headers.last() else { break };
         after = Some(last.sha256.clone());
         for header in headers {
@@ -532,18 +528,21 @@ where
         .collect();
     let mut last: Option<Vec<Value>> = None;
     let mut count = 0;
-    let page = result_page(source);
+    let mut page = result_page(source);
+    let ordered = key
+        .iter()
+        .fold(select, |query, column| query.order_by_asc(*column));
     let mut batch = usize::try_from(max_binds)
         .unwrap_or(usize::MAX)
         .checked_div(E::Column::iter().count())
         .unwrap_or(1)
         .max(1);
     loop {
-        let mut query = select.clone();
+        let mut query = ordered.clone();
         if let Some(last) = &last {
             query = query.filter(after_key(&key, last));
         }
-        let models = read_keyset_limit(source, query, &key, KeyOrder::Ascending, page).await?;
+        let models = read_result_page(source, query, &mut page).await?;
         let Some(tail) = models.last() else { break };
         last = Some(key.iter().map(|column| tail.get(*column)).collect());
         let mut rest = models.as_slice();
@@ -793,6 +792,54 @@ mod tests {
         assert_eq!(copied.len(), 7, "the destination keeps the rolling window");
         let mut copied = copied;
         copied.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(copied, expected);
+    }
+
+    #[tokio::test]
+    async fn compound_cursor_survives_reply_shrinking_after_the_first_page() {
+        use std::sync::atomic::Ordering;
+
+        let _lock = master_key_test_lock_async().await;
+        let dir = tempdir().unwrap();
+        let (source, caps) = crate::control_plane::capped_store(dir.path()).await;
+        let source = source
+            .with_plan_limits(64, 4, 256 * 1024)
+            .with_max_binds(32);
+        let dest = memory_store().await;
+        let mut expected = Vec::new();
+        for n in 0..10 {
+            // The first four claims fit together. Later source ids are wide
+            // enough to fit singly, so only the second page needs two retries.
+            let padding = if n < 4 {
+                String::new()
+            } else {
+                "x".repeat(640)
+            };
+            let claim = metadata_claims::ActiveModel {
+                subject_kind: Set("edition".into()),
+                subject_id: Set("e".into()),
+                field: Set("chapters".into()),
+                source_kind: Set("provider".into()),
+                source_id: Set(format!("{n:02}{padding}")),
+                locale: Set("en".into()),
+                value_digest: Set(format!("{n:064x}")),
+                quality: Set("chapters".into()),
+                revision: Set(1),
+                updated_at: Set("2026-01-01T00:00:00Z".into()),
+                ..Default::default()
+            };
+            expected.push(claim.insert(source.db()).await.unwrap());
+        }
+        caps.binds.store(32, Ordering::SeqCst);
+        caps.reply.store(1024, Ordering::SeqCst);
+        let summary = migrate_fixture(&source, &dest, &apply()).await.unwrap();
+        assert_eq!(summary.tables["metadata_claims"], expected.len());
+        assert_eq!(caps.reply_refusals.load(Ordering::SeqCst), 2);
+        let copied = metadata_claims::Entity::find()
+            .order_by_asc(metadata_claims::Column::SourceId)
+            .all(dest.db())
+            .await
+            .unwrap();
         assert_eq!(copied, expected);
     }
 
@@ -1104,3 +1151,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod destination_tests;

@@ -1305,7 +1305,9 @@ struct TextCapped {
     cap: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Most binds one read may carry (0: no limit), the way a plugin
     /// refuses a statement past its `maxBinds`.
-    max_binds: usize,
+    max_binds: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// How many reads were refused for exceeding the reply byte cap.
+    reply_refusals: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Most bytes one text cell of a reply may carry, once set (0 until
     /// then), the way a plugin refuses a cell past its `maxCellBytes`.
     max_cell: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -1318,11 +1320,12 @@ impl sea_orm::ProxyDatabaseTrait for TextCapped {
         statement: sea_orm::Statement,
     ) -> std::result::Result<Vec<sea_orm::ProxyRow>, sea_orm::DbErr> {
         let binds = statement.values.as_ref().map_or(0, |values| values.0.len());
-        if self.max_binds > 0 && binds > self.max_binds {
+        let max_binds = self.max_binds.load(std::sync::atomic::Ordering::SeqCst);
+        if max_binds > 0 && binds > max_binds {
             return Err(sea_orm::DbErr::Custom(
                 bookclerk_plugin_abi::LimitExceeded::new(
                     "maxBinds",
-                    u64::try_from(self.max_binds).unwrap(),
+                    u64::try_from(max_binds).unwrap(),
                     u64::try_from(binds).unwrap(),
                 )
                 .to_message(),
@@ -1359,6 +1362,8 @@ impl sea_orm::ProxyDatabaseTrait for TextCapped {
             .sum();
         let cap = self.cap.load(std::sync::atomic::Ordering::SeqCst);
         if cap > 0 && used > cap {
+            self.reply_refusals
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return Err(sea_orm::DbErr::Custom(
                 bookclerk_plugin_abi::LimitExceeded::new(
                     "maxResultBytes",
@@ -1457,25 +1462,28 @@ async fn a_title_wider_than_one_reply_is_left_out_of_the_window() {
 }
 
 /// The caps of a [`capped_store`], set once its fixture is stored.
+#[derive(Default)]
 pub(crate) struct Caps {
     /// Most bytes of text one reply may carry (0: no cap).
     pub(crate) reply: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Most bytes one text cell may carry (0: no cap).
     pub(crate) cell: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Most binds one read may carry (0: no cap).
+    pub(crate) binds: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Reads that exceeded the reply byte cap.
+    pub(crate) reply_refusals: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// A library over [`TextCapped`] with no caps yet, and the caps to set once
 /// the fixture is stored.
 pub(crate) async fn capped_store(dir: &std::path::Path) -> (LibraryStore, Caps) {
     let conn = rusqlite::Connection::open(dir.join("library.db")).unwrap();
-    let caps = Caps {
-        reply: std::sync::Arc::default(),
-        cell: std::sync::Arc::default(),
-    };
+    let caps = Caps::default();
     let engine = TextCapped {
         inner: bookclerk_plugin_database_sqlite::sqlite::SqliteProxy::new(conn).unwrap(),
         cap: std::sync::Arc::clone(&caps.reply),
-        max_binds: 0,
+        max_binds: std::sync::Arc::clone(&caps.binds),
+        reply_refusals: std::sync::Arc::clone(&caps.reply_refusals),
         max_cell: std::sync::Arc::clone(&caps.cell),
     };
     let db = sea_orm::Database::connect_proxy(
@@ -1629,7 +1637,8 @@ async fn many_editions_repeated_in_one_read_stay_within_the_bind_limit() {
     let engine = TextCapped {
         inner: bookclerk_plugin_database_sqlite::sqlite::SqliteProxy::new(conn).unwrap(),
         cap: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        max_binds: 32,
+        max_binds: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(32)),
+        reply_refusals: std::sync::Arc::default(),
         max_cell: std::sync::Arc::default(),
     };
     let db = sea_orm::Database::connect_proxy(

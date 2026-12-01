@@ -177,24 +177,43 @@ where
         if left == 0 {
             return Ok(out);
         }
-        let take = (*page).min(left);
+        let requested = (*page).min(left);
+        let mut take = requested;
         let mut query = ordered.clone();
         if let Some(last) = &last {
             query = query.filter(past_key(key, last, order));
         }
-        match query.limit(take).all(store.db()).await {
-            Ok(rows) => {
-                let full = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= take;
-                last = rows
-                    .last()
-                    .map(|row| key.iter().map(|column| row.get(*column)).collect());
-                out.extend(rows);
-                if !full || last.is_none() {
-                    return Ok(out);
-                }
-            }
-            Err(err) if take > 1 && LimitExceeded::from_message(&err.to_string()).is_some() => {
-                *page = take / 2;
+        let rows = read_result_page(store, query, &mut take).await?;
+        if take < requested {
+            *page = take;
+        }
+        let full = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= take;
+        last = rows
+            .last()
+            .map(|row| key.iter().map(|column| row.get(*column)).collect());
+        out.extend(rows);
+        if !full || last.is_none() {
+            return Ok(out);
+        }
+    }
+}
+
+/// Reads one page of an already ordered and filtered query. A refused page
+/// is retried with the same cursor and a smaller limit, retained in `page`.
+///
+/// # Errors
+///
+/// Returns a non-limit error or a limit that still rejects a single row.
+pub(crate) async fn read_result_page<E: EntityTrait>(
+    store: &LibraryStore,
+    query: Select<E>,
+    page: &mut u64,
+) -> Result<Vec<E::Model>> {
+    loop {
+        match query.clone().limit(*page).all(store.db()).await {
+            Ok(rows) => return Ok(rows),
+            Err(err) if *page > 1 && LimitExceeded::from_message(&err.to_string()).is_some() => {
+                *page /= 2;
             }
             Err(err) => return Err(LibraryError::from_db_err(err)),
         }
