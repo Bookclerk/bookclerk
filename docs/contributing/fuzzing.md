@@ -1383,6 +1383,18 @@ The tests live in `scripts/tests/`, and each corpus beside them.
     three dot-separated ASCII numbers of one to nine digits without
     leading zeros.
 
+### Desktop installers (Python)
+
+- **Desktop installer eligibility** (`trusted_runs` and `has_package` in
+  `scripts/desktop_packages.py`). The release workflow uses GitHub run and
+  artifact records to decide which platform installers it must rebuild.
+  - Test and corpus: `scripts/tests/test_dev_env.py`,
+    `scripts/tests/desktop_packages_corpus/`.
+  - Oracle: an installer can be reused when its exact archive name, positive
+    size, lowercase SHA-256 digest, unexpired state and producing run ID match.
+    A qualifying run was scheduled or manually started on the same repository,
+    revision and main branch. Pages are limited to 100 records and 4 MiB.
+
 ### Demo deploy (Python)
 
 - **Registry and health readers** (`manifest_digest` and `live_version` in

@@ -1,0 +1,13 @@
+{
+  "workflow_runs": [
+    null,
+    [],
+    {
+      "id": 1,
+      "event": "schedule",
+      "head_branch": "main",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_repository": true
+    }
+  ]
+}
