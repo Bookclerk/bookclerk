@@ -533,9 +533,10 @@ pub async fn rank_request_queue_taste(
     let texts: Vec<String> = queue.iter().map(queue_entry_text).collect();
     let similarity = TasteSimilarity::load(library, &profile, &opts, &texts).await?;
 
+    let held = held_wished_works(library, &queue).await?;
     let mut ranks = Vec::with_capacity(queue.len());
     for (entry, text) in queue.into_iter().zip(&texts) {
-        let owned = library_owns_work(library, &entry).await?;
+        let owned = held.contains(&entry.work_id);
         let (taste_score, reasons, _) = if owned {
             (0.0, Vec::new(), Vec::new())
         } else {
@@ -838,8 +839,9 @@ pub(crate) async fn rank_candidates(
     }
 
     // Global wishlist works: recommend taste + heavy multi-user wish boost.
+    let held_wishes = held_wished_works(library, &queue).await?;
     for (entry, text) in queue.into_iter().zip(&queue_texts) {
-        if library_owns_work(library, &entry).await? {
+        if held_wishes.contains(&entry.work_id) {
             continue;
         }
         let similar = similarity.boost(text);
@@ -1542,18 +1544,20 @@ async fn attach_purchase_hints(
     }
 }
 
-/// Whether the household library holds the work a wishlist entry is for:
-/// whether a library title's listing reaches that work. Every wish names
-/// its work, so no title or identifier is compared here.
+/// The works of `queue`'s wishlist entries that the household library
+/// holds: a library title's listing reaches that work. Every wish names
+/// its work, so no title or identifier is compared here, and the whole
+/// queue is asked about in one chunked read rather than one per wish.
 ///
 /// # Errors
 ///
 /// Returns the library read error.
-async fn library_owns_work(library: &LibraryStore, entry: &GlobalQueueEntry) -> Result<bool> {
-    Ok(!library
-        .held_works(std::slice::from_ref(&entry.work_id))
-        .await?
-        .is_empty())
+async fn held_wished_works(
+    library: &LibraryStore,
+    queue: &[GlobalQueueEntry],
+) -> Result<std::collections::BTreeSet<String>> {
+    let works: Vec<String> = queue.iter().map(|entry| entry.work_id.clone()).collect();
+    Ok(library.held_works(&works).await?)
 }
 
 /// Drops storefront candidates for a work the household library holds.
@@ -3009,14 +3013,16 @@ mod tests {
             last_requested_at: chrono::Utc::now(),
         };
         let dune = entry("Dune", work("Dune", None).await);
-        assert!(library_owns_work(&store, &dune).await.unwrap());
         let messiah = entry(
             "Dune Messiah",
             work("Dune Messiah", Some("9781427202376")).await,
         );
-        assert!(!library_owns_work(&store, &messiah).await.unwrap());
         let children = entry("Children of Dune", work("Children of Dune", None).await);
-        assert!(!library_owns_work(&store, &children).await.unwrap());
+        // The whole queue is asked about at once; only the held work
+        // comes back.
+        let queue = [dune.clone(), messiah, children];
+        let held = held_wished_works(&store, &queue).await.unwrap();
+        assert_eq!(held, std::collections::BTreeSet::from([dune.work_id]));
     }
 
     #[tokio::test]
