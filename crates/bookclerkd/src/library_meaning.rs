@@ -27,7 +27,7 @@ use crate::http_error::ErrorMessage;
 use crate::library_works::{
     caller_scope, read_failed, require_in_scope, summaries, WorkSummaryJson, WorksError,
 };
-use crate::work_vectors::WorkMatrix;
+use crate::work_vectors::{RankError, WorkMatrix};
 
 /// How long a search waits for the model to embed its query. A sleeping
 /// model plugin first loads the model, which takes seconds on a small
@@ -291,23 +291,16 @@ pub(crate) async fn matches(
         }
     };
     let matrix = matrix(state, library, &space, ROUTE).await?;
-    let permit = Arc::clone(&state.work_vectors.rank_work.0)
-        .acquire_owned()
+    matrix
+        .matches(q.to_owned(), query, &state.work_vectors.rank_work)
         .await
-        .map_err(|_| unavailable("the search service is stopping"))?;
-    let text = q.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        matrix.matches(text, &query)
-    })
-    .await
-    .map_err(|err| {
-        tracing::error!(%err, "semantic search scoring task failed");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorMessage::new("search scoring failed")),
-        )
-    })
+        .map_err(|err| match err {
+            RankError::Stopping => unavailable("the search service is stopping"),
+            RankError::Failed => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("search scoring failed")),
+            ),
+        })
 }
 
 /// Says whether search by meaning and similar works are ready.

@@ -547,7 +547,8 @@ ids for up to eight recent queries, with a combined 4 MiB budget for query
 text and result storage. Paging an interleaved search reuses its ranking.
 The least recently read rankings leave first. A single result larger than
 the budget is returned directly. Replacing the matrix drops its cached
-rankings. Up to two blocking workers score meaning searches at once.
+rankings. Up to two blocking workers score distinct queries at once. Requests
+for an in-progress query share its result. Cached pages use no scoring slot.
 The scan computes exact scores. The `embeddings` table stays the one
 durable copy:
 
