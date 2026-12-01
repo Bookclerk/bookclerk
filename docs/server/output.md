@@ -469,6 +469,15 @@ The queue works like an SQS queue for the `s3` plugin (see
   drops when its retention runs out are found by the next scheduled
   listing.
 
+A replayed staged commit checks the published object's token, size and
+available digest. When a prior publication succeeded but stage cleanup
+failed, S3, R2 and B2 retry cleanup without creating another version.
+If S3 or R2 published a multipart object but its checksum sidecar write
+failed, a retry streams the published bytes and compares their SHA-256
+with the staged digest. It restores the sidecar for that ETag before
+removing the stage. A changed object or mismatched checksum keeps the
+stage available for investigation.
+
 ## Backblaze B2
 
 The `b2` plugin writes to a Backblaze B2 bucket through B2's native API.
