@@ -762,38 +762,12 @@ pub(crate) fn build_work_row(
         .copied()
         .max_by_key(|s| acquire_rank(*s))
         .unwrap_or(AcquireStatus::NotAcquired);
-    // The cover edition: held editions first, then one with a cover of its
-    // own or a store's on one of its listings, then acquired, then audio,
-    // then by id so the choice is stable. Every work with an edition gets
-    // one, so a cover that arrives after this row was written (store text
-    // and a title's enrichment are written after the link that refreshed
-    // it) still shows: the API reads the edition's cover, else its work's,
-    // when it serves the row (`edition_cover_urls`).
-    let has_cover = |e: &editions::Model| {
-        super::work_detail::edition_cover(
-            std::iter::once(e.cover_url.as_deref()).chain(
-                inputs
-                    .listings
-                    .iter()
-                    .filter(|l| l.edition_id == e.id)
-                    .map(|l| l.cover_url.as_deref()),
-            ),
-        )
-        .is_some()
-    };
-    let cover_edition_id = inputs
-        .editions
-        .iter()
-        .min_by_key(|e| {
-            (
-                !held_editions.contains(e.id.as_str()),
-                !has_cover(e),
-                statuses.get(e.id.as_str()) != Some(&AcquireStatus::Acquired),
-                e.media_kind != MediaKind::Audio.as_str(),
-                e.id.clone(),
-            )
-        })
-        .map(|e| e.id.clone());
+    let cover_edition_id = cover_edition(
+        &inputs.editions,
+        &inputs.listings,
+        &held_editions,
+        &statuses,
+    );
     let authors = (!inputs.authors.is_empty()).then(|| inputs.authors.join(", "));
     let sort_author = inputs
         .first_author_sort
@@ -865,6 +839,41 @@ pub(crate) fn build_work_row(
         facets_ready: 0,
         acquirable_editions: i64::try_from(acquirable_editions).unwrap_or(i64::MAX),
     })
+}
+
+/// Chooses the edition whose cover the work row displays. A single pass
+/// over the listings identifies which editions have store art, including
+/// when the work has thousands of coverless podcast episodes. Prefer held
+/// editions, then ones with art, acquired editions and audio; id breaks ties.
+fn cover_edition<'a>(
+    editions: &[editions::Model],
+    listings: impl IntoIterator<Item = &'a store_listings::Model>,
+    held_editions: &HashSet<&str>,
+    statuses: &HashMap<&str, AcquireStatus>,
+) -> Option<String> {
+    let listing_covers: HashSet<&str> = listings
+        .into_iter()
+        .filter(|listing| {
+            super::work_detail::edition_cover([listing.cover_url.as_deref()]).is_some()
+        })
+        .map(|listing| listing.edition_id.as_str())
+        .collect();
+    let has_cover = |e: &editions::Model| {
+        super::work_detail::edition_cover([e.cover_url.as_deref()]).is_some()
+            || listing_covers.contains(e.id.as_str())
+    };
+    editions
+        .iter()
+        .min_by_key(|e| {
+            (
+                !held_editions.contains(e.id.as_str()),
+                !has_cover(e),
+                statuses.get(e.id.as_str()) != Some(&AcquireStatus::Acquired),
+                e.media_kind != MediaKind::Audio.as_str(),
+                e.id.clone(),
+            )
+        })
+        .map(|e| e.id.clone())
 }
 
 /// One work's write in a refresh: its id, its row (`None` when the work is
@@ -1628,6 +1637,38 @@ impl LibraryStore {
                 .await?;
         }
         Ok(())
+    }
+
+    /// The works among `ids` that `scope` hides.
+    ///
+    /// A work no account holds (a wish, a book since removed) has no row
+    /// to be shown by, so it counts as hidden; a caller that lets a
+    /// patron's own wishes through does so itself.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - The patron's page index filter.
+    /// * `ids` - Top-level work ids; duplicates are fine.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn works_hidden_by(
+        &self,
+        scope: &WorkScope,
+        ids: Vec<String>,
+    ) -> Result<std::collections::HashSet<String>> {
+        let query = WorkPageQuery {
+            scope: Some(scope.clone()),
+            ..WorkPageQuery::default()
+        };
+        let shown: std::collections::HashSet<String> = self
+            .library_works_by_ids(&ids, &query)
+            .await?
+            .into_iter()
+            .map(|row| row.work_id)
+            .collect();
+        Ok(ids.into_iter().filter(|id| !shown.contains(id)).collect())
     }
 
     /// The rows of `ids` that pass `query`'s filters, in the order of
@@ -2681,6 +2722,31 @@ mod tests {
             observed_at: "2026-01-01T00:00:00Z".into(),
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn a_large_coverless_podcast_examines_each_listing_once() {
+        let mut editions = Vec::new();
+        let mut listings = Vec::new();
+        for batch in 0..2 {
+            for n in 0..2_500 {
+                let id = format!("ep-{batch}-{n:04}");
+                editions.push(edition(&id, "audio", false));
+                listings.push(listing(&id, &id, None));
+            }
+            let mut examined = 0;
+            assert_eq!(
+                cover_edition(
+                    &editions,
+                    listings.iter().inspect(|_| examined += 1),
+                    &HashSet::new(),
+                    &HashMap::new()
+                )
+                .as_deref(),
+                Some("ep-0-0000")
+            );
+            assert_eq!(examined, (batch + 1) * 2_500);
         }
     }
 

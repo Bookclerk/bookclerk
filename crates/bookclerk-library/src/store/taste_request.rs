@@ -1,0 +1,304 @@
+//! What a patron sends the taste routes, read sans IO.
+//!
+//! The bodies of `POST /api/discover/taste/radar`,
+//! `PATCH /api/discover/taste/axes/{axis_id}` and
+//! `PATCH /api/discover/taste` are a signed-in patron's bytes. Each has a
+//! typed body the route extracts and a `parse_*` function over the raw
+//! bytes that does the same read and the same checks, which the
+//! `taste_request` fuzz target and its corpus replay drive
+//! (`docs/contributing/fuzzing.md`). The ids in those routes' paths are
+//! read by [`TasteAxisId::parse`](super::TasteAxisId::parse) and
+//! [`TasteWorkId::parse`](super::TasteWorkId::parse).
+
+use serde::Deserialize;
+
+use super::taste_choices::{clean_name, LibraryPrior, TasteAxisChange, TasteImportance};
+use crate::{LibraryError, Result};
+
+/// Most bytes the text fields of a store title sent for a radar may take
+/// together: its title, authors, series, genres and description.
+pub const MAX_RADAR_TITLE_BYTES: usize = 16 * 1024;
+
+/// Body of `POST /api/discover/taste/radar`: a library work by id, or a
+/// store title by what is known of it.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+pub struct RadarRequest {
+    /// The library work to place. When set, the other fields are not read.
+    #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
+    pub work_id: Option<String>,
+    /// Display title of a store title; required without `work_id`.
+    #[schema(example = "The Left Hand of Darkness")]
+    pub title: Option<String>,
+    /// Its authors, as one comma-separated line.
+    #[schema(example = "Ursula K. Le Guin")]
+    pub authors: Option<String>,
+    /// Its series names, as one comma-separated line.
+    #[schema(example = "Hainish Cycle")]
+    pub series: Option<String>,
+    /// Its genres or categories, as one line.
+    #[schema(example = "Science Fiction, Classics")]
+    pub genres: Option<String>,
+    /// Its synopsis; only the first 1,200 characters are read.
+    #[schema(example = "An envoy is sent to a planet of perpetual winter.")]
+    pub description: Option<String>,
+}
+
+/// The book a radar is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadarBook<'a> {
+    /// A library work, by its id with the white space around it removed.
+    Work(&'a str),
+    /// A store title, by its display title with the white space around
+    /// it removed; the request's other fields say the rest.
+    Title(&'a str),
+}
+
+impl RadarRequest {
+    /// Which book the request asks about.
+    ///
+    /// A `work_id` that is not blank names a library work, and nothing
+    /// else is read. Without one the request needs a `title` that is not
+    /// blank, and its text fields may take at most
+    /// [`MAX_RADAR_TITLE_BYTES`] together.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Invalid`] for a request that names neither
+    /// a work nor a title, or whose title fields are too long.
+    pub fn book(&self) -> Result<RadarBook<'_>> {
+        if let Some(id) = named(self.work_id.as_ref()) {
+            return Ok(RadarBook::Work(id));
+        }
+        let Some(title) = named(self.title.as_ref()) else {
+            return Err(LibraryError::Invalid(
+                "a radar needs a work_id or a title".to_string(),
+            ));
+        };
+        let bytes: usize = [
+            &self.title,
+            &self.authors,
+            &self.series,
+            &self.genres,
+            &self.description,
+        ]
+        .into_iter()
+        .map(|field| field.as_deref().map_or(0, str::len))
+        .sum();
+        if bytes > MAX_RADAR_TITLE_BYTES {
+            return Err(LibraryError::Invalid(format!(
+                "a title's fields take at most {MAX_RADAR_TITLE_BYTES} bytes together"
+            )));
+        }
+        Ok(RadarBook::Title(title))
+    }
+}
+
+/// `field` trimmed, when it is set and not blank.
+fn named(field: Option<&String>) -> Option<&str> {
+    field
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+}
+
+/// Body of `PATCH /api/discover/taste/axes/{axis_id}`: each field left
+/// out stays as it is.
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AxisChoiceBody {
+    /// The caller's name for the axis, at most 60 characters; `null`
+    /// gives back the profile's name.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, example = "Cosy mysteries")]
+    pub name: Option<Option<String>>,
+    /// How much the axis should count.
+    pub importance: Option<TasteImportance>,
+}
+
+impl AxisChoiceBody {
+    /// Checks the body and gives the change it asks for, a name trimmed
+    /// with its runs of white space made one space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Invalid`] for a name that is empty, longer
+    /// than [`MAX_TASTE_AXIS_NAME_CHARS`](super::MAX_TASTE_AXIS_NAME_CHARS)
+    /// or holds control characters.
+    pub fn validate(self) -> Result<TasteAxisChange> {
+        let name = match self.name {
+            Some(Some(name)) => Some(Some(clean_name(&name)?)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        Ok(TasteAxisChange {
+            name,
+            importance: self.importance,
+        })
+    }
+}
+
+/// Body of `PATCH /api/discover/taste`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TasteSettingsBody {
+    /// Whether the library's shelves may stand in while the caller has few
+    /// books of their own.
+    pub library_prior: LibraryPrior,
+}
+
+impl TasteSettingsBody {
+    /// Whether the library's shelves may stand in.
+    #[must_use]
+    pub fn library_prior(&self) -> LibraryPrior {
+        self.library_prior
+    }
+}
+
+/// Reads a field that is present, `null` included, as `Some`.
+fn present<'de, D>(deserializer: D) -> std::result::Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+/// Parses and checks a `POST /api/discover/taste/radar` body from its raw
+/// bytes, the way the route reads it: JSON into [`RadarRequest`], then
+/// [`RadarRequest::book`].
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for bytes that are not the body's
+/// JSON shape (a field written twice, a field that is not a string or
+/// `null`, an array instead of an object) or a request
+/// [`RadarRequest::book`] refuses.
+pub fn parse_taste_radar_request(body: &[u8]) -> Result<RadarRequest> {
+    let request = serde_json::from_slice::<RadarRequest>(body)
+        .map_err(|err| LibraryError::Invalid(format!("radar body: {err}")))?;
+    request.book()?;
+    Ok(request)
+}
+
+/// Parses and checks a `PATCH /api/discover/taste/axes/{axis_id}` body
+/// from its raw bytes, the way the route reads it: JSON into
+/// [`AxisChoiceBody`], then [`AxisChoiceBody::validate`].
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for bytes that are not the body's
+/// JSON shape (unknown or repeated fields, wrong types, an importance
+/// that is none of `less`, `usual` and `more`) or a name outside its
+/// bounds.
+pub fn parse_taste_axis_request(body: &[u8]) -> Result<TasteAxisChange> {
+    serde_json::from_slice::<AxisChoiceBody>(body)
+        .map_err(|err| LibraryError::Invalid(format!("axis body: {err}")))?
+        .validate()
+}
+
+/// Parses a `PATCH /api/discover/taste` body from its raw bytes, the way
+/// the route reads it: JSON into [`TasteSettingsBody`].
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for bytes that are not the body's
+/// JSON shape (unknown or repeated fields, a missing `library_prior`, or
+/// one that is neither `on` nor `off`).
+pub fn parse_taste_settings_request(body: &[u8]) -> Result<LibraryPrior> {
+    serde_json::from_slice::<TasteSettingsBody>(body)
+        .map(|body| body.library_prior())
+        .map_err(|err| LibraryError::Invalid(format!("taste settings body: {err}")))
+}
+
+#[cfg(test)]
+// Test code: a failed unwrap is the test failing.
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A radar names a work, or a title within the bound; a work id wins.
+    #[test]
+    fn a_radar_asks_about_a_work_or_a_title() {
+        let work = parse_taste_radar_request(br#"{"work_id":" w1 ","title":"T"}"#).unwrap();
+        assert_eq!(work.book().unwrap(), RadarBook::Work("w1"));
+        let title = parse_taste_radar_request(br#"{"work_id":" ","title":" T "}"#).unwrap();
+        assert_eq!(title.book().unwrap(), RadarBook::Title("T"));
+        for body in [
+            &br#"{}"#[..],
+            br#"{"title":"  "}"#,
+            br#"{"title":"T","title":"U"}"#,
+            br#"{"title":7}"#,
+            br#"["T"]"#,
+        ] {
+            assert!(matches!(
+                parse_taste_radar_request(body),
+                Err(LibraryError::Invalid(_))
+            ));
+        }
+        let long = RadarRequest {
+            title: Some("T".into()),
+            description: Some("d".repeat(MAX_RADAR_TITLE_BYTES)),
+            ..RadarRequest::default()
+        };
+        assert!(matches!(long.book(), Err(LibraryError::Invalid(_))));
+        // A work id is read alone, whatever else was sent.
+        let with_work = RadarRequest {
+            work_id: Some("w1".into()),
+            ..long
+        };
+        assert_eq!(with_work.book().unwrap(), RadarBook::Work("w1"));
+    }
+
+    /// An axis body renames, gives the name back, sets the importance, or
+    /// leaves each as it is.
+    #[test]
+    fn an_axis_body_says_what_changes() {
+        assert_eq!(
+            parse_taste_axis_request(br#"{"name":"  Cosy \t mysteries ","importance":"more"}"#)
+                .unwrap(),
+            TasteAxisChange {
+                name: Some(Some("Cosy mysteries".into())),
+                importance: Some(TasteImportance::More),
+            }
+        );
+        assert_eq!(
+            parse_taste_axis_request(br#"{"name":null}"#).unwrap(),
+            TasteAxisChange {
+                name: Some(None),
+                importance: None,
+            }
+        );
+        assert_eq!(
+            parse_taste_axis_request(b"{}").unwrap(),
+            TasteAxisChange::default()
+        );
+        for body in [
+            &br#"{"name":" "}"#[..],
+            br#"{"name":"a\u0007b"}"#,
+            br#"{"importance":"lots"}"#,
+            br#"{"other":1}"#,
+        ] {
+            assert!(matches!(
+                parse_taste_axis_request(body),
+                Err(LibraryError::Invalid(_))
+            ));
+        }
+    }
+
+    /// A settings body is the library setting and nothing else.
+    #[test]
+    fn a_settings_body_is_the_library_setting() {
+        assert_eq!(
+            parse_taste_settings_request(br#"{"library_prior":"off"}"#).unwrap(),
+            LibraryPrior::Off
+        );
+        for body in [
+            &b"{}"[..],
+            br#"{"library_prior":"maybe"}"#,
+            br#"{"library_prior":"on","x":1}"#,
+        ] {
+            assert!(matches!(
+                parse_taste_settings_request(body),
+                Err(LibraryError::Invalid(_))
+            ));
+        }
+    }
+}

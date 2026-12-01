@@ -441,7 +441,12 @@ async fn session_target_set(
 }
 
 /// An answer with `status`.
-fn answer(code: StatusCode, status: &str, reason: Option<&str>, job_completed: bool) -> Response {
+pub(super) fn answer(
+    code: StatusCode,
+    status: &str,
+    reason: Option<&str>,
+    job_completed: bool,
+) -> Response {
     (
         code,
         Json(UploadAnswer {
@@ -460,12 +465,12 @@ fn unauthorized() -> Response {
 }
 
 /// 409 `lost`.
-fn lost() -> Response {
+pub(super) fn lost() -> Response {
     answer(StatusCode::CONFLICT, "lost", None, false)
 }
 
 /// 422 `refused`.
-fn refused(reason: &str) -> Response {
+pub(super) fn refused(reason: &str) -> Response {
     answer(
         StatusCode::UNPROCESSABLE_ENTITY,
         "refused",
@@ -475,7 +480,7 @@ fn refused(reason: &str) -> Response {
 }
 
 /// 503 `unavailable`.
-fn unavailable() -> Response {
+pub(super) fn unavailable() -> Response {
     answer(StatusCode::SERVICE_UNAVAILABLE, "unavailable", None, false)
 }
 
@@ -579,7 +584,9 @@ pub(crate) async fn discard_received(
     library: &LibraryStore,
     session: &UploadSession,
 ) {
-    if session.received.is_empty() {
+    // An offer's files are kept aside here even before one is received
+    // whole, so its staging is always looked at.
+    if session.received.is_empty() && session.offer.is_none() {
         return;
     }
     if discard_received_here(state, library, session).await {
@@ -612,6 +619,11 @@ async fn discard_received_here(
         );
         return false;
     }
+    // An offer wrote nothing to the destinations: what it received is
+    // kept aside in its staging folder.
+    if session.offer.is_some() {
+        return super::offers::discard_staged(&files_dir, &session.upload_id).await;
+    }
     let destinations = match owner_destinations(state).await {
         Ok(destinations) => destinations,
         Err(err) => {
@@ -641,7 +653,7 @@ async fn discard_received_here(
 }
 
 /// Aborts `upload_id` and deletes what it had received.
-async fn abort_and_discard(state: &AppState, library: &LibraryStore, upload_id: &str) {
+pub(super) async fn abort_and_discard(state: &AppState, library: &LibraryStore, upload_id: &str) {
     match abort_upload(library, upload_id).await {
         Ok(Some(session)) => discard_received(state, library, &session).await,
         Ok(None) => {}
@@ -714,6 +726,7 @@ pub(crate) async fn sweep_uploads_once(state: &AppState) -> anyhow::Result<usize
             }
         }
     }
+    settled += super::offers::sweep_orphaned_staging(&library, &files_dir).await;
     Ok(settled)
 }
 
@@ -1900,6 +1913,9 @@ async fn start_file(
             return Err(unavailable());
         }
     }
+    if session.offer.is_some() {
+        return Ok(start_staged_file(state, library, session, index, key).await);
+    }
     let destinations = match owner_destinations(state).await {
         Ok(destinations) if !destinations.is_empty() => destinations,
         Ok(_) | Err(_) => {
@@ -1949,6 +1965,188 @@ async fn start_file(
     })
 }
 
+/// Starts the write of file `index` of the offered copy `session` into its
+/// staging folder on this node ([`stage`]) in a task of its own, fed
+/// through the returned stream as [`start_file`]'s writes are.
+async fn start_staged_file(
+    state: &Arc<AppState>,
+    library: &LibraryStore,
+    session: &UploadSession,
+    index: usize,
+    key: String,
+) -> PartStream {
+    let files_dir = state.config.read().await.paths().files_dir.clone();
+    let path = super::offers::staged_file(&files_dir, &session.upload_id, index);
+    let (feed, rx) = mpsc::channel(CHANNEL_CHUNKS);
+    let generation = PART_GENERATION.fetch_add(1, Ordering::Relaxed);
+    let write = {
+        let state = Arc::clone(state);
+        let library = library.clone();
+        let session = session.clone();
+        let key = key.clone();
+        tokio::spawn(async move {
+            let outcome = stage(&library, &session, index, part_body(rx), &path).await;
+            let response = settle_staged(&state, &library, &session, index, &path, outcome).await;
+            forget_part_stream(&key, generation);
+            response
+        })
+    };
+    PartStream {
+        next: 0,
+        feed,
+        write,
+        generation,
+        key,
+        size: session.files[index].size,
+    }
+}
+
+/// Writes `body` to `path` (through a `.part` file beside it, renamed once
+/// whole), checking its size and digest against the offer and the job's
+/// fence as [`tee`] does; a failed write leaves nothing at either path.
+async fn stage(
+    library: &LibraryStore,
+    session: &UploadSession,
+    index: usize,
+    body: Body,
+    path: &std::path::Path,
+) -> Result<(), StreamFailure> {
+    use tokio::io::AsyncWriteExt as _;
+    let file = &session.files[index];
+    let partial = path.with_extension("part");
+    if let Some(parent) = partial.parent() {
+        if let Err(err) = tokio::fs::create_dir_all(parent).await {
+            tracing::warn!(upload_id = %session.upload_id, error = %err, "could not make an offer's staging folder");
+            return Err(StreamFailure::Broken);
+        }
+    }
+    let mut out = match tokio::fs::File::create(&partial).await {
+        Ok(out) => out,
+        Err(err) => {
+            tracing::warn!(upload_id = %session.upload_id, error = %err, "could not open an offered file's staging");
+            return Err(StreamFailure::Broken);
+        }
+    };
+    let (lost_tx, mut lost_rx) = watch::channel(false);
+    let watcher = tokio::spawn(watch_fence(library.clone(), session.clone(), lost_tx));
+    let mut stream = body.into_data_stream();
+    let mut hasher = sha2::Sha256::new();
+    let mut seen = 0u64;
+    let mut failure = None;
+    loop {
+        let next = tokio::select! {
+            next = stream.next() => next,
+            changed = lost_rx.changed() => {
+                if changed.is_err() || *lost_rx.borrow() {
+                    failure = Some(StreamFailure::Lost);
+                    break;
+                }
+                continue;
+            }
+        };
+        match next {
+            None => break,
+            Some(Err(_)) => {
+                failure = Some(StreamFailure::Broken);
+                break;
+            }
+            Some(Ok(chunk)) => {
+                seen = seen.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+                if seen > file.size {
+                    failure = Some(StreamFailure::Mismatch);
+                    break;
+                }
+                hasher.update(&chunk);
+                if out.write_all(&chunk).await.is_err() {
+                    failure = Some(StreamFailure::Broken);
+                    break;
+                }
+            }
+        }
+    }
+    watcher.abort();
+    if failure.is_none() && out.sync_all().await.is_err() {
+        failure = Some(StreamFailure::Broken);
+    }
+    drop(out);
+    if failure.is_none() {
+        let digest = hex_lower(&hasher.finalize());
+        if seen != file.size || digest != file.sha256 {
+            failure = Some(StreamFailure::Mismatch);
+        } else if *lost_rx.borrow() {
+            failure = Some(StreamFailure::Lost);
+        } else {
+            failure = match upload_fence_live(library, session).await {
+                Ok(true) => None,
+                Ok(false) => Some(StreamFailure::Lost),
+                Err(_) => Some(StreamFailure::Broken),
+            };
+        }
+    }
+    if failure.is_none() && tokio::fs::rename(&partial, path).await.is_err() {
+        failure = Some(StreamFailure::Broken);
+    }
+    match failure {
+        None => Ok(()),
+        Some(failure) => {
+            let _ = tokio::fs::remove_file(&partial).await;
+            Err(failure)
+        }
+    }
+}
+
+/// Records a staged file of an offer, or drops a failed one, and answers
+/// its PUT, as [`settle_file`] does for an upload's.
+async fn settle_staged(
+    state: &AppState,
+    library: &LibraryStore,
+    session: &UploadSession,
+    index: usize,
+    path: &std::path::Path,
+    outcome: Result<(), StreamFailure>,
+) -> Response {
+    match outcome {
+        Ok(()) => match record_upload_file(library, &session.upload_id, index).await {
+            Ok(true) => {
+                tracing::info!(upload_id = %session.upload_id, job_id = %session.job_id, index, "a host's offered file is kept aside for the library's acquire");
+                answer(StatusCode::OK, "received", None, false)
+            }
+            Ok(false) => {
+                // No longer open: a committed offer already took its files;
+                // an aborted one keeps nothing.
+                match load_upload(library, &session.upload_id).await {
+                    Ok(Some(current)) if current.state == "committed" => {
+                        answer(StatusCode::OK, "received", None, false)
+                    }
+                    _ => {
+                        let _ = tokio::fs::remove_file(path).await;
+                        lost()
+                    }
+                }
+            }
+            Err(err) => {
+                // The receipt may have been written before the error: the
+                // staged file stays, so a receipt never names a missing
+                // file. A retried PUT writes it again; the sweep deletes it
+                // with the offer otherwise.
+                tracing::warn!(upload_id = %session.upload_id, index, error = %err, "could not record an offered file; keeping it for a retry");
+                unavailable()
+            }
+        },
+        Err(StreamFailure::Lost) => {
+            tracing::warn!(upload_id = %session.upload_id, job_id = %session.job_id, index, "the job's fence was lost mid-offer; aborted");
+            abort_and_discard(state, library, &session.upload_id).await;
+            lost()
+        }
+        Err(StreamFailure::Mismatch) => {
+            tracing::warn!(upload_id = %session.upload_id, index, "an offered file does not match the offer; dropped");
+            refused("content_mismatch")
+        }
+        // Offers claim no key, so none can be taken.
+        Err(StreamFailure::Taken | StreamFailure::Broken) => unavailable(),
+    }
+}
+
 /// Records a written file, or rolls a failed one back, and answers its PUT.
 async fn settle_file(
     state: &AppState,
@@ -1990,12 +2188,13 @@ async fn settle_file(
     request_body = bookclerk_node_proto::UploadCommitRequest,
     responses(
         (status = 200, description = "The upload was committed to the destinations (`committed`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "committed", "job_completed": true})),
+        (status = 202, description = "An offered copy is still being taken through this library's own acquire (`taking`): commit again to wait for it.", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "taking", "job_completed": false})),
         (status = 401, description = "The upload token is missing or wrong, or names no live upload (`unauthorized`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unauthorized", "job_completed": false})),
         (status = 403, description = "The connection failed the transport policy (`transport_insecure`, with the check in `reason`).", body = crate::http_error::TransportRefused, example = json!({"error": "transport_insecure", "reason": "plain_http"})),
         (status = 404, description = "The node API is not mounted on this listener (`node_api_unmounted`).", body = crate::http_error::ErrorMessage, example = json!({"error": "node_api_unmounted"})),
         (status = 409, description = "The upload lost its fence to a newer one (`lost`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "lost", "job_completed": false})),
         (status = 421, description = "This node is not the upload's receiving node (`misdirected`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "misdirected", "job_completed": false})),
-        (status = 422, description = "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); not every granted file arrived (`files_missing`); the destinations or their configuration changed since the grant (`destinations_changed`); a storage key now belongs to another title or writer, or the title's holding is gone (`key_taken`, `unknown_title`); the title now resolves to another edition than the one its keys were granted under (`edition_changed`); or the closing upload is mismatched: an ordinary upload claims to finish the job (`not_a_closing_upload`), the closing upload does not (`closing_upload_must_finish`), or it arrives while titles are still pending (`titles_remaining`).", body = bookclerk_node_proto::UploadAnswer, examples(
+        (status = 422, description = "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); not every granted file arrived (`files_missing`); the destinations or their configuration changed since the grant (`destinations_changed`); a storage key now belongs to another title or writer, or the title's holding is gone (`key_taken`, `unknown_title`); the title now resolves to another edition than the one its keys were granted under (`edition_changed`); or the closing upload is mismatched: an ordinary upload claims to finish the job (`not_a_closing_upload`), the closing upload does not (`closing_upload_must_finish`), or it arrives while titles are still pending (`titles_remaining`). For an offered copy, an offer commit that carries `finish` is refused `not_a_closing_upload`; the library's own acquire could not take the copy and nothing of it was written, so the branch may upload it instead (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the library took the copy but could not record the commit (`commit_failed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).", body = bookclerk_node_proto::UploadAnswer, examples(
             ("invalid_body" = (summary = "The body does not parse as a commit request.", value = json!({"status": "refused", "reason": "invalid_body", "job_completed": false}))),
             ("unknown_upload" = (summary = "No live upload has this id.", value = json!({"status": "refused", "reason": "unknown_upload", "job_completed": false}))),
             ("upload_aborted" = (summary = "The upload was aborted before the commit.", value = json!({"status": "refused", "reason": "upload_aborted", "job_completed": false}))),
@@ -2028,6 +2227,15 @@ pub async fn post_commit(
     let Ok(commit) = serde_json::from_slice::<UploadCommitRequest>(&bytes) else {
         return refused("invalid_body");
     };
+    // An offered copy is taken through this node's own acquire, which may
+    // outlast one request: the commit starts it and answers `taking` until
+    // it ends.
+    if session.offer.is_some() {
+        if commit.finish {
+            return refused("not_a_closing_upload");
+        }
+        return super::offers::commit(&state, &library, &session).await;
+    }
     // A title's files reached only the destinations it was granted for
     // (its target set); one deployed or undeployed since its last file, or
     // a filter edited since, would leave a destination without the title

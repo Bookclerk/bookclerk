@@ -1,0 +1,1852 @@
+//! The taste radar of one book: `POST /api/discover/taste/radar` says how
+//! close a book lands to each part of the caller's taste.
+//!
+//! The axes are those of the caller's stored taste profile
+//! ([`bookclerk_discover::SemanticProfile`]): their books and open wishes
+//! grouped by meaning when their taste was last stored, the same profile
+//! their shelves are ranked against and a search breaks ties with. A
+//! book's score on an axis is its fit to that axis as the profile
+//! measures it ([`bookclerk_discover::SemanticProfile::fit`]), so a book
+//! scores the same here, on a shelf and in a search for one revision of
+//! the profile. Nothing is measured again per request.
+//!
+//! A library work is read from this node's index of work vectors
+//! ([`crate::work_vectors`]) and needs no model here; a work that is one
+//! of the taste's own is measured against its axis without itself. A
+//! store title is embedded from the fields the client sends, as a
+//! candidate is; the vector a ranking stored for the same text is used
+//! when there is one, and otherwise this node's model makes it and it is
+//! kept in memory only.
+//!
+//! An axis names only works the caller may see: their own, or ones their
+//! scope shows. See `docs/internals/discovery.md`, *The taste profile* and
+//! *The taste radar*.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use bookclerk_discover::{
+    embed_text, BookFit, EmbedFields, Evidence, ProfileAxis, ProfileMember, SemanticProfile,
+};
+use bookclerk_library::{
+    LibraryStore, RadarBook, RadarRequest, TasteChoices, TasteImportance, VectorSpace,
+    WorkPageQuery, WorkScope, VECTOR_KIND_TEXT,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+
+use crate::api::AppState;
+use crate::http_error::ErrorMessage;
+use crate::library_meaning::{matrix, require_visible_work, unavailable, MeaningState, Standing};
+use crate::library_works::{caller_scope, read_failed};
+use crate::search_rerank::cosine;
+use crate::work_vectors::WorkMatrix;
+
+/// The route these errors are logged under.
+const ROUTE: &str = "POST /api/discover/taste/radar";
+
+/// How long a radar waits for the model to embed a store title. A
+/// sleeping model plugin first loads the model, which takes seconds on a
+/// small machine.
+const EMBED_DEADLINE: Duration = Duration::from_secs(15);
+
+/// Subjects whose profiles are kept with the titles of their works.
+const PROFILE_CACHE_ENTRIES: usize = 32;
+
+/// Most of the caller's own books an axis names for one book.
+const AXIS_EXAMPLES: usize = 3;
+
+/// The works of an axis nearest a book that are looked at for its
+/// examples: the nearest of them the caller may see are named.
+const EXAMPLE_CANDIDATES: usize = 12;
+
+/// What an axis is called for a caller who may not see the work it is
+/// named after.
+pub(crate) const UNNAMED_AXIS: &str = "From the library's shelves";
+
+/// Why a radar has axes or has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RadarState {
+    /// The book is placed on every axis.
+    Ready,
+    /// No embedding model is there for it: none is installed or its
+    /// plugin is off (for a store title, on the node that answered).
+    NoModel,
+    /// The library, or this work, is still being embedded with the model.
+    Embedding,
+    /// No taste is stored for the caller yet, or their books and wishes
+    /// make no axis: too few of them, or none that sit together.
+    NoTaste,
+    /// A taste is stored, but its profile is not one this book can be
+    /// measured against: it was built for another model, is being
+    /// built, or holds works the caller may no longer see. The next
+    /// ranking of the caller's shelves replaces it. A book has no score
+    /// meanwhile; it does not score zero.
+    Rebuilding,
+}
+
+/// One of the works on an axis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub(crate) struct RadarExample {
+    /// The work.
+    #[schema(example = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f")]
+    work_id: String,
+    /// Its display title.
+    #[schema(example = "The Dispossessed")]
+    title: String,
+    /// Why the work is part of the caller's taste. `household` alone
+    /// marks a work that is the library's and not the caller's own.
+    evidence: Vec<Evidence>,
+}
+
+/// Whose works make an axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AxisProvenance {
+    /// Every work is the caller's own: held, finished, rated, listened to
+    /// or wished for by them.
+    Own,
+    /// Every work is the library's and not the caller's own, blended in
+    /// while they have few books of their own.
+    Library,
+    /// Some of each.
+    Mixed,
+}
+
+/// One axis of a radar, with the book placed on it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct RadarAxis {
+    /// What identifies the axis in the caller's profile, and across
+    /// revisions of it while the work at its middle stays.
+    #[schema(example = "ax_3f9c1d2e4a")]
+    id: String,
+    /// What the axis's works have in common and the caller's other works
+    /// lack: a genre, a series, a phrase their descriptions share, or
+    /// "Like" and the title of the work at its middle, or the name the
+    /// caller gave the axis on their My Taste page. A caller who may not
+    /// see the work it is named after gets a name that does not carry its
+    /// title.
+    #[schema(example = "Science Fiction")]
+    pub(crate) name: String,
+    /// How well the book fits the axis, 0 to 1: 0 is no closer than
+    /// books that have nothing to do with it, 1 as close as the axis's
+    /// own works sit to each other. A low score says little similarity
+    /// was found, not that the caller would dislike the book.
+    #[schema(example = 0.72)]
+    score: f32,
+    /// What the caller asked of the axis, as the factor a ranking applies:
+    /// 0.5 for less, 1 for usual, 1.5 for more.
+    #[schema(example = 1.0)]
+    importance_factor: f32,
+    /// What the axis adds to the book's place on the caller's shelves:
+    /// `score` times the axis's pull (half, and half of its strength)
+    /// times `importance_factor`, so from 0 to 1.5. A ranking takes the
+    /// largest over the axes (`ranked_by`); `score` alone is the raw fit.
+    #[schema(example = 0.61)]
+    contribution: f32,
+    /// How much the axis weighs in the caller's taste when shelves are
+    /// ranked, 0 to 1: 1 for the axis whose works weigh most. A property
+    /// of the caller's taste, not of the book: a book that fits an axis
+    /// in full need not reach its strength, and the two together are no
+    /// measure of a match.
+    #[schema(example = 0.82)]
+    pub(crate) strength: f32,
+    /// How far the axis can be trusted as a lasting interest, 0 to below
+    /// 1: two equally weighted works give 0.5 and eight give 0.8. Told to
+    /// the reader; it does not change the score.
+    #[schema(example = 0.8)]
+    confidence: f32,
+    /// How many books and wishes make the axis.
+    #[schema(example = 9)]
+    books: usize,
+    /// Whose works make the axis.
+    provenance: AxisProvenance,
+    /// The works of the axis nearest the book asked about that the
+    /// caller may see, nearest first, without that book itself.
+    examples: Vec<RadarExample>,
+}
+
+/// Answer of `POST /api/discover/taste/radar`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct TasteRadar {
+    /// `ready` when `axes` places the book; otherwise why it is empty.
+    pub(crate) state: RadarState,
+    /// The revision of the caller's taste profile the book was measured
+    /// against. A book's scores are the same wherever they are shown
+    /// while this stays; absent unless `state` is `ready`.
+    #[schema(example = "9f2c4e6a8b0d1f35")]
+    profile_revision: Option<String>,
+    /// One to six axes, the one that weighs most in the caller's taste
+    /// first. Empty unless `state` is `ready`.
+    pub(crate) axes: Vec<RadarAxis>,
+    /// The id of the axis the book ranks by on the caller's shelves: the
+    /// one of the largest `contribution`, which need not be the one of
+    /// the largest `score`. Absent when the book fits no axis.
+    #[schema(example = "ax_3f9c1d2e4a")]
+    ranked_by: Option<String>,
+}
+
+impl TasteRadar {
+    /// A radar without axes, for `state`.
+    fn empty(state: RadarState) -> Json<Self> {
+        Json(Self {
+            state,
+            profile_revision: None,
+            axes: Vec::new(),
+            ranked_by: None,
+        })
+    }
+}
+
+/// One subject's profile as this node reads it: with the matrix its
+/// works' vectors are looked up in and the titles of those works.
+pub(crate) struct KeptProfile {
+    /// The subject's key.
+    subject: String,
+    /// The importance the profile's axes were weighed by
+    /// ([`weighing_key`]), or `None` for the profile as stored: the radar
+    /// shows raw fit, a search orders by the weighed one.
+    weighing: Option<String>,
+    /// The matrix the works were read against. A rebuilt matrix (new
+    /// vectors, another space, another library store) is another `Arc`.
+    matrix: Arc<WorkMatrix>,
+    /// The profile.
+    profile: SemanticProfile,
+    /// The title of each work on an axis that has a vector in `matrix`.
+    titles: HashMap<String, String>,
+}
+
+impl KeptProfile {
+    /// How well a vector of `space` fits the taste as a whole
+    /// ([`bookclerk_discover::BookFit::aggregate`]).
+    ///
+    /// # Returns
+    ///
+    /// `None` when the vector cannot be measured against the profile
+    /// (another space, another length) or the profile has no axes: the
+    /// fit is then unknown, not zero.
+    pub(crate) fn fit(&self, space: &VectorSpace, vector: &[f32]) -> Option<f32> {
+        if self.profile.axes.is_empty() {
+            return None;
+        }
+        self.profile
+            .fit(space, vector)
+            .ok()
+            .map(|fit| fit.aggregate)
+    }
+
+    /// The space the profile's vectors belong to, as a library space.
+    pub(crate) fn space(&self) -> VectorSpace {
+        VectorSpace {
+            model: self.profile.space.model.clone(),
+            revision: self.profile.space.revision.clone(),
+            packs: self.profile.space.packs.clone(),
+        }
+    }
+}
+
+/// The profiles of the subjects asked about lately, oldest first.
+#[derive(Default)]
+pub(crate) struct ProfileCache {
+    /// The kept profiles.
+    kept: Mutex<VecDeque<Arc<KeptProfile>>>,
+}
+
+impl ProfileCache {
+    /// Forgets every subject's profile.
+    pub(crate) async fn clear(&self) {
+        self.kept.lock().await.clear();
+    }
+
+    /// The profile kept for `subject`, when it is `revision` read
+    /// against `matrix`.
+    async fn get(
+        &self,
+        subject: &str,
+        weighing: Option<&str>,
+        revision: &str,
+        matrix: &Arc<WorkMatrix>,
+    ) -> Option<Arc<KeptProfile>> {
+        self.kept
+            .lock()
+            .await
+            .iter()
+            .find(|kept| {
+                kept.subject == subject
+                    && kept.weighing.as_deref() == weighing
+                    && kept.profile.revision == revision
+                    && Arc::ptr_eq(&kept.matrix, matrix)
+            })
+            .cloned()
+    }
+
+    /// Keeps `profile` in place of the subject's earlier one of the same
+    /// weighing, forgetting the oldest beyond [`PROFILE_CACHE_ENTRIES`].
+    async fn put(&self, profile: Arc<KeptProfile>) {
+        let mut kept = self.kept.lock().await;
+        kept.retain(|earlier| {
+            earlier.subject != profile.subject || earlier.weighing != profile.weighing
+        });
+        while kept.len() >= PROFILE_CACHE_ENTRIES {
+            kept.pop_front();
+        }
+        kept.push_back(profile);
+    }
+}
+
+/// `profile` with the titles of its works, from the cache when the
+/// subject's profile of this revision was last read against `matrix`.
+///
+/// # Errors
+///
+/// A 500 when the works cannot be read.
+async fn kept_profile(
+    state: &AppState,
+    library: &LibraryStore,
+    subject_key: String,
+    weighing: Option<String>,
+    profile: SemanticProfile,
+    matrix: &Arc<WorkMatrix>,
+) -> Result<Arc<KeptProfile>, Response> {
+    let cache = &state.work_vectors.radars;
+    if let Some(kept) = cache
+        .get(&subject_key, weighing.as_deref(), &profile.revision, matrix)
+        .await
+    {
+        return Ok(kept);
+    }
+    let ids: Vec<String> = profile
+        .axes
+        .iter()
+        .flat_map(|axis| axis.members.iter().map(|member| member.work_id.clone()))
+        .filter(|id| matrix.vector_of(id).is_some())
+        .collect();
+    let titles = library
+        .works_by_ids(&ids)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?
+        .into_iter()
+        .map(|(id, work)| (id, work.title))
+        .collect();
+    let kept = Arc::new(KeptProfile {
+        subject: subject_key,
+        weighing,
+        matrix: Arc::clone(matrix),
+        profile,
+        titles,
+    });
+    cache.put(Arc::clone(&kept)).await;
+    Ok(kept)
+}
+
+/// The caller's taste profile, for a route that only orders by it.
+///
+/// # Returns
+///
+/// `None` when the caller has no stored profile or it has no axes, no
+/// model's vectors serve the library, the profile is of another space
+/// than the library is read in, or anything fails on the way: a search is
+/// then ordered without the taste.
+pub(crate) async fn caller_profile(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+) -> Option<Arc<KeptProfile>> {
+    /// The route these reads are logged under.
+    const ROUTE: &str = "GET /api/discover/search";
+    let (subject_key, _) = crate::auth::prefs_subject_for_caller(state, headers)
+        .await
+        .ok()?;
+    // A key that names no subject orders by no taste.
+    let subject = crate::auth::discover_subject(&subject_key).ok()?;
+    let profile = bookclerk_discover::stored_profile(library, &subject)
+        .await
+        .ok()
+        .flatten()?
+        .profile
+        .filter(|profile| !profile.axes.is_empty())?;
+    let standing = Standing::read(state, library, ROUTE).await.ok()?;
+    if standing.similar() != MeaningState::Ready || !profile.serves(&standing.reading) {
+        return None;
+    }
+    let scope = caller_scope(state, library, headers, ROUTE).await.ok()?;
+    if !shows_only_visible(library, scope.as_ref(), &profile)
+        .await
+        .ok()?
+    {
+        crate::my_taste::rebuild(state, &subject).await;
+        return None;
+    }
+    // A search orders by the taste as the caller weighed it, as their
+    // shelves do.
+    let choices = library.taste_choices(&subject).await.ok()?;
+    let weighing = weighing_key(&choices);
+    let profile = profile.weighing_choices(&choices);
+    let matrix = matrix(state, library, &standing.reading, ROUTE)
+        .await
+        .ok()?;
+    kept_profile(
+        state,
+        library,
+        subject_key,
+        Some(weighing),
+        profile,
+        &matrix,
+    )
+    .await
+    .ok()
+}
+
+/// Names how `choices` weigh a profile's axes: each axis whose importance
+/// is not the usual one, with its factor, in axis id order. Two sets of
+/// choices with the same key weigh a profile the same.
+fn weighing_key(choices: &TasteChoices) -> String {
+    choices
+        .axes
+        .iter()
+        .filter(|choice| choice.importance != TasteImportance::Usual)
+        .map(|choice| format!("{}={}", choice.axis_id.as_str(), choice.importance.factor()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The vector of the store title in `request` in `space`, the space of
+/// the caller's profile.
+///
+/// The text is the one a candidate is embedded from. The vector kept in
+/// memory for it is used first, then the one a ranking stored for the
+/// same text, so a title on a shelf is measured here from the very
+/// vector it was ranked with. Only a text never embedded is given to
+/// this node's model, when its space is `space`.
+///
+/// # Returns
+///
+/// The vector, or the state that says why there is none.
+///
+/// # Errors
+///
+/// A 500 when the stored vectors cannot be read; a 503 when the model did
+/// not answer in time.
+async fn title_vector(
+    state: &AppState,
+    library: &LibraryStore,
+    standing: &Standing,
+    space: &VectorSpace,
+    request: &RadarRequest,
+) -> Result<Result<Arc<Vec<f32>>, RadarState>, Response> {
+    let title = request.title.as_deref().map(str::trim).unwrap_or_default();
+    let text = embed_text(&EmbedFields {
+        title,
+        authors: request.authors.as_deref(),
+        series: request.series.as_deref(),
+        genres: request.genres.as_deref(),
+        description: request.description.as_deref(),
+    });
+    let texts = [text];
+    if let Some(Some(vector)) = state
+        .work_vectors
+        .cached_hits(space, &texts)
+        .await
+        .into_iter()
+        .next()
+    {
+        return Ok(Ok(vector));
+    }
+    let hash = bookclerk_discover::text_hash(&texts[0]);
+    let stored = library
+        .vectors(VECTOR_KIND_TEXT, space, std::slice::from_ref(&hash))
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?
+        .remove(&hash)
+        .map(|bytes| bookclerk_discover::bytes_to_vector(&bytes));
+    let vector = match stored {
+        Some(vector) => Arc::new(vector),
+        None => {
+            let model = match &standing.model {
+                Some(model) if model.vector_space().same_as(space) => model,
+                // The model here is newer than the profile: the profile
+                // is built again once the library is embedded with it.
+                Some(_) => return Ok(Err(RadarState::Rebuilding)),
+                None => return Ok(Err(RadarState::NoModel)),
+            };
+            model
+                .embed_documents(&texts, EMBED_DEADLINE)
+                .await
+                .ok()
+                .and_then(|vectors| vectors.into_iter().next())
+                .map(Arc::new)
+                .ok_or_else(|| {
+                    tracing::warn!("{ROUTE}: the model did not embed the title");
+                    unavailable("the embedding model did not answer; try again shortly")
+                        .into_response()
+                })?
+        }
+    };
+    let [text] = texts;
+    state
+        .work_vectors
+        .cache_hits(space, vec![(text, Arc::clone(&vector))])
+        .await;
+    Ok(Ok(vector))
+}
+
+/// Whether a work is the caller's own on their profile: anything but a
+/// work blended in from the library.
+fn is_own(member: &ProfileMember) -> bool {
+    member
+        .evidence
+        .iter()
+        .any(|kind| !matches!(kind, Evidence::Household))
+}
+
+/// Whether the caller wished for the work themselves. A wish for a work
+/// nobody holds is theirs to see, since they wrote it and no scope can
+/// judge it ([`hidden_members`]).
+pub(crate) fn is_own_wish(member: &ProfileMember) -> bool {
+    member.evidence.contains(&Evidence::Wished)
+}
+
+/// Whose works make `axis`.
+pub(crate) fn provenance(axis: &ProfileAxis) -> AxisProvenance {
+    let own = axis.members.iter().filter(|member| is_own(member)).count();
+    if own == axis.members.len() {
+        AxisProvenance::Own
+    } else if own == 0 {
+        AxisProvenance::Library
+    } else {
+        AxisProvenance::Mixed
+    }
+}
+
+/// The works of each axis that may be named as examples for `book`: the
+/// [`EXAMPLE_CANDIDATES`] nearest it with a title here, nearest first,
+/// without the book itself.
+fn example_candidates<'a>(
+    kept: &'a KeptProfile,
+    book: &[f32],
+    work_id: Option<&str>,
+) -> Vec<Vec<&'a ProfileMember>> {
+    kept.profile
+        .axes
+        .iter()
+        .map(|axis| {
+            let mut nearest: Vec<(f32, &ProfileMember)> = axis
+                .members
+                .iter()
+                .filter(|member| Some(member.work_id.as_str()) != work_id)
+                .filter(|member| kept.titles.contains_key(&member.work_id))
+                .filter_map(|member| {
+                    let vector = kept.matrix.vector_of(&member.work_id)?;
+                    Some((cosine(book, vector), member))
+                })
+                .collect();
+            nearest.sort_by(|a, b| {
+                b.0.total_cmp(&a.0)
+                    .then_with(|| a.1.work_id.cmp(&b.1.work_id))
+            });
+            nearest
+                .into_iter()
+                .take(EXAMPLE_CANDIDATES)
+                .map(|(_, member)| member)
+                .collect()
+        })
+        .collect()
+}
+
+/// The works among `ids` the caller's `scope` hides.
+///
+/// A work held by nobody (a wish) has no row to be shown or hidden by, so
+/// it counts as hidden here; the caller's own wishes are let through by
+/// the caller of this function.
+///
+/// # Errors
+///
+/// A 500 when the works cannot be read.
+pub(crate) async fn hidden_works(
+    library: &LibraryStore,
+    scope: &WorkScope,
+    ids: Vec<String>,
+) -> Result<HashSet<String>, Response> {
+    library
+        .works_hidden_by(scope, ids)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())
+}
+
+/// The works of `members` hidden from a caller whose reads are made in
+/// `scope`: those the scope hides, without the caller's own wishes for
+/// works nobody holds.
+///
+/// A wish for a book the library does not have has no row a scope could
+/// show or hide, and the caller wrote it, so it is theirs to see. A
+/// wished work the library holds is judged by the scope like any other:
+/// a rule that hides the book hides it in their taste too, as a taste
+/// built now leaves it out.
+///
+/// # Errors
+///
+/// A 500 when the works cannot be read.
+pub(crate) async fn hidden_members<'a>(
+    library: &LibraryStore,
+    scope: &WorkScope,
+    members: impl IntoIterator<Item = &'a ProfileMember>,
+) -> Result<HashSet<String>, Response> {
+    let members: Vec<&ProfileMember> = members.into_iter().collect();
+    let mut ids: Vec<String> = members
+        .iter()
+        .map(|member| member.work_id.clone())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut hidden = hidden_works(library, scope, ids).await?;
+    let mut wished: Vec<String> = members
+        .iter()
+        .filter(|member| is_own_wish(member) && hidden.contains(&member.work_id))
+        .map(|member| member.work_id.clone())
+        .collect();
+    wished.sort();
+    wished.dedup();
+    if wished.is_empty() {
+        return Ok(hidden);
+    }
+    let held: HashSet<String> = library
+        .library_works_by_ids(&wished, &WorkPageQuery::default())
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?
+        .into_iter()
+        .map(|row| row.work_id)
+        .collect();
+    hidden.retain(|id| held.contains(id) || !wished.contains(id));
+    Ok(hidden)
+}
+
+/// Whether `profile` may be shown to a caller whose reads are made in
+/// `scope`: every work in it, on an axis or unplaced, is one the scope
+/// lets them see, or a wish of their own for a work nobody holds
+/// ([`hidden_members`]).
+///
+/// A profile is a summary of its works: its axes, names, strengths,
+/// support, confidence and every fit read against it come from all of
+/// them, so a profile holding one work the caller may not see is not
+/// shown at all rather than shown with that work's title taken out (see
+/// `docs/internals/discovery.md#what-a-taste-may-show`). The check is made
+/// on every read, against the scope and the works as they are now, so a
+/// scope narrowed or a work retagged since the profile was built takes
+/// effect at once.
+///
+/// # Errors
+///
+/// A 500 when the works cannot be read: the caller sees no taste.
+pub(crate) async fn shows_only_visible(
+    library: &LibraryStore,
+    scope: Option<&WorkScope>,
+    profile: &SemanticProfile,
+) -> Result<bool, Response> {
+    let Some(scope) = scope else {
+        return Ok(true);
+    };
+    let members = profile
+        .axes
+        .iter()
+        .flat_map(|axis| axis.members.iter())
+        .chain(profile.unplaced.iter());
+    Ok(hidden_members(library, scope, members).await?.is_empty())
+}
+
+/// The axis a book placed on `axes` ranks by: the one of the largest
+/// contribution above zero, the first of equals, as
+/// [`bookclerk_discover::BookFit::best_axis`] picks it.
+fn ranked_by(axes: &[RadarAxis]) -> Option<String> {
+    axes.iter()
+        .enumerate()
+        .filter(|(_, axis)| axis.contribution > 0.0)
+        .max_by(|a, b| {
+            a.1.contribution
+                .total_cmp(&b.1.contribution)
+                .then(b.0.cmp(&a.0))
+        })
+        .map(|(_, axis)| axis.id.clone())
+}
+
+/// The axes with a book placed on each.
+///
+/// # Arguments
+///
+/// * `kept` - The caller's profile.
+/// * `fit` - The book's fit to it.
+/// * `candidates` - The works each axis may name ([`example_candidates`]).
+/// * `hidden` - The works the caller may not see.
+/// * `names` - The caller's own names for axes, by axis id.
+/// * `weighed` - The same profile weighed by the caller's choices, as
+///   their shelves read it.
+fn placed(
+    kept: &KeptProfile,
+    fit: &BookFit,
+    candidates: &[Vec<&ProfileMember>],
+    hidden: &HashSet<String>,
+    names: &HashMap<&str, &str>,
+    weighed: &SemanticProfile,
+) -> Vec<RadarAxis> {
+    let may_see = |member: &ProfileMember| is_own_wish(member) || !hidden.contains(&member.work_id);
+    kept.profile
+        .axes
+        .iter()
+        .zip(&fit.axes)
+        .zip(candidates)
+        .zip(&weighed.axes)
+        .map(|(((axis, fit), candidates), weighed)| {
+            // A name that carries one work's title is shown only to a
+            // caller who may see that work.
+            let named_after_hidden = axis.named_after.as_ref().is_some_and(|work| {
+                axis.members
+                    .iter()
+                    .find(|member| &member.work_id == work)
+                    .map_or(hidden.contains(work), |member| !may_see(member))
+            });
+            RadarAxis {
+                id: axis.id.clone(),
+                name: match names.get(axis.id.as_str()) {
+                    Some(own) => (*own).to_string(),
+                    None if named_after_hidden => UNNAMED_AXIS.to_string(),
+                    None => axis.name.clone(),
+                },
+                score: fit.fit,
+                importance_factor: weighed.importance,
+                contribution: fit.fit * weighed.pull(),
+                strength: axis.strength,
+                confidence: axis.confidence(),
+                books: axis.support(),
+                provenance: provenance(axis),
+                examples: candidates
+                    .iter()
+                    .filter(|member| may_see(member))
+                    .take(AXIS_EXAMPLES)
+                    .filter_map(|member| {
+                        Some(RadarExample {
+                            work_id: member.work_id.clone(),
+                            title: kept.titles.get(&member.work_id)?.clone(),
+                            evidence: member.evidence.clone(),
+                        })
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// Places one book on the caller's taste radar.
+///
+/// The axes are the caller's taste profile: their books and open wishes,
+/// grouped by meaning as the library's embedding model reads them. Each
+/// axis says how well the book fits it and names the nearest of its
+/// works the caller may see. A book scores the same here as on the
+/// caller's shelves for one `profile_revision`.
+/// Send `work_id` for a library work, or what is known of a store title.
+#[utoipa::path(
+    post,
+    path = "/api/discover/taste/radar",
+    request_body = RadarRequest,
+    responses(
+        (status = 200, description = "The radar, or why it has no axes.", body = TasteRadar),
+        (status = 400, description = "Neither a work nor a title was sent, or the title's fields are too long.", body = ErrorMessage, example = json!({"error": "a radar needs a work_id or a title"})),
+        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 404, description = "No such work.", body = ErrorMessage, example = json!({"error": "work 0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b not found"})),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+        (status = 503, description = "The embedding model did not answer in time.", body = ErrorMessage, example = json!({"error": "the embedding model did not answer; try again shortly"})),
+    ),
+)]
+pub(crate) async fn taste_radar(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<RadarRequest>,
+) -> Result<Json<TasteRadar>, Response> {
+    // The same check the fuzz target drives (`parse_taste_radar_request`).
+    let work_id = match request.book().map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorMessage::new(err.to_string())),
+        )
+            .into_response()
+    })? {
+        RadarBook::Work(id) => Some(id),
+        RadarBook::Title(_) => None,
+    };
+    let library = state.library_snapshot().await;
+    let scope = caller_scope(&state, &library, &headers, ROUTE)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    if let Some(id) = work_id {
+        let filters = WorkPageQuery {
+            scope: scope.clone(),
+            limit: 1,
+            ..WorkPageQuery::default()
+        };
+        require_visible_work(&library, &filters, id, ROUTE)
+            .await
+            .map_err(IntoResponse::into_response)?;
+    }
+    let (subject_key, _) = crate::auth::prefs_subject_for_caller(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let subject =
+        crate::auth::discover_subject(&subject_key).map_err(IntoResponse::into_response)?;
+    let Some(stored) = bookclerk_discover::stored_profile(&library, &subject)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, route = ROUTE, "could not read the stored taste");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the library could not be read")),
+            )
+                .into_response()
+        })?
+    else {
+        return Ok(TasteRadar::empty(RadarState::NoTaste));
+    };
+    let standing = Standing::read(&state, &library, ROUTE)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    match standing.similar() {
+        MeaningState::Ready => {}
+        MeaningState::NoModel => return Ok(TasteRadar::empty(RadarState::NoModel)),
+        MeaningState::Embedding => return Ok(TasteRadar::empty(RadarState::Embedding)),
+    }
+    // A taste stored without a profile, or with one of another space
+    // than the library is read in, is being replaced: nothing can be
+    // measured against it, and nothing is made up.
+    let seeded = stored.seeded;
+    let Some(profile) = stored
+        .profile
+        .filter(|profile| profile.serves(&standing.reading))
+    else {
+        // A taste that names no seed work has nothing to be built from.
+        return Ok(TasteRadar::empty(if seeded {
+            RadarState::Rebuilding
+        } else {
+            RadarState::NoTaste
+        }));
+    };
+    if profile.axes.is_empty() {
+        return Ok(TasteRadar::empty(RadarState::NoTaste));
+    }
+    if !shows_only_visible(&library, scope.as_ref(), &profile).await? {
+        crate::my_taste::rebuild(&state, &subject).await;
+        return Ok(TasteRadar::empty(RadarState::Rebuilding));
+    }
+    let matrix = matrix(&state, &library, &standing.reading, ROUTE)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let kept = kept_profile(&state, &library, subject_key, None, profile, &matrix).await?;
+    let (book, fit): (Arc<Vec<f32>>, _) = match work_id {
+        // A library work is measured by its own vector and found in the
+        // profile by its id and that vector's stamp as stored, whatever
+        // else the request says of it.
+        Some(id) => match matrix.vector_of(id).zip(matrix.stamp_of(id)) {
+            Some((vector, stamp)) => (
+                Arc::new(vector.to_vec()),
+                kept.profile
+                    .fit_known_stamped(&standing.reading, vector, id, stamp),
+            ),
+            // Scanned since the library was embedded; its turn comes.
+            None => return Ok(TasteRadar::empty(RadarState::Embedding)),
+        },
+        None => match title_vector(&state, &library, &standing, &standing.reading, &request).await?
+        {
+            Ok(vector) => {
+                let fit = kept.profile.fit(&standing.reading, &vector);
+                (vector, fit)
+            }
+            Err(state) => return Ok(TasteRadar::empty(state)),
+        },
+    };
+    let fit = match fit {
+        Ok(fit) => fit,
+        Err(why) => {
+            match why {
+                // One of the caller's own works was embedded again since
+                // their profile was built: nothing is shown of it until
+                // the profile holds its new vector, which is asked for.
+                bookclerk_discover::FitUnavailable::KnownWorkChanged => {
+                    crate::my_taste::rebuild(&state, &subject).await;
+                }
+                // The profile is of another model or text: the build
+                // that follows the embedding pass replaces it.
+                bookclerk_discover::FitUnavailable::OtherSpace
+                | bookclerk_discover::FitUnavailable::OtherLength => {}
+            }
+            return Ok(TasteRadar::empty(RadarState::Rebuilding));
+        }
+    };
+    let candidates = example_candidates(&kept, &book, work_id);
+    let hidden = match &scope {
+        None => HashSet::new(),
+        Some(scope) => {
+            let mut ids: Vec<String> = candidates
+                .iter()
+                .flatten()
+                .map(|member| member.work_id.clone())
+                .chain(
+                    kept.profile
+                        .axes
+                        .iter()
+                        .filter_map(|axis| axis.named_after.clone()),
+                )
+                .collect();
+            ids.sort();
+            ids.dedup();
+            hidden_works(&library, scope, ids).await?
+        }
+    };
+    let choices = library.taste_choices(&subject).await.map_err(|err| {
+        tracing::error!(error = %err, route = ROUTE, "could not read the taste choices");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage::new("the library could not be read")),
+        )
+            .into_response()
+    })?;
+    let names = crate::my_taste::names(&choices);
+    // The same profile as the caller's shelves read it, for what each
+    // axis adds there; the scores stay the raw fit.
+    let weighed = kept.profile.clone().weighing_choices(&choices);
+    let axes = placed(&kept, &fit, &candidates, &hidden, &names, &weighed);
+    Ok(Json(TasteRadar {
+        state: RadarState::Ready,
+        profile_revision: Some(kept.profile.revision.clone()),
+        ranked_by: ranked_by(&axes),
+        axes,
+    }))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use bookclerk_integrations::Integration;
+    use bookclerk_library::{DiscoverSubject, NewBook, UserBookFields, UserRole};
+
+    use super::*;
+    use crate::embedding::tests::{payload, FakeModel};
+
+    /// The test library: title, genres and whether someone finished the
+    /// book. The fake model reads a text with "Dragon" in it one way, one
+    /// with "Starship" another and every other text a third.
+    const BOOKS: [(&str, &str, bool); 7] = [
+        ("A Dragon Tale", "Fantasy", true),
+        ("The Dragon Returns", "Fantasy, Humor", true),
+        ("Bread at Home", "Cooking", true),
+        ("A Year of Soup", "Cooking, Humor", true),
+        ("Starship Down", "Science Fiction", true),
+        ("The Last Starship", "Science Fiction", true),
+        ("Dragon Song", "Poetry", false),
+    ];
+
+    /// A daemon over [`BOOKS`], with `model` deployed when given.
+    pub(crate) async fn library(
+        files: &tempfile::TempDir,
+        model: Option<&Arc<FakeModel>>,
+    ) -> (Arc<AppState>, LibraryStore) {
+        let (state, library) = crate::node_api::tests::test_state(files).await;
+        library
+            .upsert_account("libro", "acct", "us", None, true, "libro")
+            .await
+            .unwrap();
+        for (n, (title, genres, _)) in BOOKS.iter().enumerate() {
+            let id = format!("B{n:06}");
+            let mut book = NewBook::minimal(&id, "acct", "us", *title);
+            book.source = "libro".into();
+            book.plugin_key = "libro".into();
+            book.categories = Some((*genres).to_string());
+            library.upsert_book(&book).await.unwrap();
+        }
+        let reader = library
+            .create_user(UserRole::Member, Some("Reader"), None)
+            .await
+            .unwrap();
+        let works = library.list_works_page(None, 100).await.unwrap();
+        for work in &works {
+            let finished = BOOKS
+                .iter()
+                .any(|(title, _, read)| *read && *title == work.title);
+            if finished {
+                let fields = UserBookFields {
+                    is_finished: Some(true),
+                    ..UserBookFields::default()
+                };
+                library
+                    .set_user_title_state(reader.id, &work.id, &fields)
+                    .await
+                    .unwrap();
+            }
+        }
+        let ids: Vec<String> = works.into_iter().map(|work| work.id).collect();
+        library.refresh_library_works(&ids).await.unwrap();
+        if let Some(model) = model {
+            state
+                .integrations
+                .write()
+                .await
+                .register(Arc::clone(model) as Arc<dyn Integration>);
+        }
+        (state, library)
+    }
+
+    /// Stores the operator's taste, as a candidate fetch does, with the
+    /// vectors a ranking on this node reads.
+    pub(crate) async fn store_taste(state: &AppState, library: &LibraryStore) {
+        let node = crate::embedding::node_embedder(state).await;
+        let vectors = crate::embedding::vector_source(library, node)
+            .await
+            .unwrap();
+        bookclerk_discover::refresh_subject_taste(
+            library,
+            &DiscoverSubject::Operator,
+            &bookclerk_discover::RecommendOptions {
+                vectors,
+                ..bookclerk_discover::RecommendOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Embeds the library with the node's model, then stores the taste
+    /// again, as the ranking that follows an embedding does.
+    pub(crate) async fn embed(state: &Arc<AppState>, library: &LibraryStore) {
+        crate::embedding::run_discover_embed(state, &payload(state).await, None)
+            .await
+            .unwrap();
+        store_taste(state, library).await;
+    }
+
+    /// The radar of `request`, or the status it was refused with.
+    pub(crate) async fn radar(
+        state: &Arc<AppState>,
+        request: RadarRequest,
+    ) -> Result<TasteRadar, StatusCode> {
+        taste_radar(State(state.clone()), HeaderMap::new(), Json(request))
+            .await
+            .map(|Json(radar)| radar)
+            .map_err(|response| response.status())
+    }
+
+    /// A request for the library work titled `title`.
+    pub(crate) async fn work(library: &LibraryStore, title: &str) -> RadarRequest {
+        let id = library
+            .list_works_page(None, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|work| work.title == title)
+            .unwrap()
+            .id;
+        RadarRequest {
+            work_id: Some(id),
+            ..RadarRequest::default()
+        }
+    }
+
+    /// The titles an axis names, sorted.
+    fn examples(axis: &RadarAxis) -> Vec<&str> {
+        let mut titles: Vec<&str> = axis.examples.iter().map(|e| e.title.as_str()).collect();
+        titles.sort_unstable();
+        titles
+    }
+
+    #[tokio::test]
+    async fn a_radar_says_why_it_has_no_axes() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = library(&files, None).await;
+        let song = work(&library, "Dragon Song").await;
+        let id = song.work_id.clone();
+        let answer = radar(&state, song).await.unwrap();
+        assert_eq!(answer.state, RadarState::NoTaste, "no taste is stored yet");
+        assert!(answer.axes.is_empty());
+
+        store_taste(&state, &library).await;
+        let again = RadarRequest {
+            work_id: id,
+            ..RadarRequest::default()
+        };
+        assert_eq!(
+            radar(&state, again).await.unwrap().state,
+            RadarState::NoModel
+        );
+
+        assert_eq!(
+            radar(&state, RadarRequest::default()).await.unwrap_err(),
+            StatusCode::BAD_REQUEST,
+            "neither a work nor a title"
+        );
+        let missing = RadarRequest {
+            work_id: Some("no-such-work".into()),
+            ..RadarRequest::default()
+        };
+        assert_eq!(
+            radar(&state, missing).await.unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    /// The axis of `radar` named `name`.
+    fn axis<'a>(radar: &'a TasteRadar, name: &str) -> &'a RadarAxis {
+        radar
+            .axes
+            .iter()
+            .find(|axis| axis.name == name)
+            .unwrap_or_else(|| panic!("no axis {name}: {:?}", radar.axes))
+    }
+
+    #[tokio::test]
+    async fn a_library_work_is_placed_on_the_axes_of_the_callers_taste() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        store_taste(&state, &library).await;
+        let song = work(&library, "Dragon Song").await;
+        assert_eq!(
+            radar(&state, song).await.unwrap().state,
+            RadarState::Embedding,
+            "the library is not embedded yet"
+        );
+        embed(&state, &library).await;
+
+        let answer = radar(&state, work(&library, "Dragon Song").await)
+            .await
+            .unwrap();
+        assert_eq!(answer.state, RadarState::Ready);
+        let mut names: Vec<&str> = answer.axes.iter().map(|a| a.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["Cooking", "Fantasy", "Science Fiction"],
+            "the books grouped by meaning, each group named by the genre \
+             the others lack"
+        );
+        let revision = answer.profile_revision.clone().unwrap();
+        assert_eq!(revision.len(), 16);
+        // The song lands where the dragon books do, and no closer to the
+        // starships than unrelated books are.
+        let fantasy = axis(&answer, "Fantasy");
+        assert!((fantasy.score - 1.0).abs() < 1e-3, "{}", fantasy.score);
+        assert!(axis(&answer, "Science Fiction").score.abs() < 1e-3);
+        assert!(fantasy.id.starts_with("ax_"));
+        assert_eq!(fantasy.provenance, AxisProvenance::Own);
+        // The song is in the library, so it is a work of the axis too, at
+        // the half point of a book nobody finished. It is not its own
+        // example.
+        assert_eq!(fantasy.books, 3);
+        assert_eq!(examples(fantasy), ["A Dragon Tale", "The Dragon Returns"]);
+
+        let tale = radar(&state, work(&library, "A Dragon Tale").await)
+            .await
+            .unwrap();
+        assert_eq!(
+            examples(axis(&tale, "Fantasy")),
+            ["Dragon Song", "The Dragon Returns"]
+        );
+        assert_eq!(axis(&tale, "Fantasy").books, 3);
+        assert_eq!(
+            tale.profile_revision.as_deref(),
+            Some(revision.as_str()),
+            "one profile, whichever book is asked about"
+        );
+        // A cooking book fits the cooking books and nothing else, and
+        // that is said as no fit on the other axes, not as an error.
+        let bread = radar(&state, work(&library, "Bread at Home").await)
+            .await
+            .unwrap();
+        assert_eq!(bread.state, RadarState::Ready);
+        assert!((axis(&bread, "Cooking").score - 1.0).abs() < 1e-3);
+        assert!(bread
+            .axes
+            .iter()
+            .filter(|axis| axis.name != "Cooking")
+            .all(|axis| axis.score.abs() < 1e-3));
+    }
+
+    /// A library with no book has no taste: a taste stored with nothing
+    /// to build a profile from is not shown as one being built, which
+    /// nothing would ever finish.
+    #[tokio::test]
+    async fn an_empty_library_has_no_taste_rather_than_one_being_built() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        state
+            .integrations
+            .write()
+            .await
+            .register(Arc::clone(&model) as Arc<dyn Integration>);
+        // Stored before the model serves the library: no profile.
+        bookclerk_discover::refresh_subject_taste(
+            &library,
+            &DiscoverSubject::Operator,
+            &bookclerk_discover::RecommendOptions::default(),
+        )
+        .await
+        .unwrap();
+        crate::embedding::run_discover_embed(&state, &payload(&state).await, None)
+            .await
+            .unwrap();
+        let stored = bookclerk_discover::stored_profile(&library, &DiscoverSubject::Operator)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.profile.is_none() && !stored.seeded);
+        let request = RadarRequest {
+            title: Some("A Dragon Tale".into()),
+            ..RadarRequest::default()
+        };
+        let shown = radar(&state, request).await.unwrap();
+        assert_eq!(shown.state, RadarState::NoTaste);
+    }
+
+    /// A known work is found by its work id and measured by its own
+    /// vector, whatever else the request says of it; once that vector is
+    /// not the one its axis was built with, nothing is shown of it and
+    /// the taste is asked to be built again.
+    #[tokio::test]
+    async fn a_known_work_embedded_again_shows_the_taste_as_rebuilding() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let by_id = work(&library, "A Dragon Tale").await;
+        let id = by_id.work_id.clone().unwrap();
+        let alone = radar(&state, by_id).await.unwrap();
+        assert_eq!(alone.state, RadarState::Ready);
+        // The same work reached with a store listing's words beside its
+        // id: the work's own vector is measured, not the words.
+        let described = RadarRequest {
+            work_id: Some(id.clone()),
+            title: Some("A Starship Tale (Unabridged)".into()),
+            genres: Some("Science Fiction".into()),
+            ..RadarRequest::default()
+        };
+        let with_words = radar(&state, described).await.unwrap();
+        let scores = |radar: &TasteRadar| -> Vec<(String, f32)> {
+            radar
+                .axes
+                .iter()
+                .map(|axis| (axis.id.clone(), axis.score))
+                .collect()
+        };
+        assert_eq!(scores(&with_words), scores(&alone));
+
+        // The work is embedded again from changed text.
+        let space = caller_profile(&state, &library, &HeaderMap::new())
+            .await
+            .unwrap()
+            .space();
+        let queued = || async {
+            library
+                .list_jobs(100)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|job| job.kind == bookclerk_library::JobKind::DiscoverCandidates)
+                .count()
+        };
+        let before = queued().await;
+        let moved = bookclerk_discover::vector_to_bytes(&[0.2_f32, 0.9, 0.4]);
+        library
+            .put_vectors(
+                bookclerk_library::VECTOR_KIND_WORK,
+                &space,
+                3,
+                &[bookclerk_library::NewVector {
+                    target_id: &id,
+                    vector: &moved,
+                    text_hash: "changed-text",
+                }],
+            )
+            .await
+            .unwrap();
+        state.work_vectors.reset().await;
+        let after = radar(&state, work(&library, "A Dragon Tale").await)
+            .await
+            .unwrap();
+        assert_eq!(after.state, RadarState::Rebuilding);
+        assert!(after.axes.is_empty() && after.profile_revision.is_none());
+        assert_eq!(queued().await, before + 1, "the taste is built again");
+        // A work whose vector did not change is placed as before.
+        let other = radar(&state, work(&library, "Bread at Home").await)
+            .await
+            .unwrap();
+        assert_eq!(other.state, RadarState::Ready);
+
+        // Built again, the profile holds the new vector and the work has
+        // a fit once more.
+        store_taste(&state, &library).await;
+        state.work_vectors.reset().await;
+        let rebuilt = radar(&state, work(&library, "A Dragon Tale").await)
+            .await
+            .unwrap();
+        assert_eq!(rebuilt.state, RadarState::Ready);
+        assert_ne!(rebuilt.profile_revision, alone.profile_revision);
+    }
+
+    /// The operator's stored taste with `profile` in place of its own.
+    async fn swap_profile(library: &LibraryStore, profile: &SemanticProfile) {
+        let row = library
+            .get_discover_taste(&DiscoverSubject::Operator)
+            .await
+            .unwrap()
+            .unwrap();
+        library
+            .put_discover_taste(
+                &DiscoverSubject::Operator,
+                &row.taste_json,
+                Some(&profile.encode().unwrap()),
+                row.seed_scope,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// A profile in `space` with one axis named `name` of two dragon
+    /// books, measured against nothing else.
+    fn dragon_profile(space: &VectorSpace, name: &str, works: [&str; 2]) -> SemanticProfile {
+        let vectors = [[1.0_f32, 0.0, 0.5], [1.0, 0.05, 0.5]];
+        SemanticProfile::assemble(
+            space,
+            vec![bookclerk_discover::AxisDraft {
+                name: name.into(),
+                named_after: name.starts_with("Like ").then(|| works[0].to_string()),
+                members: works
+                    .iter()
+                    .zip(&vectors)
+                    .map(|(work, vector)| {
+                        (
+                            ProfileMember {
+                                work_id: (*work).to_string(),
+                                weight: 1.0,
+                                evidence: vec![Evidence::Household],
+                                also: Vec::new(),
+                                built_with: None,
+                            },
+                            vector.as_slice(),
+                        )
+                    })
+                    .collect(),
+            }],
+            Vec::new(),
+            None,
+            bookclerk_discover::SeedCoverage {
+                wanted: 2,
+                with_vector: 2,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn a_profile_of_another_space_places_nothing_and_says_so() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let other = VectorSpace {
+            model: "@embedder/other".into(),
+            revision: "r0".into(),
+            packs: String::new(),
+        };
+        swap_profile(&library, &dragon_profile(&other, "Fantasy", ["a", "b"])).await;
+        let answer = radar(&state, work(&library, "Dragon Song").await)
+            .await
+            .unwrap();
+        assert_eq!(
+            answer.state,
+            RadarState::Rebuilding,
+            "a book is not measured against another model's profile"
+        );
+        assert!(answer.axes.is_empty());
+        assert_eq!(answer.profile_revision, None);
+        assert!(
+            caller_profile(&state, &library, &HeaderMap::new())
+                .await
+                .is_none(),
+            "nor is a search ordered by it"
+        );
+        // The next ranking replaces it.
+        store_taste(&state, &library).await;
+        let answer = radar(&state, work(&library, "Dragon Song").await)
+            .await
+            .unwrap();
+        assert_eq!(answer.state, RadarState::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_radar_names_only_works_the_caller_may_see() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let id = |title: &'static str| {
+            let library = library.clone();
+            async move { work(&library, title).await.work_id.unwrap() }
+        };
+        let (tale, returns, song) = (
+            id("A Dragon Tale").await,
+            id("The Dragon Returns").await,
+            id("Dragon Song").await,
+        );
+        // An axis of the library's books, named after the first of them.
+        let standing = Standing::read(&state, &library, ROUTE).await.unwrap();
+        let profile = dragon_profile(
+            &standing.reading,
+            "Like A Dragon Tale",
+            [tale.as_str(), returns.as_str()],
+        );
+        let matrix = matrix(&state, &library, &standing.reading, ROUTE)
+            .await
+            .unwrap();
+        let kept = kept_profile(&state, &library, "operator".into(), None, profile, &matrix)
+            .await
+            .unwrap();
+        let book = matrix.vector_of(&song).unwrap().to_vec();
+        let fit = kept
+            .profile
+            .fit_known_stamped(
+                &standing.reading,
+                &book,
+                &song,
+                matrix.stamp_of(&song).unwrap(),
+            )
+            .unwrap();
+        let candidates = example_candidates(&kept, &book, Some(&song));
+        // A scope that hides the fantasy books hides both works.
+        let scope = WorkScope {
+            exclude: vec![(
+                bookclerk_library::WorkFacet::Genre,
+                bookclerk_library::facet_key("Fantasy"),
+            )],
+            ..WorkScope::default()
+        };
+        let hidden = hidden_works(&library, &scope, vec![tale.clone(), returns.clone()])
+            .await
+            .map_err(|response| response.status())
+            .unwrap();
+        assert_eq!(hidden, HashSet::from([tale.clone(), returns.clone()]));
+        let axes = placed(
+            &kept,
+            &fit,
+            &candidates,
+            &hidden,
+            &HashMap::new(),
+            &kept.profile,
+        );
+        assert_eq!(axes[0].name, UNNAMED_AXIS, "the title is not shown");
+        assert!(axes[0].examples.is_empty());
+        assert_eq!(axes[0].provenance, AxisProvenance::Library);
+        assert_eq!(axes[0].books, 2, "the axis still counts its works");
+        assert!((axes[0].score - fit.axes[0].fit).abs() < f32::EPSILON);
+        assert!((axes[0].strength - kept.profile.axes[0].strength).abs() < f32::EPSILON);
+        // A name the caller gave the axis is theirs to see.
+        let own = HashMap::from([(kept.profile.axes[0].id.as_str(), "Dragons, mostly")]);
+        let axes = placed(&kept, &fit, &candidates, &hidden, &own, &kept.profile);
+        assert_eq!(axes[0].name, "Dragons, mostly");
+        // Nothing hidden: both are named, and marked as the library's.
+        let axes = placed(
+            &kept,
+            &fit,
+            &candidates,
+            &HashSet::new(),
+            &HashMap::new(),
+            &kept.profile,
+        );
+        assert_eq!(axes[0].name, "Like A Dragon Tale");
+        assert_eq!(examples(&axes[0]), ["A Dragon Tale", "The Dragon Returns"]);
+        assert!(axes[0]
+            .examples
+            .iter()
+            .all(|example| example.evidence == [Evidence::Household]));
+        // A wish is the caller's own to see whatever the scope hides.
+        let mut wished = dragon_profile(
+            &standing.reading,
+            "Like A Dragon Tale",
+            [tale.as_str(), returns.as_str()],
+        );
+        wished.axes[0].members[0].evidence = vec![Evidence::Wished];
+        let first = wished.axes[0].members[0].work_id.clone();
+        let kept = KeptProfile {
+            subject: "operator".into(),
+            weighing: None,
+            matrix: Arc::clone(&matrix),
+            titles: kept.titles.clone(),
+            profile: wished,
+        };
+        let candidates = example_candidates(&kept, &book, Some(&song));
+        let axes = placed(
+            &kept,
+            &fit,
+            &candidates,
+            &hidden,
+            &HashMap::new(),
+            &kept.profile,
+        );
+        assert_eq!(axes[0].provenance, AxisProvenance::Mixed);
+        assert_eq!(axes[0].examples.len(), 1);
+        assert_eq!(axes[0].examples[0].work_id, first);
+        assert_eq!(
+            axes[0].name == "Like A Dragon Tale",
+            first == tale,
+            "the name shows only when the work it carries may be seen"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wish_is_a_work_of_its_axis() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        let wish = library
+            .create_title_request(&bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: None,
+                title: "Dragon Rider".into(),
+                authors: None,
+                asin: Some("B0WISH0001".into()),
+                isbn: None,
+                notes: None,
+                status: bookclerk_library::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        // The store's record of the wished book: a wish nothing is known
+        // of beyond its title would be left out of the grouping.
+        library
+            .upsert_title_request_sources(
+                wish.id,
+                &[bookclerk_library::NewTitleRequestSource {
+                    source: "audible".into(),
+                    product_id: "B0WISH0001".into(),
+                    categories: Some("Fantasy".into()),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .unwrap();
+        embed(&state, &library).await;
+        let answer = radar(&state, work(&library, "Dragon Song").await)
+            .await
+            .unwrap();
+        let fantasy = axis(&answer, "Fantasy");
+        assert_eq!(fantasy.books, 4, "three books and the wish");
+        assert_eq!(
+            examples(fantasy),
+            ["A Dragon Tale", "Dragon Rider", "The Dragon Returns"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_search_page_breaks_ties_by_the_searchers_taste() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        let headers = HeaderMap::new();
+        assert!(
+            caller_profile(&state, &library, &headers).await.is_none(),
+            "no stored taste, no profile"
+        );
+        embed(&state, &library).await;
+        let kept = caller_profile(&state, &library, &headers).await.unwrap();
+        assert_eq!(kept.profile.axes.len(), 3);
+        // A taste for dragons alone, in the model's space.
+        let space = kept.space();
+        let dragons = Arc::new(KeptProfile {
+            subject: kept.subject.clone(),
+            weighing: None,
+            matrix: Arc::clone(&kept.matrix),
+            profile: dragon_profile(&space, "Fantasy", ["a", "b"]),
+            titles: HashMap::new(),
+        });
+        let near = dragons.fit(&space, &[1.0, 0.0, 0.5]).unwrap();
+        assert!((near - 1.0).abs() < 1e-3, "{near}");
+        assert!(dragons.fit(&space, &[0.0, 1.0, 0.5]).unwrap().abs() < 1e-6);
+        let other = VectorSpace {
+            model: "@embedder/other".into(),
+            ..space.clone()
+        };
+        assert_eq!(
+            dragons.fit(&other, &[1.0, 0.0, 0.5]),
+            None,
+            "another model's vectors are not measured, and not scored zero"
+        );
+        assert_eq!(dragons.fit(&space, &[1.0, 0.0]), None, "nor another length");
+
+        let hit = |title: &str| -> bookclerk_discover::CatalogSearchHit {
+            serde_json::from_value(serde_json::json!({
+                "work_key": format!("soft:{title}"),
+                "title": title,
+                "authors": "A. Writer",
+                "narrators": null,
+                "series": null,
+                "asin": null,
+                "isbn": null,
+                "store_editions": [],
+                "sources": ["libro"],
+            }))
+            .unwrap()
+        };
+        let page = || {
+            vec![
+                hit("Emma"),
+                hit("Persuasion"),
+                hit("Dragon Flight"),
+                hit("Dragon Song"),
+            ]
+        };
+        let titles = |hits: &[bookclerk_discover::CatalogSearchHit]| {
+            hits.iter()
+                .map(|hit| hit.title.clone())
+                .collect::<Vec<String>>()
+        };
+        let budget = Duration::from_secs(5);
+        // Without the taste the store's first result keeps its place on
+        // each tie; with it the dragon of each pair leads.
+        let mut plain = page();
+        crate::search_rerank::by_meaning(
+            &state,
+            &library,
+            "Dragon tales",
+            &mut plain,
+            None,
+            budget,
+        )
+        .await;
+        assert_eq!(
+            titles(&plain),
+            ["Emma", "Dragon Flight", "Persuasion", "Dragon Song"]
+        );
+        let mut tasted = page();
+        crate::search_rerank::by_meaning(
+            &state,
+            &library,
+            "Dragon tales",
+            &mut tasted,
+            Some(&dragons),
+            budget,
+        )
+        .await;
+        assert_eq!(
+            titles(&tasted),
+            ["Dragon Flight", "Emma", "Dragon Song", "Persuasion"]
+        );
+    }
+
+    #[tokio::test]
+    async fn importance_moves_the_contribution_and_the_search_not_the_score() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let song = work(&library, "Dragon Song").await;
+        let song_id = song.work_id.clone().unwrap();
+        let before = radar(&state, song).await.unwrap();
+        let fantasy = before
+            .axes
+            .iter()
+            .find(|axis| axis.name == "Fantasy")
+            .unwrap();
+        assert!((fantasy.importance_factor - 1.0).abs() < f32::EPSILON);
+        assert!(fantasy.contribution > 0.0 && fantasy.contribution <= fantasy.score);
+        assert_eq!(before.ranked_by.as_deref(), Some(fantasy.id.as_str()));
+        let searched = caller_profile(&state, &library, &HeaderMap::new())
+            .await
+            .unwrap();
+        let matrix = Arc::clone(&searched.matrix);
+        let vector = matrix.vector_of(&song_id).unwrap().to_vec();
+        let space = searched.space();
+        let plain = searched.fit(&space, &vector).unwrap();
+
+        // The patron asks for more of the axis: what it adds grows, its
+        // raw fit does not, and a search reads it weighed.
+        let axis = bookclerk_library::TasteAxisId::parse(&fantasy.id).unwrap();
+        let current: Vec<_> = before
+            .axes
+            .iter()
+            .map(|axis| bookclerk_library::TasteAxisId::parse(&axis.id).unwrap())
+            .collect();
+        library
+            .set_taste_axis_choice(
+                &DiscoverSubject::Operator,
+                &axis,
+                bookclerk_library::TasteAxisChange {
+                    name: None,
+                    importance: Some(TasteImportance::More),
+                },
+                &current,
+            )
+            .await
+            .unwrap();
+        let after = radar(&state, work(&library, "Dragon Song").await)
+            .await
+            .unwrap();
+        let more = after.axes.iter().find(|a| a.id == fantasy.id).unwrap();
+        assert!((more.score - fantasy.score).abs() < f32::EPSILON, "raw fit");
+        assert!((more.importance_factor - 1.5).abs() < f32::EPSILON);
+        assert!((more.contribution - 1.5 * fantasy.contribution).abs() < 1e-5);
+        assert_eq!(after.ranked_by, before.ranked_by);
+        let weighed = caller_profile(&state, &library, &HeaderMap::new())
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&weighed, &searched), "another weighing");
+        let heavier = weighed.fit(&space, &vector).unwrap();
+        assert!(heavier > plain, "{heavier} > {plain}");
+        // The radar's own profile stays the one as stored.
+        let again = radar(&state, work(&library, "Dragon Song").await)
+            .await
+            .unwrap();
+        let same = again.axes.iter().find(|a| a.id == fantasy.id).unwrap();
+        assert!((same.score - fantasy.score).abs() < f32::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn one_book_has_one_fit_on_every_surface() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let kept = caller_profile(&state, &library, &HeaderMap::new())
+            .await
+            .unwrap();
+        let space = kept.space();
+        // A candidate a ranking embedded and stored: its vector is not
+        // the one the model would make for the text now.
+        let fields = EmbedFields {
+            title: "Sky Riders",
+            authors: Some("A. Writer"),
+            series: None,
+            genres: Some("Fantasy"),
+            description: Some("Up they went."),
+        };
+        let hash = bookclerk_discover::text_hash(&embed_text(&fields));
+        let vector = [0.9_f32, 0.3, 0.6];
+        library
+            .put_vectors(
+                VECTOR_KIND_TEXT,
+                &space,
+                3,
+                &[bookclerk_library::NewVector {
+                    target_id: &hash,
+                    vector: &bookclerk_discover::vector_to_bytes(&vector),
+                    text_hash: &hash,
+                }],
+            )
+            .await
+            .unwrap();
+        // What a ranking scores the candidate with.
+        let ranked = kept.profile.fit(&space, &vector).unwrap();
+        assert!(
+            ranked.aggregate > 0.0 && ranked.aggregate < 1.0,
+            "{ranked:?}"
+        );
+
+        // The radar reads the stored vector and shows the same fits; the
+        // model is not asked.
+        let embedded = model.texts_embedded();
+        let request = || RadarRequest {
+            title: Some(fields.title.into()),
+            authors: fields.authors.map(Into::into),
+            genres: fields.genres.map(Into::into),
+            description: fields.description.map(Into::into),
+            ..RadarRequest::default()
+        };
+        let answer = radar(&state, request()).await.unwrap();
+        assert_eq!(answer.state, RadarState::Ready);
+        assert_eq!(model.texts_embedded(), embedded);
+        assert_eq!(
+            answer.profile_revision.as_deref(),
+            Some(kept.profile.revision.as_str())
+        );
+        for (axis, fit) in answer.axes.iter().zip(&ranked.axes) {
+            assert!((axis.score - fit.fit).abs() < f32::EPSILON, "{}", axis.name);
+        }
+
+        // A search orders the same title by the same fit, whatever else
+        // is on the page and wherever the title is on it; a result no
+        // ranking embedded has no fit, not a fit of zero.
+        let hit = |title: &str| -> bookclerk_discover::CatalogSearchHit {
+            serde_json::from_value(serde_json::json!({
+                "work_key": format!("soft:{title}"),
+                "title": title,
+                "authors": "A. Writer",
+                "narrators": null,
+                "series": null,
+                "asin": null,
+                "isbn": null,
+                "store_editions": [],
+                "sources": ["libro"],
+                "genres": "Fantasy",
+                "description": "Up they went.",
+            }))
+            .unwrap()
+        };
+        let alone = crate::search_rerank::taste_fits(
+            &state,
+            &library,
+            Some(kept.as_ref()),
+            &[hit("Sky Riders")],
+        )
+        .await;
+        assert_eq!(alone, [Some(ranked.aggregate)]);
+        let among = crate::search_rerank::taste_fits(
+            &state,
+            &library,
+            Some(kept.as_ref()),
+            &[hit("Never Ranked"), hit("Other Book"), hit("Sky Riders")],
+        )
+        .await;
+        assert_eq!(among, [None, None, Some(ranked.aggregate)]);
+        assert_eq!(model.texts_embedded(), embedded);
+    }
+
+    #[tokio::test]
+    async fn a_store_title_is_embedded_once_and_placed() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let embedded = model.texts_embedded();
+        let flight = || RadarRequest {
+            title: Some("Dragon Flight".into()),
+            authors: Some("A. Writer".into()),
+            // As the library's dragon books carry it.
+            genres: Some("Fantasy".into()),
+            description: Some("A long way up.".into()),
+            ..RadarRequest::default()
+        };
+        let answer = radar(&state, flight()).await.unwrap();
+        assert_eq!(answer.state, RadarState::Ready);
+        let fantasy = axis(&answer, "Fantasy");
+        assert!((fantasy.score - 1.0).abs() < 1e-3);
+        assert_eq!(
+            examples(fantasy),
+            ["A Dragon Tale", "Dragon Song", "The Dragon Returns"]
+        );
+        // Its text and its genre line.
+        assert_eq!(model.texts_embedded(), embedded + 2);
+        radar(&state, flight()).await.unwrap();
+        assert_eq!(model.texts_embedded(), embedded + 2, "kept in memory");
+
+        let long = RadarRequest {
+            title: Some("Dragon Flight".into()),
+            description: Some("x".repeat(bookclerk_library::MAX_RADAR_TITLE_BYTES)),
+            ..RadarRequest::default()
+        };
+        assert_eq!(
+            radar(&state, long).await.unwrap_err(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+}

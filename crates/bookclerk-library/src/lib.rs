@@ -264,16 +264,25 @@ pub use store::{
     AcquireTitle, AcquireTitlePage, AcquireWriter, AcquiredTitleKey, AcquiredTitleKeyPage,
     AudioStream, CandidateRef, ChangedObject, CopyHolder, CopyState, DestinationFeed,
     DiscoverSubject, EditionAcquisition, EditionAsin, EditionCopy, EditionEnrichment, EditionFile,
-    EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage, FeedState, FileOwner, FileProbe,
-    FileRole, HeldIdentifiers, HoldingSelection, LibraryStore, LostCopies, NewBook,
+    EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage, FeedGuard, FeedState, FileOwner,
+    FileProbe, FileRole, HeldIdentifiers, HoldingSelection, LibraryStore, LostCopies, NewBook,
     NewListeningProgress, NewTitleRequest, NewTitleRequestSource, NodeHoldingSelection,
     ProbedAudioFile, QueueRank, RecordedFile, SavedFilterRecord, ScannedTitle, SeedScope,
     SeenObject, StoreCallHit, StoredCandidate, StoredDiscoverTaste, StoredFeed, StoredQueueRank,
-    TitleHolding, UnlabelledAudio, UnprobedFile, UserBookFields, WishWork, ACQUIRED_KEYS_MAX_PAGE,
-    ACQUIRE_WRITER, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY, HOLDING_REMOVED,
-    MAX_COPY_ATTEMPTS, MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
+    TasteBase, TasteGeneration, TasteInputDigest, TasteInputFence, TastePublication,
+    TastePublished, TasteRevision, TitleHolding, UnlabelledAudio, UnprobedFile, UserBookFields,
+    WishWork, ACQUIRED_KEYS_MAX_PAGE, ACQUIRE_WRITER, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,
+    HOLDING_REMOVED, MAX_COPY_ATTEMPTS, MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
+};
+pub use store::{
+    parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
+    AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
 };
 pub use store::{CompletedRecovery, RecoveryCompletion, RecoveryRefusal, RECOVERY_NOTICE_INTERVAL};
+pub use store::{
+    LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
+    TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
+};
 pub use store::{NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_TEXT, VECTOR_KIND_WORK};
 pub use store::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use token_hash::{

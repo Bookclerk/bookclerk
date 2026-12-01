@@ -5245,3 +5245,133 @@ async fn a_token_that_does_not_unseal_fails_the_attempt() {
         Some("the job's secrets could not be unsealed for a branch node")
     );
 }
+
+/// One offered primary audio file.
+fn offered_audio() -> Vec<bookclerk_node_proto::OfferedFile> {
+    vec![bookclerk_node_proto::OfferedFile {
+        name: "Title.m4b".into(),
+        role: bookclerk_node_proto::CopyRole::Audio,
+        size: 4,
+        sha256: "a".repeat(64),
+        content_type: Some("audio/mp4".into()),
+        probe: None,
+        track: Some(1),
+    }]
+}
+
+/// A host's copy offer is granted under the job's live fence for one of
+/// its titles, claims no key, supersedes the title's earlier offer, is
+/// refused by the upload commit, and commits only through
+/// `commit_copy_offer`, which records the account's download once.
+#[tokio::test]
+async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
+    let (book, _) = riley_title(&w.store).await;
+    let holding = holding_of(&w.store, &book).await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    let files = offered_audio();
+
+    // A malformed offer and an unknown title are refused.
+    assert!(matches!(
+        grant_copy_offer(&w.store, HOST, &job_id, fence, "owner", &holding, &[])
+            .await
+            .unwrap(),
+        UploadGrant::Refused("invalid_files")
+    ));
+    assert!(matches!(
+        grant_copy_offer(&w.store, HOST, &job_id, fence, "owner", "nope", &files)
+            .await
+            .unwrap(),
+        UploadGrant::Refused("unknown_title")
+    ));
+    // A stale fence is lost.
+    assert!(matches!(
+        grant_copy_offer(
+            &w.store,
+            HOST,
+            &job_id,
+            fence + 1,
+            "owner",
+            &holding,
+            &files
+        )
+        .await
+        .unwrap(),
+        UploadGrant::Lost
+    ));
+
+    let UploadGrant::Granted {
+        upload_id: first, ..
+    } = grant_copy_offer(&w.store, HOST, &job_id, fence, "owner", &holding, &files)
+        .await
+        .unwrap()
+    else {
+        panic!("offer granted");
+    };
+    let UploadGrant::Granted {
+        upload_id: second,
+        superseded,
+        ..
+    } = grant_copy_offer(&w.store, HOST, &job_id, fence, "owner", &holding, &files)
+        .await
+        .unwrap()
+    else {
+        panic!("offer granted again");
+    };
+    assert_eq!(
+        superseded
+            .iter()
+            .map(|s| s.upload_id.as_str())
+            .collect::<Vec<_>>(),
+        [first.as_str()],
+        "the newer offer supersedes the older"
+    );
+    let session = load_upload(&w.store, &second).await.unwrap().unwrap();
+    assert_eq!(session.offer.as_deref(), Some(files.as_slice()));
+    assert!(session.files.iter().all(|file| file.copies.is_empty()));
+
+    assert!(record_upload_file(&w.store, &second, 0).await.unwrap());
+    // A take that wrote its copy and then failed records the download
+    // without committing, once however often, and an unknown offer
+    // records nothing.
+    record_offer_download(&w.store, "no-such-offer")
+        .await
+        .unwrap();
+    assert_eq!(ledger_len(&w.store, "riley-acct").await, 0);
+    for _ in 0..2 {
+        record_offer_download(&w.store, &second).await.unwrap();
+    }
+    assert_eq!(ledger_len(&w.store, "riley-acct").await, 1);
+    assert_eq!(
+        load_upload(&w.store, &second).await.unwrap().unwrap().state,
+        "open"
+    );
+    assert_eq!(
+        commit_upload(&w.store, &second, None, SETTINGS.limits)
+            .await
+            .unwrap(),
+        UploadCommit::Refused("not_an_upload")
+    );
+    assert_eq!(
+        commit_copy_offer(&w.store, &first).await.unwrap(),
+        UploadCommit::Refused("upload_aborted")
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            commit_copy_offer(&w.store, &second).await.unwrap(),
+            UploadCommit::Committed {
+                job_completed: false
+            }
+        );
+    }
+    assert_eq!(
+        load_upload(&w.store, &second).await.unwrap().unwrap().state,
+        "committed"
+    );
+    // Each take's store download counts toward the account's pace once,
+    // however often its commit is repeated, and also when a newer grant
+    // aborted its offer first (the acquire already downloaded).
+    assert_eq!(ledger_len(&w.store, "riley-acct").await, 2);
+}

@@ -173,7 +173,7 @@ mod integration {
     }
 
     #[tokio::test]
-    async fn a_models_vectors_rank_by_standing_not_by_a_fixed_threshold() {
+    async fn one_known_book_gets_no_similarity_points_from_a_models_vectors() {
         let store = bookclerk_plugin_database_sqlite::open_store_memory()
             .await
             .unwrap();
@@ -248,35 +248,36 @@ mod integration {
                 .map(|rec| {
                     rec.reasons
                         .iter()
-                        .any(|reason| reason.starts_with("similar to titles you finish"))
+                        .any(|reason| reason.starts_with("similar to your books and wishes"))
                 })
                 .collect::<Vec<bool>>()
         };
-        // Every text is closer than 0.9 to the taste, as with a real
-        // model; only the ones that stand out count as similar.
-        assert_eq!(similar("Dragon Rider"), vec![true; 5]);
+        // One known book is no interest: a model's cosines have no scale
+        // of their own and the taste has no works to take one from, so
+        // no title counts as similar, however many are ranked together.
+        assert_eq!(similar("Dragon Rider"), vec![false; 5]);
         assert_eq!(similar("Ledgers and Audits"), vec![false; 9]);
-        let best = &recs[0];
-        assert!(best.title.starts_with("Dragon Rider"), "{best:?}");
+        // Every wish is still served.
+        assert_eq!(recs.len(), 14);
 
-        // The texts were embedded once and stored: a second ranking with
-        // no embedder at all gives the same similar titles.
+        // The texts were embedded and stored all the same, for the
+        // ranking that follows the taste's first axis: a second ranking
+        // with no embedder at all finds them and embeds no work again.
         let stored_only = RecommendOptions {
             vectors: VectorSource::new(space.clone(), None),
             ..opts.clone()
         };
         let again = recommend(&store, &registry, &stored_only).await.unwrap();
-        let similar_again: Vec<&str> = again
-            .iter()
-            .filter(|rec| {
-                rec.reasons
-                    .iter()
-                    .any(|reason| reason.starts_with("similar to titles you finish"))
-            })
-            .map(|rec| rec.title.as_str())
-            .collect();
-        assert_eq!(similar_again.len(), 5);
-        // Every work was embedded once, before the ranking.
+        let titles = |recs: &[bookclerk_discover::Recommendation]| {
+            // Equal scores come in no fixed order.
+            let mut scored = recs
+                .iter()
+                .map(|rec| (rec.title.clone(), rec.score.to_bits()))
+                .collect::<Vec<_>>();
+            scored.sort();
+            scored
+        };
+        assert_eq!(titles(&again), titles(&recs));
         assert_eq!(works, store.list_works().await.unwrap().len());
 
         // Similarity turned off reads no vector.
@@ -288,7 +289,7 @@ mod integration {
         assert!(plain.iter().all(|rec| {
             !rec.reasons
                 .iter()
-                .any(|reason| reason.starts_with("similar to titles you finish"))
+                .any(|reason| reason.starts_with("similar to your books and wishes"))
         }));
     }
 }

@@ -56,6 +56,7 @@ mod live;
 mod maintenance;
 mod master_key_recovery;
 mod media_capabilities;
+mod my_taste;
 mod node_api;
 mod node_queue;
 mod notifications_api;
@@ -89,6 +90,7 @@ mod search_index;
 mod search_rerank;
 #[cfg(test)]
 mod startup_tests;
+mod taste_radar;
 mod totp;
 mod tray_companion;
 mod uploads;
