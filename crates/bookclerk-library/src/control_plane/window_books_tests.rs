@@ -579,6 +579,15 @@ fn ten_thousand_linked_editions_only_transfer_the_requested_page_or_attachments(
         attached.iter().map(WindowEntry::title).collect::<Vec<_>>(),
         ["00020", "09999"]
     );
+    let visible: Vec<_> = (0..201).map(|id| format!("{id:05}")).collect();
+    assert_eq!(
+        snapshot
+            .attachments(&visible[..200].join(","))
+            .unwrap()
+            .len(),
+        200
+    );
+    assert!(snapshot.attachments(&visible.join(",")).is_err());
     assert!(snapshot.orders.iter().all(|order| order.get().is_none()));
 
     let examined = std::cell::Cell::new(0);
@@ -597,6 +606,78 @@ fn ten_thousand_linked_editions_only_transfer_the_requested_page_or_attachments(
     assert_eq!(second.len(), 40);
     assert_eq!(second[0].title(), "00040");
     assert_eq!(examined.get(), 82, "forty rows and one lookahead per page");
+}
+
+#[test]
+fn linked_pages_resume_in_each_sort_after_filtering_the_visible_editions() {
+    use crate::WorkSort;
+
+    let mut entries = BTreeMap::new();
+    for (title, author, position, minutes, own) in [
+        ("Aster", "Zara Baker", Some("10"), Some(10), true),
+        ("Dawn", "Ana Clark", Some("2"), None, true),
+        ("Iris", "Cora Able", None, Some(40), true),
+        ("Birch", "Evan Bell", Some("3"), Some(80), false),
+    ] {
+        let mut first = edition(title, title);
+        first.metadata.authors = Some(author.into());
+        first.metadata.series = position.map(|_| "Garden".into());
+        first.metadata.series_index = position.map(str::to_owned);
+        first.metadata.length_minutes = minutes;
+        let held = WindowEntryEdition {
+            parent_library_id: "remote".into(),
+            owner_origin: "https://remote.example".into(),
+            edition: first,
+            yours: own,
+            copy: None,
+            work_ref: title.into(),
+        };
+        let mut editions = vec![held];
+        if title == "Aster" {
+            let mut unabridged = editions[0].clone();
+            unabridged.edition.product_id = "Aster-unabridged".into();
+            unabridged.edition.metadata.length_minutes = Some(100);
+            editions.push(unabridged);
+        }
+        let key = format!("work:{title}");
+        entries.insert(
+            key.clone(),
+            WindowEntry {
+                key,
+                work_id: Some(title.into()),
+                editions,
+            },
+        );
+    }
+    let snapshot = WindowSnapshot {
+        revision: 1,
+        orders: Default::default(),
+        entries,
+    };
+    let owned = |entry: &WindowEntry| entry.editions.iter().any(|held| held.yours);
+    for (sort, expected) in [
+        (WorkSort::Title, ["Aster", "Dawn", "Iris"]),
+        (WorkSort::Author, ["Iris", "Aster", "Dawn"]),
+        (WorkSort::Series, ["Dawn", "Aster", "Iris"]),
+        (WorkSort::Length, ["Aster", "Iris", "Dawn"]),
+        (WorkSort::Added, ["Aster", "Dawn", "Iris"]),
+        (WorkSort::Purchased, ["Aster", "Dawn", "Iris"]),
+    ] {
+        let (mut page, cursor) = snapshot.page(sort, None, 2, owned).unwrap();
+        let (last, end) = snapshot
+            .page(sort, Some(&cursor.unwrap()), 2, owned)
+            .unwrap();
+        assert!(end.is_none(), "{sort:?}");
+        page.extend(last);
+        assert_eq!(
+            page.iter().map(WindowEntry::title).collect::<Vec<_>>(),
+            expected,
+            "{sort:?}"
+        );
+    }
+    assert!(snapshot
+        .page(WorkSort::Title, Some("invalid"), 1, owned)
+        .is_err());
 }
 
 /// `edition` as a page lists it for its person: theirs.

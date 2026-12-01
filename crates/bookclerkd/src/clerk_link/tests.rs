@@ -643,6 +643,86 @@ async fn clerk_with_card(
     (state, store, "fake-library".into())
 }
 
+/// The Library UI can fetch links alone, page only the matching holdings,
+/// and attach editions to visible local works using the same route.
+#[tokio::test]
+async fn bounded_window_pages_and_attaches_linked_holdings() {
+    use bookclerk_library::control_plane::{record_window_page, window_read_stamp};
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store, library_id) = clerk_with_card(&files, "https://books.example:8443").await;
+    let clerk = clerk_routes(&state, UserCaller::Operator);
+    let user = store
+        .create_user(UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap();
+    hold(&store, user.id, "mine", "B0HTTP0001").await;
+    let mut other = work("B0HTTP0002");
+    other.editions[0].yours = false;
+    record_window_page(
+        &store,
+        &library_id,
+        &window_read_stamp(),
+        &[work("B0HTTP0003"), other, work("B0HTTP0001")],
+    )
+    .await
+    .unwrap();
+
+    let endpoint = "/api/config/join/window";
+    let get = async |query: String| call(&clerk, "GET", &format!("{endpoint}?{query}"), None).await;
+    let (status, _, links) = get("work_ids=".into()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(links["cards"][0]["library_id"], library_id);
+    assert_eq!(links["books"], json!([]));
+    assert!(links.get("next_cursor").is_none());
+
+    let filter =
+        format!("limit=1&sort=title&library_id={library_id}&host=books.example:8443&yours=true");
+    let (status, _, first) = get(filter.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["books"].as_array().unwrap().len(), 1);
+    assert_eq!(first["books"][0]["editions"][0]["product_id"], "B0HTTP0001");
+    let local_work = first["books"][0]["work_id"].as_str().unwrap();
+    let after = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("after", first["next_cursor"].as_str().unwrap())
+        .finish();
+    let (status, _, second) = get(format!("{filter}&{after}")).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["books"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        second["books"][0]["editions"][0]["product_id"],
+        "B0HTTP0003"
+    );
+    assert!(second.get("next_cursor").is_none());
+
+    for query in ["host=books.example", "library_id=another-library"] {
+        let (status, _, view) = get(query.into()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(view["books"], json!([]), "{query}");
+    }
+    let (status, _, selected) = get(format!("work_ids={local_work},missing")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(selected["books"], first["books"]);
+    let ids = (0..201)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for (query, detail) in [
+        ("after=broken".into(), "invalid linked works cursor"),
+        (format!("sort=author&{after}"), "linked works sort changed"),
+        (format!("work_ids={ids}"), "at most 200 work ids"),
+    ] {
+        let (status, _, error) = get(query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"], "invalid_request");
+        assert!(
+            error["detail"].as_str().unwrap().contains(detail),
+            "{error}"
+        );
+    }
+}
+
 /// As [`clerk_with_card`], for a library with library id `library_id`, so
 /// its reader is the only one this process lists under that id.
 async fn clerk_with_card_of(
