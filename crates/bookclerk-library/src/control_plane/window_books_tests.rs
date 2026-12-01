@@ -544,6 +544,61 @@ fn edition(asin: &str, title: &str) -> LookupEdition {
     }
 }
 
+#[test]
+fn ten_thousand_linked_editions_only_transfer_the_requested_page_or_attachments() {
+    let entries = (0..10_000)
+        .map(|n| {
+            let id = format!("{n:05}");
+            let key = format!("work:{id}");
+            let book = WindowEntryEdition {
+                parent_library_id: "remote".into(),
+                owner_origin: "https://remote.example".into(),
+                edition: edition(&id, &id),
+                yours: true,
+                copy: None,
+                work_ref: id.clone(),
+            };
+            (
+                key.clone(),
+                WindowEntry {
+                    key,
+                    work_id: Some(id),
+                    editions: vec![book],
+                },
+            )
+        })
+        .collect();
+    let snapshot = WindowSnapshot {
+        revision: 1,
+        orders: Default::default(),
+        entries,
+    };
+    assert!(snapshot.attachments("").unwrap().is_empty());
+    let attached = snapshot.attachments("00020,00020,09999,missing").unwrap();
+    assert_eq!(
+        attached.iter().map(WindowEntry::title).collect::<Vec<_>>(),
+        ["00020", "09999"]
+    );
+    assert!(snapshot.orders.iter().all(|order| order.get().is_none()));
+
+    let examined = std::cell::Cell::new(0);
+    let matches = |_: &WindowEntry| {
+        examined.set(examined.get() + 1);
+        true
+    };
+    let (first, after) = snapshot
+        .page(crate::WorkSort::Title, None, 40, matches)
+        .unwrap();
+    assert_eq!(first.len(), 40);
+    assert_eq!(first[39].title(), "00039");
+    let (second, _) = snapshot
+        .page(crate::WorkSort::Title, after.as_deref(), 40, matches)
+        .unwrap();
+    assert_eq!(second.len(), 40);
+    assert_eq!(second[0].title(), "00040");
+    assert_eq!(examined.get(), 82, "forty rows and one lookahead per page");
+}
+
 /// `edition` as a page lists it for its person: theirs.
 fn yours(edition: LookupEdition) -> WindowEdition {
     WindowEdition {

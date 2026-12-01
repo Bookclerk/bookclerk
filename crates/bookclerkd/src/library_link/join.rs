@@ -1933,17 +1933,12 @@ pub async fn get_join_window(
             Err(err) => return crate::config_authority::events_error(err),
         };
         if let Some(ids) = query.work_ids {
-            let ids: std::collections::BTreeSet<_> = ids.split(',').collect();
-            if ids.len() > 200 {
-                return join_error(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
-                    "at most 200 work ids may be requested",
-                );
+            match snapshot.attachments(&ids) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    return join_error(StatusCode::BAD_REQUEST, "invalid_request", &err.to_string())
+                }
             }
-            ids.into_iter()
-                .filter_map(|id| snapshot.entries.get(&format!("work:{id}")).cloned())
-                .collect()
         } else {
             let matches = |entry: &bookclerk_library::control_plane::WindowEntry| {
                 entry.editions.iter().any(|edition| {

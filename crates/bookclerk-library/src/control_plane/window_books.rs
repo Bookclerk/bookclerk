@@ -1587,6 +1587,24 @@ impl WindowOrderKey {
 }
 
 impl WindowSnapshot {
+    /// Returns only the merged editions attached to the selected visible local works.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-input error for selections over 200 ids.
+    pub fn attachments(&self, work_ids: &str) -> Result<Vec<WindowEntry>> {
+        let ids: BTreeSet<_> = work_ids.split(',').filter(|id| !id.is_empty()).collect();
+        if ids.len() > 200 {
+            return Err(LibraryError::Invalid(
+                "at most 200 work ids may be requested".into(),
+            ));
+        }
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| self.entries.get(&format!("work:{id}")).cloned())
+            .collect())
+    }
+
     /// Returns one keyset page of matching entries in the requested Library
     /// order. The cursor includes sort values so removing its work between
     /// pages does not invalidate it.
