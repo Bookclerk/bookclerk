@@ -25,7 +25,7 @@
 //! without joining the model. A person's own tags and progress filter
 //! through `user_work_tags` and `user_title_state` instead.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bookclerk_resolve::{MediaKind, WorkKind};
 use chrono::Utc;
@@ -114,6 +114,74 @@ pub enum WorkSort {
     Purchased,
     /// Longest runtime first; works with no known runtime last.
     Length,
+}
+
+/// Most retained revisions a conditional Library read can reconcile.
+const BROWSE_REVISION_WINDOW: i64 = 128;
+
+/// Most distinct changed works a conditional Library read can patch.
+const BROWSE_CHANGE_LIMIT: usize = 200;
+
+/// How to answer a conditional Library read for the caller's current query and scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowseRevisionDecision {
+    /// Read the current authorized page.
+    Replace,
+    /// The caller already has the current revision under the same scope.
+    Unchanged,
+    /// Candidate IDs from a complete history interval. Return a delta only if
+    /// every ID is visible under the request's current filters and pinned scope.
+    Changed(Vec<String>),
+}
+
+/// Reconciles the HTTP `since` token against the server's trusted context,
+/// current counter and retained changes. Each issued token ends with the
+/// canonical decimal encoding of a nonnegative revision. A missed or oversized
+/// interval requires a full page, even when some individual IDs are known.
+#[must_use]
+pub fn reconcile_browse_revision(
+    since: &str,
+    context: &str,
+    current: i64,
+    history: &BTreeMap<i64, Vec<String>>,
+) -> BrowseRevisionDecision {
+    use BrowseRevisionDecision::{Changed, Replace, Unchanged};
+    let Some(digits) = since
+        .strip_prefix(context)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return Replace;
+    };
+    if digits.len() > 19
+        || !digits.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return Replace;
+    }
+    let Ok(previous) = digits.parse::<i64>() else {
+        return Replace;
+    };
+    if previous > current || previous < current.saturating_sub(BROWSE_REVISION_WINDOW) {
+        return Replace;
+    }
+    if previous == current {
+        return Unchanged;
+    }
+    let mut ids = BTreeSet::new();
+    for revision in (previous + 1)..=current {
+        let Some(changes) = history.get(&revision) else {
+            return Replace;
+        };
+        ids.extend(changes);
+        if ids.len() > BROWSE_CHANGE_LIMIT {
+            return Replace;
+        }
+    }
+    if ids.is_empty() {
+        Replace
+    } else {
+        Changed(ids.into_iter().cloned().collect())
+    }
 }
 
 /// A filter value list of the page index (`library_work_facets`).
@@ -1231,25 +1299,7 @@ impl LibraryStore {
             };
             writes.push((work_id, row, facets));
         }
-        let changed = self.write_work_rows(&writes, &refreshed_at).await?;
-        if changed > 0 {
-            let revision = self
-                .topic_counter(crate::control_plane::LiveTopic::Library, true)
-                .await?;
-            let mut history = self
-                .browse_changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A rebuild can change more works than any tab can patch in one reply.
-            if writes.len() <= 200 {
-                history.insert(
-                    revision,
-                    writes.iter().map(|(id, _, _)| id.clone()).collect(),
-                );
-            }
-            history.retain(|key, _| *key > revision.saturating_sub(128));
-        }
-        Ok(changed)
+        self.write_work_rows(&writes, &refreshed_at).await
     }
 
     /// Reads the durable revision of the library topic for a conditional browse request.
@@ -1258,7 +1308,7 @@ impl LibraryStore {
     ///
     /// Returns the database read error.
     pub async fn browse_revision(&self) -> Result<i64> {
-        self.topic_counter(crate::control_plane::LiveTopic::Library, false)
+        self.topic_counter(crate::control_plane::LiveTopic::Library)
             .await
     }
 
@@ -1321,25 +1371,20 @@ impl LibraryStore {
         Ok(true)
     }
 
-    /// Changed ids between two revisions when every intervening refresh was
-    /// observed locally. Returns `None` after a missed or oversized update.
-    /// These ids are internal until filtered through the caller's work scope.
-    pub fn browse_changed_ids(&self, after: i64, until: i64) -> Option<Vec<String>> {
-        if after < 0 || after > until || until - after > 128 {
-            return None;
-        }
+    /// Reconciles a conditional read with the changes observed by this process.
+    /// The caller must still check each changed work against the request's scope.
+    #[must_use]
+    pub fn browse_revision_decision(
+        &self,
+        since: &str,
+        context: &str,
+        current: i64,
+    ) -> BrowseRevisionDecision {
         let history = self
             .browse_changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut ids = BTreeSet::new();
-        for revision in after.checked_add(1)?..=until {
-            ids.extend(history.get(&revision)?.iter().cloned());
-            if ids.len() > 200 {
-                return None;
-            }
-        }
-        Some(ids.into_iter().collect())
+        reconcile_browse_revision(since, context, current, &history)
     }
 
     /// Writes (or, for a work that is gone, deletes) each work's row and its
@@ -1364,8 +1409,11 @@ impl LibraryStore {
         // Holds while the row carries this refresh's stamp.
         const FENCE: &str =
             "EXISTS (SELECT 1 FROM library_work_rows WHERE work_id = ? AND refreshed_at = ?)";
-        let mut plan =
-            CountedBatches::new(WriteBatches::new(self.db_capabilities(), "library index"));
+        let topic = crate::control_plane::LiveTopic::Library;
+        let batches = WriteBatches::new(self.db_capabilities(), "library index")
+            .with_trailer(crate::control_plane::bump(topic))?
+            .with_trailer(crate::control_plane::read_topic_counter(topic))?;
+        let mut plan = CountedBatches::new(batches);
         for (work_id, row, facets) in writes {
             let Some(row) = row else {
                 // The work is gone; its values went with it.
@@ -1465,7 +1513,12 @@ impl LibraryStore {
             ))?;
         }
         let mut changed = 0;
-        for (statements, counted) in plan.finish() {
+        let batches = plan.finish();
+        // A split refresh can expose an unfinished set of facets. Its durable
+        // revisions deliberately have no local IDs, even if a later batch or
+        // its reply fails. Readers crossing one must replace the page.
+        let complete = batches.len() == 1 && writes.len() <= BROWSE_CHANGE_LIMIT;
+        for (statements, counted) in batches {
             let operation_id = format!("library-index-{}", Uuid::new_v4());
             let reply = self
                 .execute_host_batch(batch::request(&operation_id, statements))
@@ -1473,6 +1526,18 @@ impl LibraryStore {
             for index in counted {
                 changed += batch::rows_affected(&reply, index).min(1);
             }
+            let revision = crate::control_plane::committed_topic_counter(&reply)?;
+            let mut history = self
+                .browse_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if complete {
+                history.insert(
+                    revision,
+                    writes.iter().map(|(id, _, _)| id.clone()).collect(),
+                );
+            }
+            history.retain(|key, _| *key > revision.saturating_sub(BROWSE_REVISION_WINDOW));
         }
         Ok(changed)
     }

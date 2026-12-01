@@ -28927,7 +28927,7 @@
           {
             "name": "since",
             "in": "query",
-            "description": "Opaque revision of a previous browse. An empty value requests an initial revision.",
+            "description": "Opaque revision of a previous browse. An empty value requests an initial revision.\nWith a cursor, the response contains the continuation page and its current revision when available.",
             "required": false,
             "schema": {
               "type": "string"

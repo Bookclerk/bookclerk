@@ -219,10 +219,72 @@ export function LibraryPage({
     filterByAttachment && view && (view.libraries.length > 0 || view.cards.length > 0)
       ? view.libraries
       : null;
+  const cards = view?.cards;
+  // Keep the loaded list on screen while the same links refresh. Changes
+  // to a branch, card, or viewer invalidate previously visible attachments.
+  const attachmentScope = useMemo(
+    () => (attachmentLinks ? JSON.stringify([role, elevated, attachmentLinks, cards]) : null),
+    [role, elevated, attachmentLinks, cards],
+  );
   const [pageAttachments, setPageAttachments] = useState<{
     links: WindowBooks["libraries"];
+    scope: string | null;
+    works: WorkSummary[];
     entries: WindowEntryView[];
   } | null>(null);
+  const attachmentCache = useRef<typeof pageAttachments>(null);
+  // An attachment-only filter must finish checking the local rows before the
+  // sentinel decides whether there are enough visible matches to fill the page.
+  const attachmentsReady =
+    !attachmentLinks ||
+    (pageAttachments?.links === attachmentLinks &&
+      pageAttachments.scope === attachmentScope &&
+      pageAttachments.works === works);
+  useEffect(() => {
+    let current = true;
+    const refreshAttachments = async () => {
+      if (!attachmentLinks) {
+        attachmentCache.current = null;
+        setPageAttachments(null);
+        return;
+      }
+      const before = attachmentCache.current;
+      const known = new Set(
+        before?.links === attachmentLinks && before.scope === attachmentScope ? before.works : [],
+      );
+      const missing = works.filter((work) => !known.has(work));
+      const retained = new Set(works.filter((work) => known.has(work)).map((work) => work.id));
+      const entries = (before?.entries ?? []).filter(
+        (entry) => entry.work_id && retained.has(entry.work_id),
+      );
+      try {
+        for (let i = 0; i < missing.length; i += PAGE_SIZE) {
+          const workIds = missing
+            .slice(i, i + PAGE_SIZE)
+            .map((work) => work.id)
+            .join(",");
+          const page = await fetchWindowBooks({ workIds });
+          if (!current) return;
+          entries.push(...page.books);
+        }
+        const snapshot = { links: attachmentLinks, scope: attachmentScope, works, entries };
+        attachmentCache.current = snapshot;
+        setPageAttachments(snapshot);
+      } catch (err) {
+        if (!current) return;
+        attachmentCache.current = null;
+        setPageAttachments(null);
+        setError(err instanceof Error ? err.message : "Failed to load linked books");
+      }
+    };
+    // Coalesce a discarded render before starting its requests.
+    queueMicrotask(() => {
+      if (current) void refreshAttachments();
+    });
+    return () => {
+      current = false;
+    };
+  }, [attachmentLinks, attachmentScope, works]);
   const rowsRef = useRef<HTMLDivElement | null>(null);
   const appendLinked = otherLibraries.append;
   const moreLinked = standalone && otherLibraries.more;
@@ -279,13 +341,23 @@ export function LibraryPage({
   }, [facet, facetReads]);
   const facetValues = facetMenu && facetMenu.facet === facet ? facetMenu.values : null;
 
+  const clearWorks = useCallback(() => {
+    worksRef.current = [];
+    revisionRef.current = undefined;
+    livePageRevisionRef.current = undefined;
+    cursorRef.current = null;
+    setWorks([]);
+    setNextCursor(null);
+  }, []);
+
   /**
    * Loads works for the current search, filters and order.
    *
    * `replace` reads the first page (a new search or filter, or an explicit
    * refresh) and supersedes a load in flight. `reload` re-reads the works
    * conditionally and keeps the loaded list at an unchanged revision. A
-   * changed revision starts at a new first page in the current order.
+   * changed revision starts at a new first page in the current order. Search
+   * and personal facets reread their loaded range since they have no revision.
    * `append` reads the next page and is dropped while another load runs
    * (the sentinel asks again afterwards).
    */
@@ -305,7 +377,12 @@ export function LibraryPage({
       const generation = kind === "append" ? generationRef.current : ++generationRef.current;
       // A changed order or expired revision starts a new bounded page. An
       // unchanged reply retains every loaded row and the current cursor.
-      const wanted = PAGE_SIZE;
+      const unversionedQuery =
+        Boolean(debouncedQ) || appliedFacet === "tag" || appliedFacet === "progress";
+      const wanted =
+        kind === "reload" && unversionedQuery
+          ? Math.max(PAGE_SIZE, worksRef.current.length)
+          : PAGE_SIZE;
       if (kind === "append") setLoadingMore(true);
       let succeeded = false;
       try {
@@ -329,38 +406,18 @@ export function LibraryPage({
               }
             : undefined,
           () => generation === generationRef.current,
-          () => {
-            worksRef.current = [];
-            revisionRef.current = undefined;
-            livePageRevisionRef.current = undefined;
-            cursorRef.current = null;
-            setWorks([]);
-            setNextCursor(null);
-          },
+          clearWorks,
         );
         if (generation !== generationRef.current) return;
         if (read.unchanged) {
+          succeeded = true;
           setError(null);
           return;
-        }
-        if (attachmentLinks) {
-          const ids = new Set(read.works.map((work) => work.id));
-          const attachments = ids.size
-            ? (await fetchWindowBooks({ workIds: [...ids].join(",") })).books
-            : [];
-          if (generation !== generationRef.current) return;
-          setPageAttachments((before) => {
-            const keep =
-              ((kind === "append" && !read.replaced) || read.delta) &&
-              before?.links === attachmentLinks
-                ? before.entries.filter((entry) => entry.work_id && !ids.has(entry.work_id))
-                : [];
-            return { links: attachmentLinks, entries: [...keep, ...attachments] };
-          });
         }
         if (read.delta) {
           const patched = patchWorks(worksRef.current, read.works);
           if (patched) {
+            succeeded = true;
             worksRef.current = patched;
             setWorks(patched);
             revisionRef.current = read.revision;
@@ -386,7 +443,7 @@ export function LibraryPage({
       } catch (err) {
         if (generation !== generationRef.current) return;
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          setPageAttachments(null);
+          clearWorks();
         }
         setError(err instanceof Error ? err.message : "Failed to load library");
         setLoaded(true);
@@ -413,7 +470,7 @@ export function LibraryPage({
       mediaFilter,
       appliedFacet,
       appliedValue,
-      attachmentLinks,
+      clearWorks,
     ],
   );
   // Declared before the effects that load, so a queued load runs the
@@ -448,7 +505,13 @@ export function LibraryPage({
   }, [loadWorks, refreshMeta, refreshMeaning]);
 
   useEffect(() => {
-    void refresh();
+    let current = true;
+    queueMicrotask(() => {
+      if (current) void refresh();
+    });
+    return () => {
+      current = false;
+    };
   }, [refresh]);
 
   // Job and delivery strips follow the live socket; while it is down they
@@ -466,7 +529,7 @@ export function LibraryPage({
 
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el) return;
+    if (!el || !attachmentsReady) return;
     const obs = new IntersectionObserver(
       (entries) => {
         const hit = entries.some((e) => e.isIntersecting);
@@ -485,6 +548,7 @@ export function LibraryPage({
     works.length,
     nextCursor,
     loadWorks,
+    attachmentsReady,
     sentinelCheck,
     appendLinked,
     moreLinked,
@@ -568,7 +632,7 @@ export function LibraryPage({
       mergeLibraryList(
         works,
         attachmentLinks
-          ? pageAttachments?.links === attachmentLinks
+          ? pageAttachments?.scope === attachmentScope
             ? pageAttachments.entries
             : []
           : (otherLibraries.view?.books ?? []),
@@ -586,6 +650,7 @@ export function LibraryPage({
     [
       works,
       attachmentLinks,
+      attachmentScope,
       pageAttachments,
       otherLibraries.view,
       otherLibraries.through,

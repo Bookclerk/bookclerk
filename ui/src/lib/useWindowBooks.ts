@@ -10,7 +10,7 @@ export interface WindowBooksState {
   view: WindowBooks | null;
   /** True when the last refresh failed and `view` is the one before it. */
   stale: boolean;
-  /** Reads the view again. */
+  /** Retries the failed page or refreshes the view. */
   reload: () => Promise<void>;
   /** Whether the current linked view has another page. */
   more: boolean;
@@ -45,9 +45,11 @@ export function useWindowBooks(
   const [loaded, setLoaded] = useState<{
     place: LibraryPlace;
     sort: WorkSort;
+    generation: number;
     view: WindowBooks;
   } | null>(null);
   const view = enabled && loaded?.place === place && loaded.sort === sort ? loaded.view : null;
+  const attachmentOwner = view ? loaded?.generation : undefined;
   const [failure, setFailure] = useState<"refresh" | "append" | null>(null);
   // Only the latest refresh may change the view, so an older answer that
   // arrives late never replaces a newer one.
@@ -62,7 +64,7 @@ export function useWindowBooks(
   const [attachments, setAttachments] = useState<{
     ids: string;
     view: WindowBooks;
-    owner: WindowBooks;
+    owner: number;
   } | null>(null);
   const reload = useCallback(async () => {
     const request = ++latest.current;
@@ -80,7 +82,7 @@ export function useWindowBooks(
         ? await fetchWindowBooks({ workIds: "" })
         : await fetchWindowBooks({ limit: 40, yours, host, sort });
       if (request !== latest.current) return;
-      current.current = { place, sort, view: next };
+      current.current = { place, sort, generation: request, view: next };
       setLoaded(current.current);
       setFailure(null);
     } catch (err) {
@@ -109,8 +111,7 @@ export function useWindowBooks(
       const page = await fetchWindowBooks({ after, limit: 40, yours, host, sort });
       if (request !== latest.current) return;
       current.current = {
-        place,
-        sort,
+        ...base,
         view: { ...page, books: [...base.view.books, ...page.books] },
       };
       setLoaded(current.current);
@@ -143,10 +144,10 @@ export function useWindowBooks(
   const linked = Boolean(view?.libraries.length || view?.cards.length);
   useEffect(() => {
     let active = true;
-    if (enabled && linked && visibleIds && view) {
+    if (linked && visibleIds && attachmentOwner !== undefined) {
       void fetchWindowBooks({ workIds: visibleIds })
         .then((next) => {
-          if (active) setAttachments({ ids: visibleIds, view: next, owner: view });
+          if (active) setAttachments({ ids: visibleIds, view: next, owner: attachmentOwner });
         })
         .catch(() => {
           if (active) setAttachments(null);
@@ -155,25 +156,27 @@ export function useWindowBooks(
     return () => {
       active = false;
     };
-  }, [enabled, linked, visibleIds, view]);
-  const live = useLiveRefresh(["libraries"], reload, { pollMs: 60_000, enabled });
+  }, [linked, visibleIds, attachmentOwner]);
+  const live = useLiveRefresh(["libraries"], reload, { pollMs: 0, enabled });
+  const retry = failure === "append" ? append : reload;
   const stale = enabled && failure !== null;
+  const socketOpen = live === "open";
   useEffect(() => {
-    if (!stale || live !== "open") return;
+    if (!enabled || (socketOpen && !stale)) return;
     // Keep the existing subscription while the retry timer starts and stops.
-    const retry = setInterval(() => {
-      if (!refreshing.current) void reload();
+    const timer = setInterval(() => {
+      if (!refreshing.current && !appending.current) void retry();
     }, 60_000);
-    return () => clearInterval(retry);
-  }, [stale, live, reload]);
+    return () => clearInterval(timer);
+  }, [enabled, stale, socketOpen, retry]);
   const books = new Map((local ? [] : (view?.books ?? [])).map((entry) => [entry.key, entry]));
-  if (attachments?.owner === view && attachments.ids === visibleIds) {
+  if (attachments && attachments.owner === attachmentOwner && attachments.ids === visibleIds) {
     for (const entry of attachments.view.books) books.set(entry.key, entry);
   }
   return {
     view: enabled && view ? { ...view, books: [...books.values()] } : null,
     stale,
-    reload,
+    reload: retry,
     append,
     more: enabled && !local && Boolean(view?.next_cursor),
     through: view?.next_cursor ? view.books.at(-1) : undefined,

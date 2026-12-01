@@ -17,7 +17,9 @@
 //! missing bump would leave a page stale, so every write path to a live
 //! table names its topic.
 
-use bookclerk_plugin_abi::{DbPlanStatementKind, DbResultSelection, DbValue, TypedDbStatement};
+use bookclerk_plugin_abi::{
+    DbPlanStatementKind, DbResultSelection, DbValue, ExecuteReply, TypedDbStatement,
+};
 use sea_orm::{ConnectionTrait, QueryTrait};
 
 use crate::control_plane::batch::{exec, query, request, rows_affected, text};
@@ -141,6 +143,28 @@ pub type LiveRevisions = Vec<(LiveTopic, LiveRevision)>;
 #[must_use]
 pub(crate) fn bump(topic: LiveTopic) -> TypedDbStatement {
     exec(BUMP_SQL, vec![text(topic.as_str())])
+}
+
+/// Reads a topic counter inside the same transaction as preceding writes.
+pub(crate) fn read_topic_counter(topic: LiveTopic) -> TypedDbStatement {
+    query(
+        "SELECT revision FROM live_topic_revisions WHERE topic = ?",
+        vec![text(topic.as_str())],
+        1,
+    )
+}
+
+/// Reads the result of a trailing [`read_topic_counter`].
+pub(crate) fn committed_topic_counter(reply: &ExecuteReply) -> Result<i64> {
+    match reply
+        .statements
+        .last()
+        .and_then(|s| s.rows.first())
+        .and_then(|row| row.values.first())
+    {
+        Some(DbValue::Int64(revision)) => Ok(*revision),
+        _ => Err(LibraryError::Invalid("missing live topic revision".into())),
+    }
 }
 
 /// The counter bump every form shares; conditional forms append
@@ -518,36 +542,19 @@ impl LibraryStore {
         }
     }
 
-    /// Reads a committed topic counter, optionally bumping it in the same batch.
+    /// Reads a committed topic counter.
     ///
     /// # Errors
     ///
-    /// Returns an error when the database cannot provide a counter.
-    pub(crate) async fn topic_counter(&self, topic: LiveTopic, advance: bool) -> Result<i64> {
-        let mut statements = Vec::new();
-        if advance {
-            statements.push(bump(topic));
-        }
-        statements.push(query(
-            "SELECT revision FROM live_topic_revisions WHERE topic = ?",
-            vec![text(topic.as_str())],
-            1,
-        ));
+    /// Returns the database read error or a missing-counter error.
+    pub(crate) async fn topic_counter(&self, topic: LiveTopic) -> Result<i64> {
         let reply = self
             .execute_host_batch(request(
                 &format!("live.counter:{}", uuid::Uuid::new_v4()),
-                statements,
+                vec![read_topic_counter(topic)],
             ))
             .await?;
-        match reply
-            .statements
-            .last()
-            .and_then(|s| s.rows.first())
-            .and_then(|r| r.values.first())
-        {
-            Some(DbValue::Int64(revision)) => Ok(*revision),
-            _ => Err(LibraryError::Invalid("missing live topic revision".into())),
-        }
+        committed_topic_counter(&reply)
     }
 
     /// Bumps `topic` in a batch of its own, for a write the counter cannot

@@ -64,6 +64,7 @@ boundary extends it.
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
+| `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `after` cursor and sorted, filtered linked holdings returned by `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSnapshot::page` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
@@ -619,6 +620,14 @@ only that. The others check:
   that reading's. An accepted address written out again reads back the
   same. The shared oracle is `fuzz/oracles/notify_address_body.rs`,
   replayed from `bookclerk-plugin-abi`.
+- **`browse_revision`** checks a Library reader's `since` token against the
+  tokens the server could have issued for the current browse context. The
+  oracle checks the complete interval of recorded changes and compares
+  the exact set of candidate work IDs. A wrong context, a missed revision,
+  an interval over 128 revisions or more than 200 distinct changes requires
+  a fresh page. The route checks the caller's access to every candidate
+  before returning any IDs. The Library replays the same oracle in
+  `fuzz/oracles/browse_revision.rs`.
 - **`linked_works_page`** selects one of the six Library sorts, a page size,
   an ownership filter and a sequence of works before the first newline.
   After the newline, optional bytes supply a caller's JSON cursor.

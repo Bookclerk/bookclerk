@@ -374,6 +374,7 @@ pub(crate) struct WorksQuery {
     /// same `q`).
     pub(crate) cursor: Option<String>,
     /// Opaque revision of a previous browse. An empty value requests an initial revision.
+    /// With a cursor, the response contains the continuation page and its current revision when available.
     pub(crate) since: Option<String>,
     /// Page size, clamped to 1–200 (default 40).
     pub(crate) limit: Option<u64>,
@@ -1176,6 +1177,7 @@ pub(crate) async fn list_works(
             .await
             .map_err(|err| read_failed("GET /api/library/works", &err))?;
     if let Some(since) = since.filter(|_| reusable) {
+        use bookclerk_library::BrowseRevisionDecision;
         use sha2::{Digest, Sha256};
         let current = library
             .browse_revision()
@@ -1189,12 +1191,13 @@ pub(crate) async fn list_works(
             filters.owner_accounts
         )));
         let token = format!("{context}.{current}");
-        if let Some(previous) = since
-            .strip_prefix(&context)
-            .and_then(|s| s.strip_prefix('.'))
-            .and_then(|s| s.parse::<i64>().ok())
-        {
-            if previous == current {
+        let decision = if cursor.is_some() {
+            BrowseRevisionDecision::Replace
+        } else {
+            library.browse_revision_decision(since, &context, current)
+        };
+        match decision {
+            BrowseRevisionDecision::Unchanged => {
                 return Ok(Json(WorksPage {
                     works: Vec::new(),
                     next_cursor: None,
@@ -1202,7 +1205,7 @@ pub(crate) async fn list_works(
                     changed_ids: Some(Vec::new()),
                 }));
             }
-            if let Some(ids) = library.browse_changed_ids(previous, current) {
+            BrowseRevisionDecision::Changed(ids) => {
                 // A deleted or newly hidden work requires a replacement page.
                 // Never include its id in the reply.
                 let visible = match library.library_works_by_ids(&ids, &filters).await {
@@ -1212,7 +1215,7 @@ pub(crate) async fn list_works(
                     }
                     Err(err) => return Err(read_failed("GET /api/library/works", &err)),
                 };
-                if !ids.is_empty() && visible.len() == ids.len() {
+                if visible.len() == ids.len() {
                     let works =
                         summaries(&state, &library, visible, "GET /api/library/works").await?;
                     return Ok(Json(WorksPage {
@@ -1223,6 +1226,7 @@ pub(crate) async fn list_works(
                     }));
                 }
             }
+            BrowseRevisionDecision::Replace => {}
         }
         revision = Some(token);
     }

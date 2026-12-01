@@ -43,9 +43,9 @@ pub(crate) struct WriteBatches {
     /// What the statements write, named in the error for an oversized one
     /// (for example `discover candidate`).
     what: &'static str,
-    /// A statement every batch ends with (a live-topic counter bump), whose
-    /// slot and bytes the limits above already leave free.
-    trailer: Option<TypedDbStatement>,
+    /// Statements every batch ends with, in order. The limits above reserve
+    /// their slots and bytes.
+    trailer: Vec<TypedDbStatement>,
 }
 
 impl WriteBatches {
@@ -68,7 +68,7 @@ impl WriteBatches {
             max_bytes: request_cap / 8 * BATCH_BYTES_EIGHTHS,
             max_single_bytes: request_cap.saturating_sub(SINGLE_STATEMENT_HEADROOM),
             what,
-            trailer: None,
+            trailer: Vec::new(),
         }
     }
 
@@ -78,13 +78,19 @@ impl WriteBatches {
     ///
     /// # Errors
     ///
-    /// Returns an error when the trailer cannot be encoded.
+    /// Returns an error when the trailer cannot be encoded or leaves no slot for data.
     pub(crate) fn with_trailer(mut self, trailer: TypedDbStatement) -> Result<Self> {
         let size = encoded_len(std::slice::from_ref(&trailer))?.saturating_sub(self.empty_bytes);
-        self.max_statements = self.max_statements.saturating_sub(1).max(1);
+        if self.max_statements < 2 {
+            return Err(LibraryError::Invalid(format!(
+                "no room for a {} write and its trailer",
+                self.what
+            )));
+        }
+        self.max_statements -= 1;
         self.max_bytes = self.max_bytes.saturating_sub(size);
         self.max_single_bytes = self.max_single_bytes.saturating_sub(size);
-        self.trailer = Some(trailer);
+        self.trailer.push(trailer);
         Ok(self)
     }
 
@@ -198,7 +204,7 @@ pub(crate) struct CountedBatches {
 }
 
 impl CountedBatches {
-    /// Wraps `inner`, which must have no trailer and hold no statements.
+    /// Wraps `inner`, which must not yet hold any data statements.
     pub(crate) fn new(inner: WriteBatches) -> Self {
         Self {
             inner,
@@ -346,6 +352,28 @@ mod tests {
         let closed = batches.push(stmt("c")).unwrap().unwrap();
         assert_eq!(closed, vec![stmt("a"), stmt("b"), stmt("bump")]);
         assert_eq!(batches.finish(), Some(vec![stmt("c"), stmt("bump")]));
+
+        let mut two = WriteBatches::new(&caps, "test")
+            .with_trailer(stmt("bump"))
+            .unwrap()
+            .with_trailer(stmt("read"))
+            .unwrap();
+        assert!(two.push(stmt("a")).unwrap().is_none());
+        assert_eq!(
+            two.push(stmt("b")).unwrap(),
+            Some(vec![stmt("a"), stmt("bump"), stmt("read")])
+        );
+        assert_eq!(
+            two.finish(),
+            Some(vec![stmt("b"), stmt("bump"), stmt("read")])
+        );
+        assert!(WriteBatches::new(&caps, "test")
+            .with_trailer(stmt("one"))
+            .unwrap()
+            .with_trailer(stmt("two"))
+            .unwrap()
+            .with_trailer(stmt("three"))
+            .is_err());
 
         let empty = WriteBatches::new(&caps, "test")
             .with_trailer(stmt("bump"))

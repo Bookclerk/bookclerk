@@ -558,6 +558,219 @@ test("attachment-only filters show local matches past the linked page boundary",
   expect(requests).not.toContain(null);
 });
 
+/** Deterministic local rows for exercising the sentinel beyond a full first page. */
+function localPageRows(count: number) {
+  const sample = answer("owner", "GET", "/api/library/works")!.json as { works: object[] };
+  return Array.from({ length: count }, (_, i) => {
+    const id = "volume-" + String(i).padStart(3, "0");
+    return { ...sample.works[0], id, title: id, acquire_status: "acquired" };
+  });
+}
+
+test("a background search refresh preserves the loaded range", async ({ page }) => {
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", undefined, (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+    live = socket;
+  });
+  const rows = localPageRows(80);
+  const limits: number[] = [];
+  await page.route(/\/api\/library\/works\?/, (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (!params.get("q")) return route.fallback();
+    const start = Number(params.get("cursor")) || 0;
+    const limit = Number(params.get("limit"));
+    if (start === 0) limits.push(limit);
+    return route.fulfill({
+      json: {
+        works: rows.slice(start, start + limit),
+        next_cursor: start + limit < rows.length ? String(start + limit) : null,
+      },
+    });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  await page.getByPlaceholder("Search title", { exact: false }).fill("volume");
+  await page.getByText("volume-039", { exact: true }).scrollIntoViewIfNeeded();
+  const last = page.getByText("volume-079", { exact: true });
+  await expect(last).toHaveCount(1);
+  await page.getByText("volume-000", { exact: true }).scrollIntoViewIfNeeded();
+  await expect.poll(() => Boolean(live)).toBe(true);
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["library"] }));
+  await expect.poll(() => limits.at(-1)).toBe(80);
+  await expect(last).toHaveCount(1);
+});
+
+for (const delta of [false, true]) {
+  test(`pagination resumes after a successful ${delta ? "delta" : "unchanged"} reload`, async ({
+    page,
+  }) => {
+    // Keep the initial, empty list's sentinel from firing before the first
+    // page has painted. The scroll during the held reload uses the real observer.
+    await page.addInitScript(() => {
+      window.IntersectionObserver = class extends IntersectionObserver {
+        constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+          super((entries, observer) => {
+            if (options?.rootMargin === "200px" && !document.body?.dataset.checkSentinel) return;
+            callback(entries, observer);
+          }, options);
+        }
+      };
+    });
+    let live: WebSocketRoute | undefined;
+    await serveSamples(page, "owner", undefined, (socket) => {
+      socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+      live = socket;
+    });
+    const rows = localPageRows(41);
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reloading = false;
+    let reads = 0;
+    await page.route(/\/api\/library\/works\?/, async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.has("cursor")) {
+        ++reads;
+        return route.fulfill({ json: { works: rows.slice(40), revision: delta ? "r2" : "r1" } });
+      }
+      if (params.get("since") === "r1") {
+        reloading = true;
+        await paused;
+        return route.fulfill({
+          json: {
+            works: delta ? [{ ...rows[0], acquire_status: "not_acquired" }] : [],
+            changed_ids: delta ? [rows[0]!.id] : [],
+            revision: delta ? "r2" : "r1",
+          },
+        });
+      }
+      return route.fulfill({
+        json: { works: rows.slice(0, 40), next_cursor: "next", revision: "r1" },
+      });
+    });
+    await page.goto(APP_ORIGIN + "/library");
+    await expect(page.getByText("volume-000", { exact: true })).toBeVisible();
+    await expect.poll(() => Boolean(live)).toBe(true);
+    live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["library"] }));
+    await expect.poll(() => reloading).toBe(true);
+    await page.evaluate(() => {
+      document.body.dataset.checkSentinel = "true";
+    });
+    await page.getByText("volume-039", { exact: true }).scrollIntoViewIfNeeded();
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done())),
+        ),
+    );
+    expect(reads).toBe(0);
+    release();
+    await expect(page.getByText("volume-040", { exact: true })).toHaveCount(1);
+    expect(reads).toBe(1);
+  });
+}
+
+test("linked attachment refreshes preserve local pages and discard a stale scope", async ({
+  page,
+}) => {
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", "window", (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+    live = socket;
+  });
+  const rows = localPageRows(60);
+  let localReads = 0;
+  await page.route(/\/api\/library\/works\?/, (route) => {
+    ++localReads;
+    const start = new URL(route.request().url()).searchParams.has("cursor") ? 40 : 0;
+    return route.fulfill({
+      json: {
+        works: rows.slice(start, start + 40),
+        next_cursor: start === 0 ? "next" : undefined,
+        revision: "r1",
+      },
+    });
+  });
+  const sample = answer("owner", "GET", "/api/config/join/window", null, "window")!.json as {
+    books: { work_id: string | null }[];
+    libraries: { node_id: string }[];
+  };
+  const remote = sample.books.find((entry) => !entry.work_id)!;
+  let phase = 0;
+  let waiting = false;
+  let release!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let releaseCurrent!: () => void;
+  const currentPaused = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  const refreshed: string[][] = [];
+  await page.route("**/api/config/join/window?**", async (route) => {
+    const ids = new URL(route.request().url()).searchParams.get("work_ids");
+    const links =
+      phase === 2
+        ? {
+            ...sample,
+            libraries: sample.libraries.map((link) => ({ ...link, node_id: "rejoined" })),
+          }
+        : sample;
+    if (!ids) return route.fulfill({ json: { ...links, books: [] } });
+    const wanted = ids.split(",");
+    const scope = phase;
+    if (scope === 1) {
+      waiting = true;
+      await paused;
+    }
+    if (scope === 2) {
+      refreshed.push(wanted);
+      await currentPaused;
+    }
+    const books = wanted
+      .filter((id) => scope !== 2 || id === "volume-059")
+      .map((id) => ({
+        ...remote,
+        key: "work:" + id,
+        work_id: id,
+      }));
+    return route.fulfill({ json: { ...links, books } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  await page.getByLabel("Acquire status").selectOption("acquired");
+  await page.getByLabel("Library", { exact: true }).selectOption("other");
+  const first = page.getByText("volume-000", { exact: true });
+  const last = page.getByText("volume-059", { exact: true });
+  await expect(first).toBeVisible();
+  await page.getByText("volume-039", { exact: true }).scrollIntoViewIfNeeded();
+  await expect(last).toHaveCount(1);
+  await first.scrollIntoViewIfNeeded();
+  const before = localReads;
+  await expect.poll(() => Boolean(live)).toBe(true);
+  phase = 1;
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["libraries"] }));
+  await expect.poll(() => waiting).toBe(true);
+  // The same links refreshed. Keep the loaded results and scroll position
+  // while their replacement attachments are still in flight.
+  await expect(first).toBeVisible();
+  await expect(last).toHaveCount(1);
+  phase = 2;
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["libraries"] }));
+  await expect.poll(() => refreshed.length).toBe(1);
+  await expect(first).toHaveCount(0);
+  releaseCurrent();
+  await expect.poll(() => refreshed.flat().includes("volume-059")).toBe(true);
+  await expect(last).toBeVisible();
+  const staleReply = page.waitForResponse((res) => res.url().includes("work_ids=volume-000"));
+  release();
+  await staleReply;
+  await expect(first).toHaveCount(0);
+  await expect(last).toBeVisible();
+  expect(localReads).toBe(before);
+  expect(refreshed.map((ids) => ids.length)).toEqual([40, 20]);
+});
+
 for (const p of PAGES) {
   for (const theme of THEMES) {
     test(`app ${p.name} (${theme})`, async ({ page }, testInfo) => {
@@ -694,4 +907,83 @@ test("linked Library pagination retains its cursor across a failed replacement",
   await expect(page.getByText("Second linked page", { exact: true })).toBeVisible();
   expect(appends).toEqual(["retained-page"]);
   await expect(retry).toHaveCount(1);
+});
+
+test("linked continuation retries retain earlier pages and visible attachments", async ({
+  page,
+}) => {
+  // Keep the one local row and the sentinel in view through every continuation.
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 1800 });
+  await page.clock.install();
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", "window", (socket) => {
+    live = socket;
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+  });
+  const sample = answer("owner", "GET", "/api/config/join/window", null, "window")!.json as {
+    books: { work_id: string | null; editions: object[] }[];
+  };
+  const local = answer("owner", "GET", "/api/library/works")!.json as { works: object[] };
+  await page.route("**/api/library/works?**", (route) =>
+    route.fulfill({
+      json: {
+        works: [{ ...local.works[0], id: "local", title: "000 local book" }],
+        next_cursor: null,
+      },
+    }),
+  );
+  const linked = sample.books.find((book) => !book.work_id)!;
+  const remote = (title: string) => ({
+    ...linked,
+    key: title,
+    editions: [{ ...linked.editions[0], title }],
+  });
+  let release!: () => void;
+  const firstAppend = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let attachments = 0;
+  let revoked = false;
+  const pages: (string | null)[] = [];
+  await page.route("**/api/config/join/window?**", async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (revoked) return route.fulfill({ status: 403, json: { error: "revoked" } });
+    if (query.has("work_ids")) {
+      if (++attachments > 1) return route.fulfill({ status: 503, json: { error: "unavailable" } });
+      return route.fulfill({
+        json: { ...sample, books: [{ ...linked, key: "work:local", work_id: "local" }] },
+      });
+    }
+    const after = query.get("after");
+    pages.push(after);
+    if (after === "one") await firstAppend;
+    if (after === "two" && pages.filter((cursor) => cursor === "two").length === 1) {
+      return route.fulfill({ status: 503, json: { error: "unavailable" } });
+    }
+    const [title, next]: [string, string?] =
+      after === "two"
+        ? ["Third linked page", undefined]
+        : after === "one"
+          ? ["Second linked page", "two"]
+          : ["First linked page", "one"];
+    return route.fulfill({ json: { ...sample, books: [remote(title)], next_cursor: next } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const note = page.getByText("Also in ana.example.net");
+  await expect(note).toBeVisible();
+  release();
+  const retry = page.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  await expect(note).toBeVisible();
+  await page.clock.fastForward(61_000);
+  for (const title of ["First linked page", "Second linked page", "Third linked page"]) {
+    await expect(page.getByText(title, { exact: true })).toBeVisible();
+  }
+  await expect(note).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(attachments).toBe(1);
+  expect(pages).toEqual([null, "one", "two", "two"]);
+  revoked = true;
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["libraries"] }));
+  await expect(note).toHaveCount(0);
 });

@@ -238,6 +238,13 @@ input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.browse_revision]
+crate = "bookclerk-library"
+boundary = "The since token on GET /api/library/works and its conditional response under the caller's current authorized browse context"
+input_from = "authenticated Library reader"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.linked_works_page]
 crate = "bookclerk-library"
 boundary = "The after cursor and filtered, sorted keyset pages of GET /api/config/join/window"

@@ -684,3 +684,20 @@ fn fuzz_corpus_linked_works_page_replays() {
         );
     }
 }
+
+/// The same conditional revision oracle the coverage-guided target runs.
+#[path = "../../../fuzz/oracles/browse_revision.rs"]
+mod browse_revision_oracle;
+
+#[test]
+fn fuzz_corpus_browse_revision_replays() {
+    for path in corpus_files("browse_revision") {
+        let data = std::fs::read(&path).expect("read conditional revision seed");
+        assert_eq!(
+            browse_revision_oracle::check(&data),
+            !must_refuse(&path),
+            "{}",
+            path.display(),
+        );
+    }
+}

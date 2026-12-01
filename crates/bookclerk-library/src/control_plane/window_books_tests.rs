@@ -863,6 +863,161 @@ fn cleanup_work() -> WindowWork {
     }
 }
 
+/// Staging, repeat reads and failed publication leave the cached snapshot
+/// valid. A changed visible edition and its revision then publish together.
+#[tokio::test]
+async fn window_publication_bumps_only_after_changed_visible_data_on_every_profile() {
+    use sea_orm::ConnectionTrait;
+    use std::sync::Arc;
+    let topic = super::super::LiveTopic::Libraries;
+    for profile in crate::test_support::Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        store.db().execute_unprepared(
+            "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, state, enrolled_at) \
+             VALUES ('lib', 'https://lib.example', 'node-lib', 'active', '2026-01-01')",
+        ).await.unwrap();
+        let page = [cleanup_work()];
+        let before = window_snapshot(&store).await.unwrap();
+        let plan = prepare_window_page(&store, "lib", "old", &page)
+            .await
+            .unwrap();
+        run_batches(&store, "stage", plan.pieces).await.unwrap();
+        assert!(Arc::ptr_eq(
+            &before,
+            &window_snapshot(&store).await.unwrap()
+        ));
+        publish_window_rows(&store, plan.rows).await.unwrap();
+        let published = window_snapshot(&store).await.unwrap();
+        assert_eq!(published.revision, before.revision + 1);
+        assert_eq!(
+            published.entries.values().next().unwrap().title(),
+            "Window title"
+        );
+        let original = window_books::Entity::find()
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        let steady = prepare_window_page(&store, "lib", "fresh", &page)
+            .await
+            .unwrap();
+        assert!(steady.pieces.is_empty());
+        publish_window_rows(&store, steady.rows).await.unwrap();
+        assert_eq!(finish_window_read(&store, "lib", "fresh").await.unwrap(), 0);
+        let refreshed = window_books::Entity::find()
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refreshed.parts_version, original.parts_version);
+        assert_eq!(refreshed.seen_at, "fresh");
+        assert!(Arc::ptr_eq(
+            &published,
+            &window_snapshot(&store).await.unwrap()
+        ));
+
+        let stamp_only = prepare_window_page(&store, "lib", "stale", &page)
+            .await
+            .unwrap();
+        let mut stale = page.clone();
+        stale[0].work = "other-group".into();
+        let competing = prepare_window_page(&store, "lib", "stale", &stale)
+            .await
+            .unwrap();
+        run_batches(&store, "stage", competing.pieces)
+            .await
+            .unwrap();
+        let mut winner = page.clone();
+        winner[0].editions[0].edition.metadata.title = "Replacement".into();
+        record_window_page(&store, "lib", "winner", &winner)
+            .await
+            .unwrap();
+        let current = window_snapshot(&store).await.unwrap();
+        assert_eq!(current.revision, published.revision + 1);
+        assert_eq!(
+            current.entries.values().next().unwrap().title(),
+            "Replacement"
+        );
+        for rows in [stamp_only.rows, competing.rows] {
+            assert!(matches!(
+                publish_window_rows(&store, rows).await,
+                Err(LibraryError::Conflict(_))
+            ));
+        }
+        let survivor = window_books::Entity::find()
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(survivor.seen_at, "winner");
+        assert_eq!(survivor.work_ref, "Window work");
+        assert!(Arc::ptr_eq(
+            &current,
+            &window_snapshot(&store).await.unwrap()
+        ));
+
+        // A sweep between staging and publication cannot expose a partial edition.
+        let mut absent = winner;
+        absent[0].editions[0].edition.product_id = "other".into();
+        let missing = prepare_window_page(&store, "lib", "next", &absent)
+            .await
+            .unwrap();
+        run_batches(&store, "stage", missing.pieces).await.unwrap();
+        drop_unnamed_parts(&store, "lib").await.unwrap();
+        assert!(matches!(
+            publish_window_rows(&store, missing.rows).await,
+            Err(LibraryError::Conflict(_))
+        ));
+        assert_eq!(store.topic_counter(topic).await.unwrap(), current.revision);
+    }
+}
+
+/// UUID-only versions written by earlier Bookclerk builds retain their pieces
+/// and revision when a new read supplies the same visible edition.
+#[tokio::test]
+async fn window_publication_retains_equivalent_legacy_versions() {
+    use sea_orm::{sea_query::Expr, ActiveModelTrait};
+    let store = crate::test_support::sqlite::memory(crate::test_support::Profile::Minimum)
+        .await
+        .into_store();
+    let page = [cleanup_work()];
+    record_window_page(&store, "lib", "first", &page)
+        .await
+        .unwrap();
+    let row = window_books::Entity::find()
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+    let old = "ab00cafeab00cafeab00cafeab00cafe";
+    window_book_parts::Entity::update_many()
+        .col_expr(window_book_parts::Column::Version, Expr::value(old))
+        .filter(window_book_parts::Column::Version.eq(row.parts_version.clone()))
+        .exec(store.db())
+        .await
+        .unwrap();
+    let mut header: window_books::ActiveModel = row.into();
+    header.parts_version = Set(old.into());
+    header.update(store.db()).await.unwrap();
+    let topic = super::super::LiveTopic::Libraries;
+    let revision = store.topic_counter(topic).await.unwrap();
+    let next = prepare_window_page(&store, "lib", "second", &page)
+        .await
+        .unwrap();
+    assert!(next.pieces.is_empty());
+    publish_window_rows(&store, next.rows).await.unwrap();
+    let after = window_books::Entity::find()
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.parts_version, old);
+    assert_eq!(after.seen_at, "second");
+    assert_eq!(store.topic_counter(topic).await.unwrap(), revision);
+}
+
 /// Empty sweeps leave cached pages valid. Removing a matching edition advances
 /// the revision exactly once, including when a read is discarded or its link cleared.
 #[tokio::test]
@@ -877,29 +1032,29 @@ async fn window_cleanup_bumps_only_for_matching_inventory_on_every_profile() {
         record_window_page(&store, "lib", &stamp, &page)
             .await
             .unwrap();
-        let before = store.topic_counter(topic, false).await.unwrap();
+        let before = store.topic_counter(topic).await.unwrap();
         assert_eq!(finish_window_read(&store, "lib", &stamp).await.unwrap(), 0);
         assert_eq!(
             discard_window_read(&store, "lib", "other").await.unwrap(),
             0
         );
         assert_eq!(clear_window_books(&store, "absent").await.unwrap(), 0);
-        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before);
+        assert_eq!(store.topic_counter(topic).await.unwrap(), before);
 
         assert_eq!(discard_window_read(&store, "lib", &stamp).await.unwrap(), 1);
-        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before + 1);
+        assert_eq!(store.topic_counter(topic).await.unwrap(), before + 1);
         record_window_page(&store, "lib", &stamp, &page)
             .await
             .unwrap();
-        let before = store.topic_counter(topic, false).await.unwrap();
+        let before = store.topic_counter(topic).await.unwrap();
         assert_eq!(finish_window_read(&store, "lib", "other").await.unwrap(), 1);
-        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before + 1);
+        assert_eq!(store.topic_counter(topic).await.unwrap(), before + 1);
         record_window_page(&store, "lib", &stamp, &page)
             .await
             .unwrap();
-        let before = store.topic_counter(topic, false).await.unwrap();
+        let before = store.topic_counter(topic).await.unwrap();
         assert_eq!(clear_window_books(&store, "lib").await.unwrap(), 1);
-        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before + 1);
+        assert_eq!(store.topic_counter(topic).await.unwrap(), before + 1);
 
         // An interrupted page can leave a piece without its edition row.
         window_book_parts::ActiveModel {
@@ -915,7 +1070,7 @@ async fn window_cleanup_bumps_only_for_matching_inventory_on_every_profile() {
         .await
         .unwrap();
         assert_eq!(clear_window_books(&store, "lib").await.unwrap(), 0);
-        assert_eq!(store.topic_counter(topic, false).await.unwrap(), before + 1);
+        assert_eq!(store.topic_counter(topic).await.unwrap(), before + 1);
         assert!(window_book_parts::Entity::find()
             .one(store.db())
             .await
@@ -981,7 +1136,7 @@ async fn postgres_window_recording_and_cleanup_lock_editions_before_the_counter(
         record_window_page(&recording, "lib", "old", &[cleanup_work()])
             .await
             .unwrap();
-        let before = recording.topic_counter(topic, false).await.unwrap();
+        let before = recording.topic_counter(topic).await.unwrap();
         // The observer pauses real writers at the revision row without locking editions.
         #[allow(clippy::disallowed_methods)]
         let observer = recording.db().begin().await.unwrap();
@@ -993,7 +1148,9 @@ async fn postgres_window_recording_and_cleanup_lock_editions_before_the_counter(
             .unwrap();
         let writer = recording.clone();
         let record = tokio::spawn(async move {
-            record_window_page(&writer, "lib", "recorded", &[cleanup_work()]).await
+            let mut changed = cleanup_work();
+            changed.editions[0].edition.metadata.title = "Updated window title".into();
+            record_window_page(&writer, "lib", "recorded", &[changed]).await
         });
         let first = waiting_window_statements(&observer, 1).await;
         assert!(first[0].contains("live_topic_revisions"), "{first:?}");
@@ -1016,10 +1173,7 @@ async fn postgres_window_recording_and_cleanup_lock_editions_before_the_counter(
         observer.commit().await.unwrap();
         assert_eq!(record.await.unwrap().unwrap(), 1);
         assert_eq!(cleanup.await.unwrap().unwrap(), 1);
-        assert_eq!(
-            recording.topic_counter(topic, false).await.unwrap(),
-            before + 2
-        );
+        assert_eq!(recording.topic_counter(topic).await.unwrap(), before + 2);
         assert!(window_books::Entity::find()
             .all(cleaning.db())
             .await

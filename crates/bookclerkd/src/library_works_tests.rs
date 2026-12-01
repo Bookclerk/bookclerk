@@ -55,9 +55,87 @@ async fn conditional_pages_skip_unchanged_rows_and_recover_after_missed_refreshe
     library.refresh_library_works(&ids[..1]).await.unwrap();
     let updated = list(&state, browse(revision)).await;
     assert_eq!(updated.changed_ids, Some(ids[..1].to_vec()));
-    let expired = list(&state, browse("other-store.1".into())).await;
-    assert_eq!(expired.works.len(), 1);
-    assert_eq!(expired.changed_ids, None);
+    let latest = updated.revision.expect("updated revision");
+    let (context, _) = latest.rsplit_once('.').unwrap();
+    for token in [
+        "other-store.1".to_string(),
+        format!("{context}."),
+        format!("{context}.-1"),
+        format!("{context}.+1"),
+        format!("{context}.01"),
+        format!("{context}.{}", i64::MAX),
+        format!("{context}.9223372036854775808"),
+    ] {
+        let replacement = list(&state, browse(token.clone())).await;
+        assert_eq!(replacement.works.len(), 1, "{token}");
+        assert_eq!(replacement.changed_ids, None, "{token}");
+        assert_eq!(replacement.revision.as_deref(), Some(latest.as_str()));
+    }
+
+    // A second store advances the shared counter without recording that change
+    // in this node's history. Its next local refresh cannot fill the gap.
+    let other = LibraryStore::from_connection(library.db().clone());
+    other.refresh_library_works(&ids[1..2]).await.unwrap();
+    library.refresh_library_works(&ids[2..]).await.unwrap();
+    let missed = list(&state, browse(latest.clone())).await;
+    assert_eq!(missed.works.len(), 1);
+    assert_eq!(missed.changed_ids, None);
+    assert_ne!(missed.revision.as_deref(), Some(latest.as_str()));
+}
+
+#[tokio::test]
+async fn conditional_http_browse_validates_cursors_pages_and_history_expiration() {
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-scope").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (asin, title) in [
+        ("B001", "Anathem"),
+        ("B002", "Dune"),
+        ("B003", "Foundation"),
+    ] {
+        ids.push(scan(&library, asin, title, "Author").await);
+    }
+    library.refresh_library_works(&ids).await.unwrap();
+    let base = "/api/library/works?limit=1&since=";
+    let (status, first) = get_json(&app, None, base).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["works"][0]["title"], "Anathem");
+    let token = first["revision"].as_str().unwrap();
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let continuation = format!("{base}{token}&cursor={cursor}");
+
+    let (status, _) = get_json(&app, None, &format!("{base}{token}&cursor=invalid")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, second) = get_json(&app, None, &continuation).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second["works"][0]["title"], "Dune");
+    assert!(second["next_cursor"].is_string());
+    assert_eq!(second["revision"], first["revision"]);
+    assert!(second["changed_ids"].is_null());
+
+    let original = library.browse_revision().await.unwrap();
+    library.refresh_library_works(&ids[..1]).await.unwrap();
+    let (status, changed) = get_json(&app, None, &continuation).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["works"][0]["title"], "Dune");
+    assert_ne!(changed["revision"], first["revision"]);
+    assert!(changed["changed_ids"].is_null());
+
+    // Age a real issued token out of this node's 128-revision history.
+    for _ in 0..128 {
+        library.refresh_library_works(&ids[..1]).await.unwrap();
+    }
+    assert!(library.browse_revision().await.unwrap() - original > 128);
+    let (status, expired) = get_json(&app, None, &format!("{base}{token}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(expired["works"][0]["title"], "Anathem");
+    assert!(expired["next_cursor"].is_string());
+    assert!(expired["revision"].is_string());
+    assert_ne!(expired["revision"], first["revision"]);
+    assert!(expired["changed_ids"].is_null());
 }
 
 /// Lists works with `query`, unwrapping a success.
@@ -1073,7 +1151,7 @@ async fn conditional_browse_follows_default_scope_and_account_link_revocation() 
     let first = scan(&library, "B001", "Dune", "Frank Herbert").await;
     let second = scan(&library, "B002", "Foundation", "Isaac Asimov").await;
     library
-        .refresh_library_works(&[first, second])
+        .refresh_library_works(&[first.clone(), second])
         .await
         .unwrap();
     let cookie = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
@@ -1106,6 +1184,11 @@ async fn conditional_browse_follows_default_scope_and_account_link_revocation() 
     assert!(titles(&empty).is_empty());
     let old = empty["revision"].as_str().unwrap();
     assert_eq!(page(old).await["changed_ids"], serde_json::json!([]));
+    library.refresh_library_works(&[first]).await.unwrap();
+    let hidden_change = page(old).await;
+    assert!(titles(&hidden_change).is_empty());
+    assert!(hidden_change["changed_ids"].is_null());
+
     library
         .link_account(identity.id, "audible", "acct", "test")
         .await

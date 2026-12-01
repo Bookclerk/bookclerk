@@ -992,6 +992,78 @@ async fn tags_and_progress_filter_by_the_users_own_state_under(profile: Profile)
 }
 
 #[tokio::test]
+async fn a_partially_committed_refresh_requires_replacement_even_after_another_delta() {
+    use sea_orm::EntityTrait;
+
+    for profile in Profile::ALL {
+        for lose_final_reply in [false, true] {
+            let kit = crate::test_support::sqlite::memory(profile).await;
+            let store = kit.store();
+            store
+                .upsert_account("audible", "acct-1", "us", None, true, "audible")
+                .await
+                .unwrap();
+            // More distinct author facets than the smallest supported batch.
+            let authors = (0..bookclerk_plugin_abi::HOST_MIN_STATEMENTS)
+                .map(|i| format!("Writer {i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let first = scan(store, "SPLIT", "acct-1", "Split", &authors).await;
+            let next = scan(store, "NEXT", "acct-1", "Next", "Another author").await;
+            let before = store.browse_revision().await.unwrap();
+            let mut caps = kit.capabilities().clone();
+            caps.max_statements = bookclerk_plugin_abi::HOST_MIN_STATEMENTS;
+            let small_batches = store.clone().with_db_capabilities(caps);
+
+            // Earlier batches commit the row with facets_ready = 0. The final
+            // one either rolls back or commits but loses its reply.
+            kit.aim_faults_at(Some("UPDATE library_work_rows SET facets_ready = 1"));
+            if lose_final_reply {
+                kit.lose_next_replies(1);
+            } else {
+                kit.lock_next_requests(1);
+            }
+            assert!(small_batches
+                .refresh_library_works(std::slice::from_ref(&first))
+                .await
+                .is_err());
+            let row = super::library_work_rows::Entity::find_by_id(&first)
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.facets_ready, i64::from(lose_final_reply));
+            let partial = store.browse_revision().await.unwrap();
+            assert_eq!(
+                partial,
+                before + 1 + i64::from(lose_final_reply),
+                "{profile:?}"
+            );
+            let since = format!("scope.{before}");
+            assert_eq!(
+                store.browse_revision_decision(&since, "scope", partial),
+                super::BrowseRevisionDecision::Replace
+            );
+
+            store
+                .refresh_library_works(std::slice::from_ref(&next))
+                .await
+                .unwrap();
+            let current = store.browse_revision().await.unwrap();
+            assert_eq!(current, partial + 1);
+            assert_eq!(
+                store.browse_revision_decision(&format!("scope.{partial}"), "scope", current),
+                super::BrowseRevisionDecision::Changed(vec![next])
+            );
+            assert_eq!(
+                store.browse_revision_decision(&since, "scope", current),
+                super::BrowseRevisionDecision::Replace
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn one_refresh_of_many_works_writes_each_row_and_its_values() {
     for profile in Profile::ALL {
         one_refresh_of_many_works_writes_each_row_and_its_values_under(profile).await;

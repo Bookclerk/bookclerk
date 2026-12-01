@@ -1454,7 +1454,10 @@ For each library A it joined, B:
 - **Keeps one copy of the list per library.** B stores each page as it
   arrives, with the copy A stated for each edition. Once the last page is
   in, it drops the books A no longer named. A read cut short keeps the
-  list from the last complete read. Leaving A clears that library's list.
+  list from the last complete read. Receiving an unchanged edition updates its
+  read stamp and keeps the current Library pages valid. New metadata, a changed
+  work match, or a removed edition advances the browse revision. Leaving A
+  clears that library's list.
 
 For B's operator and Owners, B's **Library** page lists these books in
 the same list as B's own, merged by work. Two books are the same work

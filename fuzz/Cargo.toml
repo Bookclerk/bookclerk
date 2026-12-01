@@ -740,6 +740,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "browse_revision"
+path = "fuzz_targets/browse_revision.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "linked_works_page"
 path = "fuzz_targets/linked_works_page.rs"
 test = false
