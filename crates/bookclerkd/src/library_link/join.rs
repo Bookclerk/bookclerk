@@ -1874,6 +1874,7 @@ pub struct WindowBooks {
     pub cards: Vec<crate::clerk_link::api::ClerkLinkView>,
     /// Exclusive key for the next page; omitted at the end.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = r#"["title",["","dune","work:0b8f2c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"]]"#)]
     pub next_cursor: Option<String>,
     /// Their books, every one they list for a member, one entry per work,
     /// by title; each edition says whether it is this install's person's.

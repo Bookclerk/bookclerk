@@ -437,10 +437,12 @@ pub(crate) struct WorkSummaryJson {
 pub(crate) struct WorksPage {
     /// Revision of the authorized query at the start of this read, when requested.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "813d4a8f160e93d64e396da7da876bfb932b287224adae8c3aeebe6211ad0d55.12")]
     pub(crate) revision: Option<String>,
     /// Visible work ids changed since the client's revision. An empty list
     /// means the client can keep its rows; absence requires using this fresh page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!(["0b8f2c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"]))]
     pub(crate) changed_ids: Option<Vec<String>>,
     /// The works, in the requested order.
     pub(crate) works: Vec<WorkSummaryJson>,

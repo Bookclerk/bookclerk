@@ -79845,7 +79845,8 @@
               "string",
               "null"
             ],
-            "description": "Exclusive key for the next page; omitted at the end."
+            "description": "Exclusive key for the next page; omitted at the end.",
+            "example": "[\"title\",[\"\",\"dune\",\"work:0b8f2c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f\"]]"
           },
           "books": {
             "type": "array",
@@ -80603,7 +80604,8 @@
               "string",
               "null"
             ],
-            "description": "Revision of the authorized query at the start of this read, when requested."
+            "description": "Revision of the authorized query at the start of this read, when requested.",
+            "example": "813d4a8f160e93d64e396da7da876bfb932b287224adae8c3aeebe6211ad0d55.12"
           },
           "changed_ids": {
             "type": [
@@ -80613,7 +80615,10 @@
             "items": {
               "type": "string"
             },
-            "description": "Visible work ids changed since the client's revision. An empty list\nmeans the client can keep its rows; absence requires using this fresh page."
+            "description": "Visible work ids changed since the client's revision. An empty list\nmeans the client can keep its rows; absence requires using this fresh page.",
+            "example": [
+              "0b8f2c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"
+            ]
           },
           "works": {
             "type": "array",
