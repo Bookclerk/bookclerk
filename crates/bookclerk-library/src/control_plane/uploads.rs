@@ -1491,23 +1491,7 @@ pub async fn commit_copy_offer(store: &LibraryStore, upload_id: &str) -> Result<
     // grant). The id is the offer's, so a repeated commit records nothing.
     let now = stamp(Utc::now());
     let mut statements = Vec::new();
-    if let Some(title) = store.acquire_title_of_holding(&session.holding_id).await? {
-        statements.push(exec(
-            "INSERT OR IGNORE INTO account_downloads \
-               (id, plugin_key, account_id, started_at_ms, job_id, paced) \
-             SELECT ?, ?, ?, ?, ?, 0 \
-              WHERE EXISTS (SELECT 1 FROM accounts WHERE plugin_key = ? AND account_id = ?)",
-            vec![
-                text(&format!("upload:{upload_id}")),
-                text(&title.plugin_key),
-                text(&title.account_id),
-                batch::int(Utc::now().timestamp_millis()),
-                text(&session.job_id),
-                text(&title.plugin_key),
-                text(&title.account_id),
-            ],
-        ));
-    }
+    statements.extend(offer_download(store, &session).await?);
     let live = session.state == STATE_OPEN && upload_fence_live(store, &session).await?;
     if live {
         statements.push(exec(
@@ -1540,6 +1524,61 @@ pub async fn commit_copy_offer(store: &LibraryStore, upload_id: &str) -> Result<
         Some(STATE_OPEN) => UploadCommit::Lost,
         _ => UploadCommit::Refused("upload_aborted"),
     })
+}
+
+/// The pace-ledger row for offer `session`'s store download, keyed by the
+/// offer so recording it again is a no-op; `None` when its title is gone.
+///
+/// # Errors
+///
+/// Returns an error when the title cannot be read.
+async fn offer_download(
+    store: &LibraryStore,
+    session: &UploadSession,
+) -> Result<Option<bookclerk_plugin_abi::TypedDbStatement>> {
+    let Some(title) = store.acquire_title_of_holding(&session.holding_id).await? else {
+        return Ok(None);
+    };
+    Ok(Some(exec(
+        "INSERT OR IGNORE INTO account_downloads \
+           (id, plugin_key, account_id, started_at_ms, job_id, paced) \
+         SELECT ?, ?, ?, ?, ?, 0 \
+          WHERE EXISTS (SELECT 1 FROM accounts WHERE plugin_key = ? AND account_id = ?)",
+        vec![
+            text(&format!("upload:{}", session.upload_id)),
+            text(&title.plugin_key),
+            text(&title.account_id),
+            batch::int(Utc::now().timestamp_millis()),
+            text(&session.job_id),
+            text(&title.plugin_key),
+            text(&title.account_id),
+        ],
+    )))
+}
+
+/// Records offer `upload_id`'s store download in its account's pace ledger
+/// without committing the offer: for a take whose acquire wrote the copy
+/// and then failed, which the library holds all the same.
+///
+/// # Errors
+///
+/// Returns an error when a read or the write fails.
+pub async fn record_offer_download(store: &LibraryStore, upload_id: &str) -> Result<()> {
+    let Some(session) = load_upload(store, upload_id).await? else {
+        return Ok(());
+    };
+    if let Some(statement) = offer_download(store, &session).await? {
+        let now = stamp(Utc::now());
+        batch::execute_host_batch(
+            store,
+            request(
+                &format!("node-offer-download:{upload_id}:{now}"),
+                vec![statement],
+            ),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// How a copy an upload delivers compares with the edition's copy in the

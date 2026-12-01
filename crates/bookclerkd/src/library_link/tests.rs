@@ -2508,6 +2508,13 @@ mod results_and_uploads {
     #[tokio::test]
     async fn the_library_takes_an_offered_copy_through_its_own_acquire() {
         let _dek = crate::auth::tests::process_dek_lock().await;
+        let logs = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
         let world = linked().await;
         let owner_out = tempfile::tempdir().unwrap();
         crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
@@ -2568,6 +2575,16 @@ mod results_and_uploads {
         assert!(
             owner_out.path().join(&key).is_file(),
             "the library wrote {key} itself"
+        );
+        // The take, not an upload fallback, wrote it.
+        let logs = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+        assert!(
+            logs.contains("took a host's offered copy into the library"),
+            "{logs}"
+        );
+        assert!(
+            logs.contains("the library took the title's offered copy"),
+            "{logs}"
         );
         let offers = world.owner_files.path().join("offers");
         assert!(files_under(&offers).is_empty());

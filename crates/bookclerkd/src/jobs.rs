@@ -1118,6 +1118,9 @@ pub(crate) enum TakeRefused {
     /// acquired: the branch must not upload it, and its next attempt finds
     /// the edition acquired.
     Failed,
+    /// The job's fence was lost while the take waited for the work lock:
+    /// nothing is written, and the offer is answered `lost`.
+    FenceLost,
     /// The title was acquired before this take could start (by an earlier
     /// take of a superseded offer, say): nothing is taken again, and the
     /// branch shares the files the library holds.
@@ -1133,6 +1136,7 @@ impl TakeRefused {
             Self::NotTaken => "copy_not_taken",
             Self::Failed => "take_failed",
             Self::EditionAcquired => "edition_acquired",
+            Self::FenceLost => "fence_lost",
         }
     }
 }
@@ -1191,12 +1195,20 @@ pub(crate) async fn take_offered_copy(
     if title.status == bookclerk_library::AcquireStatus::Acquired {
         return Err(TakeRefused::EditionAcquired);
     }
-    let open = bookclerk_library::control_plane::load_upload(library, upload_id)
+    let Some(session) = bookclerk_library::control_plane::load_upload(library, upload_id)
         .await
         .map_err(|err| fail("could not read the offer's upload", &err))?
-        .is_some_and(|session| session.state == "open");
-    if !open {
+        .filter(|session| session.state == "open")
+    else {
         return Err(TakeRefused::NotTaken);
+    };
+    // The fence checked at the commit may have lapsed while this take
+    // waited: nothing is written under a lost fence.
+    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+        .await
+        .map_err(|err| fail("could not check the offer's fence", &err))?;
+    if !live {
+        return Err(TakeRefused::FenceLost);
     }
     // The destinations the upload endpoint writes to, the primary first.
     let owned = crate::node_api::uploads::owner_destinations(state)
@@ -1284,12 +1296,18 @@ pub(crate) async fn take_offered_copy(
         Err(err) => {
             // An acquire that failed after it wrote the copy and marked the
             // title acquired took it: the branch must not upload it again.
-            let written = library
-                .acquire_title_of_holding(holding_id)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|after| after.status == bookclerk_library::AcquireStatus::Acquired);
+            // A title that cannot be read back may have been written: that
+            // is never answered as not taken, so the branch does not upload
+            // over it.
+            let written =
+                library
+                    .acquire_title_of_holding(holding_id)
+                    .await
+                    .map_or(true, |after| {
+                        after.is_some_and(|after| {
+                            after.status == bookclerk_library::AcquireStatus::Acquired
+                        })
+                    });
             if written {
                 warn!(holding_id, error = %err, "the acquire failed after it took the offered copy");
                 Err(TakeRefused::Failed)

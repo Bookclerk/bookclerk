@@ -38,7 +38,8 @@ use bookclerk_acquire::{
     LibraryCopies, LibraryCopy, LibraryCopyError, LibraryCopyFile, LibraryCopyListing,
 };
 use bookclerk_library::control_plane::{
-    commit_copy_offer, load_upload, upload_fence_live, UploadCommit, UploadSession,
+    commit_copy_offer, load_upload, record_offer_download, upload_fence_live, UploadCommit,
+    UploadSession,
 };
 use bookclerk_library::{FileProbe, LibraryStore};
 use bookclerk_node_proto::{CopyRole, OfferedFile};
@@ -211,26 +212,23 @@ pub(super) async fn commit(
     if session.state == "committed" {
         return answer(StatusCode::OK, "committed", None, false);
     }
-    // A take that ended answers once, and the entry goes with it.
-    let ended = {
-        let mut takes = takes();
-        match takes.get(&session.upload_id).map(|(take, _)| *take) {
-            Some(Take::Running) => return taking(),
-            Some(Take::Committed) => return answer(StatusCode::OK, "committed", None, false),
-            Some(done) => {
-                takes.remove(&session.upload_id);
-                Some(done)
-            }
-            None => None,
-        }
+    // A take that ended answers once its offer is aborted; the entry stays
+    // until then, so a commit racing the abort answers the same and never
+    // starts another take.
+    let ended = match takes().get(&session.upload_id).map(|(take, _)| *take) {
+        Some(Take::Running) => return taking(),
+        Some(Take::Committed) => return answer(StatusCode::OK, "committed", None, false),
+        done => done,
     };
     match ended {
         Some(Take::Refused(reason)) => {
             abort_and_discard(state, library, &session.upload_id).await;
+            takes().remove(&session.upload_id);
             return refused(reason);
         }
         Some(Take::Lost) => {
             abort_and_discard(state, library, &session.upload_id).await;
+            takes().remove(&session.upload_id);
             return lost();
         }
         Some(Take::Running | Take::Committed) | None => {}
@@ -336,6 +334,20 @@ async fn take(
     )
     .await
     {
+        match refusal {
+            crate::jobs::TakeRefused::FenceLost => return Take::Lost,
+            // The acquire took the copy before it failed: the branch's store
+            // download counts toward its pace as a committed offer's does.
+            crate::jobs::TakeRefused::Failed => {
+                if let Err(err) = record_offer_download(library, &session.upload_id).await {
+                    tracing::warn!(upload_id = %session.upload_id, error = %err, "could not record a failed take's download");
+                }
+            }
+            crate::jobs::TakeRefused::UnknownTitle
+            | crate::jobs::TakeRefused::NoDestination
+            | crate::jobs::TakeRefused::NotTaken
+            | crate::jobs::TakeRefused::EditionAcquired => {}
+        }
         return Take::Refused(refusal.reason());
     }
     // The acquire already took the copy: a commit that fails is retried a
