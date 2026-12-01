@@ -3107,6 +3107,128 @@ mod tests {
         }
     }
 
+    /// An installed adapter with no runnable guest. A preview can resolve
+    /// it as a destination, but opening it would fail.
+    fn install_preview_fixture(config: &Config, alias: &str, entrypoint: &str) {
+        let root = config.paths().files_dir.join("plugins").join(alias);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("guest"), b"unrunnable fixture").unwrap();
+        let manifest = format!(
+            r#"
+api_version = 3
+id = "{alias}"
+runtime = "native"
+command = "./guest"
+entrypoints = ["{entrypoint}"]
+
+[capabilities.network]
+mode = "deny"
+"#
+        );
+        std::fs::write(root.join("plugin.toml"), manifest).unwrap();
+    }
+
+    #[tokio::test]
+    async fn migration_refuses_unfenced_writes_and_validates_preview_identities() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_at(dir.path());
+        let copy = bookclerk_library::BackendMigrateOptions {
+            dry_run: false,
+            force: true,
+        };
+        let err = migrate_database_plugin(&config, "preview_source", "preview_target", &copy)
+            .await
+            .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains(bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY));
+        assert!(!dir.path().join("plugins").exists());
+
+        install_preview_fixture(&config, "preview_source", "databaseAdapter");
+        install_preview_fixture(&config, "preview_target", "databaseAdapter");
+        install_preview_fixture(&config, "preview_not_an_adapter", "cli");
+        let discovered = crate::discover_plugins(&config).unwrap();
+        let source = crate::resolve_plugin_ref(&discovered, "preview_source").unwrap();
+        let preview = bookclerk_library::BackendMigrateOptions {
+            dry_run: true,
+            force: false,
+        };
+        let err = migrate_database_plugin(
+            &config,
+            "preview_source",
+            source.plugin_key().canonical(),
+            &preview,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("same database adapter"), "{err}");
+        for target in ["preview_not_an_adapter", "preview_absent"] {
+            let err = migrate_database_plugin(&config, "preview_source", target, &preview)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(target), "{err}");
+            assert!(!err.to_string().contains("failed to start"), "{err}");
+        }
+        let err = migrate_database_plugin(&config, "preview_source", "preview_target", &preview)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("failed to start database plugin `preview_source`"),
+            "{err}"
+        );
+        assert!(!config.paths().library_db.exists());
+    }
+
+    #[tokio::test]
+    async fn migration_preview_counts_the_sqlite_source_without_opening_the_destination() {
+        use crate::host::rpc_proxy_like::{
+            approve_guest, guest_config, missing_guest, stage_first_party_guest,
+        };
+        use sea_orm::ConnectionTrait;
+
+        let _live = crate::authority::test_live_lock();
+        let Some(staged) = stage_first_party_guest("sqlite") else {
+            missing_guest("bookclerk-plugin-database-sqlite");
+            return;
+        };
+        let config = guest_config(&staged, "preview_target", None);
+        approve_guest(&config, &staged.plugin);
+        install_preview_fixture(&config, "preview_target", "databaseAdapter");
+        std::fs::rename(
+            &staged.plugin.root,
+            config.paths().files_dir.join("plugins/sqlite"),
+        )
+        .unwrap();
+        let db = bookclerk_plugin_database_sqlite::open(&config.paths().library_db)
+            .await
+            .unwrap();
+        bookclerk_library::apply_host_schema(&db).await.unwrap();
+        db.execute_raw(sea_orm::Statement::from_string(
+            DbBackend::Sqlite,
+            "INSERT INTO accounts (plugin_key, account_id, marketplace, source, created_at, updated_at) \
+             VALUES ('audible', 'preview', 'us', 'audible', 't', 't')",
+        ))
+        .await
+        .unwrap();
+        drop(db);
+
+        let summary = migrate_database_plugin(
+            &config,
+            staged.plugin.plugin_key().canonical(),
+            "preview_target",
+            &bookclerk_library::BackendMigrateOptions {
+                dry_run: true,
+                force: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(summary.dry_run);
+        assert_eq!(summary.tables["accounts"], 1);
+        assert_eq!(config.database.plugin, "preview_target");
+    }
+
     #[test]
     fn backup_adapter_id_keeps_third_party_plugin_id() {
         assert_eq!(backup_adapter_id("sqlite"), "sqlite");

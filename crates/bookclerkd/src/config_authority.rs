@@ -4677,6 +4677,43 @@ type = "string"
     }
 
     #[tokio::test]
+    async fn cutover_guard_refuses_invalid_previews_and_live_config_changes() {
+        use axum::http::StatusCode;
+        use serde_json::json;
+
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (state, _, _, files) = daemon_state().await;
+        let app = crate::api::router(state.clone(), None);
+        let config_path = files.path().join("config.toml");
+        let active = state.config.read().await.database.clone();
+        for preview in [
+            json!({"dry_run": true, "to": " "}),
+            json!({"dry_run": true, "from": " sqlite ", "to": "SQLITE"}),
+            json!({"dry_run": true, "force": true, "to": "uninstalled-target"}),
+        ] {
+            let (status, body) = send(&app, "POST", "/api/database/migrate", preview).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+        // Simulate an operator editing the bootstrap file while the daemon is live.
+        let edited = "[database.sqlite]\npath = 'different.db'\n";
+        std::fs::write(&config_path, edited).unwrap();
+        let (status, detail) = send(
+            &app,
+            "PATCH",
+            "/api/settings",
+            json!({"settings":[{"key":"library.auto_acquire","value":"true"}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{detail}");
+        assert_eq!(detail["error"], "migration_requires_exclusivity");
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), edited);
+        let (status, _) = send(&app, "POST", "/api/config/reload", json!({})).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(state.config.read().await.database, active);
+        assert!(!files.path().join("different.db").exists());
+    }
+
+    #[tokio::test]
     async fn refused_cutover_preserves_an_acknowledged_concurrent_revision() {
         use axum::http::StatusCode;
         use bookclerk_library::entities::configuration_changes::{Column, Entity};

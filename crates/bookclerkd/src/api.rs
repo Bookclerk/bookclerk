@@ -2501,18 +2501,32 @@ fn same_database_target(
     candidate: &bookclerk_config::DatabaseConfig,
     registry: &DatabaseRegistry,
 ) -> bool {
-    use bookclerk_config::DatabasePluginKind;
-
     if live == candidate {
         return true;
     }
     let Some(active) = registry.active() else {
         return false;
     };
-    if live.plugin != candidate.plugin && candidate.plugin != active.adapter_plugin_key() {
+    same_connected_database_target(
+        live,
+        candidate,
+        active.adapter_plugin_key(),
+        active.first_party_kind(),
+    )
+}
+
+fn same_connected_database_target(
+    live: &bookclerk_config::DatabaseConfig,
+    candidate: &bookclerk_config::DatabaseConfig,
+    active_key: &str,
+    kind: Option<bookclerk_config::DatabasePluginKind>,
+) -> bool {
+    use bookclerk_config::DatabasePluginKind;
+
+    if live.plugin != candidate.plugin && candidate.plugin != active_key {
         return false;
     }
-    match active.first_party_kind() {
+    match kind {
         Some(DatabasePluginKind::Sqlite) => live.sqlite == candidate.sqlite,
         Some(DatabasePluginKind::Postgres) => live.postgres == candidate.postgres,
         Some(DatabasePluginKind::D1) => live.d1 == candidate.d1,
@@ -8722,6 +8736,73 @@ mod tests {
             ),
             vec!["platform:bookclerk/bookclerk-plugin-database-sqlite".to_string()]
         );
+    }
+
+    #[test]
+    fn cutover_guard_compares_the_verified_active_adapters_target() {
+        use super::same_connected_database_target;
+        use bookclerk_config::{DatabaseConfig, DatabasePluginKind};
+
+        for kind in [
+            DatabasePluginKind::Sqlite,
+            DatabasePluginKind::Postgres,
+            DatabasePluginKind::D1,
+        ] {
+            let live = DatabaseConfig {
+                plugin: kind.as_str().into(),
+                ..Default::default()
+            };
+            let verified = format!(
+                "platform:bookclerk/bookclerk-plugin-database-{}",
+                kind.as_str()
+            );
+            let accepts = |candidate: &DatabaseConfig| {
+                same_connected_database_target(&live, candidate, &verified, Some(kind))
+            };
+            let mut candidate = live.clone();
+            candidate.plugin.clone_from(&verified);
+            // Editing an inactive adapter is allowed, including when normalizing an alias.
+            candidate
+                .plugins
+                .insert("other".into(), toml::Value::Table(toml::Table::new()));
+            assert!(accepts(&candidate));
+            match kind {
+                DatabasePluginKind::Sqlite => candidate.sqlite.path = Some("different.db".into()),
+                DatabasePluginKind::Postgres => {
+                    candidate.postgres.url = Some("postgres://different/library".into())
+                }
+                DatabasePluginKind::D1 => candidate.d1.database_id = "different".into(),
+            }
+            assert!(!accepts(&candidate));
+            let other = DatabaseConfig {
+                plugin: "unrelated".into(),
+                ..live.clone()
+            };
+            assert!(!accepts(&other));
+        }
+
+        // An opaque adapter can consume any of its granted settings.
+        let live = DatabaseConfig {
+            plugin: "custom".into(),
+            ..Default::default()
+        };
+        let mut candidate = live.clone();
+        candidate.plugin = "local:custom".into();
+        assert!(same_connected_database_target(
+            &live,
+            &candidate,
+            &candidate.plugin,
+            None
+        ));
+        candidate
+            .plugins
+            .insert("custom".into(), toml::Value::Table(toml::Table::new()));
+        assert!(!same_connected_database_target(
+            &live,
+            &candidate,
+            &candidate.plugin,
+            None
+        ));
     }
 
     #[test]
