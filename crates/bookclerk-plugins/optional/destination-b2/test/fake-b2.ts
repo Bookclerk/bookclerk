@@ -125,6 +125,8 @@ export class FakeB2 {
   readonly failures = new Map<string, number[]>();
   /** Operations whose next success is answered and then dropped (the store sees a network error). */
   readonly drops = new Set<string>();
+  /** Operations whose next reply headers arrive before the transport drops its body. */
+  readonly droppedBodies = new Set<string>();
   /** Versions a write races in right after each upload, by name (another writer). */
   readonly raceAfterUpload = new Map<string, Uint8Array>();
   /** Next id. */
@@ -248,6 +250,16 @@ export class FakeB2 {
     const reply = this.#route(op, url, method, headers, body);
     if (this.drops.delete(op)) {
       throw new TypeError("connection reset");
+    }
+    if (this.droppedBodies.delete(op)) {
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(new TypeError("connection reset while reading the reply"));
+          },
+        }),
+        { status: reply.status, headers: reply.headers },
+      );
     }
     return reply;
   }

@@ -212,11 +212,15 @@ async function nextChunk(reader, what) {
     let timer;
     const stall = new Promise((_, reject) => {
         timer = setTimeout(() => {
-            reject(remote(what, "the reply stalled"));
+            reject(new Error("the reply stalled"));
         }, BODY_IDLE_MS);
     });
     try {
         return await Promise.race([reader.read(), stall]);
+    }
+    catch (err) {
+        // A broken body can follow successful headers for a committed write.
+        throw remote(what, err);
     }
     finally {
         clearTimeout(timer);

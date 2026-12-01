@@ -203,18 +203,23 @@ test("a body that differs from what was declared is refused and nothing stays", 
   await rejectsWith(s.put("bad\\name", stream(bytes("x")), {}), "invalid_params");
 });
 
-test("lost whole-file upload and copy replies keep one billed version per operation", async () => {
-  const s = store();
-  b2.drops.add("upload_file");
-  await s.put("book", stream(bytes("data")), { commitToken: "token" });
-  b2.drops.add("b2_copy_file");
-  await s.copy("book", "published");
-  assert.equal(b2.files.get("library/book")?.length, 1);
-  assert.equal(b2.files.get("library/published")?.length, 1);
-  assert.equal(b2.count("upload_file"), 1);
-  assert.equal(b2.count("b2_copy_file"), 1);
-  assert.equal(await drain((await s.get("published", undefined)).body), "data");
-});
+for (const [failure, phase] of [
+  ["drops", "before headers"],
+  ["droppedBodies", "while reading the body"],
+] as const) {
+  test(`upload and copy keep one billed version on disconnect ${phase}`, async () => {
+    const s = store();
+    b2[failure].add("upload_file");
+    await s.put("book", stream(bytes("data")), { commitToken: "token" });
+    b2[failure].add("b2_copy_file");
+    await s.copy("book", "published");
+    assert.equal(b2.files.get("library/book")?.length, 1);
+    assert.equal(b2.files.get("library/published")?.length, 1);
+    assert.equal(b2.count("upload_file"), 1);
+    assert.equal(b2.count("b2_copy_file"), 1);
+    assert.equal(await drain((await s.get("published", undefined)).body), "data");
+  });
+}
 
 test("a copy with no room for a retry tag keeps its metadata and refuses ambiguous replay", async () => {
   const s = store();
