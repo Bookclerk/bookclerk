@@ -76,6 +76,10 @@ pub struct LibraryStore {
     /// later expired one from being reached. `None` starts from the oldest.
     /// Shared by clones; a new store starts over.
     expire_cursor: Arc<std::sync::Mutex<Option<(String, String)>>>,
+    /// The household's taste titles as last read, kept briefly so the
+    /// jobs of one pass read the library once
+    /// ([`taste_titles::TasteTitlesCache`]). Shared by clones.
+    taste_titles_cache: taste_titles::TasteTitlesCache,
 }
 
 impl std::fmt::Debug for LibraryStore {
@@ -103,6 +107,7 @@ impl LibraryStore {
             caps: Arc::new(bookclerk_plugin_abi::DbCapabilities::advertised_d1()),
             sql_exec: bookclerk_db_exec::SqlExecTarget::Canonical,
             expire_cursor: Arc::default(),
+            taste_titles_cache: taste_titles::TasteTitlesCache::default(),
         }
     }
 

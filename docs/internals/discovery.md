@@ -1121,6 +1121,17 @@ allows, up to 900 (90 on a database with D1's bind cap), so a library of
 20,000 works is read in tens of statements per table rather than
 hundreds.
 
+The household's titles are the same for every subject, so one read of
+them is kept in the daemon for two minutes and shared by the jobs that
+follow: the fetch, its check when an input moved, the ranking, the
+wishlist ranking, and the same jobs of other subjects. The kept titles
+are used only while the `library` live topic and the catalog counter
+read as they did when the titles were read, the two revisions a taste's
+[input fence](#input-revisions) takes for what the titles are made of.
+A write that moves either one makes the next build read the library
+again, and a taste built just before such a write is built again as any
+stored taste is.
+
 > [!NOTE]
 > The wish weight, the group counts and the naming thresholds are first
 > settings. The scale's two ends and the best-axis score were chosen by
