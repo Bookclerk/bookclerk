@@ -134,6 +134,9 @@ pub struct WorkMatchWindow {
     field: Field,
     /// Addresses in descending score order, starting at the requested offset.
     addresses: Arc<[tantivy::DocAddress]>,
+    /// Stored-document reads made by this window and its blocking-task clones.
+    #[cfg(test)]
+    reads: Arc<std::sync::atomic::AtomicUsize>,
     /// Number of matches before scoping and pagination.
     pub total: usize,
 }
@@ -150,6 +153,9 @@ impl WorkMatchWindow {
             .skip(skip)
             .take(take)
             .map(|address| {
+                #[cfg(test)]
+                self.reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let document: TantivyDocument = self.searcher.doc(*address).map_err(index_error)?;
                 document
                     .get_first(self.field)
@@ -512,6 +518,8 @@ impl WorkSearchIndex {
                 searcher,
                 field: self.work_id,
                 addresses: Arc::from([]),
+                #[cfg(test)]
+                reads: Arc::default(),
                 total: 0,
             });
         };
@@ -529,6 +537,8 @@ impl WorkSearchIndex {
             searcher,
             field: self.work_id,
             addresses: docs.into_iter().map(|(_, addr)| addr).collect(),
+            #[cfg(test)]
+            reads: Arc::default(),
             total,
         })
     }
@@ -747,6 +757,40 @@ mod tests {
         index.mark_incomplete().unwrap();
         index.mark_incomplete().unwrap();
         assert!(!WorkSearchIndex::is_complete(dir.path()));
+    }
+
+    #[tokio::test]
+    async fn broad_keyword_pages_decode_forty_stored_documents_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut writer = index
+            .index
+            .writer_with_num_threads(1, REFRESH_WRITER_HEAP)
+            .unwrap();
+        for n in 0..1_040 {
+            let mut document = TantivyDocument::default();
+            document.add_text(index.work_id, format!("work-{n:04}"));
+            document.add_text(index.title, "Tale");
+            writer.add_document(document).unwrap();
+        }
+        writer.commit().unwrap();
+        writer.wait_merging_threads().unwrap();
+        std::fs::write(dir.path().join(built_marker()), b"").unwrap();
+
+        let mut seen = std::collections::BTreeSet::new();
+        for offset in [0, 40] {
+            let page =
+                WorkSearchIndex::cached_window(dir.path().to_owned(), "tale".into(), offset, 1_000)
+                    .await
+                    .unwrap();
+            assert_eq!(page.total, 1_040);
+            assert_eq!(page.reads.load(std::sync::atomic::Ordering::Relaxed), 0);
+            for id in page.ids(0, 40).await.unwrap() {
+                assert!(seen.insert(id));
+            }
+            assert_eq!(page.reads.load(std::sync::atomic::Ordering::Relaxed), 40);
+        }
+        assert_eq!(seen.len(), 80);
     }
 
     #[tokio::test]
