@@ -35,7 +35,7 @@
 use std::collections::BTreeSet;
 
 use base64::Engine as _;
-use bookclerk_node_proto::{UploadFile, MAX_UPLOAD_FILES};
+use bookclerk_node_proto::{OfferedFile, UploadFile, MAX_UPLOAD_FILES};
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore as _;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
@@ -116,6 +116,11 @@ struct Manifest {
     /// ([`UploadSession::write_key`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     upgrade: bool,
+    /// For a Host's copy offer ([`grant_copy_offer`]): what each file is.
+    /// `files` then names no copy: the files are kept aside on the
+    /// receiving node and taken through its own acquire at the commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offer: Option<Vec<OfferedFile>>,
 }
 
 /// In a [`TitleNames::part_patterns`] pattern: one or more characters of a
@@ -397,6 +402,11 @@ pub struct UploadSession {
     /// upload commits, so an upload that never commits leaves the copy it
     /// would have replaced as it was.
     pub upgrade: bool,
+    /// For a Host's copy offer ([`grant_copy_offer`]): what each file is,
+    /// in [`Self::files`] order. The files are kept aside on the receiving
+    /// node, not written to destinations, and the commit takes them through
+    /// the library's own acquire.
+    pub offer: Option<Vec<OfferedFile>>,
 }
 
 impl UploadSession {
@@ -1164,48 +1174,15 @@ pub async fn grant_upload(
     if let Some(reason) = manifest_problem(req) {
         return Ok(UploadGrant::Refused(reason));
     }
-    let fence = remote_job_fence(node_id, job_id, generation);
-    let Some(job) = fenced_job(store, &fence).await? else {
-        return Ok(UploadGrant::Lost);
+    let job = match grantable_job(store, node_id, job_id, generation).await? {
+        Ok(job) => job,
+        Err(refusal) => return Ok(refusal),
     };
-    if !node_may_claim_job(store, node_id, Claimant::Remote, &job).await? {
-        return Ok(UploadGrant::Lost);
-    }
-    if job.kind != JobKind::Acquire {
-        return Ok(UploadGrant::Refused("not_an_acquire"));
-    }
     if !req.holding_id.is_empty() {
-        let Some(title) = store.acquire_title_of_holding(req.holding_id).await? else {
-            return Ok(UploadGrant::Refused("unknown_title"));
+        let title = match grantable_title(store, node_id, &job, req.holding_id).await? {
+            Ok(title) => title,
+            Err(refusal) => return Ok(refusal),
         };
-        let account = (title.plugin_key.clone(), title.account_id.clone());
-        let keys = job_plugin_keys(store, &job).await?.unwrap_or_default();
-        // The selector is resolved as `job_titles` resolves it, so every
-        // title the plan offered can be granted.
-        let account_ok = job_accounts(store, &job)
-            .await?
-            .is_none_or(|accounts| accounts.contains(&account));
-        // The job's title selector, matched as the executor matches it.
-        let title_ok = match job.payload.title.as_deref().filter(|t| !t.is_empty()) {
-            None => true,
-            Some(selector) => store
-                .acquire_titles_named(None, selector)
-                .await?
-                .iter()
-                .any(|named| named.holding_id == title.holding_id),
-        };
-        if !keys.contains(&title.plugin_key) || !account_ok || !title_ok {
-            return Ok(UploadGrant::Refused("title_not_in_job"));
-        }
-        match node_trust(store, node_id, Claimant::Remote).await? {
-            NodeTrust::All => {}
-            NodeTrust::OwnedBy(user_id) | NodeTrust::AllOfOwner(user_id) => {
-                if !accounts_owned_by(store, user_id).await?.contains(&account) {
-                    return Ok(UploadGrant::Refused("not_your_account"));
-                }
-            }
-            NodeTrust::Nothing => return Ok(UploadGrant::Lost),
-        }
         // Only the title's own keys: the edition's files another account's
         // holding acquired are not this node's to replace.
         let upgrade = upload_upgrades_edition(store, &title.edition_id, req).await?;
@@ -1254,6 +1231,258 @@ pub async fn grant_upload(
         },
     )
     .await
+}
+
+/// The acquire job `job_id` while `node_id` holds it under `generation`
+/// and is still trusted with it; otherwise the answer to give instead.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+async fn grantable_job(
+    store: &LibraryStore,
+    node_id: &str,
+    job_id: &str,
+    generation: i64,
+) -> Result<std::result::Result<JobRecord, UploadGrant>> {
+    let fence = remote_job_fence(node_id, job_id, generation);
+    let Some(job) = fenced_job(store, &fence).await? else {
+        return Ok(Err(UploadGrant::Lost));
+    };
+    if !node_may_claim_job(store, node_id, Claimant::Remote, &job).await? {
+        return Ok(Err(UploadGrant::Lost));
+    }
+    if job.kind != JobKind::Acquire {
+        return Ok(Err(UploadGrant::Refused("not_an_acquire")));
+    }
+    Ok(Ok(job))
+}
+
+/// The title of `holding_id` when it is one of `job`'s titles (its plugin,
+/// account selector and title selector, as the plan resolves them) and
+/// `node_id` is trusted with its account; otherwise the answer to give
+/// instead.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+async fn grantable_title(
+    store: &LibraryStore,
+    node_id: &str,
+    job: &JobRecord,
+    holding_id: &str,
+) -> Result<std::result::Result<AcquireTitle, UploadGrant>> {
+    let Some(title) = store.acquire_title_of_holding(holding_id).await? else {
+        return Ok(Err(UploadGrant::Refused("unknown_title")));
+    };
+    let account = (title.plugin_key.clone(), title.account_id.clone());
+    let keys = job_plugin_keys(store, job).await?.unwrap_or_default();
+    // The selector is resolved as `job_titles` resolves it, so every
+    // title the plan offered can be granted.
+    let account_ok = job_accounts(store, job)
+        .await?
+        .is_none_or(|accounts| accounts.contains(&account));
+    // The job's title selector, matched as the executor matches it.
+    let title_ok = match job.payload.title.as_deref().filter(|t| !t.is_empty()) {
+        None => true,
+        Some(selector) => store
+            .acquire_titles_named(None, selector)
+            .await?
+            .iter()
+            .any(|named| named.holding_id == title.holding_id),
+    };
+    if !keys.contains(&title.plugin_key) || !account_ok || !title_ok {
+        return Ok(Err(UploadGrant::Refused("title_not_in_job")));
+    }
+    match node_trust(store, node_id, Claimant::Remote).await? {
+        NodeTrust::All => {}
+        NodeTrust::OwnedBy(user_id) | NodeTrust::AllOfOwner(user_id) => {
+            if !accounts_owned_by(store, user_id).await?.contains(&account) {
+                return Ok(Err(UploadGrant::Refused("not_your_account")));
+            }
+        }
+        NodeTrust::Nothing => return Ok(Err(UploadGrant::Lost)),
+    }
+    Ok(Ok(title))
+}
+
+/// Opens the upload of a copy a Host offers for one title of its acquire
+/// job (`copy.offer`, `docs/adr/copy-sources.md`).
+///
+/// The job, its fence and the title are checked as [`grant_upload`] checks
+/// them. Unlike an upload, the offer names no storage key here: the
+/// receiving node keeps the streamed files aside and, at the commit, takes
+/// them through the library's own acquire, which names, writes and records
+/// them as a store download. So nothing is claimed at grant, and an offer
+/// of a title whose edition the library already holds is refused
+/// (`edition_acquired`), which the Host counts as shared, as it does for an
+/// upload.
+///
+/// The newest grant of a title wins, as for uploads: an earlier open offer
+/// or upload of the title in the job is superseded and answered in
+/// `superseded`, so the receiving node drops what it received.
+///
+/// # Errors
+///
+/// Returns an error when a read or write fails.
+pub async fn grant_copy_offer(
+    store: &LibraryStore,
+    node_id: &str,
+    job_id: &str,
+    generation: i64,
+    receiving_node_id: &str,
+    holding_id: &str,
+    files: &[OfferedFile],
+) -> Result<UploadGrant> {
+    if let Some(reason) = bookclerk_node_proto::copy_offer_problem(holding_id, files) {
+        return Ok(UploadGrant::Refused(reason));
+    }
+    let job = match grantable_job(store, node_id, job_id, generation).await? {
+        Ok(job) => job,
+        Err(refusal) => return Ok(refusal),
+    };
+    let title = match grantable_title(store, node_id, &job, holding_id).await? {
+        Ok(title) => title,
+        Err(refusal) => return Ok(refusal),
+    };
+    if title.status == AcquireStatus::Acquired {
+        return Ok(UploadGrant::Refused("edition_acquired"));
+    }
+    let upload_files: Vec<UploadFile> = files
+        .iter()
+        .map(|file| UploadFile {
+            copies: Vec::new(),
+            size: file.size,
+            sha256: file.sha256.clone(),
+            content_type: file.content_type.clone(),
+            probe: file.probe.clone(),
+        })
+        .collect();
+    let manifest = serde_json::to_string(&Manifest {
+        files: upload_files,
+        offer: Some(files.to_vec()),
+        ..Manifest::default()
+    })
+    .map_err(|err| LibraryError::Other(anyhow::anyhow!("upload manifest encode: {err}")))?;
+    let upload_id = uuid::Uuid::new_v4().hyphenated().to_string();
+    let token = mint_token();
+    let now = Utc::now();
+    let expires_at = now + Duration::seconds(UPLOAD_TOKEN_TTL_SECS);
+    node_upload_sessions::Entity::insert(node_upload_sessions::ActiveModel {
+        upload_id: Set(upload_id.clone()),
+        token_hash: Set(crate::hash_token(&token)),
+        node_id: Set(node_id.to_string()),
+        job_id: Set(job_id.to_string()),
+        lease_generation: Set(generation),
+        receiving_node_id: Set(receiving_node_id.to_string()),
+        holding_id: Set(holding_id.to_string()),
+        primary_key: Set(String::new()),
+        manifest_json: Set(manifest),
+        received_json: Set("[]".into()),
+        state: Set(STATE_OPEN.into()),
+        created_at: Set(stamp(now)),
+        expires_at: Set(stamp(expires_at)),
+        committed_at: Set(None),
+    })
+    .exec(store.db())
+    .await
+    .map_err(LibraryError::Orm)?;
+    // As for uploads (`open_upload_session`): this grant supersedes the
+    // title's earlier ones in the job, and gives way to a later one.
+    let created = stamp(now);
+    let ours = (created.as_str(), upload_id.as_str());
+    let superseded = match abort_matching(store, job_id, |row| {
+        row.holding_id == holding_id && (row.created_at.as_str(), row.upload_id.as_str()) < ours
+    })
+    .await
+    {
+        Ok(superseded) => superseded,
+        Err(err) => {
+            undo_grant(store, &upload_id, &[]).await;
+            return Err(err);
+        }
+    };
+    match newer_grant_open(store, node_id, job_id, holding_id, ours).await {
+        Ok(false) => {}
+        Ok(true) => {
+            undo_grant(store, &upload_id, &[]).await;
+            return Ok(UploadGrant::Refused("superseded"));
+        }
+        Err(err) => {
+            undo_grant(store, &upload_id, &[]).await;
+            return Err(err);
+        }
+    }
+    tracing::info!(
+        node_id,
+        job_id,
+        fence = generation,
+        upload_id = %upload_id,
+        holding_id,
+        files = files.len(),
+        "granted a host's copy offer"
+    );
+    Ok(UploadGrant::Granted {
+        upload_id,
+        token,
+        expires_at,
+        superseded,
+    })
+}
+
+/// Marks the offered copy `upload_id` committed once the receiving node's
+/// acquire took it into the library, while the job's fence is still live.
+///
+/// The acquire already recorded the title, so a fence lost meanwhile does
+/// not undo it: the library holds the copy as its own. The upload is then
+/// only left open for the sweep, which deletes what was kept aside.
+///
+/// # Returns
+///
+/// [`UploadCommit::Committed`] (never completing the job: only the closing
+/// upload does), [`UploadCommit::Lost`] when the fence is gone, or
+/// [`UploadCommit::Refused`] when the upload is not an open offer.
+///
+/// # Errors
+///
+/// Returns an error when a read or write fails.
+pub async fn commit_copy_offer(store: &LibraryStore, upload_id: &str) -> Result<UploadCommit> {
+    let Some(session) = load_upload(store, upload_id).await? else {
+        return Ok(UploadCommit::Refused("unknown_upload"));
+    };
+    if session.offer.is_none() {
+        return Ok(UploadCommit::Refused("not_an_offer"));
+    }
+    match session.state.as_str() {
+        STATE_COMMITTED => {
+            return Ok(UploadCommit::Committed {
+                job_completed: false,
+            })
+        }
+        STATE_OPEN => {}
+        _ => return Ok(UploadCommit::Refused("upload_aborted")),
+    }
+    if !upload_fence_live(store, &session).await? {
+        return Ok(UploadCommit::Lost);
+    }
+    let now = stamp(Utc::now());
+    node_upload_sessions::Entity::update_many()
+        .col_expr(
+            node_upload_sessions::Column::State,
+            sea_orm::sea_query::Expr::value(STATE_COMMITTED),
+        )
+        .col_expr(
+            node_upload_sessions::Column::CommittedAt,
+            sea_orm::sea_query::Expr::value(now),
+        )
+        .filter(node_upload_sessions::Column::UploadId.eq(upload_id))
+        .filter(node_upload_sessions::Column::State.eq(STATE_OPEN))
+        .exec(store.db())
+        .await
+        .map_err(LibraryError::Orm)?;
+    Ok(UploadCommit::Committed {
+        job_completed: false,
+    })
 }
 
 /// How a copy an upload delivers compares with the edition's copy in the
@@ -1338,6 +1567,7 @@ pub(super) async fn open_upload_session(
         catalog_digest: catalog_digest.map(str::to_string),
         catalog_edition,
         upgrade,
+        offer: None,
     })
     .map_err(|err| LibraryError::Other(anyhow::anyhow!("upload manifest encode: {err}")))?;
     let upload_id = uuid::Uuid::new_v4().hyphenated().to_string();
@@ -1567,6 +1797,7 @@ fn session_from_model(row: node_upload_sessions::Model) -> Result<UploadSession>
         catalog_digest: manifest.catalog_digest,
         catalog_edition: manifest.catalog_edition,
         upgrade: manifest.upgrade,
+        offer: manifest.offer,
     })
 }
 
@@ -1990,6 +2221,14 @@ pub async fn commit_upload(
     finish: Option<UploadFinish<'_>>,
     limits: JobClaimLimits,
 ) -> Result<UploadCommit> {
+    // An offered copy is taken by the receiving node's acquire and
+    // committed by [`commit_copy_offer`]; its files name no key to commit.
+    if load_upload(store, upload_id)
+        .await?
+        .is_some_and(|session| session.offer.is_some())
+    {
+        return Ok(UploadCommit::Refused("not_an_upload"));
+    }
     let outcome = commit_upload_checked(store, upload_id, finish, limits).await?;
     if matches!(outcome, UploadCommit::Committed { .. }) {
         store_committed_probes(store, upload_id).await?;

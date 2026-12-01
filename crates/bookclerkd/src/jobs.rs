@@ -1102,6 +1102,150 @@ fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestina
     }
 }
 
+/// Why the library could not take a copy a branch offered
+/// ([`take_offered_copy`]); the stable reason the branch is answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TakeRefused {
+    /// The title's holding is gone.
+    UnknownTitle,
+    /// No output destination is deployed on this node, or none is
+    /// reachable.
+    NoDestination,
+    /// The acquire did not take the copy (it failed its probe, a
+    /// destination refused a file, or the library failed).
+    NotTaken,
+}
+
+impl TakeRefused {
+    /// The stable reason the upload endpoint answers.
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::UnknownTitle => "unknown_title",
+            Self::NoDestination => "no_destination",
+            Self::NotTaken => "copy_not_taken",
+        }
+    }
+}
+
+/// Takes the copy a branch offered of the title `holding_id` into this
+/// node's destinations through the library's own acquire
+/// (`docs/adr/copy-sources.md`): the pipeline asks `copies` for the title,
+/// is handed the branch's files, and converts, names, tags, writes and
+/// records them as it would a store download, so the library never takes a
+/// storage key from a branch. The store is never asked ([`NoStoreFetch`]):
+/// a companion PDF the branch did not send is not fetched here
+/// (`offered_pdf` false turns it off for this acquire), and a later acquire
+/// of the library fetches it.
+///
+/// Runs under the node's work lock, as [`run_acquire`] does, and writes to
+/// the destinations reachable now, with their filters; one unreachable now
+/// gets its copy from a later run, as after a local acquire.
+///
+/// # Errors
+///
+/// Returns why the copy was not taken.
+pub(crate) async fn take_offered_copy(
+    state: &AppState,
+    holding_id: &str,
+    job_id: &str,
+    copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
+    offered_pdf: bool,
+) -> Result<bookclerk_acquire::AcquireResult, TakeRefused> {
+    let _guard = state.work_lock.lock().await;
+    let cfg = state.config.read().await.clone();
+    let paths = cfg.paths();
+    let fail = |what: &str, err: &dyn std::fmt::Display| {
+        warn!(holding_id, error = %err, "{what}; the offered copy was not taken");
+        TakeRefused::NotTaken
+    };
+    paths
+        .ensure_dirs()
+        .map_err(|err| fail("could not make the files folders", &err))?;
+    let library = state.library.read().await.clone();
+    let Some(title) = library
+        .acquire_title_of_holding(holding_id)
+        .await
+        .map_err(|err| fail("could not read the title", &err))?
+    else {
+        return Err(TakeRefused::UnknownTitle);
+    };
+    let deployed = bookclerk_plugin_host::build_acquire_destinations(
+        &cfg,
+        &*state.destinations.read().await,
+        &std::collections::BTreeMap::new(),
+    )
+    .map_err(|err| fail("could not open this node's destinations", &err))?;
+    let (mut destinations, unreachable) = deployed
+        .reachable()
+        .await
+        .map_err(|err| fail("could not reach this node's destinations", &err))?;
+    for (id, error) in &unreachable {
+        warn!(destination = %id, %error, "a destination is unreachable; it gets the offered copy from a later run");
+    }
+    if destinations.items.is_empty() {
+        return Err(TakeRefused::NoDestination);
+    }
+    let ids: Vec<String> = destinations
+        .items
+        .iter()
+        .map(|dest| dest.id.as_str().to_string())
+        .collect();
+    let filters = bookclerk_library::control_plane::destination_filters(
+        &library,
+        ids.iter().map(String::as_str),
+    )
+    .await
+    .map_err(|err| fail("could not read the destination filters", &err))?;
+    destinations.set_filters(&filters);
+    if !offered_pdf {
+        for item in &mut destinations.items {
+            item.options.download_pdf = false;
+        }
+    }
+    let options = destinations.primary_destination().options.clone();
+    let placement = placement_facts(&library, &title)
+        .await
+        .map_err(|err| fail("could not read the title's placement", &err))?;
+    let req = AcquireRequest {
+        asin: title.product_id.clone(),
+        holding_id: Some(title.holding_id.clone()),
+        source: title.source.clone(),
+        account_id: title.account_id.clone(),
+        title: title.title.clone(),
+        authors: title.authors.clone(),
+        narrators: title.narrators.clone(),
+        series: title.series.clone(),
+        series_index: title.series_index.clone(),
+        options,
+        files_dir: paths.files_dir.clone(),
+        cache_dir: cfg.download_cache_dir(),
+        force: false,
+        write_destinations: None,
+        placement: Some(placement),
+        job_id: Some(job_id.to_string()),
+        temp_quota_bytes: Some(cfg.jobs.temp_quota_bytes),
+        cancel: None,
+        call_number: None,
+        parent_call_number: None,
+        metadata: crate::covers::acquire_metadata(state).await,
+        library_copies: bookclerk_acquire::LibraryCopySource::new(copies),
+        destination_keys: bookclerk_acquire::DestinationKeys::default(),
+    };
+    let source = NoStoreFetch {
+        plugin_key: title.plugin_key.clone(),
+    };
+    // Boxed: the acquire future is large (see `pipeline.rs`).
+    Box::pin(acquire_book_indexed(
+        &library,
+        &destinations,
+        req,
+        None,
+        &source,
+    ))
+    .await
+    .map_err(|err| fail("the acquire failed", &err))
+}
+
 /// Starts a [`AcquireMode::copies_only`] run of the whole library in the
 /// background, unless one is going already.
 ///

@@ -1456,6 +1456,10 @@ mod results_and_uploads {
         tokens: Arc<Mutex<Vec<std::collections::HashMap<String, String>>>>,
         /// Bytes of every acquired file.
         payload: Arc<Vec<u8>>,
+        /// When true, the primary destination's file is listed as the
+        /// acquired copy ([`AcquiredTitle::copy`]), so the title is offered
+        /// rather than uploaded.
+        offer_copy: bool,
         /// This host's own local destination root (H-2), if any.
         local: Option<PathBuf>,
         /// Per-job scratch root.
@@ -1623,7 +1627,23 @@ mod results_and_uploads {
                 tokio::fs::write(&path, self.payload.as_slice()).await?;
                 keys.push(vec![key]);
             }
+            let copy = if self.offer_copy {
+                vec![super::super::host_jobs::OutboxCopyFile {
+                    key: keys[0][0].clone(),
+                    file: bookclerk_node_proto::CopyFile {
+                        name: keys[0][0].rsplit('/').next().unwrap_or_default().into(),
+                        role: bookclerk_node_proto::CopyRole::Audio,
+                        size: 0,
+                        content_type: Some("audio/mp4".into()),
+                        probe: None,
+                        track: Some(1),
+                    },
+                }]
+            } else {
+                Vec::new()
+            };
             Ok(AcquiredTitle {
+                copy,
                 primary_key: keys[0][0].clone(),
                 pdf_key: None,
                 keys,
@@ -2283,6 +2303,68 @@ mod results_and_uploads {
                 "{value} reached the logs as base64"
             );
         }
+    }
+
+    /// A host offers the library its copy instead of uploading it: the
+    /// owner grants the offer, keeps the file aside, and at the commit runs
+    /// its own acquire of the title. Here that acquire cannot take the copy
+    /// (the owner has no output destination deployed for its own acquire),
+    /// so the commit is refused, the title fails on the host, nothing is
+    /// written as acquired, and the files kept aside are deleted.
+    #[tokio::test]
+    async fn an_offered_copy_the_library_cannot_take_fails_the_title() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let logs = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+
+        let world = linked().await;
+        let owner_out = tempfile::tempdir().unwrap();
+        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
+        let book = world
+            .owner
+            .scope(PLUGIN, "test")
+            .upsert_book(&owner_book("riley-acct", "t1"))
+            .await
+            .unwrap();
+        let guests = StubGuests {
+            payload: Arc::new(b"not really audio".to_vec()),
+            offer_copy: true,
+            work: world.host_files.path().join("library-work"),
+            ..StubGuests::default()
+        };
+        let (_handle, _stop) = start(&world, guests.clone()).await;
+
+        let job_id = enqueue_acquire_with_attempts(&world.owner, 1).await;
+        eventually("the host acquire to fail", || async {
+            job(&world.owner, &job_id).await.state == JobState::Failed
+        })
+        .await;
+        let title = world
+            .owner
+            .acquire_title_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(title.status, bookclerk_library::AcquireStatus::Acquired);
+        assert!(
+            files_under(owner_out.path()).is_empty(),
+            "nothing reached the owner's destination"
+        );
+        eventually("the offer's staged files to go", || async {
+            files_under(&world.owner_files.path().join("offers")).is_empty()
+        })
+        .await;
+        let logs = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+        assert!(logs.contains("granted a host's copy offer"), "{logs}");
+        assert!(
+            !logs.contains("granted a host upload"),
+            "the title was offered, not uploaded"
+        );
     }
 
     /// Acquires Sam's title on an Administrator's branch that asks for
@@ -3055,6 +3137,7 @@ mod results_and_uploads {
         };
         let destinations = vec![destination("local"), destination("s3")];
         let acquired = AcquiredTitle {
+            copy: Vec::new(),
             primary_key: "A/T/T.m4b".into(),
             pdf_key: None,
             keys,
@@ -3072,6 +3155,7 @@ mod results_and_uploads {
         assert_eq!(cover.key_on("local"), Some("A/T/cover.jpg"));
 
         let missing = AcquiredTitle {
+            copy: Vec::new(),
             keys: vec![acquired.keys[0].clone(), Vec::new()],
             ..acquired.clone()
         };
@@ -3102,6 +3186,7 @@ mod results_and_uploads {
         write("A/T/T - Part 2.mp3", b"not audio at all");
         write("A/T/cover.jpg", b"cover");
         let acquired = AcquiredTitle {
+            copy: Vec::new(),
             primary_key: "A/T/T.m4b".into(),
             pdf_key: None,
             keys: vec![outbox_keys(&destination_outbox(outbox.path(), 0))
@@ -5483,6 +5568,7 @@ mod results_and_uploads {
             .unwrap();
         tokio::fs::write(&source, b"audio").await.unwrap();
         let acquired = AcquiredTitle {
+            copy: Vec::new(),
             primary_key: key.clone(),
             pdf_key: None,
             keys: vec![vec![key.clone()]],
@@ -5571,6 +5657,7 @@ mod results_and_uploads {
             .unwrap();
         tokio::fs::write(&theirs, b"another edition").await.unwrap();
         let acquired = AcquiredTitle {
+            copy: Vec::new(),
             primary_key: key.clone(),
             pdf_key: None,
             keys: vec![vec![key.clone()]],
@@ -5611,6 +5698,7 @@ mod results_and_uploads {
         };
         let key = "Author/Title/Title.m4b".to_string();
         let acquired = AcquiredTitle {
+            copy: Vec::new(),
             primary_key: key.clone(),
             pdf_key: None,
             keys: vec![vec![key.clone()]],

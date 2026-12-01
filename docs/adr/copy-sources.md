@@ -88,9 +88,9 @@ library counted against the holder's own capacity share.
 ### 6. The offer is an untrusted boundary
 
 An offer is untrusted bytes, like a store fetch, however trusted its
-sender: it goes through the same scratch budget, the confined probe and
-the fuzzed frame checks (`copy_granted_problem`, the `node_frame` and
-`clerk_socket_frame` fuzz targets).
+sender: it goes through the same scratch budget, sender: it goes through the same scratch budget, the confined probe and
+the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
+`node_frame` and `clerk_socket_frame` fuzz targets).
 
 ## Consequences
 
@@ -106,9 +106,15 @@ the fuzzed frame checks (`copy_granted_problem`, the `node_frame` and
   copy or the catalog record, is filled through the acquire from another
   destination's stored copy, not from the store (#689). Only one that
   keeps clips is downloaded again.
-- The branch as a source for the library and format requests follow in
-  later changes. `upload.grant` and its key
+- A branch is a copy source for its library: it offers the copy it made
+  for the library's primary destination (`copy.offer`), streams the files
+  to the library's upload endpoint, where the receiving node keeps them
+  aside, and the commit runs the library's own acquire on them, answering
+  `taking` until it ends. A library that predates offers answers
+  `unsupported` and the branch uploads instead.
+- Format requests follow in a later change. `upload.grant` and its key
   checks are removed once the branch-as-source path has run alongside
-  uploads for one release.
+  uploads for one release; until then a branch still writes every
+  destination's copy into its outbox, so it can fall back.
 - Uploaded multi-part books carry no recorded order beyond key order until
   uploads are replaced.

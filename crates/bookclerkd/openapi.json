@@ -53990,6 +53990,20 @@
               }
             }
           },
+          "202": {
+            "description": "An offered copy is still being taken through this library's own acquire (`taking`): commit again to wait for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadAnswer"
+                },
+                "example": {
+                  "job_completed": false,
+                  "status": "taking"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The upload token is missing or wrong, or names no live upload (`unauthorized`).",
             "content": {
@@ -78677,7 +78691,7 @@
         "properties": {
           "status": {
             "type": "string",
-            "description": "Stable outcome: `received`, `partial` (a part that is not the\nfile's last was taken), `committed`, `lost`, `refused`,\n`misdirected`, `unauthorized`, `unavailable`.",
+            "description": "Stable outcome: `received`, `partial` (a part that is not the\nfile's last was taken), `committed`, `taking` (an offered copy's\ncommit is still running on the library: commit again to wait for\nit), `lost`, `refused`, `misdirected`, `unauthorized`,\n`unavailable`.",
             "example": "received"
           },
           "reason": {
