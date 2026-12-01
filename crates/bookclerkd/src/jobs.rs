@@ -1111,8 +1111,13 @@ pub(crate) enum TakeRefused {
     /// No output destination is deployed on this node.
     NoDestination,
     /// The acquire did not take the copy (it failed its probe, a
-    /// destination refused a file, or the library failed).
+    /// destination refused a file, or the library failed) and nothing of
+    /// it reached a destination: the branch may upload it instead.
     NotTaken,
+    /// The acquire failed after it wrote the copy and marked the title
+    /// acquired: the branch must not upload it, and its next attempt finds
+    /// the edition acquired.
+    Failed,
 }
 
 impl TakeRefused {
@@ -1122,6 +1127,7 @@ impl TakeRefused {
             Self::UnknownTitle => "unknown_title",
             Self::NoDestination => "no_destination",
             Self::NotTaken => "copy_not_taken",
+            Self::Failed => "take_failed",
         }
     }
 }
@@ -1245,15 +1251,33 @@ pub(crate) async fn take_offered_copy(
         plugin_key: title.plugin_key.clone(),
     };
     // Boxed: the acquire future is large (see `pipeline.rs`).
-    Box::pin(acquire_book_indexed(
+    let acquired = Box::pin(acquire_book_indexed(
         library,
         &destinations,
         req,
         None,
         &source,
     ))
-    .await
-    .map_err(|err| fail("the acquire failed", &err))
+    .await;
+    match acquired {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            // An acquire that failed after it wrote the copy and marked the
+            // title acquired took it: the branch must not upload it again.
+            let written = library
+                .acquire_title_of_holding(holding_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|after| after.status == bookclerk_library::AcquireStatus::Acquired);
+            if written {
+                warn!(holding_id, error = %err, "the acquire failed after it took the offered copy");
+                Err(TakeRefused::Failed)
+            } else {
+                Err(fail("the acquire failed", &err))
+            }
+        }
+    }
 }
 
 /// Starts a [`AcquireMode::copies_only`] run of the whole library in the

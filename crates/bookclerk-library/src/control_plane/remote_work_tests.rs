@@ -5355,7 +5355,8 @@ async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
         load_upload(&w.store, &second).await.unwrap().unwrap().state,
         "committed"
     );
-    // The branch's store download counts toward the account's pace once,
-    // however often the commit is repeated.
-    assert_eq!(ledger_len(&w.store, "riley-acct").await, 1);
+    // Each take's store download counts toward the account's pace once,
+    // however often its commit is repeated, and also when a newer grant
+    // aborted its offer first (the acquire already downloaded).
+    assert_eq!(ledger_len(&w.store, "riley-acct").await, 2);
 }

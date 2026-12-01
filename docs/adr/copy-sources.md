@@ -88,7 +88,7 @@ library counted against the holder's own capacity share.
 ### 6. The offer is an untrusted boundary
 
 An offer is untrusted bytes, like a store fetch, however trusted its
-sender: it goes through the same scratch budget, sender: it goes through the same scratch budget, the confined probe and
+sender: it goes through the same scratch budget, the confined probe and
 the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
 `node_frame` and `clerk_socket_frame` fuzz targets).
 

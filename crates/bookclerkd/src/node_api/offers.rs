@@ -30,6 +30,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -90,7 +91,10 @@ pub(crate) async fn sweep_orphaned_staging(library: &LibraryStore, files_dir: &P
         let Some(upload_id) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if takes().contains_key(&upload_id) {
+        if takes()
+            .get(&upload_id)
+            .is_some_and(|(take, _)| *take == Take::Running)
+        {
             continue;
         }
         match load_upload(library, &upload_id).await {
@@ -106,7 +110,19 @@ pub(crate) async fn sweep_orphaned_staging(library: &LibraryStore, files_dir: &P
             }
         }
     }
+    evict_settled_takes();
     deleted
+}
+
+/// How long a settled take's outcome waits for the branch's next commit
+/// before it is forgotten; a commit after that reads the session instead.
+const TAKE_RETENTION: Duration = Duration::from_secs(60 * 60);
+
+/// Forgets the outcomes of takes settled longer than [`TAKE_RETENTION`]
+/// ago, so a branch that never commits again leaves nothing behind. A
+/// running take is never forgotten.
+fn evict_settled_takes() {
+    takes().retain(|_, (take, since)| *take == Take::Running || since.elapsed() < TAKE_RETENTION);
 }
 
 /// Where the take of one offer stands in this process.
@@ -119,13 +135,16 @@ enum Take {
     Refused(&'static str),
     /// The job's fence was lost by the time the acquire ended.
     Lost,
+    /// The take committed the offer; commits answer `committed` without
+    /// starting another.
+    Committed,
 }
 
-/// The takes of this process, by upload id.
-static TAKES: LazyLock<Mutex<HashMap<String, Take>>> = LazyLock::new(Mutex::default);
+/// The takes of this process, by upload id, with when each last changed.
+static TAKES: LazyLock<Mutex<HashMap<String, (Take, Instant)>>> = LazyLock::new(Mutex::default);
 
 /// Locks [`TAKES`]; a poisoned lock still holds whole entries.
-fn takes() -> std::sync::MutexGuard<'static, HashMap<String, Take>> {
+fn takes() -> std::sync::MutexGuard<'static, HashMap<String, (Take, Instant)>> {
     TAKES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -149,8 +168,9 @@ pub(super) async fn commit(
     // A take that ended answers once, and the entry goes with it.
     let ended = {
         let mut takes = takes();
-        match takes.get(&session.upload_id).copied() {
+        match takes.get(&session.upload_id).map(|(take, _)| *take) {
             Some(Take::Running) => return taking(),
+            Some(Take::Committed) => return answer(StatusCode::OK, "committed", None, false),
             Some(done) => {
                 takes.remove(&session.upload_id);
                 Some(done)
@@ -167,7 +187,7 @@ pub(super) async fn commit(
             abort_and_discard(state, library, &session.upload_id).await;
             return lost();
         }
-        Some(Take::Running) | None => {}
+        Some(Take::Running | Take::Committed) | None => {}
     }
     if !session.complete() {
         return refused("files_missing");
@@ -188,15 +208,19 @@ pub(super) async fn commit(
     };
     {
         let mut takes = takes();
-        if takes.contains_key(&session.upload_id) {
-            return taking();
+        match takes.get(&session.upload_id).map(|(take, _)| *take) {
+            Some(Take::Committed) => return answer(StatusCode::OK, "committed", None, false),
+            Some(_) => return taking(),
+            None => {}
         }
-        takes.insert(session.upload_id.clone(), Take::Running);
+        takes.insert(session.upload_id.clone(), (Take::Running, Instant::now()));
     }
     let files_dir = state.config.read().await.paths().files_dir.clone();
     let state = Arc::clone(state);
     let session = session.clone();
-    tokio::spawn(async move {
+    let upload_id = session.upload_id.clone();
+    let staged_in = files_dir.clone();
+    let run = tokio::spawn(async move {
         // The take and its commit run under one admission permit, against
         // the library read under it, so a database reload cannot swap the
         // library between them (as a durable worker holds one).
@@ -206,18 +230,38 @@ pub(super) async fn commit(
             return;
         };
         let library = state.library.read().await.clone();
-        let outcome = take(&state, &library, &session, &offer, &files_dir).await;
-        let upload_id = session.upload_id.clone();
-        if outcome == Take::Running {
-            // Committed: the next commit reads the upload as committed.
-            takes().remove(&upload_id);
-        } else {
-            takes().insert(upload_id.clone(), outcome);
+        let outcome = match take(&state, &library, &session, &offer, &files_dir).await {
+            // Committed: kept so a commit racing this one never starts a
+            // second take.
+            Take::Running => Take::Committed,
+            ended => ended,
+        };
+        takes().insert(session.upload_id.clone(), (outcome, Instant::now()));
+        let _ = discard_staged(&files_dir, &session.upload_id).await;
+    });
+    // A take that panics settles as failed, so its offer does not answer
+    // `taking` until a restart and its staged files go.
+    tokio::spawn(async move {
+        if run.await.is_err() {
+            tracing::warn!(
+                upload_id,
+                "the take of an offered copy ended without an outcome"
+            );
+            takes().insert(
+                upload_id.clone(),
+                (Take::Refused("take_failed"), Instant::now()),
+            );
+            let _ = discard_staged(&staged_in, &upload_id).await;
         }
-        let _ = discard_staged(&files_dir, &upload_id).await;
     });
     taking()
 }
+
+/// How many more times a failed offer commit is tried after its take.
+const COMMIT_RETRIES: u32 = 3;
+
+/// How long a failed offer commit waits before it is tried again.
+const COMMIT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// Runs the take of offer `session` and commits the offer once the title is
 /// acquired; answers [`Take::Running`] once committed, or how it ended.
@@ -245,7 +289,18 @@ async fn take(
     {
         return Take::Refused(refusal.reason());
     }
-    match commit_copy_offer(library, &session.upload_id).await {
+    // The acquire already took the copy: a commit that fails is retried a
+    // few times rather than dropping the take (it records the pace ledger
+    // too), and never runs the acquire again.
+    let mut committed = commit_copy_offer(library, &session.upload_id).await;
+    for _ in 0..COMMIT_RETRIES {
+        if committed.is_ok() {
+            break;
+        }
+        tokio::time::sleep(COMMIT_RETRY_DELAY).await;
+        committed = commit_copy_offer(library, &session.upload_id).await;
+    }
+    match committed {
         Ok(UploadCommit::Committed { .. }) => {
             tracing::info!(
                 upload_id = %session.upload_id,

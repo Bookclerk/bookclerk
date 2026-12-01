@@ -1306,6 +1306,34 @@ async fn grantable_title(
     Ok(Ok(title))
 }
 
+/// Checks that `holding_id` is a title node `node_id` may offer in its
+/// acquire job `job_id` under fence `generation`, as [`grant_copy_offer`]
+/// checks it, before anything about the title's state is answered.
+///
+/// # Returns
+///
+/// `None` when it may, else the refusal (or [`UploadGrant::Lost`]) to
+/// answer.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+pub async fn copy_offer_scope(
+    store: &LibraryStore,
+    node_id: &str,
+    job_id: &str,
+    generation: i64,
+    holding_id: &str,
+) -> Result<Option<UploadGrant>> {
+    let job = match grantable_job(store, node_id, job_id, generation).await? {
+        Ok(job) => job,
+        Err(refusal) => return Ok(Some(refusal)),
+    };
+    Ok(grantable_title(store, node_id, &job, holding_id)
+        .await?
+        .err())
+}
+
 /// Opens the upload of a copy a Host offers for one title of its acquire
 /// job (`copy.offer`, `docs/adr/copy-sources.md`).
 ///
@@ -1437,7 +1465,9 @@ pub async fn grant_copy_offer(
 /// not undo it: the library holds the copy as its own. The upload is then
 /// only left open for the sweep, which deletes what was kept aside. The
 /// commit also records the branch's store download in its account's pace
-/// ledger (`account_downloads`), in the same batch, as an upload's does.
+/// ledger (`account_downloads`), in the same batch, as an upload's does,
+/// and records it even when the session was aborted meanwhile, since the
+/// acquire already made the download.
 ///
 /// # Returns
 ///
@@ -1455,35 +1485,18 @@ pub async fn commit_copy_offer(store: &LibraryStore, upload_id: &str) -> Result<
     if session.offer.is_none() {
         return Ok(UploadCommit::Refused("not_an_offer"));
     }
-    match session.state.as_str() {
-        STATE_COMMITTED => {
-            return Ok(UploadCommit::Committed {
-                job_completed: false,
-            })
-        }
-        STATE_OPEN => {}
-        _ => return Ok(UploadCommit::Refused("upload_aborted")),
-    }
-    if !upload_fence_live(store, &session).await? {
-        return Ok(UploadCommit::Lost);
-    }
+    // The library's acquire took the copy before this runs, so the
+    // branch's store download counts toward its account's pace whatever
+    // becomes of the session (committed, or aborted meanwhile by a newer
+    // grant). The id is the offer's, so a repeated commit records nothing.
     let now = stamp(Utc::now());
-    let mut statements = vec![exec(
-        "UPDATE node_upload_sessions SET state = 'committed', committed_at = ? \
-          WHERE upload_id = ? AND state = 'open'",
-        vec![text(&now), text(upload_id)],
-    )];
+    let mut statements = Vec::new();
     if let Some(title) = store.acquire_title_of_holding(&session.holding_id).await? {
-        // The branch's store download counts toward its account's pace, as
-        // an upload's commit records it, in the same batch. The id is the
-        // offer's, so a repeated commit records nothing.
         statements.push(exec(
             "INSERT OR IGNORE INTO account_downloads \
                (id, plugin_key, account_id, started_at_ms, job_id, paced) \
              SELECT ?, ?, ?, ?, ?, 0 \
-              WHERE EXISTS (SELECT 1 FROM accounts WHERE plugin_key = ? AND account_id = ?) \
-                AND EXISTS (SELECT 1 FROM node_upload_sessions \
-                             WHERE upload_id = ? AND state = 'committed')",
+              WHERE EXISTS (SELECT 1 FROM accounts WHERE plugin_key = ? AND account_id = ?)",
             vec![
                 text(&format!("upload:{upload_id}")),
                 text(&title.plugin_key),
@@ -1492,17 +1505,40 @@ pub async fn commit_copy_offer(store: &LibraryStore, upload_id: &str) -> Result<
                 text(&session.job_id),
                 text(&title.plugin_key),
                 text(&title.account_id),
-                text(upload_id),
             ],
         ));
     }
-    batch::execute_host_batch(
-        store,
-        request(&format!("node-offer-commit:{upload_id}:{now}"), statements),
-    )
-    .await?;
-    Ok(UploadCommit::Committed {
-        job_completed: false,
+    let live = session.state == STATE_OPEN && upload_fence_live(store, &session).await?;
+    if live {
+        statements.push(exec(
+            "UPDATE node_upload_sessions SET state = 'committed', committed_at = ? \
+              WHERE upload_id = ? AND state = 'open'",
+            vec![text(&now), text(upload_id)],
+        ));
+    }
+    let updated = statements.len().checked_sub(1);
+    if !statements.is_empty() {
+        let reply = batch::execute_host_batch(
+            store,
+            request(&format!("node-offer-commit:{upload_id}:{now}"), statements),
+        )
+        .await?;
+        if live && updated.is_some_and(|index| batch::rows_affected(&reply, index) == 1) {
+            return Ok(UploadCommit::Committed {
+                job_completed: false,
+            });
+        }
+    }
+    // Not committed by this call: answer as the session stands now.
+    let state = load_upload(store, upload_id)
+        .await?
+        .map(|again| again.state);
+    Ok(match state.as_deref() {
+        Some(STATE_COMMITTED) => UploadCommit::Committed {
+            job_completed: false,
+        },
+        Some(STATE_OPEN) => UploadCommit::Lost,
+        _ => UploadCommit::Refused("upload_aborted"),
     })
 }
 

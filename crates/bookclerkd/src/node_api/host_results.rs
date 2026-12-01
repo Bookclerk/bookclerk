@@ -666,6 +666,19 @@ pub(super) async fn copy_offer(
     holding_id: &str,
     files: &[bookclerk_node_proto::OfferedFile],
 ) -> bookclerk_library::Result<Frame> {
+    // Nothing about the title is answered before the job and the title's
+    // scope are checked, so a branch learns no other title's state.
+    if let Some(refusal) = bookclerk_library::control_plane::copy_offer_scope(
+        library,
+        &host.node_id,
+        &job_id,
+        fence,
+        holding_id,
+    )
+    .await?
+    {
+        return Ok(granted_frame(library, host, id, job_id, fence, refusal, "copy offer").await);
+    }
     if let Some(title) = library.acquire_title_of_holding(holding_id).await? {
         let download_episodes = host.state.config.read().await.library.download_episodes;
         if !crate::jobs::acquire_job_includes_title(&title, false, download_episodes) {

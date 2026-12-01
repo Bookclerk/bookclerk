@@ -2311,6 +2311,7 @@ mod results_and_uploads {
     /// the destination records no primary audio.
     #[tokio::test]
     async fn an_offer_lists_the_primary_destinations_recorded_files() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
         let world = linked().await;
         let book = world
             .owner
