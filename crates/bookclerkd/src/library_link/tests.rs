@@ -2392,6 +2392,22 @@ mod results_and_uploads {
         assert!(copy[1].file.probe.is_none());
     }
 
+    /// A title whose destinations keep clips and bookmarks is uploaded, not
+    /// offered: a copy never carries them.
+    #[test]
+    fn a_destination_keeping_clips_turns_offers_off() {
+        use super::super::host_jobs::{wants_annotations, HostDestination};
+        let destination = |clips: bool| HostDestination {
+            id: bookclerk_config::DestinationId::new("local").unwrap(),
+            options: bookclerk_source::DownloadOptions {
+                download_clips_bookmarks: clips,
+                ..bookclerk_source::DownloadOptions::default()
+            },
+        };
+        assert!(!wants_annotations(&[destination(false)]));
+        assert!(wants_annotations(&[destination(false), destination(true)]));
+    }
+
     /// Every file role the scratch library records keeps its kind in a copy
     /// offer.
     #[test]

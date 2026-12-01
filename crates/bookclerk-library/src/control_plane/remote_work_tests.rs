@@ -5262,7 +5262,7 @@ fn offered_audio() -> Vec<bookclerk_node_proto::OfferedFile> {
 /// A host's copy offer is granted under the job's live fence for one of
 /// its titles, claims no key, supersedes the title's earlier offer, is
 /// refused by the upload commit, and commits only through
-/// `commit_copy_offer`.
+/// `commit_copy_offer`, which records the account's download once.
 #[tokio::test]
 async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
     let _guard = master_key_test_lock_async().await;
@@ -5355,4 +5355,7 @@ async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
         load_upload(&w.store, &second).await.unwrap().unwrap().state,
         "committed"
     );
+    // The branch's store download counts toward the account's pace once,
+    // however often the commit is repeated.
+    assert_eq!(ledger_len(&w.store, "riley-acct").await, 1);
 }

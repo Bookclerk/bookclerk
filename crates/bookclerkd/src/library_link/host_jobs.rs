@@ -2242,6 +2242,16 @@ struct KeptCopy<'a> {
 /// owner's acquire of it runs.
 const OFFER_POLL: Duration = Duration::from_secs(2);
 
+/// Whether any of the library's destinations keeps the account's clips
+/// and bookmarks (`download_clips_bookmarks`): a copy offer never carries
+/// them (`docs/adr/copy-sources.md`), so such a title is uploaded, which
+/// delivers the `.clips.json` the host wrote.
+pub(super) fn wants_annotations(destinations: &[HostDestination]) -> bool {
+    destinations
+        .iter()
+        .any(|destination| destination.options.download_clips_bookmarks)
+}
+
 /// The refusal a library answers a copy-offer commit with when its own
 /// acquire could not take the copy (`TakeRefused::NotTaken` on the
 /// library): the title is uploaded instead.
@@ -2280,6 +2290,10 @@ async fn offer_title(
 ) -> anyhow::Result<Offered> {
     let book_uuid = title.holding_id.as_str();
     if acquired.copy.is_empty() {
+        return Ok(Offered::Declined);
+    }
+    if wants_annotations(&title.destinations) {
+        tracing::info!(job_id = %host.job.job.id, book_uuid, "a destination keeps clips and bookmarks, which copies never carry; uploading the title");
         return Ok(Offered::Declined);
     }
     let dir = destination_outbox(outbox, 0);

@@ -1136,7 +1136,9 @@ impl TakeRefused {
 /// (`offered_pdf` false turns it off for this acquire), and a later acquire
 /// of the library fetches it.
 ///
-/// Runs under the node's work lock, as [`run_acquire`] does, and writes to
+/// Runs against `library`, which the caller read under an
+/// [`admission_permit`] it holds through the commit, and under the node's
+/// work lock, as [`run_acquire`] does; writes to
 /// this node's destinations ([`crate::node_api::uploads::owner_destinations`],
 /// the ones uploads write to) that take the title by their filters; one
 /// that fails to take its copy gets it from a later run, as after a local
@@ -1147,6 +1149,7 @@ impl TakeRefused {
 /// Returns why the copy was not taken.
 pub(crate) async fn take_offered_copy(
     state: &AppState,
+    library: &bookclerk_library::LibraryStore,
     holding_id: &str,
     job_id: &str,
     copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
@@ -1162,7 +1165,6 @@ pub(crate) async fn take_offered_copy(
     paths
         .ensure_dirs()
         .map_err(|err| fail("could not make the files folders", &err))?;
-    let library = state.library.read().await.clone();
     let Some(title) = library
         .acquire_title_of_holding(holding_id)
         .await
@@ -1199,7 +1201,7 @@ pub(crate) async fn take_offered_copy(
         .map(|dest| dest.id.as_str().to_string())
         .collect();
     let filters = bookclerk_library::control_plane::destination_filters(
-        &library,
+        library,
         ids.iter().map(String::as_str),
     )
     .await
@@ -1211,7 +1213,7 @@ pub(crate) async fn take_offered_copy(
         }
     }
     let options = destinations.primary_destination().options.clone();
-    let placement = placement_facts(&library, &title)
+    let placement = placement_facts(library, &title)
         .await
         .map_err(|err| fail("could not read the title's placement", &err))?;
     let req = AcquireRequest {
@@ -1244,7 +1246,7 @@ pub(crate) async fn take_offered_copy(
     };
     // Boxed: the acquire future is large (see `pipeline.rs`).
     Box::pin(acquire_book_indexed(
-        &library,
+        library,
         &destinations,
         req,
         None,

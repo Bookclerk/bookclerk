@@ -1435,7 +1435,9 @@ pub async fn grant_copy_offer(
 ///
 /// The acquire already recorded the title, so a fence lost meanwhile does
 /// not undo it: the library holds the copy as its own. The upload is then
-/// only left open for the sweep, which deletes what was kept aside.
+/// only left open for the sweep, which deletes what was kept aside. The
+/// commit also records the branch's store download in its account's pace
+/// ledger (`account_downloads`), in the same batch, as an upload's does.
 ///
 /// # Returns
 ///
@@ -1466,20 +1468,39 @@ pub async fn commit_copy_offer(store: &LibraryStore, upload_id: &str) -> Result<
         return Ok(UploadCommit::Lost);
     }
     let now = stamp(Utc::now());
-    node_upload_sessions::Entity::update_many()
-        .col_expr(
-            node_upload_sessions::Column::State,
-            sea_orm::sea_query::Expr::value(STATE_COMMITTED),
-        )
-        .col_expr(
-            node_upload_sessions::Column::CommittedAt,
-            sea_orm::sea_query::Expr::value(now),
-        )
-        .filter(node_upload_sessions::Column::UploadId.eq(upload_id))
-        .filter(node_upload_sessions::Column::State.eq(STATE_OPEN))
-        .exec(store.db())
-        .await
-        .map_err(LibraryError::Orm)?;
+    let mut statements = vec![exec(
+        "UPDATE node_upload_sessions SET state = 'committed', committed_at = ? \
+          WHERE upload_id = ? AND state = 'open'",
+        vec![text(&now), text(upload_id)],
+    )];
+    if let Some(title) = store.acquire_title_of_holding(&session.holding_id).await? {
+        // The branch's store download counts toward its account's pace, as
+        // an upload's commit records it, in the same batch. The id is the
+        // offer's, so a repeated commit records nothing.
+        statements.push(exec(
+            "INSERT OR IGNORE INTO account_downloads \
+               (id, plugin_key, account_id, started_at_ms, job_id, paced) \
+             SELECT ?, ?, ?, ?, ?, 0 \
+              WHERE EXISTS (SELECT 1 FROM accounts WHERE plugin_key = ? AND account_id = ?) \
+                AND EXISTS (SELECT 1 FROM node_upload_sessions \
+                             WHERE upload_id = ? AND state = 'committed')",
+            vec![
+                text(&format!("upload:{upload_id}")),
+                text(&title.plugin_key),
+                text(&title.account_id),
+                batch::int(Utc::now().timestamp_millis()),
+                text(&session.job_id),
+                text(&title.plugin_key),
+                text(&title.account_id),
+                text(upload_id),
+            ],
+        ));
+    }
+    batch::execute_host_batch(
+        store,
+        request(&format!("node-offer-commit:{upload_id}:{now}"), statements),
+    )
+    .await?;
     Ok(UploadCommit::Committed {
         job_completed: false,
     })

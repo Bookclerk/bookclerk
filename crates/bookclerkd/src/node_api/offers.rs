@@ -159,9 +159,17 @@ pub(super) async fn commit(
     }
     let files_dir = state.config.read().await.paths().files_dir.clone();
     let state = Arc::clone(state);
-    let library = library.clone();
     let session = session.clone();
     tokio::spawn(async move {
+        // The take and its commit run under one admission permit, against
+        // the library read under it, so a database reload cannot swap the
+        // library between them (as a durable worker holds one).
+        let Ok(_permit) = crate::jobs::admission_permit(&state).await else {
+            tracing::warn!(upload_id = %session.upload_id, "a database reload is under way; the next commit takes the offered copy");
+            takes().remove(&session.upload_id);
+            return;
+        };
+        let library = state.library.read().await.clone();
         let outcome = take(&state, &library, &session, &offer, &files_dir).await;
         let upload_id = session.upload_id.clone();
         if outcome == Take::Running {
@@ -191,6 +199,7 @@ async fn take(
     let offered_pdf = offer.iter().any(|file| file.role == CopyRole::Pdf);
     if let Err(refusal) = crate::jobs::take_offered_copy(
         state,
+        library,
         &session.holding_id,
         &session.job_id,
         Arc::new(copies),
