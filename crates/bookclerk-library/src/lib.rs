@@ -245,7 +245,7 @@ pub use store::{
         MAX_PLAYER_PASSWORD_LABEL_BYTES, PLAYER_ACCESS_TTL_SECS, PLAYER_REFRESH_GRACE_SECS,
         PLAYER_REFRESH_TTL_DAYS,
     },
-    player_catalog::{PlayerFacet, PlayerItem},
+    player_catalog::{PlayerCatalogTotals, PlayerFacet, PlayerItem},
     plugin_databases::PluginDatabaseRecord,
     plugin_kv::{KvEntry, KvListPage, KvPutOutcome, KvWriteSpec, KV_LIST_DEFAULT_LIMIT},
     retention::{

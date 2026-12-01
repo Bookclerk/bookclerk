@@ -12,11 +12,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use bookclerk_resolve::MediaKind;
 use chrono::{DateTime, Utc};
+use sea_orm::sea_query::{Expr, LikeExpr};
 use sea_orm::{
-    ColumnTrait, EntityTrait, PaginatorTrait as _, QueryFilter, QueryOrder, QuerySelect,
+    ColumnTrait, EntityTrait, PaginatorTrait as _, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
 };
 
-use super::library_index::{WorkFacet, WorkPageQuery};
+use super::edition_files::like_escaped;
+use super::library_index::{facet_key, filtered_rows, FacetValue, WorkFacet, WorkPageQuery};
 use super::library_model::find_chunked_paged;
 use super::playback::{Bookmark, PlaybackSession};
 use super::{parse_dt, LibraryStore};
@@ -87,7 +89,135 @@ fn in_display_order(mut facets: Vec<PlayerFacet>, display: Option<&str>) -> Vec<
     facets
 }
 
+/// Player catalog totals over visible works and their representative audio editions.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PlayerCatalogTotals {
+    /// Number of works matching the player's page filters.
+    pub items: u64,
+    /// Runtime of their latest acquired audio editions, in whole minutes.
+    pub minutes: u64,
+    /// Distinct author facet keys across these works.
+    pub authors: u64,
+    /// Distinct genre facet keys across these works.
+    pub genres: u64,
+}
+
 impl LibraryStore {
+    /// Returns at most `limit` display values containing the literal search text
+    /// in their normalized keys, counting only works visible through `query`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the scope or facet index cannot be read.
+    pub async fn player_matching_facets(
+        &self,
+        query: &WorkPageQuery,
+        facet: WorkFacet,
+        text: &str,
+        limit: u64,
+    ) -> Result<Vec<FacetValue>> {
+        use library_work_facets::Column as F;
+        self.ensure_scope_keys(query.scope.as_ref()).await?;
+        let visible = filtered_rows(query)
+            .select_only()
+            .column(library_work_rows::Column::WorkId)
+            .into_query();
+        let pattern = format!("%{}%", like_escaped(&facet_key(text)));
+        let matches = library_work_facets::Entity::find()
+            .select_only()
+            .column(F::Key)
+            .column_as(F::Value.min(), "value")
+            .column_as(F::WorkId.count(), "works")
+            .filter(F::WorkId.in_subquery(visible))
+            .filter(F::Facet.eq(facet.as_str()))
+            .filter(F::Key.like(LikeExpr::new(pattern).escape('\\')))
+            .group_by(F::Key)
+            .order_by_asc(F::Key);
+        let values = crate::control_plane::read_shrinking(
+            self.result_row_cap(),
+            Some(limit),
+            |offset, size| {
+                let page = matches.clone().offset(offset).limit(size);
+                async move {
+                    page.into_tuple::<(String, String, i64)>()
+                        .all(self.db())
+                        .await
+                        .map_err(LibraryError::Orm)
+                }
+            },
+        )
+        .await?;
+        Ok(values
+            .into_iter()
+            .map(|(key, value, works)| FacetValue {
+                key,
+                value,
+                works: u64::try_from(works).unwrap_or(0),
+            })
+            .collect())
+    }
+
+    /// Counts works and distinct facets in the player's scope. The duration
+    /// uses the same newest-acquisition and edition-id ordering as
+    /// [`Self::player_editions_of_works`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the scope, index or acquisition records cannot be read.
+    pub async fn player_catalog_totals(
+        &self,
+        query: &WorkPageQuery,
+    ) -> Result<PlayerCatalogTotals> {
+        use library_work_facets::Column as F;
+        use library_work_rows::Column as W;
+        self.ensure_scope_keys(query.scope.as_ref()).await?;
+        let (items, minutes) = filtered_rows(query)
+            .select_only()
+            .column_as(W::WorkId.count(), "items")
+            .column_as(Expr::cust(
+                "CAST(COALESCE(SUM((SELECT CASE WHEN e.duration_minutes > 0 THEN e.duration_minutes ELSE 0 END \
+                 FROM expressions x JOIN editions e ON e.expression_id = x.id \
+                 JOIN edition_acquisitions a ON a.edition_id = e.id \
+                 WHERE x.work_id = library_work_rows.work_id AND e.media_kind = 'audio' AND a.status = 'acquired' \
+                 ORDER BY a.updated_at DESC, e.id DESC LIMIT 1)), 0) AS BIGINT)"
+            ), "minutes")
+            .into_tuple::<(i64, i64)>()
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .unwrap_or_default();
+        let (authors, genres) = library_work_facets::Entity::find()
+            .select_only()
+            .column_as(
+                Expr::cust("COUNT(DISTINCT CASE WHEN facet = 'author' THEN key END)"),
+                "authors",
+            )
+            .column_as(
+                Expr::cust("COUNT(DISTINCT CASE WHEN facet = 'genre' THEN key END)"),
+                "genres",
+            )
+            .filter(
+                F::WorkId.in_subquery(
+                    filtered_rows(query)
+                        .select_only()
+                        .column(W::WorkId)
+                        .into_query(),
+                ),
+            )
+            .filter(F::Facet.is_in([WorkFacet::Author.as_str(), WorkFacet::Genre.as_str()]))
+            .into_tuple::<(i64, i64)>()
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .unwrap_or_default();
+        Ok(PlayerCatalogTotals {
+            items: u64::try_from(items).unwrap_or(0),
+            minutes: u64::try_from(minutes).unwrap_or(0),
+            authors: u64::try_from(authors).unwrap_or(0),
+            genres: u64::try_from(genres).unwrap_or(0),
+        })
+    }
+
     /// The edition each work is listed by in the player API: of its audio
     /// editions this library acquired, the one acquired last. A work with
     /// none is left out.

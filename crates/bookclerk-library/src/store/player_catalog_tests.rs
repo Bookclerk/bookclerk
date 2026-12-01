@@ -175,3 +175,77 @@ async fn sessions_list_newest_first_with_a_total() {
         assert_eq!(total, 0);
     }
 }
+
+#[tokio::test]
+async fn player_facets_match_late_keys_literally_and_totals_follow_scope() {
+    use crate::WorkScope;
+    use sea_orm::ConnectionTrait as _;
+    let store = store_under(Profile::FirstParty).await;
+    let (visible, edition) = title(&store, "B1", "First", "ZZ Scope%", true).await;
+    title(&store, "B2", "Second", "ZZ Hidden%", true).await;
+    store
+        .db()
+        .execute_unprepared(&format!(
+            "UPDATE editions SET duration_minutes = 25 WHERE id = '{edition}'"
+        ))
+        .await
+        .unwrap();
+    store
+        .db()
+        .execute_unprepared(&format!(
+            "WITH RECURSIVE names(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM names WHERE n<5250) \
+         INSERT INTO library_work_facets (work_id,facet,key,value) \
+         SELECT '{visible}','author',printf('early%05d',n),printf('Early%05d',n) FROM names"
+        ))
+        .await
+        .unwrap();
+    let filters = WorkPageQuery {
+        scope: Some(WorkScope {
+            exclude: vec![(WorkFacet::Author, "zz hidden%".into())],
+            ..WorkScope::default()
+        }),
+        media_kind: Some(MediaKind::Audio),
+        status: Some(AcquireStatus::Acquired),
+        ..WorkPageQuery::default()
+    };
+    let hits = store
+        .player_matching_facets(&filters, WorkFacet::Author, "%", 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        hits.iter().map(|hit| hit.key.as_str()).collect::<Vec<_>>(),
+        ["zz scope%"]
+    );
+    let totals = store.player_catalog_totals(&filters).await.unwrap();
+    assert_eq!(totals.items, 1);
+    assert_eq!(totals.minutes, 25);
+    assert_eq!(totals.authors, 5251);
+}
+
+#[tokio::test]
+async fn player_runtime_includes_works_past_the_former_stats_cap() {
+    use sea_orm::ConnectionTrait as _;
+    let store = store_under(Profile::FirstParty).await;
+    for seed in [
+        "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<20001) \
+         INSERT INTO works(id,kind,title,created_at,updated_at) \
+         SELECT printf('w%05d',n),'book','Title','','' FROM ids",
+        "INSERT INTO expressions(id,work_id,kind,abridgement,created_at,updated_at) \
+         SELECT id,id,'narration','unknown','','' FROM works",
+        "INSERT INTO editions(id,expression_id,media_kind,title,duration_minutes,created_at,updated_at) \
+         SELECT id,id,'audio','Title',2,'','' FROM expressions",
+        "INSERT INTO edition_acquisitions(edition_id,status,holding_id,updated_at) \
+         SELECT id,'acquired',id,'' FROM editions",
+        "INSERT INTO library_work_rows(work_id,kind,title,sort_title,sort_author,media_kinds,acquire_status, \
+         edition_count,holding_count,added_at,sort_series,length_minutes,purchased_at,refreshed_at) \
+         SELECT id,kind,title,title,'','audio','acquired',1,1,'','',2,'','' FROM works",
+    ] {
+        store.db().execute_unprepared(seed).await.unwrap();
+    }
+    let totals = store
+        .player_catalog_totals(&WorkPageQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(totals.items, 20_001);
+    assert_eq!(totals.minutes, 40_002);
+}
