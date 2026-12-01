@@ -10,13 +10,17 @@ configurations from drifting apart.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
+import os
 import re
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 import yaml
 
@@ -35,6 +39,7 @@ def _load(name: str, path: Path) -> ModuleType:
 
 
 tool_versions = _load("tool_versions", ROOT / "scripts" / "tool_versions.py")
+desktop_packages = _load("desktop_packages", ROOT / "scripts" / "desktop_packages.py")
 PROVISION = ROOT / "scripts" / "dev-env" / "provision.sh"
 DEVCONTAINER_DOCKERFILE = ROOT / ".devcontainer" / "Dockerfile"
 DEVCONTAINER_DEFAULT = ROOT / ".devcontainer" / "devcontainer.json"
@@ -493,6 +498,8 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         self.assertEqual(call["uses"], "./.github/workflows/desktop-packages.yml")
         self.assertEqual(call["needs"], "plan")
         self.assertEqual(call["with"]["release-tag"], "${{ needs.plan.outputs.release_tag }}")
+        self.assertEqual(call["with"]["runners"], "${{ needs.plan.outputs.desktop }}")
+        self.assertIn("needs.plan.outputs.desktop != '[]'", call["if"])
         self.assertNotIn("packages", call["permissions"])
         called = yaml.safe_load((PUBLISH_WORKFLOW.parent / "desktop-packages.yml").read_text(encoding="utf-8"))
         self.assertEqual(called["permissions"], {"contents": "read"})
@@ -563,6 +570,72 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         for image, arches in joined.items():
             with self.subTest(image=image):
                 self.assertEqual(arches, {a for (i, a) in built if i == image})
+
+
+class DesktopPackagePlanTests(unittest.TestCase):
+    """Exercise the workflow planner with retained artifacts from a previous attempt."""
+
+    sha = "a" * 40
+    repo = "Bookclerk/bookclerk"
+
+    def setUp(self) -> None:
+        """Start with a failed publish that produced a Windows and Linux archive."""
+        self.run = {
+            "id": 12,
+            "event": "schedule",
+            "head_sha": self.sha,
+            "head_branch": "main",
+            "head_repository": {"full_name": self.repo},
+            "conclusion": "failure",
+        }
+        self.artifact = {
+            "size_in_bytes": 100,
+            "expired": False,
+            "digest": "sha256:" + "c" * 64,
+            "workflow_run": {"id": self.run["id"]},
+        }
+        self.platforms = {"Linux", "Windows"}
+
+    def runners(self) -> list[str]:
+        """Run the planner's normal entry point with GitHub API responses in memory."""
+        def api(endpoint: str, **params: str) -> dict:
+            """Serve the trusted workflow lookup and the named archive lookups."""
+            if endpoint.endswith("/workflows/images-publish.yml/runs"):
+                self.assertEqual(params, {"branch": "main", "head_sha": self.sha})
+                return {"workflow_runs": [self.run]}
+            self.assertTrue(endpoint.endswith("/artifacts"))
+            name = params["name"]
+            present = any(name == f"bookclerk-desktop-{platform}-{self.sha}" for platform in self.platforms)
+            return {"artifacts": [{**self.artifact, "name": name}] if present else []}
+
+        result = io.StringIO()
+        env = {"GITHUB_REPOSITORY": self.repo, "GITHUB_SHA": self.sha}
+        with patch.dict(os.environ, env), patch.object(desktop_packages, "api", api), redirect_stdout(result):
+            desktop_packages.main()
+        return json.loads(result.getvalue())
+
+    def test_same_sha_retries_only_missing_installer(self) -> None:
+        """Completed platforms survive a failed macOS job and its retry."""
+        self.assertEqual(self.runners(), ["macos-latest"])
+        self.platforms.add("macOS")
+        self.assertEqual(self.runners(), [])
+
+    def test_stale_archives_do_not_skip_builds(self) -> None:
+        """Expired, empty, and unverified archives each require a new build."""
+        for changes in [{"expired": True}, {"size_in_bytes": 0}, {"digest": None}, {"workflow_run": {"id": 99}}]:
+            with self.subTest(changes=changes), patch.dict(self.artifact, changes):
+                self.assertEqual(self.runners(), list(desktop_packages.RUNNERS.values()))
+
+    def test_only_main_publish_runs_can_supply_archives(self) -> None:
+        """Other commits, pull requests, branches, and forks are excluded."""
+        for changes in [
+            {"head_sha": "b" * 40},
+            {"event": "pull_request"},
+            {"head_branch": "other"},
+            {"head_repository": {"full_name": "fork/bookclerk"}},
+        ]:
+            with self.subTest(changes=changes), patch.dict(self.run, changes):
+                self.assertEqual(self.runners(), list(desktop_packages.RUNNERS.values()))
 
 
 if __name__ == "__main__":
