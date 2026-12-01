@@ -1191,6 +1191,30 @@ mod tests {
             subject: Some(subject.key()),
             ..JobPayload::default()
         };
+        let AdmitJob::Created(fetch_id) =
+            enqueue_discover_candidates(&state, &subject, JobTrigger::Api, Duration::ZERO)
+                .await
+                .unwrap()
+        else {
+            panic!("expected new subject job");
+        };
+        let job = library
+            .claim_job_by_id(&fetch_id, 0, "fetcher", 300)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut ctx = JobExecCtx {
+            fence: job.fence().unwrap(),
+            cancel: std::sync::Arc::default(),
+            attempt_count: job.attempt_count,
+            dedup_key: job.dedup_key,
+            lease_expires_at: job.lease_expires_at,
+            checkpoint: None,
+            invocation_sequence: 1,
+            host: None,
+            host_bindings: None,
+        };
+        opts.storefront_max_remote_calls = 2;
         let summary = run_subject_candidates(
             &state,
             &library,
@@ -1198,7 +1222,7 @@ mod tests {
             &payload,
             opts,
             Some(deployed),
-            None,
+            Some(&ctx),
         )
         .await
         .unwrap();
@@ -1209,15 +1233,26 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
-        let pinned: Vec<Option<String>> = library
+        let parent = library.get_job(&fetch_id).await.unwrap().unwrap();
+        ctx.checkpoint = parent.payload.checkpoint;
+        let saved: BTreeMap<String, usize> =
+            serde_json::from_str(&ctx.checkpoint.as_ref().unwrap().json).unwrap();
+        assert_eq!(saved, BTreeMap::from([(instance.id.to_string(), 2)]));
+        let pinned: Vec<_> = library
             .list_jobs(100)
             .await
             .unwrap()
             .into_iter()
-            .filter(|job| job.kind == JobKind::DiscoverCandidates)
-            .map(|job| job.payload.plugin_instance_id)
+            .filter(|job| {
+                job.kind == JobKind::DiscoverCandidates
+                    && job.payload.plugin_instance_id.as_deref() == Some(instance.id.as_str())
+            })
             .collect();
-        assert_eq!(pinned, vec![Some(instance.id.to_string())]);
+        assert_eq!(pinned.len(), 1);
+        let pinned_payload = &pinned[0].payload;
+        let allowance = pinned_payload.storefront_allowance.as_ref().unwrap();
+        assert_eq!(allowance.fetch_id, fetch_id);
+        assert_eq!(allowance.calls, 2);
         assert!(queued(&library)
             .await
             .contains(&(JobKind::DiscoverFeed, subject.key())));
@@ -1234,6 +1269,8 @@ mod tests {
         let max_pending = std::mem::replace(&mut state.config.write().await.jobs.max_pending, 0);
         let mut full = discover_options(&state.config.read().await.clone(), None);
         full.fetch_storefront_candidates = true;
+        // A retry keeps its previously admitted allocation despite a new cap.
+        full.storefront_max_remote_calls = 0;
         let again = deployed_instances_of(&library, &keys).await.unwrap();
         let err = run_subject_candidates(
             &state,
@@ -1242,7 +1279,7 @@ mod tests {
             &payload,
             full,
             Some(again),
-            None,
+            Some(&ctx),
         )
         .await
         .unwrap_err();
@@ -1250,15 +1287,6 @@ mod tests {
         state.config.write().await.jobs.max_pending = max_pending;
 
         // The pinned fetch, run on a node without that store, asks nothing.
-        let pinned_payload = JobPayload {
-            storefront_allowance: Some(bookclerk_library::StorefrontAllowance {
-                fetch_id: library.list_jobs(1).await.unwrap()[0].id.clone(),
-                calls: 1,
-            }),
-            subject: Some(subject.key()),
-            plugin_instance_id: Some(instance.id.to_string()),
-            ..JobPayload::default()
-        };
         let mut on = discover_options(&state.config.read().await.clone(), None);
         on.fetch_storefront_candidates = true;
         let summary = run_pinned_candidates(
@@ -1266,7 +1294,7 @@ mod tests {
             &library,
             &subject,
             instance.id.as_str(),
-            &pinned_payload,
+            pinned_payload,
             on.clone(),
         )
         .await
@@ -1279,7 +1307,7 @@ mod tests {
             &library,
             &subject,
             instance.id.as_str(),
-            &pinned_payload,
+            pinned_payload,
             off,
         )
         .await
@@ -1300,7 +1328,7 @@ mod tests {
             &library,
             &subject,
             instance.id.as_str(),
-            &pinned_payload,
+            pinned_payload,
             on,
         )
         .await

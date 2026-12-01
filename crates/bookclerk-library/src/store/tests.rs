@@ -2320,35 +2320,39 @@ async fn a_delayed_job_keeps_its_run_after_through_the_named_operation() {
 /// nodes. A repeated request consumes no second slot.
 #[tokio::test]
 async fn storefront_slots_survive_replay_and_enforce_each_allowance() {
-    let store = kit_store().await;
-    let EnqueueOutcome::Created { id } = store.enqueue_job(scan_spec(None, 32)).await.unwrap()
-    else {
-        panic!("expected new job");
-    };
-    assert!(!store
-        .reserve_discover_call(&id, "x", "deals", 0)
-        .await
-        .unwrap());
-    assert!(store
-        .reserve_discover_call(&id, "a", "deals", 2)
-        .await
-        .unwrap());
-    assert!(!store
-        .reserve_discover_call(&id, "a", "deals", 2)
-        .await
-        .unwrap());
-    assert!(store
-        .reserve_discover_call(&id, "a", "seed", 2)
-        .await
-        .unwrap());
-    assert!(!store
-        .reserve_discover_call(&id, "a", "prices", 2)
-        .await
-        .unwrap());
-    assert!(store
-        .reserve_discover_call(&id, "b", "deals", 1)
-        .await
-        .unwrap());
+    for profile in crate::test_support::Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let EnqueueOutcome::Created { id } = store.enqueue_job(scan_spec(None, 32)).await.unwrap()
+        else {
+            panic!("expected new job");
+        };
+        assert!(!store
+            .reserve_discover_call(&id, "x", "deals", 0)
+            .await
+            .unwrap());
+        assert!(store
+            .reserve_discover_call(&id, "a", "deals", 2)
+            .await
+            .unwrap());
+        assert!(!store
+            .reserve_discover_call(&id, "a", "deals", 2)
+            .await
+            .unwrap());
+        assert!(store
+            .reserve_discover_call(&id, "a", "seed", 2)
+            .await
+            .unwrap());
+        assert!(!store
+            .reserve_discover_call(&id, "a", "prices", 2)
+            .await
+            .unwrap());
+        assert!(store
+            .reserve_discover_call(&id, "b", "deals", 1)
+            .await
+            .unwrap());
+    }
 }
 
 #[tokio::test]
