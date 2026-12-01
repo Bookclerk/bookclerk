@@ -779,10 +779,10 @@ answered 503 for the capnproto packages, the fallback hosts timed out, and
 every job that installs capnproto failed for about an hour. On 2026-12-01 a
 second outage failed jobs that had this week's packages cached, because apt
 still preferred the mirrors' copy of each package over the local file. So
-CI installs no apt package straight from the archive:
+no workflow calls `apt-get install` itself (`test_ci_contract.py` checks):
 [`.github/actions/apt-debs`](../../.github/actions/apt-debs/action.yml)
-handles every package set, and `test_ci_contract.py` fails when a workflow
-calls `apt-get install` itself. The action:
+handles every package set on the runners, and the ClusterFuzzLite image
+uses several mirrors (below). The action:
 
 1. Restores the `.deb` files `main` cached for this package set this ISO
    week, or else the newest older week's. The cache key names the package
@@ -811,15 +811,22 @@ installs. The package sets:
 | `capnproto` | Every Linux job that needs only the Cap'n Proto compiler, through [`.github/actions/install-capnproto`](../../.github/actions/install-capnproto/action.yml) | `capnproto` |
 | `desktop` | The [desktop job](#desktop-job) and the desktop packages' Linux leg (whose nightly run on `main` seeds it, since `main`'s build-only push skips the desktop job) | `capnproto`, the WebKitGTK development files and `libfuse2` |
 | `envelope` | The [small-VPS envelope](#small-vps-envelope)'s `ubuntu` container | The list in `scripts/bench/envelope-container.sh` |
-| `cflite` | Every ClusterFuzzLite image build, through [`.github/actions/cflite-apt-debs`](../../.github/actions/cflite-apt-debs/action.yml) | `.clusterfuzzlite/apt-packages` |
 
-The last two install inside a container, so the action fetches them for that
-image instead (`docker run` with apt inside it) and leaves the files in a
-directory. The envelope mounts it into its container, whose script installs
-from it. The ClusterFuzzLite step puts the files in `.clusterfuzzlite/debs`,
-which the image build copies in and
-`.clusterfuzzlite/install-packages.sh` installs. Both fall back to apt
-when there are no files, as in a local run.
+The envelope installs inside a container, so the action fetches its set
+for that image instead (`docker run` with apt inside it) and leaves the
+files in a directory that the envelope mounts into its container, whose
+script installs from it. It falls back to apt when there are no files, as
+in a local run.
+
+The ClusterFuzzLite image can't use cached files: the `build_fuzzers`
+action builds it from its own fresh clone of the repository, which no
+earlier step can add files to. Its
+[`.clusterfuzzlite/install-packages.sh`](../../.clusterfuzzlite/install-packages.sh)
+points apt at several independent mirrors through a `mirror+file:` list
+(Ubuntu's archive, Azure's and kernel.org's), and apt moves to the next one
+when a mirror fails or times out. apt checks every download against the
+archive's signed `Release` file, so a mirror can serve stale files but not
+altered ones.
 
 > [!NOTE]
 > The production and Dev Container images (`packaging/docker/Dockerfile`,

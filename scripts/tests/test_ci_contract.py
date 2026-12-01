@@ -46,7 +46,6 @@ CAPNPROTO_ACTION = "./.github/actions/install-capnproto"
 # Installs apt packages (or fetches them for an image) from main's cached
 # .deb files when Ubuntu's archive is down; install-capnproto wraps it.
 APT_DEBS_ACTION = "./.github/actions/apt-debs"
-CFLITE_APT_DEBS_ACTION = "./.github/actions/cflite-apt-debs"
 # The gate of a step that compiles another job's check on a build-only push.
 HOSTED_BUILD_IF = "env.CI_BUILD_ONLY == 'true' && runner.os == 'Windows' && needs.plan.outputs.check_%s == 'true'"
 # Picks a pull request run's slot for CodeQL's short languages by its run
@@ -829,7 +828,7 @@ class WorkflowContractTests(unittest.TestCase):
                     )
 
     def test_actions_are_pinned(self) -> None:
-        local = (PRIVATE_HEAD_ACTION, CAPNPROTO_ACTION, APT_DEBS_ACTION, CFLITE_APT_DEBS_ACTION)
+        local = (PRIVATE_HEAD_ACTION, CAPNPROTO_ACTION, APT_DEBS_ACTION)
         for name, job in self.jobs.items():
             for step in job.get("steps", []):
                 uses = step.get("uses")
@@ -861,26 +860,16 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(install["env"]["INSTALL_DEBS"], "${{ github.workspace }}/scripts/ci/install-debs.sh")
         self.assertIn('bash "$INSTALL_DEBS"', install["run"])
 
-    def test_cflite_builds_fetch_the_image_packages_first(self) -> None:
-        """Every ClusterFuzzLite image build has its apt packages fetched just before it."""
+    def test_cflite_image_installs_from_several_mirrors(self) -> None:
+        """build_fuzzers clones the repository afresh, so the image build must survive an archive outage itself."""
         dockerfile = (REPO / ".clusterfuzzlite" / "Dockerfile").read_text(encoding="utf-8")
         self.assertNotIn("apt-get", dockerfile, "install through .clusterfuzzlite/install-packages.sh")
         self.assertIn("RUN /tmp/cflite/install-packages.sh", dockerfile)
-        self.assertIn("COPY scripts/ci/install-debs.sh /tmp/cflite/", dockerfile)
-        builds = 0
-        for name in ("cflite-pr.yml", "cflite-batch.yml"):
-            jobs = yaml.safe_load((REPO / ".github" / "workflows" / name).read_text(encoding="utf-8"))["jobs"]
-            for job_name, job in jobs.items():
-                steps = job.get("steps", [])
-                for i, step in enumerate(steps):
-                    if not str(step.get("uses", "")).startswith("google/clusterfuzzlite/actions/build_fuzzers@"):
-                        continue
-                    builds += 1
-                    with self.subTest(workflow=name, job=job_name, step=step.get("name")):
-                        fetch = steps[i - 1]
-                        self.assertEqual(fetch.get("uses"), CFLITE_APT_DEBS_ACTION)
-                        self.assertEqual(fetch.get("if"), step.get("if"))
-        self.assertEqual(builds, 5)
+        script = (REPO / ".clusterfuzzlite" / "install-packages.sh").read_text(encoding="utf-8")
+        self.assertIn("mirror+file:", script)
+        self.assertIn("Acquire::Retries=", script)
+        listed = re.findall(r"^http://\S+/ubuntu/$", script, re.MULTILINE)
+        self.assertGreaterEqual(len({u.split("/")[2] for u in listed}), 3, listed)
 
     # --- OSV remediation runs (workflow_call with private-head) -------------
 

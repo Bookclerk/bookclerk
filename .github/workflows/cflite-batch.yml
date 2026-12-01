@@ -49,11 +49,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # The image's apt packages, from main's cached copy when Ubuntu's
-      # archive is down (docs/contributing/ci.md#apt-packages-in-ci).
-      - name: Fetch the image's apt packages
-        uses: ./.github/actions/cflite-apt-debs
-
       - name: Build fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
@@ -127,12 +122,6 @@ jobs:
         if: steps.find.outputs.found == 'true'
         with:
           persist-credentials: false
-
-      # The image's apt packages, from main's cached copy when Ubuntu's
-      # archive is down (docs/contributing/ci.md#apt-packages-in-ci).
-      - name: Fetch the image's apt packages
-        if: steps.find.outputs.found == 'true'
-        uses: ./.github/actions/cflite-apt-debs
 
       # A fresh build of the same commit: a crash counts only if it
       # reproduces against it.
@@ -237,11 +226,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # The image's apt packages, from main's cached copy when Ubuntu's
-      # archive is down (docs/contributing/ci.md#apt-packages-in-ci).
-      - name: Fetch the image's apt packages
-        uses: ./.github/actions/cflite-apt-debs
-
       - name: Build fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
@@ -270,11 +254,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # The image's apt packages, from main's cached copy when Ubuntu's
-      # archive is down (docs/contributing/ci.md#apt-packages-in-ci).
-      - name: Fetch the image's apt packages
-        uses: ./.github/actions/cflite-apt-debs
 
       - name: Build fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1

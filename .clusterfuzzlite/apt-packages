@@ -1,6 +1,5 @@
-# Packages the ClusterFuzzLite image installs with apt, one per line. The
-# workflows fetch them through .github/actions/apt-debs so an Ubuntu archive
-# outage does not fail the build (docs/contributing/ci.md#apt-packages-in-ci).
+# Packages the ClusterFuzzLite image installs with apt, one per line, through
+# install-packages.sh (docs/contributing/ci.md#apt-packages-in-ci).
 # bookclerk-plugin-abi compiles plugin.capnp in its build script;
 # bookclerk-libav's build script downloads (curl) and unpacks (xz) the pinned
 # FFmpeg release and builds it with make; build.sh zips the seed corpora.
