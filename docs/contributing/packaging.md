@@ -374,11 +374,12 @@ archive with a SHA-256 digest from a scheduled or manual image publish on
 that revision. A failed macOS job can therefore be retried independently
 of the Linux and Windows jobs and the container images.
 
-macOS packaging has a 210-minute allowance. The runner samples build and
-installer processes every minute. In a cold build that reached the former
-150-minute limit, the last `rustc` process had used 24 minutes of CPU time
-and was still running. A successful macOS job checks the DMG and uploads
-the archive for the tested commit. [Cold build log](https://github.com/Bookclerk/bookclerk/actions/runs/46589637017/job/142444007593)
+The macOS packaging job uses ThinLTO and 16 codegen units for its Rust
+release builds. In the sampled cold build, the first release build took
+152 minutes and the Tauri build was still compiling Rust when the
+210-minute allowance expired. The job samples processes every minute,
+checks the DMG and uploads the archive for the tested commit.
+[Cold build log](https://github.com/Bookclerk/bookclerk/actions/runs/46623939059/job/142560594717)
 
 For a release, the `publish` job attaches them to the GitHub release with a
 build-provenance attestation each. To check a downloaded package, replace

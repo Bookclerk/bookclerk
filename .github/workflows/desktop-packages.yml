@@ -139,6 +139,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$RUNNER_OS" == "macOS" ]]; then
+            # The sidecars and Tauri app both link large Rust binaries. Full
+            # LTO with a single codegen unit dominated cold macOS builds.
+            export CARGO_PROFILE_RELEASE_LTO=thin
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
             # Keep evidence even when the runner times out inside the bundler.
             # Record executable names, elapsed time and CPU, without arguments.
             (
