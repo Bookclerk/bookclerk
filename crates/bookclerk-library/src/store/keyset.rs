@@ -183,7 +183,10 @@ where
         if let Some(last) = &last {
             query = query.filter(past_key(key, last, order));
         }
-        let rows = read_result_page(store, query, &mut take).await?;
+        // Boxed to keep the page read out of every caller's future (about
+        // 5.3 KB down to 2.4 KB in a debug build). Windows runs tests on a
+        // 2 MiB stack, and deep acquire paths overflowed it.
+        let rows = Box::pin(read_result_page(store, query, &mut take)).await?;
         if take < requested {
             *page = take;
         }
