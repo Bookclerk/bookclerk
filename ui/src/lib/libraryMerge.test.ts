@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { WorkSummary } from "./api";
 import type { WindowEditionView, WindowEntryView } from "./join";
 import {
+  comparePageEnds,
   compareRows,
   mergeLibraryList,
   searchTerms,
+  showsStandaloneLinkedBooks,
   sortAuthor,
   sortSeries,
   sortTitle,
@@ -98,10 +100,13 @@ describe("sort keys", () => {
     expect(sortTitle("  The Hobbit ")).toBe("hobbit");
     expect(sortTitle("A")).toBe("a");
     expect(sortTitle("An Unkindness")).toBe("unkindness");
+    expect(sortTitle("\u0085The Ａ")).toBe("ａ");
+    expect(sortTitle("\uFEFFA")).toBe("\uFEFFa");
     expect(sortAuthor("Frank Herbert, Brian Herbert")).toBe("herbert, frank");
     expect(sortAuthor("Plato")).toBe("plato");
     expect(sortAuthor(null)).toBe("");
     expect(sortSeries(null, "1")).toBe("1");
+    expect(sortSeries("", null)).toBe("0\u0001~");
     expect(sortSeries("Dune", "Book 2")).toBe("0dune\u00010000000002");
     expect(sortSeries("Dune", "#003.5")).toBe("0dune\u00010000000003.5");
     expect(sortSeries("Dune", "00")).toBe("0dune\u00010000000000");
@@ -148,6 +153,7 @@ describe("searchTerms", () => {
       { field: "series", text: "x" },
     ]);
     expect(searchTerms('"" genre:sci')).toEqual([{ field: null, text: "genre:sci" }]);
+    expect(searchTerms("constructor:x")).toEqual([{ field: null, text: "constructor:x" }]);
     expect(searchTerms("   ")).toEqual([]);
   });
 });
@@ -169,6 +175,33 @@ describe("mergeLibraryList", () => {
     expect(mobyRow?.kind === "work" ? mobyRow.elsewhere : []).toEqual([mobyThere]);
   });
 
+  it("keeps the daemon's Unicode order when the next linked page arrives", () => {
+    const first = entry("first", "Ａ");
+    const next = entry("next", "😀");
+    const between = work("local", "The Ｚ");
+    expect(comparePageEnds("title", between, first)).toBeGreaterThan(0);
+    expect(comparePageEnds("title", between, next)).toBeLessThan(0);
+    expect(
+      labels(mergeLibraryList([between], [first], { ...OPTIONS, remoteThrough: first })),
+    ).toEqual(["@first"]);
+    expect(labels(mergeLibraryList([between], [first, next], OPTIONS))).toEqual([
+      "@first",
+      "local",
+      "@next",
+    ]);
+  });
+
+  it("breaks linked sort ties by normalized title and then by entry key", () => {
+    const rows = [entry("😀", "The Ａ"), entry("first", "The 😀"), entry("Ａ", "Ａ")];
+    for (const sort of ["title", "author", "series", "length", "added", "purchased"] as const) {
+      expect(labels(mergeLibraryList([], rows, { ...OPTIONS, sort }))).toEqual([
+        "@Ａ",
+        "@😀",
+        "@first",
+      ]);
+    }
+  });
+
   it("shows only what sorts before the last work while pages remain", () => {
     const items = mergeLibraryList([alice, moby], [zen, kim, emma], {
       ...OPTIONS,
@@ -177,6 +210,36 @@ describe("mergeLibraryList", () => {
     expect(labels(items)).toEqual(["w-alice", "@emma", "@kim", "w-moby"]);
     expect(labels(mergeLibraryList([], [emma], { ...OPTIONS, complete: false }))).toEqual([]);
     expect(labels(mergeLibraryList([], [emma], OPTIONS))).toEqual(["@emma"]);
+  });
+
+  it("defers local rows after the next linked page begins", () => {
+    const items = mergeLibraryList([alice, moby, war], [emma, kim], {
+      ...OPTIONS,
+      remoteThrough: kim,
+    });
+    expect(labels(items)).toEqual(["w-alice", "@emma", "@kim"]);
+  });
+
+  it("keeps local matches beyond a linked boundary when standalone books cannot match", () => {
+    const zulu = work("w-zulu", "Zulu");
+    const attachment = entry("zulu-there", "Zulu", { yours: true }, zulu.id);
+    for (const filters of [
+      { status: "acquired" },
+      { facetApplied: true },
+      { media: "print" },
+      { place: "this" },
+      { place: "yours", status: "acquired" },
+      { place: "host:a.example", facetApplied: true },
+    ] as const) {
+      const options = { ...OPTIONS, ...filters, remoteThrough: kim, complete: false };
+      expect(showsStandaloneLinkedBooks(options)).toBe(false);
+      expect(mergeLibraryList([zulu], [kim, attachment], options)).toEqual([
+        { kind: "work", work: zulu, elsewhere: [attachment] },
+      ]);
+    }
+    for (const media of ["audio", "ebook", "all"] as const) {
+      expect(showsStandaloneLinkedBooks({ ...OPTIONS, media })).toBe(true);
+    }
   });
 
   it("gives a book its own row when its work is not shown", () => {
@@ -195,6 +258,21 @@ describe("mergeLibraryList", () => {
     expect(labels(byLength)).toEqual(["w-1", "@long", "w-2", "@emma"]);
   });
 
+  it("uses candidate holdings to place local hits independently of matching linked results", () => {
+    const first = work("top", "Needle first by relevance");
+    const second = work("next", "Another needle");
+    const a = entry("a", "Translated title", { yours: true }, first.id);
+    const b = entry("b", "Older title", { owner_origin: "https://b.example" }, second.id);
+    const onlyLinked = entry("remote", "A needle", { yours: true });
+    const other = { ...OPTIONS, q: "needle", place: "other" } as const;
+    const merge = (options: LibraryMergeOptions) =>
+      mergeLibraryList([first, second], [onlyLinked], options, [a, b]);
+    expect(labels(merge(other))).toEqual(["top", "next", "@remote"]);
+    expect(labels(merge({ ...other, place: "yours" }))).toEqual(["top", "@remote"]);
+    expect(labels(merge({ ...other, place: "host:b.example" }))).toEqual(["next"]);
+    expect(labels(merge({ ...other, complete: false }))).toEqual(["top", "next"]);
+  });
+
   it("follows this library's matches under a search", () => {
     const q = { ...OPTIONS, q: "author:austen" };
     expect(labels(mergeLibraryList([war], [kim, emma], q))).toEqual(["w-war", "@emma"]);
@@ -202,6 +280,15 @@ describe("mergeLibraryList", () => {
     expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, q: "k" }))).toEqual(["@kim"]);
     expect(labels(mergeLibraryList([], [kim], { ...OPTIONS, q: "asin:p-kim" }))).toEqual(["@kim"]);
   });
+
+  it.each(["constructor", "__proto__"])(
+    "treats the unknown field %s as literal search text",
+    (field) => {
+      const needle = `${field}:space`;
+      const books = [entry("literal", needle), entry("suffix", "space")];
+      expect(labels(mergeLibraryList([], books, { ...OPTIONS, q: needle }))).toEqual(["@literal"]);
+    },
+  );
 
   it("applies the filters a remote book can answer", () => {
     expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, status: "queued" }))).toEqual([]);

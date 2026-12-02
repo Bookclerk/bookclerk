@@ -25,7 +25,7 @@
 //! without joining the model. A person's own tags and progress filter
 //! through `user_work_tags` and `user_title_state` instead.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bookclerk_resolve::{MediaKind, WorkKind};
 use chrono::Utc;
@@ -118,6 +118,118 @@ pub enum WorkSort {
     Purchased,
     /// Longest runtime first; works with no known runtime last.
     Length,
+}
+
+/// Most retained revisions a conditional Library read can reconcile.
+const BROWSE_REVISION_WINDOW: i64 = 128;
+
+/// Most distinct changed works a conditional Library read can patch.
+const BROWSE_CHANGE_LIMIT: usize = 200;
+
+/// Bounded history shared by all refreshes on this store. Their database
+/// transactions may commit in a different order from their replies.
+#[derive(Default)]
+pub(super) struct BrowseHistory {
+    /// Greatest committed revision observed, including batches without known IDs.
+    highest: i64,
+    /// Complete changes for retained revisions. Missing entries require replacement.
+    changes: BTreeMap<i64, Vec<String>>,
+}
+
+impl BrowseHistory {
+    /// Records a committed batch, retaining at most the last window of revisions.
+    fn record(&mut self, revision: i64, changes: Option<Vec<String>>) {
+        if revision > self.highest {
+            self.highest = revision;
+            let expired = self.highest.saturating_sub(BROWSE_REVISION_WINDOW);
+            self.changes.retain(|key, _| *key > expired);
+        }
+        if revision <= self.highest.saturating_sub(BROWSE_REVISION_WINDOW) {
+            return;
+        }
+        if let Some(ids) = changes {
+            self.changes.insert(revision, ids);
+        }
+    }
+}
+
+/// The statements that advance the Library browse revision in the same
+/// batch as a write to one person's state of a work, then read it back for
+/// [`LibraryStore::record_browse_change`]. With a `probe`, the revision moves
+/// only when the probe answers a row.
+pub(crate) fn browse_bump(
+    probe: Option<bookclerk_plugin_abi::TypedDbStatement>,
+) -> [bookclerk_plugin_abi::TypedDbStatement; 2] {
+    let topic = crate::control_plane::LiveTopic::Library;
+    [
+        match probe {
+            Some(probe) => crate::control_plane::bump_if_any(topic, probe),
+            None => crate::control_plane::bump(topic),
+        },
+        crate::control_plane::read_topic_counter(topic),
+    ]
+}
+
+/// How to answer a conditional Library read for the caller's current query and scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowseRevisionDecision {
+    /// Read the current authorized page.
+    Replace,
+    /// The caller already has the current revision under the same scope.
+    Unchanged,
+    /// Candidate IDs from a complete history interval. Return a delta only if
+    /// every ID is visible under the request's current filters and pinned scope.
+    Changed(Vec<String>),
+}
+
+/// Reconciles the HTTP `since` token against the server's trusted context,
+/// current counter and retained changes. Each issued token ends with the
+/// canonical decimal encoding of a nonnegative revision. A missed or oversized
+/// interval requires a full page, even when some individual IDs are known.
+#[must_use]
+pub fn reconcile_browse_revision(
+    since: &str,
+    context: &str,
+    current: i64,
+    history: &BTreeMap<i64, Vec<String>>,
+) -> BrowseRevisionDecision {
+    use BrowseRevisionDecision::{Changed, Replace, Unchanged};
+    let Some(digits) = since
+        .strip_prefix(context)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return Replace;
+    };
+    if digits.len() > 19
+        || !digits.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return Replace;
+    }
+    let Ok(previous) = digits.parse::<i64>() else {
+        return Replace;
+    };
+    if previous > current || previous < current.saturating_sub(BROWSE_REVISION_WINDOW) {
+        return Replace;
+    }
+    if previous == current {
+        return Unchanged;
+    }
+    let mut ids = BTreeSet::new();
+    for revision in (previous + 1)..=current {
+        let Some(changes) = history.get(&revision) else {
+            return Replace;
+        };
+        ids.extend(changes);
+        if ids.len() > BROWSE_CHANGE_LIMIT {
+            return Replace;
+        }
+    }
+    if ids.is_empty() {
+        Replace
+    } else {
+        Changed(ids.into_iter().cloned().collect())
+    }
 }
 
 /// A filter value list of the page index (`library_work_facets`).
@@ -389,6 +501,16 @@ impl WorkCursor {
     }
 }
 
+/// A scoped patron’s effective ownership at the time of a conditional read.
+/// Constructed by [`LibraryStore::pin_browse_accounts`] from the same store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowseOwnerAccounts {
+    /// The patron whose holdings can bypass their scope rules.
+    owner: i64,
+    /// Unique account keys in stable order, independent of the sign-in identity.
+    keys: Vec<(String, String)>,
+}
+
 /// Filters and position of one page of library works.
 #[derive(Debug, Clone, Default)]
 pub struct WorkPageQuery {
@@ -407,6 +529,9 @@ pub struct WorkPageQuery {
     /// Only works inside this patron scope; `None` for a caller who sees
     /// the whole library.
     pub scope: Option<WorkScope>,
+    /// Exact owner account keys from [`LibraryStore::pin_browse_accounts`] when
+    /// a conditional view needs a stable snapshot of the ownership exception.
+    pub owner_accounts: Option<BrowseOwnerAccounts>,
     /// Continue after this cursor.
     pub after: Option<WorkCursor>,
     /// Most rows to return; at least 1.
@@ -888,6 +1013,87 @@ pub(crate) type WorkRowWrite = (
     Vec<(WorkFacet, String, String)>,
 );
 
+/// A row refresh transaction, including its conditional Library counter.
+/// Each counted row names the work that belongs in history if its fence succeeds.
+struct WorkRefreshBatch<'a> {
+    /// All row writes, counter maintenance and final revision read.
+    statements: Vec<bookclerk_plugin_abi::TypedDbStatement>,
+    /// Position of the conditional counter update in `statements`.
+    bump_at: usize,
+    /// Positions and IDs of the row mutations whose affected counts matter.
+    rows: Vec<(usize, &'a str)>,
+}
+
+/// Locks the row before continuing its facet writes in a later transaction.
+/// A PostgreSQL writer must retain the fence through the counter update.
+///
+/// # Arguments
+///
+/// * `work_id` - The work continued from the preceding transaction.
+/// * `refreshed_at` - The stamp of the refresh that owns the pending facets.
+fn lock_facet_continuation(
+    work_id: &str,
+    refreshed_at: &str,
+) -> bookclerk_plugin_abi::TypedDbStatement {
+    batch::exec(
+        "UPDATE library_work_rows SET refreshed_at = refreshed_at \
+         WHERE work_id = ? AND refreshed_at = ?",
+        vec![batch::text(work_id), batch::text(refreshed_at)],
+    )
+}
+
+/// Builds the commit trailer for exactly the distinct works in this batch.
+/// Updated rows carry this refresh's stamp across facet-only batches. Rows
+/// due for deletion keep it until the counter has observed them.
+///
+/// # Arguments
+///
+/// * `writes` - The works whose data statements are in the transaction.
+/// * `refreshed_at` - The stamp shared by these writes.
+///
+/// # Returns
+///
+/// The conditional bump, any marked-row deletion, and the committed counter read.
+fn work_row_trailer(
+    writes: &[&WorkRowWrite],
+    refreshed_at: &str,
+) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
+    let topic = crate::control_plane::LiveTopic::Library;
+    let predicate = |ids: &[&str]| {
+        let sql = format!(
+            "refreshed_at = ? AND work_id IN ({})",
+            vec!["?"; ids.len()].join(", ")
+        );
+        let mut params = vec![batch::text(refreshed_at)];
+        params.extend(ids.iter().map(|id| batch::text(id)));
+        (sql, params)
+    };
+    let ids: Vec<_> = writes.iter().map(|(id, _, _)| id.as_str()).collect();
+    let (sql, params) = predicate(&ids);
+    let mut trailer = vec![crate::control_plane::bump_if_any(
+        topic,
+        batch::query(
+            &format!("SELECT 1 FROM library_work_rows WHERE {sql}"),
+            params,
+            1,
+        ),
+    )];
+    let removed: Vec<_> = writes
+        .iter()
+        .filter(|(_, row, _)| row.is_none())
+        .map(|(id, _, _)| id.as_str())
+        .collect();
+    if !removed.is_empty() {
+        let (sql, params) = predicate(&removed);
+        trailer.push(batch::exec(
+            &format!("DELETE FROM library_work_rows WHERE {sql}"),
+            params,
+        ));
+    }
+    trailer.push(crate::control_plane::read_topic_counter(topic));
+    trailer
+}
+
 /// Separates the series name from the position in a series sort key; below
 /// every printable character, so "Dune" sorts before "Dune Chronicles".
 const SERIES_KEY_SEPARATOR: char = '\u{1}';
@@ -903,7 +1109,7 @@ const SERIES_KEY_SEPARATOR: char = '\u{1}';
 /// # Arguments
 ///
 /// * `series` - The work's first series name and its position there.
-fn series_sort_key(series: Option<&(String, Option<String>)>) -> String {
+pub(crate) fn series_sort_key(series: Option<&(String, Option<String>)>) -> String {
     let Some((name, position)) = series else {
         return "1".to_string();
     };
@@ -1235,12 +1441,124 @@ impl LibraryStore {
             };
             writes.push((work_id, row, facets));
         }
-        let changed = self.write_work_rows(&writes, &refreshed_at).await?;
-        if changed > 0 {
-            self.bump_live_topic(crate::control_plane::LiveTopic::Library)
-                .await?;
+        self.write_work_rows(&writes, &refreshed_at).await
+    }
+
+    /// Reads the durable revision of the library topic for a conditional browse request.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database read error.
+    pub async fn browse_revision(&self) -> Result<i64> {
+        self.topic_counter(crate::control_plane::LiveTopic::Library)
+            .await
+    }
+
+    /// Captures the ownership exception for conditional browsing in one indexed
+    /// read. Page selection and the revision token use these same account keys,
+    /// even when granting and revoking a link overlaps the page read.
+    ///
+    /// Returns false when the bounded read cannot prove it saw every link.
+    /// The caller then serves a fresh page with the live ownership join.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error if the ownership query fails.
+    pub async fn pin_browse_accounts(&self, query: &mut WorkPageQuery) -> Result<bool> {
+        use account_links::Column as Link;
+
+        query.owner_accounts = None;
+        let Some(owner) = query.scope.as_ref().and_then(|scope| scope.owner) else {
+            return Ok(true);
+        };
+        let identities = Query::select()
+            .column(portal_identities::Column::Id)
+            .from(portal_identities::Entity)
+            .and_where(portal_identities::Column::UserId.eq(owner))
+            .to_owned();
+        // Each account pins two bound values. Leave room for filters, the
+        // continuation key and the limit; request one extra link to detect overflow.
+        let max_accounts = self.max_binds.saturating_sub(24).div_euclid(2).min(32);
+        let probe = self.result_row_cap().min(u64::from(max_accounts) + 1);
+        let links = match account_links::Entity::find()
+            .filter(Link::IdentityId.in_subquery(identities))
+            .order_by_asc(Link::IdentityId)
+            .order_by_asc(Link::PluginKey)
+            .order_by_asc(Link::AccountId)
+            .limit(probe)
+            .all(self.db())
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                let err = LibraryError::from_db_err(err);
+                if err.limit().is_some() {
+                    return Ok(false);
+                }
+                return Err(err);
+            }
+        };
+        if links.len() as u64 >= probe {
+            return Ok(false);
         }
-        Ok(changed)
+        let mut accounts: Vec<_> = links
+            .into_iter()
+            .map(|link| (link.plugin_key, link.account_id))
+            .collect();
+        accounts.sort_unstable();
+        query.owner_accounts = Some(BrowseOwnerAccounts {
+            owner,
+            keys: accounts,
+        });
+        Ok(true)
+    }
+
+    /// Records a batch that changed one person's state of `work_id` (a
+    /// finish, rating or tag that Library filters read) in the browse
+    /// history, when the batch's [`browse_bump`] advanced the revision.
+    ///
+    /// # Arguments
+    ///
+    /// * `reply` - The committed batch's reply.
+    /// * `bump_index` - Where the first statement of [`browse_bump`] sits
+    ///   in the batch.
+    /// * `work_id` - The work whose state changed.
+    pub(crate) fn record_browse_change(
+        &self,
+        reply: &bookclerk_plugin_abi::ExecuteReply,
+        bump_index: usize,
+        work_id: &str,
+    ) {
+        if crate::control_plane::batch::rows_affected(reply, bump_index) == 0 {
+            return;
+        }
+        let Some(bookclerk_plugin_abi::DbValue::Int64(revision)) =
+            crate::control_plane::batch::rows(reply, bump_index + 1)
+                .first()
+                .and_then(|row| row.values.first())
+        else {
+            return;
+        };
+        self.browse_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record(*revision, Some(vec![work_id.to_owned()]));
+    }
+
+    /// Reconciles a conditional read with the changes observed by this process.
+    /// The caller must still check each changed work against the request's scope.
+    #[must_use]
+    pub fn browse_revision_decision(
+        &self,
+        since: &str,
+        context: &str,
+        current: i64,
+    ) -> BrowseRevisionDecision {
+        let history = self
+            .browse_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        reconcile_browse_revision(since, context, current, &history.changes)
     }
 
     /// Writes (or, for a work that is gone, deletes) each work's row and its
@@ -1261,19 +1579,107 @@ impl LibraryStore {
     /// # Returns
     ///
     /// How many rows were written or deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a write cannot fit the adapter's limits, a batch
+    /// fails, or its reply lacks the committed counter.
     async fn write_work_rows(&self, writes: &[WorkRowWrite], refreshed_at: &str) -> Result<u64> {
-        // Holds while the row carries this refresh's stamp.
+        let mut remaining = writes;
+        let mut batches = Vec::new();
+        while !remaining.is_empty() {
+            let mut width = self.lookup_chunk().min(remaining.len());
+            // The trailer must fit both the adapter's bind limit and its byte
+            // budget, including the data that must share this transaction.
+            loop {
+                match self.plan_work_refresh(&remaining[..width], refreshed_at) {
+                    Ok(planned) => {
+                        batches.extend(planned);
+                        break;
+                    }
+                    Err(_) if width > 1 => width /= 2,
+                    Err(err) => return Err(err),
+                }
+            }
+            remaining = &remaining[width..];
+        }
+        let complete = batches.len() == 1 && writes.len() <= BROWSE_CHANGE_LIMIT;
+        let mut changed = 0;
+        for batch in batches {
+            let operation_id = format!("library-index-{}", Uuid::new_v4());
+            let reply = self
+                .execute_host_batch(batch::request(&operation_id, batch.statements))
+                .await?;
+            if batch::rows_affected(&reply, batch.bump_at) == 0 {
+                continue;
+            }
+            let mut ids = complete.then(Vec::new);
+            for (position, work_id) in batch.rows {
+                if batch::rows_affected(&reply, position) > 0 {
+                    changed += 1;
+                    if let Some(ids) = &mut ids {
+                        ids.push(work_id.to_owned());
+                    }
+                }
+            }
+            let revision = crate::control_plane::committed_topic_counter(&reply)?;
+            self.browse_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record(revision, ids);
+        }
+        Ok(changed)
+    }
+
+    /// Packs contiguous works into adapter-sized transactions, reserving room
+    /// for their indexed counter probes and for the lock on a split work.
+    ///
+    /// # Arguments
+    ///
+    /// * `writes` - The slice of work rows and facets to fit into batches.
+    /// * `refreshed_at` - The stamp guarding every write in this refresh.
+    ///
+    /// # Returns
+    ///
+    /// The transactions in commit order, with their row and counter result slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a trailer or an indivisible row exceeds the
+    /// adapter's bind, statement, or request limit.
+    fn plan_work_refresh<'a>(
+        &self,
+        writes: &'a [WorkRowWrite],
+        refreshed_at: &str,
+    ) -> Result<Vec<WorkRefreshBatch<'a>>> {
         const FENCE: &str =
             "EXISTS (SELECT 1 FROM library_work_rows WHERE work_id = ? AND refreshed_at = ?)";
-        let mut plan =
-            CountedBatches::new(WriteBatches::new(self.db_capabilities(), "library index"));
-        for (work_id, row, facets) in writes {
+        let mut batches = WriteBatches::new(self.db_capabilities(), "library index");
+        let all: Vec<_> = writes.iter().collect();
+        for statement in work_row_trailer(&all, refreshed_at) {
+            self.db_capabilities()
+                .admit_statement(&statement.sql, &statement.parameters)
+                .map_err(LibraryError::from_abi_err)?;
+            batches.reserve_statement(&statement)?;
+        }
+        if let Some(longest) = writes.iter().max_by_key(|(id, _, _)| id.len()) {
+            batches.reserve_statement(&lock_facet_continuation(&longest.0, refreshed_at))?;
+        }
+        let mut plan = CountedBatches::new(batches);
+        // One reference per data statement, including a split work's facets.
+        let mut owners = Vec::new();
+        for write @ (work_id, row, facets) in writes {
+            let mut push_group = |group: Vec<_>, count| {
+                owners.extend(std::iter::repeat_n(write, group.len()));
+                plan.push_group(group, count)
+            };
             let Some(row) = row else {
-                // The work is gone; its values went with it.
-                plan.push_group(
+                // Lock and stamp the doomed row first. The trailer observes an
+                // accepted delete before removing it in this same transaction.
+                push_group(
                     vec![batch::exec(
-                        "DELETE FROM library_work_rows WHERE work_id = ? AND refreshed_at <= ?",
-                        vec![batch::text(work_id), batch::text(refreshed_at)],
+                        "UPDATE library_work_rows SET refreshed_at = ? WHERE work_id = ? AND refreshed_at <= ?",
+                        vec![batch::text(refreshed_at), batch::text(work_id), batch::text(refreshed_at)],
                     )],
                     0,
                 )?;
@@ -1308,7 +1714,7 @@ impl LibraryStore {
             update.push(batch::text(&row.work_id));
             update.push(batch::text(refreshed_at));
             // The row's `UPDATE` (the group's second statement) counts it.
-            plan.push_group(
+            push_group(
                 vec![
                     batch::exec(
                         "INSERT OR IGNORE INTO library_work_rows (\
@@ -1342,6 +1748,7 @@ impl LibraryStore {
                 1,
             )?;
             for (facet, key, value) in facets {
+                owners.push(write);
                 plan.push(batch::exec(
                     &format!(
                         "INSERT OR IGNORE INTO library_work_facets (work_id, facet, key, value) \
@@ -1359,23 +1766,38 @@ impl LibraryStore {
             }
             // Batches run in order, so this lands after every facet above;
             // until it does, scoped patrons don't see the work.
+            owners.push(write);
             plan.push(batch::exec(
                 "UPDATE library_work_rows SET facets_ready = 1 \
                  WHERE work_id = ? AND refreshed_at = ?",
                 vec![batch::text(work_id), batch::text(refreshed_at)],
             ))?;
         }
-        let mut changed = 0;
-        for (statements, counted) in plan.finish() {
-            let operation_id = format!("library-index-{}", Uuid::new_v4());
-            let reply = self
-                .execute_host_batch(batch::request(&operation_id, statements))
-                .await?;
-            for index in counted {
-                changed += batch::rows_affected(&reply, index).min(1);
+        let mut planned = Vec::new();
+        let mut owners = owners.as_slice();
+        let mut previous: Option<&WorkRowWrite> = None;
+        for (mut statements, counted) in plan.finish() {
+            let (these, rest) = owners.split_at(statements.len());
+            owners = rest;
+            let mut distinct = these.to_vec();
+            distinct.dedup_by(|a, b| a.0 == b.0);
+            let continuation = previous.is_some_and(|last| last.0 == these[0].0);
+            if continuation {
+                statements.insert(0, lock_facet_continuation(&these[0].0, refreshed_at));
             }
+            previous = these.last().copied();
+            let bump_at = statements.len();
+            statements.extend(work_row_trailer(&distinct, refreshed_at));
+            planned.push(WorkRefreshBatch {
+                statements,
+                bump_at,
+                rows: counted
+                    .into_iter()
+                    .map(|index| (index + usize::from(continuation), these[index].0.as_str()))
+                    .collect(),
+            });
         }
-        Ok(changed)
+        Ok(planned)
     }
 
     /// Refreshes one page of the rebuild: the works with an id after
@@ -1825,7 +2247,7 @@ impl LibraryStore {
         let held = || {
             let mut held = Condition::all().add(library_work_rows::Column::HoldingCount.gt(0));
             if let Some(scope) = scope {
-                held = held.add(scope_condition(scope));
+                held = held.add(scope_condition(scope, None));
             }
             Query::select()
                 .column(library_work_rows::Column::WorkId)
@@ -2153,14 +2575,14 @@ pub(super) fn filtered_rows(query: &WorkPageQuery) -> sea_orm::Select<library_wo
         select = select.filter(filter_condition(filter));
     }
     if let Some(scope) = &query.scope {
-        select = select.filter(scope_condition(scope));
+        select = select.filter(scope_condition(scope, query.owner_accounts.as_ref()));
     }
     select
 }
 
 /// The condition a [`WorkScope`] puts on `library_work_rows`; empty (no
 /// restriction) when the scope hides nothing.
-fn scope_condition(scope: &WorkScope) -> Condition {
+fn scope_condition(scope: &WorkScope, accounts: Option<&BrowseOwnerAccounts>) -> Condition {
     use library_work_rows::Column as C;
     if scope.sees_everything() {
         return Condition::all();
@@ -2177,12 +2599,30 @@ fn scope_condition(scope: &WorkScope) -> Condition {
         permitted =
             permitted.add(C::WorkId.not_in_subquery(scope_works_subquery(&key_set, SCOPE_EXCLUDE)));
     }
-    match scope.owner {
-        None => permitted,
-        Some(user_id) => Condition::any()
-            .add(permitted)
-            .add(C::WorkId.in_subquery(owner_works_subquery(user_id))),
-    }
+    let Some(owner) = scope.owner else {
+        return permitted;
+    };
+    let owned = match accounts
+        .filter(|snapshot| snapshot.owner == owner)
+        .map(|snapshot| snapshot.keys.as_slice())
+    {
+        None => owner_works_subquery(owner),
+        Some([]) => return permitted,
+        Some(accounts) => {
+            let mut held = Condition::any();
+            for (plugin, account) in accounts {
+                held = held.add(
+                    Condition::all()
+                        .add(holdings::Column::PluginKey.eq(plugin))
+                        .add(holdings::Column::AccountId.eq(account)),
+                );
+            }
+            held_works_subquery(held)
+        }
+    };
+    Condition::any()
+        .add(permitted)
+        .add(C::WorkId.in_subquery(owned))
 }
 
 /// The works with any of a stored scope's values of one effect: the facet
@@ -2380,6 +2820,40 @@ fn held_works_subquery(holding: Condition) -> sea_orm::sea_query::SelectStatemen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_refresh_replies_respect_the_highest_committed_revision() {
+        let mut history = BrowseHistory::default();
+        let changes = || Some(vec!["work".to_owned()]);
+        history.record(1, changes());
+        // Even a split refresh, which supplies no usable delta, advances the window.
+        let latest = BROWSE_REVISION_WINDOW + 2;
+        history.record(latest, None);
+        assert!(history.changes.is_empty());
+        for late in (1..latest).rev() {
+            history.record(late, changes());
+        }
+        assert_eq!(
+            history.changes.first_key_value().map(|(key, _)| *key),
+            Some(3)
+        );
+        assert_eq!(
+            history.changes.len(),
+            usize::try_from(BROWSE_REVISION_WINDOW - 1).unwrap()
+        );
+        assert_eq!(
+            reconcile_browse_revision("scope.2", "scope", latest - 1, &history.changes),
+            BrowseRevisionDecision::Changed(vec!["work".into()])
+        );
+        assert_eq!(
+            reconcile_browse_revision("scope.1", "scope", latest - 1, &history.changes),
+            BrowseRevisionDecision::Replace
+        );
+        assert_eq!(
+            reconcile_browse_revision("scope.2", "scope", latest, &history.changes),
+            BrowseRevisionDecision::Replace
+        );
+    }
 
     /// Genre text is split the way stores list it: a `;` list keeps a
     /// category's own comma, a plain comma list splits on commas, and `&`
@@ -2877,3 +3351,6 @@ mod tests {
 #[cfg(test)]
 #[path = "library_index_tests.rs"]
 mod store_tests;
+
+#[cfg(test)]
+pub(crate) use store_tests::verify_postgres_facet_continuation;

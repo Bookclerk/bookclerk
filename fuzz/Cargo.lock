@@ -604,6 +604,7 @@ dependencies = [
  "http",
  "httparse",
  "libfuzzer-sys",
+ "regex",
  "rquickjs",
  "rusqlite",
  "sea-orm",

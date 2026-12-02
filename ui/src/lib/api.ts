@@ -225,6 +225,10 @@ export interface WorkSummary {
 
 /** A page of works and the cursor of the next one. */
 export interface WorksPage {
+  /** Opaque revision for the same authorized browse query. */
+  revision?: string;
+  /** Empty when a conditional read covers the complete unchanged interval. */
+  changed_ids?: string[];
   /** The page's works. */
   works: WorkSummary[];
   /** Pass as `cursor` for the next page; absent on the last. */
@@ -4130,6 +4134,8 @@ export type WorkSearchMode = "words" | "meaning";
 
 /** Filters and paging for {@link fetchWorks}. */
 export interface WorksQuery {
+  /** Ask for a revision or condition the read on a prior one. */
+  since?: string;
   /** Search text; matches come best first and `sort` is ignored. */
   q?: string;
   /** How `q` is matched; `words` when omitted. Only sent with `q`. */
@@ -4174,6 +4180,7 @@ export async function fetchWorks(query: WorksQuery): Promise<WorksPage> {
     sp.set("value", query.value ?? "");
   }
   if (query.cursor) sp.set("cursor", query.cursor);
+  if (query.since !== undefined) sp.set("since", query.since);
   sp.set("limit", String(query.limit ?? 40));
   const res = await fetchRetryingBusy(`/api/library/works?${sp}`, {
     credentials: "include",

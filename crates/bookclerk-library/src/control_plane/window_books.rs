@@ -39,6 +39,7 @@ use bookclerk_node_proto::{
     LookupWork, WindowCopy, WindowCursor, WindowEdition, WindowWork, MAX_FRAME_BYTES,
     MAX_LOOKUP_EDITIONS, MAX_PROBE_BITRATE_KBPS, MAX_WINDOW_WORKS,
 };
+use bookclerk_plugin_abi::TypedDbStatement;
 use chrono::Utc;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
@@ -49,8 +50,9 @@ use super::catalog_lookup::{
     result_page, run_batches, stamp, title_edition, trusted_branches, work_for_question,
     works_of_editions, BRANCH_LISTING_PREFIX, BRANCH_LISTING_TTL, PAGED_FIXED_BINDS,
 };
-use super::clerk_links::list_clerk_links;
-use super::library_links::list_library_links;
+use super::clerk_links::{list_clerk_links, ClerkLink};
+use super::library_links::{list_library_links, LibraryLink};
+use crate::column_read::SelectColumnExt;
 use crate::entities::{
     account_links, edition_acquisitions, edition_files, holdings, nodes, portal_identities,
     store_listings, window_book_parts, window_books,
@@ -59,6 +61,7 @@ use crate::error::{LibraryError, Result};
 use crate::models::AcquireStatus;
 use crate::store::holdings::find_holdings;
 use crate::store::library_index::{UnheldItem, WorkScope};
+use crate::store::write_batches::{CountedBatches, WriteBatches};
 use crate::store::{AcquireTitle, FileRole, LibraryStore};
 
 /// Most holdings one [`window_books_page`] reads.
@@ -1013,10 +1016,82 @@ pub async fn record_window_page(
     seen_at: &str,
     works: &[WindowWork],
 ) -> Result<usize> {
-    let mut earlier = earlier_in_read(store, parent_library_id, seen_at, works).await?;
-    let width = super::artifacts::chunk_bytes(store.db_capabilities());
-    let mut groups = Vec::new();
-    let mut stored = 0;
+    let plan = prepare_window_page(store, parent_library_id, seen_at, works).await?;
+    run_batches(store, "window book pieces", plan.pieces).await?;
+    publish_window_rows(store, plan.rows).await?;
+    Ok(works.iter().map(|work| work.editions.len()).sum())
+}
+
+/// Filter for the exact linked edition whose header the reader observed.
+const WINDOW_EDITION_FILTER: &str =
+    "parent_library_id = ? AND store = ? AND marketplace = ? AND product_id = ?";
+
+/// A fresh version can be published once every numbered piece is present.
+const ALL_WINDOW_PIECES_STAGED: &str =
+    "(SELECT COUNT(*) FROM window_book_parts WHERE parent_library_id = ? AND version = ?) = ?";
+
+/// Pieces can span requests; each edition publication and its conditional
+/// revision bump must fit in a single bounded request.
+struct WindowWrites {
+    /// Immutable pieces under fresh versions, still invisible to readers.
+    pieces: Vec<TypedDbStatement>,
+    /// Bounded header writes for this linked library.
+    rows: WindowPublications,
+}
+
+/// Publication batches and their shared lock on this library's staged versions.
+struct WindowPublications {
+    /// Acquired before the completeness check in batches publishing a new version.
+    slot: TypedDbStatement,
+    /// Counted positions are header writes. Any remaining statements announce them.
+    batches: CountedBatches,
+}
+
+/// Takes one transactional row lock per linked library. The upsert also
+/// creates the slot for a library that has never staged any inventory.
+/// Both a publisher and a sweep acquire it in their own first statement:
+/// subsequent reads see the winner's commit under PostgreSQL READ COMMITTED.
+fn window_pieces_lock(parent: &str) -> TypedDbStatement {
+    exec(
+        "INSERT INTO bookclerk_slots (slot_key, bump) VALUES (?, 0) \
+         ON CONFLICT (slot_key) DO UPDATE SET bump = 0",
+        vec![text(&format!("window-book-pieces:{parent}"))],
+    )
+}
+
+/// Published header and its decoded pieces. Missing or invalid pieces are
+/// repaired as a new publication, even when the edition key already exists.
+struct PublishedEdition {
+    /// Compared on both version and read stamp when the page is committed.
+    row: window_books::Model,
+    /// Visible payload decoded with the same defaults as the window reader.
+    book: Option<StoredBook>,
+}
+
+/// An edition's final placement and payload after merging this page's repeats.
+struct PageEdition {
+    /// Normalized work key supplied by the linked library.
+    work_ref: String,
+    /// This library's unique match for the linked work, if one exists.
+    local: Option<String>,
+    /// Metadata, ownership, identifiers and copy shown in the linked view.
+    book: StoredBook,
+}
+
+/// Plans this page against only the editions it names. Repeat occurrences
+/// retain earlier formats, copies and ownership within the same stamped read.
+///
+/// # Errors
+///
+/// Returns a lookup, serialization, or adapter request-size error.
+async fn prepare_window_page(
+    store: &LibraryStore,
+    parent: &str,
+    seen_at: &str,
+    works: &[WindowWork],
+) -> Result<WindowWrites> {
+    let published = published_editions(store, parent, seen_at, works).await?;
+    let mut page = BTreeMap::<BookKey, PageEdition>::new();
     for work in works {
         let strong: Vec<LookupIdentifier> = work
             .identifiers
@@ -1037,144 +1112,188 @@ pub async fn record_window_page(
             .await?
         };
         for listed in &work.editions {
-            let edition = &listed.edition;
+            let mut edition = listed.edition.clone();
             let key = (
                 edition.store.clone(),
                 edition.marketplace.clone(),
                 edition.product_id.clone(),
             );
-            let merged;
-            let mut yours = listed.yours;
-            // Every page of a read states the same copy of an edition;
-            // one that states none keeps what an earlier page said.
-            let copy = listed
-                .copy
-                .clone()
-                .or_else(|| earlier.get(&key).and_then(|before| before.copy.clone()));
-            let edition = match earlier.get(&key) {
-                Some(before) => {
-                    let mut richer = edition.clone();
-                    richer.formats = before
-                        .formats
-                        .iter()
-                        .chain(&edition.formats)
-                        .copied()
-                        .collect::<BTreeSet<_>>()
-                        .into_iter()
-                        .collect();
-                    yours |= before.yours;
-                    // Held on a store account on any page of the read wins
-                    // over only listed by a branch.
-                    if before.availability == Availability::Owned {
-                        richer.availability = Availability::Owned;
-                    }
-                    merged = richer;
-                    &merged
+            let previous = page.get(&key).map(|pending| &pending.book).or_else(|| {
+                let known = published.get(&key)?;
+                if known.row.seen_at == seen_at {
+                    known.book.as_ref()
+                } else {
+                    None
                 }
-                None => edition,
-            };
-            // A later occurrence of the same edition on this very page
-            // (under another work) merges with this one as with an
-            // earlier page's.
-            earlier.insert(
+            });
+            let mut yours = listed.yours;
+            let mut copy = listed.copy.clone();
+            if let Some(before) = previous {
+                edition.formats = before
+                    .edition
+                    .formats
+                    .iter()
+                    .chain(&edition.formats)
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                yours |= before.yours;
+                if before.edition.availability == Availability::Owned {
+                    edition.availability = Availability::Owned;
+                }
+                copy = copy.or_else(|| before.copy.clone());
+            }
+            page.insert(
                 key,
-                Earlier {
-                    formats: edition.formats.clone(),
-                    yours,
-                    copy: copy.clone(),
-                    availability: edition.availability,
+                PageEdition {
+                    work_ref: grouping_key(&work.work).to_owned(),
+                    local: local.clone(),
+                    book: StoredBook {
+                        identifiers: work.identifiers.clone(),
+                        edition,
+                        yours,
+                        copy,
+                    },
                 },
             );
-            let json = serde_json::to_string(&StoredBook {
-                identifiers: work.identifiers.clone(),
-                edition: edition.clone(),
-                yours,
-                copy,
-            })
-            .map_err(|err| LibraryError::Invalid(err.to_string()))?;
-            // The pieces go in first under a new version, then the row
-            // names that version: statements commit in order, so a row
-            // never names a version whose pieces are not all in, and a
-            // write cut short leaves the row on its previous version.
-            let version = uuid::Uuid::new_v4().simple().to_string();
-            for (seq, body) in (0_i64..).zip(cut(&json, width)) {
-                groups.push(vec![exec(
-                    "INSERT INTO window_book_parts (parent_library_id, store, marketplace, \
-                     product_id, version, seq, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    vec![
-                        text(parent_library_id),
-                        text(&edition.store),
-                        text(&edition.marketplace),
-                        text(&edition.product_id),
-                        text(&version),
-                        int(seq),
-                        text(body),
-                    ],
-                )]);
-            }
-            groups.push(vec![
-                exec(
-                    "UPDATE window_books SET work_ref = ?, local_work_id = ?, \
-                     parts_version = ?, seen_at = ? WHERE parent_library_id = ? AND store = ? \
-                     AND marketplace = ? AND product_id = ?",
-                    vec![
-                        text(grouping_key(&work.work)),
-                        text_opt(local.as_deref()),
-                        text(&version),
-                        text(seen_at),
-                        text(parent_library_id),
-                        text(&edition.store),
-                        text(&edition.marketplace),
-                        text(&edition.product_id),
-                    ],
-                ),
-                exec(
-                    "INSERT OR IGNORE INTO window_books (parent_library_id, store, \
-                     marketplace, product_id, work_ref, local_work_id, parts_version, \
-                     seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    vec![
-                        text(parent_library_id),
-                        text(&edition.store),
-                        text(&edition.marketplace),
-                        text(&edition.product_id),
-                        text(grouping_key(&work.work)),
-                        text_opt(local.as_deref()),
-                        text(&version),
-                        text(seen_at),
-                    ],
-                ),
-            ]);
-            stored += 1;
         }
     }
-    run_groups(store, groups).await?;
-    Ok(stored)
+    let slot = window_pieces_lock(parent);
+    let mut batches = WriteBatches::new(store.db_capabilities(), "window book");
+    batches.reserve_statement(&slot)?;
+    let mut plan = WindowWrites {
+        pieces: Vec::new(),
+        rows: WindowPublications {
+            slot,
+            batches: CountedBatches::new(batches),
+        },
+    };
+    let width = super::artifacts::chunk_bytes(store.db_capabilities());
+    for (key, edition) in page {
+        let prior = published.get(&key);
+        let key_params = || vec![text(parent), text(&key.0), text(&key.1), text(&key.2)];
+        let json = serde_json::to_string(&edition.book)
+            .map_err(|err| LibraryError::Invalid(err.to_string()))?;
+        let fingerprint = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(json.as_bytes()));
+        if let Some(prior) = prior.filter(|p| {
+            let same_payload = match &p.book {
+                Some(book) => book == &edition.book,
+                None => {
+                    p.row.seen_at != seen_at
+                        && p.row
+                            .parts_version
+                            .split_once(':')
+                            .is_some_and(|(digest, _)| digest == fingerprint)
+                }
+            };
+            same_payload
+                && p.row.work_ref == edition.work_ref
+                && p.row.local_work_id == edition.local
+        }) {
+            if prior.row.seen_at == seen_at {
+                continue;
+            }
+            let mut params = vec![text(seen_at)];
+            params.extend(key_params());
+            params.extend([text(&prior.row.parts_version), text(&prior.row.seen_at)]);
+            plan.rows.batches.push_group(vec![exec(
+                &format!("UPDATE window_books SET seen_at = ? WHERE {WINDOW_EDITION_FILTER} AND parts_version = ? AND seen_at = ?"),
+                params,
+            )], 0)?;
+            continue;
+        }
+        // The digest recognizes unchanged payloads on the next read. The nonce is
+        // an unambiguous receipt even when two writers publish identical bytes.
+        let version = format!("{fingerprint}:{}", uuid::Uuid::new_v4().simple());
+        let mut count = 0;
+        for (seq, body) in (0_i64..).zip(cut(&json, width)) {
+            let mut params = key_params();
+            params.extend([text(&version), int(seq), text(body)]);
+            plan.pieces.push(exec(
+                "INSERT INTO window_book_parts (parent_library_id, store, marketplace, product_id, version, seq, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                params,
+            ));
+            count = seq + 1;
+        }
+        // A sweep can reclaim our staging pieces between batches. Publish a
+        // complete fresh version and only against the header we actually read.
+        let fields = [
+            text(&edition.work_ref),
+            text_opt(edition.local.as_deref()),
+            text(&version),
+            text(seen_at),
+        ];
+        let complete = [text(parent), text(&version), int(count)];
+        let write = if let Some(prior) = prior {
+            let mut params = fields.to_vec();
+            params.extend(key_params());
+            params.extend([text(&prior.row.parts_version), text(&prior.row.seen_at)]);
+            params.extend(complete);
+            exec(&format!(
+                "UPDATE window_books SET work_ref = ?, local_work_id = ?, parts_version = ?, seen_at = ? \
+                 WHERE {WINDOW_EDITION_FILTER} AND parts_version = ? AND seen_at = ? AND {ALL_WINDOW_PIECES_STAGED}"), params)
+        } else {
+            let mut params = key_params();
+            params.extend(fields);
+            params.extend(complete);
+            exec(&format!(
+                "INSERT OR IGNORE INTO window_books (parent_library_id, store, marketplace, product_id, \
+                 work_ref, local_work_id, parts_version, seen_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE {ALL_WINDOW_PIECES_STAGED}"), params)
+        };
+        let mut receipt = key_params();
+        receipt.push(text(&version));
+        let bump = super::bump_if_any(
+            super::LiveTopic::Libraries,
+            super::batch::query(
+                &format!("SELECT 1 FROM window_books WHERE {WINDOW_EDITION_FILTER} AND parts_version = ?"),
+                receipt,
+                1,
+            ),
+        );
+        plan.rows.batches.push_group(vec![write, bump], 0)?;
+    }
+    Ok(plan)
 }
 
-/// Runs `groups` in order as atomic batches sized to the database plugin,
-/// each group whole within one batch.
+/// Executes the sized header groups, locking every edition in the batch
+/// before its revision counter. Only a freshly installed version satisfies
+/// its bump's receipt. A rejected compare-and-set leaves the winner alone.
 ///
 /// # Errors
 ///
-/// Returns the write error, or an error when one group cannot fit a batch.
-async fn run_groups(
-    store: &LibraryStore,
-    groups: Vec<Vec<bookclerk_plugin_abi::TypedDbStatement>>,
-) -> Result<()> {
-    let mut batches =
-        crate::store::write_batches::WriteBatches::new(store.db_capabilities(), "window book");
-    let mut full = Vec::new();
-    for group in groups {
-        if let Some(batch) = batches.push_group(group)? {
-            full.push(batch);
+/// Returns a write error or a conflict if another writer replaced an observed
+/// edition or a sweep reclaimed its staging pieces.
+async fn publish_window_rows(store: &LibraryStore, rows: WindowPublications) -> Result<()> {
+    for (batch, data_positions) in rows.batches.finish() {
+        let count = data_positions.len();
+        // A bump accompanies every changed version, and no stamp-only touch.
+        let publishing = batch.len() > count;
+        let mut writes = Vec::with_capacity(batch.len() + usize::from(publishing));
+        if publishing {
+            writes.push(rows.slot.clone());
         }
-    }
-    full.extend(batches.finish());
-    for batch in full {
+        let first_header = writes.len();
+        let mut bumps = Vec::new();
+        let mut positions = data_positions.into_iter().peekable();
+        for (i, stmt) in batch.into_iter().enumerate() {
+            if positions.next_if_eq(&i).is_some() {
+                writes.push(stmt);
+            } else {
+                bumps.push(stmt);
+            }
+        }
+        writes.extend(bumps);
         let operation_id = format!("window-books-{}", uuid::Uuid::new_v4());
-        store
-            .execute_host_batch(super::batch::request(&operation_id, batch))
+        let reply = store
+            .execute_host_batch(super::batch::request(&operation_id, writes))
             .await?;
+        if (first_header..first_header + count).any(|i| super::batch::rows_affected(&reply, i) == 0)
+        {
+            return Err(LibraryError::Conflict(
+                "linked inventory changed while recording a page".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -1205,89 +1324,13 @@ async fn read_parts(
     read_paged_by(store, select, None, result_page(store).min(by_bytes)).await
 }
 
-/// Drops library `parent_library_id`'s pieces no row names (left by a
-/// newer write, a dropped row, or a write cut short).
-///
-/// # Errors
-///
-/// Returns the write error.
-async fn drop_unnamed_parts(store: &LibraryStore, parent_library_id: &str) -> Result<()> {
-    run_batches(
-        store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_book_parts WHERE parent_library_id = ? AND version NOT IN \
-             (SELECT parts_version FROM window_books WHERE parent_library_id = ?)",
-            vec![text(parent_library_id), text(parent_library_id)],
-        )],
-    )
-    .await?;
-    Ok(())
-}
-
-/// What one read already stored of an edition: its formats, whether it
-/// was the person's, and the library's copy.
-struct Earlier {
-    /// The formats stored so far in this read.
-    formats: Vec<LookupFormat>,
-    /// Whether an earlier copy in this read was the person's.
-    yours: bool,
-    /// The library's copy as an earlier page of this read stated it.
-    copy: Option<WindowCopy>,
-    /// Whether an earlier page held it on a store account there or only
-    /// a branch listed it.
-    availability: Availability,
-}
-
-/// What this same read (stamped `seen_at`) already stored for the editions
-/// of `works`, by `(store, marketplace, product id)`.
-///
-/// Two accounts can hold one edition with their books on different pages;
-/// the second copy then adds its formats to the first instead of replacing
-/// them, and the edition stays the person's when either copy is. A later
-/// complete read starts from its own stamp, so a format no longer held, or
-/// an account no longer the person's, still goes.
-async fn earlier_in_read(
+/// Reads only versions named by the headers. Removing unnamed parts cannot
+/// shift the offset of a page in this filtered set.
+async fn read_published_parts(
     store: &LibraryStore,
     parent_library_id: &str,
-    seen_at: &str,
-    works: &[WindowWork],
-) -> Result<HashMap<(String, String, String), Earlier>> {
-    let wanted: BTreeSet<(String, String, String)> = works
-        .iter()
-        .flat_map(|work| &work.editions)
-        .map(|e| &e.edition)
-        .map(|e| (e.store.clone(), e.marketplace.clone(), e.product_id.clone()))
-        .collect();
-    let products: Vec<String> = wanted
-        .iter()
-        .map(|(_, _, product)| product.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let owner = parent_library_id.to_string();
-    let stamp_now = seen_at.to_string();
-    let rows = read_chunked_all(store, &products, move |part| {
-        window_books::Entity::find()
-            .filter(window_books::Column::ParentLibraryId.eq(owner.clone()))
-            .filter(window_books::Column::SeenAt.eq(stamp_now.clone()))
-            .filter(window_books::Column::ProductId.is_in(part))
-    })
-    .await?;
-    let named: BTreeSet<PartsKey> = rows
-        .into_iter()
-        .map(|row| {
-            (
-                (row.store, row.marketplace, row.product_id),
-                row.parts_version,
-            )
-        })
-        .filter(|(key, _)| wanted.contains(key))
-        .collect();
-    if named.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let versions: Vec<String> = named.iter().map(|(_, version)| version.clone()).collect();
+    versions: &[String],
+) -> Result<Vec<window_book_parts::Model>> {
     let mut parts = Vec::new();
     // Room for the owner filter and the page's limit and offset beside the
     // versions.
@@ -1302,19 +1345,91 @@ async fn earlier_in_read(
             .await?,
         );
     }
-    Ok(join_parts(parts)
+    Ok(parts)
+}
+
+/// Drops library `parent_library_id`'s pieces no row names (left by a
+/// newer write, a dropped row, or a write cut short).
+///
+/// # Errors
+///
+/// Returns the write error.
+async fn drop_unnamed_parts(store: &LibraryStore, parent_library_id: &str) -> Result<()> {
+    // Once the slot is acquired, the new statement sees every publication
+    // that won it first. A publisher that follows the sweep checks the
+    // remaining pieces before it writes the header.
+    let operation = format!("window-sweep-{}", uuid::Uuid::new_v4());
+    store
+        .execute_host_batch(super::batch::request(
+            &operation,
+            vec![
+                window_pieces_lock(parent_library_id),
+                exec(
+                    "DELETE FROM window_book_parts WHERE parent_library_id = ? AND version NOT IN \
+             (SELECT parts_version FROM window_books WHERE parent_library_id = ?)",
+                    vec![text(parent_library_id), text(parent_library_id)],
+                ),
+            ],
+        ))
+        .await?;
+    Ok(())
+}
+
+/// Reads current headers for editions on the page. Same-read merges need their
+/// pieces, as do legacy UUID-only versions. Newer versions carry the payload's
+/// digest so the next read can compare it from the header alone.
+///
+/// # Errors
+///
+/// Returns the bounded header or piece read error.
+async fn published_editions(
+    store: &LibraryStore,
+    parent_library_id: &str,
+    seen_at: &str,
+    works: &[WindowWork],
+) -> Result<HashMap<BookKey, PublishedEdition>> {
+    let wanted: BTreeSet<(String, String, String)> = works
+        .iter()
+        .flat_map(|work| &work.editions)
+        .map(|e| &e.edition)
+        .map(|e| (e.store.clone(), e.marketplace.clone(), e.product_id.clone()))
+        .collect();
+    let products: Vec<String> = wanted
+        .iter()
+        .map(|(_, _, product)| product.clone())
+        .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter(|(key, _)| named.contains(key))
-        .map(|((key, _), book)| {
-            (
-                key,
-                Earlier {
-                    availability: book.edition.availability,
-                    formats: book.edition.formats,
-                    yours: book.yours,
-                    copy: book.copy,
-                },
-            )
+        .collect();
+    let owner = parent_library_id.to_string();
+    let rows = read_chunked_all(store, &products, move |part| {
+        window_books::Entity::find()
+            .filter(window_books::Column::ParentLibraryId.eq(owner.clone()))
+            .filter(window_books::Column::ProductId.is_in(part))
+    })
+    .await?;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let key = (
+                row.store.clone(),
+                row.marketplace.clone(),
+                row.product_id.clone(),
+            );
+            wanted.contains(&key).then_some((key, row))
+        })
+        .collect();
+    let versions: Vec<String> = rows
+        .iter()
+        .filter(|(_, row)| row.seen_at == seen_at || !row.parts_version.contains(':'))
+        .map(|(_, row)| row.parts_version.clone())
+        .collect();
+    let parts = read_published_parts(store, parent_library_id, &versions).await?;
+    let mut books = join_parts(parts);
+    Ok(rows
+        .into_iter()
+        .map(|(key, row)| {
+            let book = books.remove(&(key.clone(), row.parts_version.clone()));
+            (key, PublishedEdition { row, book })
         })
         .collect())
 }
@@ -1336,17 +1451,46 @@ pub async fn finish_window_read(
     parent_library_id: &str,
     seen_at: &str,
 ) -> Result<u64> {
-    let dropped = run_batches(
+    let dropped = delete_window_rows(
         store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_books WHERE parent_library_id = ? AND seen_at <> ?",
-            vec![text(parent_library_id), text(seen_at)],
-        )],
+        "parent_library_id = ? AND seen_at <> ?",
+        vec![text(parent_library_id), text(seen_at)],
     )
     .await?;
     drop_unnamed_parts(store, parent_library_id).await?;
     Ok(dropped)
+}
+
+/// Drops window rows and invalidates merged pages if any were selected.
+async fn delete_window_rows(
+    store: &LibraryStore,
+    predicate: &str,
+    binds: Vec<bookclerk_plugin_abi::DbValue>,
+) -> Result<u64> {
+    let topic = super::LiveTopic::Libraries;
+    let probe = super::batch::query(
+        &format!("SELECT 1 FROM window_books WHERE {predicate} LIMIT 1"),
+        binds.clone(),
+        1,
+    );
+    // A negative probe is the end of this delete. A later insert then
+    // survives with its own revision, so a cached window cannot miss it.
+    if !store.probe_finds_a_row(topic, probe).await? {
+        return Ok(0);
+    }
+    // Recording also locks the edition before bumping the counter. Keep
+    // that order in the atomic batch for every window removal.
+    let statement = exec(
+        &format!("DELETE FROM window_books WHERE {predicate}"),
+        binds,
+    );
+    let reply = store
+        .execute_host_batch(super::batch::request(
+            &format!("window-delete:{}", uuid::Uuid::new_v4()),
+            vec![statement, super::bump(topic)],
+        ))
+        .await?;
+    Ok(super::batch::rows_affected(&reply, 0))
 }
 
 /// Drops the rows a read cut short by a settings change wrote (stamped
@@ -1365,13 +1509,10 @@ pub async fn discard_window_read(
     parent_library_id: &str,
     seen_at: &str,
 ) -> Result<u64> {
-    let dropped = run_batches(
+    let dropped = delete_window_rows(
         store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_books WHERE parent_library_id = ? AND seen_at = ?",
-            vec![text(parent_library_id), text(seen_at)],
-        )],
+        "parent_library_id = ? AND seen_at = ?",
+        vec![text(parent_library_id), text(seen_at)],
     )
     .await?;
     drop_unnamed_parts(store, parent_library_id).await?;
@@ -1389,44 +1530,32 @@ pub async fn discard_window_read(
 ///
 /// Returns the write error.
 pub async fn clear_window_books(store: &LibraryStore, parent_library_id: &str) -> Result<u64> {
-    // Most calls find nothing: read first so they write nothing.
-    let any = window_books::Entity::find()
-        .filter(window_books::Column::ParentLibraryId.eq(parent_library_id))
-        .one(store.db())
-        .await
-        .map_err(LibraryError::Orm)?;
-    let any_part = window_book_parts::Entity::find()
-        .filter(window_book_parts::Column::ParentLibraryId.eq(parent_library_id))
-        .one(store.db())
-        .await
-        .map_err(LibraryError::Orm)?;
-    if any.is_none() && any_part.is_none() {
-        return Ok(0);
+    let dropped = delete_window_rows(
+        store,
+        "parent_library_id = ?",
+        vec![text(parent_library_id)],
+    )
+    .await?;
+    if dropped == 0 {
+        // Most calls have no rows or leftover pieces to clear.
+        let part = window_book_parts::Entity::find()
+            .filter(window_book_parts::Column::ParentLibraryId.eq(parent_library_id))
+            .into_column::<i64, _>(window_book_parts::Column::Seq)
+            .one(store.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        if part.is_none() {
+            return Ok(0);
+        }
     }
-    let dropped = run_batches(
-        store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_books WHERE parent_library_id = ?",
-            vec![text(parent_library_id)],
-        )],
-    )
-    .await?;
-    run_batches(
-        store,
-        "window book",
-        vec![exec(
-            "DELETE FROM window_book_parts WHERE parent_library_id = ?",
-            vec![text(parent_library_id)],
-        )],
-    )
-    .await?;
+    // A recording that committed after the delete still owns its pieces.
+    drop_unnamed_parts(store, parent_library_id).await?;
     Ok(dropped)
 }
 
 /// A window book's edition and identifiers as `window_book_parts` holds
 /// them, joined.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct StoredBook {
     /// The work's identifiers in the library.
     identifiers: Vec<LookupIdentifier>,
@@ -1502,6 +1631,247 @@ fn join_parts(mut parts: Vec<window_book_parts::Model>) -> HashMap<PartsKey, Sto
             Some((key, book))
         })
         .collect()
+}
+
+/// Merged edition groups indexed by entry key and local work for paged reads.
+pub struct WindowSnapshot {
+    /// Monotonic revision of the links and the entries read.
+    pub revision: i64,
+    /// Keysets for the Library's sort orders, populated when each is first used.
+    orders: [std::sync::OnceLock<Vec<WindowOrderKey>>; 6],
+    /// Active linked libraries and origins used to build this cached inventory.
+    origins: BTreeMap<String, String>,
+    /// Merged entries by stable identity. The entry set is fixed after
+    /// construction so every sort index describes the same books.
+    entries: BTreeMap<String, WindowEntry>,
+}
+
+/// The selected sort value, its secondary title, and the final stable identity.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+struct WindowOrderKey(
+    /// Primary order value, in ascending comparison order.
+    String,
+    /// Title key breaks ties in the selected order.
+    String,
+    /// Entry identity makes each cursor unique.
+    String,
+);
+
+impl WindowOrderKey {
+    /// Builds the same order the Library uses for a remote entry. Remote
+    /// works without a date keep their title order in either date view.
+    fn of(entry: &WindowEntry, sort: crate::WorkSort) -> Self {
+        use crate::WorkSort;
+        let first = entry.editions.first().map(|held| &held.edition.metadata);
+        let title = crate::sort_title(entry.title());
+        let value = match sort {
+            WorkSort::Title | WorkSort::Added | WorkSort::Purchased => String::new(),
+            WorkSort::Author => {
+                let first = first
+                    .and_then(|meta| meta.authors.as_deref())
+                    .unwrap_or("")
+                    .split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                first.rsplit_once(' ').map_or_else(
+                    || first.to_lowercase(),
+                    |(given, last)| format!("{last}, {given}").to_lowercase(),
+                )
+            }
+            WorkSort::Series => {
+                let series =
+                    first.and_then(|meta| Some((meta.series.clone()?, meta.series_index.clone())));
+                crate::store::library_index::series_sort_key(series.as_ref())
+            }
+            WorkSort::Length => {
+                let duration = entry
+                    .editions
+                    .iter()
+                    .filter_map(|held| held.edition.metadata.length_minutes)
+                    .max()
+                    .unwrap_or_default()
+                    .max(0);
+                format!("{:019}", i64::MAX - duration)
+            }
+        };
+        Self(value, title, entry.key.clone())
+    }
+}
+
+impl WindowSnapshot {
+    /// Indexes the merged entries of a single linked-inventory revision.
+    #[must_use]
+    pub fn from_entries(revision: i64, entries: Vec<WindowEntry>) -> Self {
+        Self {
+            revision,
+            origins: BTreeMap::new(),
+            entries: entries
+                .into_iter()
+                .map(|entry| (entry.key.clone(), entry))
+                .collect(),
+            orders: Default::default(),
+        }
+    }
+
+    /// Returns the merged entries by stable identity.
+    ///
+    /// ```compile_fail
+    /// use bookclerk_library::control_plane::WindowSnapshot;
+    /// let mut snapshot = WindowSnapshot::from_entries(0, Vec::new());
+    /// snapshot.entries.clear();
+    /// ```
+    #[must_use]
+    pub fn entries(&self) -> &BTreeMap<String, WindowEntry> {
+        &self.entries
+    }
+
+    /// Yields the exact, nonempty work ids in a comma-separated attachment selection.
+    pub fn attachment_ids(work_ids: &str) -> impl Iterator<Item = &str> {
+        work_ids.split(',').filter(|id| !id.is_empty())
+    }
+
+    /// Returns only the merged editions attached to the selected visible local works.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-input error for selections over 200 ids.
+    pub fn attachments(&self, work_ids: &str) -> Result<Vec<WindowEntry>> {
+        let ids: BTreeSet<_> = Self::attachment_ids(work_ids).collect();
+        if ids.len() > 200 {
+            return Err(LibraryError::Invalid(
+                "at most 200 work ids may be requested".into(),
+            ));
+        }
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| self.entries.get(&format!("work:{id}")).cloned())
+            .collect())
+    }
+
+    /// Returns one keyset page of matching entries in the requested Library
+    /// order. The cursor includes sort values so removing its work between
+    /// pages does not invalidate it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-input error for a malformed cursor or one issued under another sort.
+    pub fn page(
+        &self,
+        sort: crate::WorkSort,
+        after: Option<&str>,
+        limit: usize,
+        matches: impl Fn(&WindowEntry) -> bool,
+    ) -> Result<(Vec<WindowEntry>, Option<String>)> {
+        use crate::WorkSort;
+        let slot = match sort {
+            WorkSort::Title => 0,
+            WorkSort::Author => 1,
+            WorkSort::Added => 2,
+            WorkSort::Series => 3,
+            WorkSort::Purchased => 4,
+            WorkSort::Length => 5,
+        };
+        let keys = self.orders[slot].get_or_init(|| {
+            let mut keys: Vec<_> = self
+                .entries
+                .values()
+                .map(|entry| WindowOrderKey::of(entry, sort))
+                .collect();
+            keys.sort_unstable();
+            keys
+        });
+        let mut start = 0;
+        if let Some(token) = after {
+            let (previous, key): (WorkSort, WindowOrderKey) = serde_json::from_str(token)
+                .map_err(|_| LibraryError::Invalid("invalid linked works cursor".into()))?;
+            if previous != sort {
+                return Err(LibraryError::Invalid("linked works sort changed".into()));
+            }
+            start = keys.partition_point(|k| k <= &key);
+        }
+        let limit = limit.clamp(1, 200);
+        let mut entries = Vec::new();
+        let mut last = None;
+        for key in &keys[start..] {
+            let Some(entry) = self.entries.get(&key.2).filter(|entry| matches(entry)) else {
+                continue;
+            };
+            if entries.len() == limit {
+                let token = serde_json::to_string(&(sort, last))
+                    .map_err(|err| LibraryError::Other(err.into()))?;
+                return Ok((entries, Some(token)));
+            }
+            last = Some(key);
+            entries.push(entry.clone());
+        }
+        Ok((entries, None))
+    }
+}
+
+/// Maximum full inventory reads for a request racing linked-library writes.
+const SNAPSHOT_ATTEMPTS: usize = 3;
+
+/// Shares the transitive identifier merge across pages of the same linked inventory.
+///
+/// # Errors
+///
+/// Returns the database read error, or an unavailable error if publications
+/// keep changing the revision while the snapshot is read.
+pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<WindowSnapshot>> {
+    let links = list_library_links(store).await?;
+    let cards = list_clerk_links(store).await?;
+    window_snapshot_for_links(store, &links, &cards).await
+}
+
+/// Reads the sorted inventory for the current links and cards already read
+/// from this store. Cache hits reuse those listings without rereading them.
+/// A rebuild checks both the revision and the active origins before caching.
+///
+/// # Errors
+///
+/// Returns a database read error or an unavailable error under continuous publication.
+pub async fn window_snapshot_for_links(
+    store: &LibraryStore,
+    links: &[LibraryLink],
+    cards: &[ClerkLink],
+) -> Result<std::sync::Arc<WindowSnapshot>> {
+    let origins = active_origins(links, cards);
+    let mut cached = store.window_snapshot.lock().await;
+    let topic = super::LiveTopic::Libraries;
+    let mut revision = store.topic_counter(topic).await?;
+    if let Some(snapshot) = cached
+        .as_ref()
+        .filter(|view| view.revision == revision && view.origins == origins)
+    {
+        return Ok(std::sync::Arc::clone(snapshot));
+    }
+    // Inventory writers need no cache lock. Check their revision and active
+    // origins again after assembly, before labelling or publishing a view.
+    for _ in 0..SNAPSHOT_ATTEMPTS {
+        let entries = window_view_for_origins(store, &origins).await?;
+        let current = active_origins(
+            &list_library_links(store).await?,
+            &list_clerk_links(store).await?,
+        );
+        let after = store.topic_counter(topic).await?;
+        if origins != current {
+            return Err(LibraryError::Unavailable(
+                "active linked libraries changed during the snapshot read".into(),
+            ));
+        }
+        if revision == after {
+            let mut view = WindowSnapshot::from_entries(revision, entries);
+            view.origins = origins;
+            let view = std::sync::Arc::new(view);
+            *cached = Some(std::sync::Arc::clone(&view));
+            return Ok(view);
+        }
+        revision = after;
+    }
+    Err(LibraryError::Unavailable(
+        "the linked inventory kept changing while it was read".into(),
+    ))
 }
 
 /// One edition of a [`WindowEntry`], and the library that holds it.
@@ -1632,27 +2002,39 @@ fn merge_keys(row: &window_books::Model, identifiers: &[LookupIdentifier]) -> Ve
 ///
 /// Returns the read error.
 pub async fn window_view(store: &LibraryStore) -> Result<Vec<WindowEntry>> {
-    let mut windows: BTreeMap<String, String> = list_library_links(store)
-        .await?
-        .into_iter()
+    let origins = active_origins(
+        &list_library_links(store).await?,
+        &list_clerk_links(store).await?,
+    );
+    window_view_for_origins(store, &origins).await
+}
+
+/// Collects active library IDs and display origins, preferring a branch link
+/// over a clerk card when both reference the same library.
+fn active_origins(links: &[LibraryLink], cards: &[ClerkLink]) -> BTreeMap<String, String> {
+    let mut origins: BTreeMap<_, _> = links
+        .iter()
         .filter(|link| link.is_active())
-        .map(|link| (link.parent_library_id, link.owner_origin))
+        .map(|link| (link.parent_library_id.clone(), link.owner_origin.clone()))
         .collect();
-    // Libraries this install holds a library card for (as a clerk) read
-    // into the same rows. A clerk link is refused while a library link to
-    // that library is active, so the two never share a library; should
-    // both be found, the branch link's origin is kept.
-    for link in list_clerk_links(store).await? {
-        if link.is_active() {
-            windows.entry(link.library_id).or_insert(link.origin);
-        }
+    for card in cards.iter().filter(|card| card.is_active()) {
+        origins
+            .entry(card.library_id.clone())
+            .or_insert_with(|| card.origin.clone());
     }
+    origins
+}
+
+/// Assembles linked editions for this specific set of active libraries.
+async fn window_view_for_origins(
+    store: &LibraryStore,
+    windows: &BTreeMap<String, String>,
+) -> Result<Vec<WindowEntry>> {
     if windows.is_empty() {
         return Ok(Vec::new());
     }
-    let libraries: Vec<String> = windows.keys().cloned().collect();
     let mut parsed: Vec<(window_books::Model, StoredBook)> = Vec::new();
-    for library in &libraries {
+    for library in windows.keys() {
         let rows = read_paged(
             store,
             window_books::Entity::find()
@@ -1660,14 +2042,9 @@ pub async fn window_view(store: &LibraryStore) -> Result<Vec<WindowEntry>> {
             None,
         )
         .await?;
-        let mut books = join_parts(
-            read_parts(
-                store,
-                window_book_parts::Entity::find()
-                    .filter(window_book_parts::Column::ParentLibraryId.eq(library.as_str())),
-            )
-            .await?,
-        );
+        let versions: BTreeSet<String> = rows.iter().map(|row| row.parts_version.clone()).collect();
+        let versions: Vec<String> = versions.into_iter().collect();
+        let mut books = join_parts(read_published_parts(store, library, &versions).await?);
         for row in rows {
             let key = (
                 (

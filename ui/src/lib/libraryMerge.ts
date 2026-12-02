@@ -42,10 +42,33 @@ export interface LibraryMergeOptions {
   place: LibraryPlace;
   /** True once the last page of this library's works is loaded. */
   complete: boolean;
+  /** End of the fetched remote keyset when further remote rows remain. */
+  remoteThrough?: WindowEntryView;
+}
+
+/**
+ * Whether a standalone linked book can satisfy this Library view.
+ * Other libraries supply audio and PDF formats; this server owns statuses and facets.
+ *
+ * @param options - The active Library filters.
+ * @returns Whether reading an ordered page of linked books could add a standalone row.
+ */
+export function showsStandaloneLinkedBooks(
+  options: Pick<LibraryMergeOptions, "place" | "status" | "media" | "facetApplied">,
+): boolean {
+  return (
+    options.place !== "this" &&
+    options.status === "all" &&
+    !options.facetApplied &&
+    options.media !== "print"
+  );
 }
 
 /** Leading articles a title's sort key drops (as the works index does). */
 const ARTICLES = ["the ", "a ", "an "];
+
+/** Rust's str::trim uses the Unicode White_Space property for sort fields. */
+const SORT_WHITESPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
 /**
  * The sort key of a title, as the works index computes it: lower case,
@@ -55,10 +78,10 @@ const ARTICLES = ["the ", "a ", "an "];
  * @returns The key.
  */
 export function sortTitle(title: string): string {
-  const lower = title.trim().toLowerCase();
+  const lower = title.replaceAll(SORT_WHITESPACE, "").toLowerCase();
   for (const article of ARTICLES) {
     if (lower.startsWith(article)) {
-      const rest = lower.slice(article.length).trimStart();
+      const rest = lower.slice(article.length).replaceAll(SORT_WHITESPACE, "");
       if (rest) return rest;
     }
   }
@@ -73,7 +96,7 @@ export function sortTitle(title: string): string {
  * @returns The key; empty when there is no author.
  */
 export function sortAuthor(authors: string | null | undefined): string {
-  const first = (authors ?? "").split(",")[0]?.trim() ?? "";
+  const first = (authors ?? "").split(",")[0]?.replaceAll(SORT_WHITESPACE, "") ?? "";
   const at = first.lastIndexOf(" ");
   const name = at > 0 ? `${first.slice(at + 1)}, ${first.slice(0, at)}` : first;
   return name.toLowerCase();
@@ -93,14 +116,14 @@ export function sortSeries(
   series: string | null | undefined,
   position: string | null | undefined,
 ): string {
-  if (!series) return "1";
+  if (series == null) return "1";
   const found = /(\d+)(?:\.(\d+))?/.exec(position ?? "");
   let key = "~";
   if (found) {
     const whole = (found[1] ?? "").replace(/^0+/, "") || "0";
     key = whole.padStart(10, "0") + (found[2] ? `.${found[2]}` : "");
   }
-  return `0${series.trim().toLowerCase()}\u0001${key}`;
+  return `0${series.replaceAll(SORT_WHITESPACE, "").toLowerCase()}\u0001${key}`;
 }
 
 /** The fields a search term can name, mapped to the editions' fields. */
@@ -136,7 +159,7 @@ export function searchTerms(q: string): SearchTerm[] {
   for (const match of q.matchAll(pattern)) {
     const [whole, rawField, phrase, word] = match;
     const field = rawField?.toLowerCase() ?? null;
-    if (field !== null && !(field in SEARCH_FIELDS)) {
+    if (field !== null && !Object.hasOwn(SEARCH_FIELDS, field)) {
       const text = whole.toLowerCase().replaceAll('"', "").trim();
       if (text) terms.push({ field: null, text });
       continue;
@@ -217,7 +240,6 @@ function remoteShows(
   options: LibraryMergeOptions,
   terms: SearchTerm[],
 ): boolean {
-  if (options.status !== "all" || options.facetApplied) return false;
   if (options.media !== "all") {
     const wanted = options.media === "audio" ? "audio" : options.media === "ebook" ? "pdf" : null;
     if (!wanted || !entry.editions.some((e) => e.formats.includes(wanted))) return false;
@@ -256,14 +278,22 @@ function descending<T extends string | number>(a: T | null, b: T | null): number
 }
 
 /**
- * Compares two strings ascending.
+ * Rust compares the UTF-8 bytes of each sort field. For valid Unicode this
+ * is scalar-value order, which differs from JavaScript's UTF-16 string order.
  *
  * @param a - The first string.
  * @param b - The second string.
  * @returns Negative when `a` comes first.
  */
 function ascending(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
+  let offset = 0;
+  while (offset < a.length && offset < b.length) {
+    const left = a.codePointAt(offset)!;
+    const right = b.codePointAt(offset)!;
+    if (left !== right) return left - right;
+    offset += left > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
 }
 
 /**
@@ -337,6 +367,19 @@ function entryFields(entry: WindowEntryView): SortFields {
 }
 
 /**
+ * Compares the ends of the loaded local and remote pages. The scroll sentinel
+ * extends whichever list ends first in the active browse order.
+ *
+ * @param sort - The browse order.
+ * @param work - Last local work.
+ * @param entry - Last linked entry.
+ * @returns Negative when the local page ends first.
+ */
+export function comparePageEnds(sort: WorkSort, work: WorkSummary, entry: WindowEntryView): number {
+  return compareRows(sort, workFields(work), entryFields(entry));
+}
+
+/**
  * Merges this library's works with the books other libraries hold into
  * the one list the Library page shows.
  *
@@ -352,22 +395,25 @@ function entryFields(entry: WindowEntryView): SortFields {
  *   `place` asks (`this` keeps every work).
  *
  * @param works - This library's works, in page order.
- * @param entries - Every book other libraries hold (`fetchWindowBooks`).
+ * @param entries - Ordered linked results for this selection.
  * @param options - The page's search, filters and order.
+ * @param holdings - Linked editions of local candidates looked up by id when their metadata may differ.
  * @returns The rows to show, in order.
  */
 export function mergeLibraryList(
   works: WorkSummary[],
   entries: WindowEntryView[],
   options: LibraryMergeOptions,
+  holdings: WindowEntryView[] = entries,
 ): LibraryListItem[] {
   const byWork = new Map<string, WindowEntryView[]>();
-  for (const entry of entries) {
+  for (const entry of holdings) {
     if (!entry.work_id) continue;
     const list = byWork.get(entry.work_id) ?? [];
     list.push(entry);
     byWork.set(entry.work_id, list);
   }
+  const standalone = showsStandaloneLinkedBooks(options);
   const placed = new Set<string>();
   const local: LibraryListItem[] = [];
   for (const work of works) {
@@ -377,14 +423,25 @@ export function mergeLibraryList(
       options.place === "all" ||
       options.place === "this" ||
       elsewhere.some((entry) => entryInPlace(entry, options.place));
-    if (shown) local.push({ kind: "work", work, elsewhere });
+    const beyondRemote =
+      standalone &&
+      !options.q &&
+      options.remoteThrough &&
+      comparePageEnds(options.sort, work, options.remoteThrough) > 0;
+    if (shown && !beyondRemote) local.push({ kind: "work", work, elsewhere });
   }
+  if (!standalone) return local;
   const terms = searchTerms(options.q);
   const remote = entries
     .filter((entry) => !placed.has(entry.key) && remoteShows(entry, options, terms))
     .map((entry) => ({ entry, fields: entryFields(entry) }));
   const sort: WorkSort = options.q ? "title" : options.sort;
-  remote.sort((a, b) => compareRows(sort, a.fields, b.fields));
+  remote.sort(
+    (a, b) =>
+      compareRows(sort, a.fields, b.fields) ||
+      ascending(sortTitle(a.fields.title), sortTitle(b.fields.title)) ||
+      ascending(a.entry.key, b.entry.key),
+  );
 
   if (options.q) {
     // Relevance order: another library's matches cannot be ranked against

@@ -69,6 +69,7 @@ mod uploads;
 mod versions;
 mod webhooks;
 mod window_books;
+mod window_search;
 /// The reply-capped library fixture, for store tests outside the control
 /// plane.
 #[cfg(test)]
@@ -272,7 +273,8 @@ pub use link_imports::{
     LinkImport, LinkImportOutcome, OwnerShareFilter, TakenCopy,
 };
 pub(crate) use live::{
-    bump, bump_if_any, bump_if_stamped, bump_on, exec_bumped_via, sea_exec, sea_probe, Bump,
+    bump, bump_if_any, bump_if_stamped, bump_on, committed_topic_counter, exec_bumped_via,
+    read_topic_counter, sea_exec, sea_probe, Bump,
 };
 pub use live::{changed_topics, live_revisions, LiveRevision, LiveRevisions, LiveTopic};
 pub use member_controls::{
@@ -396,9 +398,11 @@ pub use webhooks::{
 pub(crate) use window_books::cut as cut_text;
 pub use window_books::{
     clear_window_books, discard_window_read, finish_window_read, person_books_page,
-    record_window_page, window_books_page, window_read_stamp, window_view, WindowEntry,
-    WindowEntryEdition, WINDOW_BOOKS_READ,
+    record_window_page, window_books_page, window_read_stamp, window_snapshot,
+    window_snapshot_for_links, window_view, WindowEntry, WindowEntryEdition, WindowSnapshot,
+    WINDOW_BOOKS_READ,
 };
+pub use window_search::WindowSearch;
 
 use documents::{import_if_absent, load_document, replace_document};
 use identity::heartbeat_process;

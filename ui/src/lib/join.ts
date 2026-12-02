@@ -25,7 +25,7 @@
  *   never through this SPA.
  */
 
-import { ApiError, type ConfigNodeView } from "@/lib/api";
+import { ApiError, type ConfigNodeView, type WorkSort } from "@/lib/api";
 import type { ClerkCardView } from "@/lib/clerk";
 
 /** What a library says about itself, read by this install's daemon. */
@@ -769,11 +769,15 @@ export interface WindowEntryView {
 
 /** `GET /api/config/join/window`. */
 export interface WindowBooks {
+  /** Opaque revision shared by selections from the same authorized linked inventory. */
+  revision?: string;
+  /** Exclusive key supplied to read the next group of linked works. */
+  next_cursor?: string;
   /** The libraries this server is an active branch of. */
   libraries: BranchLinkView[];
   /** The libraries this server holds an active library card for. */
   cards: ClerkCardView[];
-  /** Their books, every one they list for a member, by title. */
+  /** The requested page or attachments. An unpaged legacy response lists every linked work by title. */
   books: WindowEntryView[];
 }
 
@@ -782,10 +786,27 @@ export interface WindowBooks {
  * library this server is a branch of or holds a library card for, merged
  * by work, each edition marked where it is this server's person's.
  *
+ * @param query - A bounded page or the ids of visible local work rows.
  * @returns The libraries and their books.
  */
-export function fetchWindowBooks(): Promise<WindowBooks> {
-  return request("/api/config/join/window");
+export function fetchWindowBooks(query?: {
+  sort?: WorkSort;
+  q?: string;
+  after?: string;
+  limit?: number;
+  workIds?: string;
+  yours?: boolean;
+  host?: string;
+}): Promise<WindowBooks> {
+  const params = new URLSearchParams();
+  if (query?.after !== undefined) params.set("after", query.after);
+  if (query?.limit !== undefined) params.set("limit", String(query.limit));
+  if (query?.workIds !== undefined) params.set("work_ids", query.workIds);
+  if (query?.sort) params.set("sort", query.sort);
+  if (query?.q !== undefined) params.set("q", query.q);
+  if (query?.host !== undefined) params.set("host", query.host);
+  if (query?.yours !== undefined) params.set("yours", String(query.yours));
+  return request(`/api/config/join/window${params.size ? `?${params}` : ""}`);
 }
 
 /**

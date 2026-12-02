@@ -744,11 +744,21 @@ impl LibraryStore {
         }
         let probe = statements.len();
         statements.push(finished_here_probe(user_id, edition_id, &now));
+        // A finish changes which Library pages list the work.
+        let browse = statements.len();
+        if work_id.is_some() {
+            statements.extend(super::library_index::browse_bump(Some(
+                finished_here_probe(user_id, edition_id, &now),
+            )));
+        }
         statements.push(bump(LiveTopic::Playback));
         let operation_id = format!("playback-progress-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
+        if let Some(work_id) = work_id {
+            self.record_browse_change(&reply, browse, work_id);
+        }
         let became_finished = !batch::rows(&reply, probe).is_empty();
         let progress = self
             .playback_progress(user_id, edition_id)
@@ -1007,6 +1017,13 @@ impl LibraryStore {
             &session.edition_id,
             &now,
         ));
+        // A finish changes which Library pages list the work.
+        let browse = statements.len();
+        if work_id.is_some() {
+            statements.extend(super::library_index::browse_bump(Some(
+                finished_here_probe(session.user_id, &session.edition_id, &now),
+            )));
+        }
         // A close bumps; so does a report that finished the edition, as
         // the batch decided it.
         statements.push(if sync.close {
@@ -1024,6 +1041,9 @@ impl LibraryStore {
         // Statement 1 is the session's own update.
         if batch::rows_affected(&reply, 1) == 0 {
             return Ok(None);
+        }
+        if let Some(work_id) = work_id {
+            self.record_browse_change(&reply, browse, work_id);
         }
         let became_finished = !batch::rows(&reply, probe).is_empty();
         let progress = self

@@ -16,6 +16,7 @@ import { ElsewhereNote, RemoteWorkRow } from "@/components/OtherLibraryRows";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  ApiError,
   acquirableEditions,
   fetchEventDeliveries,
   fetchFacetValues,
@@ -49,9 +50,21 @@ import {
   facetOptionGroups,
   type FacetOption,
   readWorks,
+  patchWorks,
 } from "@/lib/libraryWorks";
-import { canChangeBranchSharing, windowEntryIsYours, windowLibraries } from "@/lib/join";
-import { mergeLibraryList, type LibraryPlace } from "@/lib/libraryMerge";
+import {
+  canChangeBranchSharing,
+  fetchWindowBooks,
+  windowLibraries,
+  type WindowBooks,
+  type WindowEntryView,
+} from "@/lib/join";
+import {
+  comparePageEnds,
+  mergeLibraryList,
+  showsStandaloneLinkedBooks,
+  type LibraryPlace,
+} from "@/lib/libraryMerge";
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { isDesktopWindow } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
@@ -175,15 +188,152 @@ export function LibraryPage({
   const generationRef = useRef(0);
   // Works shown and the cursor after them, kept in step with every write
   // so the next load reads from the right place before React re-renders.
-  const loadedRef = useRef(0);
+  const worksRef = useRef<WorkSummary[]>([]);
+  const worksQuery = useRef("");
+  const revisionRef = useRef<string | undefined>(undefined);
+  const livePageRevisionRef = useRef<string | undefined>(undefined);
   const cursorRef = useRef<string | null>(null);
   const loadWorksRef = useRef<(kind: LoadKind) => Promise<void>>(async () => {});
   // Bumped after each successful load so the scroll sentinel checks again
   // whether it is still in view (the list may not have grown).
   const [sentinelCheck, setSentinelCheck] = useState(0);
   // Books of the libraries this server is a branch of or holds a card for.
-  const otherLibraries = useWindowBooks(canChangeBranchSharing(role));
   const [place, setPlace] = useState<LibraryPlace>("all");
+  const [visibleIds, setVisibleIds] = useState("");
+  const standalone = showsStandaloneLinkedBooks({
+    place,
+    status: statusFilter,
+    media: mediaFilter,
+    facetApplied: appliedFacet !== "all",
+  });
+  // A local search hit may have a linked edition with a different title.
+  // Check candidate ids before hiding rows the visibility observer cannot see.
+  const filterByAttachment =
+    place !== "all" && place !== "this" && (!standalone || Boolean(debouncedQ));
+  const otherLibraries = useWindowBooks(
+    role,
+    standalone ? place : "this",
+    debouncedQ ? "title" : sortKey,
+    standalone && debouncedQ ? debouncedQ : undefined,
+    filterByAttachment ? "" : visibleIds,
+  );
+  const view = otherLibraries.view;
+  const attachmentLinks =
+    filterByAttachment && view && (view.libraries.length > 0 || view.cards.length > 0)
+      ? view.libraries
+      : null;
+  const cards = view?.cards;
+  // Keep the loaded list on screen while the same links refresh. Changes
+  // to a branch, card, or viewer invalidate previously visible attachments.
+  const attachmentScope = useMemo(
+    () => (attachmentLinks ? JSON.stringify([role, elevated, attachmentLinks, cards]) : null),
+    [role, elevated, attachmentLinks, cards],
+  );
+  const [pageAttachments, setPageAttachments] = useState<{
+    links: WindowBooks["libraries"];
+    scope: string | null;
+    works: WorkSummary[];
+    entries: WindowEntryView[];
+  } | null>(null);
+  const attachmentCache = useRef<typeof pageAttachments>(null);
+  const [attachmentFailure, setAttachmentFailure] = useState<{
+    links: WindowBooks["libraries"];
+    scope: string | null;
+    message: string;
+    denied: boolean;
+  } | null>(null);
+  const failure =
+    attachmentFailure?.links === attachmentLinks && attachmentFailure.scope === attachmentScope
+      ? attachmentFailure
+      : null;
+  const denied = failure?.denied === true;
+  const [attachmentAttempt, setAttachmentAttempt] = useState(0);
+  const retryPageAttachments = useCallback(() => setAttachmentAttempt((n) => n + 1), []);
+  useEffect(() => {
+    if (!failure || failure.denied) return;
+    const timer = window.setTimeout(retryPageAttachments, 60_000);
+    return () => window.clearTimeout(timer);
+  }, [failure, retryPageAttachments]);
+  // Finish checking local candidates before the sentinel advances or
+  // standalone search results are shown after them in relevance order.
+  const attachmentsReady =
+    !attachmentLinks ||
+    (pageAttachments?.links === attachmentLinks &&
+      pageAttachments.scope === attachmentScope &&
+      pageAttachments.works === works);
+  useEffect(() => {
+    let current = true;
+    const refreshAttachments = async () => {
+      if (denied) return;
+      setAttachmentFailure(null);
+      if (!attachmentLinks) {
+        attachmentCache.current = null;
+        setPageAttachments(null);
+        return;
+      }
+      const before = attachmentCache.current;
+      const known = new Set(
+        before?.links === attachmentLinks && before.scope === attachmentScope ? before.works : [],
+      );
+      const missing = works.filter((work) => !known.has(work));
+      const confirmed = works.filter((work) => known.has(work));
+      const retained = new Set(confirmed.map((work) => work.id));
+      const entries = (before?.entries ?? []).filter(
+        (entry) => entry.work_id && retained.has(entry.work_id),
+      );
+      try {
+        for (let i = 0; i < missing.length; i += PAGE_SIZE) {
+          const batch = missing.slice(i, i + PAGE_SIZE);
+          const workIds = batch.map((work) => work.id).join(",");
+          const page = await fetchWindowBooks({ workIds });
+          if (!current) return;
+          entries.push(...page.books);
+          confirmed.push(...batch);
+        }
+        const snapshot = { links: attachmentLinks, scope: attachmentScope, works, entries };
+        attachmentCache.current = snapshot;
+        setPageAttachments(snapshot);
+      } catch (err) {
+        if (!current) return;
+        const forbidden = err instanceof ApiError && (err.status === 401 || err.status === 403);
+        if (forbidden) {
+          attachmentCache.current = null;
+          setPageAttachments(null);
+        } else {
+          // Resume from the failing batch. Keep the displayed snapshot for
+          // this scope while the remaining attachments retry.
+          attachmentCache.current = {
+            links: attachmentLinks,
+            scope: attachmentScope,
+            works: confirmed,
+            entries,
+          };
+        }
+        setAttachmentFailure({
+          links: attachmentLinks,
+          scope: attachmentScope,
+          denied: forbidden,
+          message: err instanceof Error ? err.message : "Failed to load linked books",
+        });
+      }
+    };
+    // Coalesce a discarded render before starting its requests.
+    queueMicrotask(() => {
+      if (current) void refreshAttachments();
+    });
+    return () => {
+      current = false;
+    };
+  }, [attachmentLinks, attachmentScope, works, attachmentAttempt, denied]);
+  const rowsRef = useRef<HTMLDivElement | null>(null);
+  const appendLinked = otherLibraries.append;
+  const moreLinked = standalone && otherLibraries.more;
+  const lastWork = works.at(-1);
+  const pageOrder = debouncedQ
+    ? -1
+    : lastWork && otherLibraries.through
+      ? comparePageEnds(sortKey, lastWork, otherLibraries.through)
+      : 0;
 
   useEffect(() => {
     // A search by meaning runs the model once per query, so it waits for
@@ -231,18 +381,35 @@ export function LibraryPage({
   }, [facet, facetReads]);
   const facetValues = facetMenu && facetMenu.facet === facet ? facetMenu.values : null;
 
+  const clearWorks = useCallback(() => {
+    worksRef.current = [];
+    revisionRef.current = undefined;
+    livePageRevisionRef.current = undefined;
+    cursorRef.current = null;
+    setWorks([]);
+    setNextCursor(null);
+  }, []);
+
   /**
    * Loads works for the current search, filters and order.
    *
    * `replace` reads the first page (a new search or filter, or an explicit
    * refresh) and supersedes a load in flight. `reload` re-reads the works
-   * already shown (at least one page), keeping how far the list was
-   * scrolled; it waits for a load in flight instead of discarding it.
+   * conditionally and keeps the loaded list at an unchanged revision. A
+   * changed revision starts at a new first page in the current order. Search
+   * and personal facets reread their loaded range since they have no revision.
    * `append` reads the next page and is dropped while another load runs
    * (the sentinel asks again afterwards).
    */
   const loadWorks = useCallback(
     async (kind: LoadKind) => {
+      if (kind === "replace" && worksQuery.current !== debouncedQ) {
+        // A linked search may finish before the local one. Never recheck
+        // the previous search's candidates against the new linked view.
+        worksQuery.current = debouncedQ;
+        clearWorks();
+        setLoaded(false);
+      }
       if (loadingRef.current) {
         if (kind === "replace") {
           ++generationRef.current;
@@ -255,9 +422,13 @@ export function LibraryPage({
       if (kind === "append" && cursorRef.current === null) return;
       loadingRef.current = true;
       const generation = kind === "append" ? generationRef.current : ++generationRef.current;
+      // A changed order or expired revision starts a new bounded page. An
+      // unchanged reply retains every loaded row and the current cursor.
+      const unversionedQuery =
+        Boolean(debouncedQ) || appliedFacet === "tag" || appliedFacet === "progress";
       const wanted =
-        kind === "reload"
-          ? Math.max(1, Math.ceil(loadedRef.current / PAGE_SIZE)) * PAGE_SIZE
+        kind === "reload" && unversionedQuery
+          ? Math.max(PAGE_SIZE, worksRef.current.length)
           : PAGE_SIZE;
       if (kind === "append") setLoadingMore(true);
       let succeeded = false;
@@ -265,6 +436,7 @@ export function LibraryPage({
         const read = await readWorks(
           fetchWorks,
           {
+            since: kind === "reload" ? (revisionRef.current ?? "") : "",
             q: debouncedQ || undefined,
             search: byMeaning ? "meaning" : undefined,
             sort: sortKey,
@@ -273,17 +445,43 @@ export function LibraryPage({
             ...facetQuery(appliedFacet, appliedValue),
           },
           wanted,
-          kind === "append" ? (cursorRef.current ?? undefined) : undefined,
+          kind === "append" && cursorRef.current !== null
+            ? {
+                cursor: cursorRef.current,
+                revision: revisionRef.current,
+                livePageRevision: livePageRevisionRef.current,
+              }
+            : undefined,
           () => generation === generationRef.current,
+          clearWorks,
         );
         if (generation !== generationRef.current) return;
-        if (kind === "append") {
-          loadedRef.current += read.works.length;
-          setWorks((prev) => [...prev, ...read.works]);
-        } else {
-          loadedRef.current = read.works.length;
-          setWorks(read.works);
+        if (read.unchanged) {
+          succeeded = true;
+          setError(null);
+          return;
         }
+        if (read.delta) {
+          const patched = patchWorks(worksRef.current, read.works);
+          if (patched) {
+            succeeded = true;
+            worksRef.current = patched;
+            setWorks(patched);
+            revisionRef.current = read.revision;
+            setError(null);
+          } else {
+            pendingRef.current = "replace";
+          }
+          return;
+        }
+        if (kind === "append" && !read.replaced) {
+          worksRef.current = [...worksRef.current, ...read.works];
+        } else {
+          worksRef.current = read.works;
+        }
+        revisionRef.current = read.revision;
+        livePageRevisionRef.current = read.livePageRevision;
+        setWorks(worksRef.current);
         cursorRef.current = read.next;
         setNextCursor(read.next);
         setLoaded(true);
@@ -291,6 +489,9 @@ export function LibraryPage({
         succeeded = true;
       } catch (err) {
         if (generation !== generationRef.current) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          clearWorks();
+        }
         setError(err instanceof Error ? err.message : "Failed to load library");
         setLoaded(true);
       } finally {
@@ -308,7 +509,16 @@ export function LibraryPage({
         }
       }
     },
-    [debouncedQ, byMeaning, sortKey, statusFilter, mediaFilter, appliedFacet, appliedValue],
+    [
+      debouncedQ,
+      byMeaning,
+      sortKey,
+      statusFilter,
+      mediaFilter,
+      appliedFacet,
+      appliedValue,
+      clearWorks,
+    ],
   );
   // Declared before the effects that load, so a queued load runs the
   // version for the current search and filter.
@@ -342,7 +552,13 @@ export function LibraryPage({
   }, [loadWorks, refreshMeta, refreshMeaning]);
 
   useEffect(() => {
-    void refresh();
+    let current = true;
+    queueMicrotask(() => {
+      if (current) void refresh();
+    });
+    return () => {
+      current = false;
+    };
   }, [refresh]);
 
   // Job and delivery strips follow the live socket; while it is down they
@@ -354,24 +570,20 @@ export function LibraryPage({
     openPollMs: 30_000,
     enabled: canAcquire,
   });
-  // Works follow the `library` topic for everyone who can browse them (a
-  // scan or acquire on any node), keeping the search, filter and scroll.
-  // While the socket is down the list is not polled, as before; the
-  // reconnect refreshes it. While it is up a slow reconciliation runs: a
-  // change stamped earlier than the newest one the socket compared (a
-  // write that committed late, or a shared node whose clock runs behind)
-  // does not move the revision.
+  // An idle tab sends its last authorized revision. Reconnection after a
+  // missed change or a backend switch starts from the current first page.
   useLiveRefresh(["library"], reloadWorks, { pollMs: 0, openPollMs: 120_000 });
 
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el) return;
+    if (!el || !attachmentsReady) return;
     const obs = new IntersectionObserver(
       (entries) => {
         const hit = entries.some((e) => e.isIntersecting);
         if (!hit) return;
-        if (cursorRef.current === null) return;
-        void loadWorks("append");
+        const moreHere = cursorRef.current !== null;
+        if (moreHere && (!moreLinked || pageOrder <= 0)) void loadWorks("append");
+        if (moreLinked && (!moreHere || pageOrder > 0)) void appendLinked();
       },
       { root: null, rootMargin: "200px", threshold: 0 },
     );
@@ -379,7 +591,60 @@ export function LibraryPage({
     // so re-creating it after each load keeps pagination going.
     obs.observe(el);
     return () => obs.disconnect();
-  }, [works.length, nextCursor, loadWorks, sentinelCheck]);
+  }, [
+    works.length,
+    nextCursor,
+    loadWorks,
+    attachmentsReady,
+    sentinelCheck,
+    appendLinked,
+    moreLinked,
+    pageOrder,
+    otherLibraries.view?.books.length,
+    otherLibraries.refreshGeneration,
+  ]);
+
+  useEffect(() => {
+    const container = rowsRef.current;
+    if (!container || !canChangeBranchSharing(role)) return;
+    // Every row being observed, and the ones of those now in view.
+    const observed = new Set<Element>();
+    const visible = new Set<Element>();
+    const publish = () => {
+      const ids = Array.from(visible, (row) => row.getAttribute("data-work-id") ?? "");
+      setVisibleIds(ids.filter(Boolean).sort().slice(0, 200).join(","));
+    };
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting && container.contains(entry.target)) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      publish();
+    });
+    const sync = () => {
+      container.querySelectorAll("[data-work-id]").forEach((row) => {
+        if (observed.has(row)) return;
+        observed.add(row);
+        observer.observe(row);
+      });
+      // A removed element stays observed until unobserved, offscreen or not.
+      for (const row of observed) {
+        if (!container.contains(row)) {
+          observed.delete(row);
+          visible.delete(row);
+          observer.unobserve(row);
+        }
+      }
+      publish();
+    };
+    sync();
+    const changes = new MutationObserver(sync);
+    changes.observe(container, { childList: true });
+    return () => {
+      changes.disconnect();
+      observer.disconnect();
+    };
+  }, [role]);
 
   // The open work's detail, read when a row is opened; a detail read for
   // another work is never shown.
@@ -412,31 +677,45 @@ export function LibraryPage({
     () => (otherLibraries.view ? windowLibraries(otherLibraries.view) : []),
     [otherLibraries.view],
   );
-  const anyYoursElsewhere = useMemo(
-    () => (otherLibraries.view?.books ?? []).some(windowEntryIsYours),
-    [otherLibraries.view],
-  );
   // A place that no longer exists (the library left) shows everything.
   const shownPlace: LibraryPlace =
     otherHosts.length === 0 ||
-    (place.startsWith("host:") && !otherHosts.includes(place.slice("host:".length))) ||
-    (place === "yours" && !anyYoursElsewhere)
+    (place.startsWith("host:") && !otherHosts.includes(place.slice("host:".length)))
       ? "all"
       : place;
+  // Once the inventory shows the selected place is gone, select everything
+  // so the request, the selector and the merge use the same place (state
+  // adjusted while rendering, before the stale place is committed).
+  if (otherLibraries.view != null && shownPlace !== place) setPlace("all");
   const items = useMemo(
     () =>
-      mergeLibraryList(works, otherLibraries.view?.books ?? [], {
-        sort: sortKey,
-        q: debouncedQ,
-        status: statusFilter,
-        media: mediaFilter,
-        facetApplied: appliedFacet !== "all",
-        place: shownPlace,
-        complete: loaded && nextCursor === null,
-      }),
+      mergeLibraryList(
+        works,
+        otherLibraries.view?.books ?? [],
+        {
+          sort: sortKey,
+          q: debouncedQ,
+          status: statusFilter,
+          media: mediaFilter,
+          facetApplied: appliedFacet !== "all",
+          place: shownPlace,
+          complete: loaded && nextCursor === null && attachmentsReady,
+          remoteThrough: otherLibraries.through,
+        },
+        attachmentLinks
+          ? pageAttachments?.scope === attachmentScope
+            ? pageAttachments.entries
+            : []
+          : undefined,
+      ),
     [
       works,
+      attachmentLinks,
+      attachmentScope,
+      attachmentsReady,
+      pageAttachments,
       otherLibraries.view,
+      otherLibraries.through,
       sortKey,
       debouncedQ,
       statusFilter,
@@ -447,6 +726,21 @@ export function LibraryPage({
       nextCursor,
     ],
   );
+
+  // What the list area shows when it has no rows: linked matches still
+  // pending (including a linked read that has not answered this search yet)
+  // are not zero matches, and a failed attachment read keeps its
+  // notice instead of an empty state.
+  const listState: "rows" | "loading" | "failed" | "empty" =
+    items.length > 0
+      ? "rows"
+      : !loaded || (!attachmentsReady && !failure) || (standalone && otherLibraries.pending)
+        ? "loading"
+        : !attachmentsReady
+          ? "failed"
+          : nextCursor === null && !moreLinked
+            ? "empty"
+            : "rows";
 
   // The operator is no library user, so it has nothing to play as. In the
   // desktop window a patron who elevated keeps listening as themselves.
@@ -611,10 +905,8 @@ export function LibraryPage({
                   <option value="all">Every library</option>
                   <option value="this">This library</option>
                   <option value="other">Other libraries</option>
-                  {anyYoursElsewhere ? (
-                    <option value="yours">Yours in other libraries</option>
-                  ) : null}
-                  {otherHosts.length > 1
+                  <option value="yours">Yours in other libraries</option>
+                  {otherHosts.length > 1 || shownPlace.startsWith("host:")
                     ? otherHosts.map((host) => (
                         <option key={host} value={`host:${host}`}>
                           {host}
@@ -704,13 +996,23 @@ export function LibraryPage({
             </div>
           </div>
           {error ? (
-            <p className="text-sm font-medium text-brick-text" role="alert">
-              {error}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-medium text-brick-text" role="alert">
+                {error}
+              </p>
+              {/* After a reset the old rows and cursor are gone; read page one again. */}
+              <Button
+                variant="secondary"
+                className="h-7 px-2 text-xs"
+                onClick={() => void loadWorks("replace")}
+              >
+                Reload list
+              </Button>
+            </div>
           ) : (
             <p className="text-xs text-ink/70">
               Showing {items.length} {items.length === 1 ? "title" : "titles"}
-              {nextCursor !== null ? " · scroll for more" : ""}
+              {nextCursor !== null || moreLinked ? " · scroll for more" : ""}
               {loadingMore ? " · loading more…" : ""}
             </p>
           )}
@@ -721,7 +1023,27 @@ export function LibraryPage({
         <main className={cn("w-full", pageWidthClass)}>
           {/* Only on the unfiltered library: a search is for finding something else. */}
           {canListen && !debouncedQ && appliedFacet === "all" ? <ContinueListening /> : null}
-          <div className="animate-[rowIn_500ms_ease-out] bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]">
+          <div
+            ref={rowsRef}
+            className="animate-[rowIn_500ms_ease-out] bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]"
+          >
+            {failure ? (
+              <div
+                className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"
+                role="status"
+              >
+                <span>Couldn&apos;t load linked matches. {failure.message}</span>
+                {failure.denied ? null : (
+                  <Button
+                    variant="secondary"
+                    className="h-7 px-2 text-xs"
+                    onClick={retryPageAttachments}
+                  >
+                    Retry linked matches
+                  </Button>
+                )}
+              </div>
+            ) : null}
             {otherLibraries.stale ? (
               <div
                 className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"
@@ -740,12 +1062,12 @@ export function LibraryPage({
                 </Button>
               </div>
             ) : null}
-            {items.length === 0 && !loaded ? (
+            {listState === "loading" ? (
               <div className="flex justify-center px-4 py-16" role="status">
                 <WaveformThrobber size="sm" />
                 <span className="sr-only">Loading the library…</span>
               </div>
-            ) : items.length === 0 && nextCursor === null ? (
+            ) : listState === "failed" ? null : listState === "empty" ? (
               <p className="px-4 py-16 text-center text-sm text-ink/70">
                 No books match this view.
                 {canAcquire ? " Run a scan or adjust filters." : " Link a store under Accounts."}

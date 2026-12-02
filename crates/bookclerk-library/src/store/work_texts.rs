@@ -34,7 +34,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use super::library_model::find_chunked_paged;
 use super::write_batches::WriteBatches;
 use super::{now_str, LibraryStore};
-use crate::control_plane::batch;
+use crate::control_plane::{batch, bump_if_any, LiveTopic};
 use crate::entities::{work_text_parts, works};
 use crate::error::{LibraryError, Result};
 
@@ -360,6 +360,7 @@ impl LibraryStore {
         .into_iter()
         .collect();
         let swap_at = statements.len();
+        let stamp = now_str();
         statements.push(batch::exec(
             PUBLISH_SQL,
             vec![
@@ -368,7 +369,7 @@ impl LibraryStore {
                 column(TextField::Categories),
                 batch::text_opt(texts.cover_url.as_deref()),
                 batch::text_opt(placed.version.as_deref()),
-                batch::text(&now_str()),
+                batch::text(&stamp),
                 batch::text(&row.id),
                 batch::text(&row.updated_at),
                 batch::text(row.text_version.as_deref().unwrap_or_default()),
@@ -382,6 +383,19 @@ impl LibraryStore {
             .flatten()
             .collect();
         statements.extend(drop_unnamed_versions(&row.id, &versions));
+        if row.cover_url != texts.cover_url {
+            // Summaries read the work cover directly. A reader must see the
+            // new cover and its revision together, including when a later
+            // enrichment step fails. A losing compare-and-swap bumps neither.
+            statements.push(bump_if_any(
+                LiveTopic::Library,
+                batch::query(
+                    "SELECT 1 FROM works WHERE id = ? AND updated_at = ?",
+                    vec![batch::text(&row.id), batch::text(&stamp)],
+                    1,
+                ),
+            ));
+        }
         match self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await
@@ -451,10 +465,20 @@ impl LibraryStore {
                 .unwrap_or(usize::MAX)
                 .saturating_sub(used)
         };
+        // The stamped browse-revision update shares a covering write's
+        // publication batch. Leave space for its statement, work id and stamp.
+        let cover_bump_room = if row.cover_url != texts.cover_url {
+            512 + row.id.len()
+        } else {
+            0
+        };
         let mut budget = [
             cap(caps.max_result_bytes, 0),
             cap(caps.max_payload_bytes, PUBLISH_SQL.len()),
-            cap(caps.max_request_bytes, PUBLISH_SQL.len() + DROP_ROOM),
+            cap(
+                caps.max_request_bytes,
+                PUBLISH_SQL.len() + DROP_ROOM + cover_bump_room,
+            ),
         ]
         .into_iter()
         .fold(usize::MAX, usize::min)

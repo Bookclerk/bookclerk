@@ -1545,6 +1545,7 @@ dependencies = [
  "hmac 0.13.0",
  "log",
  "rand 0.8.7",
+ "regex",
  "rusqlite",
  "sea-orm",
  "serde",

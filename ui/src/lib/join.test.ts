@@ -13,6 +13,7 @@ import {
   connectionsAddedLine,
   branchTitlesNote,
   fingerprintGroups,
+  fetchWindowBooks,
   formatCountdown,
   isSharedBranchJoined,
   isConsentRedirect,
@@ -91,6 +92,25 @@ describe("approve return", () => {
     expect(takeApproveReturn()).toBeNull();
     rememberApproveReturn("/settings?x=1");
     expect(takeApproveReturn()).toBeNull();
+  });
+});
+
+describe("fetchWindowBooks", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("distinguishes an unpaged request from explicitly provided paging options", async () => {
+    const fetchMock = vi.fn(async (_url: string) => new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+    await fetchWindowBooks();
+    await fetchWindowBooks({ limit: 0, yours: false });
+    await fetchWindowBooks({ workIds: "" });
+    await fetchWindowBooks({ q: "author:Le Guin", after: "" });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/config/join/window",
+      "/api/config/join/window?limit=0&yours=false",
+      "/api/config/join/window?work_ids=",
+      "/api/config/join/window?after=&q=author%3ALe+Guin",
+    ]);
   });
 });
 

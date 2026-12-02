@@ -66,14 +66,15 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use axum::Json;
 use bookclerk_config::DatabasePluginKind;
 use bookclerk_library::control_plane::{
-    create_pending_join, finish_pending_join, list_library_links, open_pending_join, NewPendingJoin,
+    create_pending_join, finish_pending_join, list_library_links, open_pending_join, LiveTopic,
+    NewPendingJoin, WindowSearch, WindowSnapshot,
 };
 use bookclerk_node_client::{
     apply_shared_branch_bootstrap, authorize_join, bootstrap_database_kind, inspect_library,
@@ -1844,15 +1845,63 @@ pub struct WindowEntryView {
     pub editions: Vec<WindowEditionView>,
 }
 
+/// Optional bounded selection for linked works.
+///
+/// The parameters pick one of three modes, in this order of precedence:
+///
+/// 1. **Attachments**: `work_ids` is present. The answer holds the linked
+///    editions attached to those local works and no `next_cursor`; every
+///    other parameter is ignored. A list with no ids (empty, or only
+///    commas) answers the links alone.
+/// 2. **Pages**: any of `after`, `limit`, `sort`, `q`, `library_id`, `host` or
+///    `yours` is present. The answer is one keyset page (40 entries unless
+///    `limit` says otherwise) in `sort` order, filtered by `library_id`,
+///    `host` and `yours`, with `next_cursor` while more remain.
+/// 3. **Legacy**: no parameter. The answer is the whole merged view, by
+///    title, with no cursor.
+#[derive(Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct WindowQuery {
+    /// Opaque cursor from the preceding page in the same order.
+    after: Option<String>,
+    /// Most entries in a page, clamped to 1–200. Defaults to 40 in paged requests.
+    limit: Option<usize>,
+    /// Select attachments for up to 200 distinct, comma-separated local work ids.
+    /// Empty fields are skipped. With zero ids the response contains links alone.
+    /// This mode ignores paging and filters and omits the cursor.
+    work_ids: Option<String>,
+    /// Library ordering for the keyset, default title.
+    #[param(inline)]
+    sort: Option<crate::library_works::WorkSortParam>,
+    /// Match all search terms before paging. Double quotes group a phrase. Fields include
+    /// title, author, narrator, series, asin and isbn. Ignored for attachments.
+    q: Option<String>,
+    /// Limit pages to entries held by this linked library.
+    library_id: Option<String>,
+    /// Limit pages to entries at this URL authority (the UI's host filter).
+    host: Option<String>,
+    /// Limit pages to the install owner's own holdings in linked libraries.
+    yours: Option<bool>,
+}
+
 /// JSON body for `GET /api/config/join/window`.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct WindowBooks {
+    /// Opaque revision shared by pages and attachments for the same authorized inventory.
+    /// Omitted for the full legacy view or when the read could not establish a stable revision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "6ace7a9e1803e42cc150db77a7e54a6161cd4a494fef23b84fdad795188d478c")]
+    pub revision: Option<String>,
     /// The libraries this install is an active branch of.
     pub libraries: Vec<super::api::LibraryLinkView>,
     /// The libraries this install holds an active library card for.
     pub cards: Vec<crate::clerk_link::api::ClerkLinkView>,
-    /// Their books, every one they list for a member, one entry per work,
-    /// by title; each edition says whether it is this install's person's.
+    /// Exclusive key for the next page; omitted at the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = r#"["title",["","dune","work:0b8f2c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"]]"#)]
+    pub next_cursor: Option<String>,
+    /// Linked works selected by the request: the ordered page, attachments for the
+    /// requested ids, or every linked work in title order for the full legacy view.
     pub books: Vec<WindowEntryView>,
 }
 
@@ -1860,11 +1909,19 @@ pub struct WindowBooks {
 /// operator or an Owner: every book of each library this install is a
 /// branch of, or holds a library card for, merged by work, each edition marked when it
 /// is this install's person's (`{libraries, cards, books}`).
+///
+/// With no query parameters the response includes every linked work. With
+/// `work_ids` it includes only attachments for those exact ids, regardless
+/// of paging or filtering options, and omits `next_cursor`. Any other listed
+/// parameter, including `sort` alone, requests a page of up to 40 entries
+/// by default.
 #[utoipa::path(
     get,
     path = "/api/config/join/window",
+    params(WindowQuery),
     responses(
         (status = 200, description = "The libraries this install is a branch of or holds a card for, and their books.", body = WindowBooks),
+        (status = 400, description = "A query parameter, linked-work cursor, or attachment selection is invalid.", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "invalid linked works cursor"})),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The user is not an active Owner (`forbidden`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::ErrorAnswer, examples(
             ("forbidden" = (summary = "The user is not an active Owner.", value = json!({"error": "forbidden"}))),
@@ -1877,11 +1934,35 @@ pub struct WindowBooks {
 pub async fn get_join_window(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
+    query: Result<Query<WindowQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     if let Err(refused) = require_branch_admin(&state, caller).await {
         return refused;
     }
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(rejection) => {
+            return join_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                &rejection.body_text(),
+            )
+        }
+    };
     let store = state.library_snapshot().await;
+    let bounded = query.q.is_some()
+        || query.limit.is_some()
+        || query.work_ids.is_some()
+        || query.sort.is_some()
+        || query.after.is_some()
+        || query.host.is_some()
+        || query.library_id.is_some()
+        || query.yours.is_some();
+    let before = if bounded {
+        store.topic_counter(LiveTopic::Libraries).await.ok()
+    } else {
+        None
+    };
     let links = match list_library_links(&store).await {
         Ok(links) => links,
         Err(err) => return crate::config_authority::events_error(err),
@@ -1890,9 +1971,67 @@ pub async fn get_join_window(
         Ok(cards) => cards,
         Err(err) => return crate::config_authority::events_error(err),
     };
-    let entries = match bookclerk_library::control_plane::window_view(&store).await {
-        Ok(entries) => entries,
-        Err(err) => return crate::config_authority::events_error(err),
+    let mut next_cursor = None;
+    let entries = if query
+        .work_ids
+        .as_deref()
+        .is_some_and(|ids| WindowSnapshot::attachment_ids(ids).next().is_none())
+    {
+        Vec::new()
+    } else if bounded {
+        let snapshot = match bookclerk_library::control_plane::window_snapshot_for_links(
+            &store, &links, &cards,
+        )
+        .await
+        {
+            Ok(view) => view,
+            Err(err) => return crate::config_authority::events_error(err),
+        };
+        if let Some(ids) = query.work_ids {
+            match snapshot.attachments(&ids) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    return join_error(StatusCode::BAD_REQUEST, "invalid_request", &err.to_string())
+                }
+            }
+        } else {
+            let search = WindowSearch::parse(query.q.as_deref().unwrap_or_default());
+            let matches = |entry: &bookclerk_library::control_plane::WindowEntry| {
+                search.matches(entry)
+                    && entry.editions.iter().any(|edition| {
+                        query
+                            .library_id
+                            .as_ref()
+                            .is_none_or(|id| id == &edition.parent_library_id)
+                            && query.host.as_ref().is_none_or(|host| {
+                                url::Url::parse(&edition.owner_origin).is_ok_and(|url| {
+                                    &url[url::Position::BeforeHost..url::Position::AfterPort]
+                                        == host
+                                })
+                            })
+                            && (!query.yours.unwrap_or(false) || edition.yours)
+                    })
+            };
+            match snapshot.page(
+                query.sort.unwrap_or_default().into(),
+                query.after.as_deref(),
+                query.limit.unwrap_or(40),
+                matches,
+            ) {
+                Ok((entries, next)) => {
+                    next_cursor = next;
+                    entries
+                }
+                Err(err) => {
+                    return join_error(StatusCode::BAD_REQUEST, "invalid_request", &err.to_string())
+                }
+            }
+        }
+    } else {
+        match bookclerk_library::control_plane::window_view(&store).await {
+            Ok(entries) => entries,
+            Err(err) => return crate::config_authority::events_error(err),
+        }
     };
     // Only a library this install holds a card for is asked with the card.
     let carded: std::collections::BTreeSet<&str> = cards
@@ -1955,17 +2094,41 @@ pub async fn get_join_window(
                 .collect(),
         })
         .collect();
+    let libraries: Vec<_> = links
+        .iter()
+        .filter(|link| link.is_active())
+        .map(link_json)
+        .collect();
+    let cards: Vec<_> = cards
+        .iter()
+        .filter(|card| card.is_active())
+        .map(crate::clerk_link::api::clerk_link_json)
+        .collect();
+    #[cfg(test)]
+    tests::before_window_revision_check().await;
+    let revision = match before {
+        Some(revision)
+            if store.topic_counter(LiveTopic::Libraries).await.ok() == Some(revision) =>
+        {
+            use sha2::{Digest, Sha256};
+
+            let viewer = match caller {
+                UserCaller::Operator => None,
+                UserCaller::User { user_id } => Some(user_id),
+            };
+            // Include the actual links and cards: a link update can be visible before
+            // its liveness notice. A reopened store or different viewer starts fresh.
+            serde_json::to_vec(&(store.browse_epoch(), viewer, revision, &libraries, &cards))
+                .ok()
+                .map(|context| hex::encode(Sha256::digest(context)))
+        }
+        _ => None,
+    };
     let mut answer = Json(WindowBooks {
-        libraries: links
-            .iter()
-            .filter(|link| link.is_active())
-            .map(link_json)
-            .collect(),
-        cards: cards
-            .iter()
-            .filter(|card| card.is_active())
-            .map(crate::clerk_link::api::clerk_link_json)
-            .collect(),
+        revision,
+        next_cursor,
+        libraries,
+        cards,
         books,
     })
     .into_response();

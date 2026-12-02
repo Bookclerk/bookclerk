@@ -23,6 +23,19 @@ use crate::api::AppState;
 use crate::auth::UserCaller;
 use crate::node_api::branch::tests::{call, routes, LOOPBACK};
 
+tokio::task_local! {
+    /// Gate for a single request assembling a linked-window response.
+    pub(crate) static WINDOW_READ: Arc<tokio::sync::Barrier>;
+}
+
+/// Allows a test to change a card or edition after the response read its inventory.
+pub(super) async fn before_window_revision_check() {
+    if let Ok(gate) = WINDOW_READ.try_with(Arc::clone) {
+        gate.wait().await;
+        gate.wait().await;
+    }
+}
+
 /// Tests have no database guests installed: treat the library's as present.
 pub(super) static ASSUME_DATABASE_GUESTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1519,5 +1532,34 @@ async fn a_replacement_is_refused_at_another_library_or_certificate() {
         };
         assert!(other.contains(held), "{other}");
         assert!(changed.contains("certificate"), "{changed}");
+    }
+}
+
+#[tokio::test]
+async fn the_window_route_answers_bad_queries_as_json_and_empty_selections_with_links_alone() {
+    let host_files = tempfile::tempdir().unwrap();
+    let (host_state, _host_store) = crate::node_api::tests::test_state(&host_files).await;
+    let host = host_routes(&host_state);
+    // A value axum cannot parse gets the route's JSON error, not plain text.
+    let (status, headers, refused) =
+        call(&host, "GET", "/api/config/join/window?limit=abc", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
+    assert_eq!(refused["error"], "invalid_request");
+    // A selection of only empty fields names no work: links alone.
+    for selection in ["", ",,,"] {
+        let (status, _, window) = call(
+            &host,
+            "GET",
+            &format!("/api/config/join/window?work_ids={selection}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{window}");
+        assert_eq!(window["books"], json!([]));
+        assert!(window.get("next_cursor").is_none());
     }
 }

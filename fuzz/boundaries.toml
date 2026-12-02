@@ -238,6 +238,20 @@ input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.browse_revision]
+crate = "bookclerk-library"
+boundary = "The since token on GET /api/library/works and its conditional response under the caller's current authorized browse context"
+input_from = "authenticated Library reader"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.linked_works_page]
+crate = "bookclerk-library"
+boundary = "The q search grammar and matching, after cursor, filtered keyset pages, and exact work_ids attachment selection of GET /api/config/join/window"
+input_from = "signed-in operator or owner"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.notify_cursor]
 crate = "bookclerk-library"
 boundary = "The cursor query parameter of the notification delivery log and a patron's inbox: a token the caller sends back"
