@@ -29,7 +29,7 @@
 # `id-token: write` and `attestations: write`.
 #
 # The desktop app's packages ride along (desktop-packages.yml): built
-# nightly when main has moved, by hand, and for a published release, which
+# nightly for each missing platform artifact on main, by hand, and for a release, which
 # they are attached to. Only its publish job can write to the release.
 name: Publish images
 
@@ -50,6 +50,7 @@ on:
       - ".github/actions/image-build/**"
       - "packaging/demo/**"
       - "scripts/image_release_tags.py"
+      - "scripts/desktop_packages.py"
   release:
     types: [published]
   schedule:
@@ -114,6 +115,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      actions: read
     outputs:
       registry: ${{ steps.plan.outputs.registry }}
       sha_tag: ${{ steps.plan.outputs.sha_tag }}
@@ -192,14 +194,20 @@ jobs:
               build+=("$image")
             fi
           done
-          # Desktop packages: for a release, and nightly or by hand when main
-          # has moved since the last publish (an image is still to build).
-          desktop=false
+          desktop='[]'
           release_tag=""
+          all_desktop='["ubuntu-latest","windows-latest","macos-latest"]'
           case "$EVENT" in
-            release) desktop=true; release_tag="$RELEASE_TAG" ;;
+            release) desktop="$all_desktop"; release_tag="$RELEASE_TAG" ;;
             schedule|workflow_dispatch)
-              if [[ ${#build[@]} -gt 0 ]]; then desktop=true; fi
+              if [[ "$REF" == refs/heads/main ]]; then
+                if ! desktop=$(python3 scripts/desktop_packages.py); then
+                  echo "::warning::Installer metadata unavailable. Rebuilding all desktop packages."
+                  desktop="$all_desktop"
+                fi
+              else
+                desktop="$all_desktop"
+              fi
               ;;
           esac
           {
@@ -420,7 +428,7 @@ jobs:
     needs: plan
     if: >-
       !cancelled() && needs.plan.result == 'success'
-      && needs.plan.outputs.desktop == 'true'
+      && needs.plan.outputs.desktop != '[]'
     # The called workflow narrows these per job: only its publish job, run
     # for a release, writes to the release or attests.
     permissions:
@@ -430,3 +438,4 @@ jobs:
     uses: ./.github/workflows/desktop-packages.yml
     with:
       release-tag: ${{ needs.plan.outputs.release_tag }}
+      runners: ${{ needs.plan.outputs.desktop }}
