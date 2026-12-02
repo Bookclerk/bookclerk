@@ -27,7 +27,13 @@ export interface WindowBooksState {
   append: () => Promise<void>;
 }
 
-/** Entries in one linked page: the usual 40, up to the daemon's 200 cap. */
+/**
+ * Entries to ask for in one linked page: the usual 40, up to the daemon's
+ * 200 cap.
+ *
+ * @param remaining - Entries still to read to reach what is already loaded.
+ * @returns The page's `limit`.
+ */
 function pageLimit(remaining: number): number {
   return Math.min(200, Math.max(40, remaining));
 }
