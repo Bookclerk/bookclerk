@@ -32,6 +32,29 @@ pub const MODEL_LOCAL_HASH_V1: &str = "local-hash-v1";
 /// Numbers in one hash vector.
 pub const LOCAL_HASH_DIMENSIONS: usize = 384;
 
+/// What parts a book's text from its kind: the genre line that is also
+/// embedded on its own ([`KindPlan`]). A control character no store sends
+/// in a title or a synopsis; the model is never shown it.
+pub const KIND_MARK: char = '\u{1e}';
+
+/// How much a book's kind counts in its vector beside its text: as much.
+/// On thirty books with real store records, half as much put 28 nearest
+/// their own genre and twice as much let a store's first label (a space
+/// novel filed under thrillers) decide.
+const KIND_WEIGHT: f32 = 1.0;
+
+/// Version of how a book's vector is made: which fields its text holds,
+/// in what order, how much of the description, and how the model's
+/// answers for the text and for the kind are put together. A vector is
+/// comparable only with vectors made the same way, so a taste profile
+/// records this beside its model and revision
+/// (`ProfileSpace`). Raise it with any change to
+/// [`embed_text`], [`KindPlan`] or the kind's weight.
+///
+/// Format 3 leaves authors and series out of a book that has genres or a
+/// description.
+pub const EMBED_TEXT_FORMAT: u32 = 3;
+
 /// Most characters of a description that go into an embedded text. A
 /// model reads a bounded number of tokens, and the start of a description
 /// says what the book is.
@@ -172,8 +195,18 @@ pub struct EmbedFields<'a> {
 
 /// The text embedded for a book: each known field on its own line.
 ///
-/// Narrators are left out: who reads a book says little about what it is,
-/// and Discover scores a liked narrator on its own.
+/// A book's vector says what kind of book it is, not who made it: names
+/// are scored on their own (liked authors and narrators, series
+/// completion), so they are left out of the text and do not count twice.
+/// Authors and series are left out whenever the book has genres or a
+/// description. A book with neither keeps them, so it is not embedded
+/// from its title alone. Measured on two models, taking names
+/// out changed ranking quality by under 0.005 of NDCG and put fewer books
+/// by the seeds' authors among the ten best
+/// (`docs/internals/taste-evaluation.md`).
+///
+/// Narrators are always left out: who reads a book says little about what
+/// it is.
 #[must_use]
 pub fn embed_text(fields: &EmbedFields<'_>) -> String {
     let present = |field: Option<&str>| {
@@ -182,17 +215,237 @@ pub fn embed_text(fields: &EmbedFields<'_>) -> String {
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
+    let description = fields
+        .description
+        .map(plain_description)
+        .filter(|text| !text.is_empty());
     let mut parts = vec![fields.title.trim().to_string()];
-    parts.extend(present(fields.authors));
-    parts.extend(present(fields.series));
+    if present(fields.genres).is_none() && description.is_none() {
+        parts.extend(present(fields.authors));
+        parts.extend(present(fields.series));
+    }
     parts.extend(present(fields.genres));
-    if let Some(description) = present(fields.description) {
+    if let Some(description) = description {
         parts.push(description.chars().take(EMBED_DESCRIPTION_CHARS).collect());
     }
-    parts.join("\n")
+    let text = parts.join("\n");
+    match present(fields.genres) {
+        Some(kind) => format!("{text}{KIND_MARK}{kind}"),
+        None => text,
+    }
 }
 
-/// Build the text blob embedded for a work.
+/// Splits a book's text ([`embed_text`]) from the kind that follows its
+/// [`KIND_MARK`]: the genre line, when the book has one.
+#[must_use]
+pub fn text_and_kind(text: &str) -> (&str, Option<&str>) {
+    match text.split_once(KIND_MARK) {
+        Some((text, kind)) if !kind.trim().is_empty() => (text, Some(kind)),
+        Some((text, _)) => (text, None),
+        None => (text, None),
+    }
+}
+
+/// What a model is asked for to embed a batch of book texts, and how its
+/// answers become the books' vectors.
+///
+/// A model reads a synopsis for what happens in it and tells a thriller
+/// from a family saga poorly: on a library of thirty books with real
+/// store records, 21 sat nearest their own genre. So a book's genre line
+/// is also embedded alone, and the book's vector is the two together,
+/// each at length 1. The same thirty books then sit
+/// 29 nearest their own genre, and a search still finds a book by what
+/// its synopsis says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindPlan {
+    /// What the model embeds: each book's text without its kind, then
+    /// each distinct kind once.
+    texts: Vec<String>,
+    /// Where in `texts` each book's kind is, when it has one.
+    kinds: Vec<Option<usize>>,
+}
+
+impl KindPlan {
+    /// Plans the embedding of `books`, each an [`embed_text`] (any other
+    /// text is embedded as it is).
+    #[must_use]
+    pub fn of(books: &[String]) -> Self {
+        let mut texts: Vec<String> = Vec::with_capacity(books.len());
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut kinds = Vec::with_capacity(books.len());
+        let mut distinct: Vec<&str> = Vec::new();
+        for book in books {
+            let (text, kind) = text_and_kind(book);
+            texts.push(text.to_string());
+            kinds.push(kind.map(|kind| {
+                *seen.entry(kind).or_insert_with(|| {
+                    distinct.push(kind);
+                    books.len() + distinct.len() - 1
+                })
+            }));
+        }
+        texts.extend(distinct.into_iter().map(str::to_string));
+        Self { texts, kinds }
+    }
+
+    /// The texts to embed, as documents, in this order.
+    #[must_use]
+    pub fn texts(&self) -> &[String] {
+        &self.texts
+    }
+
+    /// The books' vectors from the model's answers to [`Self::texts`].
+    ///
+    /// # Returns
+    ///
+    /// One vector per book, in the books' order; `None` when `vectors`
+    /// is not one per text.
+    #[must_use]
+    pub fn vectors(&self, mut vectors: Vec<Vec<f32>>) -> Option<Vec<Vec<f32>>> {
+        if vectors.len() != self.texts.len() {
+            return None;
+        }
+        let kinds = vectors.split_off(self.kinds.len());
+        let first = self.kinds.len();
+        Some(
+            vectors
+                .into_iter()
+                .zip(&self.kinds)
+                .map(
+                    |(text, kind)| match kind.and_then(|at| kinds.get(at.checked_sub(first)?)) {
+                        Some(kind) => with_kind(text, kind),
+                        None => text,
+                    },
+                )
+                .collect(),
+        )
+    }
+}
+
+/// A book's vector from its text's and its kind's: the two added at
+/// length 1 each (the kind times [`KIND_WEIGHT`]) and made length 1.
+///
+/// A vector of another length, or of no length, leaves the text's as it
+/// is.
+fn with_kind(mut text: Vec<f32>, kind: &[f32]) -> Vec<f32> {
+    let norm = |vector: &[f32]| vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let (of_text, of_kind) = (norm(&text), norm(kind));
+    if kind.len() != text.len() || of_text <= f32::EPSILON || of_kind <= f32::EPSILON {
+        return text;
+    }
+    for (into, x) in text.iter_mut().zip(kind) {
+        *into = *into / of_text + KIND_WEIGHT * x / of_kind;
+    }
+    l2_normalize(&mut text);
+    text
+}
+
+/// A description as the model reads it: markup dropped (everything
+/// between `<` and `>`), the common entities decoded, and runs of white
+/// space made one space. Stores send descriptions as HTML, and the tags
+/// would otherwise use up the characters a description is cut to.
+fn plain_description(description: &str) -> String {
+    let mut text = String::with_capacity(description.len());
+    let mut in_tag = false;
+    for c in description.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let text = text
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What a wish knows of the book it is for, from the store it was made
+/// at: what a work that only a wish names is embedded from, since the
+/// work itself then carries a title and an author and nothing else.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WishText {
+    /// Series name, when the store names one.
+    pub series: Option<String>,
+    /// Genres or categories, as one line.
+    pub genres: Option<String>,
+    /// Synopsis; may contain HTML.
+    pub description: Option<String>,
+}
+
+impl WishText {
+    /// What `entry` of the wishlist knows of its book.
+    #[must_use]
+    pub fn of(entry: &bookclerk_library::GlobalQueueEntry) -> Self {
+        Self {
+            series: entry.series.clone(),
+            genres: entry.genres.clone(),
+            description: entry.description.clone(),
+        }
+    }
+}
+
+/// The text embedded for a work: the work's own fields and, for each the
+/// work lacks, what an open wish for it knows.
+///
+/// A wished book and the same book on a store shelf are then embedded
+/// from the same kind of text, so they land close, and wishes group by
+/// what the books are about, not by their titles' words.
+///
+/// # Arguments
+///
+/// * `work` - The library work.
+/// * `wish` - What an open wish for the work knows, when there is one.
+///
+/// # Returns
+///
+/// The work's [`embed_text`].
+#[must_use]
+pub fn text_for_wished_work(work: &WorkRecord, wish: Option<&WishText>) -> String {
+    let filled = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
+    let authors = work.credits.join(", ");
+    let own_series = work.series.join(", ");
+    let series = if own_series.trim().is_empty() {
+        wish.and_then(|wish| wish.series.clone())
+            .unwrap_or_default()
+    } else {
+        own_series
+    };
+    let own_genres: Vec<&str> = [work.categories.as_deref(), work.subjects.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.trim().is_empty())
+        .collect();
+    let genres = if own_genres.is_empty() {
+        wish.and_then(|wish| wish.genres.clone())
+            .unwrap_or_default()
+    } else {
+        own_genres.join(", ")
+    };
+    let description = if filled(&work.description) {
+        work.description.as_deref()
+    } else {
+        wish.and_then(|wish| wish.description.as_deref())
+    };
+    embed_text(&EmbedFields {
+        title: &work.title,
+        authors: Some(&authors),
+        series: Some(&series),
+        genres: Some(&genres),
+        description,
+    })
+}
+
+/// Build the text blob embedded for a work, from the work's own fields.
 ///
 /// # Arguments
 ///
@@ -200,23 +453,10 @@ pub fn embed_text(fields: &EmbedFields<'_>) -> String {
 ///
 /// # Returns
 ///
-/// The work's [`embed_text`].
+/// The work's [`embed_text`]; [`text_for_wished_work`] with no wish.
 #[must_use]
 pub fn text_for_work(work: &WorkRecord) -> String {
-    let authors = work.credits.join(", ");
-    let series = work.series.join(", ");
-    let genres: Vec<&str> = [work.categories.as_deref(), work.subjects.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect();
-    let genres = genres.join(", ");
-    embed_text(&EmbedFields {
-        title: &work.title,
-        authors: Some(&authors),
-        series: Some(&series),
-        genres: Some(&genres),
-        description: work.description.as_deref(),
-    })
+    text_for_wished_work(work, None)
 }
 
 /// SHA-256 hex of embedding input text.
@@ -233,6 +473,27 @@ pub fn text_hash(text: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
     hex::encode(hasher.finalize())
+}
+
+/// What is stored beside a work's vector to say what it was made from:
+/// [`EMBED_TEXT_FORMAT`], `:` and the [`text_hash`] of the work's text.
+///
+/// A work's vector is written over in place, so while a release that
+/// raised the format embeds a library again, vectors of both formats sit
+/// in one space. The stamp tells them apart ([`is_current_stamp`]); a
+/// vector stored before stamps has none and is embedded again.
+#[must_use]
+pub(crate) fn work_text_stamp(text: &str) -> String {
+    format!("{EMBED_TEXT_FORMAT}:{}", text_hash(text))
+}
+
+/// Whether a work vector stored with `stamp` was made the way this
+/// release makes vectors, whatever its text was.
+#[must_use]
+pub(crate) fn is_current_stamp(stamp: &str) -> bool {
+    stamp
+        .split_once(':')
+        .is_some_and(|(format, _)| format == EMBED_TEXT_FORMAT.to_string())
 }
 
 /// Encode f32 slice as little-endian bytes.
@@ -318,13 +579,16 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 pub const EMBED_PAGE_WORKS: u64 = 128;
 
 /// What one [`embed_dirty_works`] call did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EmbedPass {
     /// Vectors written.
     pub written: usize,
     /// Whether every work was looked at. False when the deadline passed
-    /// first; the next call starts over and skips what is stored.
+    /// first; the next call goes on from [`Self::resume`].
     pub finished: bool,
+    /// Id of the last work looked at when the deadline passed, for
+    /// [`embed_dirty_works_from`]; `None` once the walk finished.
+    pub resume: Option<String>,
 }
 
 /// Embeds `texts` in batches of the embedder's size, checking each reply.
@@ -335,6 +599,8 @@ pub struct EmbedPass {
 /// number of vectors than texts or a vector of another length than its
 /// dimensions.
 async fn embed_checked(embedder: &mut dyn Embedder, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    let plan = KindPlan::of(texts);
+    let texts = plan.texts();
     let mut vectors = Vec::with_capacity(texts.len());
     for batch in texts.chunks(embedder.max_batch().max(1)) {
         let made = embedder.embed(batch).await?;
@@ -355,7 +621,8 @@ async fn embed_checked(embedder: &mut dyn Embedder, texts: &[String]) -> Result<
         }
         vectors.extend(made);
     }
-    Ok(vectors)
+    plan.vectors(vectors)
+        .ok_or_else(|| DiscoverError::message("embedder returned another number of vectors"))
 }
 
 /// The embedder's dimensions as the database stores them.
@@ -393,18 +660,63 @@ pub async fn embed_dirty_works(
     embedder: &mut dyn Embedder,
     deadline: Option<Instant>,
 ) -> Result<EmbedPass> {
+    embed_dirty_works_from(library, embedder, deadline, None).await
+}
+
+/// [`embed_dirty_works`], going on after the work a pass that met its
+/// deadline stopped at.
+///
+/// A walk cut into passes must not start over each time: looking at the
+/// works already embedded costs a read and a hash of each, and once that
+/// alone outlasts a pass's time no pass would reach a work that still
+/// needs a vector. So each pass looks at one page at least, whatever its
+/// deadline, and hands back where it stopped.
+///
+/// # Arguments
+///
+/// * `library` - Open library store used for reads/writes.
+/// * `embedder` - Embedding backend that produces dense vectors.
+/// * `deadline` - When to stop between pages; `None` to run to the end.
+/// * `resume` - [`EmbedPass::resume`] of the pass before; `None` to start
+///   at the first work.
+///
+/// # Returns
+///
+/// How many vectors were written, whether the walk reached the end, and
+/// where to go on when it did not.
+///
+/// # Errors
+///
+/// As [`embed_dirty_works`].
+pub async fn embed_dirty_works_from(
+    library: &LibraryStore,
+    embedder: &mut dyn Embedder,
+    deadline: Option<Instant>,
+    resume: Option<&str>,
+) -> Result<EmbedPass> {
     let space = embedder.space().clone();
     let dims = stored_dims(embedder)?;
     library.prune_orphan_work_vectors().await?;
+    // A work only a wish names carries no genres or description of its
+    // own: it is embedded with what the wish knows.
+    let wished: HashMap<String, WishText> = library
+        .list_global_request_queue()
+        .await?
+        .iter()
+        .map(|entry| (entry.work_id.clone(), WishText::of(entry)))
+        .collect();
     let mut written = 0usize;
-    let mut after: Option<String> = None;
+    let mut after: Option<String> = resume.map(str::to_owned);
+    let mut pages = 0usize;
     loop {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if pages > 0 && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Ok(EmbedPass {
                 written,
                 finished: false,
+                resume: after,
             });
         }
+        pages += 1;
         let works = library
             .list_works_page(after.as_deref(), EMBED_PAGE_WORKS)
             .await?;
@@ -419,8 +731,8 @@ pub async fn embed_dirty_works(
         let mut dirty_texts = Vec::new();
         let mut dirty_ids = Vec::new();
         for work in &works {
-            let text = text_for_work(work);
-            let hash = text_hash(&text);
+            let text = text_for_wished_work(work, wished.get(&work.id));
+            let hash = work_text_stamp(&text);
             if stored.get(&work.id) == Some(&hash) {
                 continue;
             }
@@ -451,6 +763,7 @@ pub async fn embed_dirty_works(
     Ok(EmbedPass {
         written,
         finished: true,
+        resume: None,
     })
 }
 
@@ -583,7 +896,8 @@ pub async fn text_vectors(
             tracing::info!(
                 model = %space.model,
                 left = missing.len().saturating_sub(vectors.len().saturating_sub(known.len())),
-                "ran out of time embedding candidate texts; the rest rank without similarity"
+                VECTOR_KIND_TEXT,
+                "ran out of time embedding texts; the rest have no vector yet"
             );
             break;
         }
@@ -597,7 +911,8 @@ pub async fn text_vectors(
                 tracing::warn!(
                     model = %space.model,
                     error = %err,
-                    "could not embed candidate texts; they rank without similarity"
+                    VECTOR_KIND_TEXT,
+                    "could not embed texts; they have no vector yet"
                 );
                 break;
             }
@@ -723,12 +1038,200 @@ mod tests {
         full.categories = Some("Fantasy".into());
         full.subjects = Some("Dragons".into());
         full.description = Some("x".repeat(1300));
-        // The narrator is not part of the text.
+        // Neither the narrator nor, with genres and a description, the
+        // authors and series are part of the text.
         let expected = format!(
-            "The Hobbit\nJ. R. R. Tolkien, Christopher Tolkien\nMiddle-earth\nFantasy, Dragons\n{}",
+            "The Hobbit\nFantasy, Dragons\n{}\u{1e}Fantasy, Dragons",
             "x".repeat(1200)
         );
         assert_eq!(text_for_work(&full), expected);
+        // The genre line follows the text, to be embedded on its own.
+        assert_eq!(
+            text_and_kind(&expected),
+            (
+                expected.trim_end_matches("\u{1e}Fantasy, Dragons"),
+                Some("Fantasy, Dragons")
+            )
+        );
+        assert_eq!(
+            text_and_kind("Dune\nFrank Herbert"),
+            ("Dune\nFrank Herbert", None)
+        );
+        assert_eq!(text_and_kind("Dune\u{1e} "), ("Dune", None));
+    }
+
+    #[test]
+    fn a_books_kind_is_embedded_once_and_added_to_its_text() {
+        let books = vec![
+            "Dune\u{1e}Science Fiction".to_string(),
+            "A note".to_string(),
+            "Hyperion\u{1e}Science Fiction".to_string(),
+            "Emma\u{1e}Romance".to_string(),
+        ];
+        let plan = KindPlan::of(&books);
+        assert_eq!(
+            plan.texts(),
+            [
+                "Dune",
+                "A note",
+                "Hyperion",
+                "Emma",
+                "Science Fiction",
+                "Romance"
+            ]
+        );
+        let made = plan
+            .vectors(vec![
+                vec![2.0, 0.0],
+                vec![0.0, 3.0],
+                vec![0.0, 1.0],
+                vec![1.0, 0.0],
+                vec![0.0, 5.0],
+                vec![0.0, 0.0],
+            ])
+            .unwrap();
+        let half = 0.5_f32.sqrt();
+        // Text and kind count alike, whatever their lengths.
+        assert!((made[0][0] - half).abs() < 1e-6 && (made[0][1] - half).abs() < 1e-6);
+        // A text with no kind, and one whose kind has no direction, keep
+        // the text's vector.
+        assert_eq!(made[1], vec![0.0, 3.0]);
+        assert_eq!(made[3], vec![1.0, 0.0]);
+        assert!((made[2][1] - 1.0).abs() < 1e-6);
+        assert_eq!(plan.vectors(vec![vec![1.0, 0.0]]), None);
+        assert_eq!(with_kind(vec![1.0, 0.0], &[1.0]), vec![1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_description_is_embedded_without_its_markup() {
+        assert_eq!(
+            plain_description("<p><b>A  Tale</b></p>\n<p>Tom &amp; Jerry&#39;s&nbsp;feud.</p>"),
+            "A Tale Tom & Jerry's feud."
+        );
+        assert_eq!(plain_description("1 < 2 and 3 > 2"), "1 2");
+        assert_eq!(plain_description("<br>"), "");
+        // The cut to 1,200 characters counts the text, not the tags.
+        let text = embed_text(&EmbedFields {
+            title: "T",
+            description: Some(&format!("<p>{}</p>", "x".repeat(1300))),
+            ..EmbedFields::default()
+        });
+        assert_eq!(text, format!("T\n{}", "x".repeat(1200)));
+        let none = embed_text(&EmbedFields {
+            title: "T",
+            description: Some("<p> </p>"),
+            ..EmbedFields::default()
+        });
+        assert_eq!(none, "T");
+    }
+
+    #[test]
+    fn a_work_only_a_wish_names_is_embedded_with_what_the_wish_knows() {
+        let mut wished = work(&["Stephen E. Ambrose"], &[], &[]);
+        wished.title = "D-Day".into();
+        let wish = WishText {
+            series: None,
+            genres: Some("History, Military".into()),
+            description: Some("<p>The Normandy landings.</p>".into()),
+        };
+        assert_eq!(
+            text_for_wished_work(&wished, Some(&wish)),
+            "D-Day\nHistory, Military\nThe Normandy landings.\u{1e}History, Military"
+        );
+        assert_eq!(text_for_wished_work(&wished, None), text_for_work(&wished));
+        // What the work carries itself wins, field by field.
+        wished.categories = Some("World War II".into());
+        wished.series = vec!["Ambrose".into()];
+        wished.description = Some(" ".into());
+        let other = WishText {
+            series: Some("Other".into()),
+            ..wish
+        };
+        assert_eq!(
+            text_for_wished_work(&wished, Some(&other)),
+            "D-Day\nWorld War II\nThe Normandy landings.\u{1e}World War II"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wished_work_is_embedded_again_when_its_wish_learns_of_the_book() {
+        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let wish = store
+            .create_title_request(&bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: None,
+                title: "D-Day".into(),
+                authors: Some("Stephen E. Ambrose".into()),
+                asin: Some("B0WISH0001".into()),
+                isbn: None,
+                notes: None,
+                status: bookclerk_library::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        let mut embedder = HashEmbedder::new(64);
+        let space = embedder.space().clone();
+        embed_dirty_works(&store, &mut embedder, None)
+            .await
+            .unwrap();
+        let hash_of = |store: &LibraryStore| {
+            let store = store.clone();
+            let space = space.clone();
+            let id = wish.work_id.clone();
+            async move {
+                store
+                    .vector_text_hashes(VECTOR_KIND_WORK, &space, std::slice::from_ref(&id))
+                    .await
+                    .unwrap()
+                    .remove(&id)
+                    .unwrap()
+            }
+        };
+        let thin = hash_of(&store).await;
+        store
+            .upsert_title_request_sources(
+                wish.id,
+                &[bookclerk_library::NewTitleRequestSource {
+                    source: "audible".into(),
+                    product_id: "B0WISH0001".into(),
+                    description: Some("<p>The Normandy landings.</p>".into()),
+                    categories: Some("History".into()),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .unwrap();
+        let pass = embed_dirty_works(&store, &mut embedder, None)
+            .await
+            .unwrap();
+        assert_eq!(pass.written, 1);
+        let rich = hash_of(&store).await;
+        assert_ne!(thin, rich);
+        let work = store.get_work(&wish.work_id).await.unwrap().unwrap();
+        let entry = store
+            .list_global_request_queue()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.work_id == wish.work_id)
+            .unwrap();
+        let text = text_for_wished_work(&work, Some(&WishText::of(&entry)));
+        assert!(
+            text.ends_with("History\nThe Normandy landings.\u{1e}History"),
+            "{text}"
+        );
+        assert_eq!(rich, work_text_stamp(&text));
+        assert!(is_current_stamp(&rich));
+        assert!(!is_current_stamp(&text_hash(&text)));
+        assert!(!is_current_stamp(&format!(
+            "{}:{}",
+            EMBED_TEXT_FORMAT - 1,
+            text_hash(&text)
+        )));
     }
 
     #[test]
@@ -737,6 +1240,11 @@ mod tests {
         assert_eq!(text_for_work(&work(&["A"], &[], &[])), "The Hobbit\nA");
         assert_eq!(text_for_work(&work(&[], &["N"], &[])), "The Hobbit");
         assert_eq!(text_for_work(&work(&[], &[], &["S"])), "The Hobbit\nS");
+        // With anything said of what it is about, a book is embedded
+        // without its names.
+        let mut described = work(&["A"], &[], &["S"]);
+        described.description = Some("A quest.".into());
+        assert_eq!(text_for_work(&described), "The Hobbit\nA quest.");
     }
 
     #[test]
@@ -901,7 +1409,8 @@ mod tests {
             pass,
             EmbedPass {
                 written: total,
-                finished: true
+                finished: true,
+                resume: None,
             }
         );
         assert_eq!(embedder.calls, [page, 3]);
@@ -928,18 +1437,53 @@ mod tests {
         let store = library_of(page + 3).await;
         let mut embedder = FakeModel::new("@embedder/m", "r1");
         embedder.batch = 50;
-        // Already past: nothing is read or embedded.
+        // Already past: one page is still looked at, in batches of the
+        // embedder's size, so every pass gets somewhere.
         let stopped = embed_dirty_works(&store, &mut embedder, Some(Instant::now()))
             .await
             .unwrap();
-        assert_eq!(stopped, EmbedPass::default());
-        assert!(embedder.calls.is_empty());
-        // A page is embedded in batches of the embedder's size.
-        let done = embed_dirty_works(&store, &mut embedder, None)
+        assert_eq!(stopped.written, page);
+        assert!(!stopped.finished);
+        assert_eq!(embedder.calls, [50, 50, 28]);
+        // The next pass goes on after the last work looked at: it reads
+        // none of the first page again.
+        let done = embed_dirty_works_from(
+            &store,
+            &mut embedder,
+            Some(Instant::now()),
+            stopped.resume.as_deref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(done.written, 3);
+        assert!(done.finished && done.resume.is_none());
+        assert_eq!(embedder.calls, [50, 50, 28, 3]);
+
+        // A library whose embedded works alone outlast every pass is still
+        // finished by passes that each start where the last one stopped.
+        let store = library_of(2 * page + 5).await;
+        let mut embedder = FakeModel::new("@embedder/m", "r1");
+        embedder.batch = page;
+        let mut resume: Option<String> = None;
+        let mut passes = 0;
+        loop {
+            let pass = embed_dirty_works_from(
+                &store,
+                &mut embedder,
+                Some(Instant::now()),
+                resume.as_deref(),
+            )
             .await
             .unwrap();
-        assert!(done.finished);
-        assert_eq!(embedder.calls, [50, 50, 28, 3]);
+            passes += 1;
+            if pass.finished {
+                break;
+            }
+            assert_ne!(pass.resume, resume, "each pass moves on");
+            resume = pass.resume;
+        }
+        assert_eq!(passes, 3);
+        assert_eq!(embedder.calls, [page, page, 5]);
     }
 
     #[tokio::test]

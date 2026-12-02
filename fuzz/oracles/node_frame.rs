@@ -95,6 +95,13 @@
 //!   Only the primary audio and parts carry a track, the primary's is 1,
 //!   and a copy with parts numbers every one of them 1 to n, since the
 //!   branch lays the files end to end in that order.
+//! - a `copy.offer` the library would accept (`copy_offer_problem` finds
+//!   nothing) names a holding id of 1 to 128 bytes with no control
+//!   character and 1 to 512 files with distinct relative names (as for
+//!   `copy.granted`), each at most 8 GiB with a lowercase hex SHA-256,
+//!   exactly one of them the primary audio, numbered as `copy.granted`'s
+//!   are, since the library stages the files by those sizes and digests
+//!   and its acquire lays them end to end in that order.
 //! - a `heartbeat`'s public origin that the library would keep
 //!   (`BranchOrigin::parse` accepts it) is `http://` or `https://` and a
 //!   non-empty authority of printable ASCII with no `/`, `?`, `#` or `@`,
@@ -109,11 +116,12 @@
 use std::collections::BTreeSet;
 
 use bookclerk_node_proto::{
-    claimed_problem, copy_grant_problem, copy_granted_problem, deployments_page_problem,
-    finish_problem, found_problem, questions_problem, refresh_wanted_problem,
-    scan_pass_end_problem, scan_removed_problem, target_destinations_problem, window_page_problem,
-    Availability, Body, BranchOrigin, CopyGrantedFrame, CopyRole, Frame, LookupScheme, LookupWork,
-    WindowCursor, FRAME_VERSION, MAX_BRANCH_ORIGIN_BYTES, MAX_CALL_NUMBER_BYTES, MAX_FRAME_BYTES,
+    claimed_problem, copy_grant_problem, copy_granted_problem, copy_offer_problem,
+    deployments_page_problem, finish_problem, found_problem, questions_problem,
+    refresh_wanted_problem, scan_pass_end_problem, scan_removed_problem,
+    target_destinations_problem, window_page_problem, Availability, Body, BranchOrigin,
+    CopyGrantedFrame, CopyRole, Frame, LookupScheme, LookupWork, WindowCursor, FRAME_VERSION,
+    MAX_BRANCH_ORIGIN_BYTES, MAX_CALL_NUMBER_BYTES, MAX_FRAME_BYTES,
 };
 use serde_json::Value;
 
@@ -217,6 +225,7 @@ pub fn check(data: &[u8]) {
     check_deployments(&frame.body);
     check_scan_reports(&frame.body);
     check_copies(&frame.body);
+    check_copy_offer(&frame.body);
     check_heartbeat(&frame.body);
     check_refresh_wanted(&frame.body);
     let text_again = frame.to_text();
@@ -405,6 +414,94 @@ fn check_copies(body: &Body) {
         }
         Body::CopyGrant { .. } | Body::CopyGranted { .. } => {}
         _ => {}
+    }
+}
+
+/// The rules of a `copy.offer` the library would accept.
+fn check_copy_offer(body: &Body) {
+    let Body::CopyOffer {
+        holding_id, files, ..
+    } = body
+    else {
+        return;
+    };
+    if copy_offer_problem(holding_id, files).is_some() {
+        return;
+    }
+    assert!(
+        !holding_id.is_empty()
+            && holding_id.len() <= 128
+            && !holding_id.chars().any(char::is_control),
+        "offer holding id {holding_id:?} accepted"
+    );
+    assert!(
+        (1..=512).contains(&files.len()),
+        "an offer of {} files accepted",
+        files.len()
+    );
+    let mut names = BTreeSet::new();
+    let mut tracks = Vec::new();
+    for file in files {
+        let name = file.name.as_str();
+        let drive = name.chars().nth(1) == Some(':')
+            && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        assert!(
+            name.len() <= 512
+                && !drive
+                && !name.chars().any(|c| c == '\\' || c.is_control())
+                && name.split('/').all(|part| !matches!(part, "" | "." | "..")),
+            "offered file name {name:?} accepted"
+        );
+        assert!(
+            names.insert(name),
+            "an offered file named twice was accepted"
+        );
+        assert!(
+            file.size <= 8 << 30,
+            "an offered file of {} bytes accepted",
+            file.size
+        );
+        assert!(
+            file.sha256.len() == 64
+                && file
+                    .sha256
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "offered digest {:?} accepted",
+            file.sha256
+        );
+        let playable = matches!(file.role, CopyRole::Audio | CopyRole::Part);
+        assert!(
+            playable || file.track.is_none(),
+            "a track on an offered {:?} file accepted",
+            file.role
+        );
+        if file.role == CopyRole::Audio {
+            assert!(
+                file.track.is_none_or(|track| track == 1),
+                "an offered primary audio file not played first accepted"
+            );
+        }
+        if playable {
+            tracks.push(file.track);
+        }
+    }
+    assert_eq!(
+        files
+            .iter()
+            .filter(|file| file.role == CopyRole::Audio)
+            .count(),
+        1,
+        "an offer without exactly one primary audio file accepted"
+    );
+    if tracks.len() > 1 {
+        let mut numbers: Vec<u32> = tracks.iter().flatten().copied().collect();
+        numbers.sort_unstable();
+        assert!(
+            numbers.len() == tracks.len()
+                && numbers.iter().zip(1u32..).all(|(have, want)| *have == want),
+            "an offer with parts not numbered 1 to n accepted: {tracks:?}"
+        );
     }
 }
 

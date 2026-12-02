@@ -450,6 +450,23 @@ fn work_finished(
     ]
 }
 
+/// The statements that mark every taste stale when the batch finished the
+/// edition ([`FINISHED_HERE`]): a finish is evidence of taste
+/// ([`work_finished`] writes it), so a taste built without it is not
+/// published and one already stored is built again. A report that
+/// finishes nothing moves no counter.
+fn finish_is_taste_evidence(user_id: i64, edition_id: &str, now: &str) -> [TypedDbStatement; 2] {
+    super::taste_inputs::taste_input_bump_when(
+        super::taste_inputs::TasteInputKey::Evidence,
+        FINISHED_HERE,
+        vec![
+            batch::int(user_id),
+            batch::text(edition_id),
+            batch::text(now),
+        ],
+    )
+}
+
 /// True while the person's progress row in the edition was finished by the
 /// batch whose timestamp is bound: binds `user_id`, `edition_id`, the
 /// timestamp. Only the statement that finishes a row sets `finished_at`,
@@ -723,6 +740,7 @@ impl LibraryStore {
         ];
         if let Some(work_id) = work_id {
             statements.extend(work_finished(user_id, work_id, edition_id, &now));
+            statements.extend(finish_is_taste_evidence(user_id, edition_id, &now));
         }
         let probe = statements.len();
         statements.push(finished_here_probe(user_id, edition_id, &now));
@@ -974,6 +992,11 @@ impl LibraryStore {
             statements.extend(work_finished(
                 session.user_id,
                 work_id,
+                &session.edition_id,
+                &now,
+            ));
+            statements.extend(finish_is_taste_evidence(
+                session.user_id,
                 &session.edition_id,
                 &now,
             ));

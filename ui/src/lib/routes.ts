@@ -30,6 +30,7 @@ const APP_PATHS = new Set([
   "/discover",
   "/library",
   "/wishlist",
+  "/taste",
   "/accounts",
   "/library-status",
   "/settings",
@@ -132,6 +133,8 @@ export function viewFromPath(pathname: string): AppView | null {
       return "library";
     case "/wishlist":
       return "wishlist";
+    case "/taste":
+      return "taste";
     case "/accounts":
       return "accounts";
     case "/library-status":
@@ -157,6 +160,8 @@ export function pathForView(view: AppView): string {
       return "/library";
     case "wishlist":
       return "/wishlist";
+    case "taste":
+      return "/taste";
     case "accounts":
       return "/accounts";
     case "status":

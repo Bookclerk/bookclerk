@@ -175,3 +175,226 @@ async fn sessions_list_newest_first_with_a_total() {
         assert_eq!(total, 0);
     }
 }
+
+/// Stamps the exact query sent by the canonical (SQLite-shaped) SeaORM proxy.
+fn player_query_envelope(
+    statement: sea_orm::Statement,
+) -> bookclerk_db_exec::AdapterExecuteRequest {
+    use bookclerk_plugin_abi::{
+        DbPlanStatementKind, DbResultSelection, ExecuteRequest, TypedDbStatement,
+    };
+
+    let sql = crate::unquote_sea_identifiers(&statement.sql);
+    bookclerk_plugin_abi::validate_sql_v1_grammar(&sql, false)
+        .unwrap_or_else(|err| panic!("{sql}: {err}"));
+    let bind = statement
+        .values
+        .into_iter()
+        .flat_map(|v| v.0)
+        .map(|v| bookclerk_db_exec::db_value_from_sea(&v).unwrap())
+        .collect();
+    let req = ExecuteRequest {
+        operation_id: "player-catalog-read".into(),
+        statements: vec![TypedDbStatement {
+            sql: sql.clone(),
+            parameters: bind,
+            kind: DbPlanStatementKind::Select,
+            max_rows: 0,
+            result_selection: DbResultSelection::Rows,
+        }],
+        request_hash: String::new(),
+        deadline_unix_ms: 0,
+    };
+    bookclerk_db_exec::stamp_adapter_execute(req, &crate::migrations::host_sql_type_env())
+        .unwrap_or_else(|err| panic!("{sql}: {err}"))
+}
+
+#[test]
+fn player_queries_pass_canonical_grammar_and_the_proxy_type_checker() {
+    use sea_orm::DbBackend;
+    let filters = WorkPageQuery {
+        media_kind: Some(MediaKind::Audio),
+        status: Some(AcquireStatus::Acquired),
+        ..WorkPageQuery::default()
+    };
+    let queries = [
+        matching_facet_query(&filters, WorkFacet::Author, "%_")
+            .limit(4)
+            .build(DbBackend::Sqlite),
+        matching_facet_query(&filters, WorkFacet::Author, "")
+            .limit(4)
+            .build(DbBackend::Sqlite),
+        player_runtime_query(&filters).build(DbBackend::Sqlite),
+    ];
+    for statement in queries {
+        player_query_envelope(statement);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL"]
+async fn postgres_player_runtime_keeps_the_full_int64_wire_result() {
+    use bookclerk_db_exec::{execute_typed_envelope_on_connection, AtomicSession, ExecCaps};
+    use bookclerk_plugin_abi::{DbCapabilities, DbValue};
+    use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbBackend};
+
+    let Ok(url) = std::env::var("BOOKCLERK_TEST_POSTGRES_URL") else {
+        assert_ne!(
+            std::env::var("BOOKCLERK_REQUIRE_POSTGRES_TESTS").as_deref(),
+            Ok("1")
+        );
+        return;
+    };
+    let mut options = ConnectOptions::new(url);
+    options.max_connections(1);
+    let db = Database::connect(options).await.unwrap();
+    // Temporary tables live only in this test's dedicated connection.
+    for sql in [
+        "CREATE TEMP TABLE library_work_rows(work_id TEXT PRIMARY KEY, holding_count BIGINT)",
+        "CREATE TEMP TABLE expressions(id TEXT PRIMARY KEY, work_id TEXT)",
+        "CREATE TEMP TABLE editions(id TEXT PRIMARY KEY, expression_id TEXT, media_kind TEXT, duration_minutes BIGINT)",
+        "CREATE TEMP TABLE edition_acquisitions(edition_id TEXT PRIMARY KEY, status TEXT, updated_at TEXT)",
+        "INSERT INTO library_work_rows VALUES ('one',1),('two',1)",
+        "INSERT INTO expressions VALUES ('x1','one'),('x2','two')",
+        "INSERT INTO editions VALUES ('e1','x1','audio',2000000000),('e2','x2','audio',2000000000)",
+        "INSERT INTO edition_acquisitions VALUES ('e1','acquired','today'),('e2','acquired','today')",
+    ] {
+        db.execute_unprepared(sql).await.unwrap();
+    }
+    let query = player_runtime_query(&WorkPageQuery::default()).build(DbBackend::Sqlite);
+    let envelope = player_query_envelope(query);
+    let reply = execute_typed_envelope_on_connection(
+        &db,
+        &envelope,
+        ExecCaps::from_capabilities(&DbCapabilities::advertised_postgres()),
+        AtomicSession::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply.statements[0].rows[0].values,
+        [DbValue::Int64(2), DbValue::Int64(4_000_000_000)]
+    );
+}
+
+#[tokio::test]
+async fn player_facet_wildcards_are_literal_under_each_profile() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let name = r"Percent% Under_score Back\slash";
+        title(&store, "B001", "One", name, true).await;
+        title(&store, "B002", "Two", "Plain Name", true).await;
+        let query = WorkPageQuery::default();
+        for text in ["%", "_", r"\", " UnDeR_ "] {
+            let hits = store
+                .player_matching_facets(&query, WorkFacet::Author, text, 4)
+                .await
+                .unwrap();
+            assert_eq!(
+                hits.iter().map(|h| h.value.as_str()).collect::<Vec<_>>(),
+                [name],
+                "{}: {text}",
+                profile.name()
+            );
+        }
+        assert_eq!(
+            store
+                .player_matching_facets(&query, WorkFacet::Author, " ", 4)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn player_facets_match_late_keys_literally_and_totals_follow_scope() {
+    use crate::WorkScope;
+    use sea_orm::ConnectionTrait as _;
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let (visible, edition) = title(&store, "B1", "First", "ZZ Scope%", true).await;
+        title(&store, "B2", "Second", "ZZ Hidden%", true).await;
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "UPDATE editions SET duration_minutes = 25 WHERE id = '{edition}'"
+            ))
+            .await
+            .unwrap();
+        store
+            .db()
+            .execute_unprepared(&format!(
+            "WITH RECURSIVE names(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM names WHERE n<5250) \
+         INSERT INTO library_work_facets (work_id,facet,key,value) \
+         SELECT '{visible}','author',printf('early%05d',n),printf('Early%05d',n) FROM names"
+        ))
+            .await
+            .unwrap();
+        let filters = WorkPageQuery {
+            scope: Some(WorkScope {
+                exclude: vec![(WorkFacet::Author, "zz hidden%".into())],
+                ..WorkScope::default()
+            }),
+            media_kind: Some(MediaKind::Audio),
+            status: Some(AcquireStatus::Acquired),
+            ..WorkPageQuery::default()
+        };
+        let hits = store
+            .player_matching_facets(&filters, WorkFacet::Author, "%", 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            hits.iter().map(|hit| hit.key.as_str()).collect::<Vec<_>>(),
+            ["zz scope%"]
+        );
+        // Even a one-row adapter returns all requested matching groups, in key order.
+        let page = store
+            .player_matching_facets(&filters, WorkFacet::Author, "early", 3)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.iter()
+                .map(|group| group.key.as_str())
+                .collect::<Vec<_>>(),
+            ["early00001", "early00002", "early00003"],
+            "{}",
+            profile.name()
+        );
+        let totals = store.player_catalog_totals(&filters).await.unwrap();
+        assert_eq!(totals.items, 1);
+        assert_eq!(totals.minutes, 25);
+        assert_eq!(totals.authors, 5251);
+    }
+}
+
+#[tokio::test]
+async fn player_runtime_includes_works_past_the_former_stats_cap() {
+    use sea_orm::ConnectionTrait as _;
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        for seed in [
+        "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<20001) \
+         INSERT INTO works(id,kind,title,created_at,updated_at) \
+         SELECT printf('w%05d',n),'book','Title','','' FROM ids",
+        "INSERT INTO expressions(id,work_id,kind,abridgement,created_at,updated_at) \
+         SELECT id,id,'narration','unknown','','' FROM works",
+        "INSERT INTO editions(id,expression_id,media_kind,title,duration_minutes,created_at,updated_at) \
+         SELECT id,id,'audio','Title',200000,'','' FROM expressions",
+        "INSERT INTO edition_acquisitions(edition_id,status,holding_id,updated_at) \
+         SELECT id,'acquired',id,'' FROM editions",
+        "INSERT INTO library_work_rows(work_id,kind,title,sort_title,sort_author,media_kinds,acquire_status, \
+         edition_count,holding_count,added_at,sort_series,length_minutes,purchased_at,refreshed_at) \
+         SELECT id,kind,title,title,'','audio','acquired',1,1,'','',2,'','' FROM works",
+    ] {
+        store.db().execute_unprepared(seed).await.unwrap();
+    }
+        let totals = store
+            .player_catalog_totals(&WorkPageQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(totals.items, 20_001);
+        assert_eq!(totals.minutes, 4_000_200_000);
+    }
+}

@@ -32,8 +32,8 @@ static PLACEMENT_WAKEUP: LazyLock<Notify> = LazyLock::new(Notify::new);
 /// Wakes the pending-job requirements sweep (it acts only while holding
 /// its lease).
 static REQUIREMENTS_WAKEUP: LazyLock<Notify> = LazyLock::new(Notify::new);
-/// This process's node id, read once from `node-identity.json`.
-static NODE_ID: OnceLock<String> = OnceLock::new();
+/// This process's usual files directory and its node id, read once from disk.
+static NODE_ID: OnceLock<(std::path::PathBuf, String)> = OnceLock::new();
 
 /// Waits until a deployment wakeup arrives (a stored permit returns at once).
 pub async fn deployment_wakeup() {
@@ -66,12 +66,14 @@ pub fn wake_requirements_sweep() {
 pub fn wake_for(message: &NodeMessage) {
     match message {
         NodeMessage::DeploymentChanged { .. } => {
+            crate::event_worker::membership_changed();
             DEPLOYMENT_WAKEUP.notify_one();
             // Queued jobs may now need, or have lost, a common node.
             REQUIREMENTS_WAKEUP.notify_one();
         }
         NodeMessage::InstallChanged { .. } => {
             // A new install can add or drop targets, so placements may move.
+            crate::event_worker::membership_changed();
             DEPLOYMENT_WAKEUP.notify_one();
             PLACEMENT_WAKEUP.notify_one();
             REQUIREMENTS_WAKEUP.notify_one();
@@ -83,6 +85,7 @@ pub fn wake_for(message: &NodeMessage) {
             // Library settings feed the config reconciler; instance documents
             // change what a running guest was spawned with.
             CONFIG_WAKEUP.notify_one();
+            crate::event_worker::membership_changed();
             DEPLOYMENT_WAKEUP.notify_one();
         }
         NodeMessage::NodeRevoked { node_id } => {
@@ -98,11 +101,14 @@ pub fn wake_for(message: &NodeMessage) {
 
 /// This node's id, or `None` when the identity file cannot be read.
 pub fn node_id(files_dir: &std::path::Path) -> Option<String> {
-    if let Some(id) = NODE_ID.get() {
+    if let Some((_, id)) = NODE_ID.get().filter(|(path, _)| path == files_dir) {
         return Some(id.clone());
     }
     match bookclerk_library::control_plane::load_or_create_node_identity(files_dir) {
-        Ok(identity) => Some(NODE_ID.get_or_init(|| identity.node_id).clone()),
+        Ok(identity) => {
+            NODE_ID.get_or_init(|| (files_dir.to_owned(), identity.node_id.clone()));
+            Some(identity.node_id)
+        }
         Err(err) => {
             warn!(error = %err, "node identity unavailable; node queue consumer disabled");
             None

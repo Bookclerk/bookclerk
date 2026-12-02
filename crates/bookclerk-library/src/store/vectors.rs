@@ -139,6 +139,11 @@ impl LibraryStore {
                 .await
                 .map_err(LibraryError::Orm)?;
         }
+        if target_kind == VECTOR_KIND_WORK && !vectors.is_empty() {
+            // A taste built from the earlier vectors reads as stale.
+            self.bump_taste_inputs(super::taste_inputs::TasteInputKey::Catalog)
+                .await?;
+        }
         Ok(())
     }
 
