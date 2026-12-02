@@ -1406,20 +1406,40 @@ pub(crate) async fn take_offered_copy(
     // when it failed); the title stays acquired at the primary
     // destination's key.
     if filled_any && !result.storage_key.is_empty() {
-        if let Err(err) = library
-            .set_holding_acquire_status(
-                &title.holding_id,
-                bookclerk_library::AcquireStatus::Acquired,
-                Some(&result.storage_key),
-                None,
-            )
-            .await
-        {
+        // Retried as a commit is: the copies are written, so a title left
+        // at a fill's key is never answered as a success.
+        let mut restored = Err(None);
+        for attempt in 0..=KEY_RESTORE_RETRIES {
+            if attempt > 0 {
+                tokio::time::sleep(KEY_RESTORE_DELAY).await;
+            }
+            restored = library
+                .set_holding_acquire_status(
+                    &title.holding_id,
+                    bookclerk_library::AcquireStatus::Acquired,
+                    Some(&result.storage_key),
+                    None,
+                )
+                .await
+                .map_err(Some);
+            if restored.is_ok() {
+                break;
+            }
+        }
+        if let Err(Some(err)) = restored {
             warn!(holding_id, error = %err, "could not keep the title at its primary destination's key");
+            return Err(TakeRefused::Failed);
         }
     }
     Ok(result)
 }
+
+/// How many more times the title's key is put back after a destination's
+/// fill when the first write fails.
+const KEY_RESTORE_RETRIES: u32 = 3;
+
+/// How long a failed key restore waits before it is tried again.
+const KEY_RESTORE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The destinations of `all` that `keep` names, under `mode`, with the
 /// companion PDF turned off for each one `pdf` answers false for; the
