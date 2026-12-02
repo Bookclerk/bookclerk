@@ -54,9 +54,20 @@ impl LibraryStore {
         statements.extend(super::taste_inputs::taste_input_bump(
             super::taste_inputs::TasteInputKey::Evidence,
         ));
+        // A finish or a tag changes which Library pages list the work; a
+        // rating alone does not.
+        let bump_index =
+            (fields.is_finished.is_some() || fields.tags.is_some()).then_some(statements.len());
+        if bump_index.is_some() {
+            statements.extend(super::library_index::browse_bump(None));
+        }
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(&operation_id, statements))
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
+        if let Some(bump_index) = bump_index {
+            self.record_browse_change(&reply, bump_index, work_id);
+        }
         Ok(())
     }
 
@@ -101,9 +112,25 @@ impl LibraryStore {
         statements.extend(super::taste_inputs::taste_input_bump(
             super::taste_inputs::TasteInputKey::Evidence,
         ));
+        // A finish or a tag changes which Library pages list the work; a
+        // rating alone does not.
+        let bump_index = (edit.is_finished.is_some() || !matches!(edit.tags, FieldEdit::Keep))
+            .then_some(statements.len());
+        if bump_index.is_some() {
+            let existing_work = batch::query(
+                "SELECT 1 FROM works WHERE id = ?",
+                vec![batch::text(work_id)],
+                1,
+            );
+            statements.extend(super::library_index::browse_bump(Some(existing_work)));
+        }
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(&operation_id, statements))
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
+        if let Some(bump_index) = bump_index {
+            self.record_browse_change(&reply, bump_index, work_id);
+        }
         self.user_title_state(user_id, work_id).await
     }
 
@@ -548,6 +575,7 @@ mod tests {
                 .unwrap();
             assert!(tag_rows.is_empty(), "{name}: tag rows cleared");
 
+            let before_missing = store.browse_revision().await.unwrap();
             let missing = store
                 .edit_user_title_state(
                     ana.id,
@@ -561,6 +589,11 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(missing, None, "{name}: unknown work writes nothing");
+            assert_eq!(
+                store.browse_revision().await.unwrap(),
+                before_missing,
+                "{name}: a missing work leaves conditional browse pages current"
+            );
             let tag_rows = crate::entities::user_work_tags::Entity::find()
                 .filter(crate::entities::user_work_tags::Column::UserId.eq(ana.id))
                 .all(store.db())

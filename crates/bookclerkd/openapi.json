@@ -26024,7 +26024,93 @@
           "Library"
         ],
         "summary": "`GET /api/config/join/window`: \"Books in other libraries\" for the\noperator or an Owner: every book of each library this install is a\nbranch of, or holds a library card for, merged by work, each edition marked when it\nis this install's person's (`{libraries, cards, books}`).",
+        "description": "With no query parameters the response includes every linked work. With\n`work_ids` it includes only attachments for those exact ids, regardless\nof paging or filtering options, and omits `next_cursor`. Any other listed\nparameter, including `sort` alone, requests a page of up to 40 entries\nby default.",
         "operationId": "get_join_window",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Opaque cursor from the preceding page in the same order.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most entries in a page, clamped to 1–200. Defaults to 40 in paged requests.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "work_ids",
+            "in": "query",
+            "description": "Select attachments for up to 200 distinct, comma-separated local work ids.\nEmpty fields are skipped. With zero ids the response contains links alone.\nThis mode ignores paging and filters and omits the cursor.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "allowEmptyValue": true
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Library ordering for the keyset, default title.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "How a page of works is ordered.",
+              "enum": [
+                "title",
+                "author",
+                "added",
+                "series",
+                "purchased",
+                "length"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Match all search terms before paging. Double quotes group a phrase. Fields include\ntitle, author, narrator, series, asin and isbn. Ignored for attachments.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "library_id",
+            "in": "query",
+            "description": "Limit pages to entries held by this linked library.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "description": "Limit pages to entries at this URL authority (the UI's host filter).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "yours",
+            "in": "query",
+            "description": "Limit pages to the install owner's own holdings in linked libraries.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The libraries this install is a branch of or holds a card for, and their books.",
@@ -26032,6 +26118,20 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WindowBooks"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter, linked-work cursor, or attachment selection is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "invalid linked works cursor",
+                  "error": "invalid_request"
                 }
               }
             }
@@ -28665,6 +28765,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Opaque revision of a previous browse. An empty value requests an initial revision.\nWith a cursor, the response contains the continuation page and its current revision when available.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "allowEmptyValue": true
           },
           {
             "name": "limit",
@@ -81458,6 +81568,14 @@
           "books"
         ],
         "properties": {
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opaque revision shared by pages and attachments for the same authorized inventory.\nOmitted for the full legacy view or when the read could not establish a stable revision.",
+            "example": "6ace7a9e1803e42cc150db77a7e54a6161cd4a494fef23b84fdad795188d478c"
+          },
           "libraries": {
             "type": "array",
             "items": {
@@ -81472,12 +81590,20 @@
             },
             "description": "The libraries this install holds an active library card for."
           },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exclusive key for the next page; omitted at the end.",
+            "example": "[\"title\",[\"\",\"dune\",\"work:0b8f2c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f\"]]"
+          },
           "books": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/WindowEntryView"
             },
-            "description": "Their books, every one they list for a member, one entry per work,\nby title; each edition says whether it is this install's person's."
+            "description": "Linked works selected by the request: the ordered page, attachments for the\nrequested ids, or every linked work in title order for the full legacy view."
           }
         }
       },
@@ -82223,6 +82349,27 @@
           "works"
         ],
         "properties": {
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Revision of the authorized query at the start of this read, when requested.",
+            "example": "813d4a8f160e93d64e396da7da876bfb932b287224adae8c3aeebe6211ad0d55.12"
+          },
+          "changed_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Visible work ids changed since the client's revision. An empty list\nmeans the client can keep its rows; absence requires using this fresh page.",
+            "example": [
+              "0b8f2c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"
+            ]
+          },
           "works": {
             "type": "array",
             "items": {

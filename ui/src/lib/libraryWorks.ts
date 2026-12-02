@@ -38,10 +38,38 @@ export function metaSearchQuery(kind: MetaSearchKind, value: string): string {
 
 /** Works read from the first page on, and where the next page starts. */
 export interface WorksRead {
+  /** Revision at the start of this read, when the server supplied one. */
+  revision?: string;
+  /** A continuation changed revisions and this result is a fresh first page. */
+  replaced?: boolean;
+  /** Revision observed on a live browse that cannot be conditionally cached. */
+  livePageRevision?: string;
+  /** The client's previous rows and cursor are still current. */
+  unchanged?: boolean;
+  /** The works array holds only rows changed since the supplied revision. */
+  delta?: boolean;
   /** The works, in page order. */
   works: WorkSummary[];
   /** Cursor of the page after them; `null` when they are the last. */
   next: string | null;
+}
+
+/** The authorized list a continuation would extend. */
+export interface WorksContinuation {
+  /** Token for the next page of the displayed list. */
+  cursor: string;
+  /**
+   * Revision of the displayed list. Each continuation reply must carry
+   * exactly this revision: a reply with another one, or with one when this
+   * is absent (or none when it is present), replaces the list. Ignored when
+   * `livePageRevision` is set.
+   */
+  revision?: string;
+  /**
+   * Revision a live browse observed. Only replies that carry a revision are
+   * compared with it; a reply without one is accepted.
+   */
+  livePageRevision?: string;
 }
 
 /** Most works one request asks for (the daemon's own cap). */
@@ -49,7 +77,7 @@ export const MAX_WORKS_PAGE = 200;
 
 /**
  * Reads pages of works until at least `wanted` are in hand or none are
- * left, starting at `cursor` (or the first page).
+ * left, starting at the continuation (or the first page).
  *
  * A filtered search page can come back short and still carry a cursor, so
  * a read keeps going while pages answer with one; it stops after an empty
@@ -58,32 +86,115 @@ export const MAX_WORKS_PAGE = 200;
  * @param fetchPage - Reads one page (`fetchWorks`).
  * @param query - Filters and order, without `cursor` or `limit`.
  * @param wanted - How many works to read at least.
- * @param cursor - Where to start; omitted for the first page.
+ * @param continuation - Prior cursor and revision when appending.
  * @param isCurrent - Checked between pages; a read for a stale query stops
  *   early, returning what it has.
+ * @param invalidate - Clears the displayed rows before replacing a changed scope.
  * @returns The works and the cursor after them.
  */
 export async function readWorks(
   fetchPage: (query: WorksQuery) => Promise<WorksPage>,
   query: Omit<WorksQuery, "cursor" | "limit">,
   wanted: number,
-  cursor?: string,
+  continuation?: WorksContinuation,
   isCurrent: () => boolean = () => true,
+  invalidate: () => void = () => {},
 ): Promise<WorksRead> {
   const works: WorkSummary[] = [];
-  let next: string | null = cursor ?? null;
+  let next: string | null = continuation?.cursor ?? null;
   let first = true;
+  let revision = continuation?.revision;
+  const pageLimit = Math.min(MAX_WORKS_PAGE, Math.max(1, wanted));
   while (first || (next !== null && works.length < wanted && isCurrent())) {
     const page = await fetchPage({
       ...query,
+      ...(next !== null ? { since: "" } : {}),
       cursor: next ?? undefined,
-      limit: Math.min(MAX_WORKS_PAGE, Math.max(1, wanted - works.length)),
+      // Page size is part of a browse revision. Short continuation pages
+      // must ask with the same limit even when fewer rows are still wanted.
+      limit:
+        revision !== undefined || continuation?.livePageRevision !== undefined
+          ? pageLimit
+          : Math.min(pageLimit, Math.max(1, wanted - works.length)),
     });
+    const changed =
+      continuation?.livePageRevision !== undefined
+        ? page.revision !== undefined && page.revision !== continuation.livePageRevision
+        : page.revision !== revision;
+    if (next !== null && changed) {
+      // The cursor belongs to the previous scope or ordering. Discard the
+      // continuation, even if the old scope becomes valid again on the retry.
+      if (!isCurrent()) return { works: [], next: null };
+      invalidate();
+      const fresh = await fetchPage({
+        ...query,
+        since: "",
+        limit: pageLimit,
+      });
+      // Some providers can pin the account set for the first page but hit a
+      // limit with the extra cursor binds. Keep this whole browse live until
+      // its next reload, so it can scroll beyond that cursor without caching.
+      const mixed = (fresh.revision === undefined) !== (page.revision === undefined);
+      return {
+        works: fresh.works,
+        next: fresh.next_cursor ?? null,
+        replaced: true,
+        ...(mixed
+          ? { livePageRevision: fresh.revision ?? page.revision }
+          : { revision: fresh.revision }),
+      };
+    }
+    if (first && continuation?.livePageRevision === undefined) {
+      revision = page.revision;
+      if (revision !== undefined && page.changed_ids?.length === 0) {
+        return { works: [], next: null, revision, unchanged: true };
+      }
+      if (revision !== undefined && page.changed_ids) {
+        return { works: page.works, next: null, revision, delta: true };
+      }
+    }
     works.push(...page.works);
     next = page.next_cursor ?? null;
     first = false;
   }
-  return { works, next };
+  return {
+    works,
+    next,
+    ...(continuation?.livePageRevision !== undefined
+      ? { livePageRevision: continuation.livePageRevision }
+      : revision === undefined
+        ? {}
+        : { revision }),
+  };
+}
+
+/**
+ * Replaces changed rows in place when each is present and its sort keys
+ * are stable. A newly visible row or a changed order needs a fresh first page.
+ *
+ * @param loaded - The current list.
+ * @param updated - Visible rows in the revision delta.
+ * @returns The patched list, or null to restart the query.
+ */
+export function patchWorks(loaded: WorkSummary[], updated: WorkSummary[]): WorkSummary[] | null {
+  const changes = new Map(updated.map((row) => [row.id, row]));
+  const keys = [
+    "title",
+    "authors",
+    "series",
+    "series_position",
+    "added_at",
+    "length_minutes",
+    "purchased_at",
+  ] as const;
+  const rows = [];
+  for (const row of loaded) {
+    const change = changes.get(row.id);
+    if (change && keys.some((key) => change[key] !== row[key])) return null;
+    rows.push(change ?? row);
+    changes.delete(row.id);
+  }
+  return changes.size ? null : rows;
 }
 
 /** The library page's facet filter choices (`all` filters by none). */

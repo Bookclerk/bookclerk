@@ -17,7 +17,9 @@
 //! missing bump would leave a page stale, so every write path to a live
 //! table names its topic.
 
-use bookclerk_plugin_abi::{DbPlanStatementKind, DbResultSelection, DbValue, TypedDbStatement};
+use bookclerk_plugin_abi::{
+    DbPlanStatementKind, DbResultSelection, DbValue, ExecuteReply, TypedDbStatement,
+};
 use sea_orm::{ConnectionTrait, QueryTrait};
 
 use crate::control_plane::batch::{exec, query, request, rows_affected, text};
@@ -141,6 +143,35 @@ pub type LiveRevisions = Vec<(LiveTopic, LiveRevision)>;
 #[must_use]
 pub(crate) fn bump(topic: LiveTopic) -> TypedDbStatement {
     exec(BUMP_SQL, vec![text(topic.as_str())])
+}
+
+/// Reads a topic counter inside the same transaction as preceding writes.
+pub(crate) fn read_topic_counter(topic: LiveTopic) -> TypedDbStatement {
+    query(
+        "SELECT revision FROM live_topic_revisions WHERE topic = ?",
+        vec![text(topic.as_str())],
+        1,
+    )
+}
+
+/// Reads the result of a trailing [`read_topic_counter`].
+pub(crate) fn committed_topic_counter(reply: &ExecuteReply) -> Result<i64> {
+    match reply
+        .statements
+        .last()
+        .and_then(|s| s.rows.first())
+        .and_then(|row| row.values.first())
+    {
+        Some(DbValue::Int64(revision)) => Ok(*revision),
+        None
+        | Some(
+            DbValue::Null(_)
+            | DbValue::Text(_)
+            | DbValue::Bytes(_)
+            | DbValue::Boolean(_)
+            | DbValue::Float64(_),
+        ) => Err(LibraryError::Invalid("missing live topic revision".into())),
+    }
 }
 
 /// The counter bump every form shares; conditional forms append
@@ -378,14 +409,22 @@ impl LibraryStore {
         Ok(rows_affected(&reply, 0))
     }
 
-    /// Whether `probe` finds a row now, read on its own just before a
-    /// [`Bump::IfAny`] write.
+    /// Whether `probe` finds a row before a write acquires data or counter locks.
     ///
-    /// A row that comes to match between this read and the write is
+    /// In a [`Bump::IfAny`] write, a row that comes to match between this read and the write is
     /// changed without a bump; that costs one missed notice, which the web
     /// app's periodic re-reads cover. A row that stops matching costs one
-    /// needless re-read.
-    async fn probe_finds_a_row(&self, topic: LiveTopic, probe: TypedDbStatement) -> Result<bool> {
+    /// needless re-read. A caller that must invalidate every change can return
+    /// on a negative probe and commit the write with a trailing bump otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns the probe batch's read error.
+    pub(super) async fn probe_finds_a_row(
+        &self,
+        topic: LiveTopic,
+        probe: TypedDbStatement,
+    ) -> Result<bool> {
         let reply = self
             .execute_host_batch(request(
                 &format!("live.probe.{}:{}", topic.as_str(), uuid::Uuid::new_v4()),
@@ -510,6 +549,21 @@ impl LibraryStore {
         }
     }
 
+    /// Reads a committed topic counter.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database read error or a missing-counter error.
+    pub async fn topic_counter(&self, topic: LiveTopic) -> Result<i64> {
+        let reply = self
+            .execute_host_batch(request(
+                &format!("live.counter:{}", uuid::Uuid::new_v4()),
+                vec![read_topic_counter(topic)],
+            ))
+            .await?;
+        committed_topic_counter(&reply)
+    }
+
     /// Bumps `topic` in a batch of its own, for a write the counter cannot
     /// join ([`Self::bump_after_oversized_write`]).
     ///
@@ -606,6 +660,37 @@ mod tests {
             .unwrap();
         crate::apply_host_schema(&db).await.unwrap();
         LibraryStore::from_connection(db)
+    }
+
+    #[test]
+    fn committed_topic_revision_requires_an_integer_result() {
+        use bookclerk_plugin_abi::{DbRow, DbType, StatementResult};
+        let mut reply = ExecuteReply {
+            operation_id: String::new(),
+            statements: Vec::new(),
+            timing: Default::default(),
+        };
+        assert!(committed_topic_counter(&reply).is_err());
+        let values = [
+            DbValue::Null(DbType::Int64),
+            DbValue::Boolean(false),
+            DbValue::Float64(4.0),
+            DbValue::Text("4".into()),
+            DbValue::Bytes(vec![4]),
+        ];
+        for value in values {
+            reply.statements = vec![StatementResult {
+                rows: vec![DbRow {
+                    values: vec![value],
+                }],
+                ..Default::default()
+            }];
+            assert!(
+                matches!(committed_topic_counter(&reply), Err(LibraryError::Invalid(message)) if message == "missing live topic revision")
+            );
+        }
+        reply.statements[0].rows[0].values[0] = DbValue::Int64(4);
+        assert_eq!(committed_topic_counter(&reply).unwrap(), 4);
     }
 
     /// A queued job changes only the jobs topic; an unchanged database

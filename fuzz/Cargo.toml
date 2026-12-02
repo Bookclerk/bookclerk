@@ -12,6 +12,8 @@ cargo-fuzz = true
 # workflow's path filter must list it (scripts/tests/test_ci_contract.py).
 [dependencies]
 libfuzzer-sys = "0.4"
+# The linked Library search reference grammar is independent of the production scanner.
+regex = "1"
 # egress_bridge runs the workerd egress gate (egress.js) in an embedded
 # JavaScript engine, against the Rust EgressPolicy.
 rquickjs = "0.14"
@@ -749,6 +751,20 @@ bench = false
 [[bin]]
 name = "notify_address_body"
 path = "fuzz_targets/notify_address_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "browse_revision"
+path = "fuzz_targets/browse_revision.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "linked_works_page"
+path = "fuzz_targets/linked_works_page.rs"
 test = false
 doc = false
 bench = false

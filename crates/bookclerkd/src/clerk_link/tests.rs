@@ -643,6 +643,258 @@ async fn clerk_with_card(
     (state, store, "fake-library".into())
 }
 
+/// The Library UI can fetch links alone, page only the matching holdings,
+/// and attach editions to visible local works using the same route.
+#[tokio::test]
+async fn bounded_window_pages_and_attaches_linked_holdings() {
+    use bookclerk_library::control_plane::{record_window_page, window_read_stamp};
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store, library_id) = clerk_with_card(&files, "https://books.example:8443").await;
+    let clerk = clerk_routes(&state, UserCaller::Operator);
+    let user = store
+        .create_user(UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap();
+    hold(&store, user.id, "mine", "B0HTTP0001").await;
+    let mut other = work("B0HTTP0002");
+    other.editions[0].yours = false;
+    record_window_page(
+        &store,
+        &library_id,
+        &window_read_stamp(),
+        &[work("B0HTTP0003"), other, work("B0HTTP0001")],
+    )
+    .await
+    .unwrap();
+
+    let endpoint = "/api/config/join/window";
+    let get = async |query: String| call(&clerk, "GET", &format!("{endpoint}?{query}"), None).await;
+    let (status, _, links) = get("work_ids=".into()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(links["cards"][0]["library_id"], library_id);
+    assert_eq!(links["books"], json!([]));
+    assert!(links.get("next_cursor").is_none());
+
+    let filter =
+        format!("limit=1&sort=title&library_id={library_id}&host=books.example:8443&yours=true");
+    let (status, _, first) = get(filter.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["books"].as_array().unwrap().len(), 1);
+    assert_eq!(first["books"][0]["editions"][0]["product_id"], "B0HTTP0001");
+    let local_work = first["books"][0]["work_id"].as_str().unwrap();
+    let after = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("after", first["next_cursor"].as_str().unwrap())
+        .finish();
+    let (status, _, second) = get(format!("{filter}&{after}")).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["books"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        second["books"][0]["editions"][0]["product_id"],
+        "B0HTTP0003"
+    );
+    assert!(second.get("next_cursor").is_none());
+
+    for query in ["host=books.example", "library_id=another-library"] {
+        let (status, _, view) = get(query.into()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(view["books"], json!([]), "{query}");
+    }
+    let (status, _, selected) = get(format!(
+        "work_ids=,{local_work},missing,,{local_work}&limit=1&library_id=absent&yours=false&after=broken&q=unmatched"
+    ))
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(selected["books"], first["books"]);
+    assert!(selected["revision"].is_string());
+    assert_eq!(selected["revision"], links["revision"]);
+    assert_eq!(selected["revision"], first["revision"]);
+    assert_eq!(selected["revision"], second["revision"]);
+    assert!(selected.get("next_cursor").is_none());
+    let (status, _, padded) = get(format!("work_ids=%20{local_work}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(padded["books"], json!([]));
+    let ids = (0..201)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for (query, detail) in [
+        ("after=broken".into(), "invalid linked works cursor"),
+        (format!("sort=author&{after}"), "linked works sort changed"),
+        (format!("work_ids={ids}"), "at most 200 work ids"),
+    ] {
+        let (status, _, error) = get(query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"], "invalid_request");
+        assert!(
+            error["detail"].as_str().unwrap().contains(detail),
+            "{error}"
+        );
+    }
+}
+
+/// A sort alone selects pages, while an unfiltered request still returns the entire window.
+#[tokio::test]
+async fn bounded_window_sort_alone_pages_the_full_legacy_view() {
+    use bookclerk_library::control_plane::{record_window_page, window_read_stamp};
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store, library_id) = clerk_with_card(&files, "https://books.example").await;
+    let works: Vec<_> = (0..41).map(|i| work(&format!("B0HTTP{i:04}"))).collect();
+    record_window_page(&store, &library_id, &window_read_stamp(), &works)
+        .await
+        .unwrap();
+    let clerk = clerk_routes(&state, UserCaller::Operator);
+    let (status, _, full) = call(&clerk, "GET", "/api/config/join/window", None).await;
+    assert_eq!(status, StatusCode::OK, "{full}");
+    assert!(full.get("revision").is_none());
+    let full = full["books"].as_array().unwrap();
+    assert_eq!(full.len(), 41);
+    let (status, _, page) = call(&clerk, "GET", "/api/config/join/window?sort=title", None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["books"].as_array().unwrap(), &full[..40]);
+    assert!(page["next_cursor"].is_string());
+    assert!(page["revision"].is_string());
+    let owner = store
+        .create_user(UserRole::Owner, Some("Owner"), None)
+        .await
+        .unwrap();
+    let as_owner = clerk_routes(&state, UserCaller::User { user_id: owner.id });
+    let (status, _, owner_links) =
+        call(&as_owner, "GET", "/api/config/join/window?work_ids=", None).await;
+    assert_eq!(status, StatusCode::OK, "{owner_links}");
+    assert!(owner_links["revision"].is_string());
+    assert_ne!(page["revision"], owner_links["revision"]);
+    let mut changed = works[0].clone();
+    changed.editions[0].yours = false;
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let get = crate::library_link::join::tests::WINDOW_READ.scope(
+        Arc::clone(&gate),
+        call(&clerk, "GET", "/api/config/join/window?sort=title", None),
+    );
+    let publish = async {
+        gate.wait().await;
+        record_window_page(&store, &library_id, &window_read_stamp(), &[changed])
+            .await
+            .unwrap();
+        gate.wait().await;
+    };
+    let ((status, _, racing), ()) = tokio::join!(get, publish);
+    assert_eq!(status, StatusCode::OK, "{racing}");
+    assert!(racing.get("revision").is_none());
+    let (status, _, updated) = call(&clerk, "GET", "/api/config/join/window?work_ids=", None).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert!(updated["revision"].is_string());
+    assert_ne!(page["revision"], updated["revision"]);
+
+    // A card change may be visible before its counter bump; it still changes the token.
+    use sea_orm::ConnectionTrait as _;
+    store
+        .connection()
+        .execute_unprepared("UPDATE clerk_links SET display_name = 'New name'")
+        .await
+        .unwrap();
+    let (status, _, renamed) =
+        call(&clerk, "GET", "/api/config/join/window?sort=title", None).await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["cards"][0]["display_name"], "New name");
+    assert!(renamed["revision"].is_string());
+    assert_ne!(updated["revision"], renamed["revision"]);
+}
+
+/// A matching work in the tail is returned directly, and an empty result ends on its first page.
+#[tokio::test]
+async fn bounded_window_filters_search_before_selecting_a_page() {
+    use bookclerk_library::control_plane::{record_window_page, window_read_stamp};
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store, library_id) = clerk_with_card(&files, "https://books.example").await;
+    let mut works: Vec<_> = (0..100).map(|i| work(&format!("B0HTTP{i:04}"))).collect();
+    for i in [42, 97] {
+        works[i].editions[0].edition.metadata.authors = Some("Ursula K. Le Guin".into());
+    }
+    record_window_page(&store, &library_id, &window_read_stamp(), &works)
+        .await
+        .unwrap();
+    let clerk = clerk_routes(&state, UserCaller::Operator);
+    let endpoint = "/api/config/join/window";
+    let get = async |query: &str| call(&clerk, "GET", &format!("{endpoint}?{query}"), None).await;
+    let filter = "q=author%3A%22le+guin%22&limit=1";
+    let (status, _, first) = get(filter).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["books"].as_array().unwrap().len(), 1);
+    assert_eq!(first["books"][0]["editions"][0]["product_id"], "B0HTTP0042");
+    let after = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("after", first["next_cursor"].as_str().unwrap())
+        .finish();
+    let (status, _, last) = get(&format!("{filter}&{after}")).await;
+    assert_eq!(status, StatusCode::OK, "{last}");
+    assert_eq!(last["books"].as_array().unwrap().len(), 1);
+    assert_eq!(last["books"][0]["editions"][0]["product_id"], "B0HTTP0097");
+    assert!(last.get("next_cursor").is_none());
+    let (status, _, none) = get("q=author%3Aunmatched").await;
+    assert_eq!(status, StatusCode::OK, "{none}");
+    assert_eq!(none["books"], json!([]));
+    assert!(none.get("next_cursor").is_none());
+}
+
+/// Links remain available when a cold inventory cannot be read. Only an actual id needs it.
+#[tokio::test]
+async fn bounded_window_empty_selections_skip_the_inventory_and_bad_queries_return_json() {
+    use sea_orm::ConnectionTrait as _;
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store, library_id) = clerk_with_card(&files, "https://books.example").await;
+    // Leave the card and its revision readable, but make an actual inventory read fail.
+    store
+        .connection()
+        .execute_unprepared("DROP TABLE window_books")
+        .await
+        .unwrap();
+    let clerk = clerk_routes(&state, UserCaller::Operator);
+    let get = async |query: &str| {
+        call(
+            &clerk,
+            "GET",
+            &format!("/api/config/join/window?{query}"),
+            None,
+        )
+        .await
+    };
+    for query in ["work_ids=", "work_ids=%2C%2C%2C&after=broken&limit=1"] {
+        let (status, _, links) = get(query).await;
+        assert_eq!(status, StatusCode::OK, "{links}");
+        assert!(links["revision"].is_string());
+        assert_eq!(links["cards"][0]["library_id"], library_id);
+        assert_eq!(links["books"], json!([]));
+        assert!(links.get("next_cursor").is_none());
+    }
+    let (status, _, _) = get("work_ids=,%20,").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    store
+        .connection()
+        .execute_unprepared("DELETE FROM live_topic_revisions WHERE topic = 'libraries'")
+        .await
+        .unwrap();
+    let (status, _, links) = get("work_ids=,,").await;
+    assert_eq!(status, StatusCode::OK, "{links}");
+    assert!(links.get("revision").is_none());
+    for query in ["limit=abc", "sort=unknown", "yours=maybe"] {
+        let (status, headers, error) = get(query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(
+            headers[axum::http::header::CONTENT_TYPE],
+            "application/json"
+        );
+        assert_eq!(error["error"], "invalid_request");
+        assert!(!error["detail"].as_str().unwrap().is_empty());
+    }
+}
+
 /// As [`clerk_with_card`], for a library with library id `library_id`, so
 /// its reader is the only one this process lists under that id.
 async fn clerk_with_card_of(

@@ -53,7 +53,10 @@ export function WorkRow({
   const editions = work.edition_count > 1 ? `${work.edition_count} editions` : null;
 
   return (
-    <div className="group grid grid-cols-[56px_1fr_auto] items-center gap-3 border-b border-ink/10 px-3 py-2.5 transition-colors hover:bg-card-mid sm:grid-cols-[64px_1fr_auto] sm:gap-4 sm:px-4">
+    <div
+      data-work-id={work.id}
+      className="group grid grid-cols-[56px_1fr_auto] items-center gap-3 border-b border-ink/10 px-3 py-2.5 transition-colors hover:bg-card-mid sm:grid-cols-[64px_1fr_auto] sm:gap-4 sm:px-4"
+    >
       <button
         type="button"
         className="relative h-14 w-14 overflow-hidden rounded-md bg-fold shadow-sm sm:h-16 sm:w-16"

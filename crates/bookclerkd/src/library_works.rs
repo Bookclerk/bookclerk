@@ -373,6 +373,9 @@ pub(crate) struct WorksQuery {
     /// `next_cursor` of the previous page, under the same `sort` (or the
     /// same `q`).
     pub(crate) cursor: Option<String>,
+    /// Opaque revision of a previous browse. An empty value requests an initial revision.
+    /// With a cursor, the response contains the continuation page and its current revision when available.
+    pub(crate) since: Option<String>,
     /// Page size, clamped to 1–200 (default 40).
     pub(crate) limit: Option<u64>,
 }
@@ -433,6 +436,15 @@ pub(crate) struct WorkSummaryJson {
 /// A page of `GET /api/library/works`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct WorksPage {
+    /// Revision of the authorized query at the start of this read, when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "813d4a8f160e93d64e396da7da876bfb932b287224adae8c3aeebe6211ad0d55.12")]
+    pub(crate) revision: Option<String>,
+    /// Visible work ids changed since the client's revision. An empty list
+    /// means the client can keep its rows; absence requires using this fresh page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!(["0b8f2c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"]))]
+    pub(crate) changed_ids: Option<Vec<String>>,
     /// The works, in the requested order.
     pub(crate) works: Vec<WorkSummaryJson>,
     /// Pass as `cursor` for the next page; absent on the last page.
@@ -1165,9 +1177,83 @@ pub(crate) async fn list_works(
         account: query.account.filter(|a| !a.is_empty()),
         filter,
         scope: caller_scope(&state, &library, &headers, "GET /api/library/works").await?,
+        owner_accounts: None,
         after: None,
         limit: query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT),
     };
+    let mut revision = None;
+    // Search rankings and per-user progress/tags can change independently
+    // of a page-index refresh. Always re-read those queries.
+    let since = query.since.as_deref().filter(|_| {
+        query.q.as_deref().unwrap_or("").trim().is_empty()
+            && !matches!(
+                query.facet,
+                Some(WorkFacetParam::Progress | WorkFacetParam::Tag)
+            )
+    });
+    let reusable = since.is_some()
+        && library
+            .pin_browse_accounts(&mut filters)
+            .await
+            .map_err(|err| read_failed("GET /api/library/works", &err))?;
+    if let Some(since) = since.filter(|_| reusable) {
+        use bookclerk_library::BrowseRevisionDecision;
+        use sha2::{Digest, Sha256};
+        let current = read_browse_revision(&library).await?;
+        #[cfg(test)]
+        tests::after_browse_revision_read().await;
+        let context = hex::encode(Sha256::digest(format!(
+            "{}|{:?}|{}|{:?}|{}",
+            library.browse_epoch(),
+            filters.sort,
+            search_filter_key(&filters),
+            filters.owner_accounts,
+            filters.limit
+        )));
+        let token = format!("{context}.{current}");
+        let decision = if cursor.is_some() {
+            BrowseRevisionDecision::Replace
+        } else {
+            library.browse_revision_decision(since, &context, current)
+        };
+        match decision {
+            BrowseRevisionDecision::Unchanged => {
+                return Ok(Json(WorksPage {
+                    works: Vec::new(),
+                    next_cursor: None,
+                    revision: Some(token),
+                    changed_ids: Some(Vec::new()),
+                }));
+            }
+            BrowseRevisionDecision::Changed(ids) => {
+                // A deleted or newly hidden work requires a replacement page.
+                // Never include its id in the reply.
+                let visible = match library.library_works_by_ids(&ids, &filters).await {
+                    Ok(rows) => rows,
+                    Err(err) if filters.owner_accounts.is_some() && err.limit().is_some() => {
+                        Vec::new()
+                    }
+                    Err(err) => return Err(read_failed("GET /api/library/works", &err)),
+                };
+                if visible.len() == ids.len() {
+                    let works =
+                        summaries(&state, &library, visible, "GET /api/library/works").await?;
+                    if read_browse_revision(&library).await? == current {
+                        return Ok(Json(WorksPage {
+                            works,
+                            next_cursor: None,
+                            revision: Some(token),
+                            changed_ids: Some(ids),
+                        }));
+                    }
+                    // Another commit may have changed works outside this
+                    // delta. Return a whole bounded page below.
+                }
+            }
+            BrowseRevisionDecision::Replace => {}
+        }
+        revision = Some((current, token));
+    }
     let (rows, next_cursor) = match query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
         Some(q) => {
             search_page(
@@ -1185,18 +1271,46 @@ pub(crate) async fn list_works(
                 filters.after =
                     Some(WorkCursor::decode(token).map_err(|err| bad_request(err.to_string()))?);
             }
-            let page = library
-                .library_works_page(&filters)
-                .await
-                .map_err(|err| match err {
-                    bookclerk_library::LibraryError::Invalid(message) => bad_request(message),
-                    other => read_failed("GET /api/library/works", &other),
-                })?;
+            let page = match library.library_works_page(&filters).await {
+                Err(err) if filters.owner_accounts.is_some() && err.limit().is_some() => {
+                    // Long account keys or a cursor can exceed a provider's byte cap.
+                    // Serve the bounded live query without labeling it as a snapshot.
+                    filters.owner_accounts = None;
+                    revision = None;
+                    library.library_works_page(&filters).await
+                }
+                result => result,
+            }
+            .map_err(|err| match err {
+                bookclerk_library::LibraryError::Invalid(message) => bad_request(message),
+                other => read_failed("GET /api/library/works", &other),
+            })?;
             (page.works, page.next.map(|c| c.encode()))
         }
     };
     let works = summaries(&state, &library, rows, "GET /api/library/works").await?;
-    Ok(Json(WorksPage { works, next_cursor }))
+    // The ordered rows, cursor and cover summaries can span several reads.
+    // Only label a page if no index write committed across those reads.
+    let revision = match revision {
+        Some((before, token)) if read_browse_revision(&library).await? == before => Some(token),
+        _ => None,
+    };
+    Ok(Json(WorksPage {
+        works,
+        next_cursor,
+        revision,
+        changed_ids: None,
+    }))
+}
+
+/// Reads the committed index revision before or after assembling a browse response.
+async fn read_browse_revision(
+    library: &bookclerk_library::LibraryStore,
+) -> Result<i64, WorksError> {
+    library
+        .browse_revision()
+        .await
+        .map_err(|err| read_failed("GET /api/library/works", &err))
 }
 
 /// `rows` as the API lists works, each with the path of its cover.

@@ -9,11 +9,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{
+    sea_query::Expr, ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter,
+};
 use sea_orm::{QueryOrder, QuerySelect};
 
+use super::taste_inputs::{taste_input_bump_when, TasteInputKey};
 use super::work_texts::WorkTexts;
 use super::{now_str, parse_dt, LibraryStore};
+use crate::control_plane::{batch, bump_if_any, sea_exec, LiveTopic};
 use crate::entities::{
     edition_enrich_attempts, edition_identifiers, editions, expressions, holdings, store_listings,
     works,
@@ -388,20 +392,76 @@ impl LibraryStore {
         }
 
         let cover = lacking(edition.cover_url.as_deref(), fill.cover_url.as_ref());
+        let prior_cover = edition.cover_url.clone();
         let mut am: editions::ActiveModel = edition.into();
-        if let Some(cover) = cover {
-            am.cover_url = Set(Some(cover));
-        }
         am.enrich_source = Set(Some(fill.source.clone()));
         am.enrich_confidence = Set(Some(fill.confidence));
         let now = now_str();
         am.enrich_updated_at = Set(Some(now.clone()));
-        am.updated_at = Set(now);
-        am.update(self.db()).await.map_err(LibraryError::Orm)?;
-        // Narrators, series and genres name and shape tastes: one built
-        // before the fill reads as stale.
-        self.bump_taste_inputs(super::taste_inputs::TasteInputKey::Catalog)
+        am.updated_at = Set(now.clone());
+        let Some(cover) = cover else {
+            // A zero-row update means the edition was deleted after the
+            // read; report it as the cover branch below does.
+            match am.update(self.db()).await {
+                Ok(_) => {}
+                Err(sea_orm::DbErr::RecordNotUpdated) => {
+                    return Err(LibraryError::not_found(
+                        crate::EntityKind::Edition,
+                        edition_id,
+                    ))
+                }
+                Err(err) => return Err(LibraryError::Orm(err)),
+            }
+            self.bump_taste_inputs(TasteInputKey::Catalog).await?;
+            // A fill of subjects, categories or language alone still
+            // changes what a taste reads.
+            if let Some(expression) = &expression {
+                self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
+                    .await?;
+            }
+            return Ok(());
+        };
+        // Keep a cover another writer supplied after the read. Publish this
+        // write and its browse revision in one transaction on every adapter.
+        let old_cover_matches = match prior_cover {
+            Some(value) => editions::Column::CoverUrl.eq(value),
+            None => editions::Column::CoverUrl.is_null(),
+        };
+        let retain_or_fill = Expr::case(old_cover_matches, cover.clone())
+            .finally(Expr::col(editions::Column::CoverUrl));
+        let update = editions::Entity::update_many()
+            .set(am)
+            .col_expr(editions::Column::CoverUrl, retain_or_fill.into())
+            .filter(editions::Column::Id.eq(edition_id));
+        let probe = batch::query(
+            "SELECT 1 FROM editions WHERE id = ? AND enrich_updated_at = ? AND cover_url = ?",
+            vec![
+                batch::text(edition_id),
+                batch::text(&now),
+                batch::text(&cover),
+            ],
+            1,
+        );
+        let mut statements = vec![sea_exec(&update)?, bump_if_any(LiveTopic::Library, probe)];
+        // Even if a concurrent cover wins, the provenance and other metadata
+        // still changed. Mark the catalog taste input in the same transaction.
+        statements.extend(taste_input_bump_when(
+            TasteInputKey::Catalog,
+            "EXISTS (SELECT 1 FROM editions WHERE id = ? AND enrich_updated_at = ?)",
+            vec![batch::text(edition_id), batch::text(&now)],
+        ));
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("enrich-edition-{}", uuid::Uuid::new_v4()),
+                statements,
+            ))
             .await?;
+        if batch::rows_affected(&reply, 0) == 0 {
+            return Err(LibraryError::not_found(
+                crate::EntityKind::Edition,
+                edition_id,
+            ));
+        }
         // No library event announces a fill, so the work's stored taste
         // title is refreshed here; it moves the held counter only when
         // the fill changed something a taste reads.
@@ -550,6 +610,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn metadata_fill_reports_an_edition_removed_after_the_initial_read() {
+        use sea_orm::ConnectionTrait;
+
+        for profile in Profile::ALL {
+            let kit = crate::test_support::sqlite::memory(profile).await;
+            let store = kit.store();
+            store
+                .upsert_account("audible", "acct", "us", None, true, "audible")
+                .await
+                .unwrap();
+            store
+                .upsert_book(&NewBook::minimal("GONE", "acct", "us", "Gone"))
+                .await
+                .unwrap();
+            let edition = walk(store).await.remove(0).edition_id;
+            // Filling the language occurs after loading the edition, before
+            // writing provenance. Delete it at this precise point in the call.
+            kit.connection()
+                .execute_unprepared(
+                    "CREATE TRIGGER remove_edition AFTER UPDATE OF language ON expressions \
+                     BEGIN DELETE FROM editions WHERE expression_id = NEW.id; END",
+                )
+                .await
+                .unwrap();
+            let subject = crate::DiscoverSubject::Operator;
+            let before = store.taste_input_fence(&subject).await.unwrap();
+            let err = store
+                .enrich_edition(
+                    &edition,
+                    &EditionEnrichment {
+                        language: Some("en".into()),
+                        source: "test".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, LibraryError::NotFound(missing)
+                if missing.entity == crate::EntityKind::Edition && missing.id.as_deref() == Some(&edition)));
+            assert_eq!(
+                store.taste_input_fence(&subject).await.unwrap().catalog,
+                before.catalog
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn held_editions_are_walked_and_filled_under_every_profile() {
         for profile in Profile::ALL {
             let kit = crate::test_support::sqlite::memory(profile).await;
@@ -587,6 +694,9 @@ mod tests {
             assert_eq!(dune.description, None, "{name}");
             assert_eq!(dune.enrich_source, None, "{name}");
 
+            let subject = crate::DiscoverSubject::Operator;
+            let before_fill = store.taste_input_fence(&subject).await.unwrap();
+            let before_cover = store.browse_revision().await.unwrap();
             store
                 .enrich_edition(
                     &dune.edition_id,
@@ -602,6 +712,14 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            let after_cover = store.browse_revision().await.unwrap();
+            let after_fill = store.taste_input_fence(&subject).await.unwrap();
+            assert_eq!(after_fill.catalog, before_fill.catalog + 1, "{name}");
+            assert_eq!(
+                after_cover,
+                before_cover + 2,
+                "{name}: work and edition covers publish separately"
+            );
             let filled = walk(store).await.remove(0);
             assert_eq!(filled.description.as_deref(), Some("Spice"), "{name}");
             assert_eq!(filled.subjects.as_deref(), Some("Fiction"), "{name}");
@@ -631,6 +749,16 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            assert_eq!(
+                store.taste_input_fence(&subject).await.unwrap().catalog,
+                after_fill.catalog + 1,
+                "{name}: a metadata-only fill still invalidates tastes"
+            );
+            assert_eq!(
+                store.browse_revision().await.unwrap(),
+                after_cover,
+                "{name}: provenance alone leaves the cover current"
+            );
             let again = walk(store).await.remove(0);
             assert_eq!(again.description.as_deref(), Some("Spice"), "{name}");
             assert_eq!(again.language.as_deref(), Some("en"), "{name}");
