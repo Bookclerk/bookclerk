@@ -4,8 +4,10 @@
 //! The source is the release tarball named by [`FFMPEG_VERSION`], fetched
 //! once into `OUT_DIR` and checked against [`FFMPEG_SHA256`] before it is
 //! unpacked (the digest was taken from a download whose release signature
-//! verified against FFmpeg's signing key). `configure` starts from
-//! `--disable-everything` and turns on only the decoders, demuxers and
+//! verified against FFmpeg's signing key). It is tried from each of
+//! [`FFMPEG_SOURCES`] in turn, so an outage at one host doesn't fail the
+//! build; the digest, not the host, is what makes a copy acceptable.
+//! `configure` starts from `--disable-everything` and turns on only the decoders, demuxers and
 //! parser the media worker uses, with no programs, protocols, devices,
 //! filters, encoders, hardware acceleration, threads or autodetected
 //! libraries, and without the GPL or nonfree parts, so the libraries stay
@@ -32,8 +34,19 @@ const FFMPEG_VERSION: &str = "9.0.2";
 /// SHA-256 of `ffmpeg-<FFMPEG_VERSION>.tar.xz`, lowercase hex.
 const FFMPEG_SHA256: &str = "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e";
 
-/// Where the release tarball is downloaded from.
-const FFMPEG_URL_BASE: &str = "https://ffmpeg.org/releases";
+/// Directories the release tarball is downloaded from, tried in order
+/// until one serves a file with [`FFMPEG_SHA256`].
+///
+/// The first is FFmpeg's own release directory. The others are long-lived
+/// distribution source mirrors that keep upstream tarballs byte for byte
+/// (Buildroot's source cache and the Linux From Scratch archive at OSU
+/// Open Source Lab). A mirror may not carry a new release yet; then it is
+/// skipped like an unreachable host.
+const FFMPEG_SOURCES: [&str; 3] = [
+    "https://ffmpeg.org/releases",
+    "https://sources.buildroot.net/ffmpeg",
+    "https://ftp.osuosl.org/pub/blfs/conglomeration/ffmpeg",
+];
 
 /// Decoders built: AC-3, E-AC-3, the four WMA codecs, AMR-NB and AMR-WB.
 const DECODERS: &str = "ac3,eac3,wmav1,wmav2,wmapro,wmalossless,amrnb,amrwb";
@@ -229,17 +242,29 @@ fn fetch_source(host: Host, out: &Path) -> PathBuf {
     let tarball = out.join(format!("{name}.tar.xz"));
     if !tarball.exists() || digest(&tarball) != FFMPEG_SHA256 {
         let partial = out.join(format!("{name}.tar.xz.part"));
-        let url = format!("{FFMPEG_URL_BASE}/{name}.tar.xz");
-        run(Command::new("curl")
-            .args(["--fail", "--silent", "--show-error", "--location"])
-            .args(["--retry", "4", "--retry-delay", "2", "--output"])
-            .arg(&partial)
-            .arg(&url));
-        let got = digest(&partial);
-        if got != FFMPEG_SHA256 {
-            panic!("{url} has SHA-256 {got}, expected {FFMPEG_SHA256}");
+        let mut failures = Vec::new();
+        for base in FFMPEG_SOURCES {
+            let url = format!("{base}/{name}.tar.xz");
+            match download(&url, &partial) {
+                Ok(()) => {
+                    fs::rename(&partial, &tarball)
+                        .unwrap_or_else(|err| panic!("keep tarball: {err}"));
+                    break;
+                }
+                Err(why) => {
+                    // Cargo shows a build script's output when it fails,
+                    // so each host's reason reaches the log.
+                    println!("ffmpeg source {url}: {why}");
+                    failures.push(format!("{url}: {why}"));
+                }
+            }
         }
-        fs::rename(&partial, &tarball).unwrap_or_else(|err| panic!("keep tarball: {err}"));
+        if !tarball.exists() {
+            panic!(
+                "no FFmpeg source served {name}.tar.xz with SHA-256 {FFMPEG_SHA256}:\n{}",
+                failures.join("\n")
+            );
+        }
     }
     let source = out.join(&name);
     if source.exists() {
@@ -261,6 +286,53 @@ fn fetch_source(host: Host, out: &Path) -> PathBuf {
             .arg(out));
     }
     source
+}
+
+/// Downloads `url` to `partial` and checks it against [`FFMPEG_SHA256`].
+///
+/// # Arguments
+///
+/// * `url` - the tarball's address on one of [`FFMPEG_SOURCES`].
+/// * `partial` - the file the download is written to; it is removed when
+///   the download fails or its digest doesn't match.
+///
+/// # Returns
+///
+/// `Ok(())` when `partial` holds the pinned tarball, otherwise why not:
+/// curl's exit status (it has already printed its own message) or the
+/// digest it served instead.
+///
+/// # Errors
+///
+/// Returns the reason as text; the caller tries the next source.
+///
+/// # Panics
+///
+/// Panics when `curl` can't be started at all, which no other source
+/// would fix.
+fn download(url: &str, partial: &Path) -> Result<(), String> {
+    // A connect timeout keeps a dead host from holding the build for
+    // curl's default 75 s per attempt before the next source is tried.
+    let status = Command::new("curl")
+        .args(["--fail", "--silent", "--show-error", "--location"])
+        .args(["--connect-timeout", "20"])
+        .args(["--retry", "2", "--retry-delay", "2"])
+        .arg("--output")
+        .arg(partial)
+        .arg(url)
+        .status()
+        .unwrap_or_else(|err| panic!("spawn curl: {err}"));
+    let outcome = if !status.success() {
+        Err(format!("curl exited with {status}"))
+    } else {
+        let got = digest(partial);
+        if got == FFMPEG_SHA256 {
+            return Ok(());
+        }
+        Err(format!("served SHA-256 {got}, expected {FFMPEG_SHA256}"))
+    };
+    let _ = fs::remove_file(partial);
+    outcome
 }
 
 /// The arguments `configure` runs with for `host`, installing under
