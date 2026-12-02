@@ -608,13 +608,17 @@ mod tests {
 
     #[test]
     fn an_error_is_redacted_before_it_is_cut() {
-        let secret = "statement-trace-cut-secret-4f1c9a";
-        bookclerk_config::register_secret(secret);
-        let error = format!("{}{secret}", "e".repeat(ERROR_CHARS - 10));
+        let registered = "statement-trace-cut-value-4f1c9a";
+        bookclerk_config::register_secret(registered);
+        let error = format!("{}{registered}", "e".repeat(ERROR_CHARS - 10));
         let text = error_text(&error);
-        bookclerk_config::unregister_secret(secret);
-        assert!(!text.contains("statement-t"), "{text}");
-        assert!(text.chars().count() <= ERROR_CHARS + 1, "{text}");
+        bookclerk_config::unregister_secret(registered);
+        // No message prints `text`: a failure must not echo the value.
+        assert!(!text.contains("statement-t"), "a prefix survived the cut");
+        assert!(
+            text.chars().count() <= ERROR_CHARS + 1,
+            "the cut did not hold"
+        );
     }
 
     #[test]
