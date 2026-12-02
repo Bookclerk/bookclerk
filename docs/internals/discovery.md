@@ -1209,6 +1209,10 @@ and the same jobs of other subjects.
   nothing), once: it then keeps the titles at the lower revision.
 - A changed row that does not match its checksum is read from the
   library's model for that work alone, and refreshed.
+- Six hours after a daemon last read every row, it reads them all again.
+  The changed-rows read trusts that the revision only counts up; this
+  bounds how long titles can stay wrong when something broke that
+  without a trace, such as a database restored under a running daemon.
 
 Every batch that changes a held title takes the revision's row, so the
 rows marked up to a revision are all written by the time a reader sees
