@@ -157,7 +157,7 @@ def oracle(kind: str, raw: bytes) -> object:
         number = o_obj(payload.get("issue")).get("number")
         if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 2**53 - 1:
             raise Refused
-        return number if action in ("opened", "reopened", "labeled", "unlabeled") else None
+        return number if action in ("opened", "reopened", "labeled", "unlabeled", "assigned", "milestoned") else None
     if kind == "issue":
         issue = o_obj(doc)
         if issue.get("pull_request") is not None:
