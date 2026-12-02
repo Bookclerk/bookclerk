@@ -5729,6 +5729,41 @@ export type IdentityExportReply =
   | { kind: "ok"; value: IdentityHighWater[] } // Success: identity high-water rows.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
+/**
+ * Handle to an adapter-held consistent read view or staged unit, from
+ * `AdapterDatabaseSession.openReadView` / `openStagedUnit`.
+ */
+export interface DbUnitHandle {
+  /** Opaque adapter-chosen id, valid only on the session that opened it. */
+  id: string;
+  /**
+   * Staged units only: true when `commitStagedUnit` replaces the live unit
+   * under its existing identity; false when it answers a new `unitRef` the
+   * host must rebind to. Always false for read views.
+   */
+  replacesInPlace: boolean;
+}
+
+/** Result union of `AdapterDatabaseSession.openReadView` / `openStagedUnit`. */
+export type DbUnitHandleReply =
+  | { kind: "ok"; value: DbUnitHandle } // Success: the opened handle.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Outcome of `AdapterDatabaseSession.commitStagedUnit`. */
+export interface StagedUnitCommit {
+  /**
+   * Empty when the staged unit replaced the live unit in place; otherwise the
+   * adapter-native identity of the new unit (the old one is left untouched
+   * for the host to drop after it rebinds).
+   */
+  unitRef: string;
+}
+
+/** Result union of `AdapterDatabaseSession.commitStagedUnit`. */
+export type StagedUnitCommitReply =
+  | { kind: "ok"; value: StagedUnitCommit } // Success: where the restored unit now lives.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
 /** Result union of `AdapterDatabaseSession.listUserRelations`. */
 export type UserRelationsReply =
   | { kind: "ok"; value: string[] } // Success: user relation names.
@@ -5809,6 +5844,71 @@ export interface AdapterDatabaseSession {
    * @returns {@link ExecuteStreamReply}
    */
   executeStreamed(request: AdapterExecuteRequest): Promise<ExecuteStreamReply>;
+  /**
+   * Open one consistent, read-only view of this unit for backup capture.
+   * Every read through `executeOnHandle` and `exportHandleIdentity` sees the
+   * same point in time; the adapter realizes it its own way (a read
+   * transaction, an exported copy). `unsupported` unless the adapter
+   * advertises `consistentBackupRead`.
+   *
+   * @returns {@link DbUnitHandleReply}
+   */
+  openReadView(): Promise<DbUnitHandleReply>;
+  /**
+   * Open a fresh, empty staging unit beside the live one for restore. Writes
+   * through `executeOnHandle` land only in the staging unit until
+   * `commitStagedUnit`; the live unit is untouched until then. `unsupported`
+   * unless the adapter advertises `atomicUnitRestore`.
+   *
+   * @returns {@link DbUnitHandleReply}
+   */
+  openStagedUnit(): Promise<DbUnitHandleReply>;
+  /**
+   * Run one atomic batch on a read view (reads only) or a staged unit.
+   *
+   * @param handle - `DbUnitHandle.id` from this session.
+   * @param request - Proven statements plus isolation and receipt.
+   * @returns {@link ExecuteResultReply}
+   */
+  executeOnHandle(handle: string, request: AdapterExecuteRequest): Promise<ExecuteResultReply>;
+  /**
+   * Identity high-water marks as the handle sees them.
+   *
+   * @param handle - `DbUnitHandle.id` from this session.
+   * @returns {@link IdentityExportReply}
+   */
+  exportHandleIdentity(handle: string): Promise<IdentityExportReply>;
+  /**
+   * Apply identity high-water marks to a staged unit.
+   *
+   * @param handle - Staged `DbUnitHandle.id` from this session.
+   * @param rows - High-water rows to apply.
+   * @returns {@link EmptyReply}
+   */
+  importHandleIdentity(handle: string, rows: IdentityHighWater[]): Promise<EmptyReply>;
+  /**
+   * Fail unless every constraint of the staged unit holds.
+   *
+   * @param handle - Staged `DbUnitHandle.id` from this session.
+   * @returns {@link EmptyReply}
+   */
+  assertHandleConstraints(handle: string): Promise<EmptyReply>;
+  /**
+   * Atomically make the staged unit the live unit: afterwards either the
+   * whole restored unit is live or the old one still is. Closes the handle.
+   *
+   * @param handle - Staged `DbUnitHandle.id` from this session.
+   * @returns {@link StagedUnitCommitReply}
+   */
+  commitStagedUnit(handle: string): Promise<StagedUnitCommitReply>;
+  /**
+   * Release a read view, or discard an uncommitted staged unit. Unknown or
+   * already-closed handles are success.
+   *
+   * @param handle - `DbUnitHandle.id` from this session.
+   * @returns {@link EmptyReply}
+   */
+  closeHandle(handle: string): Promise<EmptyReply>;
 }
 
 /**

@@ -5554,6 +5554,45 @@ struct IdentityExportReply {
   }
 }
 
+# Handle to an adapter-held consistent read view or staged unit, from
+# `AdapterDatabaseSession.openReadView` / `openStagedUnit`.
+struct DbUnitHandle {
+  # Opaque adapter-chosen id, valid only on the session that opened it.
+  id @0 :Text;
+  # Staged units only: true when `commitStagedUnit` replaces the live unit
+  # under its existing identity; false when it answers a new `unitRef` the
+  # host must rebind to. Always false for read views.
+  replacesInPlace @1 :Bool;
+}
+
+# Result union of `AdapterDatabaseSession.openReadView` / `openStagedUnit`.
+struct DbUnitHandleReply {
+  union {
+    # Success: the opened handle.
+    ok @0 :DbUnitHandle;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Outcome of `AdapterDatabaseSession.commitStagedUnit`.
+struct StagedUnitCommit {
+  # Empty when the staged unit replaced the live unit in place; otherwise the
+  # adapter-native identity of the new unit (the old one is left untouched
+  # for the host to drop after it rebinds).
+  unitRef @0 :Text;
+}
+
+# Result union of `AdapterDatabaseSession.commitStagedUnit`.
+struct StagedUnitCommitReply {
+  union {
+    # Success: where the restored unit now lives.
+    ok @0 :StagedUnitCommit;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
 # Result union of `AdapterDatabaseSession.listUserRelations`.
 struct UserRelationsReply {
   union {
@@ -5599,6 +5638,45 @@ interface AdapterDatabaseSession {
   executeStreamed @10 (
       request :AdapterExecuteRequest  # Proven statements plus isolation and receipt.
   ) -> (result :ExecuteStreamReply);
+  # Open one consistent, read-only view of this unit for backup capture.
+  # Every read through `executeOnHandle` and `exportHandleIdentity` sees the
+  # same point in time; the adapter realizes it its own way (a read
+  # transaction, an exported copy). `unsupported` unless the adapter
+  # advertises `consistentBackupRead`.
+  openReadView @11 () -> (result :DbUnitHandleReply);
+  # Open a fresh, empty staging unit beside the live one for restore. Writes
+  # through `executeOnHandle` land only in the staging unit until
+  # `commitStagedUnit`; the live unit is untouched until then. `unsupported`
+  # unless the adapter advertises `atomicUnitRestore`.
+  openStagedUnit @12 () -> (result :DbUnitHandleReply);
+  # Run one atomic batch on a read view (reads only) or a staged unit.
+  executeOnHandle @13 (
+      handle :Text,  # `DbUnitHandle.id` from this session.
+      request :AdapterExecuteRequest  # Proven statements plus isolation and receipt.
+  ) -> (result :ExecuteResultReply);
+  # Identity high-water marks as the handle sees them.
+  exportHandleIdentity @14 (
+      handle :Text  # `DbUnitHandle.id` from this session.
+  ) -> (result :IdentityExportReply);
+  # Apply identity high-water marks to a staged unit.
+  importHandleIdentity @15 (
+      handle :Text,  # Staged `DbUnitHandle.id` from this session.
+      rows :List(IdentityHighWater)  # High-water rows to apply.
+  ) -> (result :EmptyReply);
+  # Fail unless every constraint of the staged unit holds.
+  assertHandleConstraints @16 (
+      handle :Text  # Staged `DbUnitHandle.id` from this session.
+  ) -> (result :EmptyReply);
+  # Atomically make the staged unit the live unit: afterwards either the
+  # whole restored unit is live or the old one still is. Closes the handle.
+  commitStagedUnit @17 (
+      handle :Text  # Staged `DbUnitHandle.id` from this session.
+  ) -> (result :StagedUnitCommitReply);
+  # Release a read view, or discard an uncommitted staged unit. Unknown or
+  # already-closed handles are success.
+  closeHandle @18 (
+      handle :Text  # `DbUnitHandle.id` from this session.
+  ) -> (result :EmptyReply);
 }
 
 # Host-granted SQL for job plugin authors. SDK `DatabaseBinding` mirrors the

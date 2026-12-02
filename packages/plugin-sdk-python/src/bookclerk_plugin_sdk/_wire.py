@@ -7761,6 +7761,86 @@ _identity_export_reply_codec = _Codec(1, 1, _write_identity_export_reply, _read_
 """Wire codec for ``IdentityExportReply`` (1 data words, 1 pointers)."""
 
 
+def _write_db_unit_handle(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["id"])
+    s.set_bool(0, v["replacesInPlace"])
+
+
+def _read_db_unit_handle(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "id": s.get_text(0),
+        "replacesInPlace": s.get_bool(0),
+    }
+
+
+_db_unit_handle_codec = _Codec(1, 1, _write_db_unit_handle, _read_db_unit_handle)
+"""Wire codec for ``DbUnitHandle`` (1 data words, 1 pointers)."""
+
+
+def _write_db_unit_handle_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _db_unit_handle_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown DbUnitHandleReply union member: {kind}")
+
+
+def _read_db_unit_handle_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _db_unit_handle_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown DbUnitHandleReply union member: {disc}")
+
+
+_db_unit_handle_reply_codec = _Codec(1, 1, _write_db_unit_handle_reply, _read_db_unit_handle_reply)
+"""Wire codec for ``DbUnitHandleReply`` (1 data words, 1 pointers)."""
+
+
+def _write_staged_unit_commit(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["unitRef"])
+
+
+def _read_staged_unit_commit(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "unitRef": s.get_text(0),
+    }
+
+
+_staged_unit_commit_codec = _Codec(0, 1, _write_staged_unit_commit, _read_staged_unit_commit)
+"""Wire codec for ``StagedUnitCommit`` (0 data words, 1 pointers)."""
+
+
+def _write_staged_unit_commit_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _staged_unit_commit_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown StagedUnitCommitReply union member: {kind}")
+
+
+def _read_staged_unit_commit_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _staged_unit_commit_codec.read(s.get_struct(0, 0, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown StagedUnitCommitReply union member: {disc}")
+
+
+_staged_unit_commit_reply_codec = _Codec(1, 1, _write_staged_unit_commit_reply, _read_staged_unit_commit_reply)
+"""Wire codec for ``StagedUnitCommitReply`` (1 data words, 1 pointers)."""
+
+
 def _write_user_relations_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
@@ -11095,6 +11175,241 @@ def _read_adapter_database_session_execute_streamed_results(s: _StructReader, ca
 
 _adapter_database_session_execute_streamed_results_codec = _Codec(0, 1, _write_adapter_database_session_execute_streamed_results, _read_adapter_database_session_execute_streamed_results)
 """Wire codec for ``AdapterDatabaseSessionExecuteStreamedResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_open_read_view_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    pass
+
+
+def _read_adapter_database_session_open_read_view_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {}
+
+
+_adapter_database_session_open_read_view_params_codec = _Codec(0, 0, _write_adapter_database_session_open_read_view_params, _read_adapter_database_session_open_read_view_params)
+"""Wire codec for ``AdapterDatabaseSessionOpenReadViewParams`` (0 data words, 0 pointers)."""
+
+
+def _write_adapter_database_session_open_read_view_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _db_unit_handle_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_open_read_view_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _db_unit_handle_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_open_read_view_results_codec = _Codec(0, 1, _write_adapter_database_session_open_read_view_results, _read_adapter_database_session_open_read_view_results)
+"""Wire codec for ``AdapterDatabaseSessionOpenReadViewResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_open_staged_unit_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    pass
+
+
+def _read_adapter_database_session_open_staged_unit_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {}
+
+
+_adapter_database_session_open_staged_unit_params_codec = _Codec(0, 0, _write_adapter_database_session_open_staged_unit_params, _read_adapter_database_session_open_staged_unit_params)
+"""Wire codec for ``AdapterDatabaseSessionOpenStagedUnitParams`` (0 data words, 0 pointers)."""
+
+
+def _write_adapter_database_session_open_staged_unit_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _db_unit_handle_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_open_staged_unit_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _db_unit_handle_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_open_staged_unit_results_codec = _Codec(0, 1, _write_adapter_database_session_open_staged_unit_results, _read_adapter_database_session_open_staged_unit_results)
+"""Wire codec for ``AdapterDatabaseSessionOpenStagedUnitResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_execute_on_handle_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["handle"])
+    if v.get("request") is not None:
+        _adapter_execute_request_codec.write(s.init_struct(1, 2, 4), v["request"], caps)
+
+
+def _read_adapter_database_session_execute_on_handle_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "handle": s.get_text(0),
+        "request": _adapter_execute_request_codec.read(s.get_struct(1, 2, 4), caps),
+    }
+
+
+_adapter_database_session_execute_on_handle_params_codec = _Codec(0, 2, _write_adapter_database_session_execute_on_handle_params, _read_adapter_database_session_execute_on_handle_params)
+"""Wire codec for ``AdapterDatabaseSessionExecuteOnHandleParams`` (0 data words, 2 pointers)."""
+
+
+def _write_adapter_database_session_execute_on_handle_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _execute_result_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_execute_on_handle_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _execute_result_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_execute_on_handle_results_codec = _Codec(0, 1, _write_adapter_database_session_execute_on_handle_results, _read_adapter_database_session_execute_on_handle_results)
+"""Wire codec for ``AdapterDatabaseSessionExecuteOnHandleResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_export_handle_identity_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["handle"])
+
+
+def _read_adapter_database_session_export_handle_identity_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "handle": s.get_text(0),
+    }
+
+
+_adapter_database_session_export_handle_identity_params_codec = _Codec(0, 1, _write_adapter_database_session_export_handle_identity_params, _read_adapter_database_session_export_handle_identity_params)
+"""Wire codec for ``AdapterDatabaseSessionExportHandleIdentityParams`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_export_handle_identity_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _identity_export_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_export_handle_identity_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _identity_export_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_export_handle_identity_results_codec = _Codec(0, 1, _write_adapter_database_session_export_handle_identity_results, _read_adapter_database_session_export_handle_identity_results)
+"""Wire codec for ``AdapterDatabaseSessionExportHandleIdentityResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_import_handle_identity_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["handle"])
+    items = s.init_struct_list(1, len(v["rows"]), 1, 1)
+    for item, elem in zip(items, v["rows"], strict=True):
+        _identity_high_water_codec.write(item, elem, caps)
+
+
+def _read_adapter_database_session_import_handle_identity_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "handle": s.get_text(0),
+        "rows": [_identity_high_water_codec.read(item, caps) for item in s.get_struct_list(1, 1, 1)],
+    }
+
+
+_adapter_database_session_import_handle_identity_params_codec = _Codec(0, 2, _write_adapter_database_session_import_handle_identity_params, _read_adapter_database_session_import_handle_identity_params)
+"""Wire codec for ``AdapterDatabaseSessionImportHandleIdentityParams`` (0 data words, 2 pointers)."""
+
+
+def _write_adapter_database_session_import_handle_identity_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _empty_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_import_handle_identity_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _empty_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_import_handle_identity_results_codec = _Codec(0, 1, _write_adapter_database_session_import_handle_identity_results, _read_adapter_database_session_import_handle_identity_results)
+"""Wire codec for ``AdapterDatabaseSessionImportHandleIdentityResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_assert_handle_constraints_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["handle"])
+
+
+def _read_adapter_database_session_assert_handle_constraints_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "handle": s.get_text(0),
+    }
+
+
+_adapter_database_session_assert_handle_constraints_params_codec = _Codec(0, 1, _write_adapter_database_session_assert_handle_constraints_params, _read_adapter_database_session_assert_handle_constraints_params)
+"""Wire codec for ``AdapterDatabaseSessionAssertHandleConstraintsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_assert_handle_constraints_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _empty_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_assert_handle_constraints_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _empty_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_assert_handle_constraints_results_codec = _Codec(0, 1, _write_adapter_database_session_assert_handle_constraints_results, _read_adapter_database_session_assert_handle_constraints_results)
+"""Wire codec for ``AdapterDatabaseSessionAssertHandleConstraintsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_commit_staged_unit_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["handle"])
+
+
+def _read_adapter_database_session_commit_staged_unit_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "handle": s.get_text(0),
+    }
+
+
+_adapter_database_session_commit_staged_unit_params_codec = _Codec(0, 1, _write_adapter_database_session_commit_staged_unit_params, _read_adapter_database_session_commit_staged_unit_params)
+"""Wire codec for ``AdapterDatabaseSessionCommitStagedUnitParams`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_commit_staged_unit_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _staged_unit_commit_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_commit_staged_unit_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _staged_unit_commit_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_commit_staged_unit_results_codec = _Codec(0, 1, _write_adapter_database_session_commit_staged_unit_results, _read_adapter_database_session_commit_staged_unit_results)
+"""Wire codec for ``AdapterDatabaseSessionCommitStagedUnitResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_close_handle_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["handle"])
+
+
+def _read_adapter_database_session_close_handle_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "handle": s.get_text(0),
+    }
+
+
+_adapter_database_session_close_handle_params_codec = _Codec(0, 1, _write_adapter_database_session_close_handle_params, _read_adapter_database_session_close_handle_params)
+"""Wire codec for ``AdapterDatabaseSessionCloseHandleParams`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_close_handle_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _empty_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_close_handle_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _empty_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_close_handle_results_codec = _Codec(0, 1, _write_adapter_database_session_close_handle_results, _read_adapter_database_session_close_handle_results)
+"""Wire codec for ``AdapterDatabaseSessionCloseHandleResults`` (0 data words, 1 pointers)."""
 
 
 def _write_guest_database_execute_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

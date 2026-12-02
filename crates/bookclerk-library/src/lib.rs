@@ -74,11 +74,12 @@ pub use backup::{
     backup_library, extract_backup_archive, filter_library_pack_ddl, library_canonical_schema,
     library_canonical_schema_for_state, list_backups, plugin_canonical_schema_from_ddl_catalog,
     prune_automatic_backups, resolve_backup_spec, restore_backup, restore_backup_in_repo,
-    BackupListEntry, BackupManifest, BackupOutcome, BackupReason, BackupRequest, BackupResolve,
-    BackupUnit, CanonicalDatabaseSchema, CanonicalExportOpts, CanonicalRestoreKind,
-    CanonicalRestoreOpts, CanonicalTableSchema, DatabaseUnitKind, IdentityHighWater,
-    PreparedPluginUnit, RestorePlan, SchemaBackupOpts, ValidatedBackup, BACKUPS_DIR,
-    BACKUP_FORMAT_VERSION, BACKUP_RETENTION, LIBRARY_SKIP_TABLES,
+    AdapterUnitHandles, BackupListEntry, BackupManifest, BackupOutcome, BackupReason,
+    BackupRequest, BackupResolve, BackupUnit, CanonicalDatabaseSchema, CanonicalExportOpts,
+    CanonicalRestoreKind, CanonicalRestoreOpts, CanonicalTableSchema, DatabaseUnitKind,
+    IdentityHighWater, PreparedPluginUnit, RestorePlan, SchemaBackupOpts, SharedAdapterUnitHandles,
+    UnitHandle, UnitHandleControl, ValidatedBackup, BACKUPS_DIR, BACKUP_FORMAT_VERSION,
+    BACKUP_RETENTION, LIBRARY_SKIP_TABLES,
 };
 pub use binding_schema::{apply_binding_bootstrap, binding_bootstrap_plan};
 /// The unit credential name an administrator seals the key under

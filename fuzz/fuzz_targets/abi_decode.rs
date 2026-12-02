@@ -2,7 +2,9 @@
 //! (`bookclerk-plugin-abi`): every generated `read_*` codec through
 //! `read_any_message`, plus the hand-written database envelope decoders and
 //! the hand-written reply helpers every payload-free guest reply and guest
-//! error goes through (`read_empty`, `read_error`).
+//! error goes through (`read_empty`, `read_error`), and the unit-handle
+//! replies backup and restore read (`DbUnitHandleReply`,
+//! `StagedUnitCommitReply`).
 //!
 //! The first input byte selects the decoder; the rest is the unpacked
 //! single-segment message. Each decoder runs with the traversal budget the
@@ -18,12 +20,17 @@
 use bookclerk_plugin_abi::{
     decode_db_capabilities_reply_bytes, decode_db_value_bytes, decode_empty_reply_bytes,
     decode_execute_request_bytes, decode_execute_result_reply_bytes, decode_plugin_error_bytes,
-    read_any_message, LimitExceeded, PluginError, READ_ANY_COUNT,
+    decode_staged_commit_reply_bytes, decode_unit_handle_reply_bytes, read_any_message,
+    LimitExceeded, PluginError, READ_ANY_COUNT,
 };
 use libfuzzer_sys::fuzz_target;
 
 /// Hand-written decoders ahead of the generated table.
 const HAND_WRITTEN: u8 = 6;
+
+/// Hand-written decoders after the generated table (appended so existing
+/// seeds keep their selectors).
+const TRAILING: u8 = 2;
 
 /// Largest message worth decoding; the wire caps replies far below this.
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -35,7 +42,8 @@ fuzz_target!(|data: &[u8]| {
     let Some((&selector, bytes)) = data.split_first() else {
         return;
     };
-    match selector % (HAND_WRITTEN + READ_ANY_COUNT) {
+    let total = HAND_WRITTEN + READ_ANY_COUNT;
+    match selector % (total + TRAILING) {
         0 => {
             let _ = decode_execute_request_bytes(bytes);
         }
@@ -61,6 +69,17 @@ fuzz_target!(|data: &[u8]| {
         5 => {
             if let Ok(err) = decode_plugin_error_bytes(bytes) {
                 check_details(&err);
+                check_limit_parsers(&err);
+            }
+        }
+        trailing if trailing == total => {
+            match decode_unit_handle_reply_bytes(bytes) {
+                Ok(handle) => assert!(!handle.id.is_empty(), "a decoded handle has an id"),
+                Err(err) => check_limit_parsers(&err),
+            }
+        }
+        trailing if trailing > total => {
+            if let Err(err) = decode_staged_commit_reply_bytes(bytes) {
                 check_limit_parsers(&err);
             }
         }

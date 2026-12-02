@@ -3151,6 +3151,14 @@ _ADAPTER_SESSION_METHODS: frozenset[str] = frozenset(
         "dropUserRelations",
         "assertRestoreConstraints",
         "executeStreamed",
+        "openReadView",
+        "openStagedUnit",
+        "executeOnHandle",
+        "exportHandleIdentity",
+        "importHandleIdentity",
+        "assertHandleConstraints",
+        "commitStagedUnit",
+        "closeHandle",
     }
 )
 
@@ -3613,6 +3621,90 @@ class AdapterDatabaseSession:
     async def assertRestoreConstraints(self) -> None:
         """Re-check constraints after a unit restore."""
         raise _unsupported("assertRestoreConstraints")
+
+    async def openReadView(self) -> Any:
+        """Open one consistent, read-only view of this unit for backup capture.
+
+        Every read through ``executeOnHandle`` and ``exportHandleIdentity``
+        must see the same point in time. Adapters that advertise
+        ``consistentBackupRead`` implement it their own way.
+
+        Returns:
+            A ``DbUnitHandle`` (``id``, ``replacesInPlace`` false).
+        """
+        raise _unsupported("openReadView")
+
+    async def openStagedUnit(self) -> Any:
+        """Open a fresh, empty staging unit beside the live one for restore.
+
+        Writes land only in the staging unit until ``commitStagedUnit``.
+        Adapters that advertise ``atomicUnitRestore`` implement it.
+
+        Returns:
+            A ``DbUnitHandle`` saying whether committing replaces in place.
+        """
+        raise _unsupported("openStagedUnit")
+
+    async def executeOnHandle(self, _handle: str, _request: abi.AdapterExecuteRequest) -> Any:
+        """Run one atomic batch on a read view (reads only) or a staged unit.
+
+        Args:
+            _handle: ``DbUnitHandle.id`` from this session.
+            _request: Proven statements plus isolation and receipt.
+
+        Returns:
+            The ``ExecuteReply``.
+        """
+        raise _unsupported("executeOnHandle")
+
+    async def exportHandleIdentity(self, _handle: str) -> list[Any]:
+        """Identity high-water marks as the handle sees them.
+
+        Args:
+            _handle: ``DbUnitHandle.id`` from this session.
+
+        Returns:
+            One ``IdentityHighWater`` row per identity column.
+        """
+        raise _unsupported("exportHandleIdentity")
+
+    async def importHandleIdentity(self, _handle: str, _rows: list[Any]) -> None:
+        """Apply identity high-water marks to a staged unit.
+
+        Args:
+            _handle: Staged ``DbUnitHandle.id`` from this session.
+            _rows: High-water rows to apply.
+        """
+        raise _unsupported("importHandleIdentity")
+
+    async def assertHandleConstraints(self, _handle: str) -> None:
+        """Fail unless every constraint of the staged unit holds.
+
+        Args:
+            _handle: Staged ``DbUnitHandle.id`` from this session.
+        """
+        raise _unsupported("assertHandleConstraints")
+
+    async def commitStagedUnit(self, _handle: str) -> Any:
+        """Atomically make the staged unit the live unit and close the handle.
+
+        Args:
+            _handle: Staged ``DbUnitHandle.id`` from this session.
+
+        Returns:
+            A ``StagedUnitCommit``; ``unitRef`` is empty for an in-place swap.
+        """
+        raise _unsupported("commitStagedUnit")
+
+    async def closeHandle(self, _handle: str) -> None:
+        """Release a read view, or discard an uncommitted staged unit.
+
+        Unknown or already-closed handles are success.
+
+        Args:
+            _handle: ``DbUnitHandle.id`` from this session.
+        """
+        return None
 
 
 class _GrantedFetcher(Protocol):

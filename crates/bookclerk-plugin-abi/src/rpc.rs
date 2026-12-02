@@ -4156,6 +4156,127 @@ impl adapter_database_session_capnp::Server for AdapterDatabaseSessionServer {
         }
         Ok(())
     }
+
+    async fn open_read_view(
+        self: Rc<Self>,
+        _params: adapter_database_session_capnp::OpenReadViewParams,
+        mut results: adapter_database_session_capnp::OpenReadViewResults,
+    ) -> capnp::Result<()> {
+        crate::db_rpc::write_unit_handle_reply(
+            results.get().init_result(),
+            self.inner.open_read_view().await,
+        );
+        Ok(())
+    }
+
+    async fn open_staged_unit(
+        self: Rc<Self>,
+        _params: adapter_database_session_capnp::OpenStagedUnitParams,
+        mut results: adapter_database_session_capnp::OpenStagedUnitResults,
+    ) -> capnp::Result<()> {
+        crate::db_rpc::write_unit_handle_reply(
+            results.get().init_result(),
+            self.inner.open_staged_unit().await,
+        );
+        Ok(())
+    }
+
+    async fn execute_on_handle(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::ExecuteOnHandleParams,
+        mut results: adapter_database_session_capnp::ExecuteOnHandleResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let handle = text_of(params.get_handle()?);
+        let request = params
+            .get_request()
+            .map_err(|err| capnp::Error::failed(err.to_string()))
+            .and_then(|r| {
+                crate::db_rpc::read_adapter_execute_request(r)
+                    .map_err(|err| capnp::Error::failed(err.to_string()))
+            })?;
+        crate::db_rpc::write_execute_result_reply(
+            results.get().init_result(),
+            self.inner.execute_on_handle(&handle, request).await,
+        );
+        Ok(())
+    }
+
+    async fn export_handle_identity(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::ExportHandleIdentityParams,
+        mut results: adapter_database_session_capnp::ExportHandleIdentityResults,
+    ) -> capnp::Result<()> {
+        let handle = text_of(params.get()?.get_handle()?);
+        crate::db_rpc::write_identity_export_reply(
+            results.get().init_result(),
+            self.inner.export_handle_identity(&handle).await,
+        );
+        Ok(())
+    }
+
+    async fn import_handle_identity(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::ImportHandleIdentityParams,
+        mut results: adapter_database_session_capnp::ImportHandleIdentityResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let handle = text_of(params.get_handle()?);
+        let rows = params
+            .get_rows()
+            .map_err(|err| capnp::Error::failed(err.to_string()))
+            .and_then(|r| {
+                crate::db_rpc::read_identity_list(r)
+                    .map_err(|err| capnp::Error::failed(err.to_string()))
+            })?;
+        let mut result = results.get().init_result();
+        match self.inner.import_handle_identity(&handle, &rows).await {
+            Ok(()) => result.set_ok(()),
+            Err(err) => write_error(result.init_err(), &err),
+        }
+        Ok(())
+    }
+
+    async fn assert_handle_constraints(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::AssertHandleConstraintsParams,
+        mut results: adapter_database_session_capnp::AssertHandleConstraintsResults,
+    ) -> capnp::Result<()> {
+        let handle = text_of(params.get()?.get_handle()?);
+        let mut result = results.get().init_result();
+        match self.inner.assert_handle_constraints(&handle).await {
+            Ok(()) => result.set_ok(()),
+            Err(err) => write_error(result.init_err(), &err),
+        }
+        Ok(())
+    }
+
+    async fn commit_staged_unit(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::CommitStagedUnitParams,
+        mut results: adapter_database_session_capnp::CommitStagedUnitResults,
+    ) -> capnp::Result<()> {
+        let handle = text_of(params.get()?.get_handle()?);
+        crate::db_rpc::write_staged_commit_reply(
+            results.get().init_result(),
+            self.inner.commit_staged_unit(&handle).await,
+        );
+        Ok(())
+    }
+
+    async fn close_handle(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::CloseHandleParams,
+        mut results: adapter_database_session_capnp::CloseHandleResults,
+    ) -> capnp::Result<()> {
+        let handle = text_of(params.get()?.get_handle()?);
+        let mut result = results.get().init_result();
+        match self.inner.close_handle(&handle).await {
+            Ok(()) => result.set_ok(()),
+            Err(err) => write_error(result.init_err(), &err),
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "host")]
@@ -6486,6 +6607,170 @@ impl AdapterDatabaseSession for AdapterDatabaseSessionClient {
                 .get_result()
                 .map_err(from_capnp)?,
         )
+    }
+
+    async fn open_read_view(&self) -> Result<crate::DbUnitHandle> {
+        let req = self.client.open_read_view_request();
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "openReadView"))?;
+        crate::db_rpc::read_unit_handle_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn open_staged_unit(&self) -> Result<crate::DbUnitHandle> {
+        let req = self.client.open_staged_unit_request();
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "openStagedUnit"))?;
+        crate::db_rpc::read_unit_handle_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn execute_on_handle(
+        &self,
+        handle: &str,
+        request: crate::host_envelope::AdapterExecuteRequest,
+    ) -> Result<crate::ExecuteReply> {
+        let mut req = self.client.execute_on_handle_request();
+        req.get().set_handle(handle);
+        crate::db_rpc::write_adapter_execute_request(req.get().init_request(), &request)?;
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "executeOnHandle"))?;
+        crate::db_rpc::read_execute_result_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn export_handle_identity(
+        &self,
+        handle: &str,
+    ) -> Result<Vec<crate::DbIdentityHighWater>> {
+        let mut req = self.client.export_handle_identity_request();
+        req.get().set_handle(handle);
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "exportHandleIdentity"))?;
+        crate::db_rpc::read_identity_export_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn import_handle_identity(
+        &self,
+        handle: &str,
+        rows: &[crate::DbIdentityHighWater],
+    ) -> Result<()> {
+        let mut req = self.client.import_handle_identity_request();
+        req.get().set_handle(handle);
+        {
+            let len = u32::try_from(rows.len())
+                .map_err(|_| PluginError::invalid_params("too many identity rows"))?;
+            let mut list = req.get().init_rows(len);
+            crate::db_rpc::write_identity_list(list.reborrow(), rows);
+        }
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "importHandleIdentity"))?;
+        read_empty(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn assert_handle_constraints(&self, handle: &str) -> Result<()> {
+        let mut req = self.client.assert_handle_constraints_request();
+        req.get().set_handle(handle);
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "assertHandleConstraints"))?;
+        read_empty(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn commit_staged_unit(&self, handle: &str) -> Result<crate::StagedUnitCommit> {
+        let mut req = self.client.commit_staged_unit_request();
+        req.get().set_handle(handle);
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "commitStagedUnit"))?;
+        crate::db_rpc::read_staged_commit_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn close_handle(&self, handle: &str) -> Result<()> {
+        let mut req = self.client.close_handle_request();
+        req.get().set_handle(handle);
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "closeHandle"))?;
+        read_empty(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+}
+
+/// Maps a transport failure of a unit-handle call, turning a guest that
+/// predates the method (`Unimplemented`) into `unsupported`.
+fn handle_method_error(err: capnp::Error, method: &str) -> PluginError {
+    if err.kind == capnp::ErrorKind::Unimplemented {
+        PluginError::unsupported(format!(
+            "AdapterDatabaseSession.{method} is not implemented by this adapter"
+        ))
+    } else {
+        from_capnp(err)
     }
 }
 

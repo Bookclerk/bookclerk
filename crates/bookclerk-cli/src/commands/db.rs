@@ -110,13 +110,26 @@ pub async fn run(command: DbCommand, config: &Config, format: OutputFormat) -> a
 async fn open_unmigrated(
     config: &Config,
 ) -> anyhow::Result<(DatabaseConnection, bookclerk_plugin_abi::DbCapabilities)> {
+    let (db, caps, _) = open_unmigrated_with_guest(config).await?;
+    Ok((db, caps))
+}
+
+/// [`open_unmigrated`], also returning the guest that holds the library
+/// session, so backup and restore open their unit handles on that session.
+async fn open_unmigrated_with_guest(
+    config: &Config,
+) -> anyhow::Result<(
+    DatabaseConnection,
+    bookclerk_plugin_abi::DbCapabilities,
+    std::sync::Arc<bookclerk_plugin_host::ExternalDatabase>,
+)> {
     let registry = bookclerk_plugin_host::load_external_database(config).await?;
     let ext = registry.active().ok_or_else(|| {
         anyhow::anyhow!("no active database plugin — stage and enable [database].plugin")
     })?;
     let (db, caps) = ext.connect_without_migrate(config).await?;
     bookclerk_library::require_schema_migrations(&caps)?;
-    Ok((db, caps))
+    Ok((db, caps, ext))
 }
 
 /// Backup options used before an explicit CLI migrate.
@@ -150,6 +163,7 @@ async fn apply_opts(
             max_atomic_result_bytes: caps.max_atomic_result_bytes,
             plugin_units,
             adapter: Some(ext.library_backup_ops()),
+            handles: Some(ext.library_unit_handles(caps.clone())),
         }),
     })
 }
@@ -188,7 +202,7 @@ async fn run_backup_create(
     path: Option<PathBuf>,
     include_plugin_databases: bool,
 ) -> anyhow::Result<()> {
-    let (db, caps) = open_unmigrated(config).await?;
+    let (db, caps, ext) = open_unmigrated_with_guest(config).await?;
     if !caps.supports_consistent_backup_read() {
         anyhow::bail!(
             "database adapter does not advertise consistentBackupRead; backup is unsupported"
@@ -196,10 +210,6 @@ async fn run_backup_create(
     }
     let state = current_schema_state(&db).await?;
     let backend_at_capture = bookclerk_plugin_host::backup_adapter_id(&config.database.plugin);
-    let registry = bookclerk_plugin_host::load_external_database(config).await?;
-    let ext = registry.active().ok_or_else(|| {
-        anyhow::anyhow!("no active database plugin — stage and enable [database].plugin")
-    })?;
     let plugin_units = if include_plugin_databases && !matches!(state, SchemaState::Uninitialized) {
         bookclerk_plugin_host::export_registered_plugin_units(&ext, config, &db)
             .await
@@ -220,6 +230,7 @@ async fn run_backup_create(
         max_atomic_result_bytes: caps.max_atomic_result_bytes,
         plugin_units,
         adapter: Some(ext.library_backup_ops()),
+        handles: Some(ext.library_unit_handles(caps.clone())),
         in_process: false,
     };
     let outcome = backup_library(&db, &req)
@@ -313,7 +324,7 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
     let files_dir = config.paths().files_dir.clone();
     let (repo_root, id, is_archive, _unpack) = resolve_for_use(&files_dir, &from)?;
 
-    let (db, caps) = open_unmigrated(config).await?;
+    let (db, caps, ext) = open_unmigrated_with_guest(config).await?;
     if !caps.supports_atomic_unit_restore() {
         anyhow::bail!(
             "database adapter does not advertise atomicUnitRestore; restore is unsupported"
@@ -322,12 +333,9 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
     ensure_restore_target_is_replaceable(&db)
         .await
         .map_err(|err| anyhow::anyhow!("{err}"))?;
-    let registry = bookclerk_plugin_host::load_external_database(config).await?;
-    let ext = registry.active().ok_or_else(|| {
-        anyhow::anyhow!("no active database plugin — stage and enable [database].plugin")
-    })?;
     let opts = CanonicalRestoreOpts {
         adapter: Some(ext.library_backup_ops()),
+        handles: Some(ext.library_unit_handles(caps.clone())),
         ..CanonicalRestoreOpts::from_caps(&caps)?
     };
     let plan = if is_archive {

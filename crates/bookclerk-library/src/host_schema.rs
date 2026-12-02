@@ -1008,6 +1008,7 @@ async fn prepare_schema_change(
                     max_atomic_result_bytes: snap.max_atomic_result_bytes.max(1),
                     plugin_units: snap.plugin_units.clone(),
                     adapter: snap.adapter.clone(),
+                    handles: snap.handles.clone(),
                     in_process: false,
                 };
                 backup_library(db, &req).await?;

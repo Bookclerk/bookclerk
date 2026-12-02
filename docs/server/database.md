@@ -288,10 +288,8 @@ PostgreSQL adapters advertise both capabilities. The bundled D1 adapter
 advertises neither, so keep an existing D1 library on its source.
 
 Proceed only after the source CLI creates and verifies the archive. If
-capture reports `database begin failed`, verification fails, or a later
-step fails, stop the cutover and keep all nodes on the original
-configuration, database and credential. The SQLite CLI capture failure
-is tracked in [#1591](https://github.com/Bookclerk/bookclerk/issues/1591).
+capture, verification or a later step fails, stop the cutover and keep
+all nodes on the original configuration, database and credential.
 
 In the commands below, `$source_files` and `$source_config` are the
 running installation's files directory and configuration file.
@@ -855,22 +853,36 @@ objects/ab/cdef…   # SHA-256 of uncompressed canonical JSON
   small enough for a small VPS's working set and for `maxResultRows`
   paging.
 
-**Capture** streams `ORDER BY` pages (`LIMIT`/`OFFSET`) inside one
-consistent read view (a SQLite transaction, or PostgreSQL
-`REPEATABLE READ`). Row order is the primary key, else a unique key, else
+**Capture** streams `ORDER BY` pages (`LIMIT`/`OFFSET`) through one
+consistent read view the adapter holds (a SQLite read transaction, or a
+PostgreSQL `REPEATABLE READ READ ONLY` transaction). The host never holds
+a transaction open across calls; it holds the view's handle. Row order is the primary key, else a unique key, else
 a full-row sort of declared columns. It is never physical, heap or
 `rowid` order.
 
 **Restore** verifies every referenced object (schema admission, typed
-`DbValue` cells, completeness) **before** the first `DROP`. It executes
-only admitted canonical DDL, then adapter lowering.
+`DbValue` cells, completeness) before it writes anything. It then loads
+the admitted canonical DDL, rows, indexes and identity into a fresh
+staging unit the adapter creates beside the live one, checks every
+constraint, and asks the adapter to swap it in atomically. A failure at
+any step discards the staging unit and leaves the live unit as it was.
+
+| Adapter | Staging unit | Swap |
+| --- | --- | --- |
+| SQLite | A new file in the guest's temporary directory. | SQLite's online backup copies it over `library.db` in one journaled write. |
+| PostgreSQL | A `bookclerk_restore_*` schema in the same database. | One transaction renames the live schema away, renames the staging schema into its place and drops the old one. |
+
+> [!NOTE]
+> A PostgreSQL restore needs a role with `CREATE` on the database that
+> owns the live schema. Restore fails before it changes anything when the
+> role lacks either.
 
 A recovery point captured through one supported SQL adapter restores
 through another compatible adapter. Native snapshots, PITR, Time Travel
 and D1 export don't define the portable format. First-party D1 does
-**not** advertise `consistentBackupRead` or `atomicUnitRestore`:
-sequential HTTP isn't a consistent image, and isn't a complete per-unit
-replacement.
+**not** advertise `consistentBackupRead` or `atomicUnitRestore` yet: its
+read view (a D1 export) and staging database are still to come (see the
+[SQL database contract ADR](../adr/sql-database-contract.md#backup-and-restore-through-unit-handles)).
 
 ### Inside a plugin database
 

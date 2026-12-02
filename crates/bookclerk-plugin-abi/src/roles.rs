@@ -1239,6 +1239,129 @@ pub trait AdapterDatabaseSession {
             "AdapterDatabaseSession.assertRestoreConstraints",
         ))
     }
+
+    /// Opens one consistent, read-only view of this unit for backup capture.
+    ///
+    /// Every read through [`Self::execute_on_handle`] and
+    /// [`Self::export_handle_identity`] sees the same point in time. The
+    /// adapter realizes it its own way (a read transaction, an exported
+    /// copy); the host never holds a transaction across calls.
+    ///
+    /// # Errors
+    ///
+    /// The default fails with `unsupported`; adapters that advertise
+    /// `consistentBackupRead` implement it.
+    async fn open_read_view(&self) -> Result<crate::DbUnitHandle> {
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.openReadView",
+        ))
+    }
+
+    /// Opens a fresh, empty staging unit beside the live one for restore.
+    ///
+    /// Writes through [`Self::execute_on_handle`] land only in the staging
+    /// unit until [`Self::commit_staged_unit`]; the live unit is untouched.
+    ///
+    /// # Errors
+    ///
+    /// The default fails with `unsupported`; adapters that advertise
+    /// `atomicUnitRestore` implement it.
+    async fn open_staged_unit(&self) -> Result<crate::DbUnitHandle> {
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.openStagedUnit",
+        ))
+    }
+
+    /// Runs one atomic batch on a read view (reads only) or a staged unit.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` for an unknown handle, `invalid_params` for a write on a
+    /// read view; the default fails with `unsupported`.
+    async fn execute_on_handle(
+        &self,
+        handle: &str,
+        request: crate::host_envelope::AdapterExecuteRequest,
+    ) -> Result<crate::ExecuteReply> {
+        let _ = (handle, request);
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.executeOnHandle",
+        ))
+    }
+
+    /// Identity high-water marks as the handle sees them.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` for an unknown handle; the default fails with
+    /// `unsupported`.
+    async fn export_handle_identity(
+        &self,
+        handle: &str,
+    ) -> Result<Vec<crate::DbIdentityHighWater>> {
+        let _ = handle;
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.exportHandleIdentity",
+        ))
+    }
+
+    /// Applies identity high-water marks to a staged unit.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` for an unknown handle; the default fails with
+    /// `unsupported`.
+    async fn import_handle_identity(
+        &self,
+        handle: &str,
+        rows: &[crate::DbIdentityHighWater],
+    ) -> Result<()> {
+        let _ = (handle, rows);
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.importHandleIdentity",
+        ))
+    }
+
+    /// Fails unless every constraint of the staged unit holds.
+    ///
+    /// # Errors
+    ///
+    /// `conflict` when a constraint is violated, `not_found` for an unknown
+    /// handle; the default fails with `unsupported`.
+    async fn assert_handle_constraints(&self, handle: &str) -> Result<()> {
+        let _ = handle;
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.assertHandleConstraints",
+        ))
+    }
+
+    /// Atomically makes the staged unit the live unit and closes the handle.
+    ///
+    /// Afterwards either the whole restored unit is live or the old one
+    /// still is.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the swap cannot be made; the live unit is then unchanged.
+    /// The default fails with `unsupported`.
+    async fn commit_staged_unit(&self, handle: &str) -> Result<crate::StagedUnitCommit> {
+        let _ = handle;
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.commitStagedUnit",
+        ))
+    }
+
+    /// Releases a read view, or discards an uncommitted staged unit.
+    ///
+    /// Unknown or already-closed handles are success.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the adapter cannot release the handle's resources.
+    async fn close_handle(&self, handle: &str) -> Result<()> {
+        let _ = handle;
+        Ok(())
+    }
 }
 
 /// Host-granted SQL transport for job plugin authors (no `capabilities`).

@@ -615,6 +615,136 @@ async fn proxy_connection(conn: Connection) -> std::result::Result<DatabaseConne
     Ok(db)
 }
 
+/// Where a staged restore copy of a unit lives: a fresh file in the guest's
+/// own scratch directory (`TMPDIR`), never beside the live unit. The jailed
+/// guest has file-level grants for `library.db`, not its parent directory,
+/// so it cannot create or rename files there.
+#[must_use]
+pub fn staged_unit_path() -> PathBuf {
+    std::env::temp_dir().join(format!("bookclerk-restore-{}.db", uuid::Uuid::new_v4()))
+}
+
+/// Opens a fresh staging database at `path` for a restore.
+///
+/// Foreign keys are not enforced while rows load (tables arrive in dependency
+/// order, but rows inside one table may reference each other);
+/// [`assert_staged_constraints`] checks them all before the swap.
+///
+/// # Errors
+///
+/// Returns when `path` already exists or the database cannot be opened.
+pub async fn open_staged_unit(path: &Path) -> std::result::Result<DatabaseConnection, DbErr> {
+    use sea_orm::ConnectionTrait;
+    if path.exists() {
+        return Err(DbErr::Custom(format!(
+            "staged restore database {} already exists",
+            path.display()
+        )));
+    }
+    let db = open(path).await?;
+    db.execute_unprepared("PRAGMA foreign_keys = OFF").await?;
+    Ok(db)
+}
+
+/// Fails when the staged database has a foreign-key violation or does not
+/// pass SQLite's integrity check.
+///
+/// # Errors
+///
+/// Returns a message naming the first violating table, or the engine error.
+pub async fn assert_staged_constraints(
+    conn: &DatabaseConnection,
+) -> std::result::Result<(), DbErr> {
+    use sea_orm::ConnectionTrait;
+    let violations = conn
+        .query_all_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "PRAGMA foreign_key_check",
+        ))
+        .await?;
+    if let Some(row) = violations.first() {
+        let table = row.try_get::<String>("", "table").unwrap_or_default();
+        return Err(DbErr::Custom(format!(
+            "restore left foreign-key violations (e.g. table `{table}`)"
+        )));
+    }
+    let check = conn
+        .query_all_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "PRAGMA integrity_check",
+        ))
+        .await?;
+    let verdict = check
+        .first()
+        .and_then(|row| row.try_get::<String>("", "integrity_check").ok())
+        .unwrap_or_default();
+    if verdict != "ok" {
+        return Err(DbErr::Custom(format!(
+            "staged restore database failed its integrity check: {verdict}"
+        )));
+    }
+    Ok(())
+}
+
+/// Replaces the contents of the live database at `live` with the staged
+/// database at `staged` in one destination transaction.
+///
+/// SQLite's online backup copies every page in a single step while it holds
+/// the live database's write lock, journaled like any other write: a crash
+/// part-way rolls the live file back to its old contents, so readers see
+/// either the old unit or the whole restored one. The live file is rewritten
+/// in place (no rename), which is all the jailed guest's file-level grants
+/// allow. Other connections to `live` see the new contents on their next
+/// statement.
+///
+/// # Errors
+///
+/// Returns when either file cannot be opened, the live database stays locked
+/// past the busy timeout, or the copy fails; the live file is then unchanged.
+pub fn replace_with_staged(staged: &Path, live: &Path) -> std::result::Result<(), DbErr> {
+    use rusqlite::backup::{Backup, StepResult};
+    use rusqlite::OpenFlags;
+
+    let source = Connection::open_with_flags(staged, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(rusqlite_db_err)?;
+    let mut target = Connection::open_with_flags(live, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(rusqlite_db_err)?;
+    target
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .map_err(rusqlite_db_err)?;
+    // A WAL unit stays in WAL (the mode is persistent and other connections
+    // hold it). Otherwise use the library connection's discipline: truncate
+    // rather than unlink `*-journal`, which the jail could not delete.
+    let mode: String = target
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .map_err(rusqlite_db_err)?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        target
+            .execute_batch("PRAGMA journal_mode = TRUNCATE;")
+            .map_err(rusqlite_db_err)?;
+    }
+    let backup = Backup::new(&source, &mut target).map_err(rusqlite_db_err)?;
+    match backup.step(-1).map_err(rusqlite_db_err)? {
+        StepResult::Done => Ok(()),
+        StepResult::More | StepResult::Busy | StepResult::Locked => Err(DbErr::Custom(
+            "the live database stayed locked; the restore was not applied".into(),
+        )),
+        other => Err(DbErr::Custom(format!(
+            "unexpected backup step result {other:?}; the restore was not applied"
+        ))),
+    }
+}
+
+/// Removes a staged restore database and its sidecars. Missing files are
+/// success.
+///
+/// # Errors
+///
+/// Returns when a file exists but cannot be removed.
+pub fn remove_staged_unit(path: &Path) -> std::result::Result<(), DbErr> {
+    drop_unit_files(&path.to_string_lossy())
+}
+
 /// Deletes a SQLite binding unit and journal sidecars. Missing files are success.
 ///
 /// Called from the sqlite adapter's `Database.dropUnit` implementation so the
@@ -1257,6 +1387,71 @@ mod tests {
             .await
             .is_err());
         assert!(!absent.exists());
+    }
+
+    #[tokio::test]
+    async fn a_staged_unit_replaces_the_live_database_in_one_step() {
+        use sea_orm::ConnectionTrait;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live = dir.path().join("library.db");
+        let staged = dir.path().join("staged.db");
+        let old = rusqlite::Connection::open(&live).expect("create live");
+        old.execute_batch("CREATE TABLE old_only (id INTEGER); INSERT INTO old_only VALUES (7);")
+            .expect("seed live");
+
+        let unit = super::open_staged_unit(&staged).await.expect("open staged");
+        assert!(
+            super::open_staged_unit(&staged).await.is_err(),
+            "an existing staged path is refused"
+        );
+        for sql in [
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))",
+            "INSERT INTO child VALUES (1, 1)",
+            "INSERT INTO parent VALUES (1)",
+        ] {
+            unit.execute_unprepared(sql)
+                .await
+                .expect("rows load in any order while checks are off");
+        }
+        super::assert_staged_constraints(&unit)
+            .await
+            .expect("constraints hold");
+        drop(unit);
+
+        super::replace_with_staged(&staged, &live).expect("swap in");
+        // A connection opened before the swap sees the new contents.
+        let parents: i64 = old
+            .query_row("SELECT count(*) FROM parent", [], |row| row.get(0))
+            .expect("restored table");
+        assert_eq!(parents, 1);
+        assert!(old
+            .query_row("SELECT count(*) FROM old_only", [], |row| row
+                .get::<_, i64>(0))
+            .is_err());
+        super::remove_staged_unit(&staged).expect("remove staged");
+        assert!(!staged.exists());
+    }
+
+    #[tokio::test]
+    async fn a_staged_foreign_key_violation_is_refused_before_the_swap() {
+        use sea_orm::ConnectionTrait;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staged = dir.path().join("staged.db");
+        let unit = super::open_staged_unit(&staged).await.expect("open staged");
+        for sql in [
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))",
+            "INSERT INTO child VALUES (1, 99)",
+        ] {
+            unit.execute_unprepared(sql).await.expect("load");
+        }
+        let err = super::assert_staged_constraints(&unit)
+            .await
+            .expect_err("dangling reference");
+        assert!(err.to_string().contains("child"), "{err}");
     }
 
     #[test]

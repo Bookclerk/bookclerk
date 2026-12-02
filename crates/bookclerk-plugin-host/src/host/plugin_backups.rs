@@ -69,6 +69,9 @@ async fn export_one_plugin_unit(
         max_result_bytes: caps.max_result_bytes,
         max_atomic_result_bytes: caps.max_atomic_result_bytes,
         adapter: Some(ext.binding_backup_ops(format!("{}/{}", rec.plugin_id, rec.binding))),
+        handles: Some(
+            ext.binding_unit_handles(format!("{}/{}", rec.plugin_id, rec.binding), caps.clone()),
+        ),
     })
 }
 
@@ -132,6 +135,7 @@ pub async fn restore_plugin_backup_units(
         }
         let opts = CanonicalRestoreOpts {
             adapter: Some(ext.binding_backup_ops(format!("{plugin_id}/{binding}"))),
+            handles: Some(ext.binding_unit_handles(format!("{plugin_id}/{binding}"), caps.clone())),
             ..CanonicalRestoreOpts::from_caps(&caps).map_err(|err| {
                 PluginError::message(format!(
                     "plugin restore failed after {restored} unit(s); `{plugin_id}/{binding}` \

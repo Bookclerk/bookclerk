@@ -118,6 +118,7 @@ import type {
   CliSchema,
   DbBootstrap,
   DbCapabilities,
+  DbUnitHandle,
   DomainEvent,
   EventReadPage,
   ExpandCandidatesParams,
@@ -189,6 +190,7 @@ import type {
   SocketMessageOk,
   SearchCatalogParams,
   SourceAccount,
+  StagedUnitCommit,
 } from "./generated.js";
 
 export { PluginError } from "./errors.js";
@@ -854,6 +856,95 @@ export class AdapterDatabaseSession extends RpcTarget {
    */
   assertRestoreConstraints(): Promise<void> {
     return Promise.reject(unsupported("assertRestoreConstraints"));
+  }
+
+  /**
+   * Open one consistent, read-only view of this unit for backup capture;
+   * optional. Every read through {@link AdapterDatabaseSession.executeOnHandle}
+   * and {@link AdapterDatabaseSession.exportHandleIdentity} must see the same
+   * point in time. Adapters that advertise `consistentBackupRead` implement
+   * it their own way (a read transaction, an exported copy).
+   *
+   * @returns The opened view; `replacesInPlace` is `false`.
+   */
+  openReadView(): Promise<DbUnitHandle> {
+    return Promise.reject(unsupported("openReadView"));
+  }
+
+  /**
+   * Open a fresh, empty staging unit beside the live one for restore;
+   * optional. Writes land only in the staging unit until
+   * {@link AdapterDatabaseSession.commitStagedUnit}. Adapters that advertise
+   * `atomicUnitRestore` implement it.
+   *
+   * @returns The staging unit and whether committing replaces the live unit in place.
+   */
+  openStagedUnit(): Promise<DbUnitHandle> {
+    return Promise.reject(unsupported("openStagedUnit"));
+  }
+
+  /**
+   * Run one atomic batch on a read view (reads only) or a staged unit.
+   *
+   * @param _handle - `DbUnitHandle.id` from this session.
+   * @param _request - Proven statements plus isolation and receipt.
+   * @returns `ExecuteReply`.
+   */
+  executeOnHandle(_handle: string, _request: AdapterExecuteRequest): Promise<ExecuteReply> {
+    return Promise.reject(unsupported("executeOnHandle"));
+  }
+
+  /**
+   * Identity high-water marks as the handle sees them.
+   *
+   * @param _handle - `DbUnitHandle.id` from this session.
+   * @returns One row per identity column.
+   */
+  exportHandleIdentity(_handle: string): Promise<IdentityHighWater[]> {
+    return Promise.reject(unsupported("exportHandleIdentity"));
+  }
+
+  /**
+   * Apply identity high-water marks to a staged unit.
+   *
+   * @param _handle - Staged `DbUnitHandle.id` from this session.
+   * @param _rows - High-water rows to apply.
+   * @returns Resolves when the marks are applied.
+   */
+  importHandleIdentity(_handle: string, _rows: IdentityHighWater[]): Promise<void> {
+    return Promise.reject(unsupported("importHandleIdentity"));
+  }
+
+  /**
+   * Fail unless every constraint of the staged unit holds.
+   *
+   * @param _handle - Staged `DbUnitHandle.id` from this session.
+   * @returns Resolves when every constraint holds.
+   */
+  assertHandleConstraints(_handle: string): Promise<void> {
+    return Promise.reject(unsupported("assertHandleConstraints"));
+  }
+
+  /**
+   * Atomically make the staged unit the live unit and close the handle:
+   * afterwards either the whole restored unit is live or the old one still is.
+   *
+   * @param _handle - Staged `DbUnitHandle.id` from this session.
+   * @returns `unitRef` is empty for an in-place swap, else the new unit's identity.
+   */
+  commitStagedUnit(_handle: string): Promise<StagedUnitCommit> {
+    return Promise.reject(unsupported("commitStagedUnit"));
+  }
+
+  /**
+   * Release a read view, or discard an uncommitted staged unit. Unknown or
+   * already-closed handles are success.
+   *
+   * @param _handle - `DbUnitHandle.id` from this session.
+   * @returns Resolves when the handle is released.
+   */
+  closeHandle(_handle: string): Promise<void> {
+    return Promise.resolve();
   }
 }
 
@@ -3110,6 +3201,14 @@ const ADAPTER_SESSION_METHODS: ReadonlySet<string> = new Set([
   "dropUserRelations",
   "assertRestoreConstraints",
   "executeStreamed",
+  "openReadView",
+  "openStagedUnit",
+  "executeOnHandle",
+  "exportHandleIdentity",
+  "importHandleIdentity",
+  "assertHandleConstraints",
+  "commitStagedUnit",
+  "closeHandle",
 ]);
 
 function freshSessionId(): string {
