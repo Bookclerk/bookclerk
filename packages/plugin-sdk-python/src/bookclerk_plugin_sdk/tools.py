@@ -552,7 +552,8 @@ def _validate_parsed_url(parsed: Any, original: str) -> tuple[str, str]:
     # scheme's colon, then a host character. WHATWG parsers skip extra or
     # missing slashes (`https:///a.png`, `https:a.png` both get host `a.png`),
     # so the Rust and TypeScript checkers refuse those too.
-    if not _TYPED_AUTHORITY.match(original):
+    # Tab, LF and CR are dropped first, as WHATWG parsing drops them.
+    if not _TYPED_AUTHORITY.match(re.sub(r"[\t\n\r]", "", original)):
         raise ValueError("plugin.toml: `logo` URL is missing a host")
     # Match Rust `url::Url` and the WHATWG URL parser: reject a non-empty
     # username or password. Empty userinfo (`https://@host`, `https://:@host`)

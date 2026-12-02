@@ -161,7 +161,9 @@ fn validate_parsed_url(parsed: Url, original: &str) -> Result<LogoKind> {
 /// or missing slashes and takes the first path segment as the host, so
 /// `https:///a.png` and `https:a.png` both parse with host `a.png`. Python's
 /// `urllib` reads them as hostless. Every checker refuses them instead, since a
-/// logo URL with no host as typed is an authoring mistake.
+/// logo URL with no host as typed is an authoring mistake. ASCII tab, LF and
+/// CR are dropped first, as WHATWG parsing drops them, so `https://\t/a.png`
+/// counts as `https:///a.png`.
 ///
 /// # Arguments
 ///
@@ -171,7 +173,11 @@ fn validate_parsed_url(parsed: Url, original: &str) -> Result<LogoKind> {
 ///
 /// `true` when the text after `scheme:` starts with `//` and a host character.
 fn has_typed_authority(original: &str) -> bool {
-    let Some((_, rest)) = original.split_once(':') else {
+    let text: String = original
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let Some((_, rest)) = text.split_once(':') else {
         return false;
     };
     let Some(after) = rest.strip_prefix("//") else {

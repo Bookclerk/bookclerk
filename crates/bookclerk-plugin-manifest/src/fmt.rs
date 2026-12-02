@@ -98,7 +98,7 @@ fn basic_string(s: &str) -> String {
     out
 }
 
-/// Rewrites every literal (`'...'`) and multi-line (`"""` / `\'\'\'`) string
+/// Rewrites every literal (`'...'`) and multi-line (`"""` / ``'''``) string
 /// token of `toml`-crate output as a basic string; basic strings and all other
 /// text are copied through.
 ///

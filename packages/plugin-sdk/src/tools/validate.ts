@@ -1561,7 +1561,8 @@ function validateParsedUrl(parsed: URL, original: string): { kind: "remote"; val
   // scheme's colon, then a host character. WHATWG skips extra or missing
   // slashes (`https:///a.png`, `https:a.png` both get host `a.png`), and
   // Python's urllib reads those as hostless, so all three refuse them.
-  if (!/^[a-z][a-z0-9+.-]*:\/\/[^/\\]/i.test(original)) {
+  // Tab, LF and CR are dropped first, as WHATWG parsing drops them.
+  if (!/^[a-z][a-z0-9+.-]*:\/\/[^/\\]/i.test(original.replace(/[\t\n\r]/g, ""))) {
     throw new Error("plugin.toml: `logo` URL is missing a host");
   }
   if (parsed.username || parsed.password) {

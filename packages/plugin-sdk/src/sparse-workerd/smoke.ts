@@ -12,7 +12,6 @@ import net from "node:net";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { parse as parseToml } from "smol-toml";
 import {
   ContentSourceHealthParamsCodec,
   ContentSourceHealthResultsCodec,
@@ -35,6 +34,7 @@ import {
   type StructCodec,
 } from "../generated-wire.js";
 import type { HealthOk } from "../generated.js";
+import { readManifestText } from "../tools/toml-exact.js";
 import { validateManifest, type Manifest } from "../tools/validate.js";
 import { materializeConfig } from "./config.js";
 import {
@@ -239,7 +239,7 @@ function loadManifest(pluginDir: string): Manifest {
   if (!fs.existsSync(tomlPath)) {
     throw new Error(`missing plugin.toml in ${root}`);
   }
-  const m = parseToml(fs.readFileSync(tomlPath, "utf8")) as Manifest;
+  const m = readManifestText(fs.readFileSync(tomlPath, "utf8")).view;
   validateManifest(m);
   return m;
 }

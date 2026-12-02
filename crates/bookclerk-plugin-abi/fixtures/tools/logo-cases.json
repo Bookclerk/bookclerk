@@ -124,6 +124,18 @@
     "error": "plugin.toml: `logo` URL is missing a host"
   },
   {
+    "input": "https://\t/a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "https://\n/a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "https:/\r/a.png",
+    "remote": "https:/\r/a.png"
+  },
+  {
     "input": "/abs/logo.png",
     "error": "plugin.toml: embedded `logo` must be a relative path under the plugin root"
   },
