@@ -402,14 +402,24 @@ impl LibraryStore {
         let Some(cover) = cover else {
             // A zero-row update means the edition was deleted after the
             // read; report it as the cover branch below does.
-            return match am.update(self.db()).await {
-                Ok(_) => self.bump_taste_inputs(TasteInputKey::Catalog).await,
-                Err(sea_orm::DbErr::RecordNotUpdated) => Err(LibraryError::not_found(
-                    crate::EntityKind::Edition,
-                    edition_id,
-                )),
-                Err(err) => Err(LibraryError::Orm(err)),
-            };
+            match am.update(self.db()).await {
+                Ok(_) => {}
+                Err(sea_orm::DbErr::RecordNotUpdated) => {
+                    return Err(LibraryError::not_found(
+                        crate::EntityKind::Edition,
+                        edition_id,
+                    ))
+                }
+                Err(err) => return Err(LibraryError::Orm(err)),
+            }
+            self.bump_taste_inputs(TasteInputKey::Catalog).await?;
+            // A fill of subjects, categories or language alone still
+            // changes what a taste reads.
+            if let Some(expression) = &expression {
+                self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
+                    .await?;
+            }
+            return Ok(());
         };
         // Keep a cover another writer supplied after the read. Publish this
         // write and its browse revision in one transaction on every adapter.

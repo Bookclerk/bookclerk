@@ -499,6 +499,44 @@ async fn store_text_filled_later_refreshes_the_row() {
     }
 }
 
+/// An enrichment that fills only subjects, with no cover to write,
+/// still brings the work's stored row up to date.
+#[tokio::test]
+async fn a_metadata_only_enrichment_refreshes_the_row() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let work = scan(&store, &book("B00ENR0001", "acct-1", "Enriched")).await;
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        let title = stored_title(&store, &work).await;
+        assert_eq!(title.subjects, None, "{profile:?}");
+        assert_eq!(title.cover_url, None, "{profile:?}");
+        let before = held(&store).await;
+
+        store
+            .enrich_edition(
+                &title.edition_id,
+                &crate::store::EditionEnrichment {
+                    subjects: Some("Space Opera".into()),
+                    source: "test".into(),
+                    confidence: 1.0,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            stored_title(&store, &work).await.subjects.as_deref(),
+            Some("Space Opera"),
+            "{profile:?}"
+        );
+        assert!(held(&store).await > before, "{profile:?}");
+    }
+}
+
 /// A cover filled later for a held podcast episode refreshes the row
 /// stored under the episode's own work, not only its show's.
 #[tokio::test]
