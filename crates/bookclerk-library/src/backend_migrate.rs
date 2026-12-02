@@ -32,25 +32,26 @@ use crate::entities::{
     bookmarks, catalog_listing_optouts, catalog_lookups, chapter_list_entries, chapter_lists,
     claim_tickets, clerk_links, configuration_audit, configuration_changes,
     configuration_document_parts, configuration_documents, contributors, copy_grants, credits,
-    discover_call_slots, domain_events, edition_acquisitions, edition_chapters, edition_copies,
-    edition_enrich_attempts, edition_files, edition_identifiers, editions, embeddings,
-    encrypted_secrets, event_deliveries, event_outbox_stats, expressions, holdings, ignored_titles,
-    ingest_batches, ingest_members, intake_items, job_secret_handoffs, job_temp_paths, jobs,
-    library_identity, library_links, link_copy_files, link_imports, link_requests,
-    listening_progress, listing_offers, metadata_claims, node_credentials, node_enrollment_links,
-    node_upload_sessions, nodes, notifications, notify_deliveries, notify_destinations,
-    notify_inbox, notify_inbox_routes, notify_patron_offers, notify_patron_prefs,
-    notify_patron_targets, notify_route_revisions, notify_routes, oidc_auth_codes, oidc_clients,
-    oidc_refresh_tokens, oidc_rp_states, operator_sessions, patron_controls, patron_scope_keys,
-    patron_scopes, pending_joins, playback_progress, playback_sessions, player_card_tokens,
-    player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments,
-    plugin_installs, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
-    plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
-    recovery_policy, remote_plugin_consents, resolution_conflicts, resolution_overrides,
-    saved_filters, security_audit_events, series, series_entries, store_listings,
-    title_request_sources, title_requests, user_invites, user_preferences, user_title_state,
-    user_work_tags, users, webauthn_challenges, webauthn_credentials, window_book_parts,
-    window_books, work_identifiers, work_tags, work_text_parts, works,
+    discover_taste_axis_choices, discover_taste_exclusions, discover_taste_settings, domain_events,
+    edition_acquisitions, edition_chapters, edition_copies, edition_enrich_attempts, edition_files,
+    edition_identifiers, editions, embeddings, encrypted_secrets, event_deliveries,
+    event_outbox_stats, expressions, holdings, ignored_titles, ingest_batches, ingest_members,
+    intake_items, job_secret_handoffs, job_temp_paths, jobs, library_identity, library_links,
+    link_copy_files, link_imports, link_requests, listening_progress, listing_offers,
+    metadata_claims, node_credentials, node_enrollment_links, node_upload_sessions, nodes,
+    notifications, notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
+    notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
+    notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
+    operator_sessions, patron_controls, patron_scope_keys, patron_scopes, pending_joins,
+    playback_progress, playback_sessions, player_card_tokens, player_cards, player_passwords,
+    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs, plugin_instances,
+    plugin_kv, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
+    portal_identities, portal_sessions, recovery_codes, recovery_policy, remote_plugin_consents,
+    resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
+    series_entries, store_listings, title_request_sources, title_requests, user_invites,
+    user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
+    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
+    work_text_parts, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
@@ -101,6 +102,18 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
         "derived: a storefront answer cache",
     ),
     ("discover_store_calls", "derived: a storefront answer cache"),
+    (
+        "discover_input_revisions",
+        "counters of what tastes were built from, seeded by the schema; tastes are rebuilt",
+    ),
+    (
+        "discover_taste_generations",
+        "derived: rebuilt from per-user state",
+    ),
+    (
+        "discover_taste_parts",
+        "derived: rebuilt from per-user state",
+    ),
     ("discover_tastes", "derived: rebuilt from per-user state"),
     (
         "library_index_builds",
@@ -267,6 +280,11 @@ macro_rules! copied_entities {
         $each!(title_request_sources);
         $each!(user_title_state);
         $each!(user_work_tags);
+        // A patron's corrections to their taste profile are theirs, not
+        // derived: the taste is rebuilt from them.
+        $each!(discover_taste_axis_choices);
+        $each!(discover_taste_exclusions);
+        $each!(discover_taste_settings);
         $each!(playback_progress);
         $each!(playback_sessions);
         $each!(bookmarks);
@@ -324,7 +342,6 @@ macro_rules! copied_entities {
         $each!(window_book_parts);
         $each!(node_upload_sessions);
         $each!(jobs);
-        $each!(discover_call_slots);
         // Uploads keep their outcomes and review list across the move.
         $each!(ingest_batches);
         $each!(ingest_members);
