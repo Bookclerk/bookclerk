@@ -1,6 +1,6 @@
 {
   "generator": "tools/abi-layout",
-  "capnpVersion": "Cap'n Proto version 1.0.1",
+  "capnpVersion": "Cap'n Proto version 1.1.0",
   "files": [
     "plugin.capnp",
     "plugin_host.capnp"
@@ -4707,6 +4707,54 @@
     },
     "Destination.delete$Results": {
       "name": "Destination.delete$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EmptyReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Destination.deleteIfMatch$Params": {
+      "name": "Destination.deleteIfMatch$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "key",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "etag",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "Destination.deleteIfMatch$Results": {
+      "name": "Destination.deleteIfMatch$Results",
       "file": "plugin.capnp",
       "dataWords": 0,
       "pointerCount": 1,
@@ -19683,6 +19731,12 @@
           "ordinal": 13,
           "params": "Destination.translateKeys$Params",
           "results": "Destination.translateKeys$Results"
+        },
+        {
+          "name": "deleteIfMatch",
+          "ordinal": 14,
+          "params": "Destination.deleteIfMatch$Params",
+          "results": "Destination.deleteIfMatch$Results"
         }
       ]
     },
@@ -20292,6 +20346,11 @@
       "name": "featureStorageCopy",
       "file": "plugin.capnp",
       "value": "storage.copy"
+    },
+    "featureStorageDeleteIfMatch": {
+      "name": "featureStorageDeleteIfMatch",
+      "file": "plugin.capnp",
+      "value": "storage.deleteIfMatch"
     },
     "featureStorageDeleteMany": {
       "name": "featureStorageDeleteMany",

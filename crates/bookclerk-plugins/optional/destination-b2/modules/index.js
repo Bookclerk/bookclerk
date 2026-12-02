@@ -46,6 +46,10 @@ export class Storage extends StorageEntrypoint {
         return this.#dest.delete(key);
     }
     /** @inheritDoc */
+    deleteIfMatch(key, etag) {
+        return this.#dest.deleteIfMatch(key, etag);
+    }
+    /** @inheritDoc */
     commit(key, commitToken) {
         return this.#dest.commit(key, commitToken);
     }

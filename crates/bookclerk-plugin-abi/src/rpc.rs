@@ -1176,6 +1176,26 @@ impl DestinationServer {
     }
 }
 
+/// Reads the exact object key and provider identity for a conditional deletion.
+/// Both fields must be present as nonempty UTF-8. The delegate receives their
+/// original contents, including quotes and other provider-specific syntax.
+///
+/// # Errors
+///
+/// Returns a plugin error if either field cannot be read or is empty.
+pub fn read_delete_if_match(
+    params: dest_iface::delete_if_match_params::Reader<'_>,
+) -> Result<(String, String)> {
+    let key = strict_text(params.get_key())?;
+    let etag = strict_text(params.get_etag())?;
+    if key.is_empty() || etag.is_empty() {
+        return Err(PluginError::invalid_params(
+            "deleteIfMatch requires a key and identity",
+        ));
+    }
+    Ok((key, etag))
+}
+
 impl dest_iface::Server for DestinationServer {
     async fn head(
         self: Rc<Self>,
@@ -1358,6 +1378,24 @@ impl dest_iface::Server for DestinationServer {
             Ok(()) => {
                 result.set_ok(());
             }
+            Err(err) => write_error(result.init_err(), &err),
+        }
+        Ok(())
+    }
+
+    async fn delete_if_match(
+        self: Rc<Self>,
+        params: dest_iface::DeleteIfMatchParams,
+        mut results: dest_iface::DeleteIfMatchResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let mut result = results.get().init_result();
+        let deleted = match read_delete_if_match(p) {
+            Ok((key, etag)) => self.inner.delete_if_match(&key, &etag).await,
+            Err(err) => Err(err),
+        };
+        match deleted {
+            Ok(()) => result.set_ok(()),
             Err(err) => write_error(result.init_err(), &err),
         }
         Ok(())
@@ -1684,6 +1722,22 @@ impl Destination for DestinationClient {
     async fn delete(&self, key: &str) -> Result<()> {
         let mut req = self.client.delete_request();
         req.get().set_key(key);
+        let reply = req.send().promise.await.map_err(from_capnp)?;
+        let result = reply
+            .get()
+            .map_err(from_capnp)?
+            .get_result()
+            .map_err(from_capnp)?;
+        match result.which().map_err(from_capnp)? {
+            empty_reply::Ok(()) => Ok(()),
+            empty_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+        }
+    }
+
+    async fn delete_if_match(&self, key: &str, etag: &str) -> Result<()> {
+        let mut req = self.client.delete_if_match_request();
+        req.get().set_key(key);
+        req.get().set_etag(etag);
         let reply = req.send().promise.await.map_err(from_capnp)?;
         let result = reply
             .get()
@@ -6764,6 +6818,55 @@ mod tests {
             self.store.lock().expect("lock").remove(key);
             Ok(())
         }
+
+        async fn delete_if_match(&self, key: &str, etag: &str) -> Result<()> {
+            let mut store = self.store.lock().expect("lock");
+            if store.get(key).map(Vec::as_slice) != Some(etag.as_bytes()) {
+                return Err(PluginError::conflict("source version changed"));
+            }
+            store.remove(key);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn conditional_delete_round_trips_identity_and_errors() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let object = Arc::new(MemDest {
+                    store: Mutex::new(HashMap::from([("drop".into(), b"v2".to_vec())])),
+                });
+                let serve = |dest: Arc<dyn Destination>| {
+                    DestinationClient::new(
+                        capnp_rpc::new_client(DestinationServer::new(dest, 32)),
+                        32,
+                    )
+                };
+                let client = serve(object.clone());
+                for (key, etag, code) in [
+                    ("", "v2", crate::PluginErrorCode::InvalidParams),
+                    ("drop", "", crate::PluginErrorCode::InvalidParams),
+                    ("drop", "v1", crate::PluginErrorCode::Conflict),
+                ] {
+                    assert_eq!(
+                        client.delete_if_match(key, etag).await.unwrap_err().code,
+                        code
+                    );
+                }
+                let old_guest = serve(Arc::new(DestClone(object.clone())));
+                assert_eq!(
+                    old_guest
+                        .delete_if_match("drop", "v2")
+                        .await
+                        .unwrap_err()
+                        .code,
+                    crate::PluginErrorCode::Unsupported
+                );
+                assert!(client.head("drop").await.unwrap().is_some());
+                client.delete_if_match("drop", "v2").await.unwrap();
+                assert!(client.head("drop").await.unwrap().is_none());
+            })
+            .await;
     }
 
     struct FailAfter {

@@ -8,6 +8,7 @@
 
 import {
   FEATURE_SCALAR_LIMITS,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STREAMS,
   ObjectStoreDestination,
   PluginError,
@@ -23,6 +24,7 @@ export const WEBHOOK = "changes";
 /** What every B2 destination does natively, whatever its settings. */
 export const RPC_FEATURES: string[] = [
   FEATURE_SCALAR_LIMITS,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STREAMS,
   ...ObjectStoreDestination.features({ conditionalWrites: "checked" }, { changes: true }),
 ];

@@ -311,7 +311,7 @@ class HelpersTest(unittest.TestCase):
         )
 
     def test_features_follow_the_backend(self) -> None:
-        """Conditional writes and a feed add their features."""
+        """The backend advertises only its implemented storage operations."""
         self.assertEqual(
             ObjectStoreDestination.features(object()), ["storage.copy", "storage.translateKeys"]
         )
@@ -325,6 +325,10 @@ class HelpersTest(unittest.TestCase):
             "storage.conditionalWrite",
             ObjectStoreDestination.features(_MemoryStore(conditional_writes="atomic")),
         )
+
+        store = _MemoryStore()
+        with patch.object(store, "delete_if_match", new=None, create=True):
+            self.assertNotIn("storage.deleteIfMatch", ObjectStoreDestination.features(store))
 
 
 class DestinationTest(unittest.IsolatedAsyncioTestCase):
@@ -487,6 +491,116 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
         await dest.put("t", _Body("2"), {})
         await self._rejects(lambda: dest.move("s", "t", {"noOverwrite": True}), "conflict")
         self.assertIn("put_conditional t ifNoneMatch", backend.calls)
+
+    async def test_conditioned_move_requires_provider_identity(self) -> None:
+        """Only the observed version may be copied and deleted during cleanup."""
+        backend = _MemoryStore()
+        dest = ObjectStoreDestination(backend)
+        await dest.put("drop", _Body("first"), {})
+        identity = backend.objects["drop"][1]["etag"]
+        options = {"ifSourceMatch": identity}
+        await self._rejects(lambda: dest.move("drop", "archive", options), "unsupported")
+        await self._rejects(lambda: dest.delete_if_match("drop", identity), "unsupported")
+        await self._rejects(lambda: dest.delete_if_match("drop", ""), "invalid_params")
+        self.assertNotIn("archive", backend.objects)
+
+        async def replace_before_delete(key: str, etag: str) -> None:
+            self.assertEqual((key, etag), ("drop", identity))
+            await dest.put(key, _Body("newer"), {})
+            if backend.objects[key][1]["etag"] != etag:
+                raise PluginError.from_wire("conflict", key)
+            await backend.delete(key)
+
+        with patch.object(backend, "delete_if_match", replace_before_delete, create=True):
+            self.assertIn("storage.deleteIfMatch", ObjectStoreDestination.features(backend))
+            await self._rejects(lambda: dest.move("drop", "archive", options), "conflict")
+        self.assertEqual(backend.objects["archive"][0], b"first")
+        self.assertEqual(backend.objects["drop"][0], b"newer")
+        self.assertNotIn("delete drop", backend.calls)
+
+    async def test_empty_move_identity_is_unconditioned(self) -> None:
+        """An empty direct-call identity has the same behavior as the empty RPC field."""
+        for kind in (None, "checked"):
+            backend = _MemoryStore(conditional_writes=kind)
+            dest = ObjectStoreDestination(backend)
+            await dest.put("drop", _Body("original"), {})
+            await dest.move("drop", "archive", {"ifSourceMatch": "", "noOverwrite": True})
+            self.assertNotIn("drop", backend.objects)
+            self.assertEqual(backend.objects["archive"][0], b"original")
+
+    async def test_conditioned_move_captures_options_before_the_first_probe(self) -> None:
+        """Mutations during the initial probe and final verification cannot retarget deletion."""
+        backend = _MemoryStore()
+        dest = ObjectStoreDestination(backend)
+        await dest.put("drop", _Body("original"), {})
+        original = backend.objects["drop"][1]["etag"]
+        options = {"ifSourceMatch": original}
+        head = backend.head
+        deletions: list[str] = []
+
+        async def changing_head(key: str) -> dict[str, Any] | None:
+            obj = await head(key)
+            if key == "drop":
+                options["ifSourceMatch"] = "changed during probe"
+            elif key == "archive" and obj is not None:
+                await dest.put("drop", _Body("replacement"), {})
+                options["ifSourceMatch"] = backend.objects["drop"][1]["etag"]
+            return obj
+
+        async def delete_version(key: str, etag: str) -> None:
+            deletions.append(etag)
+            if backend.objects[key][1]["etag"] != etag:
+                raise PluginError.from_wire("conflict", key)
+            await backend.delete(key)
+
+        with (
+            patch.object(backend, "head", changing_head),
+            patch.object(backend, "delete_if_match", delete_version, create=True),
+        ):
+            await self._rejects(lambda: dest.move("drop", "archive", options), "conflict")
+        self.assertEqual(deletions, [original])
+        self.assertEqual(backend.objects["archive"][0], b"original")
+        self.assertEqual(backend.objects["drop"][0], b"replacement")
+
+    async def test_conditioned_move_keeps_a_replacement_seen_when_opening_the_body(self) -> None:
+        """A changed read is cancelled; a retry naming the new version may move it."""
+        backend = _MemoryStore()
+        dest = ObjectStoreDestination(backend)
+        await dest.put("drop", _Body("first"), {})
+        first = backend.objects["drop"][1]["etag"]
+        get = backend.get
+        opened: list[_Body] = []
+        deleted: list[str] = []
+
+        async def replace_before_get(
+            key: str, byte_range: dict[str, int] | None
+        ) -> tuple[dict[str, Any], _Body]:
+            await dest.put(key, _Body("second"), {})
+            stored, body = await get(key, byte_range)
+            opened.append(body)
+            return stored, body
+
+        async def delete_version(key: str, identity: str) -> None:
+            self.assertEqual(backend.objects[key][1]["etag"], identity)
+            deleted.append(identity)
+            await backend.delete(key)
+
+        with patch.object(backend, "delete_if_match", delete_version, create=True):
+            with patch.object(backend, "get", replace_before_get):
+                await self._rejects(
+                    lambda: dest.move("drop", "archive", {"ifSourceMatch": first}), "conflict"
+                )
+            self.assertTrue(opened[0].cancelled)
+            self.assertEqual(deleted, [])
+            self.assertNotIn("archive", backend.objects)
+            self.assertEqual(backend.objects["drop"][0], b"second")
+
+            second = backend.objects["drop"][1]["etag"]
+            result = await dest.move("drop", "archive", {"ifSourceMatch": second})
+            self.assertEqual(result, {"atomic": False, "alreadyMoved": False})
+            self.assertEqual(deleted, [second])
+            self.assertEqual(backend.objects["archive"][0], b"second")
+            self.assertNotIn("drop", backend.objects)
 
     async def test_batches(self) -> None:
         """Pairs, prefix pages, deletes, probes, translation, list, get and copy."""

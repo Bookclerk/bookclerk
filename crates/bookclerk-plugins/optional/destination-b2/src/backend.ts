@@ -1650,6 +1650,28 @@ export class B2Store implements ObjectStore {
   }
 
   /**
+   * Removes the listed B2 file ID if doing so cannot uncover older content.
+   * @param key - Host key scoped to this instance.
+   * @param etag - Version id supplied by a listing or probe.
+   */
+  async deleteIfMatch(key: string, etag: string): Promise<void> {
+    if (etag.length === 0) throw fail("invalid_params", "missing B2 file id");
+    const name = this.#nameFor(key);
+    // b2_delete_file_version names no bucket. Establish that this immutable
+    // id belongs to our bucket and key before handing it to that API.
+    const versions = await this.#versionsOf(name);
+    const listed = versions.findIndex((v) => v.fileId === etag && isStored(v.action));
+    if (listed < 0) return;
+    // A newer upload or a hide marker may disappear after this listing.
+    // An older unfinished upload may also complete. Keep the listed version
+    // whenever any older payload could become visible after its removal.
+    if (versions.slice(listed + 1).some((v) => isStored(v.action) || v.action === "start")) {
+      throw fail("conflict", `${key} was kept because cleanup could expose an older B2 version`);
+    }
+    await this.#deleteVersion(name, etag);
+  }
+
+  /**
    * Removes every version of `key`, oldest first, so the current version
    * goes last and a delete that fails part way never uncovers an older one.
    *

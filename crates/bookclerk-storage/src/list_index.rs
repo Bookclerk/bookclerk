@@ -23,6 +23,9 @@ use crate::traits::{ListPage, ObjectInfo};
 /// Keys sorted in memory before a run is spilled.
 pub(crate) const INDEX_CHUNK: usize = 2048;
 
+/// Reserved prefix of the private directories holding files claimed by a move.
+pub(crate) const MOVE_SCRATCH_PREFIX: &str = ".bookclerk-move-";
+
 const MAGIC: &[u8; 4] = b"BCLI";
 const VERSION: u32 = 1;
 const HEADER_LEN: u64 = 32;
@@ -527,10 +530,12 @@ fn spill_runs(
     Ok(runs)
 }
 
-fn is_internal_name(name: &str) -> bool {
+/// Names of backend scratch files or directories hidden from listings and change feeds.
+pub(crate) fn is_internal_name(name: &str) -> bool {
     name == ".bookclerk-list-index"
         || name == ".bookclerk-stage"
         || name == ".bookclerk-orphans"
+        || name.starts_with(MOVE_SCRATCH_PREFIX)
         || (name.starts_with('.') && name.contains(".bookclerk-tmp-"))
 }
 
@@ -894,6 +899,38 @@ mod tests {
 
     fn keys_of(page: &ListPage) -> Vec<String> {
         page.objects.iter().map(|obj| obj.key.clone()).collect()
+    }
+
+    #[test]
+    fn move_recovery_files_stay_hidden_for_root_and_nested_prefix_listings() {
+        let root = tempfile::tempdir().unwrap();
+        write_keys(
+            root.path(),
+            &[
+                "library/Author/.bookclerk-move-claimed/body",
+                "library/Author/.bookclerk-move-claimed/deeper/book.m4b",
+                "library/Author/.archive.bookclerk-tmp-copy",
+                "library/Author/.ordinary",
+            ],
+        );
+        for (storage, prefix, expected) in [
+            ("", "", vec!["library/Author/.ordinary"]),
+            ("library/", "Author/", vec!["Author/.ordinary"]),
+            ("library/", "Author/.bookclerk-move-claimed/deeper/", vec![]),
+            ("library/Author/.bookclerk-move-claimed/", "", vec![]),
+        ] {
+            let page = list_page_indexed(
+                root.path(),
+                storage,
+                prefix,
+                None,
+                10,
+                CursorSource::LiveObject,
+            )
+            .unwrap();
+            assert_eq!(keys_of(&page), expected);
+            assert!(page.next_cursor.is_none());
+        }
     }
 
     #[test]

@@ -203,6 +203,62 @@ test("a body that differs from what was declared is refused and nothing stays", 
   await rejectsWith(s.put("bad\\name", stream(bytes("x")), {}), "invalid_params");
 });
 
+test("cleanup deletes only the version that was listed, even when its key was replaced", async () => {
+  const s = store();
+  const old = b2.put("library/drop", bytes("old"));
+  const replacement = b2.put("library/drop", bytes("new"));
+  await s.deleteIfMatch("drop", old.fileId);
+  await s.deleteIfMatch("drop", old.fileId);
+  assert.equal(b2.files.get("library/drop")?.length, 1);
+  assert.equal(b2.current("library/drop")?.fileId, replacement.fileId);
+  await rejectsWith(s.deleteIfMatch("drop", ""), "invalid_params");
+});
+
+test("cleanup keeps the newest listed version above an older upload", async () => {
+  const s = store();
+  const name = "library/drop";
+  const older = b2.put(name, bytes("first"));
+  const listed = b2.put(name, bytes("second"));
+  await rejectsWith(s.deleteIfMatch("drop", listed.fileId), "conflict", /older B2 version/);
+  assert.equal((await s.list("drop", undefined, 1)).objects[0]?.etag, listed.fileId);
+  assert.deepEqual(b2.files.get(name), [listed, older]);
+  assert.equal(b2.count("b2_delete_file_version"), 0);
+});
+
+test("cleanup still keeps the listed version if a replacement and hide marker disappear", async (t) => {
+  const name = "library/drop";
+  const older = b2.put(name, bytes("original"), {}, "copy");
+  b2.put(name, bytes(""), {}, "hide");
+  const listed = b2.put(name, bytes("ingested"));
+  b2.put(name, bytes("replacement"));
+  const fetch = b2.fetch;
+  t.mock.method(b2, "fetch", async (url: string, init: RequestInit) => {
+    const response = await fetch(url, init);
+    if (url.endsWith("/b2_list_file_versions")) b2.files.set(name, [listed, older]);
+    return response;
+  });
+  const s = store();
+  await rejectsWith(s.deleteIfMatch("drop", listed.fileId), "conflict");
+  assert.deepEqual(b2.files.get(name), [listed, older]);
+  assert.equal(b2.count("b2_delete_file_version"), 0);
+});
+
+test("an older unfinished upload blocks cleanup until only the hide marker remains", async () => {
+  const name = "library/drop";
+  const marker = b2.put(name, bytes(""), {}, "hide");
+  const pending = b2.put(name, bytes(""), {}, "start");
+  const listed = b2.put(name, bytes("ingested"));
+  const s = store();
+  await rejectsWith(s.deleteIfMatch("drop", listed.fileId), "conflict");
+  assert.deepEqual(b2.files.get(name), [listed, pending, marker]);
+  assert.equal(b2.count("b2_delete_file_version"), 0);
+  // The uploader cancels the unfinished version before a later cleanup.
+  b2.files.set(name, [listed, marker]);
+  await s.deleteIfMatch("drop", listed.fileId);
+  assert.deepEqual(b2.files.get(name), [marker]);
+  assert.equal(await s.head("drop"), null);
+});
+
 for (const [failure, phase] of [
   ["drops", "before headers"],
   ["droppedBodies", "while reading the body"],
