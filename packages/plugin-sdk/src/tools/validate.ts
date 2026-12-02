@@ -621,7 +621,12 @@ function settingValueError(entry: SettingEntry, value: unknown): string | null {
     case "bool":
       return typeof value === "boolean" ? null : `setting \`${key}\` must be a boolean`;
     case "integer":
-      return (typeof value === "number" && Number.isInteger(value)) || typeof value === "bigint"
+      // The host stores an integer setting as a signed 64-bit value.
+      return (typeof value === "number" &&
+        Number.isInteger(value) &&
+        value >= -(2 ** 63) &&
+        value < 2 ** 63) ||
+        (typeof value === "bigint" && value >= -(2n ** 63n) && value < 2n ** 63n)
         ? null
         : `setting \`${key}\` must be an integer`;
     case "enum": {

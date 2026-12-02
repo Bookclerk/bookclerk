@@ -499,7 +499,8 @@ export class TomlFloat {
 }
 
 /**
- * Builds the validator's view: integers become numbers, and floats inside a
+ * Builds the validator's view: integers become numbers, except a setting
+ * default past the safe range, which stays a `bigint`; floats inside a
  * setting's `default` become {@link TomlFloat} so no integer rule accepts
  * them.
  *
@@ -508,7 +509,15 @@ export class TomlFloat {
  * @returns The view of `value`.
  */
 function viewOf(value: unknown, path: Array<string | number>): unknown {
-  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "bigint") {
+    // A setting default past the safe range stays a bigint, so the
+    // validator can hold an integer setting to the host's signed 64 bits.
+    const keep =
+      path[0] === "settings" &&
+      freeFormZone(path) === "json" &&
+      !Number.isSafeInteger(Number(value));
+    return keep ? value : Number(value);
+  }
   if (typeof value === "number") {
     return path[0] === "settings" && freeFormZone(path) === "json" ? new TomlFloat(value) : value;
   }
@@ -535,7 +544,8 @@ function viewOf(value: unknown, path: Array<string | number>): unknown {
 export interface ManifestReads {
   /**
    * What `validateManifest` reads: integers as numbers (64-bit values lose
-   * precision only here), floats inside a setting's `default` as
+   * precision only here; a setting default past the safe range stays a
+   * `bigint`), floats inside a setting's `default` as
    * {@link TomlFloat}, and date-times as `TomlDate` stand-ins of the right
    * kind.
    */

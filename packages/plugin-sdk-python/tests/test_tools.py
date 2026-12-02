@@ -2398,6 +2398,29 @@ def test_read_manifest_keeps_filter_integers_up_to_u64() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("value", "ok"),
+    [
+        ("9223372036854775807", True),
+        ("9223372036854775808", False),
+        ("18446744073709551615", False),
+    ],
+)
+def test_integer_setting_default_fits_signed_64_bits(value: str, ok: bool) -> None:
+    from bookclerk_plugin_sdk._toml_exact import read_manifest_text
+    from bookclerk_plugin_sdk.tools import validate_manifest
+
+    view, _ = read_manifest_text(
+        EXACT_BASE
+        + f'[vars]\n[[settings]]\nkey = "n"\nlabel = "N"\ntype = "integer"\ndefault = {value}\n'
+    )
+    if ok:
+        validate_manifest(view)
+    else:
+        with pytest.raises(ValueError, match="must be an integer"):
+            validate_manifest(view)
+
+
 def test_swap_datetimes_skips_strings_comments_and_keys() -> None:
     from bookclerk_plugin_sdk._toml_exact import swap_datetimes
 

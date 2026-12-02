@@ -2547,7 +2547,8 @@ def _setting_value_error(entry: dict[str, Any], value: Any) -> str | None:
     if kind == "bool":
         return None if isinstance(value, bool) else f"setting `{key}` must be a boolean"
     if kind == "integer":
-        ok = isinstance(value, int) and not isinstance(value, bool)
+        # The host stores an integer setting as a signed 64-bit value.
+        ok = isinstance(value, int) and not isinstance(value, bool) and -(2**63) <= value < 2**63
         return None if ok else f"setting `{key}` must be an integer"
     if kind == "enum":
         ids = [str(v.get("id") or "") for v in entry.get("values") or [] if isinstance(v, dict)]

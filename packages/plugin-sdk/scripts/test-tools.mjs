@@ -1213,6 +1213,30 @@ console.log("ok materialize rejects disk-only python even with both flags");
     console.error("FAIL integer setting accepted a float default", floatDefaultErrors);
     process.exit(1);
   }
+  // An integer setting's default must fit the host's signed 64 bits.
+  for (const [value, ok] of [
+    ["9223372036854775807", true],
+    ["9223372036854775808", false],
+    ["18446744073709551615", false],
+  ]) {
+    const reads = readManifestText(
+      `${base}[vars]\n[[settings]]\nkey = "n"\nlabel = "N"\ntype = "integer"\ndefault = ${value}\n`,
+    );
+    let accepted = true;
+    try {
+      validateManifest(reads.view);
+    } catch (err) {
+      accepted = false;
+      if (!String(err?.message).includes("must be an integer")) {
+        console.error("FAIL integer default error", value, err);
+        process.exit(1);
+      }
+    }
+    if (accepted !== ok) {
+      console.error("FAIL integer setting default range", value, accepted);
+      process.exit(1);
+    }
+  }
   // Tables keep smol-toml's null prototype, so one never reads as a string.
   const tableCommand = readManifestText(base.replace('command = "./x"', "command = {}"));
   if (Object.getPrototypeOf(tableCommand.view.command) !== null) {
