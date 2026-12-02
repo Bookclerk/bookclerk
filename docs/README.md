@@ -85,6 +85,7 @@ others go deeper.
 - [Web UI development](contributing/ui/README.md): the React app, the tray, brand assets, and the UI library reference (generated)
 - [Visual and accessibility testing](contributing/ui/visual-testing.md): Storybook stories, website and collector pages, axe-core checks and screenshot baselines in CI
 - [Continuous integration](contributing/ci.md): the planner, the jobs and `CI Gate`
+- [Tracking work](contributing/tracking-work.md): the project board, its statuses and views, and the review teams
 - [Fuzzing](contributing/fuzzing.md): fuzz targets in CI and crash triage
 - [Repository automation](contributing/automation.md): dependency updates, advisories, docs publishing and Worker deploys
 - [Release packaging](contributing/packaging.md): platform bundles and release CI
