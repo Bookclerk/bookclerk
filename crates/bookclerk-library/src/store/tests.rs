@@ -7323,7 +7323,7 @@ fn postgres_tests_enabled() -> bool {
 ///
 /// Requires `BOOKCLERK_TEST_POSTGRES_URL`. Setup failures are fatal so a
 /// required CI job cannot pass without exercising the serialization slot.
-pub(super) async fn postgres_test_store() -> LibraryStore {
+pub(crate) async fn postgres_test_store() -> LibraryStore {
     let url = std::env::var("BOOKCLERK_TEST_POSTGRES_URL").unwrap_or_else(|_| {
         panic!(
             "BOOKCLERK_TEST_POSTGRES_URL is required to run postgres job-queue tests \

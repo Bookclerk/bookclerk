@@ -7559,4 +7559,4 @@ mod recovery_codes_tests;
 #[cfg(test)]
 mod recovery_requests_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
