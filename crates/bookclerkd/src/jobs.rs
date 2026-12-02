@@ -120,8 +120,8 @@ pub(crate) fn requirements_error(err: bookclerk_library::LibraryError) -> anyhow
     }
 }
 
-/// Takes a shared [`AppState::job_runtime`] permit, so a database swap
-/// cannot interleave with admission, waiting at most 15 seconds.
+/// Takes a shared [`AppState::job_runtime`] permit, so admission cannot
+/// interleave with a holder of the write permit, waiting at most 15 seconds.
 pub(crate) async fn admission_permit(
     state: &AppState,
 ) -> anyhow::Result<tokio::sync::RwLockReadGuard<'_, ()>> {

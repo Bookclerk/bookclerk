@@ -57,7 +57,9 @@ pub struct AppState {
     pub config: Arc<RwLock<Config>>,
     /// Shared library store; clone the handle and drop the lock before awaiting DB I/O.
     pub library: Arc<RwLock<LibraryStore>>,
-    /// Loaded database plugin guests; replaced when `[database].plugin` reloads.
+    /// The database plugin guest loaded at startup. Reload refuses a config
+    /// that names a different database target, so it is not replaced while
+    /// the daemon runs.
     pub database_registry: Arc<RwLock<DatabaseRegistry>>,
     /// Wakes the durable job worker when a new row is admitted.
     pub job_notify: Arc<Notify>,
@@ -66,9 +68,9 @@ pub struct AppState {
     pub capacity: Arc<crate::library_link::capacity::CapacityShares>,
     /// Shared barrier covering admission, claim, and handler execution.
     ///
-    /// Workers and admit hold a read permit. A database plugin swap takes the
-    /// write permit so it cannot observe `jobs_in_flight == 0` while a worker
-    /// is about to claim.
+    /// Workers and admission hold a read permit. Reload no longer swaps the
+    /// database, so the daemon itself never takes the write permit; tests
+    /// take it to wait until no worker is between admission and claim.
     pub job_runtime: Arc<RwLock<()>>,
     /// Serialize scan/acquire work so jobs do not thrash the same accounts.
     ///
@@ -115,9 +117,9 @@ pub struct AppState {
     /// from the person at this computer, and playback keeps their listening
     /// state as the library's Owner (see `crate::playback`).
     pub in_window: OnceLock<()>,
-    /// Counts database swaps: bumped after [`Self::library`] is replaced so
-    /// the library-link supervisor restarts its host clients on the new
-    /// store.
+    /// Counts replacements of [`Self::library`]; the library-link and clerk
+    /// supervisors restart their host clients when it changes. Reload refuses
+    /// a different database target, so the daemon does not bump it today.
     pub library_swaps: tokio::sync::watch::Sender<u64>,
     /// Membership last verified against deployment and grant authority.
     pub(crate) catalog_lease: Mutex<crate::event_worker::CatalogLease>,
@@ -4984,7 +4986,20 @@ async fn migrate_database(
         return Err(cutover_conflict());
     }
     let cfg = state.config.read().await.clone();
-    let from = body.from.as_deref().unwrap_or(&cfg.database.plugin).trim();
+    // Default to the adapter this daemon actually opened: the stored alias
+    // can resolve to another adapter after discovery changes.
+    let connected = state
+        .database_registry
+        .read()
+        .await
+        .active()
+        .map(|db| db.adapter_plugin_key().to_string());
+    let from = body
+        .from
+        .as_deref()
+        .or(connected.as_deref())
+        .unwrap_or(&cfg.database.plugin)
+        .trim();
     let to = body.to.trim();
     if to.is_empty() || from.eq_ignore_ascii_case(to) {
         return Err(StatusCode::BAD_REQUEST.into_response());

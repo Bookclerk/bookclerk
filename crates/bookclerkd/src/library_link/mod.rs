@@ -527,8 +527,8 @@ impl<T> Drop for AbortOnDrop<T> {
 }
 
 /// Starts the library-link supervisor: one host client per active link of
-/// the live library, restarted on the new store after every database swap
-/// ([`AppState::library_swaps`]).
+/// the live library, restarted on the new store whenever
+/// [`AppState::library_swaps`] changes.
 pub fn spawn_library_links(state: Arc<AppState>) {
     tokio::spawn(supervise_library_links(state));
 }

@@ -152,6 +152,11 @@ impl ProxyCatalog {
 }
 
 /// Resolves an unpinned credential source exactly once for this connection.
+///
+/// # Errors
+///
+/// Returns an error, without the URL, when the configured credential source
+/// cannot be read.
 fn postgres_target(config: &Config) -> PluginResult<bookclerk_config::ConnectedPostgresUrl> {
     if let Some(url) = &config.connected_postgres_url {
         return Ok(url.clone());
@@ -212,7 +217,14 @@ impl ExternalDatabase {
         Self::spawn_adapter(plugin, config, services, false).await
     }
 
-    /// Spawns a guest with a separate read-only SQLite path for a migration preview.
+    /// Spawns a database guest; with `preview`, a first-party SQLite guest gets
+    /// the source path as a separate read-only preview path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the guest's `api_version` is unsupported, its
+    /// grant or data directory cannot be prepared, or the guest cannot start
+    /// or negotiate.
     async fn spawn_adapter(
         plugin: &DiscoveredPlugin,
         config: &Config,
@@ -316,6 +328,11 @@ impl ExternalDatabase {
 
     /// A caller may supply a newly loaded config to reopen this adapter. Its
     /// original connection also governs opens that take place before a reload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a PostgreSQL session has no pinned URL yet and
+    /// its credential source cannot be read.
     fn connection_config<'a>(
         &self,
         config: &'a Config,
@@ -372,6 +389,12 @@ impl ExternalDatabase {
     }
 
     /// Opens and negotiates a library connection with the supplied host bindings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the guest refuses the open, reports capabilities
+    /// below the host minimums or without schema migrations, or fails the
+    /// bootstrap call with anything other than `unsupported`.
     async fn connect_library_session(
         &self,
         ctx: bookclerk_plugin_sdk::BindingValues,
