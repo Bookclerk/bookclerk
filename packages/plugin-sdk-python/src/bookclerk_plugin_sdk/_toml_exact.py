@@ -23,8 +23,12 @@ _DATETIME_RE = re.compile(
 )
 """A date-time token: optional date, optional time, optional offset."""
 
-_MAX_DATETIMES = 8999
-"""Most date-time tokens one manifest may hold (stand-ins code the index in a year)."""
+_MAX_DATETIMES = 3_000_000
+"""Most date-time tokens one manifest may hold: a date stand-in codes its index
+as days after 1000-01-01, which stays inside year 9999."""
+
+_STAND_IN_EPOCH = _dt.date(1000, 1, 1)
+"""Day 0 of a date stand-in."""
 
 _BARE = re.compile(r"[A-Za-z0-9_:.+\-]")
 """Characters of a bare key or bare value."""
@@ -102,18 +106,19 @@ def _stand_in(token: str, index: int) -> str:
         index: Position of the token in the source.
 
     Returns:
-        Stand-in text: dates carry the index in the year (``1000 + index``), a
-        local time in its seconds of the day.
+        Stand-in text: dates carry the index as days after 1000-01-01, a local
+        time as milliseconds of the day.
     """
     m = _DATETIME_RE.fullmatch(token)
     if m is None:
         return token
     if m.group(7) is not None:
-        return f"{index // 3600:02d}:{index // 60 % 60:02d}:{index % 60:02d}"
-    year = 1000 + index
+        secs, ms = divmod(index, 1000)
+        return f"{secs // 3600:02d}:{secs // 60 % 60:02d}:{secs % 60:02d}.{ms:03d}"
+    date = (_STAND_IN_EPOCH + _dt.timedelta(days=index)).isoformat()
     if m.group(2) is None:
-        return f"{year}-06-15"
-    return f"{year}-06-15T12:00:00" if m.group(6) is None else f"{year}-06-15T12:00:00Z"
+        return date
+    return f"{date}T12:00:00" if m.group(6) is None else f"{date}T12:00:00Z"
 
 
 def _stand_in_index(value: _dt.date | _dt.time) -> int:
@@ -126,8 +131,33 @@ def _stand_in_index(value: _dt.date | _dt.time) -> int:
         The token index.
     """
     if isinstance(value, _dt.time):
-        return value.hour * 3600 + value.minute * 60 + value.second
-    return value.year - 1000
+        secs = value.hour * 3600 + value.minute * 60 + value.second
+        return secs * 1000 + value.microsecond // 1000
+    day = value.date() if isinstance(value, _dt.datetime) else value
+    return (day - _STAND_IN_EPOCH).days
+
+
+def _kind(value: _dt.date | _dt.time | str) -> str:
+    """The TOML kind of a parsed date-time or of a token's text.
+
+    Args:
+        value: A parsed value or a token.
+
+    Returns:
+        ``"date"``, ``"time"``, ``"local"`` (local date-time) or ``"offset"``.
+    """
+    if isinstance(value, str):
+        m = _DATETIME_RE.fullmatch(value)
+        if m is None:
+            return ""
+        if m.group(7) is not None:
+            return "time"
+        if m.group(2) is None:
+            return "date"
+        return "local" if m.group(6) is None else "offset"
+    if isinstance(value, _dt.datetime):
+        return "local" if value.tzinfo is None else "offset"
+    return "time" if isinstance(value, _dt.time) else "date"
 
 
 def _skip_string(text: str, i: int) -> int:
@@ -412,22 +442,37 @@ def _refuse_numbers(value: Any, path: list[str | int]) -> None:
             _refuse_numbers(item, [*path, k])
 
 
-def _map_datetimes(value: Any, tokens: list[str]) -> Any:
+def _map_datetimes(value: Any, tokens: list[str], restored: set[int] | None = None) -> Any:
     """Replace each stand-in with its original token, canonically written.
 
     Args:
         value: Parsed value holding stand-ins.
         tokens: Original tokens, by index.
+        restored: Indexes already put back (shared across the walk).
 
     Returns:
         A copy with :class:`TomlDatetime` in place of each stand-in.
+
+    Raises:
+        ValueError: When a date-time is not a stand-in the scanner placed: an
+            unknown or repeated index, or a kind other than its token's.
     """
+    if restored is None:
+        restored = set()
     if isinstance(value, dict):
-        return {k: _map_datetimes(v, tokens) for k, v in value.items()}
+        return {k: _map_datetimes(v, tokens, restored) for k, v in value.items()}
     if isinstance(value, list):
-        return [_map_datetimes(v, tokens) for v in value]
+        return [_map_datetimes(v, tokens, restored) for v in value]
     if isinstance(value, (_dt.date, _dt.time)):
-        return TomlDatetime(canonical_datetime(tokens[_stand_in_index(value)]))
+        index = _stand_in_index(value)
+        if (
+            not 0 <= index < len(tokens)
+            or index in restored
+            or _kind(tokens[index]) != _kind(value)
+        ):
+            raise ValueError("plugin.toml: a date-time value is not one the host reads")
+        restored.add(index)
+        return TomlDatetime(canonical_datetime(tokens[index]))
     return value
 
 

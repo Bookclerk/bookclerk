@@ -2421,6 +2421,17 @@ def test_integer_setting_default_fits_signed_64_bits(value: str, ok: bool) -> No
             validate_manifest(view)
 
 
+def test_read_manifest_keeps_thousands_of_date_times() -> None:
+    from bookclerk_plugin_sdk._toml_exact import read_manifest_text
+
+    lines = ["[vars]"]
+    for i in range(9500):
+        lines.append(f"d{i} = " + (f"1979-05-27T07:32:{i % 60:02d}Z" if i % 2 else "07:32:00.5"))
+    _, exact = read_manifest_text(EXACT_BASE + "\n".join(lines) + "\n")
+    assert exact["vars"]["d9499"].text == "1979-05-27T07:32:19Z"
+    assert exact["vars"]["d9498"].text == "07:32:00.5"
+
+
 def test_swap_datetimes_skips_strings_comments_and_keys() -> None:
     from bookclerk_plugin_sdk._toml_exact import swap_datetimes
 
@@ -2430,7 +2441,7 @@ def test_swap_datetimes_skips_strings_comments_and_keys() -> None:
         "s = '''it''s 01:02:03'''\n"
     )
     assert tokens == ["1979-05-27", "07:00:00", "1979-05-27 07:32:00Z"]
-    assert text.startswith('a = "12:00:00.5" # 12:00:00.5\n2024-01-01 = 1000-06-15\n')
+    assert text.startswith('a = "12:00:00.5" # 12:00:00.5\n2024-01-01 = 1000-01-01\n')
     assert "it''s 01:02:03" in text
 
 

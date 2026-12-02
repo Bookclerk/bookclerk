@@ -30,8 +30,17 @@ export class TomlDatetime {
 const DATETIME_RE =
   /^(?:(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?([Zz]|[+-]\d{2}:\d{2})?)?|(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)$/;
 
-/** Most date-time tokens one manifest may hold (the stand-ins code the index in a year). */
-const MAX_DATETIMES = 8999;
+/**
+ * Most date-time tokens one manifest may hold: a date stand-in codes its
+ * index as days after 1000-01-01, which stays inside year 9999.
+ */
+const MAX_DATETIMES = 3_000_000;
+
+/** 1000-01-01 in milliseconds since the epoch: day 0 of a date stand-in. */
+const STAND_IN_EPOCH = Date.UTC(1000, 0, 1);
+
+/** Milliseconds in a day. */
+const DAY_MS = 86_400_000;
 
 /**
  * Writes a time of day as Rust's `toml_datetime` does: seconds only when the
@@ -116,8 +125,8 @@ function checkDatetimeFields(token: string): void {
 /**
  * An index-coded stand-in for a date-time token, of the same TOML kind.
  *
- * Dates carry the index in the year (`1000 + index`); a local time carries
- * it in its seconds of the day.
+ * Dates carry the index as days after 1000-01-01; a local time carries it
+ * as milliseconds of the day.
  *
  * @param token - Original token.
  * @param index - Position of the token in the source.
@@ -126,13 +135,16 @@ function checkDatetimeFields(token: string): void {
 function standIn(token: string, index: number): string {
   const m = DATETIME_RE.exec(token);
   if (!m) return token;
+  const two = (n: number) => String(n).padStart(2, "0");
   if (m[7] !== undefined) {
-    const two = (n: number) => String(n).padStart(2, "0");
-    return `${two(Math.floor(index / 3600))}:${two(Math.floor(index / 60) % 60)}:${two(index % 60)}`;
+    const secs = Math.floor(index / 1000);
+    const ms = String(index % 1000).padStart(3, "0");
+    return `${two(Math.floor(secs / 3600))}:${two(Math.floor(secs / 60) % 60)}:${two(secs % 60)}.${ms}`;
   }
-  const year = String(1000 + index);
-  if (m[2] === undefined) return `${year}-06-15`;
-  return m[6] === undefined ? `${year}-06-15T12:00:00` : `${year}-06-15T12:00:00Z`;
+  const d = new Date(STAND_IN_EPOCH + index * DAY_MS);
+  const date = `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`;
+  if (m[2] === undefined) return date;
+  return m[6] === undefined ? `${date}T12:00:00` : `${date}T12:00:00Z`;
 }
 
 /**
@@ -142,8 +154,29 @@ function standIn(token: string, index: number): string {
  * @returns The token index.
  */
 function standInIndex(d: TomlDate): number {
-  if (d.isTime()) return d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds();
-  return d.getUTCFullYear() - 1000;
+  if (d.isTime()) {
+    return (
+      (d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds()) * 1000 +
+      d.getUTCMilliseconds()
+    );
+  }
+  const day = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return Math.round((day - STAND_IN_EPOCH) / DAY_MS);
+}
+
+/**
+ * The TOML kind of a date-time token or parsed value, as
+ * `date|time|local` flags.
+ *
+ * @param token - Token text.
+ * @returns The kind key.
+ */
+function tokenKind(token: string): string {
+  const m = DATETIME_RE.exec(token);
+  if (!m) return "";
+  if (m[7] !== undefined) return "false|true|true";
+  if (m[2] === undefined) return "true|false|true";
+  return `false|false|${m[6] === undefined}`;
 }
 
 /** Characters of a bare key or bare value. */
@@ -585,10 +618,19 @@ export function readManifestText(text: string): ManifestReads {
   const swapped = swapDatetimes(text);
   const raw = parseToml(swapped.text, { integersAsBigInt: true });
   refuseNumbers(raw, []);
+  // Each stand-in maps back to the one token it replaced, of the same kind.
+  // A date the scanner did not replace (smol-toml reads some malformed
+  // dates the host refuses) cannot claim a token by its year alone.
+  const restored = new Set<number>();
   const exact = mapLeaves(raw, (v) => {
     if (v instanceof TomlDate) {
-      const token = swapped.tokens[standInIndex(v)];
-      if (token === undefined) throw new Error("plugin.toml: lost a date-time value");
+      const index = standInIndex(v);
+      const token = swapped.tokens[index];
+      const kind = [v.isDate(), v.isTime(), v.isLocal()].join("|");
+      if (token === undefined || restored.has(index) || tokenKind(token) !== kind) {
+        throw new Error("plugin.toml: a date-time value is not one the host reads");
+      }
+      restored.add(index);
       return new TomlDatetime(canonicalDatetime(token));
     }
     return v;

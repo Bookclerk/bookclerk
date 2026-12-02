@@ -186,5 +186,13 @@
   {
     "input": "https://@/a.png",
     "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "\u0001https://example.com/a.png",
+    "remote": "\u0001https://example.com/a.png"
+  },
+  {
+    "input": "\u0001https://?logo.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
   }
 ]

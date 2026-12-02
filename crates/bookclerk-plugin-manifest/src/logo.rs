@@ -129,8 +129,8 @@ pub fn validate_logo(raw: &str) -> Result<LogoKind> {
     validate_embedded_path(trimmed)
 }
 
-/// The text after `http:` or `https:` (scheme matched case-insensitively,
-/// ASCII tab, LF and CR dropped as WHATWG parsing drops them).
+/// The text after `http:` or `https:`, scheme matched case-insensitively on
+/// the text a WHATWG parser reads (see [`url_view`]).
 ///
 /// # Arguments
 ///
@@ -141,10 +141,7 @@ pub fn validate_logo(raw: &str) -> Result<LogoKind> {
 /// The rest of the text after the scheme's colon, or `None` when the text
 /// does not start with an `http` or `https` scheme.
 fn http_authority(original: &str) -> Option<String> {
-    let text: String = original
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
+    let text = url_view(original);
     let (scheme, rest) = text.split_once(':')?;
     (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         .then(|| rest.to_string())
@@ -219,7 +216,8 @@ fn validate_parsed_url(parsed: Url, original: &str) -> Result<LogoKind> {
 /// `urllib` reads them as hostless. Every checker refuses them instead, since a
 /// logo URL with no host as typed is an authoring mistake. ASCII tab, LF and
 /// CR are dropped first, as WHATWG parsing drops them, so `https://\t/a.png`
-/// counts as `https:///a.png`.
+/// counts as `https:///a.png`; leading C0 controls and spaces are stripped
+/// too (see [`url_view`]).
 ///
 /// # Arguments
 ///
@@ -229,10 +227,7 @@ fn validate_parsed_url(parsed: Url, original: &str) -> Result<LogoKind> {
 ///
 /// `true` when the text after `scheme:` starts with `//` and a host character.
 fn has_typed_authority(original: &str) -> bool {
-    let text: String = original
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
+    let text = url_view(original);
     let Some((_, rest)) = text.split_once(':') else {
         return false;
     };
@@ -240,6 +235,24 @@ fn has_typed_authority(original: &str) -> bool {
         return false;
     };
     !matches!(after.chars().next(), None | Some('/' | '\\'))
+}
+
+/// The logo text as a WHATWG URL parser reads it: ASCII tab, LF and CR
+/// removed, then leading and trailing C0 controls and spaces stripped.
+///
+/// # Arguments
+///
+/// * `original` - Trimmed `logo` text.
+///
+/// # Returns
+///
+/// The normalized text the authority checks look at.
+fn url_view(original: &str) -> String {
+    let text: String = original
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    text.trim_matches(|c: char| c <= ' ').to_string()
 }
 
 /// Accepts a relative image path under the plugin root; absolute/`..` paths fail.

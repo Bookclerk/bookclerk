@@ -1213,6 +1213,29 @@ console.log("ok materialize rejects disk-only python even with both flags");
     console.error("FAIL integer setting accepted a float default", floatDefaultErrors);
     process.exit(1);
   }
+  // A malformed date smol-toml reads cannot claim another value's token.
+  expectThrow(
+    "malformed date stand-in claim",
+    `${base}[vars]\nx = 1000- 1-15\ny = 1979-05-27\n`,
+    "is not one the host reads",
+  );
+  // Thousands of date-times each come back as written.
+  {
+    const lines = ["[vars]"];
+    for (let i = 0; i < 9500; i += 1) {
+      lines.push(
+        `d${i} = ${i % 2 ? `1979-05-27T07:32:${String(i % 60).padStart(2, "0")}Z` : "07:32:00.5"}`,
+      );
+    }
+    const many = readManifestText(`${base}${lines.join("\n")}\n`);
+    if (
+      many.exact.vars.d9499.text !== "1979-05-27T07:32:19Z" ||
+      many.exact.vars.d9498.text !== "07:32:00.5"
+    ) {
+      console.error("FAIL many date-times", many.exact.vars.d9499, many.exact.vars.d9498);
+      process.exit(1);
+    }
+  }
   // An integer setting's default must fit the host's signed 64 bits.
   for (const [value, ok] of [
     ["9223372036854775807", true],
@@ -1264,7 +1287,7 @@ console.log("ok materialize rejects disk-only python even with both flags");
   );
   if (
     swapped.tokens.join("|") !== "1979-05-27|07:00:00|1979-05-27 07:32:00Z" ||
-    !swapped.text.startsWith('a = "12:00:00.5" # 12:00:00.5\n2024-01-01 = 1000-06-15\n') ||
+    !swapped.text.startsWith('a = "12:00:00.5" # 12:00:00.5\n2024-01-01 = 1000-01-01\n') ||
     !swapped.text.includes("it''s 01:02:03")
   ) {
     console.error("FAIL swapDatetimes", swapped);
@@ -1388,6 +1411,11 @@ console.log("ok materialize rejects disk-only python even with both flags");
         typeof v === "object" &&
         !(v instanceof TomlDate) &&
         Object.values(v).some(hasFloat));
+  const hasDate = (v) =>
+    v instanceof TomlDate ||
+    (Array.isArray(v)
+      ? v.some(hasDate)
+      : Boolean(v) && typeof v === "object" && Object.values(v).some(hasDate));
   const outOfRange = (v) =>
     typeof v === "bigint"
       ? v < -(2n ** 63n) || v >= 2n ** 63n
@@ -1467,6 +1495,12 @@ console.log("ok materialize rejects disk-only python even with both flags");
       if (message.includes("64-bit integer range")) {
         if (!outOfRange(oracle)) fail(text, "", `refused: ${message}`);
         return "float";
+      }
+      // smol-toml reads some malformed dates (`1000- 1-15`) the scanner
+      // leaves alone; their stand-in claim is refused.
+      if (message.includes("is not one the host reads")) {
+        if (!hasDate(oracle)) fail(text, "", `refused: ${message}`);
+        return "refused";
       }
       const date = /invalid date-time `(\d{4})-(\d{2})-(\d{2})/.exec(message);
       if (date) {

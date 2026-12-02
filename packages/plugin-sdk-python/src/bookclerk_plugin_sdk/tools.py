@@ -542,6 +542,19 @@ _TYPED_AUTHORITY = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/\\]")
 """An absolute URL whose authority is typed: ``scheme://`` then a host character."""
 
 
+def _url_view(original: str) -> str:
+    """The logo text as a WHATWG URL parser reads it.
+
+    Args:
+        original: Trimmed ``logo`` text.
+
+    Returns:
+        The text with ASCII tab, LF and CR removed, then leading and trailing
+        C0 controls and spaces stripped.
+    """
+    return re.sub(r"[\t\n\r]", "", original).strip("".join(map(chr, range(0x21))))
+
+
 def _validate_parsed_url(parsed: Any, original: str) -> tuple[str, str]:
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"}:
@@ -552,8 +565,9 @@ def _validate_parsed_url(parsed: Any, original: str) -> tuple[str, str]:
     # scheme's colon, then a host character. WHATWG parsers skip extra or
     # missing slashes (`https:///a.png`, `https:a.png` both get host `a.png`),
     # so the Rust and TypeScript checkers refuse those too.
-    # Tab, LF and CR are dropped first, as WHATWG parsing drops them.
-    if not _TYPED_AUTHORITY.match(re.sub(r"[\t\n\r]", "", original)):
+    # Tab, LF and CR are dropped and C0 controls stripped first, as WHATWG
+    # parsing (and urllib) does.
+    if not _TYPED_AUTHORITY.match(_url_view(original)):
         raise ValueError("plugin.toml: `logo` URL is missing a host")
     # Match Rust `url::Url` and the WHATWG URL parser: reject a non-empty
     # username or password. Empty userinfo (`https://@host`, `https://:@host`)
