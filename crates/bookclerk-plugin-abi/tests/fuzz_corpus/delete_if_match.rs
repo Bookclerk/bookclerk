@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use bookclerk_plugin_abi::{
     plugin_capnp::{destination, empty_reply},
     ByteRange, CopyResult, Destination, DestinationServer, ListOptions, ListPage, ObjectMetadata,
-    PutResult, ReadResult, Result, WriteOptions,
+    PluginError, PutResult, ReadResult, Result, WriteOptions,
 };
 use tokio::io::AsyncRead;
 
@@ -44,7 +44,7 @@ impl Destination for RecordingDestination {
     async fn delete_if_match(&self, key: &str, etag: &str) -> Result<()> {
         self.calls
             .lock()
-            .unwrap()
+            .map_err(|_| PluginError::internal("recording destination mutex poisoned"))?
             .push((key.to_owned(), etag.to_owned()));
         Ok(())
     }

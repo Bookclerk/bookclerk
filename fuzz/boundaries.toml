@@ -258,7 +258,7 @@ boundary = "The exact object key and provider identity read by the Destination.d
 input_from = "guest"
 # The host serves Destination bindings and output capabilities to guests.
 side = "host"
-artifacts = ["bookclerk"]
+artifacts = ["bookclerk", "rust-sdk"]
 
 [targets.storage_reply]
 crate = "bookclerk-plugin-abi"
