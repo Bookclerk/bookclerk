@@ -12,8 +12,8 @@
 //!   not printed either.
 //! - The operation id is not recorded. Its words are free text: an id
 //!   built from an account or a person's id would print it.
-//! - An error is recorded as `ok = false` without its message, which can
-//!   quote a value.
+//! - An error is recorded as `outcome = "failed"` without its message,
+//!   which can quote a value.
 //!
 //! The events carry the target [`TARGET`], which is not one of
 //! Bookclerk's own targets, so the diagnostics ring (which keeps other
@@ -47,6 +47,41 @@ pub(crate) struct StatementTrace {
     shape: String,
     /// Whether the request runs inside an open adapter transaction.
     in_transaction: bool,
+    /// Whether the trace's event was written. One that is dropped unwritten
+    /// (its caller gave up on the request: a deadline, a cancelled job)
+    /// writes the event then, as [`Outcome::Abandoned`].
+    written: Written,
+}
+
+/// Whether a trace's event was written yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// Not yet: the request is still with the database plugin.
+    No,
+    /// Yes: dropping the trace writes nothing more.
+    Yes,
+}
+
+/// How a traced request ended, as the event's `outcome` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// A reply came back.
+    Ok,
+    /// The request failed.
+    Failed,
+    /// The caller stopped waiting before an answer came.
+    Abandoned,
+}
+
+impl Outcome {
+    /// The word the event carries.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+            Self::Abandoned => "abandoned",
+        }
+    }
 }
 
 impl StatementTrace {
@@ -81,7 +116,26 @@ impl StatementTrace {
                 .sum(),
             shape: cut(&shapes.join("; "), SHAPE_CHARS),
             in_transaction,
+            written: Written::No,
         }
+    }
+
+    /// Ends a trace that [`Self::start`] may have begun and hands the
+    /// request's answer back unchanged, so a caller's path is the same
+    /// whether the trace is on or off.
+    ///
+    /// # Arguments
+    ///
+    /// * `trace` - What [`Self::start`] returned for the request.
+    /// * `reply` - The request's answer.
+    pub(crate) fn end<E>(
+        trace: Option<Self>,
+        reply: Result<ExecuteReply, E>,
+    ) -> Result<ExecuteReply, E> {
+        if let Some(trace) = trace {
+            trace.finish(reply.as_ref().ok());
+        }
+        reply
     }
 
     /// Records the request's answer.
@@ -89,7 +143,18 @@ impl StatementTrace {
     /// # Arguments
     ///
     /// * `reply` - The plugin's reply, or `None` when the request failed.
-    pub(crate) fn finish(self, reply: Option<&ExecuteReply>) {
+    fn finish(mut self, reply: Option<&ExecuteReply>) {
+        let outcome = if reply.is_some() {
+            Outcome::Ok
+        } else {
+            Outcome::Failed
+        };
+        self.write(outcome, reply);
+    }
+
+    /// Writes the trace's one event.
+    fn write(&mut self, outcome: Outcome, reply: Option<&ExecuteReply>) {
+        self.written = Written::Yes;
         let (rows, rows_affected, bytes) = reply.map_or((0, 0, 0), reply_size);
         tracing::debug!(
             target: TARGET,
@@ -100,10 +165,21 @@ impl StatementTrace {
             bytes,
             elapsed_us = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX),
             in_transaction = self.in_transaction,
-            ok = reply.is_some(),
+            outcome = outcome.as_str(),
             sql = %self.shape,
             "database request"
         );
+    }
+}
+
+impl Drop for StatementTrace {
+    /// Writes the event of a request nobody waited for: a caller that
+    /// drops the request (a deadline, a cancelled job) drops its trace,
+    /// and a slow statement that timed out is the one worth seeing.
+    fn drop(&mut self) {
+        if self.written == Written::No {
+            self.write(Outcome::Abandoned, None);
+        }
     }
 }
 
@@ -142,9 +218,10 @@ fn value_bytes(value: &DbValue) -> usize {
 ///
 /// Whatever can hold a value becomes `?`: a single-quoted literal (with
 /// `''` inside it), a numeric literal, a numbered or named placeholder, a
-/// dollar-quoted string, and anything in double quotes or backticks (a
-/// quoted identifier, but some engines read a double-quoted word that
-/// names nothing as a string). Comments are dropped. Only unquoted words
+/// dollar-quoted string, and anything in double quotes, backticks or
+/// square brackets (a quoted identifier, which can hold a quote character
+/// of its own, and some engines read a double-quoted word that names
+/// nothing as a string). Comments are dropped. Only unquoted words
 /// and punctuation are kept: they name the schema, not what is stored.
 ///
 /// Where the text cannot be read one way, the rest of it is dropped: a
@@ -188,10 +265,11 @@ pub(crate) fn statement_shape(sql: &str) -> String {
                     break;
                 }
             }
-            '"' | '`' => {
+            '"' | '`' | '[' => {
                 // To the closing quote, or the end.
+                let close = if c == '[' { ']' } else { c };
                 for inner in chars.by_ref() {
-                    if inner == c {
+                    if inner == close {
                         break;
                     }
                 }
@@ -377,6 +455,12 @@ mod tests {
                 "SELECT a FROM t WHERE name = \"a secret\" OR `k` = `hidden`",
                 "SELECT a FROM t WHERE name = ? OR ? = ?",
             ),
+            // A bracketed name can hold a quote, which must not open a
+            // literal.
+            (
+                "SELECT [a'] FROM t WHERE email = 'reader@example.com'",
+                "SELECT ? FROM t WHERE email = ?",
+            ),
             // Dollar-quoted strings, with and without a tag.
             (
                 "SELECT $$a secret$$, $q$it's $$ hidden$q$, $3 FROM t",
@@ -413,12 +497,14 @@ mod tests {
     /// after it is then a bare word of the statement.)
     #[test]
     fn no_mix_of_literals_prints_one() {
-        const HOLDERS: [&str; 10] = [
+        const HOLDERS: [&str; 12] = [
             "'MARK'",
             "'it''s MARK'",
             "'MARK\\'",
             "\"MARK\"",
             "`MARK`",
+            "[MARK]",
+            "[a'] = 'MARK'",
             "$$MARK$$",
             "$t$MARK$t$",
             "x'MARK'",
@@ -573,7 +659,14 @@ mod tests {
         };
         tracing::subscriber::with_default(subscriber, || {
             let trace = StatementTrace::start(&request, false).expect("the sink asks");
-            trace.finish(Some(&reply));
+            let answer = StatementTrace::end::<()>(Some(trace), Ok(reply.clone()));
+            assert_eq!(answer.as_ref(), Ok(&reply));
+            // With no trace begun the answer passes through as it is.
+            assert_eq!(StatementTrace::end::<u8>(None, Err(7)), Err(7));
+            // A request that failed, and one whose caller stopped waiting.
+            let failed = StatementTrace::start(&request, false).expect("the sink asks");
+            assert_eq!(StatementTrace::end::<u8>(Some(failed), Err(7)), Err(7));
+            drop(StatementTrace::start(&request, true).expect("the sink asks"));
         });
         let text = String::from_utf8(
             printed
@@ -583,13 +676,19 @@ mod tests {
                 .clone(),
         )
         .unwrap();
-        assert_eq!(text.lines().count(), 1, "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "one event per request: {text}");
+        assert!(lines[1].contains("outcome=\"failed\""), "{text}");
+        assert!(
+            lines[2].contains("outcome=\"abandoned\"") && lines[2].contains("in_transaction=true"),
+            "{text}"
+        );
         for kept in [
             "statements=1",
             "parameters=1",
             "rows=1",
             "bytes=15",
-            "ok=true",
+            "outcome=\"ok\"",
             "sql=SELECT email FROM users WHERE email = ? AND id = ?",
         ] {
             assert!(text.contains(kept), "{kept}: {text}");

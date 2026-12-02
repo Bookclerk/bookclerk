@@ -1953,10 +1953,7 @@ impl PluginSession {
                 reply,
             })
             .await;
-        if let Some(trace) = trace {
-            trace.finish(reply.as_ref().ok());
-        }
-        reply
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `AdapterDatabaseSession.executeStreamed` on a named plugin
@@ -1987,10 +1984,7 @@ impl PluginSession {
                 reply,
             })
             .await;
-        if let Some(trace) = trace {
-            trace.finish(reply.as_ref().ok());
-        }
-        reply
+        StatementTrace::end(trace, reply)
     }
 
     /// Host-private envelope execute on a named plugin database binding.
@@ -2020,10 +2014,7 @@ impl PluginSession {
                 reply,
             })
             .await;
-        if let Some(trace) = trace {
-            trace.finish(reply.as_ref().ok());
-        }
-        reply
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `AdapterDatabaseSession.capabilities`.
@@ -2064,10 +2055,7 @@ impl PluginSession {
                 reply,
             })
             .await;
-        if let Some(trace) = trace {
-            trace.finish(reply.as_ref().ok());
-        }
-        reply
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `AdapterDatabaseSession.executeStreamed`, collected into one
@@ -2098,10 +2086,7 @@ impl PluginSession {
                 reply,
             })
             .await;
-        if let Some(trace) = trace {
-            trace.finish(reply.as_ref().ok());
-        }
-        reply
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `HostAdapterDatabaseSession.execute`.
@@ -2124,10 +2109,7 @@ impl PluginSession {
                 reply,
             })
             .await;
-        if let Some(trace) = trace {
-            trace.finish(reply.as_ref().ok());
-        }
-        reply
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `AdapterTransaction.execute` on the vat-held open transaction.
@@ -2151,10 +2133,7 @@ impl PluginSession {
                 reply,
             })
             .await;
-        if let Some(trace) = trace {
-            trace.finish(reply.as_ref().ok());
-        }
-        reply
+        StatementTrace::end(trace, reply)
     }
 
     /// Begin a vat-held transaction.
@@ -2237,13 +2216,18 @@ impl PluginSession {
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let name = name.to_string();
-        self.call(|reply| Work::DbTxnExecuteBindingRequest {
-            name,
-            request,
-            cancel,
-            reply,
-        })
-        .await
+        // Only observes the request: `None` unless a sink asks for the
+        // statement trace.
+        let trace = StatementTrace::start(&request.request, true);
+        let reply = self
+            .call(|reply| Work::DbTxnExecuteBindingRequest {
+                name,
+                request,
+                cancel,
+                reply,
+            })
+            .await;
+        StatementTrace::end(trace, reply)
     }
 
     /// Adapter backup primitive on the library or binding session (uses the open txn when present).

@@ -133,11 +133,28 @@ impl TasteTitlesCache {
             .clone()
     }
 
-    /// Keeps `titles` as the stored rows' at counter value `rev`, unless
-    /// another read already kept titles of a later value.
-    fn keep_held(&self, rev: i64, titles: Arc<Vec<TasteTitle>>) {
+    /// Keeps `titles` as the stored rows' at counter value `rev`.
+    ///
+    /// Titles of a later value, kept meanwhile by another read, stay: an
+    /// older read that finishes late does not replace a newer one. The
+    /// exception is a counter that went back (the rows were built again
+    /// from nothing): the read that saw the kept value `seen` and found
+    /// the counter below it replaces those titles while they are still
+    /// the kept ones, or every later read would read every row again
+    /// until the counter passed the old value.
+    ///
+    /// # Arguments
+    ///
+    /// * `seen` - The kept titles' counter value when the read began, if
+    ///   any were kept.
+    /// * `rev` - The counter value `titles` were read at.
+    /// * `titles` - The titles.
+    fn keep_held(&self, seen: Option<i64>, rev: i64, titles: Arc<Vec<TasteTitle>>) {
         let mut slot = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.as_ref().is_none_or(|kept| kept.rev <= rev) {
+        if slot
+            .as_ref()
+            .is_none_or(|kept| kept.rev <= rev || Some(kept.rev) == seen)
+        {
             *slot = Some(HeldTitles { rev, titles });
         }
     }
@@ -253,7 +270,9 @@ impl LibraryStore {
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
     async fn held_taste_titles(&self, rev: i64) -> Result<Arc<Vec<TasteTitle>>> {
-        let titles = match self.taste_titles_cache.held() {
+        let kept = self.taste_titles_cache.held();
+        let seen = kept.as_ref().map(|kept| kept.rev);
+        let titles = match kept {
             Some(kept) if kept.rev == rev => return Ok(kept.titles),
             Some(kept) if kept.rev < rev => self.held_titles_since(&kept).await?,
             // Nothing kept, or a counter that went back (the rows were
@@ -261,7 +280,8 @@ impl LibraryStore {
             Some(_) | None => self.stored_taste_titles().await?,
         };
         let titles = Arc::new(titles);
-        self.taste_titles_cache.keep_held(rev, Arc::clone(&titles));
+        self.taste_titles_cache
+            .keep_held(seen, rev, Arc::clone(&titles));
         Ok(titles)
     }
 
@@ -1175,6 +1195,29 @@ mod tests {
     use crate::models::UserRole;
     use crate::store::{NewBook, UserBookFields};
     use crate::test_support::{sqlite, Profile};
+
+    /// A newer read's titles are not replaced by an older read that
+    /// finishes late, but a counter that went back replaces what the
+    /// read saw, once.
+    #[test]
+    fn kept_held_titles_follow_the_counter_forward_and_a_reset_back() {
+        let cache = TasteTitlesCache::default();
+        let titles = || Arc::new(Vec::new());
+        cache.keep_held(None, 5, titles());
+        // An older read (it began with nothing kept) finishing late.
+        cache.keep_held(None, 3, titles());
+        assert_eq!(cache.held().map(|kept| kept.rev), Some(5));
+        cache.keep_held(Some(5), 9, titles());
+        assert_eq!(cache.held().map(|kept| kept.rev), Some(9));
+        // The counter went back: the read that saw 9 replaces it.
+        cache.keep_held(Some(9), 2, titles());
+        assert_eq!(cache.held().map(|kept| kept.rev), Some(2));
+        // A second read that also saw 9 no longer does.
+        cache.keep_held(Some(9), 1, titles());
+        assert_eq!(cache.held().map(|kept| kept.rev), Some(2));
+        cache.drop_held();
+        assert!(cache.held().is_none());
+    }
 
     /// Scans `product` on `account` (plugin `audible`) with an ASIN, an
     /// author, a narrator and a series.

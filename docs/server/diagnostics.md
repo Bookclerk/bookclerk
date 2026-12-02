@@ -169,7 +169,7 @@ BOOKCLERK_LOG=bookclerk=info,sql_trace=debug bookclerkd
 ```
 
 Each request a host or a plugin sends to the database plugin then logs
-one `database request` event on the target `sql_trace`, with:
+one `database request` event when it ends on the target `sql_trace`, with:
 
 | Field | Meaning |
 | --- | --- |
@@ -177,7 +177,7 @@ one `database request` event on the target `sql_trace`, with:
 | `rows`, `rows_affected`, `bytes` | How many rows came back or were written, and the size of the values returned |
 | `elapsed_us` | Microseconds from sending the request to its reply |
 | `in_transaction` | Whether the request ran inside an open transaction |
-| `ok` | Whether a reply came back |
+| `outcome` | `ok` when a reply came back, `failed` when the request failed, `abandoned` when the caller stopped waiting first (a deadline, a cancelled job) |
 | `sql` | The shapes of the request's statements, up to 400 characters |
 
 The trace is safe to leave on while you look into a problem:
@@ -186,7 +186,7 @@ The trace is safe to leave on while you look into a problem:
   sent anyway, so it adds no reads and no writes.
 - **It logs no value.** Bound values and returned cells are counted,
   never written. In a statement's shape every string, number, quoted
-  name and placeholder is replaced by `?` (a list of them by `?*3`) and
+  or bracketed name and placeholder is replaced by `?` (a list of them by `?*3`) and
   comments are dropped, so only unquoted table names, column names and
   keywords remain. The request's operation id and an error's message are
   left out too, since either can quote a value.

@@ -1206,7 +1206,7 @@ and the same jobs of other subjects.
   next build one row.
 - A daemon that has just started reads every row once. So does one whose
   kept revision is above the stored one (the rows were built again from
-  nothing).
+  nothing), once: it then keeps the titles at the lower revision.
 - A changed row that does not match its checksum is read from the
   library's model for that work alone, and refreshed.
 
