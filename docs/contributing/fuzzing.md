@@ -1864,7 +1864,7 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     version-4 UUID checked by position, and version, platform and kind
     tokens checked character by character.
 - **Diagnostics report body** (`parseSubmit` in `submit.ts`). It is the
-  body anyone can send to `POST /submit`, read under the 256 KiB cap while
+  body anyone can send to `POST /submit`, read under the 1 MiB cap while
   it streams (`readCapped`), and decides what report is stored in B2.
   - Test and corpus: `submit.fuzz.test.ts`, `corpus/submit/`.
   - Oracle: a report exactly when the body is JSON naming an object whose
