@@ -554,8 +554,12 @@ frozen `ScheduledController` (`cron`, `scheduled_time`, `fire_id`,
   `controller.cancelled` turns `True` and `await controller.wait_cancelled()`
   returns in Python, and the `cancel` probe passed to
   `ScheduledHandler::scheduled` polls `true` in a native guest. Stop side
-  effects then; the host does not refuse the plugin's granted calls on its
-  own.
+  effects then. A workerd plugin (TypeScript or Python) runs each fire on
+  its own copies of its bindings (`EVENTS`, databases, queues, KV,
+  sockets, webhooks, `NOTIFY`, `ORIGIN` and `AI`), and the launcher
+  revokes them when the fire is cancelled or returns, so a call the
+  handler makes after that is refused. A native guest holds its bindings
+  for the whole session and must stop on its own.
 
 - **Schedules.** Each entry has five fields (minute, hour, day of month,
   month, day of week) and is read in UTC. Fields take `*`, values, ranges,

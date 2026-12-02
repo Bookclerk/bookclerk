@@ -332,6 +332,17 @@ unknown, expired, or revoked tokens.
 | `POST /origin/fetch` | `origin` present (an origin-only token minted at `open` for a plugin exporting `ingress` when the host grants `ORIGIN`) | `env.ORIGIN.fetch`: the body is a framed head (a 4-byte big-endian length, then the `OriginRequest` as JSON) followed by the request body, which streams on to the library. The launcher checks the head before the library sees it (a refused head, an oversized frame or a body that ends inside the head answers the typed `PluginError`) and answers `200` with a framed response head (status and header fields as JSON) followed by the response body, chunked; a response body that breaks off drops the connection so the isolate never sees a clean end. The frame and head checks are the `origin_request` fuzz target; the HTTP framing around them is `granted_http` |
 | `POST /webhooks/<op>` | `webhooks` present (a webhooks-only token minted at `open` when `[[webhooks]]` is granted) | `env.WEBHOOKS`: `url`, `pull` and `ack`, each a JSON object of that operation's fields. The launcher applies the ABI webhook checks (names, batch size, visibility timeout, lease ids) before calling the host's `Webhooks` (a refused call answers the typed `PluginError` with its status, another operation `404`, a body past two full ack lists plus 1 KiB `413`) and answers `{"url": ...}`, the `WebhookPullPage` with bodies in base64, or `{}`. The parser is the `webhook_route` fuzz target |
 
+A cron fire runs on its own grant tokens. For each fire the launcher
+copies every binding grant of the `open` (`EVENTS`, each database, queue,
+KV namespace and socket binding, `WEBHOOKS`, `NOTIFY`, `ORIGIN`, `AI`)
+under fresh tokens that share the same host bindings, and sends the fire's
+`/invoke` with a context naming the copies. The copies are revoked when the
+fire returns or the host drops the call, and as soon as the fire's
+`/cancel` long poll learns that the host cancelled it (or the probe fails).
+A handler that keeps running after that has no granted side effects left,
+while the `open`'s own tokens stay valid for its other calls. A grant that
+carries a source, a progress sink or a cancellation probe is never copied.
+
 ## Isolate embed
 
 The adapter and author isolates import `@bookclerk/plugin-sdk/workerd`; the

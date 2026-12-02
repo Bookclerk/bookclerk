@@ -403,6 +403,48 @@ impl GrantedSlot {
         }
     }
 
+    /// A copy of a binding-only grant for one invocation, sharing its host
+    /// bindings, so the copy can be revoked on its own (a cron fire's
+    /// bindings end with the fire, or when the host cancels it).
+    ///
+    /// # Arguments
+    ///
+    /// * `expires` - Expiry of the copy; the earlier of this and the
+    ///   original's expiry applies.
+    ///
+    /// # Returns
+    ///
+    /// `None` for a grant that holds per-invocation capabilities (a source,
+    /// a progress sink or a cancellation probe), which are never shared.
+    #[must_use]
+    pub fn invocation_copy(&self, expires: std::time::Instant) -> Option<Self> {
+        if self.input.is_some() || self.progress.is_some() || self.cancel.is_some() {
+            return None;
+        }
+        Some(Self {
+            input: None,
+            output: self.output.clone(),
+            progress: None,
+            cancel: None,
+            expires: expires.min(self.expires),
+            allow_open: self.allow_open,
+            allow_put: self.allow_put,
+            allow_progress: self.allow_progress,
+            database: self.database.clone(),
+            allow_database: self.allow_database,
+            sql_policy: self.sql_policy.clone(),
+            max_request_bytes: self.max_request_bytes,
+            events: self.events.clone(),
+            queue: self.queue.clone(),
+            kv: self.kv.clone(),
+            sockets: self.sockets.clone(),
+            webhooks: self.webhooks.clone(),
+            notify: self.notify.clone(),
+            origin: self.origin.clone(),
+            ai: self.ai.clone(),
+        })
+    }
+
     /// A grant that only publishes events (no streams, no database).
     #[must_use]
     pub fn events_only(events: Rc<dyn EventPublisher>, expires: std::time::Instant) -> Self {
