@@ -10,13 +10,19 @@ configurations from drifting apart.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
+import os
+import random
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 import yaml
 
@@ -35,6 +41,7 @@ def _load(name: str, path: Path) -> ModuleType:
 
 
 tool_versions = _load("tool_versions", ROOT / "scripts" / "tool_versions.py")
+desktop_packages = _load("desktop_packages", ROOT / "scripts" / "desktop_packages.py")
 PROVISION = ROOT / "scripts" / "dev-env" / "provision.sh"
 DEVCONTAINER_DOCKERFILE = ROOT / ".devcontainer" / "Dockerfile"
 DEVCONTAINER_DEFAULT = ROOT / ".devcontainer" / "devcontainer.json"
@@ -493,6 +500,8 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         self.assertEqual(call["uses"], "./.github/workflows/desktop-packages.yml")
         self.assertEqual(call["needs"], "plan")
         self.assertEqual(call["with"]["release-tag"], "${{ needs.plan.outputs.release_tag }}")
+        self.assertEqual(call["with"]["runners"], "${{ needs.plan.outputs.desktop }}")
+        self.assertIn("needs.plan.outputs.desktop != '[]'", call["if"])
         self.assertNotIn("packages", call["permissions"])
         called = yaml.safe_load((PUBLISH_WORKFLOW.parent / "desktop-packages.yml").read_text(encoding="utf-8"))
         self.assertEqual(called["permissions"], {"contents": "read"})
@@ -508,6 +517,27 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         upload = next(step for step in jobs["publish"]["steps"] if "gh release upload" in step.get("run", ""))
         self.assertNotIn("${{", upload["run"])
         self.assertEqual(upload["env"]["TAG"], "${{ inputs.release-tag }}")
+
+    def test_unavailable_installer_metadata_preserves_the_image_plan(self) -> None:
+        """A failed lookup selects every installer and the image build still has outputs."""
+        step = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
+        # A successful login and missing image tags exercise the normal scheduled plan.
+        stub = 'docker() { [[ "$1" == login ]]; }\n'
+        subset = ["macos-latest"]
+        for status, expected in [(0, subset), (1, list(desktop_packages.RUNNERS.values()))]:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "outputs"
+                planner = f"python3() {{ echo '{json.dumps(subset)}'; return {status}; }}\n"
+                env = dict(os.environ, EVENT="schedule", OWNER="Bookclerk", SHA="a" * 40,
+                           REF="refs/heads/main", GH_TOKEN="fixture", ACTOR="fixture",
+                           GITHUB_OUTPUT=str(output))
+                result = subprocess.run(["bash", "-c", stub + planner + step["run"]], env=env,
+                                        text=True, capture_output=True, check=True)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(json.loads(values["desktop"]), expected)
+                self.assertEqual(values["push"], "true")
+                self.assertIn("bookclerk", values["build"])
+                self.assertEqual("::warning::" in result.stdout, status != 0)
 
     def test_release_tag_goes_through_the_parser(self) -> None:
         """The release tag reaches the registry only through the fuzzed parser."""
@@ -563,6 +593,128 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         for image, arches in joined.items():
             with self.subTest(image=image):
                 self.assertEqual(arches, {a for (i, a) in built if i == image})
+
+
+class DesktopPackagePlanTests(unittest.TestCase):
+    """Exercise the workflow planner with retained artifacts from a previous attempt."""
+
+    sha = "a" * 40
+    repo = "Bookclerk/bookclerk"
+
+    def setUp(self) -> None:
+        """Start with a failed publish that produced a Windows and Linux archive."""
+        self.run = {
+            "id": 12,
+            "event": "schedule",
+            "head_sha": self.sha,
+            "head_branch": "main",
+            "head_repository": {"full_name": self.repo},
+            "conclusion": "failure",
+        }
+        self.artifact = {
+            "size_in_bytes": 100,
+            "expired": False,
+            "digest": "sha256:" + "c" * 64,
+            "workflow_run": {"id": self.run["id"]},
+        }
+        self.platforms = {"Linux", "Windows"}
+
+    def runners(self) -> list[str]:
+        """Run the planner's normal entry point with GitHub API responses in memory."""
+        def api(endpoint: str, **params: str) -> bytes:
+            """Serve the trusted workflow lookup and the named archive lookups."""
+            if endpoint.endswith("/workflows/images-publish.yml/runs"):
+                self.assertEqual(params, {"branch": "main", "head_sha": self.sha})
+                return json.dumps({"workflow_runs": [self.run]}).encode()
+            self.assertTrue(endpoint.endswith("/artifacts"))
+            name = params["name"]
+            present = any(name == f"bookclerk-desktop-{platform}-{self.sha}" for platform in self.platforms)
+            return json.dumps({"artifacts": [{**self.artifact, "name": name}] if present else []}).encode()
+
+        result = io.StringIO()
+        env = {"GITHUB_REPOSITORY": self.repo, "GITHUB_SHA": self.sha}
+        with patch.dict(os.environ, env), patch.object(desktop_packages, "api", api), redirect_stdout(result):
+            desktop_packages.main()
+        return json.loads(result.getvalue())
+
+    def test_same_sha_retries_only_missing_installer(self) -> None:
+        """Completed platforms survive a failed macOS job and its retry."""
+        self.assertEqual(self.runners(), ["macos-latest"])
+        self.platforms.add("macOS")
+        self.assertEqual(self.runners(), [])
+
+    def test_stale_archives_do_not_skip_builds(self) -> None:
+        """Expired, empty, and unverified archives each require a new build."""
+        for changes in [{"expired": True}, {"size_in_bytes": 0}, {"digest": None}, {"workflow_run": {"id": 99}}]:
+            with self.subTest(changes=changes), patch.dict(self.artifact, changes):
+                self.assertEqual(self.runners(), list(desktop_packages.RUNNERS.values()))
+
+    def test_only_main_publish_runs_can_supply_archives(self) -> None:
+        """Other commits, pull requests, branches, and forks are excluded."""
+        for changes in [
+            {"head_sha": "b" * 40},
+            {"event": "pull_request"},
+            {"head_branch": "other"},
+            {"head_repository": {"full_name": "fork/bookclerk"}},
+        ]:
+            with self.subTest(changes=changes), patch.dict(self.run, changes):
+                self.assertEqual(self.runners(), list(desktop_packages.RUNNERS.values()))
+
+    def test_metadata_corpus_and_mutations(self) -> None:
+        """Replay GitHub's page shapes and mutate the bytes passed to both selectors."""
+        name = f"bookclerk-desktop-Linux-{self.sha}"
+        corpus = Path(__file__).with_name("desktop_packages_corpus")
+        rng = random.Random(20261201)
+        self.assertEqual(desktop_packages.trusted_runs((corpus / "runs.json").read_bytes(), self.sha, self.repo), {12})
+        self.assertTrue(desktop_packages.has_package((corpus / "artifact.json").read_bytes(), name, {12}))
+
+        def check(raw: bytes) -> None:
+            nonfinite: list[str] = []
+            try:
+                doc = json.loads(raw.decode("utf-8"), parse_constant=nonfinite.append) if len(raw) <= 4_194_304 else None
+            except (ValueError, RecursionError):
+                doc = None
+            if nonfinite:
+                doc = None
+            run_ids: set[int] = set()
+            match doc:
+                case {"workflow_runs": list(rows)} if len(rows) <= 100:
+                    for run in rows:
+                        match run:
+                            case {"event": "schedule" | "workflow_dispatch", "head_branch": "main",
+                                  "id": ident, "head_sha": sha, "head_repository": {"full_name": repo}}:
+                                if type(ident) is int and ident > 0 and sha == self.sha and repo == self.repo:
+                                    run_ids.add(ident)
+            self.assertEqual(desktop_packages.trusted_runs(raw, self.sha, self.repo), run_ids)
+
+            accepted = False
+            match doc:
+                case {"artifacts": list(rows)} if len(rows) <= 100:
+                    for row in rows:
+                        match row:
+                            case {"name": archive, "expired": False, "size_in_bytes": size,
+                                  "digest": str(digest), "workflow_run": {"id": ident}}:
+                                algo, _, value = digest.partition(":")
+                                if (archive == name and type(size) is int and size > 0
+                                    and type(ident) is int and ident in {1, 12} and algo == "sha256"
+                                    and len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)):
+                                    accepted = True
+            self.assertEqual(desktop_packages.has_package(raw, name, {1, 12}), accepted)
+
+        seeds = sorted(corpus.iterdir())
+        self.assertGreaterEqual(len(seeds), 6)
+        fragments = [b"", b"null", b"true", b"1", b'""', b'"main"', b"[]", b"{}", b"NaN", b"\xff"]
+        for seed in seeds:
+            with self.subTest(seed=seed.name):
+                raw = seed.read_bytes()
+                check(raw)
+                for _ in range(500):
+                    start = rng.randrange(len(raw) + 1)
+                    stop = min(len(raw), start + rng.randrange(12))
+                    check(raw[:start] + rng.choice(fragments) + raw[stop:])
+        for field, item in [("workflow_runs", self.run), ("artifacts", {**self.artifact, "name": name})]:
+            check(json.dumps({field: [item] * 101}).encode())
+            check(json.dumps({field: [item]}).encode().ljust(4_194_305))
 
 
 if __name__ == "__main__":

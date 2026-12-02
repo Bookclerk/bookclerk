@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GitBranchPlus, LogOut, Menu, Settings2, X } from "lucide-react";
 import { AddBranchDialog } from "@/components/AddBranchDialog";
@@ -6,6 +6,7 @@ import { AppNav, type AppNavProps } from "@/components/AppNav";
 import { BookclerkLogo } from "@/components/BookclerkLogo";
 import { NotificationBell } from "@/components/NotificationBell";
 import { usePreferences } from "@/components/usePreferences";
+import type { AppView } from "@/lib/api";
 import { navLinksForRole } from "@/lib/nav";
 import { Button } from "@/components/ui/button";
 import { pathForView } from "@/lib/routes";
@@ -61,6 +62,47 @@ export function AppTopBar({
 
   function closeMenu() {
     setMenuOpen(false);
+  }
+
+  /**
+   * One link of the phone menu.
+   *
+   * @param id - The view it opens.
+   * @param label - Its text.
+   * @param nested - True for a page reached from the link above it, which
+   *   is set in from the edge.
+   */
+  function menuLink(id: AppView, label: string, nested: boolean) {
+    return (
+      <a
+        href={pathForView(id)}
+        onClick={(e) => {
+          if (
+            e.defaultPrevented ||
+            e.button !== 0 ||
+            e.metaKey ||
+            e.ctrlKey ||
+            e.shiftKey ||
+            e.altKey
+          ) {
+            return;
+          }
+          e.preventDefault();
+          closeMenu();
+          nav.onNavigate(id);
+        }}
+        className={cn(
+          "rounded-md py-2.5 pr-3 text-sm transition-colors",
+          nested ? "pl-7" : "pl-3",
+          nav.view === id
+            ? "bg-teal/15 font-semibold text-ink"
+            : "text-ink/70 hover:bg-ink/5 hover:text-ink",
+        )}
+        aria-current={nav.view === id ? "page" : undefined}
+      >
+        {label}
+      </a>
+    );
   }
 
   return (
@@ -161,34 +203,10 @@ export function AppTopBar({
                 </div>
                 <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto p-3">
                   {links.map((link) => (
-                    <a
-                      key={link.id}
-                      href={pathForView(link.id)}
-                      onClick={(e) => {
-                        if (
-                          e.defaultPrevented ||
-                          e.button !== 0 ||
-                          e.metaKey ||
-                          e.ctrlKey ||
-                          e.shiftKey ||
-                          e.altKey
-                        ) {
-                          return;
-                        }
-                        e.preventDefault();
-                        closeMenu();
-                        nav.onNavigate(link.id);
-                      }}
-                      className={cn(
-                        "rounded-md px-3 py-2.5 text-sm transition-colors",
-                        nav.view === link.id
-                          ? "bg-teal/15 font-semibold text-ink"
-                          : "text-ink/70 hover:bg-ink/5 hover:text-ink",
-                      )}
-                      aria-current={nav.view === link.id ? "page" : undefined}
-                    >
-                      {link.label}
-                    </a>
+                    <Fragment key={link.id}>
+                      {menuLink(link.id, link.label, false)}
+                      {link.id === "discover" ? menuLink("taste", "My taste", true) : null}
+                    </Fragment>
                   ))}
                 </nav>
                 <div className="space-y-1 border-t border-ink/10 p-3">

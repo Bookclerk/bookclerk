@@ -2,6 +2,7 @@
 
 use chrono::{Duration, Utc};
 use sea_orm::{
+    sea_query::{Expr, Query},
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
     ColumnTrait, Condition, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
@@ -1312,6 +1313,22 @@ impl LibraryStore {
     pub async fn prune_terminal_jobs(&self, retention_days: u64) -> Result<u64> {
         let cutoff =
             (Utc::now() - Duration::days(i64::try_from(retention_days).unwrap_or(7))).to_rfc3339();
+        // A pinned fetch can stay on an offline node's queue beyond its
+        // parent's retention date. Keep its original budget and spent slots
+        // until every child is terminal. Missing or malformed legacy payloads
+        // contribute an empty string, so they cannot mask unrelated parents.
+        let active_fetch_parents = Query::select()
+            .expr(Expr::cust(
+                "CASE WHEN json_valid(payload) = 1 THEN \
+                 IFNULL(json_extract(payload, '$.storefront_allowance.fetch_id'), '') \
+                 ELSE '' END",
+            ))
+            .from(jobs::Entity)
+            .and_where(jobs::Column::Kind.eq(JobKind::DiscoverCandidates.as_str()))
+            .and_where(
+                jobs::Column::State.is_in([JobState::Pending.as_str(), JobState::Running.as_str()]),
+            )
+            .to_owned();
         let terminal_before = || {
             Condition::all()
                 .add(jobs::Column::State.is_in([
@@ -1320,6 +1337,7 @@ impl LibraryStore {
                     JobState::Cancelled.as_str(),
                 ]))
                 .add(jobs::Column::FinishedAt.lte(cutoff.clone()))
+                .add(jobs::Column::Id.not_in_subquery(active_fetch_parents.clone()))
         };
         let probe = jobs::Entity::find().filter(terminal_before());
         let res = self

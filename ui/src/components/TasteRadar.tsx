@@ -1,18 +1,19 @@
 import { useEffect, useId, useState } from "react";
 import { fetchTasteRadar, type TasteRadarAxis, type TasteRadarQuery } from "@/lib/api";
+import { labelLines } from "@/lib/tasteLabel";
 import { cn } from "@/lib/utils";
 
 /** How long the book's details must hold still before the radar is asked for. */
 const SETTLE_MS = 300;
 
 /** Width of the chart's drawing area, in SVG units: room for a label on each side. */
-const WIDTH = 340;
+const WIDTH = 380;
 
 /** Height of the chart's drawing area, in SVG units. */
 const HEIGHT = 236;
 
-/** Most characters of an axis's name a label shows. */
-const LABEL_CHARS = 15;
+/** Height of one line of a label, in SVG units. */
+const LABEL_LINE_HEIGHT = 12;
 
 /** Distance from the centre to a score of 1. */
 const RADIUS = 78;
@@ -151,7 +152,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
     <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-        className="h-auto w-full max-w-80 shrink-0"
+        className="h-auto w-full max-w-[22.5rem] shrink-0"
         role="group"
         aria-label="How close this book is to each part of your taste"
       >
@@ -198,6 +199,9 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
           const [labelX, labelY] = point(i * step, LABEL_RADIUS);
           const anchor =
             Math.abs(labelX - WIDTH / 2) < 1 ? "middle" : labelX > WIDTH / 2 ? "start" : "end";
+          const lines = labelLines(axis.name);
+          // Two lines sit around the label's point, not under it.
+          const firstLineY = labelY - ((lines.length - 1) * LABEL_LINE_HEIGHT) / 2;
           // The wedge reaches half a step to each side of its axis and out to
           // the chart's edge, so the whole slice answers a pointer.
           const [left, tip, right] = [i - 1, i, i + 1].map((at) => point(at * step, RADIUS));
@@ -258,7 +262,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
               ) : null}
               <text
                 x={labelX}
-                y={labelY}
+                y={firstLineY}
                 textAnchor={anchor}
                 dominantBaseline="middle"
                 className={cn(
@@ -266,9 +270,12 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
                   active ? "fill-ink font-semibold" : "fill-ink/70 font-medium",
                 )}
               >
-                {axis.name.length > LABEL_CHARS
-                  ? `${axis.name.slice(0, LABEL_CHARS - 1)}…`
-                  : axis.name}
+                {lines.map((line, at) => (
+                  <tspan key={at} x={labelX} dy={at === 0 ? 0 : LABEL_LINE_HEIGHT}>
+                    {/* The space keeps the label's text the name as it is read. */}
+                    {at + 1 < lines.length ? `${line} ` : line}
+                  </tspan>
+                ))}
               </text>
             </g>
           );
@@ -321,6 +328,26 @@ function Legend() {
   );
 }
 
+/** What the bar and the mark on a row of {@link TasteAxisRows} stand for. */
+function RowsLegend() {
+  return (
+    <ul className="space-y-0.5 text-xs text-ink/70">
+      <li className="flex items-center gap-2">
+        <svg width="18" height="8" aria-hidden="true">
+          <rect x="1" y="2" width="16" height="4" rx="2" className="fill-teal" />
+        </svg>
+        How well this book fits each part
+      </li>
+      <li className="flex items-center gap-2">
+        <svg width="18" height="10" aria-hidden="true">
+          <rect x="8" y="0" width="2" height="10" rx="1" className="fill-ink/50" />
+        </svg>
+        How much each part weighs in your taste
+      </li>
+    </ul>
+  );
+}
+
 /** What is said of one axis: its name, how close the book is, and the nearest of the person's own. */
 function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
   return (
@@ -363,27 +390,30 @@ export interface TasteAxisRowsProps {
  */
 export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
   return (
-    <ul className="grid gap-2 sm:grid-cols-2">
-      {axes.map((axis) => (
-        <li
-          key={axis.id}
-          aria-label={spoken(axis)}
-          className="min-w-0 rounded-md bg-card-mid px-3 py-2 ring-1 ring-ink/5"
-        >
-          <AxisSummary axis={axis} />
-          <div className="relative mt-2 h-1.5 rounded-full bg-ink/10" aria-hidden="true">
-            <div
-              className="h-full rounded-full bg-teal"
-              style={{ width: `${Math.round(clamp(axis.score) * 100)}%` }}
-            />
-            <div
-              className="absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-ink/50"
-              style={{ left: `${Math.round(clamp(axis.strength) * 100)}%` }}
-            />
-          </div>
-        </li>
-      ))}
-    </ul>
+    <div className="space-y-2">
+      <ul className="grid gap-2 sm:grid-cols-2">
+        {axes.map((axis) => (
+          <li
+            key={axis.id}
+            aria-label={spoken(axis)}
+            className="min-w-0 rounded-md bg-card-mid px-3 py-2 ring-1 ring-ink/5"
+          >
+            <AxisSummary axis={axis} />
+            <div className="relative mt-2 h-1.5 rounded-full bg-ink/10" aria-hidden="true">
+              <div
+                className="h-full rounded-full bg-teal"
+                style={{ width: `${Math.round(clamp(axis.score) * 100)}%` }}
+              />
+              <div
+                className="absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-ink/50"
+                style={{ left: `${Math.round(clamp(axis.strength) * 100)}%` }}
+              />
+            </div>
+          </li>
+        ))}
+      </ul>
+      <RowsLegend />
+    </div>
   );
 }
 

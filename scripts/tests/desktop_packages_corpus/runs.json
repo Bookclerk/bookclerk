@@ -1,0 +1,12 @@
+{
+  "workflow_runs": [
+    {
+      "id": 12,
+      "event": "schedule",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_branch": "main",
+      "head_repository": { "full_name": "Bookclerk/bookclerk" },
+      "conclusion": "failure"
+    }
+  ]
+}

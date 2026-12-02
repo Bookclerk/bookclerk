@@ -14,6 +14,7 @@
 //! stores that store's rows and queues the ranking a moment later, so the
 //! fetches finishing together rank once.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bookclerk_library::{DiscoverSubject, EnqueueJobSpec, JobKind, JobPayload, JobTrigger};
@@ -206,6 +207,7 @@ async fn enqueue_pinned_candidates(
     subject: &DiscoverSubject,
     instance_id: &str,
     trigger: JobTrigger,
+    allowance: bookclerk_library::StorefrontAllowance,
 ) -> anyhow::Result<AdmitJob> {
     let (max_pending, max_attempts) = queue_limits(state).await;
     admit(
@@ -216,6 +218,7 @@ async fn enqueue_pinned_candidates(
                 trigger,
                 subject: Some(subject.key()),
                 plugin_instance_id: Some(instance_id.to_string()),
+                storefront_allowance: Some(allowance),
                 ..JobPayload::default()
             },
             priority: 0,
@@ -307,7 +310,7 @@ pub async fn run_discover_candidates(
     } else {
         None
     };
-    run_subject_candidates(state, &library, &subject, payload, opts, deployed).await
+    run_subject_candidates(state, &library, &subject, payload, opts, deployed, ctx).await
 }
 
 /// The subject's own `discover_candidates` fetch: asks this node's stores,
@@ -329,8 +332,9 @@ async fn run_subject_candidates(
     library: &bookclerk_library::LibraryStore,
     subject: &DiscoverSubject,
     payload: &JobPayload,
-    mut opts: bookclerk_discover::RecommendOptions,
+    opts: bookclerk_discover::RecommendOptions,
     deployed: Option<Vec<DeployedStorefront>>,
+    ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
     let local = state.sources.read().await.clone();
     // Storefront instances no local source serves get fetches of their own.
@@ -344,16 +348,48 @@ async fn run_subject_candidates(
         .flatten()
         .filter(|store| !local_instances.contains(&store.instance_id))
         .collect();
-    // This node's stores get their share of the call budget; each remote
-    // store gets its own in its pinned fetch.
-    let local_stores = local.all().len();
-    opts.storefront_max_remote_calls = budget_share(
-        opts.storefront_max_remote_calls,
-        local_stores,
-        local_stores + remote.len(),
-    );
+    // All claims of this subject fetch use the plan frozen by its first claim.
+    let allowance = if let Some(checkpoint) = ctx.and_then(|ctx| ctx.checkpoint.as_ref()) {
+        anyhow::ensure!(
+            checkpoint.schema_version == 1,
+            "unknown storefront budget checkpoint"
+        );
+        serde_json::from_str::<BTreeMap<String, usize>>(&checkpoint.json)?
+    } else {
+        let mut stores: BTreeSet<String> = remote.iter().map(|s| s.instance_id.clone()).collect();
+        for source in local.all() {
+            stores.insert(
+                source
+                    .plugin_instance_id()
+                    .unwrap_or_else(|| source.plugin_key())
+                    .to_string(),
+            );
+        }
+        let plan = allocate_calls(opts.storefront_max_remote_calls, stores);
+        if let Some(ctx) = ctx {
+            let checkpoint = bookclerk_plugin_abi::JobCheckpoint {
+                schema_version: 1,
+                json: serde_json::to_string(&plan)?,
+            };
+            anyhow::ensure!(
+                library
+                    .checkpoint_running_job(&ctx.fence, &checkpoint)
+                    .await?,
+                "storefront fetch lost its fence before allocation"
+            );
+        }
+        plan
+    };
+    let fetch_id = ctx.map(|ctx| ctx.fence.job_id.as_str());
     let report = if opts.fetch_storefront_candidates {
-        bookclerk_discover::fetch_subject_candidates(library, &local, subject, &opts).await?
+        bookclerk_discover::fetch_allocated_subject_candidates(
+            library,
+            &local,
+            subject,
+            &opts,
+            Some((fetch_id, &allowance)),
+        )
+        .await?
     } else {
         // Nothing to fetch, but the fetch counts as done for the day, and
         // the event that queued it still refreshes the stored taste.
@@ -369,15 +405,28 @@ async fn run_subject_candidates(
     // fold into their pending rows.
     let mut unqueued = 0usize;
     for store in &remote {
-        match enqueue_pinned_candidates(state, subject, &store.instance_id, payload.trigger).await {
+        let Some(&calls) = allowance.get(&store.instance_id) else {
+            continue;
+        };
+        let assigned = bookclerk_library::StorefrontAllowance {
+            fetch_id: fetch_id.unwrap_or_default().to_string(),
+            calls,
+        };
+        match enqueue_pinned_candidates(
+            state,
+            subject,
+            &store.instance_id,
+            payload.trigger,
+            assigned,
+        )
+        .await
+        {
             Ok(AdmitJob::Created(_) | AdmitJob::Duplicate(_)) => {}
             Ok(AdmitJob::QueueFull) => unqueued = unqueued.saturating_add(1),
-            Err(err) => tracing::warn!(
-                subject = %subject.key(),
-                instance = %store.instance_id,
-                error = %err,
-                "could not queue a discover fetch for a storefront on another node"
-            ),
+            Err(err) => {
+                unqueued = unqueued.saturating_add(1);
+                tracing::warn!(subject = %subject.key(), instance = %store.instance_id, error = %err, "could not queue a discover fetch");
+            }
         }
     }
     let dropped = match &deployed {
@@ -425,21 +474,18 @@ async fn run_subject_candidates(
     ))
 }
 
-/// `share` of `of` stores' part of a `total` call budget, rounded down but
-/// at least one call for a non-empty share (the whole budget when `of` is
-/// zero).
-fn budget_share(total: usize, share: usize, of: usize) -> usize {
-    if of == 0 || share >= of {
-        return total;
-    }
-    if share == 0 {
-        return 0;
-    }
-    total
-        .saturating_mul(share)
-        .checked_div(of)
-        .unwrap_or(total)
-        .max(1)
+/// Splits the cap over stable store ids. Only stores with positive allowances
+/// enter the durable plan; the remaining stores keep their saved candidates.
+fn allocate_calls(total: usize, stores: BTreeSet<String>) -> BTreeMap<String, usize> {
+    let count = stores.len().max(1);
+    stores
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, id)| {
+            let calls = total / count + usize::from(index < total % count);
+            (calls > 0).then_some((id, calls))
+        })
+        .collect()
 }
 
 /// Runs a `discover_candidates` job pinned to one storefront instance:
@@ -455,7 +501,7 @@ async fn run_pinned_candidates(
     subject: &DiscoverSubject,
     instance: &str,
     payload: &JobPayload,
-    mut opts: bookclerk_discover::RecommendOptions,
+    opts: bookclerk_discover::RecommendOptions,
 ) -> anyhow::Result<String> {
     if !opts.fetch_storefront_candidates {
         return Ok(format!(
@@ -478,14 +524,25 @@ async fn run_pinned_candidates(
             subject.key()
         ));
     };
-    let stores = deployed_storefronts(state, library)
-        .await
-        .map_or(1, |deployed| deployed.len().max(1));
-    opts.storefront_max_remote_calls = budget_share(opts.storefront_max_remote_calls, 1, stores);
+    let Some(assigned) = &payload.storefront_allowance else {
+        // A pinned row queued by an earlier binary has no allotment. It
+        // keeps existing candidates until the next apportioned fetch.
+        return Ok(format!(
+            "subject={} instance={instance} no allotted calls",
+            subject.key()
+        ));
+    };
     let mut one = bookclerk_source::SourceRegistry::new();
     one.register(source);
-    let report =
-        bookclerk_discover::fetch_subject_candidates(library, &one, subject, &opts).await?;
+    let plan = BTreeMap::from([(instance.to_string(), assigned.calls)]);
+    let report = bookclerk_discover::fetch_allocated_subject_candidates(
+        library,
+        &one,
+        subject,
+        &opts,
+        Some((Some(assigned.fetch_id.as_str()), &plan)),
+    )
+    .await?;
     if forget_if_removed(library, subject).await? {
         return Ok(format!("subject={} removed", subject.key()));
     }
@@ -1057,17 +1114,19 @@ mod tests {
 
     #[test]
     fn the_call_budget_is_split_by_store_count() {
-        // No remote stores: the whole budget stays here.
-        assert_eq!(budget_share(40, 3, 3), 40);
-        assert_eq!(budget_share(40, 0, 0), 40);
-        // Two local stores of four get half.
-        assert_eq!(budget_share(40, 2, 4), 20);
-        // One store of three rounds down.
-        assert_eq!(budget_share(40, 1, 3), 13);
-        // A share never starves a store it covers.
-        assert_eq!(budget_share(2, 1, 5), 1);
-        // No stores here, no calls here.
-        assert_eq!(budget_share(40, 0, 4), 0);
+        let stores: BTreeSet<String> = ["e", "d", "c", "b", "a"].map(String::from).into();
+        assert!(allocate_calls(0, stores.clone()).is_empty());
+        assert_eq!(
+            allocate_calls(2, stores.clone()),
+            BTreeMap::from([(String::from("a"), 1), (String::from("b"), 1)])
+        );
+        assert_eq!(
+            allocate_calls(13, stores)
+                .values()
+                .copied()
+                .collect::<Vec<_>>(),
+            [3, 3, 3, 2, 2]
+        );
     }
 
     /// Stores `product` as `plugin_key`'s one candidate for `subject`.
@@ -1373,10 +1432,41 @@ mod tests {
             subject: Some(subject.key()),
             ..JobPayload::default()
         };
-        let summary =
-            run_subject_candidates(&state, &library, &subject, &payload, opts, Some(deployed))
+        let AdmitJob::Created(fetch_id) =
+            enqueue_discover_candidates(&state, &subject, JobTrigger::Api, Duration::ZERO)
                 .await
-                .unwrap();
+                .unwrap()
+        else {
+            panic!("expected new subject job");
+        };
+        let job = library
+            .claim_job_by_id(&fetch_id, 0, "fetcher", 300)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut ctx = JobExecCtx {
+            fence: job.fence().unwrap(),
+            cancel: std::sync::Arc::default(),
+            attempt_count: job.attempt_count,
+            dedup_key: job.dedup_key,
+            lease_expires_at: job.lease_expires_at,
+            checkpoint: None,
+            invocation_sequence: 1,
+            host: None,
+            host_bindings: None,
+        };
+        opts.storefront_max_remote_calls = 2;
+        let summary = run_subject_candidates(
+            &state,
+            &library,
+            &subject,
+            &payload,
+            opts,
+            Some(deployed),
+            Some(&ctx),
+        )
+        .await
+        .unwrap();
         assert!(summary.contains("remote_stores=1"), "{summary}");
         assert!(summary.contains("dropped_stores=1"), "{summary}");
         assert!(library
@@ -1384,15 +1474,26 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
-        let pinned: Vec<Option<String>> = library
+        let parent = library.get_job(&fetch_id).await.unwrap().unwrap();
+        ctx.checkpoint = parent.payload.checkpoint;
+        let saved: BTreeMap<String, usize> =
+            serde_json::from_str(&ctx.checkpoint.as_ref().unwrap().json).unwrap();
+        assert_eq!(saved, BTreeMap::from([(instance.id.to_string(), 2)]));
+        let pinned: Vec<_> = library
             .list_jobs(100)
             .await
             .unwrap()
             .into_iter()
-            .filter(|job| job.kind == JobKind::DiscoverCandidates)
-            .map(|job| job.payload.plugin_instance_id)
+            .filter(|job| {
+                job.kind == JobKind::DiscoverCandidates
+                    && job.payload.plugin_instance_id.as_deref() == Some(instance.id.as_str())
+            })
             .collect();
-        assert_eq!(pinned, vec![Some(instance.id.to_string())]);
+        assert_eq!(pinned.len(), 1);
+        let pinned_payload = &pinned[0].payload;
+        let allowance = pinned_payload.storefront_allowance.as_ref().unwrap();
+        assert_eq!(allowance.fetch_id, fetch_id);
+        assert_eq!(allowance.calls, 2);
         assert!(queued(&library)
             .await
             .contains(&(JobKind::DiscoverFeed, subject.key())));
@@ -1409,19 +1510,24 @@ mod tests {
         let max_pending = std::mem::replace(&mut state.config.write().await.jobs.max_pending, 0);
         let mut full = discover_options(&state.config.read().await.clone(), None);
         full.fetch_storefront_candidates = true;
+        // A retry keeps its previously admitted allocation despite a new cap.
+        full.storefront_max_remote_calls = 0;
         let again = deployed_instances_of(&library, &keys).await.unwrap();
-        let err = run_subject_candidates(&state, &library, &subject, &payload, full, Some(again))
-            .await
-            .unwrap_err();
+        let err = run_subject_candidates(
+            &state,
+            &library,
+            &subject,
+            &payload,
+            full,
+            Some(again),
+            Some(&ctx),
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("job queue is full"), "{err}");
         state.config.write().await.jobs.max_pending = max_pending;
 
         // The pinned fetch, run on a node without that store, asks nothing.
-        let pinned_payload = JobPayload {
-            subject: Some(subject.key()),
-            plugin_instance_id: Some(instance.id.to_string()),
-            ..JobPayload::default()
-        };
         let mut on = discover_options(&state.config.read().await.clone(), None);
         on.fetch_storefront_candidates = true;
         let summary = run_pinned_candidates(
@@ -1429,7 +1535,7 @@ mod tests {
             &library,
             &subject,
             instance.id.as_str(),
-            &pinned_payload,
+            pinned_payload,
             on.clone(),
         )
         .await
@@ -1442,7 +1548,7 @@ mod tests {
             &library,
             &subject,
             instance.id.as_str(),
-            &pinned_payload,
+            pinned_payload,
             off,
         )
         .await
@@ -1463,7 +1569,7 @@ mod tests {
             &library,
             &subject,
             instance.id.as_str(),
-            &pinned_payload,
+            pinned_payload,
             on,
         )
         .await

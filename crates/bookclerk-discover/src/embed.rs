@@ -696,15 +696,9 @@ pub async fn embed_dirty_works_from(
 ) -> Result<EmbedPass> {
     let space = embedder.space().clone();
     let dims = stored_dims(embedder)?;
-    library.prune_orphan_work_vectors().await?;
-    // A work only a wish names carries no genres or description of its
-    // own: it is embedded with what the wish knows.
-    let wished: HashMap<String, WishText> = library
-        .list_global_request_queue()
-        .await?
-        .iter()
-        .map(|entry| (entry.work_id.clone(), WishText::of(entry)))
-        .collect();
+    if resume.is_none() {
+        library.prune_orphan_work_vectors().await?;
+    }
     let mut written = 0usize;
     let mut after: Option<String> = resume.map(str::to_owned);
     let mut pages = 0usize;
@@ -725,6 +719,14 @@ pub async fn embed_dirty_works_from(
         };
         after = Some(last.id.clone());
         let ids: Vec<String> = works.iter().map(|work| work.id.clone()).collect();
+        // Include what an open wish knows about these works without loading
+        // wishes for other pages every time the job resumes.
+        let wished: HashMap<String, WishText> = library
+            .request_queue_for_works(&ids)
+            .await?
+            .iter()
+            .map(|entry| (entry.work_id.clone(), WishText::of(entry)))
+            .collect();
         let stored = library
             .vector_text_hashes(VECTOR_KIND_WORK, &space, &ids)
             .await?;
@@ -1219,6 +1221,18 @@ mod tests {
             .into_iter()
             .find(|entry| entry.work_id == wish.work_id)
             .unwrap();
+        let selected = store
+            .request_queue_for_works(&[wish.work_id.clone(), wish.work_id.clone()])
+            .await
+            .unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].wish_count, entry.wish_count);
+        assert_eq!(WishText::of(&selected[0]), WishText::of(&entry));
+        assert!(store
+            .request_queue_for_works(&["unrelated-work".into()])
+            .await
+            .unwrap()
+            .is_empty());
         let text = text_for_wished_work(&work, Some(&WishText::of(&entry)));
         assert!(
             text.ends_with("History\nThe Normandy landings.\u{1e}History"),
@@ -1484,6 +1498,33 @@ mod tests {
         }
         assert_eq!(passes, 3);
         assert_eq!(embedder.calls, [page, page, 5]);
+    }
+
+    #[tokio::test]
+    async fn a_clean_prefix_consuming_the_slice_still_reaches_the_dirty_tail() {
+        let page = usize::try_from(EMBED_PAGE_WORKS).unwrap();
+        let store = library_of(page + 3).await;
+        let mut model = FakeModel::new("@embedder/m", "r1");
+        let first = embed_dirty_works(&store, &mut model, Some(Instant::now()))
+            .await
+            .unwrap();
+        assert_eq!(first.written, page);
+        let clean = embed_dirty_works(&store, &mut model, Some(Instant::now()))
+            .await
+            .unwrap();
+        assert_eq!(clean.written, 0);
+        assert!(!clean.finished);
+        assert_eq!(clean.resume, first.resume);
+        let tail = embed_dirty_works_from(
+            &store,
+            &mut model,
+            Some(Instant::now()),
+            clean.resume.as_deref(),
+        )
+        .await
+        .unwrap();
+        assert!(tail.finished);
+        assert_eq!(tail.written, 3);
     }
 
     #[tokio::test]

@@ -1056,58 +1056,78 @@ pub(crate) async fn search_page(
         },
         None => 0,
     };
-    let window = match mode {
+    let search_error = |err| match err {
+        SearchError::Query(message) => bad_request(format!("invalid search query: {message}")),
+        SearchError::NotReady => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorMessage::new(
+                "the search index is being built; try again shortly",
+            )),
+        ),
+        other => {
+            tracing::warn!(error = %other, "GET /api/library/works: search failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the search index could not be read")),
+            )
+        }
+    };
+    /// A fixed generation of candidates, read in batches only as filters require.
+    enum Candidates {
+        /// Stored document addresses from this generation of the keyword index.
+        Words(bookclerk_search::WorkMatchWindow),
+        /// Cached semantic ranking for this generation of the vector matrix.
+        Meaning(Arc<Vec<String>>),
+    }
+    let (candidates, total) = match mode {
         SearchModeParam::Words => {
             let dir = state.config.read().await.paths().search_index_dir.clone();
-            WorkSearchIndex::open_and_match_ids(dir, q.into(), start, SEARCH_SCAN_BUDGET)
+            let window = WorkSearchIndex::cached_window(dir, q.into(), start, SEARCH_SCAN_BUDGET)
                 .await
-                .map_err(|err| match err {
-                    SearchError::Query(message) => {
-                        bad_request(format!("invalid search query: {message}"))
-                    }
-                    SearchError::NotReady => (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(ErrorMessage::new(
-                            "the search index is being built; try again shortly",
-                        )),
-                    ),
-                    other => {
-                        tracing::warn!(error = %other, "GET /api/library/works: search failed");
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(ErrorMessage::new("the search index could not be read")),
-                        )
-                    }
-                })?
+                .map_err(search_error)?;
+            let total = window.total;
+            (Candidates::Words(window), total)
         }
         SearchModeParam::Meaning => {
             let matches = crate::library_meaning::matches(state, library, q).await?;
-            bookclerk_search::WorkMatches {
-                total: matches.len(),
-                ids: matches
-                    .into_iter()
-                    .skip(start)
-                    .take(SEARCH_SCAN_BUDGET)
-                    .collect(),
-            }
+            let total = matches.len();
+            (Candidates::Meaning(matches), total)
         }
     };
-    let library = library.clone();
-    let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX);
-    let (rows, used) = fill_search_page(
-        &window.ids,
-        limit,
-        SEARCH_CHUNK.max(limit),
-        |row: &LibraryWorkRow| row.work_id.as_str(),
-        |chunk| {
-            let library = library.clone();
-            async move { library.library_works_by_ids(&chunk, filters).await }
-        },
-    )
-    .await
-    .map_err(|err| read_failed("GET /api/library/works", &err))?;
-    let at = start.saturating_add(used);
-    let next = (at < window.total).then(|| {
+    let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX).max(1);
+    let budget = SEARCH_SCAN_BUDGET.min(total.saturating_sub(start));
+    let mut consumed = 0;
+    let mut size = limit.min(budget);
+    let mut rows = Vec::new();
+    while rows.len() < limit && consumed < budget {
+        let take = size.min(budget - consumed);
+        let ids = match &candidates {
+            Candidates::Words(window) => window.ids(consumed, take).await.map_err(search_error)?,
+            Candidates::Meaning(matches) => matches
+                .iter()
+                .skip(start + consumed)
+                .take(take)
+                .cloned()
+                .collect(),
+        };
+        if ids.is_empty() {
+            break;
+        }
+        let (found, used) = fill_search_page(
+            &ids,
+            limit - rows.len(),
+            ids.len(),
+            |row: &LibraryWorkRow| row.work_id.as_str(),
+            |chunk| async move { library.library_works_by_ids(&chunk, filters).await },
+        )
+        .await
+        .map_err(|err| read_failed("GET /api/library/works", &err))?;
+        consumed += used;
+        rows.extend(found);
+        size = size.saturating_mul(2).min(limit.max(SEARCH_CHUNK));
+    }
+    let at = start.saturating_add(consumed);
+    let next = (at < total).then(|| {
         SearchCursor {
             q: q.to_string(),
             filters: filter_key,

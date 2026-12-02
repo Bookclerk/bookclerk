@@ -1,0 +1,11 @@
+{
+  "artifacts": [
+    {
+      "name": "bookclerk-desktop-Linux-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expired": false,
+      "size_in_bytes": 240,
+      "digest": "sha256:ab0123456789cdefab0123456789cdefab0123456789cdefab0123456789cdef",
+      "workflow_run": { "id": 12 }
+    }
+  ]
+}

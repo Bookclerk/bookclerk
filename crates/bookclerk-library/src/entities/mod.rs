@@ -35,6 +35,7 @@ pub mod copy_grants;
 pub mod credits;
 pub mod destination_feeds;
 pub mod destination_objects;
+pub mod discover_call_slots;
 pub mod discover_candidates;
 pub mod discover_feed_parts;
 pub mod discover_feeds;
