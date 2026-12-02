@@ -704,15 +704,37 @@ pub(super) async fn copy_offer(
         }
     }
     // The offered files are staged on this install's disk before its own
-    // acquire copies them into scratch, which holds at most the jobs'
-    // scratch quota: a copy larger than that could never be taken, so it
-    // is refused before a byte is written and the host uploads instead.
+    // acquire copies them into scratch, one destination's copy at a time,
+    // which holds at most the jobs' scratch quota: a copy larger than that
+    // could never be taken, so it is refused before a byte is written and
+    // the host uploads instead.
     let quota = host.state.config.read().await.jobs.temp_quota_bytes;
-    let offered = files
-        .iter()
-        .try_fold(0u64, |total, file| total.checked_add(file.size));
-    if offered.is_none_or(|total| total > quota) {
+    if copy_sizes(files).is_none_or(|sizes| sizes.into_values().any(|size| size > quota)) {
         return Ok(error(id, "refused", "copy_too_large"));
+    }
+    // A copy of its own is offered only to another of this node's output
+    // destinations; the primary destination's copy names none.
+    if files.iter().any(|file| file.destination.is_some()) {
+        let deployed = match crate::node_api::uploads::owner_destinations(&host.state).await {
+            Ok(deployed) => deployed,
+            Err(err) => {
+                tracing::warn!(error = %err, "could not read this node's destinations for a copy offer");
+                return Ok(error(id, "unavailable", "destinations"));
+            }
+        };
+        let named_ok = |named: &str| {
+            deployed
+                .iter()
+                .skip(1)
+                .any(|destination| destination.id == named)
+        };
+        if files
+            .iter()
+            .filter_map(|file| file.destination.as_deref())
+            .any(|named| !named_ok(named))
+        {
+            return Ok(error(id, "refused", "unknown_destination"));
+        }
     }
     let granted = grant_copy_offer(
         library,
@@ -725,6 +747,20 @@ pub(super) async fn copy_offer(
     )
     .await?;
     Ok(granted_frame(library, host, id, job_id, fence, granted, "copy offer").await)
+}
+
+/// The total size of each copy an offer lists, by the destination it
+/// names (`None` for the primary destination's); `None` when a total
+/// overflows.
+fn copy_sizes(
+    files: &[bookclerk_node_proto::OfferedFile],
+) -> Option<std::collections::BTreeMap<Option<&str>, u64>> {
+    let mut sizes = std::collections::BTreeMap::new();
+    for file in files {
+        let total: &mut u64 = sizes.entry(file.destination.as_deref()).or_default();
+        *total = total.checked_add(file.size)?;
+    }
+    Some(sizes)
 }
 
 #[cfg(test)]

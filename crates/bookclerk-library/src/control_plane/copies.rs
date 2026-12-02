@@ -382,17 +382,7 @@ async fn files_of(
     BTreeMap<String, Vec<CopyPlanFile>>,
     BTreeMap<String, String>,
 )> {
-    let cap = u64::try_from(MAX_COPY_FILES)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(8);
-    let rows = read_paged(
-        store,
-        edition_files::Entity::find()
-            .filter(edition_files::Column::OwnerKind.eq("edition"))
-            .filter(edition_files::Column::OwnerId.eq(edition_id)),
-        Some(cap),
-    )
-    .await?;
+    let rows = edition_rows(store, edition_id).await?;
     let mut by_destination: BTreeMap<&str, Vec<&edition_files::Model>> = BTreeMap::new();
     for row in &rows {
         by_destination
@@ -413,45 +403,74 @@ async fn files_of(
         // Only the primary audio's own library copy is offered: another
         // copy (an MP3 at a lower bitrate, say) is not the library's copy
         // of the edition, even on a destination that holds nothing else.
-        let mut rows: Vec<&edition_files::Model> = rows
+        let rows: Vec<&edition_files::Model> = rows
             .into_iter()
             .filter(|row| match (copy_of(row), primary_copy) {
                 (Some(copy), Some(primary)) => copy == primary,
                 (None, _) | (_, None) => true,
             })
             .collect();
-        // Destinations may name files differently, so each has its own
-        // primary audio key: the acquisition's where this destination
-        // holds it, else the one row it recorded as the primary audio.
-        let Some(primary) = own_primary(&rows, primary) else {
+        let Some((listed, plan)) = list_copy(rows, primary) else {
             continue;
         };
-        let folder = folder_of(&primary);
-        rows.sort_by(|a, b| {
-            (a.storage_key != primary, &a.storage_key)
-                .cmp(&(b.storage_key != primary, &b.storage_key))
-        });
-        let listed: Vec<&edition_files::Model> = rows
-            .into_iter()
-            .filter(|row| plan_file(row, &primary, folder).is_some())
-            .collect();
-        if listed.len() > MAX_COPY_FILES
-            || listed.first().is_none_or(|row| row.storage_key != primary)
-        {
-            continue;
-        }
         digests.insert(destination.to_string(), digest_of(&listed));
-        files.insert(
-            destination.to_string(),
-            numbered(
-                listed
-                    .into_iter()
-                    .filter_map(|row| plan_file(row, &primary, folder))
-                    .collect(),
-            ),
-        );
+        files.insert(destination.to_string(), plan);
     }
     Ok((files, digests))
+}
+
+/// Every file row this library records for edition `edition_id`, up to a
+/// cap well past what a copy lists.
+async fn edition_rows(store: &LibraryStore, edition_id: &str) -> Result<Vec<edition_files::Model>> {
+    let cap = u64::try_from(MAX_COPY_FILES)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(8);
+    read_paged(
+        store,
+        edition_files::Entity::find()
+            .filter(edition_files::Column::OwnerKind.eq("edition"))
+            .filter(edition_files::Column::OwnerId.eq(edition_id)),
+        Some(cap),
+    )
+    .await
+}
+
+/// One destination's copy among its `rows` (already narrowed to the one
+/// copy), as a copy lists it: the primary audio first, its parts numbered
+/// in playing order, then the copy's other files in its folder.
+///
+/// # Returns
+///
+/// The listed rows (for the copy's digest) and their entries; `None` when
+/// the rows hold no one primary audio near `primary`
+/// ([`own_primary`]), or more files than a copy lists.
+fn list_copy<'a>(
+    mut rows: Vec<&'a edition_files::Model>,
+    primary: &str,
+) -> Option<(Vec<&'a edition_files::Model>, Vec<CopyPlanFile>)> {
+    // Destinations may name files differently, so each has its own
+    // primary audio key: the acquisition's where this destination holds
+    // it, else the one row it recorded as the primary audio.
+    let primary = own_primary(&rows, primary)?;
+    let folder = folder_of(&primary);
+    rows.sort_by(|a, b| {
+        (a.storage_key != primary, &a.storage_key).cmp(&(b.storage_key != primary, &b.storage_key))
+    });
+    let listed: Vec<&edition_files::Model> = rows
+        .into_iter()
+        .filter(|row| plan_file(row, &primary, folder).is_some())
+        .collect();
+    if listed.len() > MAX_COPY_FILES || listed.first().is_none_or(|row| row.storage_key != primary)
+    {
+        return None;
+    }
+    let plan = numbered(
+        listed
+            .iter()
+            .filter_map(|row| plan_file(row, &primary, folder))
+            .collect(),
+    );
+    Some((listed, plan))
 }
 
 /// Decides whether `holder` may take this library's copy of the edition
@@ -576,36 +595,86 @@ pub async fn stored_copy_files(
     primary: &str,
 ) -> Result<Option<Vec<StoredCopyFile>>> {
     let (mut destinations, _) = files_of(store, edition_id, primary).await?;
-    Ok(destinations.remove(destination).map(|files| {
-        files
-            .into_iter()
-            .map(|planned| {
-                let (bitrate_kbps, lossless, source_store) =
-                    planned.file.probe.map_or((None, false, None), |probe| {
-                        (probe.bitrate_kbps, probe.lossless, probe.source_store)
-                    });
-                StoredCopyFile {
-                    key: planned.key,
-                    name: planned.file.name,
-                    role: match planned.file.role {
-                        CopyRole::Audio => FileRole::Audio,
-                        CopyRole::Part => FileRole::Part,
-                        CopyRole::Chapter => FileRole::Chapter,
-                        CopyRole::Pdf => FileRole::Pdf,
-                        CopyRole::Cover => FileRole::Cover,
-                        CopyRole::Sidecar => FileRole::Sidecar,
-                        CopyRole::Transcript => FileRole::Transcript,
-                        CopyRole::Epub => FileRole::Epub,
-                    },
-                    track: planned.file.track,
-                    content_type: planned.file.content_type,
-                    bitrate_kbps,
-                    lossless,
-                    source_store,
-                }
-            })
-            .collect()
-    }))
+    Ok(destinations
+        .remove(destination)
+        .map(|files| files.into_iter().map(stored_file).collect()))
+}
+
+/// The files of this library's stored copy `copy` (one of the
+/// destination's `output.copies`) of `edition_id` on `destination`, in the
+/// order [`stored_copy_files`] lists the main copy's: the copy's primary
+/// audio first, its parts numbered in playing order, then the other files
+/// in the copy's folder.
+///
+/// A branch reads this from its scratch library to offer a destination's
+/// own copy in a format the main copy does not have, so the library makes
+/// that destination's files from it (`docs/adr/copy-sources.md`).
+///
+/// # Returns
+///
+/// `None` when `destination` holds no one primary audio of that copy.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub async fn stored_copy_files_in(
+    store: &LibraryStore,
+    edition_id: &str,
+    destination: &str,
+    copy: &bookclerk_config::OutputCopy,
+) -> Result<Option<Vec<StoredCopyFile>>> {
+    let rows = edition_rows(store, edition_id).await?;
+    let format = copy.format.as_str();
+    let quality = copy.quality.to_string();
+    let wanted = |row: &&edition_files::Model| {
+        row.destination == destination && copy_of(row) == Some((format, quality.as_str()))
+    };
+    // The copy's primary audio: the one audio row recorded for the copy.
+    let mut audio = rows
+        .iter()
+        .filter(wanted)
+        .filter(|row| FileRole::parse(&row.role) == FileRole::Audio);
+    let (Some(primary), None) = (audio.next(), audio.next()) else {
+        return Ok(None);
+    };
+    let primary = primary.storage_key.clone();
+    // The copy's own rows, and the files of no one copy (its PDF, say)
+    // that sit in its folder.
+    let rows: Vec<&edition_files::Model> = rows
+        .iter()
+        .filter(|row| {
+            row.destination == destination
+                && copy_of(row).is_none_or(|row_copy| row_copy == (format, quality.as_str()))
+        })
+        .collect();
+    Ok(list_copy(rows, &primary).map(|(_, plan)| plan.into_iter().map(stored_file).collect()))
+}
+
+/// A listed file of a stored copy, as [`stored_copy_files`] answers it.
+fn stored_file(planned: CopyPlanFile) -> StoredCopyFile {
+    let (bitrate_kbps, lossless, source_store) =
+        planned.file.probe.map_or((None, false, None), |probe| {
+            (probe.bitrate_kbps, probe.lossless, probe.source_store)
+        });
+    StoredCopyFile {
+        key: planned.key,
+        name: planned.file.name,
+        role: match planned.file.role {
+            CopyRole::Audio => FileRole::Audio,
+            CopyRole::Part => FileRole::Part,
+            CopyRole::Chapter => FileRole::Chapter,
+            CopyRole::Pdf => FileRole::Pdf,
+            CopyRole::Cover => FileRole::Cover,
+            CopyRole::Sidecar => FileRole::Sidecar,
+            CopyRole::Transcript => FileRole::Transcript,
+            CopyRole::Epub => FileRole::Epub,
+        },
+        track: planned.file.track,
+        content_type: planned.file.content_type,
+        bitrate_kbps,
+        lossless,
+        source_store,
+    }
 }
 
 /// One file of a node's stored copy ([`stored_copy_files`]).

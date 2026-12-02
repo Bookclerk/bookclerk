@@ -8,16 +8,18 @@
 //! | `POST /api/node/v1/uploads/{upload_id}/commit` | 202 `taking`, then 200 `committed`, or 409 `lost` / 422 `refused` |
 //!
 //! A branch acquiring a title for its library offers the files of the copy
-//! it made in the library's main format, each with what it is (its role and
-//! place in the playing order), its size and digest, instead of naming
-//! storage keys on the library. The files stream to the upload endpoint as
+//! it made for the library's primary destination, and of each other
+//! destination's own copy where the primary's would not make it
+//! faithfully, each file with what it is (its role and place in the playing
+//! order), its size and digest, instead of naming storage keys on the
+//! library. The files stream to the upload endpoint as
 //! an upload's do, resumably, but they are kept aside in a staging folder
 //! on the receiving node ([`staged_file`]) rather than written to the
 //! destinations.
 //!
 //! The commit takes them: the receiving node runs its own acquire of the
-//! title ([`crate::jobs::take_offered_copy`]), whose pipeline is handed the
-//! staged files as a library copy ([`StagedCopies`]) and converts, names,
+//! title ([`crate::jobs::take_offered_copy`]), whose pipeline is handed each
+//! copy's staged files as a library copy ([`StagedCopies`]) and converts, names,
 //! tags, writes and records them exactly as it would a store download. That
 //! acquire can outlast one request, so the first commit starts it and
 //! answers 202 `taking`; the branch commits again until the answer is
@@ -320,19 +322,14 @@ async fn take(
     offer: &[OfferedFile],
     files_dir: &Path,
 ) -> Take {
-    let copies = StagedCopies {
-        dir: staging_dir(files_dir, &session.upload_id),
-        files: offer.to_vec(),
-    };
-    let offered_pdf = offer.iter().any(|file| file.role == CopyRole::Pdf);
+    let copies = StagedCopies::of_offer(&staging_dir(files_dir, &session.upload_id), offer);
     if let Err(refusal) = crate::jobs::take_offered_copy(
         state,
         library,
         &session.upload_id,
         &session.holding_id,
         &session.job_id,
-        Arc::new(copies),
-        offered_pdf,
+        copies,
     )
     .await
     {
@@ -386,13 +383,49 @@ async fn take(
     }
 }
 
-/// The files a branch offered of one title, kept aside on this node, handed
-/// to the library's own acquire of that title as a library copy.
+/// The files of one copy a branch offered of a title, kept aside on this
+/// node, handed to the library's own acquire of that title as a library
+/// copy.
 pub(crate) struct StagedCopies {
     /// The offer's staging folder ([`staging_dir`]).
     dir: PathBuf,
-    /// What each staged file is, in upload order.
-    files: Vec<OfferedFile>,
+    /// What each of this copy's files is, in upload order, with its index
+    /// in the offer, which names its staged file ([`staged_file`]).
+    files: Vec<IndexedFile>,
+}
+
+/// An offered file with its index in the offer, which names its staged
+/// file ([`staged_file`]).
+type IndexedFile = (usize, OfferedFile);
+
+impl StagedCopies {
+    /// Splits `offer`, staged in `dir`, into the copies it carries: the
+    /// primary destination's first (the files that name no destination),
+    /// then each destination's own, in the order its first file comes.
+    pub(crate) fn of_offer(dir: &Path, offer: &[OfferedFile]) -> Vec<crate::jobs::OfferedCopy> {
+        let mut groups: Vec<(Option<String>, Vec<IndexedFile>)> = vec![(None, Vec::new())];
+        for (index, file) in offer.iter().enumerate() {
+            let entry = (index, file.clone());
+            match groups
+                .iter_mut()
+                .find(|(destination, _)| *destination == file.destination)
+            {
+                Some((_, files)) => files.push(entry),
+                None => groups.push((file.destination.clone(), vec![entry])),
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(destination, files)| crate::jobs::OfferedCopy {
+                destination,
+                offered_pdf: files.iter().any(|(_, file)| file.role == CopyRole::Pdf),
+                copies: Arc::new(Self {
+                    dir: dir.to_path_buf(),
+                    files,
+                }),
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -416,20 +449,21 @@ impl LibraryCopies for StagedCopies {
             // own store, so it stands for that store's download; where the
             // audio came from stays on its probe.
             store: listing.store.to_string(),
-            probe: primary_probe(&self.files),
+            probe: primary_probe(self.files.iter().map(|(_, file)| file)),
             listed: self
                 .files
                 .iter()
-                .map(|file| listed(&file.as_copy_file()))
+                .map(|(_, file)| listed(&file.as_copy_file()))
                 .collect(),
+            staged: self.files.iter().map(|(index, _)| *index).collect(),
         }))
     }
 }
 
 /// What the offer says of its primary audio, as the pipeline compares
 /// copies.
-fn primary_probe(files: &[OfferedFile]) -> FileProbe {
-    let primary = files.iter().find(|file| file.role == CopyRole::Audio);
+fn primary_probe<'a>(mut files: impl Iterator<Item = &'a OfferedFile>) -> FileProbe {
+    let primary = files.find(|file| file.role == CopyRole::Audio);
     let probe = primary.and_then(|file| file.probe.as_ref());
     FileProbe {
         content_type: primary
@@ -449,8 +483,10 @@ struct StagedCopy {
     store: String,
     /// What the offer says of the primary audio.
     probe: FileProbe,
-    /// The offer's files as the pipeline lists them.
+    /// The copy's files as the pipeline lists them.
     listed: Vec<LibraryCopyFile>,
+    /// The offer index of each listed file, which names its staged file.
+    staged: Vec<usize>,
 }
 
 #[async_trait::async_trait]
@@ -468,10 +504,10 @@ impl LibraryCopy for StagedCopy {
     }
 
     async fn fetch_file(&self, index: usize, dest: &Path) -> Result<(), LibraryCopyError> {
-        if index >= self.listed.len() {
+        let Some(staged) = self.staged.get(index) else {
             return Err("no such offered file".into());
-        }
-        let from = self.dir.join(index.to_string());
+        };
+        let from = self.dir.join(staged.to_string());
         // Copied, never linked: the pipeline may rewrite its file in place
         // (tags, chapters), and a take started again after a restart must
         // find the staged file as the branch sent it.
@@ -505,6 +541,7 @@ mod tests {
                     source_store: Some("audible".into()),
                 }),
                 track: Some(1),
+                destination: None,
             },
             OfferedFile {
                 name: "Title.jpg".into(),
@@ -514,8 +551,20 @@ mod tests {
                 content_type: None,
                 probe: None,
                 track: None,
+                destination: None,
             },
         ]
+    }
+
+    /// The listing the staged copies are asked for in these tests.
+    fn listing() -> LibraryCopyListing<'static> {
+        LibraryCopyListing {
+            store: "audible",
+            plugin_key: "audible",
+            account_id: "a",
+            marketplace: "us",
+            product_id: "B0",
+        }
     }
 
     /// The staged copy lists the offer's files and serves each from its
@@ -532,20 +581,11 @@ mod tests {
         tokio::fs::write(staged_file(files_dir, "u-1", 1), b"jpg")
             .await
             .expect("write");
-        let copies = StagedCopies {
-            dir: staging,
-            files: offer(),
-        };
-        let copy = copies
-            .copy_of(LibraryCopyListing {
-                store: "audible",
-                plugin_key: "audible",
-                account_id: "a",
-                marketplace: "us",
-                product_id: "B0",
-            })
-            .await
-            .expect("a copy");
+        let copies = StagedCopies::of_offer(&staging, &offer());
+        assert_eq!(copies.len(), 1);
+        assert!(copies[0].destination.is_none());
+        assert!(!copies[0].offered_pdf);
+        let copy = copies[0].copies.copy_of(listing()).await.expect("a copy");
         assert_eq!(copy.source_store(), Some("audible"));
         assert_eq!(copy.probe().bitrate_kbps, Some(125));
         assert_eq!(copy.files().len(), 2);
@@ -560,5 +600,64 @@ mod tests {
         assert!(discard_staged(files_dir, "u-1").await);
         assert!(!staging_dir(files_dir, "u-1").exists());
         assert!(discard_staged(files_dir, "u-1").await);
+    }
+
+    /// An offer carrying a destination's own copy splits into the primary
+    /// copy and that destination's, each serving its own staged files.
+    #[tokio::test]
+    async fn an_offer_splits_into_each_destinations_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files_dir = dir.path();
+        let staging = staging_dir(files_dir, "u-2");
+        tokio::fs::create_dir_all(&staging).await.expect("mkdir");
+        for (index, body) in [&b"m4b"[..], b"jpg", b"mp3", b"pdf"].iter().enumerate() {
+            tokio::fs::write(staged_file(files_dir, "u-2", index), body)
+                .await
+                .expect("write");
+        }
+        let mut files = offer();
+        files.push(OfferedFile {
+            name: "Title.mp3".into(),
+            role: CopyRole::Audio,
+            size: 3,
+            sha256: "2".repeat(64),
+            content_type: Some("audio/mpeg".into()),
+            probe: Some(bookclerk_node_proto::UploadProbe {
+                bitrate_kbps: Some(64),
+                lossless: false,
+                source_store: Some("audible".into()),
+            }),
+            track: Some(1),
+            destination: Some("mp3-out".into()),
+        });
+        files.push(OfferedFile {
+            name: "Title.pdf".into(),
+            role: CopyRole::Pdf,
+            size: 3,
+            sha256: "3".repeat(64),
+            content_type: None,
+            probe: None,
+            track: None,
+            destination: Some("mp3-out".into()),
+        });
+        let copies = StagedCopies::of_offer(&staging, &files);
+        assert_eq!(copies.len(), 2);
+        assert!(copies[0].destination.is_none());
+        assert!(!copies[0].offered_pdf);
+        assert_eq!(copies[1].destination.as_deref(), Some("mp3-out"));
+        assert!(copies[1].offered_pdf);
+        let main = copies[0].copies.copy_of(listing()).await.expect("main");
+        assert_eq!(main.files().len(), 2);
+        assert_eq!(main.probe().bitrate_kbps, Some(125));
+        let own = copies[1].copies.copy_of(listing()).await.expect("own");
+        assert_eq!(own.files().len(), 2);
+        assert_eq!(own.probe().bitrate_kbps, Some(64));
+        assert_eq!(own.probe().content_type, "audio/mpeg");
+        let out = dir.path().join("out");
+        own.fetch_file(0, &out).await.expect("fetch");
+        assert_eq!(tokio::fs::read(&out).await.expect("read"), b"mp3");
+        own.fetch_file(1, &out).await.expect("fetch pdf");
+        assert_eq!(tokio::fs::read(&out).await.expect("read"), b"pdf");
+        assert!(own.fetch_file(2, &out).await.is_err());
     }
 }
