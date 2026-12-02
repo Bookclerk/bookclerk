@@ -399,6 +399,7 @@ async fn postgres_a_write_waiting_on_the_edition_sees_an_owner_created_meanwhile
 /// # Panics
 ///
 /// Panics when none does within the time, or a read fails.
+#[cfg(test)]
 async fn wait_for_a_lock_waiter(holder: &sea_orm::DatabaseTransaction) {
     use sea_orm::{ConnectionTrait as _, Statement};
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -486,5 +487,54 @@ async fn postgres_an_acquire_waiting_on_a_reset_announces_again() {
         acquired_events(&store, &a).await,
         2,
         "the acquire after the reset is announced"
+    );
+}
+
+/// An acquire state event published with a delay keeps it: the named
+/// operation stores the event's delivery time instead of making it
+/// deliverable at once (#821).
+#[tokio::test]
+async fn a_delayed_acquire_event_keeps_its_delivery_time() {
+    use crate::atomic_txn::AtomicTxnBackend as _;
+    let store = sqlite::store().await;
+    let (edition, a, _b) = two_holders(&store).await;
+    let title = title_of(&store, &a).await;
+    let mut event = super::acquire_status_event(
+        super::AcquireEventTitle::of_title(&title),
+        &edition,
+        AcquireStatus::Queued,
+        None,
+    )
+    .unwrap();
+    event.delay_seconds = 3600;
+    let id = event.id.clone();
+    let before = chrono::Utc::now();
+    let holding = crate::TitleHolding {
+        edition_id: edition.clone(),
+        holding_id: a.clone(),
+    };
+    assert!(
+        crate::in_process_atomic::InProcessSqliteAtomic::on(store.db().clone())
+            .set_acquire_status(
+                &holding,
+                AcquireStatus::Queued,
+                None,
+                None,
+                event,
+                crate::AcquireWriteGuard::Plain,
+            )
+            .await
+            .unwrap()
+    );
+    let row = domain_events::Entity::find_by_id(id)
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+    let due = chrono::DateTime::parse_from_rfc3339(&row.deliver_after).unwrap();
+    assert!(
+        due > before + chrono::Duration::minutes(59),
+        "{}",
+        row.deliver_after
     );
 }

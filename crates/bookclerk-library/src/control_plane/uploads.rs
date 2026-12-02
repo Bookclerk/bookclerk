@@ -55,7 +55,7 @@ use crate::models::{is_downloadable, AcquireStatus, JobRecord};
 use crate::models::{JobKind, JobState};
 use crate::store::acquire_state_sql::lock_edition_row;
 use crate::store::event_outbox::{
-    book_acquired_spec, prepare_publish_domain_event, repeated_acquire_guard, AcquireEventTitle,
+    book_acquired_spec, drop_repeated_acquire, prepare_publish_domain_event, AcquireEventTitle,
 };
 use crate::store::{AcquireTitle, EditionFile, FileOwner, FileProbe, FileRole, LibraryStore};
 
@@ -2655,8 +2655,9 @@ async fn commit_upload_checked(
             );
             let event = prepare_publish_domain_event(spec)?;
             // An upload that only repeats an acquire already announced
-            // publishes nothing, decided in the insert.
-            let (repeat_sql, repeat_binds) = repeated_acquire_guard(
+            // publishes nothing: the event is taken back after its insert.
+            let (repeat_sql, repeat_binds) = drop_repeated_acquire(
+                &event.id,
                 &event.ordering_key,
                 &event.account_id,
                 &event.source,
@@ -2681,7 +2682,6 @@ async fn commit_upload_checked(
                 text(&event.dedup_key),
             ];
             binds.extend(gate());
-            binds.extend(repeat_binds);
             statements.push(exec(
                 &format!(
                     "INSERT INTO domain_events (\
@@ -2693,10 +2693,11 @@ async fn commit_upload_checked(
                         SELECT 1 FROM domain_events \
                         WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
                           AND event_type = ? AND dedup_key = ?\
-                     ) AND {gate_sql}{repeat_sql}"
+                     ) AND {gate_sql}"
                 ),
                 binds,
             ));
+            statements.push(exec(&repeat_sql, repeat_binds));
         }
     }
     let job_index = finish.map(|finish| {

@@ -3128,7 +3128,8 @@ impl<'a> AcquireEventTitle<'a> {
 /// The spec's dedup key is new for every call
 /// (`book_acquired:{title id}:{edition id}:{stamp}`), so a title acquired again after a
 /// reset or a failure publishes again. A write that only repeats an acquire
-/// already announced is not inserted ([`repeated_acquire_guard`]).
+/// already announced is taken back in the same batch
+/// ([`drop_repeated_acquire`]).
 pub(crate) fn book_acquired_spec(
     title: AcquireEventTitle<'_>,
     storage_key: Option<&str>,
@@ -3175,30 +3176,33 @@ fn book_acquired_key_prefix(title_id: &str, edition_id: &str) -> String {
     format!("book_acquired:{title_id}:{edition_id}:")
 }
 
-/// The ` AND NOT EXISTS (…)` condition that keeps a `book_acquired`
-/// insert from announcing again an acquire already announced, with its
-/// binds, for the `book_acquired` of title `title_id` (its holding, which
-/// is also the event's ordering key) under `account_id` / `source` naming
-/// edition `edition_id`.
+/// The statement that takes back the `book_acquired` just inserted as
+/// `event_id` when it only announces again an acquire already announced,
+/// with its binds: the event of title `title_id` (its holding, which is
+/// also the event's ordering key) under `account_id` / `source` naming
+/// edition `edition_id`. It runs in the same batch, right after the
+/// insert, so nothing outside the batch ever sees the event it removes.
 ///
 /// A write is a repeat of an acquire already announced when the title has
-/// a `book_acquired` of this edition still in the outbox that no
+/// another `book_acquired` of this edition still in the outbox that no
 /// `edition_acquire_changed` of the edition (published through any of its
 /// holdings) is newer than: nothing reset, queued or failed the edition in
 /// between. An acquire of an edition the title never announced is new. A
-/// repeat inserts nothing, so a retried acquire is dropped while an
+/// repeat is removed, so a retried acquire announces nothing while an
 /// acquire after a reset publishes again.
 ///
-/// The condition is part of the insert, so it is decided against the
-/// outbox as the batch sees it after the edition row's lock
+/// The decision is part of the batch, after the edition row's lock
 /// ([`super::acquire_state_sql::lock_edition_row`]); a check made before
 /// the batch let two writers both publish, or a reset between the check
-/// and the write swallow the next acquire (#1407). Both reads are
-/// key-prefix range reads: the `book_acquired` one through the outbox's
-/// unique key (`queue_name, account_id, source, event_type, dedup_key`),
-/// the `edition_acquire_changed` one, which spans every holding's account
-/// and source, through `idx_domain_events_type_key`.
-pub(crate) fn repeated_acquire_guard(
+/// and the write swallow the next acquire (#1407). It is a statement of
+/// its own rather than a condition on the insert so the insert, which
+/// carries the event's payload, stays within one statement's payload
+/// limit. Both reads are key-prefix range reads: the `book_acquired` one
+/// through the outbox's unique key (`queue_name, account_id, source,
+/// event_type, dedup_key`), the `edition_acquire_changed` one, which spans
+/// every holding's account and source, through `idx_domain_events_type_key`.
+pub(crate) fn drop_repeated_acquire(
+    event_id: &str,
     title_id: &str,
     account_id: &str,
     source: &str,
@@ -3214,6 +3218,8 @@ pub(crate) fn repeated_acquire_guard(
         [DbValue::Text(prefix), DbValue::Text(end)]
     };
     let mut binds = vec![
+        DbValue::Text(event_id.to_owned()),
+        DbValue::Text(event_id.to_owned()),
         DbValue::Text(account_id.to_owned()),
         DbValue::Text(source.to_owned()),
         DbValue::Text(title_id.to_owned()),
@@ -3225,18 +3231,16 @@ pub(crate) fn repeated_acquire_guard(
         crate::EDITION_ACQUIRE_CHANGED
     )));
     (
-        " AND NOT EXISTS (SELECT 1 FROM domain_events announced \
-           WHERE announced.queue_name = 'core.events' \
-             AND announced.event_type = 'book_acquired' \
-             AND announced.account_id = ? AND announced.source = ? \
-             AND announced.ordering_key = ? \
-             AND announced.dedup_key >= ? AND announced.dedup_key < ? \
-             AND NOT EXISTS (SELECT 1 FROM domain_events changed \
-               WHERE changed.queue_name = 'core.events' AND changed.event_type = ? \
-                 AND changed.dedup_key >= ? AND changed.dedup_key < ? \
-                 AND (changed.created_at > announced.created_at \
-                   OR (changed.created_at = announced.created_at \
-                     AND changed.id > announced.id))))"
+        "DELETE FROM domain_events WHERE id = ? AND event_type = 'book_acquired' \
+           AND EXISTS (SELECT 1 FROM domain_events a WHERE a.id != ? \
+           AND a.queue_name = 'core.events' AND a.event_type = 'book_acquired' \
+           AND a.account_id = ? AND a.source = ? AND a.ordering_key = ? \
+           AND a.dedup_key >= ? AND a.dedup_key < ? \
+           AND NOT EXISTS (SELECT 1 FROM domain_events c \
+             WHERE c.queue_name = 'core.events' AND c.event_type = ? \
+             AND c.dedup_key >= ? AND c.dedup_key < ? \
+             AND (c.created_at > a.created_at \
+               OR (c.created_at = a.created_at AND c.id > a.id))))"
             .to_owned(),
         binds,
     )

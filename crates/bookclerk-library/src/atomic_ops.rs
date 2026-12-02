@@ -294,6 +294,10 @@ pub enum DbAtomicParams {
         /// FIFO key copied onto deliveries.
         #[serde(default)]
         ordering_key: String,
+        /// RFC 3339 earliest delivery time of the event (the spec's
+        /// delay); empty means now.
+        #[serde(default)]
+        deliver_after: String,
         /// Which edition state the write may replace; a plain write by
         /// default.
         #[serde(default)]
