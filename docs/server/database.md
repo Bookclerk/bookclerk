@@ -240,6 +240,10 @@ The guest is native-behind-workerd.
   `[database].plugin` (a canonical PluginKey, or an unambiguous kind
   token such as `postgres` or `pg`). The overlay isn't persisted as
   invented structural authority.
+- The grant is built only at spawn, so the host refuses to start a
+  first-party Postgres guest whose URL it can't read yet. The command
+  fails with "the configured PostgreSQL connection could not be read";
+  make the credential readable and run it again.
 - A second install that reuses `id = "postgres"` doesn't receive the
   operator URL when `[database].plugin` names the other PluginKey.
 - On Windows the guest uses the same sibling Deny plus the inherited
@@ -277,6 +281,23 @@ preview does not open the destination. On first use, the CLI installs and
 discovers the bundled adapters. It opens an existing SQLite source read-only.
 If the source file or its parent directory is missing, the preview fails
 without creating either one. Counts can change as writers run.
+
+A preview that can't count the source answers HTTP 400 with an `error`
+code and a `message` that says what to change. Adapter and engine
+details stay in the daemon log:
+
+| `error` | Meaning |
+| --- | --- |
+| `invalid_adapter` | `from` or `to` doesn't name a distinct, installed database adapter. |
+| `source_missing` | The source database doesn't exist. Check its path or connection settings. |
+| `source_unreadable` | The source exists but can't be opened read-only. |
+
+The preview never changes the source or its directory. A SQLite file in
+WAL mode whose `-wal` and `-shm` files are missing can't be opened
+read-only without creating them, so the preview refuses it. Stop every
+writer, let SQLite close the database cleanly (or switch it to
+`journal_mode=TRUNCATE`), then preview again. Bookclerk's own SQLite
+library uses TRUNCATE mode.
 
 ```sh
 bookclerk config database migrate --from sqlite --to postgres --dry-run

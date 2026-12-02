@@ -243,16 +243,18 @@ impl ExternalDatabase {
         // to open). First-party connect params stay in `connect_bindings`.
         let first_party_kind = crate::first_party_database_kind(plugin);
         let mut runtime_config = std::borrow::Cow::Borrowed(config);
-        let postgres_url = (first_party_kind == Some(DatabasePluginKind::Postgres)).then(|| {
+        let postgres_url = if first_party_kind == Some(DatabasePluginKind::Postgres) {
+            // The guest's network grant is built from this target at spawn and
+            // never rebuilt, so a guest staged without one could not reach the
+            // server its first open later resolves. Refuse it instead.
+            let url = postgres_target(config)?;
+            runtime_config.to_mut().connected_postgres_url = Some(url.clone());
             let pin = std::sync::OnceLock::new();
-            // A describe-only session can be staged without a credential. Its
-            // first real open must resolve and pin one before touching a target.
-            if let Ok(url) = postgres_target(config) {
-                runtime_config.to_mut().connected_postgres_url = Some(url.clone());
-                pin.get_or_init(|| url);
-            }
-            Arc::new(pin)
-        });
+            pin.get_or_init(|| url);
+            Some(Arc::new(pin))
+        } else {
+            None
+        };
         let config = runtime_config.as_ref();
         let table = crate::settings_table(config, plugin);
         let transitional = toml_to_json(&toml::Value::Table(table));
@@ -388,6 +390,38 @@ impl ExternalDatabase {
         self.connect_library_session(ctx).await
     }
 
+    /// Opens the migration-preview source, keeping the guest's error code.
+    ///
+    /// SQLite gets no library path it could create; other adapters connect
+    /// without migrating.
+    ///
+    /// # Errors
+    ///
+    /// Returns the guest's [`crate::PluginError`] (so `not_found` survives)
+    /// when the open is refused, or a message error when negotiation fails.
+    async fn open_preview_source(&self, config: &Config) -> crate::Result<DatabaseConnection> {
+        let ctx = if self.first_party_kind == Some(DatabasePluginKind::Sqlite) {
+            // Even an older guest that only knows the writable protocol gets
+            // no library path it could open with CREATE.
+            bookclerk_plugin_sdk::BindingValues::default()
+        } else {
+            connect_bindings(
+                self.connection_config(config)?.as_ref(),
+                self.first_party_kind,
+                &self.plugin_data_dir,
+                &self.session,
+                &self.settings_json,
+            )
+            .map_err(|err| crate::PluginError::message(err.to_string()))?
+        };
+        self.session.db_open(ctx).await?;
+        let (db, _) = self
+            .negotiate_library_session()
+            .await
+            .map_err(|err| crate::PluginError::message(err.to_string()))?;
+        Ok(db)
+    }
+
     /// Opens and negotiates a library connection with the supplied host bindings.
     ///
     /// # Errors
@@ -400,7 +434,19 @@ impl ExternalDatabase {
         ctx: bookclerk_plugin_sdk::BindingValues,
     ) -> Result<(DatabaseConnection, DbCapabilities), DbErr> {
         self.session.db_open(ctx).await.map_err(map_rpc_err)?;
+        self.negotiate_library_session().await
+    }
 
+    /// Negotiates capabilities and bootstrap on the session `db_open` opened,
+    /// then wraps it in the SeaORM proxy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when capabilities are below the host minimums or lack
+    /// schema migrations, or bootstrap fails with anything but `unsupported`.
+    async fn negotiate_library_session(
+        &self,
+    ) -> Result<(DatabaseConnection, DbCapabilities), DbErr> {
         let caps = self.session.db_capabilities().await.map_err(map_rpc_err)?;
         if !caps.meets_host_minimums() {
             return Err(DbErr::Custom(caps.capability_failure_reason()));
@@ -1752,6 +1798,97 @@ pub async fn open_library_store_for_plugin(
     open_library_store(&cfg, &registry).await
 }
 
+/// Why a backend-migration preview did not count the source.
+///
+/// Each variant is a category an operator can act on. [`Display`] is the
+/// full operator-facing text (it can carry adapter or engine detail, so the
+/// CLI prints it); [`Self::code`] and [`Self::public_message`] are the safe
+/// form for an HTTP response.
+///
+/// [`Display`]: std::fmt::Display
+#[derive(Debug, thiserror::Error)]
+pub enum MigrationPreviewError {
+    /// A copy was requested; no adapter can fence every writer through cutover.
+    #[error("{}", bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY)]
+    RequiresExclusivity,
+    /// The source or destination selection does not name a usable,
+    /// distinct database adapter.
+    #[error("{0}")]
+    InvalidAdapter(String),
+    /// The source database the adapter was pointed at does not exist.
+    #[error("the `{adapter}` source database does not exist: {detail}")]
+    SourceMissing {
+        /// Source adapter selection as the operator gave it.
+        adapter: String,
+        /// Adapter or engine detail; never part of an HTTP response.
+        detail: String,
+    },
+    /// The source exists but could not be opened read-only or counted.
+    #[error("the `{adapter}` source database could not be read: {detail}")]
+    SourceUnreadable {
+        /// Source adapter selection as the operator gave it.
+        adapter: String,
+        /// Adapter or engine detail; never part of an HTTP response.
+        detail: String,
+    },
+}
+
+impl MigrationPreviewError {
+    /// Stable machine slug for an HTTP error body.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::RequiresExclusivity => "migration_requires_exclusivity",
+            Self::InvalidAdapter(_) => "invalid_adapter",
+            Self::SourceMissing { .. } => "source_missing",
+            Self::SourceUnreadable { .. } => "source_unreadable",
+        }
+    }
+
+    /// Operator guidance without adapter, engine, or credential detail.
+    ///
+    /// The adapter selections echoed here are the operator's own input.
+    #[must_use]
+    pub fn public_message(&self) -> String {
+        match self {
+            Self::RequiresExclusivity => bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY.into(),
+            Self::InvalidAdapter(reason) => reason.clone(),
+            Self::SourceMissing { adapter, .. } => format!(
+                "The `{adapter}` source database does not exist. Check the source path or \
+                 connection settings; the preview never creates a source."
+            ),
+            Self::SourceUnreadable { adapter, .. } => format!(
+                "The `{adapter}` source database exists but could not be opened read-only. \
+                 The preview never changes the source, so a SQLite file in WAL mode whose \
+                 -wal and -shm files are missing, or a directory the adapter cannot read, \
+                 cannot be counted. Stop every writer, let SQLite close the database cleanly \
+                 (or switch it to journal_mode=TRUNCATE), then retry."
+            ),
+        }
+    }
+
+    /// Classifies a failure while starting, opening, or counting the source.
+    fn from_source(adapter: &str, err: &crate::PluginError) -> Self {
+        let detail = err.to_string();
+        let missing = match err {
+            crate::PluginError::NotFound(_) => true,
+            crate::PluginError::Abi { code, .. } => code == "not_found",
+            _ => false,
+        };
+        if missing {
+            Self::SourceMissing {
+                adapter: adapter.to_owned(),
+                detail,
+            }
+        } else {
+            Self::SourceUnreadable {
+                adapter: adapter.to_owned(),
+                detail,
+            }
+        }
+    }
+}
+
 /// Preview the source row counts without initializing a destination.
 ///
 /// A write requires a writer fence on both backends that survives through
@@ -1759,26 +1896,30 @@ pub async fn open_library_store_for_plugin(
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
+/// [`MigrationPreviewError::RequiresExclusivity`] for a copy,
+/// [`MigrationPreviewError::InvalidAdapter`] when either selection is not a
+/// distinct installed database adapter, and
+/// [`MigrationPreviewError::SourceMissing`] /
+/// [`MigrationPreviewError::SourceUnreadable`] when the source cannot be
+/// opened or counted.
 pub async fn migrate_database_plugin(
     config: &Config,
     from_plugin: &str,
     to_plugin: &str,
     opts: &bookclerk_library::BackendMigrateOptions,
-) -> bookclerk_library::Result<bookclerk_library::BackendMigrateSummary> {
+) -> std::result::Result<bookclerk_library::BackendMigrateSummary, MigrationPreviewError> {
     if from_plugin.eq_ignore_ascii_case(to_plugin) {
-        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
+        return Err(MigrationPreviewError::InvalidAdapter(format!(
             "source and destination database plugins are both `{from_plugin}`"
         )));
     }
     if !opts.dry_run {
-        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
-            bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY
-        )));
+        return Err(MigrationPreviewError::RequiresExclusivity);
     }
     crate::install_bundled_platform_plugins(&config.paths().files_dir).await;
-    let discovered = crate::discover_plugins(config)
-        .map_err(|err| bookclerk_library::LibraryError::Other(anyhow::anyhow!(err.to_string())))?;
+    let discovered = crate::discover_plugins(config).map_err(|err| {
+        MigrationPreviewError::InvalidAdapter(format!("could not list installed plugins: {err}"))
+    })?;
     let adapters = discovered
         .into_iter()
         .filter(|plugin| {
@@ -1789,33 +1930,35 @@ pub async fn migrate_database_plugin(
         .collect::<Vec<_>>();
     let resolve = |spec: &str| {
         crate::resolve_plugin_ref(&adapters, spec)
-            .map_err(|err| bookclerk_library::LibraryError::Other(anyhow::anyhow!(err.to_string())))
+            .map_err(|err| MigrationPreviewError::InvalidAdapter(err.to_string()))
     };
     let plugin = resolve(from_plugin)?;
     if plugin.plugin_key() == resolve(to_plugin)?.plugin_key() {
-        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
-            "source and destination resolve to the same database adapter"
-        )));
+        return Err(MigrationPreviewError::InvalidAdapter(
+            "source and destination resolve to the same database adapter".into(),
+        ));
     }
     let mut cfg = config.clone();
     cfg.database.plugin = from_plugin.trim().to_owned();
     let source = ExternalDatabase::spawn_adapter(plugin, &cfg, SessionServices::default(), true)
         .await
         .map_err(|err| {
-            bookclerk_library::LibraryError::Other(anyhow::anyhow!(
-                "failed to start database plugin `{from_plugin}`: {err}"
-            ))
+            let mut classified = MigrationPreviewError::from_source(from_plugin, &err);
+            if let MigrationPreviewError::SourceUnreadable { detail, .. } = &mut classified {
+                *detail = format!("failed to start database plugin `{from_plugin}`: {detail}");
+            }
+            classified
         })?;
-    let (db, _) = if source.first_party_kind() == Some(DatabasePluginKind::Sqlite) {
-        // Even an older guest that only knows the writable protocol gets no
-        // library path it could open with CREATE.
-        source
-            .connect_library_session(bookclerk_plugin_sdk::BindingValues::default())
-            .await?
-    } else {
-        source.connect_without_migrate(&cfg).await?
-    };
-    bookclerk_library::preview_backend_migration(&db).await
+    let db = source
+        .open_preview_source(&cfg)
+        .await
+        .map_err(|err| MigrationPreviewError::from_source(from_plugin, &err))?;
+    bookclerk_library::preview_backend_migration(&db)
+        .await
+        .map_err(|err| MigrationPreviewError::SourceUnreadable {
+            adapter: from_plugin.to_owned(),
+            detail: err.to_string(),
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -3238,11 +3381,12 @@ mod tests {
 
     /// A file rotation cannot redirect a binding, a reopened pool, or a
     /// newly spawned guest from the running daemon's target.
-    /// A PostgreSQL guest can be described before its credential is installed.
-    /// Its first binding resolves the target. A hot reload then compares new
+    /// A PostgreSQL guest is not spawned before its credential can be read,
+    /// since its network grant is built from that target at spawn. Once the
+    /// credential is readable, spawn pins it. A hot reload then compares new
     /// file bytes with that target even for a candidate cloned from live state.
     #[tokio::test]
-    async fn a_described_postgres_guest_pins_its_first_available_binding_target() {
+    async fn a_postgres_guest_pins_the_target_its_grant_was_built_for() {
         use super::super::rpc_proxy_like::{
             approve_guest, guest_config, missing_guest, stage_first_party_guest,
         };
@@ -3256,8 +3400,19 @@ mod tests {
         let file = cfg.paths().files_dir.join("database.url");
         cfg.database.postgres.url_file = Some(file.clone());
         approve_guest(&cfg, &staged.plugin);
+        let err = ExternalDatabase::spawn(&staged.plugin, &cfg)
+            .await
+            .err()
+            .expect("no credential, no guest");
+        assert_eq!(
+            err.to_string(),
+            "the configured PostgreSQL connection could not be read"
+        );
+
+        let original = "postgres://one:first-secret@127.0.0.1:1/library";
+        let replacement = "postgres://two:second-secret@127.0.0.1:2/library";
+        std::fs::write(&file, format!(" {original}\n")).unwrap();
         let active = ExternalDatabase::spawn(&staged.plugin, &cfg).await.unwrap();
-        assert!(!active.accepts_runtime_config(&mut cfg.clone()));
         let binding = || {
             active.binding_open_values(
                 &cfg,
@@ -3268,14 +3423,6 @@ mod tests {
                 false,
             )
         };
-        assert_eq!(
-            binding().unwrap_err().to_string(),
-            "the configured PostgreSQL connection could not be read"
-        );
-
-        let original = "postgres://one:first-secret@127.0.0.1:1/library";
-        let replacement = "postgres://two:second-secret@127.0.0.1:2/library";
-        std::fs::write(&file, format!(" {original}\n")).unwrap();
         let binding_url = || {
             let values = binding().unwrap();
             let DbConnectParams::Postgres { url, .. } =
@@ -3314,9 +3461,12 @@ mod tests {
         let original = create_disposable_postgres_url().await;
         let mut cfg = guest_config(&staged, "postgres", None);
         let file = cfg.paths().files_dir.join("postgres-url");
-        std::fs::write(&file, &original).unwrap();
         cfg.database.postgres.url_file = Some(file.clone());
         approve_guest(&cfg, &staged.plugin);
+        // A credential that becomes readable after a refused spawn reaches
+        // its server through the grant the next spawn builds for it.
+        assert!(ExternalDatabase::spawn(&staged.plugin, &cfg).await.is_err());
+        std::fs::write(&file, &original).unwrap();
         let active = ExternalDatabase::spawn(&staged.plugin, &cfg).await.unwrap();
         active
             .connect_without_migrate(&cfg)
@@ -3422,12 +3572,14 @@ mode = "deny"
         .await
         .unwrap_err();
         assert!(err.to_string().contains("same database adapter"), "{err}");
+        assert_eq!(err.code(), "invalid_adapter");
         for target in ["preview_not_an_adapter", "preview_absent"] {
             let err = migrate_database_plugin(&config, "preview_source", target, &preview)
                 .await
                 .unwrap_err();
             assert!(err.to_string().contains(target), "{err}");
             assert!(!err.to_string().contains("failed to start"), "{err}");
+            assert_eq!(err.code(), "invalid_adapter", "{err}");
         }
         let err = migrate_database_plugin(&config, "preview_source", "preview_target", &preview)
             .await
@@ -3437,6 +3589,8 @@ mode = "deny"
                 .contains("failed to start database plugin `preview_source`"),
             "{err}"
         );
+        assert_eq!(err.code(), "source_unreadable");
+        assert!(!err.public_message().contains("failed to start"));
         assert!(!config.paths().library_db.exists());
     }
 
@@ -3475,6 +3629,7 @@ mode = "deny"
             err.to_string().contains("needs an existing source file"),
             "{err}"
         );
+        assert_eq!(err.code(), "source_missing", "{err}");
         assert!(!missing_parent.exists());
         assert!(!config.paths().library_db.exists());
         config.database.sqlite.path = None;

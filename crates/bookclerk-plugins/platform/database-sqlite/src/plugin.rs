@@ -134,7 +134,14 @@ async fn open_binding_connection(open: &BindingOpen) -> Result<DatabaseConnectio
 
 async fn connect_from_bindings(values: &BindingValues) -> Result<()> {
     if let Some(path) = std::env::var_os(bookclerk_plugin_abi::SQLITE_PREVIEW_PATH_ENV) {
-        let db = crate::sqlite::open_preview(std::path::Path::new(&path))
+        let path = std::path::Path::new(&path);
+        if !path.is_file() {
+            return Err(PluginError::not_found(
+                "SQLite migration preview source does not exist",
+            ));
+        }
+        crate::sqlite::preview_source_is_readable(path).map_err(PluginError::internal)?;
+        let db = crate::sqlite::open_preview(path)
             .await
             .map_err(|e| PluginError::internal(e.to_string()))?;
         set_connection(db).await;

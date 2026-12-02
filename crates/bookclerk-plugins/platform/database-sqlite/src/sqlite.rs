@@ -583,6 +583,41 @@ pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr>
     Ok(db)
 }
 
+/// Refuses a migration-preview source that a read-only open would have to
+/// change: a WAL-mode file (header bytes 18 and 19 are `2`) with no `-wal`
+/// or `-shm` sidecar. SQLite would create the shared-memory file beside it,
+/// or fail with `SQLITE_READONLY_DIRECTORY` where it cannot.
+///
+/// # Errors
+///
+/// Returns operator guidance when the source is in that state or its header
+/// cannot be read.
+pub(crate) fn preview_source_is_readable(path: &Path) -> std::result::Result<(), String> {
+    use std::io::Read;
+
+    let mut header = [0_u8; 20];
+    let read = std::fs::File::open(path)
+        .and_then(|mut file| file.read(&mut header))
+        .map_err(|err| format!("cannot read the source header: {err}"))?;
+    let wal_mode = read == header.len() && header[18] == 2 && header[19] == 2;
+    if !wal_mode {
+        return Ok(());
+    }
+    let sidecar = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        std::path::PathBuf::from(name).is_file()
+    };
+    if sidecar("-wal") && sidecar("-shm") {
+        return Ok(());
+    }
+    Err(
+        "the source is in WAL mode without its -wal and -shm files; a read-only \
+         preview cannot open it without creating them"
+            .into(),
+    )
+}
+
 /// Opens the existing migration source without creating a file, a parent
 /// directory, or changing the source's journal mode. SQLite refuses to open
 /// a path removed after the host planned the guest.
@@ -1257,6 +1292,59 @@ mod tests {
             .await
             .is_err());
         assert!(!absent.exists());
+    }
+
+    /// A cleanly closed WAL source without sidecars is refused before
+    /// SQLite opens it, and neither the file nor its directory changes; the
+    /// same file in TRUNCATE mode still opens.
+    #[tokio::test]
+    async fn preview_refuses_a_wal_source_without_sidecars_untouched() {
+        use sea_orm::ConnectionTrait;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("source.db");
+        let conn = rusqlite::Connection::open(&path).expect("create source");
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1);",
+        )
+        .expect("seed source");
+        drop(conn);
+        let listing = |dir: &std::path::Path| {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .expect("list")
+                .map(|entry| entry.expect("entry").file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            listing(dir.path()),
+            vec![std::ffi::OsString::from("source.db")]
+        );
+        let bytes = std::fs::read(&path).expect("read source");
+
+        let err = super::preview_source_is_readable(&path).expect_err("WAL without sidecars");
+        assert!(err.contains("WAL"), "{err}");
+        assert_eq!(std::fs::read(&path).expect("read source"), bytes);
+        assert_eq!(
+            listing(dir.path()),
+            vec![std::ffi::OsString::from("source.db")]
+        );
+
+        let conn = rusqlite::Connection::open(&path).expect("reopen");
+        conn.execute_batch("PRAGMA journal_mode = TRUNCATE;")
+            .expect("leave WAL");
+        drop(conn);
+        super::preview_source_is_readable(&path).expect("rollback-journal source");
+        let db = super::open_preview(&path).await.expect("open read-only");
+        let rows = db
+            .query_all_raw(sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Sqlite,
+                "SELECT id FROM t",
+            ))
+            .await
+            .expect("count");
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]
