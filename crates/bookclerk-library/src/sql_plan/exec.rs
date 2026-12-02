@@ -172,6 +172,38 @@ pub async fn execute_compiled_on_capped(
     Ok(interpret_typed_exec(&compiled, &reply, &hash))
 }
 
+/// Like [`execute_compiled_on`], held to `caps`' result budgets before COMMIT.
+///
+/// Rows, per-statement bytes, cells and the encoded reply are checked the way
+/// the adapter advertising `caps` checks them, so a reply that adapter would
+/// refuse rolls back with the typed limit instead of committing.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Orm`] when a statement fails or a result passes a
+/// budget in `caps`.
+pub async fn execute_compiled_on_with_caps(
+    db: &sea_orm::DatabaseConnection,
+    compiled: CompiledAtomic,
+    caps: &bookclerk_plugin_abi::DbCapabilities,
+) -> Result<DbAtomicResult> {
+    let hash = compiled.expected_hash.clone();
+    let envelope = bookclerk_db_exec::stamp_adapter_execute_with(
+        compiled.request.clone(),
+        crate::migrations::host_stamp_catalog(),
+    )
+    .map_err(LibraryError::from_db_err)?;
+    let reply = bookclerk_db_exec::execute_typed_envelope_on_connection(
+        db,
+        &envelope,
+        ExecCaps::from_capabilities(caps),
+        AtomicSession::default().with_type_env(crate::migrations::host_sql_type_env()),
+    )
+    .await
+    .map_err(LibraryError::from_db_err)?;
+    Ok(interpret_typed_exec(&compiled, &reply, &hash))
+}
+
 /// Executes a typed request as one transaction on the opened adapter connection
 /// against the host library.
 ///
