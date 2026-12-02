@@ -2770,3 +2770,69 @@ async fn upload_title<G: HostGuests>(
     }
     Ok(())
 }
+
+/// Tests of choosing the copy an offer carries.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An audio file of media type `content_type` with the probe `probe`.
+    fn audio(
+        content_type: &str,
+        probe: Option<(Option<u32>, bool)>,
+    ) -> bookclerk_node_proto::CopyFile {
+        bookclerk_node_proto::CopyFile {
+            name: "Title.m4b".into(),
+            role: bookclerk_node_proto::CopyRole::Audio,
+            size: 1,
+            content_type: Some(content_type.into()),
+            probe: probe.map(
+                |(bitrate_kbps, lossless)| bookclerk_node_proto::UploadProbe {
+                    bitrate_kbps,
+                    lossless,
+                    source_store: None,
+                },
+            ),
+            track: Some(1),
+        }
+    }
+
+    #[test]
+    fn packaged_audio_keeps_the_store_audio_only_when_nothing_was_lost() {
+        // Without probes the media types decide.
+        assert!(keeps_audio(
+            &audio("audio/mp4", None),
+            &audio("audio/mp4", None)
+        ));
+        assert!(!keeps_audio(
+            &audio("audio/mp4", None),
+            &audio("audio/mpeg", None)
+        ));
+        // A bitrate either side does not state cannot rule it out.
+        assert!(keeps_audio(
+            &audio("audio/mp4", Some((None, false))),
+            &audio("audio/mp4", Some((Some(64), false))),
+        ));
+        // A lossy copy of lossless audio does not keep it.
+        assert!(!keeps_audio(
+            &audio("audio/flac", Some((Some(500), false))),
+            &audio("audio/flac", Some((Some(500), true))),
+        ));
+        assert!(!keeps_audio(
+            &audio("audio/mp4", Some((Some(32), false))),
+            &audio("audio/mp4", Some((Some(64), false))),
+        ));
+    }
+
+    #[test]
+    fn the_store_audio_destination_takes_an_id_no_destination_has() {
+        let destination = |id: &str| HostDestination {
+            id: DestinationId::new(id).unwrap(),
+            options: bookclerk_source::DownloadOptions::default(),
+        };
+        let destinations = [destination("local"), destination("offer_source")];
+        let source = source_destination(&destinations).unwrap();
+        assert_eq!(source.id.as_str(), "offer_source_2");
+        assert!(source_destination(&[]).is_none());
+    }
+}

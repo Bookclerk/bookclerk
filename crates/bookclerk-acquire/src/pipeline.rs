@@ -6635,6 +6635,77 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_vbr_mp3_copy_aims_at_its_levels_average_rate() {
+        let mut lame = bookclerk_config::LameConfig {
+            target: "quality".into(),
+            constant_bitrate: false,
+            vbr_quality: 2,
+            ..bookclerk_config::LameConfig::default()
+        };
+        assert_eq!(mp3_target_kbps(&lame), Some(190));
+        lame.vbr_quality = 42;
+        assert_eq!(mp3_target_kbps(&lame), None, "no level past V9");
+    }
+
+    #[tokio::test]
+    async fn opus_and_sample_rate_ceilings_decide_an_encode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let opus = tmp.path().join("book.opus");
+        std::fs::write(&opus, bookclerk_tags::fixtures::tagged_ogg_opus()).unwrap();
+        let mp3 = tmp.path().join("book.mp3");
+        std::fs::write(&mp3, bookclerk_tags::fixtures::tagged_mp3()).unwrap();
+        let mut req = dummy_req(tmp.path(), None, None);
+        req.options.format = bookclerk_config::OutputFormat::SingleMp3;
+        req.options.lame = bookclerk_config::LameConfig {
+            target: "bitrate".into(),
+            constant_bitrate: true,
+            bitrate_kbps: 320,
+            ..bookclerk_config::LameConfig::default()
+        };
+        // One copy keeps a store's Opus file as delivered.
+        assert!(!reencodes_opus(&req, &opus).await);
+        req.options.copies = vec![bookclerk_config::OutputCopy::parse("mp3:320k").unwrap()];
+        assert!(
+            reencodes_mp3(&req, &[&opus]).await,
+            "an Opus file is never an MP3 copy's audio"
+        );
+        req.options.opus.kbps = u16::MAX;
+        req.options.opus.mono = false;
+        let timed = bookclerk_media::pool()
+            .read_tags(
+                std::fs::metadata(&opus).unwrap().len(),
+                &bookclerk_media::FileRange::new(&opus),
+            )
+            .await
+            .unwrap()
+            .duration
+            .is_some_and(|d| d.ms > 0);
+        assert_eq!(
+            reencodes_opus(&req, &opus).await,
+            !timed,
+            "an Opus file under the copy's rate is kept when its running time is known"
+        );
+        assert!(!reencodes_mp3(&req, &[&mp3]).await);
+        req.options.max_sample_rate = Some(1);
+        assert!(
+            reencodes_mp3(&req, &[&mp3]).await,
+            "audio above the sample-rate ceiling is encoded"
+        );
+        assert!(
+            !already_encoded(
+                &req,
+                &[],
+                Encoded {
+                    codec: bookclerk_tags::AudioCodec::Mp3,
+                    kbps: None,
+                    mono: false,
+                },
+            )
+            .await
+        );
+    }
+
     #[tokio::test]
     async fn companion_pdf_sidecar_stops_at_remaining_byte_cap() {
         let store = test_store().await;
