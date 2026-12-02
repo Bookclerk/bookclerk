@@ -4,6 +4,11 @@ use bookclerk_plugin_abi::{
 };
 
 /// Reads a framed message without allocating storage for its declared segments.
+///
+/// # Errors
+///
+/// Returns a decoding error if the bytes do not contain a complete Cap’n Proto
+/// message within the reader limits.
 pub fn wire(
     bytes: &[u8],
 ) -> capnp::Result<capnp::message::Reader<capnp::serialize::BufferSegments<&[u8]>>> {

@@ -518,6 +518,50 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(backend.objects["drop"][0], b"newer")
         self.assertNotIn("delete drop", backend.calls)
 
+    async def test_empty_move_identity_is_unconditioned(self) -> None:
+        """An empty direct-call identity has the same behavior as the empty RPC field."""
+        for kind in (None, "checked"):
+            backend = _MemoryStore(conditional_writes=kind)
+            dest = ObjectStoreDestination(backend)
+            await dest.put("drop", _Body("original"), {})
+            await dest.move("drop", "archive", {"ifSourceMatch": "", "noOverwrite": True})
+            self.assertNotIn("drop", backend.objects)
+            self.assertEqual(backend.objects["archive"][0], b"original")
+
+    async def test_conditioned_move_captures_options_before_the_first_probe(self) -> None:
+        """Mutations during the initial probe and final verification cannot retarget deletion."""
+        backend = _MemoryStore()
+        dest = ObjectStoreDestination(backend)
+        await dest.put("drop", _Body("original"), {})
+        original = backend.objects["drop"][1]["etag"]
+        options = {"ifSourceMatch": original}
+        head = backend.head
+        deletions: list[str] = []
+
+        async def changing_head(key: str) -> dict[str, Any] | None:
+            obj = await head(key)
+            if key == "drop":
+                options["ifSourceMatch"] = "changed during probe"
+            elif key == "archive" and obj is not None:
+                await dest.put("drop", _Body("replacement"), {})
+                options["ifSourceMatch"] = backend.objects["drop"][1]["etag"]
+            return obj
+
+        async def delete_version(key: str, etag: str) -> None:
+            deletions.append(etag)
+            if backend.objects[key][1]["etag"] != etag:
+                raise PluginError.from_wire("conflict", key)
+            await backend.delete(key)
+
+        with (
+            patch.object(backend, "head", changing_head),
+            patch.object(backend, "delete_if_match", delete_version, create=True),
+        ):
+            await self._rejects(lambda: dest.move("drop", "archive", options), "conflict")
+        self.assertEqual(deletions, [original])
+        self.assertEqual(backend.objects["archive"][0], b"original")
+        self.assertEqual(backend.objects["drop"][0], b"replacement")
+
     async def test_conditioned_move_keeps_a_replacement_seen_when_opening_the_body(self) -> None:
         """A changed read is cancelled; a retry naming the new version may move it."""
         backend = _MemoryStore()

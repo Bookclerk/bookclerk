@@ -19601,37 +19601,39 @@ var ObjectStoreDestination = class {
    * @returns How the move was done.
    */
   async move(from, to, options = {}) {
+    const { ifSourceMatch, noOverwrite } = options;
+    const expected = ifSourceMatch === "" ? void 0 : ifSourceMatch;
     const source = await this.store.head(from);
     if (source === null) {
       if (from !== to && await this.store.head(to) !== null)
         return { atomic: false, alreadyMoved: true };
       throw PluginError.fromWire("not_found", from);
     }
-    if (options.ifSourceMatch !== void 0 && (!options.ifSourceMatch || source.etag !== options.ifSourceMatch)) {
+    if (expected !== void 0 && source.etag !== expected) {
       throw PluginError.fromWire("conflict", `${from} changed since it was read`);
     }
     if (from === to)
       return { atomic: true, alreadyMoved: false };
-    if (options.ifSourceMatch !== void 0 && typeof this.store.deleteIfMatch !== "function") {
+    if (expected !== void 0 && typeof this.store.deleteIfMatch !== "function") {
       throw PluginError.fromWire("unsupported", "cannot enforce the source identity of this move");
     }
-    if (options.noOverwrite === true && this.store.conditionalWrites !== void 0) {
-      await this.copyStreamed(source, to, { kind: "ifNoneMatch" }, options.ifSourceMatch);
+    if (noOverwrite === true && this.store.conditionalWrites !== void 0) {
+      await this.copyStreamed(source, to, { kind: "ifNoneMatch" }, expected);
     } else {
-      if (options.noOverwrite === true && await this.store.head(to) !== null) {
+      if (noOverwrite === true && await this.store.head(to) !== null) {
         throw PluginError.fromWire("conflict", `${to} already exists`);
       }
-      if (this.store.serverCopy && options.ifSourceMatch === void 0)
+      if (this.store.serverCopy && expected === void 0)
         await this.store.copy(from, to);
       else
-        await this.copyStreamed(source, to, null, options.ifSourceMatch);
+        await this.copyStreamed(source, to, null, expected);
     }
     const copied = await this.store.head(to);
     if (copied === null || copied.size !== source.size) {
       throw PluginError.fromWire("internal", `integrity: ${to} does not match ${from} after the copy; the source was kept`);
     }
-    if (options.ifSourceMatch !== void 0) {
-      await this.deleteIfMatch(from, options.ifSourceMatch);
+    if (expected !== void 0) {
+      await this.deleteIfMatch(from, expected);
       return { atomic: false, alreadyMoved: false };
     }
     const now = await this.store.head(from);

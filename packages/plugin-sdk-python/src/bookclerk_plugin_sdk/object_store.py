@@ -783,13 +783,16 @@ class ObjectStoreDestination:
                 copy does not match.
         """
         opts = options or {}
+        expected = opts.get("ifSourceMatch")
+        if expected == "":
+            expected = None
+        no_overwrite = opts.get("noOverwrite") is True
         source = await self.store.head(source_key)
         if source is None:
             if source_key != target and await self.store.head(target) is not None:
                 return {"atomic": False, "alreadyMoved": True}
             raise PluginError.from_wire("not_found", source_key)
-        expected = opts.get("ifSourceMatch")
-        if expected is not None and (not expected or source.get("etag") != expected):
+        if expected is not None and source.get("etag") != expected:
             raise PluginError.from_wire("conflict", f"{source_key} changed since it was read")
         if source_key == target:
             return {"atomic": True, "alreadyMoved": False}
@@ -797,7 +800,6 @@ class ObjectStoreDestination:
             raise PluginError.from_wire(
                 "unsupported", "cannot enforce the source identity of this move"
             )
-        no_overwrite = opts.get("noOverwrite") is True
         if no_overwrite and getattr(self.store, "conditional_writes", None) is not None:
             await self._copy_streamed(source, target, WriteCondition("ifNoneMatch"), expected)
         else:
