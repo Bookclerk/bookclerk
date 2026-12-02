@@ -354,7 +354,8 @@ WMA, AC-3, E-AC-3 and AMR decode through FFmpeg, built from source by the
 `bookclerk-libav` crate behind the worker's `libav` feature:
 
 - The build script downloads one pinned FFmpeg release from `ffmpeg.org`,
-  checks its SHA-256, and builds only those decoders, their demuxers (ASF,
+  falling back to two source mirrors (Buildroot's and OSU Open Source
+  Lab's) when that host is down, checks its SHA-256, and builds only those decoders, their demuxers (ASF,
   raw AC-3/E-AC-3, raw AMR and MP4/3GP) and the AC-3 parser. It builds no
   encoders, filters, protocols, devices, hardware decoders or programs,
   and none of FFmpeg's GPL or nonfree parts.

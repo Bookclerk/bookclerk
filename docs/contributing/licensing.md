@@ -41,8 +41,9 @@ from and which license it keeps.
 FFmpeg is built without its GPL and nonfree parts, so the libraries the
 media worker links stay LGPL-2.1-or-later, which the AGPL can combine
 with. The build script fetches the unmodified release tarball from
-`ffmpeg.org` and checks its SHA-256; the version is `FFMPEG_VERSION` in
-`crates/bookclerk-libav/build.rs`, next to the tarball's URL and digest.
+`ffmpeg.org` (or, when it is down, a mirror that serves the same bytes)
+and checks its SHA-256; the version is `FFMPEG_VERSION` in
+`crates/bookclerk-libav/build.rs`, next to the source URLs and digest.
 Bookclerk's source is offered under the AGPL with every release, and that
 build script names exactly which FFmpeg source a release links and how it
 was configured; the tarball itself stays downloadable from `ffmpeg.org`.
