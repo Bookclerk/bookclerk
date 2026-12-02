@@ -62,11 +62,13 @@ impl WindowSearch {
                 Some("narrator") => (Field::Narrator, text.to_lowercase()),
                 Some("series") => (Field::Series, text.to_lowercase()),
                 Some("asin" | "isbn") => (Field::Product, text.to_lowercase()),
+                // Case folding is context-sensitive (e.g. final sigma). The browser
+                // folds the complete unknown-field token before stripping its quotes.
                 Some(_) => (
                     Field::Any,
                     input[..input.len() - tail.len()]
-                        .replace('"', "")
-                        .to_lowercase(),
+                        .to_lowercase()
+                        .replace('"', ""),
                 ),
             };
             let term = term.trim_matches(search_space);

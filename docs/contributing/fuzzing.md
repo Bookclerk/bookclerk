@@ -65,7 +65,7 @@ boundary extends it.
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
-| `linked_works_page` | The `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSnapshot::page`, `attachments` |
+| `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies and the hinted `list` page, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
@@ -642,7 +642,13 @@ only that. The others check:
   Empty fields and repeated IDs add no results. Unknown IDs count toward the
   200-ID limit. The first byte after `@` sets the inventory size and the rest
   supplies the raw comma-separated selection.
-  The Library replays `fuzz/oracles/linked_works_page.rs` against the seed corpus.
+  A leading `?` selects the raw search query. A NUL after the query may
+  introduce two editions with mutable title, subtitle, author, narrator,
+  series and product ID fields. The search oracle uses the browser's
+  expression with ECMAScript whitespace. It compares matching works and
+  one-result pages against an independent scan of the fixture columns.
+  The Library replays the same target and verifies the expected work sets
+  recorded in the named search seeds.
 - **`notify_cursor`**: the input is the token. It is accepted exactly
   when it is at most 512 bytes of unpadded base64url whose bytes are one
   JSON object with exactly the keys `created_at` and `id`, each written

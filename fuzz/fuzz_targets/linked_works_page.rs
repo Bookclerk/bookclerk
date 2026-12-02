@@ -1,4 +1,4 @@
-//! Checks linked-work cursors, page ordering and exact attachment selection
+//! Checks linked-work search, cursors, page ordering and exact attachment selection
 //! against an independent oracle shared with the Library's corpus replay.
 #![no_main]
 

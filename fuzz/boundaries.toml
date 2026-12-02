@@ -247,7 +247,7 @@ artifacts = ["bookclerk"]
 
 [targets.linked_works_page]
 crate = "bookclerk-library"
-boundary = "The after cursor, filtered keyset pages, and exact work_ids attachment selection of GET /api/config/join/window"
+boundary = "The q search grammar and matching, after cursor, filtered keyset pages, and exact work_ids attachment selection of GET /api/config/join/window"
 input_from = "signed-in operator or owner"
 side = "host"
 artifacts = ["bookclerk"]

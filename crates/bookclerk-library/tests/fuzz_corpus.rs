@@ -692,14 +692,15 @@ fn fuzz_corpus_chapter_request_replays() {
     assert!(refused > 0, "every chapter_request seed was accepted");
 }
 
-/// The linked Library page's independent ordering and cursor oracle.
+/// The linked Library page's independent search, ordering, cursor and attachment oracles.
 #[path = "../../../fuzz/oracles/linked_works_page.rs"]
 mod linked_works_page_oracle;
 
 #[test]
 fn fuzz_corpus_linked_works_page_replays() {
     for path in corpus_files("linked_works_page") {
-        let data = std::fs::read(&path).expect("read linked page or attachment selection seed");
+        let data =
+            std::fs::read(&path).expect("read linked page, search or attachment selection seed");
         assert_eq!(
             linked_works_page_oracle::check(&data),
             !must_refuse(&path),
@@ -707,6 +708,30 @@ fn fuzz_corpus_linked_works_page_replays() {
             path.display(),
         );
     }
+}
+
+/// The suffix of each search seed records the expected work set. This also
+/// checks positive, negative and cross-edition reference outcomes in CI.
+#[test]
+fn fuzz_corpus_linked_works_search_replays_named_memberships() {
+    let mut checked = 0;
+    for path in corpus_files("linked_works_page") {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if !name.starts_with("accepted-search-") {
+            continue;
+        }
+        let (_, mask) = name.rsplit_once('-').unwrap();
+        let expected = u8::from_str_radix(mask, 16).expect("hexadecimal fixture membership");
+        let raw = std::fs::read(&path).expect("read linked search seed");
+        let query = raw.strip_prefix(b"?").expect("search mode discriminator");
+        assert_eq!(
+            linked_works_page_oracle::search_membership(query),
+            expected,
+            "{name}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "linked search corpus is empty");
 }
 
 /// The same conditional revision oracle the coverage-guided target runs.

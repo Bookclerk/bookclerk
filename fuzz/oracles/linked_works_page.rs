@@ -1,7 +1,17 @@
-//! Independent checks of linked Library pages and exact local work attachments.
+//! Independent checks of linked Library pagination, attachments and search.
+//! A leading question mark selects the linked search grammar and matcher.
 //! An initial @ selects attachments, followed by the fixture size and raw
 //! comma-separated work IDs. Other inputs supply a sort, limit, ownership
 //! filter and works before a newline, then an optional caller-supplied cursor.
+
+#[path = "linked_works_search.rs"]
+mod search;
+
+/// Returns which fixture works matched a decoded search query, after checking
+/// the production parser, matcher and filtered pagination against the oracle.
+pub fn search_membership(input: &[u8]) -> u8 {
+    search::check(input)
+}
 
 use bookclerk_library::control_plane::{WindowEntry, WindowEntryEdition, WindowSnapshot};
 use bookclerk_library::{LibraryError, WorkSort};
@@ -152,9 +162,13 @@ fn check_attachments(input: &[u8]) -> bool {
     true
 }
 
-/// Checks either the exact attachment selection or the independently ordered
+/// Checks search results, exact attachment selection or independently ordered
 /// pages and continuations. Returns whether the selected HTTP input is valid.
 pub fn check(input: &[u8]) -> bool {
+    if let Some(query) = input.strip_prefix(b"?") {
+        search_membership(query);
+        return true;
+    }
     if let Some(raw) = input.strip_prefix(b"@") {
         return check_attachments(raw);
     }
