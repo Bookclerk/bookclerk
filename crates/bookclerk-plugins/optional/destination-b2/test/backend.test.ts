@@ -115,7 +115,8 @@ test("a small write goes up in one upload and reads back", async () => {
   const v = b2.current("library/a b.m4b");
   assert.ok(v);
   assert.equal(written.etag, v.fileId);
-  assert.deepEqual(v.fileInfo, { sha256: sha256(body), "commit-token": "sc-1" });
+  assert.equal(v.fileInfo["sha256"], sha256(body));
+  assert.equal(v.fileInfo["commit-token"], "sc-1");
   assert.equal(v.contentType, "audio/mp4");
   assert.equal(b2.count("b2_authorize_account"), 1);
   assert.equal(b2.count("b2_list_buckets"), 1);
@@ -202,60 +203,52 @@ test("a body that differs from what was declared is refused and nothing stays", 
   await rejectsWith(s.put("bad\\name", stream(bytes("x")), {}), "invalid_params");
 });
 
-test("cleanup deletes only the version that was listed, even when its key was replaced", async () => {
-  const s = store();
-  const old = b2.put("library/drop", bytes("old"));
-  const replacement = b2.put("library/drop", bytes("new"));
-  await s.deleteIfMatch("drop", old.fileId);
-  await s.deleteIfMatch("drop", old.fileId);
-  assert.equal(b2.files.get("library/drop")?.length, 1);
-  assert.equal(b2.current("library/drop")?.fileId, replacement.fileId);
-  await rejectsWith(s.deleteIfMatch("drop", ""), "invalid_params");
-});
-
-test("cleanup keeps the newest listed version above an older upload", async () => {
-  const s = store();
-  const name = "library/drop";
-  const older = b2.put(name, bytes("first"));
-  const listed = b2.put(name, bytes("second"));
-  await rejectsWith(s.deleteIfMatch("drop", listed.fileId), "conflict", /older B2 version/);
-  assert.equal((await s.list("drop", undefined, 1)).objects[0]?.etag, listed.fileId);
-  assert.deepEqual(b2.files.get(name), [listed, older]);
-  assert.equal(b2.count("b2_delete_file_version"), 0);
-});
-
-test("cleanup still keeps the listed version if a replacement and hide marker disappear", async (t) => {
-  const name = "library/drop";
-  const older = b2.put(name, bytes("original"), {}, "copy");
-  b2.put(name, bytes(""), {}, "hide");
-  const listed = b2.put(name, bytes("ingested"));
-  b2.put(name, bytes("replacement"));
-  const fetch = b2.fetch;
-  t.mock.method(b2, "fetch", async (url: string, init: RequestInit) => {
-    const response = await fetch(url, init);
-    if (url.endsWith("/b2_list_file_versions")) b2.files.set(name, [listed, older]);
-    return response;
+for (const [failure, phase] of [
+  ["drops", "before headers"],
+  ["droppedBodies", "while reading the body"],
+] as const) {
+  test(`upload and copy keep one billed version on disconnect ${phase}`, async () => {
+    const s = store();
+    b2[failure].add("upload_file");
+    await s.put("book", stream(bytes("data")), { commitToken: "token" });
+    b2[failure].add("b2_copy_file");
+    await s.copy("book", "published");
+    assert.equal(b2.files.get("library/book")?.length, 1);
+    assert.equal(b2.files.get("library/published")?.length, 1);
+    assert.equal(b2.count("upload_file"), 1);
+    assert.equal(b2.count("b2_copy_file"), 1);
+    assert.equal(await drain((await s.get("published", undefined)).body), "data");
   });
+}
+
+test("a copy with no room for a retry tag keeps its metadata and refuses ambiguous replay", async () => {
   const s = store();
-  await rejectsWith(s.deleteIfMatch("drop", listed.fileId), "conflict");
-  assert.deepEqual(b2.files.get(name), [listed, older]);
-  assert.equal(b2.count("b2_delete_file_version"), 0);
+  const info = { note: "x".repeat(2000) };
+  b2.put("library/book", bytes("data"), info);
+  b2.drops.add("b2_copy_file");
+  await rejectsWith(s.copy("book", "published"), "internal", /no operation tag fit/);
+  assert.deepEqual(b2.current("library/published")?.fileInfo, info);
+  assert.equal(b2.files.get("library/published")?.length, 1);
+  assert.equal(b2.count("b2_copy_file"), 1);
 });
 
-test("an older unfinished upload blocks cleanup until only the hide marker remains", async () => {
-  const name = "library/drop";
-  const marker = b2.put(name, bytes(""), {}, "hide");
-  const pending = b2.put(name, bytes(""), {}, "start");
-  const listed = b2.put(name, bytes("ingested"));
+test("copy preserves source metadata at the encoded byte and entry limits", async () => {
   const s = store();
-  await rejectsWith(s.deleteIfMatch("drop", listed.fileId), "conflict");
-  assert.deepEqual(b2.files.get(name), [listed, pending, marker]);
-  assert.equal(b2.count("b2_delete_file_version"), 0);
-  // The uploader cancels the unfinished version before a later cleanup.
-  b2.files.set(name, [listed, marker]);
-  await s.deleteIfMatch("drop", listed.fileId);
-  assert.deepEqual(b2.files.get(name), [marker]);
-  assert.equal(await s.head("drop"), null);
+  for (const info of [
+    { note: "x".repeat(1971) },
+    { note: "é".repeat(329) },
+    Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`k${i}`, "x"])),
+  ]) {
+    b2.put("library/source", bytes("data"), info);
+    assert.equal(await s.copy("source", "target"), 4);
+    assert.deepEqual(b2.current("library/target")?.fileInfo, info);
+  }
+  const fields = Object.fromEntries(Array.from({ length: 63 }, (_, i) => [`k${i}`, "x"]));
+  b2.put("library/source", bytes("data"), { ...fields, "bookclerk-operation": "original" });
+  assert.equal(await s.copy("source", "target"), 4);
+  const { "bookclerk-operation": tag, ...copied } = b2.current("library/target")!.fileInfo;
+  assert.ok(tag && tag !== "original");
+  assert.deepEqual(copied, fields);
 });
 
 test("a lost finish reply is settled by reading the file back", async () => {
@@ -357,13 +350,17 @@ test("a delete removes every version, oldest first, and cancels unfinished files
 
 test("copies run on B2 and keep the file info", async () => {
   const s = store("library/", { copyFileMaxBytes: 4, copyPartBytes: 3 });
-  b2.put("library/small", bytes("abc"), { "commit-token": "t1", sha256: "00".repeat(32) });
-  b2.put("library/large", bytes("0123456789"), { "commit-token": "t2" });
-  assert.equal(await s.copy("small", "copy-small"), 3);
-  assert.deepEqual(b2.current("library/copy-small")?.fileInfo, {
+  b2.put("library/small", bytes("abc"), {
     "commit-token": "t1",
     sha256: "00".repeat(32),
+    "b2-content-encoding": "gzip",
   });
+  b2.put("library/large", bytes("0123456789"), { "commit-token": "t2" });
+  assert.equal(await s.copy("small", "copy-small"), 3);
+  const copied = b2.current("library/copy-small");
+  assert.equal(copied?.fileInfo["commit-token"], "t1");
+  assert.equal(copied?.fileInfo["b2-content-encoding"], "gzip");
+  assert.equal(copied?.fileInfo["sha256"], "00".repeat(32));
   assert.equal(await s.copy("large", "copy-large"), 10);
   assert.equal(new TextDecoder().decode(b2.current("library/copy-large")?.data), "0123456789");
   assert.equal(b2.current("library/copy-large")?.fileInfo["commit-token"], "t2");

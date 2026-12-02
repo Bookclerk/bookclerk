@@ -103,8 +103,11 @@ class ObjectStore(Protocol):
     are dicts shaped like ``ObjectMetadata`` (``key``, ``size``, optional
     ``contentType``, ``etag``, ``sha256``, ``modifiedAtMs``, ``versionId``,
     ``signature``) plus an optional ``commitToken``. Every failure is a
-    :class:`PluginError`. Backends that enforce source identity at deletion
-    may implement ``delete_if_match(key, etag)``.
+    :class:`PluginError`. A backend that stores digests separately can
+    implement ``repair_published_digest(current, expected)``. It must read
+    the published version, verify its SHA-256 and repair that version's
+    metadata without rewriting the payload. It must raise on a changed
+    identity, mismatched digest or failed repair.
 
     Attributes:
         server_copy: Whether :meth:`copy` runs on the server.
@@ -653,25 +656,8 @@ class ObjectStoreDestination:
         """
         await self.store.delete(key)
 
-    async def delete_if_match(self, key: str, etag: str) -> None:
-        """Delete the observed version through a provider-enforced operation.
-
-        Args:
-            key: Object key.
-            etag: Source identity observed by the caller.
-
-        Raises:
-            PluginError: For an empty identity or an unsupported provider.
-        """
-        if not etag:
-            raise PluginError.from_wire("invalid_params", "missing object identity")
-        delete = getattr(self.store, "delete_if_match", None)
-        if not callable(delete):
-            raise PluginError.from_wire("unsupported", "deleteIfMatch")
-        await delete(key, etag)
-
     async def commit(self, key: str, commit_token: str) -> dict[str, Any]:
-        """Publish a staged write; again after the stage is gone, check the token.
+        """Reconcile the publication token before copying a staged write.
 
         Args:
             key: Object key.
@@ -682,26 +668,41 @@ class ObjectStoreDestination:
 
         Raises:
             PluginError: ``not_found`` when neither the stage nor a commit of
-                this token exists.
+                this token exists, or ``conflict`` when the publication
+                differs from the stage or its digest cannot be recovered.
         """
         staged = stage_key(commit_token, key)
         stage = await self.store.head(staged)
-        if stage is not None:
+        current = await self.store.head(key)
+        if current is not None and current.get("commitToken") == commit_token:
+            published = current
+            expected = stage.get("sha256") if stage is not None else None
+            digest = current.get("sha256")
+            if stage is not None and (
+                current["size"] != stage["size"]
+                or (expected is not None and digest is not None and digest != expected)
+            ):
+                raise PluginError.from_wire(
+                    "conflict", "published object differs from the staged commit"
+                )
+            if expected is not None and digest is None:
+                repair = getattr(self.store, "repair_published_digest", None)
+                if not callable(repair):
+                    raise PluginError.from_wire("conflict", "published digest cannot be recovered")
+                await repair(current, expected)
+                published = {**current, "sha256": expected}
+        elif stage is not None:
             await self.store.copy(staged, key)
+            published = stage
+        else:
+            raise PluginError.from_wire(
+                "not_found", f"staged object missing and `{key}` is not commit {commit_token}"
+            )
+        if stage is not None:
             try:
                 await self.store.delete(staged)
             except Exception:  # noqa: BLE001  (a leftover stage costs space only)
                 pass
-            published = stage
-        else:
-            current = await self.store.head(key)
-            if current is None:
-                raise PluginError.from_wire("not_found", key)
-            if current.get("commitToken") != commit_token:
-                raise PluginError.from_wire(
-                    "not_found", f"staged object missing and `{key}` is not commit {commit_token}"
-                )
-            published = current
         out: dict[str, Any] = {"key": key, "bytesWritten": published["size"], "etag": commit_token}
         if published.get("sha256") is not None:
             out["sha256"] = published["sha256"]
@@ -721,18 +722,9 @@ class ObjectStoreDestination:
                 raise
 
     async def _copy_streamed(
-        self,
-        source: dict[str, Any],
-        target: str,
-        condition: WriteCondition | None,
-        expected: str | None = None,
+        self, source: dict[str, Any], target: str, condition: WriteCondition | None
     ) -> None:
         stored, body = await self.store.get(source["key"], None)
-        if expected is not None and stored.get("etag") != expected:
-            await _cancel(body)
-            raise PluginError.from_wire(
-                "conflict", f"{source['key']} changed before opening its body"
-            )
         write: dict[str, Any] = {"contentLength": stored["size"]}
         if stored.get("contentType") is not None:
             write["contentType"] = stored["contentType"]
@@ -767,33 +759,26 @@ class ObjectStoreDestination:
                 return {"atomic": False, "alreadyMoved": True}
             raise PluginError.from_wire("not_found", source_key)
         expected = opts.get("ifSourceMatch")
-        if expected is not None and (not expected or source.get("etag") != expected):
+        if expected is not None and source.get("etag") != expected:
             raise PluginError.from_wire("conflict", f"{source_key} changed since it was read")
         if source_key == target:
             return {"atomic": True, "alreadyMoved": False}
-        if expected is not None and not callable(getattr(self.store, "delete_if_match", None)):
-            raise PluginError.from_wire(
-                "unsupported", "cannot enforce the source identity of this move"
-            )
         no_overwrite = opts.get("noOverwrite") is True
         if no_overwrite and getattr(self.store, "conditional_writes", None) is not None:
-            await self._copy_streamed(source, target, WriteCondition("ifNoneMatch"), expected)
+            await self._copy_streamed(source, target, WriteCondition("ifNoneMatch"))
         else:
             if no_overwrite and await self.store.head(target) is not None:
                 raise PluginError.from_wire("conflict", f"{target} already exists")
-            if self.store.server_copy and expected is None:
+            if self.store.server_copy:
                 await self.store.copy(source_key, target)
             else:
-                await self._copy_streamed(source, target, None, expected)
+                await self._copy_streamed(source, target, None)
         copied = await self.store.head(target)
         if copied is None or copied.get("size") != source.get("size"):
             raise PluginError.from_wire(
                 "internal",
                 f"integrity: {target} does not match {source_key} after the copy; the source was kept",
             )
-        if expected is not None:
-            await self.delete_if_match(source_key, expected)
-            return {"atomic": False, "alreadyMoved": False}
         now = await self.store.head(source_key)
         if now is not None:
             if not _same_object(source, now):

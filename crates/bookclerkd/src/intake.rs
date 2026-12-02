@@ -917,20 +917,7 @@ async fn relocate(
         };
         let from = format!("{prefix}{}", member.key);
         let to = format!("{prefix}{target}/{item_key}{rest}");
-        let moved = if backend.capabilities().delete_if_match {
-            // Read the listed version and remove it through the provider's
-            // precondition. A native move need not offer this guarantee.
-            if options.if_source_match.is_none() {
-                Err(StorageError::Conflict(format!(
-                    "{from} has no listed identity"
-                )))
-            } else {
-                bookclerk_storage::intent::fallback_move(backend, &from, &to, &options).await
-            }
-        } else {
-            backend.move_object(&from, &to, &options).await
-        };
-        if let Err(err) = moved {
+        if let Err(err) = backend.move_object(&from, &to, &options).await {
             return Cleanup::Stopped {
                 reason: format!("moving {} to {target}/ failed: {err}", member.key),
                 remaining: item.members.get(index..).unwrap_or_default().to_vec(),
@@ -959,15 +946,6 @@ async fn remove(
             remaining: item.members.get(index..).unwrap_or_default().to_vec(),
             moved_any: index > 0,
         };
-        if backend.capabilities().delete_if_match {
-            let Some(listed) = listing.etags.get(&member.key) else {
-                return stopped(format!("{} has no listed identity", member.key));
-            };
-            if let Err(err) = backend.delete_if_match(&key, listed).await {
-                return stopped(format!("deleting {} failed: {err}", member.key));
-            }
-            continue;
-        }
         if let Some(listed) = listing.etags.get(&member.key) {
             match backend.head(&key).await {
                 Ok(Some(probe)) if probe.etag.as_deref() == Some(listed.as_str()) => {}
@@ -1067,7 +1045,7 @@ async fn prune_imported(
                 prefix: root.clone(),
                 cursor: cursor.clone(),
                 limit: MAX_LIST_PAGE,
-                with_signatures: backend.capabilities().delete_if_match,
+                with_signatures: false,
                 modified_since_ms: None,
             })
             .await?;
@@ -1083,7 +1061,7 @@ async fn prune_imported(
                 continue;
             };
             if day_folder(date) == day && date < oldest_kept {
-                expired.push((info.key.clone(), info.etag.clone()));
+                expired.push(info.key.clone());
             }
         }
         cursor = next_cursor(&mut seen, page.page.next_cursor)?;
@@ -1092,16 +1070,8 @@ async fn prune_imported(
         }
     }
     let mut deleted = 0;
-    for (key, etag) in expired {
-        let removal = if backend.capabilities().delete_if_match {
-            let Some(expected) = etag.filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            backend.delete_if_match(&key, &expected).await
-        } else {
-            backend.delete(&key).await
-        };
-        match removal {
+    for key in expired {
+        match backend.delete(&key).await {
             Ok(()) => deleted += 1,
             Err(err) => warn!(key = %key, error = %err, "could not prune an imported file"),
         }
@@ -1142,9 +1112,7 @@ pub(crate) fn spawn_intake_runner(state: Arc<AppState>) {
             for intake in intakes {
                 let id = intake.id.as_str().to_string();
                 let settings = match intake_settings(&library, &id).await {
-                    Ok(Some(settings)) => intake
-                        .settings
-                        .effective_intake(settings, intake.backend.capabilities()),
+                    Ok(Some(settings)) => intake.settings.effective_intake(settings),
                     Ok(None) => continue,
                     Err(err) => {
                         warn!(plugin_instance_id = %id, error = %err, "drop folder settings unreadable");
@@ -1267,14 +1235,8 @@ mod tests {
     use super::*;
     use bookclerk_intake::TrackedState;
     use bookclerk_library::control_plane::{create_plugin_instance, ConfigActor};
-    use bookclerk_storage::{
-        ByteRange, ConditionalPutResult, HintedListPage, ListPage, LocalFsBackend, MoveResult,
-        ObjectMeta, ObjectProbe, PutStreamResult, Result as StorageResult, StorageCapabilities,
-    };
-    use bytes::Bytes;
-    use std::pin::Pin;
+    use bookclerk_storage::LocalFsBackend;
     use std::sync::Mutex;
-    use tokio::io::AsyncRead;
 
     /// Records submissions and accepts them.
     #[derive(Default)]
@@ -1344,223 +1306,6 @@ mod tests {
         std::fs::write(path, body).unwrap();
     }
 
-    /// A bucket that withholds one object's identity and replaces another
-    /// immediately after listing it. Cleanup must name the listed version.
-    #[derive(Clone)]
-    struct VersionedBucket(LocalFsBackend);
-
-    #[async_trait]
-    impl StorageBackend for VersionedBucket {
-        fn name(&self) -> &'static str {
-            "versioned-bucket"
-        }
-
-        fn clone_box(&self) -> Box<dyn StorageBackend> {
-            Box::new(self.clone())
-        }
-
-        fn capabilities(&self) -> StorageCapabilities {
-            StorageCapabilities {
-                delete_if_match: true,
-                checked_write: true,
-                ..StorageCapabilities::default()
-            }
-        }
-
-        async fn list_hinted(&self, request: &ListRequest) -> StorageResult<HintedListPage> {
-            assert!(request.with_signatures);
-            let mut listing = self.0.list_hinted(request).await?;
-            for object in &mut listing.page.objects {
-                if object.key.ends_with("unidentified.m4b") {
-                    object.etag = None;
-                } else if object.key.ends_with("replaced.m4b") {
-                    self.0
-                        .put(
-                            &object.key,
-                            Bytes::from_static(b"replacement"),
-                            ObjectMeta::default(),
-                        )
-                        .await?;
-                }
-            }
-            Ok(listing)
-        }
-
-        async fn delete_if_match(&self, key: &str, expected: &str) -> StorageResult<()> {
-            if self.0.probe(key).await?.etag.as_deref() == Some(expected) {
-                return self.0.delete(key).await;
-            }
-            Err(StorageError::Conflict(format!(
-                "listed version of {key} was replaced"
-            )))
-        }
-
-        async fn delete(&self, key: &str) -> StorageResult<()> {
-            panic!("key-only delete of {key}");
-        }
-
-        async fn move_object(
-            &self,
-            from: &str,
-            _: &str,
-            _: &MoveOptions,
-        ) -> StorageResult<MoveResult> {
-            panic!("unconditioned native move of {from}");
-        }
-
-        async fn put(&self, key: &str, data: Bytes, meta: ObjectMeta) -> StorageResult<()> {
-            self.0.put(key, data, meta).await
-        }
-
-        async fn get(&self, key: &str) -> StorageResult<Bytes> {
-            self.0.get(key).await
-        }
-
-        async fn exists(&self, key: &str) -> StorageResult<bool> {
-            self.0.exists(key).await
-        }
-
-        async fn probe(&self, key: &str) -> StorageResult<ObjectProbe> {
-            self.0.probe(key).await
-        }
-
-        async fn copy(&self, from: &str, to: &str) -> StorageResult<()> {
-            self.0.copy(from, to).await
-        }
-
-        async fn list_page(
-            &self,
-            prefix: &str,
-            cursor: Option<&str>,
-            limit: u32,
-        ) -> StorageResult<ListPage> {
-            self.0.list_page(prefix, cursor, limit).await
-        }
-
-        async fn get_stream(
-            &self,
-            key: &str,
-            range: Option<ByteRange>,
-        ) -> StorageResult<(ObjectProbe, Pin<Box<dyn AsyncRead + Send>>)> {
-            self.0.get_stream(key, range).await
-        }
-
-        async fn put_stream(
-            &self,
-            key: &str,
-            body: Pin<Box<dyn AsyncRead + Send>>,
-            meta: ObjectMeta,
-        ) -> StorageResult<PutStreamResult> {
-            self.0.put_stream(key, body, meta).await
-        }
-
-        async fn put_stream_conditional(
-            &self,
-            key: &str,
-            body: Pin<Box<dyn AsyncRead + Send>>,
-            meta: ObjectMeta,
-            condition: &WriteCondition,
-        ) -> StorageResult<ConditionalPutResult> {
-            self.0
-                .put_stream_conditional(key, body, meta, condition)
-                .await
-        }
-    }
-
-    /// Three objects in one prefix: stable, replaced after listing, and
-    /// lacking a provider identity despite having a content signature.
-    fn versioned_bucket(dir: &std::path::Path, prefix: &str) -> VersionedBucket {
-        for key in ["stable.m4b", "replaced.m4b", "unidentified.m4b"] {
-            write(dir, &format!("{prefix}{key}"), b"original");
-        }
-        VersionedBucket(LocalFsBackend::new(dir.to_owned()).unwrap())
-    }
-
-    #[tokio::test]
-    async fn bucket_moves_and_deletes_only_the_listed_source_version() {
-        let prefix = "drop/";
-        for policy in [AfterIngest::Move, AfterIngest::Delete] {
-            let dir = tempfile::tempdir().unwrap();
-            let bucket = versioned_bucket(dir.path(), prefix);
-            let settings = IntakeSettings {
-                after_ingest: policy,
-                ..IntakeSettings::for_patron(1)
-            };
-            let listing = observe(&bucket, prefix, &settings).await.unwrap();
-            for key in ["stable.m4b", "replaced.m4b", "unidentified.m4b"] {
-                let item = listing.item(key).unwrap();
-                let result = if policy == AfterIngest::Move {
-                    relocate(
-                        &bucket,
-                        prefix,
-                        &listing,
-                        Some(item),
-                        key,
-                        "_imported/2026-11-20",
-                    )
-                    .await
-                } else {
-                    remove(&bucket, prefix, &listing, Some(item)).await
-                };
-                let archive = dir.path().join("drop/_imported/2026-11-20").join(key);
-                let source = dir.path().join(prefix).join(key);
-                if key == "stable.m4b" {
-                    assert!(matches!(result, Cleanup::Removed), "{result:?}");
-                    assert!(!source.exists());
-                    if policy == AfterIngest::Move {
-                        assert_eq!(std::fs::read(archive).unwrap(), b"original");
-                    }
-                } else {
-                    assert!(
-                        matches!(
-                            result,
-                            Cleanup::Stopped {
-                                moved_any: false,
-                                ..
-                            }
-                        ),
-                        "{result:?}"
-                    );
-                    let kept: &[u8] = if key == "replaced.m4b" {
-                        b"replacement"
-                    } else {
-                        b"original"
-                    };
-                    assert_eq!(std::fs::read(source).unwrap(), kept);
-                    assert!(!archive.exists());
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn bucket_prune_keeps_replacements_and_objects_without_a_listed_identity() {
-        let dir = tempfile::tempdir().unwrap();
-        let prefix = "drop/_imported/2026-10-01/";
-        let bucket = versioned_bucket(dir.path(), prefix);
-        let settings = IntakeSettings {
-            prune_imported_days: Some(30),
-            ..IntakeSettings::for_patron(1)
-        };
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
-        assert_eq!(
-            prune_imported(&bucket, "drop/", &settings, today)
-                .await
-                .unwrap(),
-            1
-        );
-        let day = dir.path().join(prefix);
-        assert!(!day.join("stable.m4b").exists());
-        assert_eq!(
-            std::fs::read(day.join("replaced.m4b")).unwrap(),
-            b"replacement"
-        );
-        assert_eq!(
-            std::fs::read(day.join("unidentified.m4b")).unwrap(),
-            b"original"
-        );
-    }
-
     #[tokio::test]
     async fn bucket_cleanup_keeps_a_replacement_after_the_last_listing() {
         // Even config keys that look local do not identify a platform filesystem.
@@ -1575,14 +1320,11 @@ mod tests {
             let (store, id) = store_and_folder().await;
             let dir = tempfile::tempdir().unwrap();
             let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
-            let settings = destination.effective_intake(
-                IntakeSettings {
-                    after_ingest: policy,
-                    prune_imported_days: (policy == AfterIngest::Move).then_some(7),
-                    ..IntakeSettings::for_patron(5)
-                },
-                bookclerk_storage::StorageCapabilities::default(),
-            );
+            let settings = destination.effective_intake(IntakeSettings {
+                after_ingest: policy,
+                prune_imported_days: (policy == AfterIngest::Move).then_some(7),
+                ..IntakeSettings::for_patron(5)
+            });
             assert_eq!(settings.after_ingest, AfterIngest::Leave);
             assert!(settings.prune_imported_days.is_none());
             let folder = folder(&store, &id, &backend, &settings);

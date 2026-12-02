@@ -41,20 +41,12 @@ destination: acquired books are not written into it.
    (`<item>.bookclerk-error-2.txt`, …) is used. An item whose files changed
    while it was being added stays where it is and settles again.
 
-Bucket drop folders move or delete files only when their plugin can remove
-the listed identity at the provider. The B2 plugin uses the immutable
-B2 file version ID. A newer upload to the same key stays in the bucket.
-If an older upload, copy, or unfinished large file exists under that key,
-B2 cleanup keeps the listed version too. Removing it could make older
-content visible to the drop folder again. Bookclerk records the cleanup
-failure and skips the retained item until its signature changes.
-A move reads the listed version and verifies the copy before removing the
-source. A file with no usable identity stays in place.
-
-Amazon S3, S3-compatible endpoints, and Cloudflare R2 currently keep
-sources in place after every ingest. This includes failed imports and
-previously configured move, delete and prune policies. Plugins without
-the version-conditioned delete capability use the same retention policy. The verified platform `local` plugin also supports cleanup.
+Bucket drop folders keep the source after every ingest. This also applies to
+failed imports, previously configured `move` or `delete` policies, and
+pruning of old `_imported` folders. The storage plugin API cannot bind a
+delete to the object version that was ingested. Bookclerk remembers the
+outcome and a changed item can settle again. Only the verified platform
+`local` plugin performs automatic cleanup.
 
 Local moves preserve files already at the target. If one file of an item cannot be moved or deleted, the files
 already moved stay moved, the rest stay in place, and Bookclerk records
@@ -151,7 +143,7 @@ to run it again.
 
 > [!NOTE]
 > `delete` removes the files from the drop folder only after the book is
-> stored in every destination. This applies on storage that supports cleanup.
+> stored in every destination. This applies to the platform `local` plugin.
 > Keep `move` if the drop folder is your only copy until you have checked
 > the result.
 
