@@ -1357,7 +1357,10 @@ async fn scoped_wishlist_pages_and_hydrates_under_every_profile() {
             for wish in &wishes[2..4] {
                 let entry = queue.iter().find(|e| e.work_id == wish.work_id).unwrap();
                 assert_eq!(entry.wish_count, 1);
-                assert_eq!(entry.sample_uuids, [wish.uuid.clone()]);
+                assert_eq!(
+                    entry.sample_uuids.as_slice(),
+                    std::slice::from_ref(&wish.uuid)
+                );
                 assert!(entry.expression_id.is_some());
             }
         }
