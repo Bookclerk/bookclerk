@@ -841,3 +841,28 @@ async fn acquires_prefer_nodes_that_run_the_metadata_providers() {
         hard
     );
 }
+
+/// What an idle network worker's pass does costs no write: with nothing
+/// queued, reclaiming leases and scan rows and asking for a job only read.
+#[tokio::test]
+async fn an_idle_claim_pass_writes_nothing() {
+    for profile in crate::test_support::Profile::ALL {
+        let library = crate::test_support::sqlite::memory(profile).await;
+        let store = library.store();
+        let writes = library.batch_sizes().len();
+        assert_eq!(store.reclaim_expired_leases().await.unwrap(), 0);
+        store
+            .storage_scan_reclaim_terminal_page(None, 32)
+            .await
+            .unwrap();
+        let claimed = claim_routed_job(store, &request("node-a", "network-0-a", 60, 4))
+            .await
+            .unwrap();
+        assert!(claimed.is_none(), "{profile:?}");
+        assert_eq!(
+            library.batch_sizes().len(),
+            writes,
+            "an idle pass wrote ({profile:?})"
+        );
+    }
+}
