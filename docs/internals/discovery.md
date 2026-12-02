@@ -1163,9 +1163,14 @@ questions, both in the Library:
 it before it offers either.
 
 **The index.** Each node keeps the work vectors of the serving space in
-memory as one flat matrix of unit-length rows, and scans all of it for
-every question. The scan is exact; there is no approximate index and no
-engine-specific vector type. The `embeddings` table stays the one
+memory as one flat matrix of unit-length rows. A matrix keeps ordered work
+ids for up to eight recent queries, with a combined 4 MiB budget for query
+text and result storage. Paging an interleaved search reuses its ranking.
+The least recently read rankings leave first. A single result larger than
+the budget is returned directly. Replacing the matrix drops its cached
+rankings. Up to two blocking workers score distinct queries at once. Requests
+for an in-progress query share its result. Cached pages use no scoring slot.
+The scan computes exact scores. The `embeddings` table stays the one
 durable copy:
 
 - The matrix is built on the first question, from one keyset read of the
