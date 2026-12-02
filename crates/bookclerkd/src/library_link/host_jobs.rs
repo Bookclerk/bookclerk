@@ -207,17 +207,34 @@ pub struct AcquiredTitle {
     /// as storage keys relative to [`destination_outbox`].
     pub keys: Vec<Vec<String>>,
     /// The primary destination's copy as the acquire recorded it, the
-    /// primary audio first, for a copy offer (`copy.offer`); empty when it
-    /// was not recorded, and the title is then uploaded.
+    /// primary audio first, for a copy offer (`copy.offer`): the copy
+    /// [`offer_plan`] names, which fills every destination no other copy
+    /// does. Empty when it was not recorded (nor a copy another destination
+    /// needs), and the title is then uploaded.
     pub copy: Vec<OutboxCopyFile>,
+    /// Each other destination's own copy, for the destinations
+    /// [`offer_plan`] says the primary's copy cannot faithfully fill.
+    pub destination_copies: Vec<DestinationCopy>,
 }
 
-/// One file of the primary destination's copy in a title's outbox
-/// ([`AcquiredTitle::copy`]).
+/// One destination's own copy in a title's outbox
+/// ([`AcquiredTitle::destination_copies`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestinationCopy {
+    /// The destination's place in [`HostTitle::destinations`]; never the
+    /// primary's (0).
+    pub index: usize,
+    /// The copy's files, the primary audio first, keyed relative to the
+    /// destination's outbox ([`destination_outbox`] `(outbox, index)`).
+    pub files: Vec<OutboxCopyFile>,
+}
+
+/// One file of a destination's copy in a title's outbox
+/// ([`AcquiredTitle::copy`], [`DestinationCopy::files`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxCopyFile {
-    /// Storage key relative to the primary destination's outbox
-    /// ([`destination_outbox`] `(outbox, 0)`).
+    /// Storage key relative to its destination's outbox
+    /// ([`destination_outbox`]).
     pub key: String,
     /// What the file is, as the acquire recorded it; its size is filled in
     /// when it is offered.
@@ -990,16 +1007,16 @@ async fn acquire_into(
         bookclerk_acquire::acquire_book_indexed(scratch, &destinations, request, None, source)
             .await?;
     let row = scratch.acquire_title_of_holding(&book.holding_id).await?;
-    // The primary destination's files as the pipeline recorded them, with
-    // their roles and playing order: what a copy offer lists.
-    let copy = match &row {
-        Some(row) => outbox_copy(scratch, &row.edition_id, primary.id.as_str(), &result.storage_key)
+    // The files of each copy an offer carries as the pipeline recorded
+    // them, with their roles and playing order: what a copy offer lists.
+    let (copy, destination_copies) = match &row {
+        Some(row) => offered_copies(scratch, &row.edition_id, &title.destinations, &result.storage_key)
             .await
             .unwrap_or_else(|err| {
                 tracing::warn!(error = %err, "could not read the acquired copy's files; the title is uploaded instead of offered");
-                Vec::new()
+                (Vec::new(), Vec::new())
             }),
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     let pdf_key = row
         .filter(|row| row.pdf_status == bookclerk_library::AcquireStatus::Acquired)
@@ -1013,7 +1030,130 @@ async fn acquire_into(
         pdf_key,
         keys,
         copy,
+        destination_copies,
     })
+}
+
+/// Which copy of a title each copy offer carries: one for the primary
+/// destination, which fills every destination no other copy names, and
+/// each other destination's own where that one cannot faithfully fill it
+/// ([`offer_plan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OfferPlan {
+    /// The primary destination's copy the offer carries.
+    pub(super) main: bookclerk_config::OutputCopy,
+    /// Each other destination's own copy, by its place in the title's
+    /// destinations.
+    pub(super) own: Vec<(usize, bookclerk_config::OutputCopy)>,
+}
+
+/// The copy of a destination's `options` an offer carries: its first copy
+/// in the store's own quality (an M4B or the file as delivered), from
+/// which the library can make any other faithfully, else its main copy.
+/// `None` when it makes no copy.
+fn offered_copy(options: &DownloadOptions) -> Option<bookclerk_config::OutputCopy> {
+    let copies = options.copies_to_make();
+    copies
+        .iter()
+        .find(|copy| copy.quality.is_original())
+        .or_else(|| copies.first())
+        .cloned()
+}
+
+/// Which copies an offer of a title for `destinations` (the primary first)
+/// carries (`docs/adr/copy-sources.md`).
+///
+/// The library makes every copy a destination it fills keeps from the copy
+/// it is handed. The primary destination's copy in the store's own quality
+/// fills any destination; one in an encoded quality fills only a
+/// destination that keeps exactly that copy. Any other destination is
+/// handed its own copy, and so is one that keeps a cover, companion PDF or
+/// catalog record (`.metadata.json`) the primary does not, which the
+/// primary's copy does not list. `None` when the primary makes no copy.
+pub(super) fn offer_plan(destinations: &[HostDestination]) -> Option<OfferPlan> {
+    let (primary, others) = destinations.split_first()?;
+    let main = offered_copy(&primary.options)?;
+    let keeps_more = |options: &DownloadOptions| {
+        (options.download_cover && !primary.options.download_cover)
+            || (options.download_pdf && !primary.options.download_pdf)
+            || (options.save_metadata_json && !primary.options.save_metadata_json)
+    };
+    let mut own = Vec::new();
+    for (at, destination) in others.iter().enumerate() {
+        let fills = main.quality.is_original()
+            || destination.options.copies_to_make().as_slice() == std::slice::from_ref(&main);
+        if fills && !keeps_more(&destination.options) {
+            continue;
+        }
+        if let Some(copy) = offered_copy(&destination.options) {
+            own.push((at + 1, copy));
+        }
+    }
+    Some(OfferPlan { main, own })
+}
+
+/// The files of each copy an offer of edition `edition_id` carries
+/// ([`offer_plan`]), read from `scratch`: the primary destination's, then
+/// each other destination's own. Empty (so the title is uploaded) when a
+/// copy the plan names is not recorded.
+///
+/// # Errors
+///
+/// Returns an error when the scratch library cannot be read.
+async fn offered_copies(
+    scratch: &LibraryStore,
+    edition_id: &str,
+    destinations: &[HostDestination],
+    primary_key: &str,
+) -> anyhow::Result<(Vec<OutboxCopyFile>, Vec<DestinationCopy>)> {
+    let (Some(plan), Some(primary)) = (offer_plan(destinations), destinations.first()) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let copy = if primary.options.copies_to_make().first() == Some(&plan.main) {
+        outbox_copy(scratch, edition_id, primary.id.as_str(), primary_key).await?
+    } else {
+        outbox_copy_in(scratch, edition_id, primary.id.as_str(), &plan.main).await?
+    };
+    if copy.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut own = Vec::with_capacity(plan.own.len());
+    for (index, wanted) in &plan.own {
+        let Some(destination) = destinations.get(*index) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let files = outbox_copy_in(scratch, edition_id, destination.id.as_str(), wanted).await?;
+        if files.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        own.push(DestinationCopy {
+            index: *index,
+            files,
+        });
+    }
+    Ok((copy, own))
+}
+
+/// The files of copy `copy` of edition `edition_id` that `scratch`
+/// records on destination `destination`
+/// ([`control_plane::stored_copy_files_in`]), as a copy offer lists them;
+/// empty when it records no primary audio of that copy there.
+///
+/// # Errors
+///
+/// Returns an error when the scratch library cannot be read.
+async fn outbox_copy_in(
+    scratch: &LibraryStore,
+    edition_id: &str,
+    destination: &str,
+    copy: &bookclerk_config::OutputCopy,
+) -> anyhow::Result<Vec<OutboxCopyFile>> {
+    Ok(
+        control_plane::stored_copy_files_in(scratch, edition_id, destination, copy)
+            .await?
+            .map(|files| files.into_iter().map(outbox_file).collect())
+            .unwrap_or_default(),
+    )
 }
 
 /// The files of edition `edition_id` that `scratch` records on
@@ -1034,30 +1174,30 @@ pub(crate) async fn outbox_copy(
     else {
         return Ok(Vec::new());
     };
-    Ok(files
-        .into_iter()
-        .map(|file| {
-            let probe = (file.bitrate_kbps.is_some()
-                || file.lossless
-                || file.source_store.is_some())
-            .then(|| UploadProbe {
+    Ok(files.into_iter().map(outbox_file).collect())
+}
+
+/// One stored file of a copy, as a copy offer lists it.
+fn outbox_file(file: control_plane::StoredCopyFile) -> OutboxCopyFile {
+    let probe =
+        (file.bitrate_kbps.is_some() || file.lossless || file.source_store.is_some()).then(|| {
+            UploadProbe {
                 bitrate_kbps: file.bitrate_kbps,
                 lossless: file.lossless,
                 source_store: file.source_store.clone(),
-            });
-            OutboxCopyFile {
-                file: bookclerk_node_proto::CopyFile {
-                    name: file.name,
-                    role: copy_role(file.role),
-                    size: 0,
-                    content_type: file.content_type,
-                    probe,
-                    track: file.track,
-                },
-                key: file.key,
             }
-        })
-        .collect())
+        });
+    OutboxCopyFile {
+        file: bookclerk_node_proto::CopyFile {
+            name: file.name,
+            role: copy_role(file.role),
+            size: 0,
+            content_type: file.content_type,
+            probe,
+            track: file.track,
+        },
+        key: file.key,
+    }
 }
 
 /// The role a copy offer gives a file the scratch library recorded as
@@ -2247,12 +2387,12 @@ const OFFER_POLL: Duration = Duration::from_secs(2);
 /// destinations ask for.
 ///
 /// A copy never carries the account's clips and bookmarks
-/// (`docs/adr/copy-sources.md`); an offer lists only the primary
-/// destination's one copy, so any other copy (a second format, or another
-/// destination's) would be made from it rather than from the store's
-/// audio; and a cover, companion PDF or catalog record (`.metadata.json`)
-/// only another destination keeps would be lost. The upload delivers each
-/// as packaged.
+/// (`docs/adr/copy-sources.md`), nor the nested chapter tree, and a copy
+/// packaged without its tags fixed up may not embed the chapters a
+/// sidecar is rebuilt from. The upload delivers each as packaged. Every
+/// other file and copy the destinations keep travels in the offer, each
+/// destination's own copy where the primary's would not make it faithfully
+/// ([`offer_plan`]).
 pub(super) fn offer_falls_short(destinations: &[HostDestination]) -> Option<&'static str> {
     if destinations
         .iter()
@@ -2269,39 +2409,19 @@ pub(super) fn offer_falls_short(destinations: &[HostDestination]) -> Option<&'st
     {
         return Some("a destination keeps the nested chapter tree, which a copy cannot carry");
     }
-    let (primary, others) = destinations.split_first()?;
     // The library rebuilds a flat chapter list or a CUE sheet from the
     // offered copy's embedded chapters; a copy packaged without its tags
     // fixed up may carry none, so those sidecars would be lost.
-    if !primary.options.fixup_metadata
+    // Any offered copy may fill such a destination, so every destination
+    // that packages one must fix its tags up.
+    if destinations
+        .iter()
+        .any(|destination| !destination.options.fixup_metadata)
         && destinations.iter().any(|destination| {
             destination.options.create_cue || destination.options.chapter_json.wants_flat()
         })
     {
         return Some("the copy may not embed the chapters a destination keeps as a sidecar");
-    }
-    // The library makes every copy from the one it is offered: a second
-    // copy (an `original` beside an MP3, say), or another destination's
-    // different copy, would be made from the packaged main copy instead of
-    // the store's audio.
-    let main = primary.options.copies_to_make();
-    if main.len() > 1
-        || others
-            .iter()
-            .any(|destination| destination.options.copies_to_make() != main)
-    {
-        return Some("the destinations want copies the offered one could not faithfully make");
-    }
-    // The offer lists the primary destination's files only: a store file
-    // another destination keeps and the primary does not would be lost.
-    let only_others = |keeps: fn(&DownloadOptions) -> bool| {
-        !keeps(&primary.options) && others.iter().any(|destination| keeps(&destination.options))
-    };
-    if only_others(|options| options.download_cover)
-        || only_others(|options| options.download_pdf)
-        || only_others(|options| options.save_metadata_json)
-    {
-        return Some("only another destination keeps a cover, PDF or catalog record, which the offer would not list");
     }
     None
 }
@@ -2326,8 +2446,9 @@ enum Offered {
     Declined,
 }
 
-/// Offers the primary destination's copy of `title` to the owner
-/// (`copy.offer`), streams its files and commits it, waiting while the
+/// Offers the copies of `title` an offer carries ([`offer_plan`]: the
+/// primary destination's, and each other destination's own where needed)
+/// to the owner (`copy.offer`), streams their files and commits it, waiting while the
 /// owner takes it through its own acquire. `commit_unsettled` follows the
 /// commit as in [`upload_title`].
 ///
@@ -2350,22 +2471,39 @@ async fn offer_title(
         tracing::info!(job_id = %host.job.job.id, book_uuid, why, "the offer would leave something out; uploading the title");
         return Ok(Offered::Declined);
     }
-    let dir = destination_outbox(outbox, 0);
-    let mut files = Vec::with_capacity(acquired.copy.len());
-    let mut paths = Vec::with_capacity(acquired.copy.len());
-    for part in &acquired.copy {
-        let path = dir.join(&part.key);
-        let (size, sha256) = digest_file(&path).await?;
-        files.push(bookclerk_node_proto::OfferedFile {
-            name: part.file.name.clone(),
-            role: part.file.role,
-            size,
-            sha256,
-            content_type: part.file.content_type.clone(),
-            probe: part.file.probe.clone(),
-            track: part.file.track,
-        });
-        paths.push(path);
+    // The primary's copy first, then each destination's own, named by the
+    // library destination it fills.
+    let mut copies = vec![(0, None, acquired.copy.as_slice())];
+    for own in &acquired.destination_copies {
+        let Some(destination) = title.destinations.get(own.index).filter(|_| own.index > 0) else {
+            return Ok(Offered::Declined);
+        };
+        copies.push((
+            own.index,
+            Some(destination.id.as_str().to_owned()),
+            own.files.as_slice(),
+        ));
+    }
+    let count = copies.iter().map(|(_, _, files)| files.len()).sum();
+    let mut files = Vec::with_capacity(count);
+    let mut paths = Vec::with_capacity(count);
+    for (index, destination, parts) in copies {
+        let dir = destination_outbox(outbox, index);
+        for part in parts {
+            let path = dir.join(&part.key);
+            let (size, sha256) = digest_file(&path).await?;
+            files.push(bookclerk_node_proto::OfferedFile {
+                name: part.file.name.clone(),
+                role: part.file.role,
+                size,
+                sha256,
+                content_type: part.file.content_type.clone(),
+                probe: part.file.probe.clone(),
+                track: part.file.track,
+                destination: destination.clone(),
+            });
+            paths.push(path);
+        }
     }
     if let Some(problem) = bookclerk_node_proto::copy_offer_problem(book_uuid, &files) {
         tracing::info!(job_id = %host.job.job.id, book_uuid, problem, "the title's copy cannot be offered; uploading it");
@@ -2446,7 +2584,7 @@ async fn offer_title(
 
 /// Copies one title's files to this host's own destinations (H-2) when
 /// the job keeps them (`kept` is `Some`, [`keeps_local_copy`]), then
-/// offers the primary destination's copy to the owner while `offers` holds
+/// offers the title's copies to the owner while `offers` holds
 /// ([`offer_title`]), or streams every destination's files to it, and
 /// commits the title. A title it keeps is
 /// uploaded only once every one of this host's destinations got it. Each
