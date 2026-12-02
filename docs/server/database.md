@@ -62,25 +62,36 @@ credential the guided setup stored.
 
 ### Set up D1 with a pasted token
 
-`bookclerk config database setup d1` does the Cloudflare side for you:
+For a new D1 installation, choose a fresh Bookclerk files directory
+(`$new_files`) and a distinct D1 database name. If you already run a
+library, keep its configuration, master key and database credential in
+their original locations. Install the [D1 guest](#the-database-plugins)
+in the new files directory before setup.
+
+D1 setup writes account and database IDs to the selected configuration
+and stores a credential for that installation.
 
 1. Create an API token in the Cloudflare dashboard with **Account > D1 >
    Edit** and **Account > Account API Tokens > Edit**.
-2. Run the setup and paste the token when asked (it is read from stdin,
-   never from the command line):
+2. Run setup for the new installation, replacing `NEW_DATABASE_NAME`
+   with its intended D1 database name. Paste the token at the stdin prompt.
 
-   ```bash
-   bookclerk config database setup d1 --database-name bookclerk
+   ```sh
+   bookclerk --bookclerk-files "$new_files" --config "$new_files/config.toml" \
+     config database setup d1 --database-name NEW_DATABASE_NAME
    ```
 
    Pass `--account-id` when the token can see more than one account, and
    `--jurisdiction eu` or `--jurisdiction fedramp` to keep a new database's
    data there.
-3. The setup finds the D1 database of that name, or creates it, and mints
-   a new token that can use D1 and nothing else. It writes
-   `[database.d1].account_id` and `database_id` to `config.toml`.
-4. On a new installation, set `[database].plugin = "d1"` before starting
-   the daemon. For an existing library, see [Switch backends](#switch-backends).
+3. Check the new configuration's `[database.d1].account_id` and
+   `database_id` against the intended Cloudflare database.
+4. Set `[database].plugin = "d1"` in that configuration before starting
+   the new installation.
+
+Setup finds or creates the named database and mints a D1-only token on
+first use. For an existing library, see the adapter requirements in
+[Switch backends](#switch-backends) before changing its configuration.
 
 The token you pasted is used for this run only. The minted token is
 sealed with the library's data-encryption key and kept in the same store
@@ -244,8 +255,8 @@ a local `library.db`. Each HTTP request is its own connection.
 > [!NOTE]
 > Cloudflare Time Travel isn't used. It is a **database-wide restore**,
 > not a per-request rollback: it can't exclude other writers, and a crash
-> before restore leaves partial writes committed. Back up with Bookclerk
-> [recovery points](backups.md) instead.
+> before restore leaves partial writes committed. The bundled D1 adapter
+> cannot create or restore Bookclerk [recovery points](backups.md).
 
 How atomic operations work on D1 is described in
 [Atomic operations](#atomic-operations) below.
@@ -271,37 +282,86 @@ without creating either one. Counts can change as writers run.
 bookclerk config database migrate --from sqlite --to postgres --dry-run
 ```
 
-To move an existing library offline with the portable recovery format:
+An offline recovery-point cutover requires `consistentBackupRead` on the
+source and `atomicUnitRestore` on the destination. The bundled SQLite and
+PostgreSQL adapters advertise both capabilities. The bundled D1 adapter
+advertises neither, so keep an existing D1 library on its source.
 
-1. Stop every daemon, worker and CLI writer on every node. Use the database
-   or host access controls to keep other processes off both databases until
-   verification and cutover are complete. If you cannot exclude every writer,
-   keep using the source.
-2. Using the source configuration, run
-   `bookclerk db backup create --path ./cutover.tar.gz` and
-   `bookclerk db backup verify --from ./cutover.tar.gz`. Include
-   `--include-plugin-databases` when the installation has plugin databases.
-3. Prepare `./destination.toml` with the destination adapter and its connection
-   settings. Confirm that it points to an empty database distinct from the
-   source. If the archive includes plugin databases, check the location that
-   the destination configuration resolves for each plugin binding. If both
-   sides use SQLite, use separate files directories for `plugin-databases/`.
-   If both use PostgreSQL, use separate clusters because binding database
-   names are derived from the plugin and binding IDs. Every destination
-   must be separate from every source database. Restore replaces the library and
-   each included plugin database at their resolved destination locations.
-   The destination adapter must support atomic unit restore.
+Proceed only after the source CLI creates and verifies the archive. If
+capture reports `database begin failed`, verification fails, or a later
+step fails, stop the cutover and keep all nodes on the original
+configuration, database and credential. The SQLite CLI capture failure
+is tracked in [#1591](https://github.com/Bookclerk/bookclerk/issues/1591).
+
+In the commands below, `$source_files` and `$source_config` are the
+running installation's files directory and configuration file.
+`$destination_files` is a new directory for the destination's adapter
+and `config.toml`. Use each installation's own database and authentication
+environment when running its commands, since environment variables can
+override the file.
+
+1. Stop every daemon, worker and CLI writer on every node.
+2. Restrict access to both databases to the cutover operator until
+   verification and cutover are complete.
+3. Create a recovery point using the source installation. The flag includes
+   every registered plugin database.
 
    ```sh
-   bookclerk --config ./destination.toml db restore --from ./cutover.tar.gz
+   bookclerk --bookclerk-files "$source_files" --config "$source_config" \
+     db backup create --path ./cutover.tar.gz --include-plugin-databases
    ```
 
-4. Verify the destination library identity, configuration revisions, jobs
-   and data against the stopped source. Keep the source and the archive
-   available. If verification fails, discard the candidate and resume the
-   source using the original config.
-5. Configure every node to use the verified destination before starting any
-   writer. Keep stale nodes disconnected from the source.
+4. Verify the archive.
+
+   ```sh
+   bookclerk --bookclerk-files "$source_files" --config "$source_config" \
+     db backup verify --from ./cutover.tar.gz
+   ```
+
+5. Export the source master key to a new, private recovery file. Enter a
+   recovery password at the prompt and keep it separate from the file.
+
+   ```sh
+   bookclerk --bookclerk-files "$source_files" --config "$source_config" \
+     config master-key export --out ./cutover-recovery.key
+   ```
+
+6. Prepare the destination's `config.toml` with its database adapter,
+   connection settings and intended key store. Keep the source
+   configuration and its database credential available for rollback.
+7. Check that the resolved destination library database is empty and
+   distinct from the source.
+8. Check that each included plugin binding resolves outside every source
+   database. SQLite bindings need
+   a separate `plugin-databases/` directory under the destination files
+   directory. For a PostgreSQL-to-PostgreSQL move with bindings, use a
+   separate cluster because plugin and binding IDs determine database names.
+9. Import the source master key before opening the destination library.
+   The destination files directory must have no `master.key` yet. Enter
+   the recovery password at the prompt.
+
+   ```sh
+   bookclerk --bookclerk-files "$destination_files" --config "$destination_files/config.toml" \
+     config master-key import --from ./cutover-recovery.key
+   ```
+
+   The recovery point includes sealed secrets, such as store sign-ins,
+   that need this key. For a file-backed source key (`BCK1` or `BCK2`),
+   `import --from` also accepts a private copy of the source `master.key`.
+   For a wrapped file, enter the source file's wrapping password.
+10. Restore the archive into the destination. Restore replaces the library
+    and each included plugin database at their resolved locations.
+
+    ```sh
+    bookclerk --bookclerk-files "$destination_files" --config "$destination_files/config.toml" \
+      db restore --from ./cutover.tar.gz
+    ```
+
+11. Verify the destination's library identity, configuration revisions,
+    jobs and data against the stopped source. Keep the source and the
+    archive available for rollback.
+12. Point every node at the verified destination before restarting writers.
+    Keep stale nodes disconnected from the source.
 
 See [Recovery points](backups.md#recovery-points) for backup and restore
 commands and adapter limitations.
