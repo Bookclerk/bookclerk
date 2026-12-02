@@ -316,10 +316,13 @@ fn fetch_source(host: Host, out: &Path) -> PathBuf {
 /// would fix.
 fn download(url: &str, partial: &Path) -> Result<(), String> {
     // A connect timeout keeps a dead host from holding the build for
-    // curl's default 75 s per attempt before the next source is tried.
+    // curl's default 75 s per attempt before the next source is tried, and
+    // the speed limit ends a transfer that stalls after connecting (under
+    // 1 KiB/s for 60 s) without cutting off a slow but moving download.
     let status = Command::new("curl")
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--connect-timeout", "20"])
+        .args(["--speed-limit", "1024", "--speed-time", "60"])
         .args(["--retry", "2", "--retry-delay", "2"])
         .arg("--output")
         .arg(partial)
