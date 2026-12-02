@@ -907,7 +907,9 @@ def run(api: GitHub, head: RunHead, org: str, number: int, start_field: int, tod
                 status = Status.DONE
                 api.set_status(project, pull, status)
             for issue in api.closing_issues(pull_number):
-                ensure_date(api, issue, start_field, today)
+                # A closed issue was finished elsewhere; starting it now would be wrong.
+                if api.issue(issue).state is IssueState.OPEN:
+                    ensure_date(api, issue, start_field, today)
         results.append((pull_number, status))
     return results
 

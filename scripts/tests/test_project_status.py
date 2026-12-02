@@ -683,10 +683,11 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(run_main(gh), 0)
         self.assertEqual(gh.status_of(7), "Done")
 
-    def test_an_open_pull_request_starts_the_issues_it_closes(self) -> None:
+    def test_an_open_pull_request_starts_the_open_issues_it_closes(self) -> None:
         gh = FakeGitHub()
         gh.add_pull(7, draft=True)
-        gh.closes[7] = [("Bookclerk/bookclerk", 4), ("Bookclerk/bookclerk", 5), ("someone/else", 6)]
+        gh.closes[7] = [("Bookclerk/bookclerk", 4), ("Bookclerk/bookclerk", 5), ("someone/else", 6), ("Bookclerk/bookclerk", 8)]
+        gh.issues.update({4: ("open", []), 5: ("open", []), 8: ("closed", [])})
         gh.dates[(5, 78)] = "2026-01-05"
         self.assertEqual(run_main(gh), 0)
         self.assertEqual(gh.dates, {(4, 78): TODAY, (5, 78): "2026-01-05"})
