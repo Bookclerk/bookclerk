@@ -1047,15 +1047,28 @@ pub(super) struct OfferPlan {
     pub(super) own: Vec<(usize, bookclerk_config::OutputCopy)>,
 }
 
-/// The copy of a destination's `options` an offer carries: its first copy
-/// in the store's own quality (an M4B or the file as delivered), from
-/// which the library can make any other faithfully, else its main copy.
-/// `None` when it makes no copy.
+/// True for a copy the library can make any other from faithfully: an
+/// M4B, which keeps the store's audio and carries the chapters and tags the
+/// acquire fixed up. The file as delivered keeps the store's audio too, but
+/// is never fixed up, so it may not embed the store's chapters.
+fn makes_any(copy: &bookclerk_config::OutputCopy) -> bool {
+    match copy.format {
+        bookclerk_config::CopyFormat::M4b => true,
+        bookclerk_config::CopyFormat::Mp3
+        | bookclerk_config::CopyFormat::Mp3Chapters
+        | bookclerk_config::CopyFormat::Original
+        | bookclerk_config::CopyFormat::Opus => false,
+    }
+}
+
+/// The copy of a destination's `options` an offer carries: its M4B copy
+/// ([`makes_any`]) where it keeps one, else its main copy. `None` when it
+/// makes no copy.
 fn offered_copy(options: &DownloadOptions) -> Option<bookclerk_config::OutputCopy> {
     let copies = options.copies_to_make();
     copies
         .iter()
-        .find(|copy| copy.quality.is_original())
+        .find(|copy| makes_any(copy))
         .or_else(|| copies.first())
         .cloned()
 }
@@ -1064,9 +1077,9 @@ fn offered_copy(options: &DownloadOptions) -> Option<bookclerk_config::OutputCop
 /// carries (`docs/adr/copy-sources.md`).
 ///
 /// The library makes every copy a destination it fills keeps from the copy
-/// it is handed. The primary destination's copy in the store's own quality
-/// fills any destination; one in an encoded quality fills only a
-/// destination that keeps exactly that copy. Any other destination is
+/// it is handed. The primary destination's M4B copy fills any destination
+/// ([`makes_any`]); any other copy fills only a destination that keeps
+/// exactly that copy. Any other destination is
 /// handed its own copy, and so is one that keeps a cover, companion PDF or
 /// catalog record (`.metadata.json`) the primary does not, which the
 /// primary's copy does not list. `None` when the primary makes no copy.
@@ -1080,7 +1093,7 @@ pub(super) fn offer_plan(destinations: &[HostDestination]) -> Option<OfferPlan> 
     };
     let mut own = Vec::new();
     for (at, destination) in others.iter().enumerate() {
-        let fills = main.quality.is_original()
+        let fills = makes_any(&main)
             || destination.options.copies_to_make().as_slice() == std::slice::from_ref(&main);
         if fills && !keeps_more(&destination.options) {
             continue;

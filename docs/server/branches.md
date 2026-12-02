@@ -860,17 +860,17 @@ host never names a file on the library.
 
 Which copies an offer carries:
 
-- **The primary destination's copy.** When the primary keeps a copy in
-  the store's own quality (an M4B, or the file as delivered), that copy
-  is offered, even if the primary's main format is MP3: the library can
-  make any other format from it. Otherwise the primary's main copy is
-  offered.
+- **The primary destination's copy.** When the primary keeps an M4B
+  copy, that copy is offered, even if the primary's main format is MP3:
+  it keeps the store's audio and the chapters the acquire fixed up, so
+  the library can make any other format from it. Otherwise the primary's
+  main copy is offered. The file as delivered isn't preferred, since it
+  is never fixed up and may not embed the store's chapters.
 - **A destination's own copy.** A destination gets its own copy in the
-  offer when the primary's offered copy is encoded (an MP3, say) and the
-  destination keeps anything other than exactly that copy, or when it
-  keeps a cover, companion PDF or `.metadata.json` the primary doesn't.
-  Its own copy is its copy in the store's own quality where it keeps one,
-  else its main copy.
+  offer when the primary's offered copy isn't an M4B and the destination
+  keeps anything other than exactly that copy, or when it keeps a cover,
+  companion PDF or `.metadata.json` the primary doesn't. Its own copy is
+  its M4B copy where it keeps one, else its main copy.
 - **The companion PDF.** A copy other than a destination's main one is
   stored without the PDF, which stays beside the main audio, so the offer
   lists the main copy's PDF with it when the destination keeps one.

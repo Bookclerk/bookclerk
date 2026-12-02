@@ -1357,29 +1357,19 @@ pub(crate) async fn take_offered_copy(
         let Some(filled) = copy.destination.as_deref() else {
             continue;
         };
-        // The main copy's destinations hold the title now; the fill writes
-        // only the one that lacks it, from this copy.
+        // The fill is an acquire of the filled destination alone, its
+        // primary, so nothing it plans (a re-fetch of a destination the main
+        // copy failed to write, or an overwrite) can write another
+        // destination from this copy, and its request takes the filled
+        // destination's options (the companion PDF among them). The title's
+        // state and key are put back below.
         let mut fill = offer_destinations(
             &destinations,
-            |id| id == filled || unnamed(id),
-            bookclerk_config::MultiDestinationMode::RefetchMissing,
-            |id| {
-                if id == filled {
-                    copy.offered_pdf
-                } else {
-                    main_pdf
-                }
-            },
+            |id| id == filled,
+            destinations.multi_destination,
+            |_| copy.offered_pdf,
         );
-        // The fill's request takes its options (the companion PDF among
-        // them) from its primary, so the filled destination is the primary
-        // here; the title's key is put back below.
-        let Some(filled_id) = fill
-            .items
-            .iter()
-            .find(|dest| dest.id.as_str() == filled)
-            .map(|dest| dest.id.clone())
-        else {
+        let Some(filled_id) = fill.items.first().map(|dest| dest.id.clone()) else {
             continue;
         };
         fill.primary = filled_id;
@@ -1388,8 +1378,6 @@ pub(crate) async fn take_offered_copy(
             .options
             .clone_from(&fill.primary_destination().options);
         fill_req.library_copies = bookclerk_acquire::LibraryCopySource::new(copy.copies);
-        // A fill that fails while the main copy's destinations hold the
-        // title answers its copy failed rather than an error.
         let failed = match Box::pin(acquire_book_indexed(
             library, &fill, fill_req, None, &source,
         ))
@@ -1414,8 +1402,9 @@ pub(crate) async fn take_offered_copy(
             warn!(holding_id, destination = filled, %error, "a destination's offered copy was not taken; a later run fills it from the library's copies");
         }
     }
-    // A fill records the key it wrote as the title's when it wrote the
-    // main output; the title stays at the primary destination's key.
+    // A fill records its own outcome as the title's (its key, or an error
+    // when it failed); the title stays acquired at the primary
+    // destination's key.
     if filled_any && !result.storage_key.is_empty() {
         if let Err(err) = library
             .set_holding_acquire_status(

@@ -2499,9 +2499,9 @@ mod results_and_uploads {
             own[0].files[0].file.role,
             bookclerk_node_proto::CopyRole::Audio
         );
-        // A primary that also keeps the as-delivered copy offers that one,
-        // read by its format, and the phone needs no copy of its own.
-        let original_key = "Author/Title t1/original/Title t1.m4a";
+        // A primary that also keeps an M4B copy offers that one, read by
+        // its format, and the phone needs no copy of its own.
+        let original_key = "Author/Title t1/m4b/Title t1.m4b";
         world
             .owner
             .record_edition_copy_file(
@@ -2509,12 +2509,12 @@ mod results_and_uploads {
                 original_key,
                 &owner,
                 bookclerk_library::FileRole::Audio,
-                Some(&original_copy()),
+                Some(&m4b_copy),
             )
             .await
             .unwrap();
         let mut both = mp3;
-        both.options.copies = vec![original_copy()];
+        both.options.copies = vec![m4b_copy.clone()];
         let destinations = vec![named("local", both), destinations[1].clone()];
         let (copy, own) = offered_copies(&world.owner, edition, &destinations, mp3_key)
             .await
@@ -2548,7 +2548,7 @@ mod results_and_uploads {
             [
                 (
                     original_key,
-                    "Title t1.m4a",
+                    "Title t1.m4b",
                     bookclerk_node_proto::CopyRole::Audio
                 ),
                 (pdf_key, "Title t1.pdf", bookclerk_node_proto::CopyRole::Pdf),
@@ -2689,15 +2689,35 @@ mod results_and_uploads {
                 own: vec![(2, m4b_copy.clone())]
             })
         );
-        // An MP3 primary that also keeps the as-delivered copy offers that
-        // one, which fills the rest.
+        // An MP3 primary that also keeps an M4B copy offers that one, which
+        // fills the rest.
+        let mut mp3_and_m4b = mp3.clone();
+        mp3_and_m4b.options.copies = vec![m4b_copy.clone()];
+        assert_eq!(
+            offer_plan(&[mp3_and_m4b, m4b.clone()]),
+            Some(OfferPlan {
+                main: m4b_copy.clone(),
+                own: Vec::new()
+            })
+        );
+        // The file as delivered is never fixed up, so it is not preferred
+        // and fills only a destination that keeps exactly it.
         let mut mp3_and_original = mp3.clone();
         mp3_and_original.options.copies = vec![original_copy()];
         assert_eq!(
             offer_plan(&[mp3_and_original, m4b.clone()]),
             Some(OfferPlan {
+                main: mp3_copy.clone(),
+                own: vec![(1, m4b_copy.clone())]
+            })
+        );
+        let mut original = m4b.clone();
+        original.options.format = bookclerk_config::OutputFormat::None;
+        assert_eq!(
+            offer_plan(&[original, mp3.clone()]),
+            Some(OfferPlan {
                 main: original_copy(),
-                own: Vec::new()
+                own: vec![(1, mp3_copy.clone())]
             })
         );
         // A destination keeping a cover the primary does not gets its own
@@ -2971,10 +2991,6 @@ mod results_and_uploads {
             files_under(phone.path())
                 .iter()
                 .any(|file| file.extension().is_some_and(|ext| ext == "m4b")),
-            "{logs}"
-        );
-        assert!(
-            logs.contains("re-fetching into missing destinations only"),
             "{logs}"
         );
         assert!(
