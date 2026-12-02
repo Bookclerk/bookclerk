@@ -48,6 +48,11 @@ paths = ["third_party/sentencepiece-lite/**"]
 package = "bookclerkd"
 paths = ["crates/bookclerk-integrations/src/portal/**"]
 
+# The installed-upgrade test packages two versions of the native echo guest.
+[[test_input]]
+package = "bookclerkd"
+paths = ["examples/plugins-echo-native-rust/plugin.toml"]
+
 # `cli_reference_is_current` compares the generated CLI reference with the
 # clap definitions.
 [[test_input]]
@@ -639,6 +644,7 @@ ensure_workerd = true
 
 [test_guests.bookclerkd]
 build = [
+    "bookclerk-plugin-echo-native-rust",
     "bookclerk-plugin-source-audible",
     "bookclerk-plugin-destination-local",
     "bookclerk-jail",
@@ -754,6 +760,9 @@ packages = [
 paths = [
     "scripts/bench/small-vps.sh",
     "scripts/bench/envelope-container.sh",
+    # How the envelope container gets its apt packages.
+    "scripts/ci/install-debs.sh",
+    ".github/actions/apt-debs/action.yml",
     "scripts/bench/envelope-inside.sh",
     "scripts/bench/envelope_limits.py",
     "scripts/bench/assert_envelope.py",

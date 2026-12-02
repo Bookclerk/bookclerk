@@ -48,7 +48,7 @@ import {
   sizedBody,
   type PartSource,
 } from "./body.ts";
-import { hex, parseSha256Hex, sha256Hex } from "./hash.ts";
+import { hex, parseSha256Hex, Sha256Stream, sha256Hex } from "./hash.ts";
 import {
   MAX_S3_REPLY_BYTES,
   S3ReplyError,
@@ -930,6 +930,48 @@ export class BucketStore implements ObjectStore {
   // -------------------------------------------------------------------------
   // ObjectStore
   // -------------------------------------------------------------------------
+
+  /**
+   * Rebuild the ETag-bound sidecar if a copy published the object before
+   * its sidecar write failed. Only hash the matching published version.
+   *
+   * @param current - The published object's identity and expected size.
+   * @param expected - The digest of the retained stage.
+   */
+  async repairPublishedDigest(current: StoredObject, expected: Uint8Array): Promise<void> {
+    const { key, etag, commitToken } = current;
+    const { object, body } = await this.get(key, undefined);
+    if (
+      !etag ||
+      !commitToken ||
+      object.etag !== etag ||
+      object.commitToken !== commitToken ||
+      object.size !== current.size
+    ) {
+      await discard(body);
+      throw fail("conflict", `${key} changed before its integrity metadata could be repaired`);
+    }
+    const hasher = new Sha256Stream();
+    await body.pipeTo(new WritableStream({ write: (chunk) => hasher.update(chunk) }));
+    const digest = await hasher.finish();
+    if (digest !== hex(expected)) {
+      throw fail("conflict", `published bytes of ${key} differ from the staged commit`);
+    }
+    await this.#writeSidecar(this.#full(key), {
+      etag,
+      sha256_hex: digest,
+      commit_token: commitToken,
+    });
+    const repaired = await this.head(key);
+    if (
+      repaired?.etag !== etag ||
+      repaired.commitToken !== commitToken ||
+      !repaired.sha256 ||
+      hex(repaired.sha256) !== digest
+    ) {
+      throw fail("conflict", `${key} changed while its integrity metadata was repaired`);
+    }
+  }
 
   /**
    * The object at `key` and the headers it was read from.

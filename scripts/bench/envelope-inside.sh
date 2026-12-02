@@ -7,9 +7,17 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends python3 curl ca-certificates libssl3
-rm -rf /var/lib/apt/lists/*
+# envelope-container.sh names the packages (ENVELOPE_PACKAGES).
+read -ra packages <<<"${ENVELOPE_PACKAGES:?envelope-container.sh sets ENVELOPE_PACKAGES}"
+# Prefer the .deb files CI fetched (ENVELOPE_DEBS), which install without
+# reaching Ubuntu's archive; fall back to apt when there are none or they no
+# longer fit the image (docs/contributing/ci.md#apt-packages-in-ci).
+if ! { [[ -n "${ENVELOPE_DEBS:-}" ]] && compgen -G "${ENVELOPE_DEBS}/*.deb" >/dev/null \
+  && bash "${ROOT}/scripts/ci/install-debs.sh" "${ENVELOPE_DEBS}" "${packages[@]}"; }; then
+  apt-get update
+  apt-get install -y --no-install-recommends "${packages[@]}"
+  rm -rf /var/lib/apt/lists/*
+fi
 
 [[ -n "${ENVELOPE_SEED_BIN:-}" && -x "${ENVELOPE_SEED_BIN}" ]] || {
   echo "envelope: seed binary is not available inside the container" >&2
@@ -18,7 +26,11 @@ rm -rf /var/lib/apt/lists/*
 "${ENVELOPE_SEED_BIN}" --ignored --nocapture
 
 set +e
-bash "${ROOT}/scripts/bench/small-vps.sh"
+if [[ -n "${ENVELOPE_CALIBRATION_PAIRS:-}" ]]; then
+  python3 "${ROOT}/scripts/bench/calibrate_envelope.py"
+else
+  bash "${ROOT}/scripts/bench/small-vps.sh"
+fi
 status=$?
 set -e
 if [[ -n "${BOOKCLERK_FILES_DIR:-}" ]]; then

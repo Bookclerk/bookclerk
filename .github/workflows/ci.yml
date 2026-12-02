@@ -261,6 +261,7 @@ jobs:
           "$PY" scripts/tests/test_release_baseline.py
           "$PY" scripts/tests/test_image_release_tags.py
           "$PY" scripts/tests/test_demo_image.py
+          "$PY" scripts/tests/test_demo_inputs.py
           "$PY" scripts/tests/test_cla_check.py
           "$PY" scripts/tests/test_maintainer_review.py
           "$PY" scripts/tests/test_signed_commits.py
@@ -1091,11 +1092,38 @@ jobs:
         if: needs.plan.outputs.check_release == 'true'
         run: python3 scripts/ci-exec.py run release
 
+      # The envelope container's apt packages, fetched for its image ahead of
+      # time so an Ubuntu archive outage falls back to main's cached copy
+      # (docs/contributing/ci.md#apt-packages-in-ci). Main saves them even
+      # on a build-only push, which runs no container.
+      - name: Name the envelope image and packages
+        id: envelope
+        if: needs.plan.outputs.check_envelope == 'true'
+        shell: bash
+        run: |
+          image="$(bash scripts/bench/envelope-container.sh --image)"
+          packages="$(bash scripts/bench/envelope-container.sh --packages)"
+          {
+            echo "image=${image}"
+            echo "packages=${packages}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the envelope container's packages
+        id: envelope-debs
+        if: needs.plan.outputs.check_envelope == 'true'
+        uses: ./.github/actions/apt-debs
+        with:
+          name: envelope
+          packages: ${{ steps.envelope.outputs.packages }}
+          image: ${{ steps.envelope.outputs.image }}
+
       # The envelope runs on the binaries the release step just built; its
       # `install-platform --release` only compiles what that step did not. A
       # build-only push compiles the platform and the seed and runs nothing.
       - name: Measure the 1 GiB envelope
         if: needs.plan.outputs.check_envelope == 'true'
+        env:
+          ENVELOPE_DEBS: ${{ steps.envelope-debs.outputs.dir }}
         run: python3 scripts/ci-exec.py run envelope
 
       # A build-only push only compiles the envelope, so it has no metrics.
@@ -1470,10 +1498,16 @@ jobs:
 
       # capnproto for the plugin ABI the host links; the rest is the
       # webview stack docs/contributing/ui/README.md#the-desktop-window lists.
+      # From main's cached packages when Ubuntu's archive is down
+      # (docs/contributing/ci.md#apt-packages-in-ci).
       - name: Install capnproto and the webview's development files
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev
+        uses: ./.github/actions/apt-debs
+        with:
+          # The same set as desktop-packages.yml (libfuse2 is for its
+          # AppImage), so the nightly packages build on main seeds this
+          # job's cache: main's build-only push skips this job.
+          name: desktop
+          packages: capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev libfuse2
 
       - name: Desktop window clippy
         run: python scripts/ci-exec.py run desktop

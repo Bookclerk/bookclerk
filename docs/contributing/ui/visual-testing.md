@@ -108,6 +108,18 @@ a different library names a scenario from `SCENARIOS` in `fixtures.ts`,
 which answers a few requests differently. Each page is checked with
 axe-core and compared with a screenshot named `app--<page>--<theme>.png`.
 
+The sample Owner and operator are not elevated, so most pages show no
+elevation banner. The `elevated` scenario signs the Owner in elevated to
+the operator, and only `settings-account-elevated` uses it.
+
+At the `phone` viewport, the screenshot is what the phone's screen shows.
+The app scrolls inside its layout, so when a page has more below, the test
+also grows the viewport until the page's own scrolling area shows
+everything, checks the grown page with axe-core again and records it as
+`app--<page>--full--<theme>.png`: the whole page as if scrolled through,
+with anything pinned to the bottom of the screen below it. A page that fits
+the screen has no full-page screenshot.
+
 A new page, or a state a page shows only sometimes, gets a `PAGES` entry,
 with a scenario when the default samples don't produce it.
 
@@ -255,7 +267,8 @@ built docs live in `Bookclerk/bookclerk-docs`.
 - Each proposed set is one commit in the baselines repository holding the
   screenshots it adds or changes, with one folder per viewport:
   `desktop/<id>--<theme>.png` and `phone/<id>--<theme>.png`, where the id
-  is a story id, `app--<page>`, or a Worker page or building block. Its
+  is a story id, `app--<page>` (or `app--<page>--full` for a phone page's
+  full length), or a Worker page or building block. Its
   message lists every change with one `Change: <added|changed|removed>
   <path>` line.
 - `ui/visual/baselines.lock` in this repository has one entry per
@@ -314,7 +327,9 @@ its new screenshots are approved. The `Visual baselines` workflow
    and the approval checkbox. Below that, each category is a collapsed
    section: changed screenshots show the approved and proposed image, new
    ones only the proposed image and removed ones only the approved image.
-   Every screenshot is listed. When a set is too large for one GitHub
+   A full-page phone screenshot is a "full page" link instead of an image,
+   under its screen's image when both changed, so tall pages don't stretch
+   the table. Every screenshot is listed. When a set is too large for one GitHub
    comment (65,536 characters), the last rows show only the name. Their
    images go in follow-on comments headed "Visual changes, continued",
    which the workflow edits, adds or deletes along with the main comment.

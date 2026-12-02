@@ -772,30 +772,68 @@ Pinned nightlies (`docs-publish.yml`, ClusterFuzzLite) keep their own pins.
 > digests shared by several Dockerfiles stay with Dependabot's grouped
 > updates; `test_dev_env.py` checks they match.
 
-### capnproto on Linux runners
+### apt packages in CI
 
-Every Linux job that needs only the Cap'n Proto compiler installs it with
-[`.github/actions/install-capnproto`](../../.github/actions/install-capnproto/action.yml)
-instead of calling apt itself. Ubuntu's archive does go down: on 2026-11-29
-the runners' in-region mirror answered 503 for the capnproto packages, the
-fallback hosts timed out, and every such job failed for about an hour. The
-action:
+Ubuntu's archive does go down. On 2026-11-29 the runners' in-region mirror
+answered 503 for the capnproto packages, the fallback hosts timed out, and
+every job that installs capnproto failed for about an hour. On 2026-12-01 a
+second outage failed jobs that had this week's packages cached, because apt
+still preferred the mirrors' copy of each package over the local file. So
+no workflow calls `apt-get install` itself (`test_ci_contract.py` checks):
+[`.github/actions/apt-debs`](../../.github/actions/apt-debs/action.yml)
+handles every package set on the runners, and the ClusterFuzzLite image
+uses several mirrors (below). The action:
 
-1. Restores the capnproto `.deb` files `main` cached this ISO week, or else
-   the newest older week's. The cache key names the distribution, release and
-   architecture, so a new runner image starts a new series.
-2. Installs this week's packages without touching apt when they are there.
-3. Otherwise fetches from apt with retries and installs that. On `main` it
-   saves what it fetched as this week's packages.
-4. When apt fails, installs the older week's packages with a warning, and
-   fails only when `main` has cached none.
+1. Restores the `.deb` files `main` cached for this package set this ISO
+   week, or else the newest older week's. The cache key names the package
+   set and the runner's distribution, release and architecture (or the
+   image), so a new runner or base image starts a new series.
+2. Uses this week's files without reaching a mirror when they are there.
+3. Otherwise fetches from apt with retries and uses those. On `main` it
+   saves what it fetched as this week's files.
+4. When apt fails, uses the older week's files with a warning. It fails
+   when `main` has cached none, or when those files no longer install on
+   the runner.
+
+"Uses" means installing with
+[`scripts/ci/install-debs.sh`](../../scripts/ci/install-debs.sh). It skips
+packages the system already has at the same or a newer version, then runs
+apt with no package sources at all, so apt can only take the local files
+and stops before changing anything when a dependency is missing. The files
+are only what the fetching system lacked, so it also checks that every
+requested package ends up installed; a set cached before a runner image
+dropped one of them falls back to apt instead of passing.
 
 Only `main` saves, so a pull request can't plant packages that another run
-installs. `test_ci_contract.py` fails when a workflow installs capnproto alone
-with apt again. Jobs that install other apt packages too (the desktop jobs'
-WebKitGTK files) still call apt, and the containers that install their own
-packages (the small-VPS envelope's `ubuntu` image, ClusterFuzzLite's builder)
-reach Ubuntu's archive directly.
+installs. The package sets:
+
+| Set | Where | Packages |
+| --- | --- | --- |
+| `capnproto` | Every Linux job that needs only the Cap'n Proto compiler, through [`.github/actions/install-capnproto`](../../.github/actions/install-capnproto/action.yml) | `capnproto` |
+| `desktop` | The [desktop job](#desktop-job) and the desktop packages' Linux leg (whose nightly run on `main` seeds it, since `main`'s build-only push skips the desktop job) | `capnproto`, the WebKitGTK development files and `libfuse2` |
+| `envelope` | The [small-VPS envelope](#small-vps-envelope)'s `ubuntu` container | The list in `scripts/bench/envelope-container.sh` |
+
+The envelope installs inside a container, so the action fetches its set
+for that image instead (`docker run` with apt inside it) and leaves the
+files in a directory that the envelope mounts into its container, whose
+script installs from it. It falls back to apt when there are no files, as
+in a local run.
+
+The ClusterFuzzLite image can't use cached files: the `build_fuzzers`
+action builds it from its own fresh clone of the repository, which no
+earlier step can add files to. Its
+[`.clusterfuzzlite/install-packages.sh`](../../.clusterfuzzlite/install-packages.sh)
+points apt at several independent mirrors through a `mirror+file:` list
+(Ubuntu's archive, Azure's and kernel.org's), and apt moves to the next one
+when a mirror fails or times out. apt checks every download against the
+archive's signed `Release` file, so a mirror can serve stale files but not
+altered ones.
+
+> [!NOTE]
+> The production and Dev Container images (`packaging/docker/Dockerfile`,
+> `.devcontainer/Dockerfile`) are Debian images that install from Debian's
+> archive, not Ubuntu's, and they build the same way outside CI, so they
+> still call apt themselves.
 
 ### Formatting and Markdown lint
 
@@ -1032,6 +1070,52 @@ What is only recorded:
   the affinity mask.
 
 One `cpu.max` core means one media worker.
+
+#### Calibrating latency
+
+Run **Small-VPS calibration** from GitHub Actions, or apply the
+`calibrate-envelope` label to an in-repository PR with an account that can
+write to the repository. The job builds the release platform and seed once
+and uploads three pairs in the `envelope-calibration` artifact.
+
+To run it locally, set up a dedicated seed directory and build the
+release binaries once. The seed replaces the database and objects in that
+directory.
+
+```sh
+export BOOKCLERK_FILES_DIR="$PWD/BookclerkFiles/envelope-calibration"
+cargo install-platform --release
+cargo test --release -p bookclerk-library --test envelope_seed --no-run
+ENVELOPE_CALIBRATION_PAIRS=3 bash scripts/bench/envelope-container.sh
+```
+
+Each repeat starts a fresh daemon for the API-only workload and a second
+fresh daemon for the concurrent rebuild. **Cold** measures the first
+60-second mix after prebuilding the indexes, requesting file-cache
+eviction and checking daemon readiness. **Warm** repeats the same mix
+in that daemon. Both use four clients with fixed per-client request
+streams. Each rebuild window must finish a 10,000-work rebuild.
+Three pairs take at least twelve minutes of timed traffic.
+
+The printed output directory contains the checkout SHA, binary hashes,
+per-run mixes, memory samples, and a `summary.json` with p95 and sample
+variance across repeats. It reports daemon and cgroup anonymous memory
+separately. The checked-in baseline records three pairs measured on
+December 1, 2026 at `78149a37`, with 21,293 requests across twelve windows
+and zero errors. Its source is the [calibration artifact](https://github.com/Bookclerk/bookclerk/actions/runs/46576121411/artifacts/15455298461).
+
+To compare a new three-pair run on equivalent hardware with the same
+workload, use its `summary.json` as the second argument:
+
+```sh
+python3 scripts/bench/calibrate_envelope.py compare \
+  scripts/bench/envelope-baseline.json candidate/summary.json
+```
+
+The comparison flags a route if its fastest candidate p95 exceeds the
+slowest observed baseline p95 in the same scenario. Inspect the raw
+request counts and memory samples alongside the latency change. Ordinary
+PRs keep the single envelope run.
 
 ### Website and collector Workers
 

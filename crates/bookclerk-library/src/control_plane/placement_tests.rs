@@ -10,7 +10,20 @@ use super::*;
 use crate::master_key::master_key_test_lock_async;
 use crate::store::LibraryStore;
 
-async fn file_store(path: &std::path::Path) -> LibraryStore {
+/// Takes the scheduler lease for ordinary one-node planning tests.
+async fn schedule_fixture(store: &LibraryStore) -> crate::Result<ScheduleReport> {
+    let lease = acquire_lease(
+        store,
+        SCHEDULER_LEASE,
+        "fixture-scheduler",
+        SCHEDULER_LEASE_TTL,
+    )
+    .await?
+    .expect("fixture lease");
+    schedule_placements(store, &lease).await
+}
+
+pub(super) async fn file_store(path: &std::path::Path) -> LibraryStore {
     let db = bookclerk_plugin_database_sqlite::open(path)
         .await
         .expect("open sqlite file");
@@ -18,7 +31,7 @@ async fn file_store(path: &std::path::Path) -> LibraryStore {
     LibraryStore::from_connection(db)
 }
 
-fn operator() -> ConfigActor {
+pub(super) fn operator() -> ConfigActor {
     ConfigActor::Operator {
         id: "operator".into(),
     }
@@ -100,7 +113,7 @@ pub(super) async fn present_nodes(
         .collect()
 }
 
-fn spec(replicas: u32, constraints: &[&str]) -> PlacementSpec {
+pub(super) fn spec(replicas: u32, constraints: &[&str]) -> PlacementSpec {
     PlacementSpec {
         replicas: Replicas::Count(replicas),
         constraints: constraints.iter().map(|c| (*c).to_string()).collect(),
@@ -209,7 +222,7 @@ async fn the_scheduler_places_moves_and_scales_replicas_across_two_connections()
             .unwrap()
             .is_none()
     );
-    let report = schedule_placements(&store_b).await.unwrap();
+    let report = schedule_placements(&store_b, &lease).await.unwrap();
     assert_eq!((report.added, report.removed), (2, 0));
     assert_eq!(
         present_nodes(&store_a, &instance.id).await,
@@ -220,7 +233,7 @@ async fn the_scheduler_places_moves_and_scales_replicas_across_two_connections()
         .unwrap()
         .unwrap();
     assert_eq!((status.placed, status.detail.as_str()), (2, ""));
-    let again = schedule_placements(&store_b).await.unwrap();
+    let again = schedule_placements(&store_b, &lease).await.unwrap();
     assert_eq!(
         (again.added, again.removed),
         (0, 0),
@@ -235,7 +248,7 @@ async fn the_scheduler_places_moves_and_scales_replicas_across_two_connections()
     // Node B's daemon stops heartbeating: its replica is set absent, and
     // with no other `nas` node the placement reports the shortfall.
     heartbeat_consumer(&store_a, "node-b", Duration::from_secs(600)).await;
-    let moved = schedule_placements(&store_b).await.unwrap();
+    let moved = schedule_placements(&store_b, &lease).await.unwrap();
     assert_eq!((moved.added, moved.removed), (0, 1));
     assert_eq!(present_nodes(&store_a, &instance.id).await, set(&[&node_a]));
     let short = load_plugin_placement(&store_a, &instance.id)
@@ -249,7 +262,7 @@ async fn the_scheduler_places_moves_and_scales_replicas_across_two_connections()
     set_node_labels(&store_a, &operator(), "node-c", &labels(&["nas"]))
         .await
         .unwrap();
-    let filled = schedule_placements(&store_b).await.unwrap();
+    let filled = schedule_placements(&store_b, &lease).await.unwrap();
     assert_eq!(filled.added, 1);
     assert_eq!(
         present_nodes(&store_a, &instance.id).await,
@@ -269,12 +282,12 @@ async fn the_scheduler_places_moves_and_scales_replicas_across_two_connections()
         panic!("current revision applies");
     };
     assert_eq!(pinned.revision, 2);
-    schedule_placements(&store_b).await.unwrap();
+    schedule_placements(&store_b, &lease).await.unwrap();
     assert_eq!(present_nodes(&store_a, &instance.id).await, set(&[&node_a]));
     put_plugin_placement(&store_a, &operator(), &instance.id, &spec(0, &[]), Some(2))
         .await
         .unwrap();
-    schedule_placements(&store_b).await.unwrap();
+    schedule_placements(&store_b, &lease).await.unwrap();
     assert!(present_nodes(&store_a, &instance.id).await.is_empty());
 
     // Every row the scheduler wrote carries its own states, never the
@@ -318,7 +331,7 @@ async fn the_scheduler_places_moves_and_scales_replicas_across_two_connections()
     put_plugin_placement(&store_a, &operator(), &instance.id, &spec(1, &[]), Some(3))
         .await
         .unwrap();
-    schedule_placements(&store_b).await.unwrap();
+    schedule_placements(&store_b, &lease).await.unwrap();
     assert_eq!(present_nodes(&store_a, &instance.id).await.len(), 1);
 
     // Dropping the placement hands the instance back to enable/disable:
@@ -337,7 +350,7 @@ async fn the_scheduler_places_moves_and_scales_replicas_across_two_connections()
         .all(|d| matches!(d.desired, DesiredState::Present | DesiredState::Absent)));
     assert_eq!(present_nodes(&store_a, &instance.id).await, before);
     assert_eq!(
-        schedule_placements(&store_b).await.unwrap(),
+        schedule_placements(&store_b, &lease).await.unwrap(),
         ScheduleReport::default()
     );
     release_lease(&store_b, &lease).await.unwrap();
@@ -412,7 +425,7 @@ async fn a_version_without_an_artifact_for_a_node_target_skips_that_node() {
     put_plugin_placement(&store, &operator(), &instance.id, &spec(2, &[]), None)
         .await
         .unwrap();
-    schedule_placements(&store).await.unwrap();
+    schedule_fixture(&store).await.unwrap();
     assert_eq!(
         present_nodes(&store, &instance.id).await,
         set(&[&session.node.node_id])
@@ -510,7 +523,7 @@ async fn placement_follows_heartbeat_headroom_availability_and_drains() {
     put_plugin_placement(&store, &operator(), &instance.id, &spec(1, &[]), None)
         .await
         .unwrap();
-    schedule_placements(&store).await.unwrap();
+    schedule_fixture(&store).await.unwrap();
     assert_eq!(
         present_nodes(&store, &instance.id).await,
         set(&["desk"]),
@@ -519,7 +532,7 @@ async fn placement_follows_heartbeat_headroom_availability_and_drains() {
 
     // The desktop goes to sleep: its replica moves to the VPS.
     heartbeat_with(&store, "desk", Duration::from_secs(600), desk).await;
-    schedule_placements(&store).await.unwrap();
+    schedule_fixture(&store).await.unwrap();
     assert_eq!(present_nodes(&store, &instance.id).await, set(&["vps"]));
 
     // Draining the VPS leaves nowhere to run it; the placement says why.
@@ -528,7 +541,7 @@ async fn placement_follows_heartbeat_headroom_availability_and_drains() {
         s.schedulable = false;
     })
     .await;
-    schedule_placements(&store).await.unwrap();
+    schedule_fixture(&store).await.unwrap();
     assert!(present_nodes(&store, &instance.id).await.is_empty());
     let short = load_plugin_placement(&store, &instance.id)
         .await
@@ -552,7 +565,7 @@ async fn placement_follows_heartbeat_headroom_availability_and_drains() {
     )
     .await
     .unwrap();
-    schedule_placements(&store).await.unwrap();
+    schedule_fixture(&store).await.unwrap();
     assert_eq!(
         present_nodes(&store, &instance.id).await,
         set(&["desk", "vps"])
@@ -615,7 +628,7 @@ async fn placement_follows_heartbeat_headroom_availability_and_drains() {
     )
     .await
     .unwrap();
-    schedule_placements(&store).await.unwrap();
+    schedule_fixture(&store).await.unwrap();
     assert_eq!(
         present_nodes(&store, &big.id).await,
         set(&["desk"]),
@@ -845,7 +858,7 @@ async fn a_node_owner_edits_only_its_own_node_runtime() {
 }
 
 /// A two-node library with live heartbeats, for the hand-back tests.
-async fn two_live_nodes(store: &LibraryStore, dir: &std::path::Path) -> String {
+pub(super) async fn two_live_nodes(store: &LibraryStore, dir: &std::path::Path) -> String {
     let session = bootstrap_control_plane(
         store,
         dir,
@@ -875,7 +888,7 @@ async fn a_pass_hands_back_scheduler_rows_whose_placement_is_gone() {
     put_plugin_placement(&store, &operator(), &instance.id, &spec(2, &[]), None)
         .await
         .unwrap();
-    schedule_placements(&store).await.unwrap();
+    schedule_fixture(&store).await.unwrap();
     assert_eq!(
         present_nodes(&store, &instance.id).await,
         set(&[&node_a, "node-b"])
@@ -887,7 +900,7 @@ async fn a_pass_hands_back_scheduler_rows_whose_placement_is_gone() {
         .exec(store.db())
         .await
         .unwrap();
-    let report = schedule_placements(&store).await.unwrap();
+    let report = schedule_fixture(&store).await.unwrap();
     assert_eq!(report.handed_back, 2, "{report:?}");
     let rows = list_deployments_for_instance(&store, &instance.id)
         .await
@@ -911,7 +924,7 @@ async fn a_pass_hands_back_scheduler_rows_whose_placement_is_gone() {
     assert!(matches!(refused, LibraryError::Forbidden(_)), "{refused}");
     // The operator owns the rows again.
     ensure_hand_managed(&store, &instance.id).await.unwrap();
-    assert_eq!(schedule_placements(&store).await.unwrap().handed_back, 0);
+    assert_eq!(schedule_fixture(&store).await.unwrap().handed_back, 0);
 }
 
 #[tokio::test]
@@ -926,7 +939,7 @@ async fn undeploy_instance_drops_the_placement_and_stops_every_replica() {
     put_plugin_placement(&store, &operator(), &instance.id, &spec(2, &[]), None)
         .await
         .unwrap();
-    schedule_placements(&store).await.unwrap();
+    schedule_fixture(&store).await.unwrap();
     assert_eq!(present_nodes(&store, &instance.id).await.len(), 2);
 
     assert!(
@@ -946,6 +959,6 @@ async fn undeploy_instance_drops_the_placement_and_stops_every_replica() {
         .is_none());
     assert!(present_nodes(&store, &instance.id).await.is_empty());
     // A later pass has nothing to place or hand back.
-    let report = schedule_placements(&store).await.unwrap();
+    let report = schedule_fixture(&store).await.unwrap();
     assert_eq!((report.added, report.handed_back), (0, 0), "{report:?}");
 }

@@ -103,7 +103,11 @@ class ObjectStore(Protocol):
     are dicts shaped like ``ObjectMetadata`` (``key``, ``size``, optional
     ``contentType``, ``etag``, ``sha256``, ``modifiedAtMs``, ``versionId``,
     ``signature``) plus an optional ``commitToken``. Every failure is a
-    :class:`PluginError`.
+    :class:`PluginError`. A backend that stores digests separately can
+    implement ``repair_published_digest(current, expected)``. It must read
+    the published version, verify its SHA-256 and repair that version's
+    metadata without rewriting the payload. It must raise on a changed
+    identity, mismatched digest or failed repair.
 
     Attributes:
         server_copy: Whether :meth:`copy` runs on the server.
@@ -653,7 +657,7 @@ class ObjectStoreDestination:
         await self.store.delete(key)
 
     async def commit(self, key: str, commit_token: str) -> dict[str, Any]:
-        """Publish a staged write; again after the stage is gone, check the token.
+        """Reconcile the publication token before copying a staged write.
 
         Args:
             key: Object key.
@@ -664,26 +668,41 @@ class ObjectStoreDestination:
 
         Raises:
             PluginError: ``not_found`` when neither the stage nor a commit of
-                this token exists.
+                this token exists, or ``conflict`` when the publication
+                differs from the stage or its digest cannot be recovered.
         """
         staged = stage_key(commit_token, key)
         stage = await self.store.head(staged)
-        if stage is not None:
+        current = await self.store.head(key)
+        if current is not None and current.get("commitToken") == commit_token:
+            published = current
+            expected = stage.get("sha256") if stage is not None else None
+            digest = current.get("sha256")
+            if stage is not None and (
+                current["size"] != stage["size"]
+                or (expected is not None and digest is not None and digest != expected)
+            ):
+                raise PluginError.from_wire(
+                    "conflict", "published object differs from the staged commit"
+                )
+            if expected is not None and digest is None:
+                repair = getattr(self.store, "repair_published_digest", None)
+                if not callable(repair):
+                    raise PluginError.from_wire("conflict", "published digest cannot be recovered")
+                await repair(current, expected)
+                published = {**current, "sha256": expected}
+        elif stage is not None:
             await self.store.copy(staged, key)
+            published = stage
+        else:
+            raise PluginError.from_wire(
+                "not_found", f"staged object missing and `{key}` is not commit {commit_token}"
+            )
+        if stage is not None:
             try:
                 await self.store.delete(staged)
             except Exception:  # noqa: BLE001  (a leftover stage costs space only)
                 pass
-            published = stage
-        else:
-            current = await self.store.head(key)
-            if current is None:
-                raise PluginError.from_wire("not_found", key)
-            if current.get("commitToken") != commit_token:
-                raise PluginError.from_wire(
-                    "not_found", f"staged object missing and `{key}` is not commit {commit_token}"
-                )
-            published = current
         out: dict[str, Any] = {"key": key, "bytesWritten": published["size"], "etag": commit_token}
         if published.get("sha256") is not None:
             out["sha256"] = published["sha256"]

@@ -8,7 +8,7 @@
 //! supplies a local package. A plugin already discovered on disk is left in
 //! place.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -182,6 +182,8 @@ struct SharedPlugins<'a> {
     config: &'a Config,
     /// `None` until the first deployment on this tick needs a root.
     cached: std::sync::Mutex<Option<Vec<crate::DiscoveredPlugin>>>,
+    /// Installed version and approved grant already read on this pass, by plugin key.
+    catalog_versions: BTreeMap<String, (String, String)>,
     /// Package version per installed root, parsed at most once per tick.
     versions: std::sync::Mutex<HashMap<PathBuf, String>>,
 }
@@ -192,8 +194,28 @@ impl<'a> SharedPlugins<'a> {
         Self {
             config,
             cached: std::sync::Mutex::new(None),
+            catalog_versions: BTreeMap::new(),
             versions: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Reads the active version for reconciliation and records the authority
+    /// that gives deployed instances their event membership.
+    async fn active_version(
+        &mut self,
+        store: &LibraryStore,
+        key: &str,
+    ) -> bookclerk_library::Result<Option<PluginVersion>> {
+        let version = load_active_version(store, key).await?;
+        if let Some(active) = &version {
+            self.catalog_versions.insert(
+                key.to_owned(),
+                (active.version.clone(), active.grant_json.clone()),
+            );
+        } else {
+            self.catalog_versions.remove(key);
+        }
+        Ok(version)
     }
 
     /// Semver `version` of the manifest installed at `root`.
@@ -258,6 +280,34 @@ pub async fn reconcile_local_deployments(
     packages: &AuthorizedLocalPackages,
     runtime: &dyn DeploymentRuntime,
 ) -> Result<()> {
+    reconcile_deployment_catalog(store, config, node_id, packages, runtime).await?;
+    Ok(())
+}
+
+/// Membership inputs observed while reconciling this node. Comparing two
+/// snapshots requires no second database or filesystem discovery pass.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeploymentCatalogSnapshot {
+    /// Desired instances, including dormant subscribers.
+    present: BTreeSet<String>,
+    /// Instances whose guest is registered at the end of the pass.
+    running: BTreeSet<String>,
+    /// Active installed versions and their current approved grants.
+    versions: BTreeMap<String, (String, String)>,
+}
+
+/// Reconciles deployments and returns the inputs that determine event membership.
+///
+/// # Errors
+///
+/// Returns the same deployment read errors as [`reconcile_local_deployments`].
+pub async fn reconcile_deployment_catalog(
+    store: &LibraryStore,
+    config: &Config,
+    node_id: &str,
+    packages: &AuthorizedLocalPackages,
+    runtime: &dyn DeploymentRuntime,
+) -> Result<DeploymentCatalogSnapshot> {
     let rows = list_deployments_for_node(store, node_id)
         .await
         .map_err(library_err)?;
@@ -293,7 +343,7 @@ pub async fn reconcile_local_deployments(
             .await;
         }
     }
-    let discovered = SharedPlugins::new(config);
+    let mut discovered = SharedPlugins::new(config);
     for deployment in deployments {
         if let Err(err) = reconcile_one(
             store,
@@ -302,7 +352,7 @@ pub async fn reconcile_local_deployments(
             &deployment,
             packages,
             runtime,
-            &discovered,
+            &mut discovered,
         )
         .await
         {
@@ -313,13 +363,20 @@ pub async fn reconcile_local_deployments(
             );
         }
     }
+    let mut running = BTreeSet::new();
     for instance_id in runtime.tracked_instance_ids().await {
-        if !present.contains(&instance_id) {
+        if present.contains(&instance_id) {
+            running.insert(instance_id);
+        } else {
             runtime.retire_instance(&instance_id).await;
         }
     }
     sweep_unreferenced_versions(store, config, &present).await;
-    Ok(())
+    Ok(DeploymentCatalogSnapshot {
+        present,
+        running,
+        versions: discovered.catalog_versions,
+    })
 }
 
 /// Removes cached version digests no present deployment on this node
@@ -379,7 +436,7 @@ async fn reconcile_one(
     deployment: &bookclerk_library::control_plane::PluginDeployment,
     packages: &AuthorizedLocalPackages,
     runtime: &dyn DeploymentRuntime,
-    discovered: &SharedPlugins<'_>,
+    discovered: &mut SharedPlugins<'_>,
 ) -> Result<()> {
     let incarnation = current_process_incarnation().to_string();
     let deployment_id = deployment.deployment_id.clone();
@@ -438,22 +495,25 @@ async fn reconcile_one(
     let existing = load_observation(store, &deployment.deployment_id, node_id)
         .await
         .map_err(library_err)?;
-    if let Some(existing) = &existing {
-        if error_backoff_active(existing) {
-            return Ok(());
-        }
-    }
-
     // The active installed version names what runs; a host-local tree (a
     // platform guest, a development tree) is used only for a plugin with no
     // library install.
-    let mut active = match load_active_version(store, &instance.plugin_key).await {
+    let backing_off = existing.as_ref().is_some_and(error_backoff_active);
+    let mut active = match discovered.active_version(store, &instance.plugin_key).await {
         Ok(active) => active,
         Err(err) => {
-            note(DeploymentStatus::Error, err.to_string(), None).await;
+            if !backing_off {
+                note(DeploymentStatus::Error, err.to_string(), None).await;
+            }
             return Ok(());
         }
     };
+    // A failed guest can still be a dormant subscriber. Observe its active
+    // authority during spawn backoff as well, so a lost wake cannot strand it.
+    if backing_off {
+        return Ok(());
+    }
+
     let mut local_root = None;
     if active.is_none() {
         let ledger = InstallLedger::load(&files_dir)
@@ -498,7 +558,7 @@ async fn reconcile_one(
                 note(DeploymentStatus::Error, err.to_string(), None).await;
                 return Ok(());
             }
-            active = match load_active_version(store, &instance.plugin_key).await {
+            active = match discovered.active_version(store, &instance.plugin_key).await {
                 Ok(active) => active,
                 Err(err) => {
                     note(DeploymentStatus::Error, err.to_string(), None).await;

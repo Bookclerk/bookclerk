@@ -1592,7 +1592,8 @@ async fn postgres_scheduler_lease_and_placement_cross_two_pools() {
     } else {
         (&store_b, &store_a)
     };
-    let report = schedule_placements(winner).await.unwrap();
+    let lease = lease_a.as_ref().or(lease_b.as_ref()).unwrap();
+    let report = schedule_placements(winner, lease).await.unwrap();
     assert_eq!(report.added, 1);
     let mut expected = std::collections::BTreeSet::new();
     expected.insert(node_b.clone());

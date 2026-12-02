@@ -830,7 +830,10 @@ only that. The others check:
   (at most 512 bytes, no `.` or `..` segment, backslash, control
   character or drive prefix), each at most 1 TiB, exactly one of them the
   primary audio, and only the primary audio (track 1) and parts carry a
-  track, every one of them numbered 1 to n when the copy has parts. The
+  track, every one of them numbered 1 to n when the copy has parts. A
+  `copy.offer` that passes its validator names a holding id of 1 to 128
+  bytes with no control character and 1 to 512 files under the same name
+  and track rules, each at most 8 GiB with a lowercase hex SHA-256. The
   `copy_*` seeds' names say whether the receiver takes
   the frame, and the replay test checks each against its name. An
   `accounts.refresh_wanted` that passes its validator names at most 256
@@ -1766,6 +1769,11 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     is a safe non-negative integer, and whose `after` (absent or null
     meaning empty) is a string of at most 1,024 characters with no control
     characters.
+- **B2 upload receipt** (`parseB2UploadReceipt` in `worker.ts`). It reads
+  the file ID the diagnostics queue uses to download the stored report.
+  - Test and corpus: `b2-receipt.fuzz.test.ts`, `corpus/b2_receipt/`.
+  - Oracle: a JSON object up to 64 KiB whose top-level `fileId` contains
+    1 to 256 visible ASCII characters. The reader keeps that exact ID.
 - **B2 error-code reader** (`b2ErrorCode` in `worker.ts`). It picks the
   `code` out of a B2 error body for logs and authenticated responses.
   - Test and corpus: `b2-error.fuzz.test.ts`, `corpus/b2_error/`.

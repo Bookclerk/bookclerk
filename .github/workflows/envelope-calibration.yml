@@ -1,0 +1,88 @@
+name: Small-VPS calibration
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'calibrate-envelope' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    concurrency:
+      group: envelope-calibration-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: false
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-D warnings"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_RELEASE_LTO: fat
+    steps:
+      - name: Check maintainer permission for the calibration label
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          case "$permission" in
+            admin|maintain|write) ;;
+            *) echo "Calibration requires repository write access." >&2; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Read tool pins and release cache inputs from CI
+        id: pins
+        run: |
+          python3 scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+          sed -nE 's/^  (CI_CARGO_PROFILES|CI_BUILD_PLAN_RELEASE): "([a-f0-9]+)"$/\1=\2/p' .github/workflows/ci.yml >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+          components: rustfmt, clippy
+
+      - run: python3 scripts/tool_versions.py prune-rust
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+
+      - uses: ./.github/actions/install-capnproto
+
+      - name: Restore release dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_RELEASE
+          save-if: false
+
+      - name: Build the platform and seed once and measure three pairs
+        env:
+          BOOKCLERK_FILES_DIR: ${{ runner.temp }}/BookclerkFiles/envelope
+          ENVELOPE_CALIBRATION_PAIRS: "3"
+        run: |
+          cargo install-platform --release
+          CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+            cargo test --locked --release -p bookclerk-library --test envelope_seed --no-run
+          bash scripts/bench/envelope-container.sh
+
+      - name: Upload raw windows and calibration report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: envelope-calibration
+          path: ${{ runner.temp }}/BookclerkFiles/envelope-calibration-*/
+          if-no-files-found: warn

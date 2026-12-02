@@ -1,24 +1,7 @@
 # Install the Cap'n Proto compiler (`capnp`) on a Linux runner, surviving an
-# Ubuntu archive outage.
-#
-# The runners' apt mirror list starts with the in-region mirror and falls back
-# to archive.ubuntu.com and security.ubuntu.com. On 2026-11-29 the mirror
-# answered 503 for the capnproto packages while the fallbacks timed out, and
-# every job that installs capnproto failed for about an hour. So:
-#
-# 1. Restore the capnproto packages main saved this ISO week, or else the
-#    newest older week's.
-# 2. On an exact hit, install those packages and skip apt entirely.
-# 3. Otherwise fetch from apt with retries. When apt succeeds, install what it
-#    fetched; on main, save it as this week's packages.
-# 4. When apt fails, install the older week's packages with a warning, and
-#    fail only when there are none.
-#
-# Only main saves (cache writes from pull requests and merge groups are
-# scoped to their own ref and are not read by other refs), so a pull request
-# can't plant packages another run installs. The key names the distribution,
-# release and architecture, so a runner image upgrade starts a new series.
-# See docs/contributing/ci.md#capnproto-on-linux-runners.
+# Ubuntu archive outage: the apt-debs action installs main's cached packages
+# when the mirrors are down.
+# See docs/contributing/ci.md#apt-packages-in-ci.
 
 name: Install capnproto
 description: Install the Cap'n Proto compiler on a Linux runner, from main's cached packages when apt is unavailable.
@@ -26,79 +9,12 @@ description: Install the Cap'n Proto compiler on a Linux runner, from main's cac
 runs:
   using: composite
   steps:
-    - name: Name the package cache
-      id: key
-      shell: bash
-      run: |
-        set -euo pipefail
-        . /etc/os-release
-        arch="$(dpkg --print-architecture)"
-        prefix="capnproto-debs-${ID}-${VERSION_CODENAME}-${arch}-"
-        {
-          echo "prefix=${prefix}"
-          echo "key=${prefix}$(date -u +%G-W%V)"
-          echo "dir=${RUNNER_TEMP}/capnproto-debs"
-        } >>"$GITHUB_OUTPUT"
-
-    - name: Restore the cached packages
-      id: restore
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - name: Install the capnproto packages
+      uses: ./.github/actions/apt-debs
       with:
-        path: ${{ steps.key.outputs.dir }}
-        key: ${{ steps.key.outputs.key }}
-        restore-keys: ${{ steps.key.outputs.prefix }}
+        name: capnproto
+        packages: capnproto
 
-    - name: Install capnproto
-      id: install
+    - name: Check the compiler
       shell: bash
-      env:
-        DEB_DIR: ${{ steps.key.outputs.dir }}
-        EXACT_HIT: ${{ steps.restore.outputs.cache-hit }}
-      run: |
-        set -euo pipefail
-        shopt -s nullglob
-        install_cached() {
-          local debs=("$DEB_DIR"/*.deb)
-          if [ "${#debs[@]}" -eq 0 ]; then
-            return 1
-          fi
-          sudo apt-get install -y --no-install-recommends "${debs[@]}"
-        }
-        if [ "$EXACT_HIT" = "true" ] && install_cached; then
-          echo "installed capnproto from this week's cached packages"
-        else
-          apt_opts=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
-          # Download into a directory of our own: the images' apt hooks may
-          # empty /var/cache/apt/archives after an install.
-          fresh="${DEB_DIR:?}.fresh"
-          rm -rf "${fresh:?}"
-          mkdir -p "$fresh/partial"
-          if sudo apt-get "${apt_opts[@]}" update \
-            && sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends --download-only \
-              -o Dir::Cache::archives="$fresh" capnproto; then
-            fetched=("$fresh"/*.deb)
-            if [ "${#fetched[@]}" -gt 0 ]; then
-              sudo apt-get install -y --no-install-recommends "${fetched[@]}"
-              rm -rf "${DEB_DIR:?}"
-              mkdir -p "$DEB_DIR"
-              cp "${fetched[@]}" "$DEB_DIR"/
-              echo "fetched=true" >>"$GITHUB_OUTPUT"
-            else
-              # Nothing to download: capnproto is already installed.
-              sudo apt-get install -y --no-install-recommends capnproto
-            fi
-          elif install_cached; then
-            echo "::warning title=apt unavailable::apt could not fetch capnproto; installed the cached packages from an earlier week instead"
-          else
-            echo "::error title=apt unavailable::apt could not fetch capnproto and main has no cached packages for this runner image"
-            exit 1
-          fi
-        fi
-        capnp --version
-
-    - name: Save the packages for this week
-      if: steps.install.outputs.fetched == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ steps.key.outputs.dir }}
-        key: ${{ steps.key.outputs.key }}
+      run: capnp --version
