@@ -400,8 +400,16 @@ impl LibraryStore {
         am.enrich_updated_at = Set(Some(now.clone()));
         am.updated_at = Set(now.clone());
         let Some(cover) = cover else {
-            am.update(self.db()).await.map_err(LibraryError::Orm)?;
-            return self.bump_taste_inputs(TasteInputKey::Catalog).await;
+            // A zero-row update means the edition was deleted after the
+            // read; report it as the cover branch below does.
+            return match am.update(self.db()).await {
+                Ok(_) => self.bump_taste_inputs(TasteInputKey::Catalog).await,
+                Err(sea_orm::DbErr::RecordNotUpdated) => Err(LibraryError::not_found(
+                    crate::EntityKind::Edition,
+                    edition_id,
+                )),
+                Err(err) => Err(LibraryError::Orm(err)),
+            };
         };
         // Keep a cover another writer supplied after the read. Publish this
         // write and its browse revision in one transaction on every adapter.

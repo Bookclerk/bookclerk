@@ -597,6 +597,8 @@ export function LibraryPage({
   useEffect(() => {
     const container = rowsRef.current;
     if (!container || !canChangeBranchSharing(role)) return;
+    // Every row being observed, and the ones of those now in view.
+    const observed = new Set<Element>();
     const visible = new Set<Element>();
     const publish = () => {
       const ids = Array.from(visible, (row) => row.getAttribute("data-work-id") ?? "");
@@ -610,9 +612,15 @@ export function LibraryPage({
       publish();
     });
     const sync = () => {
-      container.querySelectorAll("[data-work-id]").forEach((row) => observer.observe(row));
-      for (const row of visible) {
+      container.querySelectorAll("[data-work-id]").forEach((row) => {
+        if (observed.has(row)) return;
+        observed.add(row);
+        observer.observe(row);
+      });
+      // A removed element stays observed until unobserved, offscreen or not.
+      for (const row of observed) {
         if (!container.contains(row)) {
+          observed.delete(row);
           visible.delete(row);
           observer.unobserve(row);
         }
@@ -665,6 +673,10 @@ export function LibraryPage({
     (place.startsWith("host:") && !otherHosts.includes(place.slice("host:".length)))
       ? "all"
       : place;
+  // Once the inventory shows the selected place is gone, select everything
+  // so the request, the selector and the merge use the same place (state
+  // adjusted while rendering, before the stale place is committed).
+  if (otherLibraries.view != null && shownPlace !== place) setPlace("all");
   const items = useMemo(
     () =>
       mergeLibraryList(
@@ -702,6 +714,20 @@ export function LibraryPage({
       nextCursor,
     ],
   );
+
+  // What the list area shows when it has no rows: linked matches still
+  // pending are not zero matches, and a failed attachment read keeps its
+  // notice instead of an empty state.
+  const listState: "rows" | "loading" | "failed" | "empty" =
+    items.length > 0
+      ? "rows"
+      : !loaded || (!attachmentsReady && !failure)
+        ? "loading"
+        : !attachmentsReady
+          ? "failed"
+          : nextCursor === null && !moreLinked
+            ? "empty"
+            : "rows";
 
   // The operator is no library user, so it has nothing to play as. In the
   // desktop window a patron who elevated keeps listening as themselves.
@@ -957,9 +983,19 @@ export function LibraryPage({
             </div>
           </div>
           {error ? (
-            <p className="text-sm font-medium text-brick-text" role="alert">
-              {error}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-medium text-brick-text" role="alert">
+                {error}
+              </p>
+              {/* After a reset the old rows and cursor are gone; read page one again. */}
+              <Button
+                variant="secondary"
+                className="h-7 px-2 text-xs"
+                onClick={() => void loadWorks("replace")}
+              >
+                Reload list
+              </Button>
+            </div>
           ) : (
             <p className="text-xs text-ink/70">
               Showing {items.length} {items.length === 1 ? "title" : "titles"}
@@ -1013,12 +1049,12 @@ export function LibraryPage({
                 </Button>
               </div>
             ) : null}
-            {items.length === 0 && !loaded ? (
+            {listState === "loading" ? (
               <div className="flex justify-center px-4 py-16" role="status">
                 <WaveformThrobber size="sm" />
                 <span className="sr-only">Loading the library…</span>
               </div>
-            ) : items.length === 0 && nextCursor === null && !moreLinked ? (
+            ) : listState === "failed" ? null : listState === "empty" ? (
               <p className="px-4 py-16 text-center text-sm text-ink/70">
                 No books match this view.
                 {canAcquire ? " Run a scan or adjust filters." : " Link a store under Accounts."}

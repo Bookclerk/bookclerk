@@ -1628,8 +1628,9 @@ pub struct WindowSnapshot {
     pub revision: i64,
     /// Keysets for the Library's sort orders, populated when each is first used.
     orders: [std::sync::OnceLock<Vec<WindowOrderKey>>; 6],
-    /// Merged entries by stable identity.
-    pub entries: BTreeMap<String, WindowEntry>,
+    /// Merged entries by stable identity. Private so the entry set cannot
+    /// change after a sort order's keyset was built from it.
+    entries: BTreeMap<String, WindowEntry>,
 }
 
 /// The selected sort value, its secondary title, and the final stable identity.
@@ -1697,6 +1698,12 @@ impl WindowSnapshot {
                 .collect(),
             orders: Default::default(),
         }
+    }
+
+    /// Returns the merged entries by stable identity.
+    #[must_use]
+    pub fn entries(&self) -> &BTreeMap<String, WindowEntry> {
+        &self.entries
     }
 
     /// Returns only the merged editions attached to the selected visible local works.
@@ -1784,17 +1791,32 @@ impl WindowSnapshot {
 /// Returns the database read error when the revision or linked inventory cannot be read.
 pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<WindowSnapshot>> {
     let mut cached = store.window_snapshot.lock().await;
-    let revision = store.topic_counter(super::LiveTopic::Libraries).await?;
+    let mut revision = store.topic_counter(super::LiveTopic::Libraries).await?;
     if let Some(snapshot) = cached.as_ref().filter(|view| view.revision == revision) {
         return Ok(std::sync::Arc::clone(snapshot));
     }
-    let view = std::sync::Arc::new(WindowSnapshot::from_entries(
-        revision,
-        window_view(store).await?,
-    ));
-    *cached = Some(std::sync::Arc::clone(&view));
-    Ok(view)
+    // Inventory writers do not take the cache lock, so a publication can
+    // commit while the view is assembled. The revision is read again
+    // afterwards, and the view is labelled and cached only when it did not
+    // move; otherwise the read is retried a bounded number of times.
+    for _ in 0..SNAPSHOT_ATTEMPTS {
+        let entries = window_view(store).await?;
+        let after = store.topic_counter(super::LiveTopic::Libraries).await?;
+        if after == revision {
+            let view = std::sync::Arc::new(WindowSnapshot::from_entries(revision, entries));
+            *cached = Some(std::sync::Arc::clone(&view));
+            return Ok(view);
+        }
+        revision = after;
+    }
+    Err(LibraryError::Unavailable(
+        "the linked inventory kept changing while it was read".into(),
+    ))
 }
+
+/// How many times [`window_snapshot`] reads the linked inventory before
+/// giving up when its revision moves during every read.
+const SNAPSHOT_ATTEMPTS: usize = 3;
 
 /// One edition of a [`WindowEntry`], and the library that holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1952,14 +1974,24 @@ pub async fn window_view(store: &LibraryStore) -> Result<Vec<WindowEntry>> {
             None,
         )
         .await?;
-        let mut books = join_parts(
-            read_parts(
-                store,
-                window_book_parts::Entity::find()
-                    .filter(window_book_parts::Column::ParentLibraryId.eq(library.as_str())),
-            )
-            .await?,
-        );
+        // Only the published versions are read. An orphan sweep deletes
+        // unnamed versions while this runs, and an unfiltered paged read
+        // would shift past rows of a published edition when it does.
+        let versions: BTreeSet<String> = rows.iter().map(|row| row.parts_version.clone()).collect();
+        let versions: Vec<String> = versions.into_iter().collect();
+        let mut parts = Vec::new();
+        for chunk in versions.chunks(in_chunk(store, PAGED_FIXED_BINDS)) {
+            parts.extend(
+                read_parts(
+                    store,
+                    window_book_parts::Entity::find()
+                        .filter(window_book_parts::Column::ParentLibraryId.eq(library.as_str()))
+                        .filter(window_book_parts::Column::Version.is_in(chunk.to_vec())),
+                )
+                .await?,
+            );
+        }
+        let mut books = join_parts(parts);
         for row in rows {
             let key = (
                 (

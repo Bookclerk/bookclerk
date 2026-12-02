@@ -604,14 +604,34 @@ test("a background search refresh preserves the loaded range", async ({ page }) 
   await expect(last).toHaveCount(1);
 });
 
+/**
+ * Waits until the held sentinel forwards an intersecting notification after
+ * `checkSentinel` is set ([`holdInitialSentinel`]).
+ *
+ * @param page - The browser page.
+ */
+async function waitForSentinelHit(page: Page): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => Number(document.body.dataset.sentinelHits ?? 0)))
+    .toBeGreaterThan(0);
+}
+
 /** Hold the empty list's initial sentinel notification until a test scrolls during a refresh. */
 async function holdInitialSentinel(page: Page) {
   await page.addInitScript(() => {
     window.IntersectionObserver = class extends IntersectionObserver {
       constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
         super((entries, observer) => {
-          if (options?.rootMargin === "200px" && !document.body?.dataset.checkSentinel) return;
+          const sentinel = options?.rootMargin === "200px";
+          if (sentinel && !document.body?.dataset.checkSentinel) return;
           callback(entries, observer);
+          // Count each intersecting notification the app handled, so a test
+          // can tell the busy-loader path actually ran.
+          if (sentinel && entries.some((entry) => entry.isIntersecting)) {
+            document.body.dataset.sentinelHits = String(
+              Number(document.body.dataset.sentinelHits ?? 0) + 1,
+            );
+          }
         }, options);
       }
     };
@@ -665,12 +685,7 @@ for (const delta of [false, true]) {
       document.body.dataset.checkSentinel = "true";
     });
     await page.getByText("volume-039", { exact: true }).scrollIntoViewIfNeeded();
-    await page.evaluate(
-      () =>
-        new Promise<void>((done) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => done())),
-        ),
-    );
+    await waitForSentinelHit(page);
     expect(reads).toBe(0);
     release();
     await expect(page.getByText("volume-040", { exact: true })).toHaveCount(1);
@@ -681,6 +696,24 @@ for (const delta of [false, true]) {
 test("linked attachment refreshes preserve local pages and discard a stale scope", async ({
   page,
 }) => {
+  // Mark when the app has read the body of the stale scope's attachment reply.
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const res = await original(input, init);
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (!url.includes("work_ids=volume-000")) return res;
+      const json = res.json.bind(res);
+      res.json = async () => {
+        const body: unknown = await json();
+        queueMicrotask(() => {
+          document.body.dataset.staleRead = "true";
+        });
+        return body;
+      };
+      return res;
+    };
+  });
   let live: WebSocketRoute | undefined;
   await serveSamples(page, "owner", "window", (socket) => {
     socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
@@ -771,9 +804,18 @@ test("linked attachment refreshes preserve local pages and discard a stale scope
   releaseCurrent();
   await expect.poll(() => refreshed.flat().includes("volume-059")).toBe(true);
   await expect(last).toBeVisible();
-  const staleReply = page.waitForResponse((res) => res.url().includes("work_ids=volume-000"));
+  // The current scope's reads (which also name volume-000) are done.
+  await page.evaluate(() => {
+    delete document.body.dataset.staleRead;
+  });
   release();
-  await staleReply;
+  // The response arriving is not the app handling it: wait until the app
+  // has read the stale body, then for a render after it.
+  await expect.poll(() => page.evaluate(() => document.body.dataset.staleRead)).toBe("true");
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
   await expect(first).toHaveCount(0);
   await expect(last).toBeVisible();
   expect(localReads).toBe(before);
@@ -911,10 +953,7 @@ test("a successful linked refresh rechecks a sentinel still in view", async ({ p
     document.body.dataset.checkSentinel = "true";
   });
   await page.getByText("Linked 39", { exact: true }).scrollIntoViewIfNeeded();
-  await page.evaluate(
-    () =>
-      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
-  );
+  await waitForSentinelHit(page);
   expect(appends).toEqual([]);
   release();
   await expect(page.getByText("Linked 40", { exact: true })).toBeVisible();
@@ -1137,6 +1176,47 @@ test("an Owner retries a failed linked read and reconciles even on a healthy soc
   expect(pages).toBe(3);
 });
 
+test("an Owner background refresh keeps the linked pages already loaded", async ({ page }) => {
+  // Keep the sentinel in view so the second linked page loads.
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 1800 });
+  await serveSamples(page, "owner", "window", (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+  });
+  await page.clock.install();
+  const sample = answer("owner", "GET", "/api/config/join/window", null, "window")!.json as {
+    books: { work_id: string | null; editions: object[] }[];
+  };
+  const example = sample.books.find((entry) => !entry.work_id)!;
+  const books = Array.from({ length: 80 }, (_, i) => {
+    const title = "Shelf " + String(i).padStart(2, "0");
+    return { ...example, key: title, editions: [{ ...example.editions[0], title }] };
+  });
+  const limits: number[] = [];
+  await page.route("**/api/config/join/window?**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has("work_ids")) return route.fulfill({ json: { ...sample, books: [] } });
+    const start = Number(params.get("after")) || 0;
+    const limit = Number(params.get("limit"));
+    if (start === 0) limits.push(limit);
+    return route.fulfill({
+      json: {
+        ...sample,
+        books: books.slice(start, start + limit),
+        next_cursor: start + limit < books.length ? String(start + limit) : undefined,
+      },
+    });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  await page.getByLabel("Library", { exact: true }).selectOption("other");
+  const last = page.getByText("Shelf 79", { exact: true });
+  await page.getByText("Shelf 39", { exact: true }).scrollIntoViewIfNeeded();
+  await expect(last).toHaveCount(1);
+  // Owner sockets omit the libraries topic, so the session reconciles every five minutes.
+  await page.clock.fastForward(300_001);
+  await expect.poll(() => limits.at(-1)).toBe(80);
+  await expect(last).toHaveCount(1);
+});
+
 test("an operator refreshes linked books on live changes without idle polling", async ({
   page,
 }) => {
@@ -1227,10 +1307,7 @@ test("linked Library pagination retains its cursor across a failed replacement",
     document.body.dataset.checkSentinel = "true";
   });
   await last.scrollIntoViewIfNeeded();
-  await page.evaluate(
-    () =>
-      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
-  );
+  await waitForSentinelHit(page);
   await first.scrollIntoViewIfNeeded();
   expect(appends).toEqual([]);
   release();

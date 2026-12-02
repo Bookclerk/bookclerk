@@ -27,6 +27,11 @@ export interface WindowBooksState {
   append: () => Promise<void>;
 }
 
+/** Entries in one linked page: the usual 40, up to the daemon's 200 cap. */
+function pageLimit(remaining: number): number {
+  return Math.min(200, Math.max(40, remaining));
+}
+
 /**
  * Reads the books of every library this server is a branch of or holds a
  * library card for (`GET /api/config/join/window`), again whenever the
@@ -87,9 +92,26 @@ export function useWindowBooks(
       return;
     }
     try {
-      const next = local
+      // A refresh of the same view reads as far as the reader already
+      // scrolled, so a background refresh never shortens the list or loses
+      // its cursor; the pages are replaced together once all are read.
+      const before = current.current;
+      const through =
+        !local && before?.place === place && before.sort === sort ? before.view.books.length : 0;
+      let next = local
         ? await fetchWindowBooks({ workIds: "" })
-        : await fetchWindowBooks({ limit: 40, yours, host, sort });
+        : await fetchWindowBooks({ limit: pageLimit(through), yours, host, sort });
+      while (!local && next.next_cursor && next.books.length < through) {
+        if (request !== latest.current) return;
+        const page = await fetchWindowBooks({
+          after: next.next_cursor,
+          limit: pageLimit(through - next.books.length),
+          yours,
+          host,
+          sort,
+        });
+        next = { ...page, books: [...next.books, ...page.books] };
+      }
       if (request !== latest.current) return;
       current.current = { place, sort, generation: request, view: next };
       setLoaded(current.current);

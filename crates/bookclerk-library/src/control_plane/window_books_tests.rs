@@ -786,7 +786,7 @@ async fn the_window_merges_its_libraries_by_work_and_drops_what_they_stop_holdin
 
     let view = window_view(&store).await.unwrap();
     let snapshot = window_snapshot(&store).await.unwrap();
-    assert_eq!(snapshot.entries.len(), 4);
+    assert_eq!(snapshot.entries().len(), 4);
     let (page, after) = snapshot
         .page(crate::WorkSort::Title, None, 1, |_| true)
         .unwrap();
@@ -828,7 +828,7 @@ async fn the_window_merges_its_libraries_by_work_and_drops_what_they_stop_holdin
     );
     let newer = window_snapshot(&store).await.unwrap();
     assert!(newer.revision > snapshot.revision);
-    assert_eq!(newer.entries.len(), 3);
+    assert_eq!(newer.entries().len(), 3);
     // The cursor retains its sort value even after the preceding entry is deleted.
     let (page, _) = newer
         .page(crate::WorkSort::Title, Some(&after), 1, |_| true)
@@ -892,7 +892,7 @@ async fn window_publication_bumps_only_after_changed_visible_data_on_every_profi
         let published = window_snapshot(&store).await.unwrap();
         assert_eq!(published.revision, before.revision + 1);
         assert_eq!(
-            published.entries.values().next().unwrap().title(),
+            published.entries().values().next().unwrap().title(),
             "Window title"
         );
         let original = window_books::Entity::find()
@@ -937,7 +937,7 @@ async fn window_publication_bumps_only_after_changed_visible_data_on_every_profi
         let current = window_snapshot(&store).await.unwrap();
         assert_eq!(current.revision, published.revision + 1);
         assert_eq!(
-            current.entries.values().next().unwrap().title(),
+            current.entries().values().next().unwrap().title(),
             "Replacement"
         );
         for rows in [stamp_only.rows, competing.rows] {

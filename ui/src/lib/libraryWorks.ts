@@ -56,8 +56,19 @@ export interface WorksRead {
 
 /** The authorized list a continuation would extend. */
 export interface WorksContinuation {
+  /** Token for the next page of the displayed list. */
   cursor: string;
+  /**
+   * Revision of the displayed list. Each continuation reply must carry
+   * exactly this revision: a reply with another one, or with one when this
+   * is absent (or none when it is present), replaces the list. Ignored when
+   * `livePageRevision` is set.
+   */
   revision?: string;
+  /**
+   * Revision a live browse observed. Only replies that carry a revision are
+   * compared with it; a reply without one is accepted.
+   */
   livePageRevision?: string;
 }
 

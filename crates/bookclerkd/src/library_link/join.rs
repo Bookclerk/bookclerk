@@ -1844,7 +1844,20 @@ pub struct WindowEntryView {
     pub editions: Vec<WindowEditionView>,
 }
 
-/// Optional bounded selection for linked works. The default serves the full legacy view.
+/// Optional bounded selection for linked works.
+///
+/// The parameters pick one of three modes, in this order of precedence:
+///
+/// 1. **Attachments**: `work_ids` is present. The answer holds the linked
+///    editions attached to those local works and no `next_cursor`; every
+///    other parameter is ignored. A list with no ids (empty, or only
+///    commas) answers the links alone.
+/// 2. **Pages**: any of `after`, `limit`, `sort`, `library_id`, `host` or
+///    `yours` is present. The answer is one keyset page (40 entries unless
+///    `limit` says otherwise) in `sort` order, filtered by `library_id`,
+///    `host` and `yours`, with `next_cursor` while more remain.
+/// 3. **Legacy**: no parameter. The answer is the whole merged view, by
+///    title, with no cursor.
 #[derive(Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct WindowQuery {
@@ -1904,11 +1917,21 @@ pub struct WindowBooks {
 pub async fn get_join_window(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
-    Query(query): Query<WindowQuery>,
+    query: Result<Query<WindowQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     if let Err(refused) = require_branch_admin(&state, caller).await {
         return refused;
     }
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(rejection) => {
+            return join_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                &rejection.body_text(),
+            )
+        }
+    };
     let store = state.library_snapshot().await;
     let links = match list_library_links(&store).await {
         Ok(links) => links,
@@ -1919,7 +1942,13 @@ pub async fn get_join_window(
         Err(err) => return crate::config_authority::events_error(err),
     };
     let mut next_cursor = None;
-    let entries = if query.work_ids.as_deref() == Some("") {
+    // The same parsing as the attachment lookup: a list of only empty
+    // fields selects no work, and needs no linked inventory.
+    let entries = if query
+        .work_ids
+        .as_deref()
+        .is_some_and(|ids| ids.split(',').all(str::is_empty))
+    {
         Vec::new()
     } else if query.limit.is_some()
         || query.work_ids.is_some()

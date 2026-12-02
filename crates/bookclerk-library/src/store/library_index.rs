@@ -149,6 +149,23 @@ impl BrowseHistory {
     }
 }
 
+/// The statements that advance the Library browse revision in the same
+/// batch as a write to one person's state of a work, then read it back for
+/// [`LibraryStore::record_browse_change`]. With a `probe`, the revision moves
+/// only when the probe answers a row.
+pub(crate) fn browse_bump(
+    probe: Option<bookclerk_plugin_abi::TypedDbStatement>,
+) -> [bookclerk_plugin_abi::TypedDbStatement; 2] {
+    let topic = crate::control_plane::LiveTopic::Library;
+    [
+        match probe {
+            Some(probe) => crate::control_plane::bump_if_any(topic, probe),
+            None => crate::control_plane::bump(topic),
+        },
+        crate::control_plane::read_topic_counter(topic),
+    ]
+}
+
 /// How to answer a conditional Library read for the caller's current query and scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowseRevisionDecision {
@@ -1407,6 +1424,38 @@ impl LibraryStore {
         Ok(true)
     }
 
+    /// Records a batch that changed one person's state of `work_id` (a
+    /// finish, rating or tag that Library filters read) in the browse
+    /// history, when the batch's [`browse_bump`] advanced the revision.
+    ///
+    /// # Arguments
+    ///
+    /// * `reply` - The committed batch's reply.
+    /// * `bump_index` - Where the first statement of [`browse_bump`] sits
+    ///   in the batch.
+    /// * `work_id` - The work whose state changed.
+    pub(crate) fn record_browse_change(
+        &self,
+        reply: &bookclerk_plugin_abi::ExecuteReply,
+        bump_index: usize,
+        work_id: &str,
+    ) {
+        if crate::control_plane::batch::rows_affected(reply, bump_index) == 0 {
+            return;
+        }
+        let Some(bookclerk_plugin_abi::DbValue::Int64(revision)) =
+            crate::control_plane::batch::rows(reply, bump_index + 1)
+                .first()
+                .and_then(|row| row.values.first())
+        else {
+            return;
+        };
+        self.browse_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record(*revision, Some(vec![work_id.to_owned()]));
+    }
+
     /// Reconciles a conditional read with the changes observed by this process.
     /// The caller must still check each changed work against the request's scope.
     #[must_use]
@@ -1446,8 +1495,25 @@ impl LibraryStore {
         const FENCE: &str =
             "EXISTS (SELECT 1 FROM library_work_rows WHERE work_id = ? AND refreshed_at = ?)";
         let topic = crate::control_plane::LiveTopic::Library;
+        // A batch whose stamp guards all failed (a later refresh already
+        // wrote its works) changes nothing a reader sees, so it does not
+        // advance the revision. Any row or value this refresh writes carries
+        // its stamp; a removed row leaves nothing to probe, so a refresh that
+        // removes one always advances it.
+        let bump = if writes.iter().any(|(_, row, _)| row.is_none()) {
+            crate::control_plane::bump(topic)
+        } else {
+            crate::control_plane::bump_if_any(
+                topic,
+                batch::query(
+                    "SELECT 1 FROM library_work_rows WHERE refreshed_at = ?",
+                    vec![batch::text(refreshed_at)],
+                    1,
+                ),
+            )
+        };
         let batches = WriteBatches::new(self.db_capabilities(), "library index")
-            .with_trailer(crate::control_plane::bump(topic))?
+            .with_trailer(bump)?
             .with_trailer(crate::control_plane::read_topic_counter(topic))?;
         let mut plan = CountedBatches::new(batches);
         for (work_id, row, facets) in writes {
@@ -1555,12 +1621,18 @@ impl LibraryStore {
         // its reply fails. Readers crossing one must replace the page.
         let complete = batches.len() == 1 && writes.len() <= BROWSE_CHANGE_LIMIT;
         for (statements, counted) in batches {
+            // The bump is the second of the two trailers.
+            let bump_index = statements.len().saturating_sub(2);
             let operation_id = format!("library-index-{}", Uuid::new_v4());
             let reply = self
                 .execute_host_batch(batch::request(&operation_id, statements))
                 .await?;
             for index in counted {
                 changed += batch::rows_affected(&reply, index).min(1);
+            }
+            if batch::rows_affected(&reply, bump_index) == 0 {
+                // Nothing visible changed, and the revision did not move.
+                continue;
             }
             let revision = crate::control_plane::committed_topic_counter(&reply)?;
             let mut history = self

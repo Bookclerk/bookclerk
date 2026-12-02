@@ -468,9 +468,10 @@ async fn a_report_finishes_from_the_runtime_another_report_stored_under_every_pr
                 .is_some_and(|state| state.is_finished),
             "{name}: the work is finished with the edition"
         );
+        // Finishing the work also changes which Library pages list it.
         assert_eq!(
             changed_topics(&before, &live_revisions(&store).await.unwrap()),
-            vec![LiveTopic::Playback],
+            vec![LiveTopic::Library, LiveTopic::Playback],
             "{name}: finishing reloads open pages"
         );
         let again = store

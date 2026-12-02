@@ -1706,3 +1706,108 @@ async fn a_catalog_cover_on_a_held_edition_refreshes_its_row() {
             .edition_id;
     assert_eq!(updates(&store, &unheld_edition).await, 0);
 }
+
+#[tokio::test]
+async fn a_refresh_that_writes_nothing_keeps_the_browse_revision() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let work = scan(&store, "B090", "acct-1", "Overtaken", "D. Author").await;
+        let stale_stamp = "2000-01-01T00:00:00.000000Z";
+        let stale =
+            super::build_work_row(&store.work_row_inputs(&work).await.unwrap(), stale_stamp)
+                .expect("a held work has a row");
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        let before = store.browse_revision().await.unwrap();
+        // A later refresh already wrote the row, so every guard fails.
+        assert_eq!(
+            store
+                .write_work_rows(&[(work.clone(), Some(stale), Vec::new())], stale_stamp)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            store.browse_revision().await.unwrap(),
+            before,
+            "{profile:?}"
+        );
+        assert_eq!(
+            store.browse_revision_decision(&format!("scope.{before}"), "scope", before),
+            super::BrowseRevisionDecision::Unchanged
+        );
+        // A refresh that does write moves it and names the work.
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        let after = store.browse_revision().await.unwrap();
+        assert_eq!(after, before + 1, "{profile:?}");
+        assert_eq!(
+            store.browse_revision_decision(&format!("scope.{before}"), "scope", after),
+            super::BrowseRevisionDecision::Changed(vec![work])
+        );
+    }
+}
+
+#[tokio::test]
+async fn finishing_or_tagging_a_work_advances_the_browse_revision() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let work = scan(&store, "B091", "acct-1", "Read Through", "D. Author").await;
+        let user = store
+            .create_user(crate::models::UserRole::Member, Some("Reader"), None)
+            .await
+            .unwrap();
+        let before = store.browse_revision().await.unwrap();
+        // A rating alone changes no Library page.
+        store
+            .set_user_title_state(
+                user.id,
+                &work,
+                &crate::store::UserBookFields {
+                    rating_overall: Some(4.0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.browse_revision().await.unwrap(),
+            before,
+            "{profile:?}"
+        );
+        store
+            .set_user_title_state(
+                user.id,
+                &work,
+                &crate::store::UserBookFields {
+                    is_finished: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let finished = store.browse_revision().await.unwrap();
+        assert_eq!(finished, before + 1, "{profile:?}");
+        assert_eq!(
+            store.browse_revision_decision(&format!("scope.{before}"), "scope", finished),
+            super::BrowseRevisionDecision::Changed(vec![work.clone()])
+        );
+        let edit = crate::store::user_title_state::UserStateEdit {
+            tags: crate::store::user_title_state::FieldEdit::Set("favourite".into()),
+            ..Default::default()
+        };
+        store
+            .edit_user_title_state(user.id, &work, &edit)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.browse_revision().await.unwrap(),
+            finished + 1,
+            "{profile:?}"
+        );
+    }
+}

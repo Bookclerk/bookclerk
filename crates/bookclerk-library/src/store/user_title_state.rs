@@ -54,9 +54,20 @@ impl LibraryStore {
         statements.extend(super::taste_inputs::taste_input_bump(
             super::taste_inputs::TasteInputKey::Evidence,
         ));
+        // A finish or a tag changes which Library pages list the work; a
+        // rating alone does not.
+        let bump_index =
+            (fields.is_finished.is_some() || fields.tags.is_some()).then_some(statements.len());
+        if bump_index.is_some() {
+            statements.extend(super::library_index::browse_bump(None));
+        }
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(&operation_id, statements))
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
+        if let Some(bump_index) = bump_index {
+            self.record_browse_change(&reply, bump_index, work_id);
+        }
         Ok(())
     }
 
@@ -101,9 +112,20 @@ impl LibraryStore {
         statements.extend(super::taste_inputs::taste_input_bump(
             super::taste_inputs::TasteInputKey::Evidence,
         ));
+        // A finish or a tag changes which Library pages list the work; a
+        // rating alone does not.
+        let bump_index = (edit.is_finished.is_some() || !matches!(edit.tags, FieldEdit::Keep))
+            .then_some(statements.len());
+        if bump_index.is_some() {
+            statements.extend(super::library_index::browse_bump(None));
+        }
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(&operation_id, statements))
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
+        if let Some(bump_index) = bump_index {
+            self.record_browse_change(&reply, bump_index, work_id);
+        }
         self.user_title_state(user_id, work_id).await
     }
 
