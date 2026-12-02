@@ -728,12 +728,13 @@ export function LibraryPage({
   );
 
   // What the list area shows when it has no rows: linked matches still
-  // pending are not zero matches, and a failed attachment read keeps its
+  // pending (including a linked read that has not answered this search yet)
+  // are not zero matches, and a failed attachment read keeps its
   // notice instead of an empty state.
   const listState: "rows" | "loading" | "failed" | "empty" =
     items.length > 0
       ? "rows"
-      : !loaded || (!attachmentsReady && !failure)
+      : !loaded || (!attachmentsReady && !failure) || (standalone && otherLibraries.pending)
         ? "loading"
         : !attachmentsReady
           ? "failed"

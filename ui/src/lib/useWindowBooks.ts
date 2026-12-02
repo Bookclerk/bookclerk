@@ -38,6 +38,11 @@ export interface WindowBooksState {
   through?: WindowEntryView;
   /** Appends the next stable keyset page. */
   append: () => Promise<void>;
+  /**
+   * True while no read has answered the current role, place, sort and
+   * search yet, so an empty `view` means "not known", not "no matches".
+   */
+  pending: boolean;
 }
 
 /**
@@ -95,6 +100,10 @@ export function useWindowBooks(
       ? loaded.view
       : null;
   const attachmentOwner = view ? loaded?.generation : undefined;
+  // The request a read last finished answering (with a view, a denial or a
+  // failure); a different current request is still pending.
+  const asked = JSON.stringify([role, place, sort, q ?? null]);
+  const [settled, setSettled] = useState<string | null>(null);
   const [failure, setFailure] = useState<"refresh" | "append" | null>(null);
   // Only the latest refresh may change the view, so an older answer that
   // arrives late never replaces a newer one.
@@ -115,8 +124,10 @@ export function useWindowBooks(
     current.current = null;
     setLoaded(null);
     setAttachments(null);
+    setSettled(null);
   }, []);
   const reload = useCallback(async () => {
+    const answers = JSON.stringify([role, place, sort, q ?? null]);
     const request = ++latest.current;
     const previous = current.current;
     const base =
@@ -132,6 +143,7 @@ export function useWindowBooks(
     if (!enabled) {
       clearView();
       setFailure(null);
+      setSettled(answers);
       return;
     }
     try {
@@ -150,6 +162,7 @@ export function useWindowBooks(
           setLoaded(current.current);
         }
         setFailure((prev) => (prev === "append" ? prev : null));
+        setSettled(answers);
         return;
       }
       if (base && !sameWindowScope(base.view, next)) clearView();
@@ -176,6 +189,7 @@ export function useWindowBooks(
       current.current = { role, place, sort, q, generation: request, view: next };
       setLoaded(current.current);
       setFailure(null);
+      setSettled(answers);
     } catch (err) {
       if (request !== latest.current) return;
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
@@ -184,6 +198,7 @@ export function useWindowBooks(
       } else {
         setFailure("refresh");
       }
+      setSettled(answers);
     } finally {
       if (request === latest.current) refreshing.current = false;
     }
@@ -320,5 +335,6 @@ export function useWindowBooks(
     refreshGeneration: attachmentOwner,
     more: enabled && !local && Boolean(view?.next_cursor),
     through: view?.next_cursor ? view.books.at(-1) : undefined,
+    pending: enabled && !local && settled !== asked,
   };
 }
