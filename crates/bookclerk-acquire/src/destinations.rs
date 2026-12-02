@@ -132,11 +132,43 @@ impl AcquireDestinations {
     ///
     /// Returns [`AcquireError::NoDestinationReachable`] when none answers.
     pub async fn reachable(&self) -> Result<(AcquireDestinations, Vec<(DestinationId, String)>)> {
-        let probes = futures::future::join_all(
-            self.items
-                .iter()
-                .map(|dest| async move { (dest, dest.backend.list_page("", None, 1).await) }),
-        )
+        self.probe_reachable(None).await
+    }
+
+    /// Checks destination availability with one exact key per destination for
+    /// a named title. An absent object still proves the backend answered.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when every destination is unavailable.
+    pub async fn reachable_for_title(
+        &self,
+        library: &bookclerk_library::LibraryStore,
+        title: &bookclerk_library::AcquireTitle,
+    ) -> Result<(AcquireDestinations, Vec<(DestinationId, String)>)> {
+        self.probe_reachable(Some((library, title))).await
+    }
+
+    /// Partitions destinations by their ability to answer the operation
+    /// needed for this run: an exact key probe or an inventory listing.
+    async fn probe_reachable(
+        &self,
+        target: Option<(
+            &bookclerk_library::LibraryStore,
+            &bookclerk_library::AcquireTitle,
+        )>,
+    ) -> Result<(AcquireDestinations, Vec<(DestinationId, String)>)> {
+        let probes = futures::future::join_all(self.items.iter().map(|dest| async move {
+            let result = if let Some((library, title)) = target {
+                let mut request = crate::reconcile::request_from_title(title, &dest.options);
+                request.destination_keys = crate::DestinationKeys::of(dest.backend.as_ref());
+                let key = crate::planned_storage_key(library, &request).await;
+                dest.backend.exists(&key).await.map(|_| ())
+            } else {
+                dest.backend.list_page("", None, 1).await.map(|_| ())
+            };
+            (dest, result)
+        }))
         .await;
         let mut items = Vec::new();
         let mut unreachable = Vec::new();

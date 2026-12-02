@@ -538,6 +538,23 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
             )
             .await
         }
+        Body::CopyOffer {
+            job_id,
+            fence,
+            holding_id,
+            files,
+        } => {
+            super::host_results::copy_offer(
+                library,
+                host,
+                id.clone(),
+                job_id,
+                fence,
+                &holding_id,
+                &files,
+            )
+            .await
+        }
         Body::CatalogBegin {
             share_books,
             include_branches,

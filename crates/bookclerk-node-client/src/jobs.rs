@@ -120,6 +120,22 @@ pub enum OwnerCallError {
     Unavailable,
 }
 
+/// The reason of [`OwnerCallError::Refused`] when the owner does not know
+/// the frame (it answered `unsupported`): an owner that predates offers
+/// answers a [`HostJobCtx::offer_copy`] so, and the host uploads instead.
+pub const UNSUPPORTED: &str = "unsupported";
+
+/// Where the owner's acquire of an offered copy stands
+/// ([`HostJobCtx::commit_offer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferCommit {
+    /// The owner is still taking the copy into its destinations: commit
+    /// again to wait for it.
+    Taking,
+    /// The owner took the copy: the title is acquired there.
+    Taken,
+}
+
 /// The owner's answer to an `acquire.plan` ([`HostJobCtx::acquire_plan`]).
 #[derive(Debug, Clone)]
 pub struct AcquirePlan {
@@ -554,6 +570,38 @@ impl HostJobCtx {
             self.finished.store(true, Ordering::SeqCst);
         }
         Ok(completed)
+    }
+
+    /// Offers one title's copy to the owner, which takes `files` through
+    /// its own acquire (`copy.offer`), and opens their upload: stream each
+    /// with [`Self::upload_file`], then [`Self::commit_offer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OwnerCallError`]: `Refused` with reason [`UNSUPPORTED`]
+    /// from an owner that predates offers; `Lost` also cancels the job.
+    pub async fn offer_copy(
+        &self,
+        holding_id: &str,
+        files: Vec<bookclerk_node_proto::OfferedFile>,
+    ) -> Result<HostUpload, OwnerCallError> {
+        self.shared
+            .copy_offer(&self.job.job.id, self.job.fence, holding_id, files)
+            .await
+    }
+
+    /// Commits an offered copy's upload once; the owner answers
+    /// [`OfferCommit::Taking`] while its acquire of the copy runs, and the
+    /// caller commits again to wait.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OwnerCallError`]: `Refused` when the owner could not take
+    /// the copy; `Lost` also cancels the job.
+    pub async fn commit_offer(&self, upload: &HostUpload) -> Result<OfferCommit, OwnerCallError> {
+        self.shared
+            .commit_offer(&self.job.job.id, self.job.fence, upload)
+            .await
     }
 }
 

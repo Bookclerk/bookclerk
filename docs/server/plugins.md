@@ -554,15 +554,17 @@ aren't routed.
 ### One scheduler
 
 Every daemon runs the scheduler loop, but only the holder of the
-`scheduler` row in `library_leases` acts.
+`scheduler` row in `library_leases` acts. Each scheduler write checks the
+holder, fencing token, expiry, and placement intent in the transaction that
+changes the deployment or its placement status. After another node takes
+over, a paused scheduler cannot replay its old plan.
 
 - The holder renews the lease (60 s) on every pass. When it stops, the
   next daemon to try takes over, with a larger fencing token.
 - A pass runs on a `placement.changed` or `install.changed` node-queue
   wakeup, and at least every 20 seconds.
-- Deployment writes are compare-and-swap, so a holder that lost its lease
-  mid-pass can at worst add one replica too many, which the next pass
-  removes.
+- A deployment revision conflict is retried after the next pass has read
+  the current intent and node heartbeats.
 
 ### Placed instances are the scheduler's
 

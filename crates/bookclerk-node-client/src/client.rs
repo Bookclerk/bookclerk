@@ -73,11 +73,11 @@ use bookclerk_node_proto::{
     sign_artifact_request, sign_auth, validate_box_public_key, window_page_problem, AccountBundle,
     ArtifactRequest, AuthContext, Body, BranchRequest, CarriedAccount, CatalogRef, CatalogTitle,
     ClaimFilter, ClaimScope, Frame, HeldFence, KeeperOutcome, LookupAnswer, LookupWork,
-    RequestOutcome, SealError, SecretEntry, SecretRef, SecretValue, SigningKey, UploadAnswer,
-    UploadCommitRequest, UploadFile, WindowCursor, WindowWork, ACCOUNT_BUNDLE_VERSION,
-    ARTIFACTS_PATH, CATALOG_ITEM, CLOSE_PROTOCOL, CLOSE_REVOKED, HANDSHAKE_TIMEOUT_SECS,
-    IDLE_TIMEOUT_SECS, ITEM_JOB, PING_INTERVAL_SECS, SEND_QUEUE_FRAMES, UPLOADS_PATH,
-    UPLOAD_AUTH_SCHEME, UPLOAD_PART_BYTES,
+    OfferedFile, RequestOutcome, SealError, SecretEntry, SecretRef, SecretValue, SigningKey,
+    UploadAnswer, UploadCommitRequest, UploadFile, WindowCursor, WindowWork,
+    ACCOUNT_BUNDLE_VERSION, ARTIFACTS_PATH, CATALOG_ITEM, CLOSE_PROTOCOL, CLOSE_REVOKED,
+    HANDSHAKE_TIMEOUT_SECS, IDLE_TIMEOUT_SECS, ITEM_JOB, PING_INTERVAL_SECS, SEND_QUEUE_FRAMES,
+    UPLOADS_PATH, UPLOAD_AUTH_SCHEME, UPLOAD_PART_BYTES,
 };
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt as _, StreamExt as _};
@@ -91,8 +91,8 @@ use zeroize::Zeroizing;
 
 use crate::endpoint::{DialError, OwnerEndpoint, OwnerSocket, UploadSource};
 use crate::jobs::{
-    HandedSecrets, HostJob, HostJobCtx, HostJobError, HostJobRunner, HostUpload, OwnerCallError,
-    WriteBackError,
+    HandedSecrets, HostJob, HostJobCtx, HostJobError, HostJobRunner, HostUpload, OfferCommit,
+    OwnerCallError, WriteBackError, UNSUPPORTED,
 };
 
 /// Error kind reported when a job's secrets do not open with this node's
@@ -655,6 +655,20 @@ impl Shared {
     /// marks the fence lost (cancelling the job), `refused` and anything
     /// unexpected map onto [`OwnerCallError`].
     async fn job_call(&self, job_id: &str, fence: i64, body: Body) -> Result<Body, OwnerCallError> {
+        self.job_call_answering(job_id, fence, body, false).await
+    }
+
+    /// [`Self::job_call`], answering an owner's `unsupported` (it does not
+    /// know the frame) as [`OwnerCallError::Refused`] with reason
+    /// [`UNSUPPORTED`] when `unsupported_refused` is set, so the caller
+    /// can fall back without retrying; otherwise as unavailable.
+    async fn job_call_answering(
+        &self,
+        job_id: &str,
+        fence: i64,
+        body: Body,
+        unsupported_refused: bool,
+    ) -> Result<Body, OwnerCallError> {
         if !self.holds(job_id, fence) {
             return Err(OwnerCallError::Lost);
         }
@@ -673,6 +687,9 @@ impl Shared {
             }
             Body::Error { code, message } if code == "refused" => {
                 Err(OwnerCallError::Refused(message))
+            }
+            Body::Error { code, .. } if unsupported_refused && code == UNSUPPORTED => {
+                Err(OwnerCallError::Refused(UNSUPPORTED.into()))
             }
             Body::Error { .. } => Err(OwnerCallError::Unavailable),
             other => Ok(other),
@@ -786,6 +803,70 @@ impl Shared {
             upload_id,
             &sealed_token,
         )
+    }
+
+    /// `copy.offer`: offers one title's copy, which the owner takes through
+    /// its own acquire, and opens its upload. An owner that predates offers
+    /// answers [`OwnerCallError::Refused`] with reason [`UNSUPPORTED`].
+    pub(crate) async fn copy_offer(
+        &self,
+        job_id: &str,
+        fence: i64,
+        holding_id: &str,
+        files: Vec<OfferedFile>,
+    ) -> Result<HostUpload, OwnerCallError> {
+        let body = Body::CopyOffer {
+            job_id: job_id.to_string(),
+            fence,
+            holding_id: holding_id.to_string(),
+            files,
+        };
+        let Body::UploadGranted {
+            upload_id,
+            sealed_token,
+            ..
+        } = self.job_call_answering(job_id, fence, body, true).await?
+        else {
+            return Err(OwnerCallError::Unavailable);
+        };
+        open_granted_upload(
+            &self.box_secret,
+            &self.node_id,
+            job_id,
+            fence,
+            upload_id,
+            &sealed_token,
+        )
+    }
+
+    /// Commits an offered copy's upload once: the owner answers whether
+    /// its acquire of the copy is done or still running.
+    pub(crate) async fn commit_offer(
+        &self,
+        job_id: &str,
+        fence: i64,
+        upload: &HostUpload,
+    ) -> Result<OfferCommit, OwnerCallError> {
+        if !self.holds(job_id, fence) {
+            return Err(OwnerCallError::Lost);
+        }
+        let authorization = Self::upload_authorization(upload)?;
+        let body = serde_json::to_vec(&UploadCommitRequest {
+            finish: false,
+            detail: None,
+        })
+        .map_err(|_| OwnerCallError::Unavailable)?;
+        let path = format!("{UPLOADS_PATH}{}/commit", upload.upload_id);
+        let (status, answer) = self
+            .endpoint
+            .post_json_authorized(&path, &authorization, &body)
+            .await
+            .map_err(|_| OwnerCallError::Unavailable)?;
+        if status == 202 {
+            return Ok(OfferCommit::Taking);
+        }
+        self.upload_answer(job_id, fence, status, &answer)
+            .map(|_| OfferCommit::Taken)
     }
 
     /// The `Authorization` value of `upload`'s requests.

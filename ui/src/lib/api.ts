@@ -12,7 +12,8 @@ export type AcquireStatus = "not_acquired" | "queued" | "downloading" | "acquire
 /**
  * Primary authenticated SPA views mirrored in the URL path.
  */
-export type AppView = "discover" | "library" | "accounts" | "wishlist" | "status" | "settings";
+export type AppView =
+  "discover" | "library" | "accounts" | "wishlist" | "taste" | "status" | "settings";
 /**
  * Session role returned by the daemon auth APIs.
  */
@@ -4229,6 +4230,275 @@ export async function fetchSimilarWorks(id: string, limit = 12): Promise<Similar
     `/api/library/works/${encodeURIComponent(id)}/similar?limit=${limit}`,
     { credentials: "include" },
   );
+  return parseJson(res);
+}
+
+/**
+ * Why a work is part of a taste: the viewer finished it, rated it three
+ * stars or more, listened to some of it, holds it, or wished for it;
+ * `household` marks a work that is the library's and not the viewer's own.
+ */
+export type TasteEvidence = "finished" | "rated" | "listened" | "held" | "wished" | "household";
+
+/** One of the works on a radar axis. */
+export interface TasteRadarExample {
+  /** The work. */
+  work_id: string;
+  /** Its display title. */
+  title: string;
+  /** Why the work is part of the viewer's taste. */
+  evidence: TasteEvidence[];
+}
+
+/**
+ * Whose works make a radar axis: the viewer's own, the library's (blended
+ * in while the viewer has few books of their own), or some of each.
+ */
+export type TasteAxisProvenance = "own" | "library" | "mixed";
+
+/** One axis of a taste radar, with the book placed on it. */
+export interface TasteRadarAxis {
+  /** What identifies the axis in the viewer's taste profile. */
+  id: string;
+  /**
+   * What the axis's works share and the viewer's other works lack: a
+   * genre, a series, a phrase from their descriptions, or "Like" and a
+   * title.
+   */
+  name: string;
+  /**
+   * How well the book fits the axis, 0 to 1: 0 is no closer than books
+   * that have nothing to do with it, 1 as close as the axis's own works
+   * sit to each other. A low score says little similarity was found, not
+   * that the viewer would dislike the book.
+   */
+  score: number;
+  /** What the viewer asked of the axis, as the factor a ranking applies (0.5, 1 or 1.5). */
+  importance_factor: number;
+  /**
+   * What the axis adds to the book's place on the viewer's shelves:
+   * `score` times the axis's pull times `importance_factor`, 0 to 1.5.
+   */
+  contribution: number;
+  /**
+   * How much the axis weighs in the viewer's taste when shelves are
+   * ranked, 0 to 1. A property of the taste, not of the book: a book that
+   * fits an axis in full need not reach its strength, and the gap between
+   * the two is no measure of a match.
+   */
+  strength: number;
+  /**
+   * How far the axis can be trusted as a lasting interest, 0 to below 1:
+   * two equally weighted works give 0.5 and eight give 0.8.
+   */
+  confidence: number;
+  /** How many books and wishes make the axis. */
+  books: number;
+  /** Whose works make the axis. */
+  provenance: TasteAxisProvenance;
+  /** The works of the axis nearest the book that the viewer may see, nearest first. */
+  examples: TasteRadarExample[];
+}
+
+/** What {@link fetchTasteRadar} reports. */
+export interface TasteRadar {
+  /**
+   * `ready` when `axes` places the book; otherwise why it is empty: no
+   * embedding model, the library still being embedded, a taste with too
+   * few books and wishes that sit together, or (`rebuilding`) a taste
+   * profile that is being built again and cannot place a book yet.
+   */
+  state: MeaningState | "no_taste" | "rebuilding";
+  /**
+   * The revision of the viewer's taste profile the book was measured
+   * against; a book scores the same wherever it is shown while this
+   * stays. Absent unless `state` is `ready`.
+   */
+  profile_revision: string | null;
+  /** One to six axes; empty unless `state` is `ready`. */
+  axes: TasteRadarAxis[];
+  /** The id of the axis the book ranks by on the viewer's shelves, if it fits one. */
+  ranked_by?: string | null;
+}
+
+/** The book a radar is asked for: a library work, or a store title. */
+export interface TasteRadarQuery {
+  /** The library work; when set, the other fields are not read. */
+  work_id?: string | null;
+  /** Display title of a store title. */
+  title?: string | null;
+  /** Its authors, as one comma-separated line. */
+  authors?: string | null;
+  /** Its series names, as one comma-separated line. */
+  series?: string | null;
+  /** Its genres or categories, as one line. */
+  genres?: string | null;
+  /** Its synopsis; the daemon reads the first 1,200 characters. */
+  description?: string | null;
+}
+
+/** Most characters of a synopsis sent for a radar; the daemon reads fewer. */
+const RADAR_DESCRIPTION_CHARS = 2000;
+
+/**
+ * Asks how close one book is to each part of the viewer's taste.
+ *
+ * @param query - The library work, or what is known of a store title.
+ * @returns The radar, or the reason it has no axes.
+ */
+export async function fetchTasteRadar(query: TasteRadarQuery): Promise<TasteRadar> {
+  const res = await fetchRetryingBusy("/api/discover/taste/radar", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...query,
+      description: query.description?.slice(0, RADAR_DESCRIPTION_CHARS) ?? null,
+    }),
+  });
+  return parseJson(res);
+}
+
+/** How much a patron wants one axis of their taste to count. */
+export type TasteImportance = "less" | "usual" | "more";
+
+/** Whether the library's shelves may stand in while a patron has few books of their own. */
+export type TasteLibraryPrior = "on" | "off";
+
+/** One work on the My Taste page. */
+export interface TasteWork {
+  /** The work. */
+  work_id: string;
+  /** Its display title. */
+  title: string;
+  /** Why the work is part of the viewer's taste; empty for a work left out. */
+  evidence: TasteEvidence[];
+}
+
+/** One axis of the viewer's taste, with their choices for it. */
+export interface MyTasteAxis {
+  /** What identifies the axis; choices are kept by it. */
+  id: string;
+  /** What the axis is called: the viewer's name when they gave one. */
+  name: string;
+  /** What the taste profile calls the axis. */
+  profile_name: string;
+  /** Whether `name` is the viewer's own. */
+  renamed: boolean;
+  /** How much the viewer wants the axis to count. */
+  importance: TasteImportance;
+  /** `importance` as the factor a ranking applies (0.5, 1 or 1.5). */
+  importance_factor: number;
+  /** What a ranking multiplies a book's fit on this axis by, importance included. */
+  pull: number;
+  /** How much the axis weighs when shelves are ranked, 0 to 1. */
+  strength: number;
+  /**
+   * How far the axis can be trusted as a lasting interest, 0 to below 1:
+   * two equally weighted works give 0.5 and eight give 0.8.
+   */
+  confidence: number;
+  /** How many books and wishes make the axis. */
+  books: number;
+  /** Whose works make the axis. */
+  provenance: TasteAxisProvenance;
+  /** Up to 24 of its works the viewer may see, heaviest first. */
+  works: TasteWork[];
+}
+
+/** What the My Taste routes answer. */
+export interface MyTaste {
+  /** `ready` when `axes` holds the viewer's taste; otherwise why it is empty. */
+  state: MeaningState | "no_taste" | "rebuilding";
+  /** The revision of the profile shown. */
+  profile_revision: string | null;
+  /** When the taste shown was built (RFC 3339). */
+  built_at: string | null;
+  /** `false` while a change to what the taste is built from waits for the next build. */
+  up_to_date: boolean;
+  /** Whether the library's shelves may stand in. */
+  library_prior: TasteLibraryPrior;
+  /** Whether any of the taste shown comes from the library's shelves. */
+  uses_library: boolean;
+  /** The axes, the one that weighs most first. */
+  axes: MyTasteAxis[];
+  /** How many of the viewer's works are on no axis yet. */
+  unplaced: number;
+  /** The works the viewer left out. */
+  excluded: TasteWork[];
+}
+
+/**
+ * Fetches the viewer's taste: its axes, their works and the viewer's choices.
+ *
+ * @returns The taste, or the reason there is none to show.
+ */
+export async function fetchMyTaste(): Promise<MyTaste> {
+  const res = await fetchRetryingBusy("/api/discover/taste", { credentials: "include" });
+  return parseJson(res);
+}
+
+/**
+ * Renames one axis of the viewer's taste or sets how much it counts.
+ *
+ * @param axisId - The axis.
+ * @param change - `name` (`null` gives back the profile's name) and/or `importance`.
+ * @returns The taste after the change.
+ */
+export async function updateTasteAxis(
+  axisId: string,
+  change: { name?: string | null; importance?: TasteImportance },
+): Promise<MyTaste> {
+  const res = await fetch(`/api/discover/taste/axes/${encodeURIComponent(axisId)}`, {
+    method: "PATCH",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  return parseJson(res);
+}
+
+/**
+ * Leaves one work out of the viewer's taste, or takes it back in.
+ *
+ * @param workId - The work.
+ * @param excluded - `true` to leave it out, `false` to take it back.
+ * @returns The taste after the change.
+ */
+export async function setTasteExclusion(workId: string, excluded: boolean): Promise<MyTaste> {
+  const res = await fetch(`/api/discover/taste/exclusions/${encodeURIComponent(workId)}`, {
+    method: excluded ? "PUT" : "DELETE",
+    credentials: "include",
+  });
+  return parseJson(res);
+}
+
+/**
+ * Sets whether the library's shelves may stand in for the viewer's taste.
+ *
+ * @param libraryPrior - `on` or `off`.
+ * @returns The taste after the change.
+ */
+export async function setTasteLibraryPrior(libraryPrior: TasteLibraryPrior): Promise<MyTaste> {
+  const res = await fetch("/api/discover/taste", {
+    method: "PATCH",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ library_prior: libraryPrior }),
+  });
+  return parseJson(res);
+}
+
+/**
+ * Forgets every choice the viewer made about their taste.
+ *
+ * @returns The taste after the reset.
+ */
+export async function resetTasteChoices(): Promise<MyTaste> {
+  const res = await fetch("/api/discover/taste/choices", {
+    method: "DELETE",
+    credentials: "include",
+  });
   return parseJson(res);
 }
 

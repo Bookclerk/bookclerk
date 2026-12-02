@@ -49,15 +49,19 @@ pub async fn run_placement_pass(state: &AppState) -> Option<ScheduleReport> {
         }
     };
     let library = state.library_snapshot().await;
-    match acquire_lease(&library, SCHEDULER_LEASE, &node_id, SCHEDULER_LEASE_TTL).await {
-        Ok(Some(lease)) => debug!(token = lease.token, "holding the scheduler lease"),
+    let lease = match acquire_lease(&library, SCHEDULER_LEASE, &node_id, SCHEDULER_LEASE_TTL).await
+    {
+        Ok(Some(lease)) => {
+            debug!(token = lease.token, "holding the scheduler lease");
+            lease
+        }
         Ok(None) => return None,
         Err(err) => {
             warn!(error = %err, "scheduler lease unavailable");
             return None;
         }
-    }
-    match schedule_placements(&library).await {
+    };
+    match schedule_placements(&library, &lease).await {
         Ok(report) => {
             if report.added + report.removed > 0 {
                 // The scheduler moved replicas: queued jobs may need re-routing.

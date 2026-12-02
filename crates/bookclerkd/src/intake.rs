@@ -1112,7 +1112,7 @@ pub(crate) fn spawn_intake_runner(state: Arc<AppState>) {
             for intake in intakes {
                 let id = intake.id.as_str().to_string();
                 let settings = match intake_settings(&library, &id).await {
-                    Ok(Some(settings)) => settings,
+                    Ok(Some(settings)) => intake.settings.effective_intake(settings),
                     Ok(None) => continue,
                     Err(err) => {
                         warn!(plugin_instance_id = %id, error = %err, "drop folder settings unreadable");
@@ -1304,6 +1304,58 @@ mod tests {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
+    }
+
+    #[tokio::test]
+    async fn bucket_cleanup_keeps_a_replacement_after_the_last_listing() {
+        // Even config keys that look local do not identify a platform filesystem.
+        let destination = bookclerk_plugin_host::DestinationSettings::from_granted_config(
+            &serde_json::json!({"root": "/tmp/drop", "platform_filesystem": true}),
+        );
+        for (policy, outcome) in [
+            (AfterIngest::Move, IngestOutcome::Added),
+            (AfterIngest::Delete, IngestOutcome::Added),
+            (AfterIngest::Move, IngestOutcome::Failed("bad audio".into())),
+        ] {
+            let (store, id) = store_and_folder().await;
+            let dir = tempfile::tempdir().unwrap();
+            let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
+            let settings = destination.effective_intake(IntakeSettings {
+                after_ingest: policy,
+                prune_imported_days: (policy == AfterIngest::Move).then_some(7),
+                ..IntakeSettings::for_patron(5)
+            });
+            assert_eq!(settings.after_ingest, AfterIngest::Leave);
+            assert!(settings.prune_imported_days.is_none());
+            let folder = folder(&store, &id, &backend, &settings);
+            let recorder = Recorder::default();
+            let key = "Book.m4b";
+            write(dir.path(), key, b"old");
+            run_pass(folder, &|| 0, Some(&recorder)).await.unwrap();
+            run_pass(folder, &|| 60_000, Some(&recorder)).await.unwrap();
+            let mut listing = observe(&backend, "", &settings).await.unwrap();
+            let signature = listing.item(key).unwrap().signature;
+            // A backend need not expose an ETag. The completion sees the old
+            // listing, while the key already contains the next upload.
+            if policy == AfterIngest::Delete {
+                listing.etags.clear();
+            }
+            write(dir.path(), key, b"new upload");
+            finish_one(
+                folder,
+                &listing,
+                key,
+                &recorder.batch_of(key),
+                signature,
+                &outcome,
+                "2026-11-20",
+            )
+            .await
+            .unwrap();
+            assert_eq!(std::fs::read(dir.path().join(key)).unwrap(), b"new upload");
+            assert!(!dir.path().join("_imported").exists());
+            assert!(!dir.path().join("_failed").exists());
+        }
     }
 
     #[tokio::test]

@@ -12,11 +12,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use bookclerk_resolve::MediaKind;
 use chrono::{DateTime, Utc};
+use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait, EntityTrait, PaginatorTrait as _, QueryFilter, QueryOrder, QuerySelect,
+    ColumnTrait, EntityTrait, PaginatorTrait as _, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
 };
 
-use super::library_index::{WorkFacet, WorkPageQuery};
+use super::library_index::{facet_key, filtered_rows, FacetValue, WorkFacet, WorkPageQuery};
 use super::library_model::find_chunked_paged;
 use super::playback::{Bookmark, PlaybackSession};
 use super::{parse_dt, LibraryStore};
@@ -87,7 +88,189 @@ fn in_display_order(mut facets: Vec<PlayerFacet>, display: Option<&str>) -> Vec<
     facets
 }
 
+/// Player catalog totals over visible works and their representative audio editions.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PlayerCatalogTotals {
+    /// Number of works matching the player's page filters.
+    pub items: u64,
+    /// Runtime of their latest acquired audio editions, in whole minutes.
+    pub minutes: u64,
+    /// Distinct author facet keys across these works.
+    pub authors: u64,
+    /// Distinct genre facet keys across these works.
+    pub genres: u64,
+}
+
+/// Scoped facet groups compiled into the canonical SQL accepted by all database adapters.
+fn matching_facet_query(
+    query: &WorkPageQuery,
+    facet: WorkFacet,
+    text: &str,
+) -> sea_orm::Select<library_work_facets::Entity> {
+    use library_work_facets::Column as F;
+    let visible = filtered_rows(query)
+        .select_only()
+        .column(library_work_rows::Column::WorkId)
+        .into_query();
+    let needle = facet_key(text);
+    let matches = library_work_facets::Entity::find()
+        .select_only()
+        .column(F::Key)
+        .column_as(F::Value.min(), "value")
+        .column_as(F::WorkId.count(), "works")
+        .filter(F::WorkId.in_subquery(visible))
+        .filter(F::Facet.eq(facet.as_str()))
+        .group_by(F::Key)
+        .order_by_asc(F::Key);
+    if needle.is_empty() {
+        matches
+    } else {
+        // SQL-v1 replace() treats every byte of the bound needle literally.
+        matches.filter(Expr::cust_with_values(
+            "replace(library_work_facets.key, ?, '') <> library_work_facets.key",
+            [needle],
+        ))
+    }
+}
+
+/// Scoped counts and minutes of the representative acquired audio edition of each work.
+fn player_runtime_query(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows::Entity> {
+    use library_work_rows::Column as W;
+    // Integer SUM already has the Int64 wire type. The PostgreSQL adapter
+    // lowers it to BIGINT; a further SQL INTEGER cast would narrow it.
+    filtered_rows(query)
+        .select_only()
+        .column_as(W::WorkId.count(), "items")
+        .column_as(Expr::cust(
+            "COALESCE(SUM((SELECT CASE WHEN e.duration_minutes > 0 THEN e.duration_minutes ELSE 0 END \
+             FROM expressions x JOIN editions e ON e.expression_id = x.id \
+             JOIN edition_acquisitions a ON a.edition_id = e.id \
+             WHERE x.work_id = library_work_rows.work_id AND e.media_kind = 'audio' AND a.status = 'acquired' \
+             ORDER BY a.updated_at DESC, e.id DESC LIMIT 1)), 0)"
+        ), "minutes")
+}
+
 impl LibraryStore {
+    /// Returns at most `limit` display values containing the literal search text
+    /// in their normalized keys, counting only works visible through `query`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the scope or facet index cannot be read.
+    pub async fn player_matching_facets(
+        &self,
+        query: &WorkPageQuery,
+        facet: WorkFacet,
+        text: &str,
+        limit: u64,
+    ) -> Result<Vec<FacetValue>> {
+        /// Named columns of one matching facet group on a database proxy.
+        #[derive(sea_orm::FromQueryResult)]
+        struct Group {
+            /// Normalized filter key.
+            key: String,
+            /// Display spelling.
+            value: String,
+            /// Number of visible works with this key.
+            works: i64,
+        }
+        self.ensure_scope_keys(query.scope.as_ref()).await?;
+        let matches = matching_facet_query(query, facet, text);
+        let values = crate::control_plane::read_shrinking_with_tail(
+            self.result_row_cap(),
+            Some(limit),
+            |_, previous: Option<&Group>, size| {
+                let mut page = matches.clone().limit(size);
+                if let Some(previous) = previous {
+                    page = page.filter(library_work_facets::Column::Key.gt(previous.key.as_str()));
+                }
+                async move {
+                    page.into_model::<Group>()
+                        .all(self.db())
+                        .await
+                        .map_err(LibraryError::Orm)
+                }
+            },
+        )
+        .await?;
+        Ok(values
+            .into_iter()
+            .map(|group| FacetValue {
+                key: group.key,
+                value: group.value,
+                works: u64::try_from(group.works).unwrap_or(0),
+            })
+            .collect())
+    }
+
+    /// Counts works and distinct facets in the player's scope. The duration
+    /// uses the same newest-acquisition and edition-id ordering as
+    /// [`Self::player_editions_of_works`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the scope, index or acquisition records cannot be read.
+    pub async fn player_catalog_totals(
+        &self,
+        query: &WorkPageQuery,
+    ) -> Result<PlayerCatalogTotals> {
+        /// Aggregate columns of the visible works query.
+        #[derive(Default, sea_orm::FromQueryResult)]
+        struct Items {
+            /// Visible works.
+            items: i64,
+            /// Their representative editions' runtime.
+            minutes: i64,
+        }
+        /// Aggregate columns of the visible facet query.
+        #[derive(Default, sea_orm::FromQueryResult)]
+        struct Facets {
+            /// Number of distinct authors.
+            authors: i64,
+            /// Number of distinct genres.
+            genres: i64,
+        }
+        use library_work_facets::Column as F;
+        use library_work_rows::Column as W;
+        self.ensure_scope_keys(query.scope.as_ref()).await?;
+        let Items { items, minutes } = player_runtime_query(query)
+            .into_model::<Items>()
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .unwrap_or_default();
+        let Facets { authors, genres } = library_work_facets::Entity::find()
+            .select_only()
+            .column_as(
+                Expr::cust("COUNT(DISTINCT CASE WHEN facet = 'author' THEN key END)"),
+                "authors",
+            )
+            .column_as(
+                Expr::cust("COUNT(DISTINCT CASE WHEN facet = 'genre' THEN key END)"),
+                "genres",
+            )
+            .filter(
+                F::WorkId.in_subquery(
+                    filtered_rows(query)
+                        .select_only()
+                        .column(W::WorkId)
+                        .into_query(),
+                ),
+            )
+            .filter(F::Facet.is_in([WorkFacet::Author.as_str(), WorkFacet::Genre.as_str()]))
+            .into_model::<Facets>()
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .unwrap_or_default();
+        Ok(PlayerCatalogTotals {
+            items: u64::try_from(items).unwrap_or(0),
+            minutes: u64::try_from(minutes).unwrap_or(0),
+            authors: u64::try_from(authors).unwrap_or(0),
+            genres: u64::try_from(genres).unwrap_or(0),
+        })
+    }
+
     /// The edition each work is listed by in the player API: of its audio
     /// editions this library acquired, the one acquired last. A work with
     /// none is left out.

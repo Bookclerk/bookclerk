@@ -503,8 +503,8 @@ which packs a node holds.
   it covers the library, that a new revision takes over only after its
   own pass, that vectors of an unlisted revision are refused, and that
   installing a model queues the job. `bookclerk-discover`'s tests check
-  the serving rule, shared candidate vectors, pruning and that a model's
-  similarities rank by standing. The store's tests run under every
+  the serving rule, shared candidate vectors, pruning and that a
+  candidate's similarity does not depend on what is ranked beside it. The store's tests run under every
   database profile.
 
 ## Next steps

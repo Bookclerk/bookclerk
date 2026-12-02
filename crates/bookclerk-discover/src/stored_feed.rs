@@ -47,6 +47,101 @@ struct StoredFeedEnvelope {
     format: u32,
     /// The shelves, with pool metadata left out of the cards.
     feed: DiscoverFeed,
+    /// What the feed was scored by; absent from a feed stored before
+    /// feeds recorded it.
+    #[serde(default)]
+    scored: Option<ScoringContext>,
+}
+
+/// What a stored feed was scored by: the three things besides the
+/// candidates that decide a card's score, each versioned on its own.
+///
+/// A feed whose context differs from the subject's current one was scored
+/// by an earlier taste, earlier choices or an earlier release's rules.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScoringContext {
+    /// Revision of the stored taste (and its profile) the feed was ranked
+    /// by: `discover_tastes.revision`, which grows by one with each
+    /// published taste. `None` when no stored taste was read.
+    pub profile_revision: Option<i64>,
+    /// Digest of the person's axis choices the profile was weighed by:
+    /// 16 hex characters over each chosen axis and how much it counts, in
+    /// axis id order. The same for everyone who chose nothing.
+    pub choices_revision: String,
+    /// The ranking policy version the scores follow
+    /// ([`crate::RANKING_POLICY_VERSION`]).
+    pub ranking_policy: u32,
+    /// The taste input revisions read before the ranking read anything
+    /// else: the choices, the visibility rules and the evidence it ranked
+    /// under are at least this new. `None` for a feed stored before feeds
+    /// recorded it, which cannot be told current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<bookclerk_library::TasteInputFence>,
+}
+
+impl ScoringContext {
+    /// The context of a ranking by the taste at `profile_revision`, weighed
+    /// by `choices`, under this release's ranking policy.
+    ///
+    /// An axis's name is not part of the digest, since it moves no score,
+    /// and neither is an axis left at its usual importance.
+    #[must_use]
+    pub fn of(
+        profile_revision: Option<bookclerk_library::TasteRevision>,
+        choices: &bookclerk_library::TasteChoices,
+    ) -> Self {
+        use sha2::Digest as _;
+        let mut digest = sha2::Sha256::new();
+        for choice in &choices.axes {
+            match choice.importance {
+                bookclerk_library::TasteImportance::Usual => {}
+                bookclerk_library::TasteImportance::Less
+                | bookclerk_library::TasteImportance::More => {
+                    digest.update(choice.axis_id.as_str().as_bytes());
+                    digest.update([0]);
+                    digest.update(choice.importance.as_str().as_bytes());
+                    digest.update([0]);
+                }
+            }
+        }
+        let mut choices_revision = hex::encode(digest.finalize());
+        choices_revision.truncate(16);
+        Self {
+            profile_revision: profile_revision.map(bookclerk_library::TasteRevision::get),
+            choices_revision,
+            ranking_policy: crate::RANKING_POLICY_VERSION,
+            inputs: None,
+        }
+    }
+
+    /// This context, of a ranking that read the taste input revisions as
+    /// `inputs` before it read anything else.
+    #[must_use]
+    pub fn read_at(self, inputs: bookclerk_library::TasteInputFence) -> Self {
+        Self {
+            inputs: Some(inputs),
+            ..self
+        }
+    }
+
+    /// The guard a feed with this context is stored under; `None` when
+    /// the context names no taste or no input revisions.
+    #[must_use]
+    pub fn guard(&self) -> Option<bookclerk_library::FeedGuard> {
+        Some(bookclerk_library::FeedGuard {
+            inputs: self.inputs?,
+            profile: bookclerk_library::TasteRevision::new(self.profile_revision?),
+        })
+    }
+}
+
+/// A stored feed as read back.
+#[derive(Debug, Clone)]
+pub struct DecodedFeed {
+    /// The shelves, without their pool metadata yet.
+    pub feed: DiscoverFeed,
+    /// What the feed was scored by, when it recorded that.
+    pub scored: Option<ScoringContext>,
 }
 
 /// The subject's stored candidates, by storefront edition.
@@ -276,6 +371,7 @@ fn drop_null_card_fields(feed: &mut serde_json::Value) {
 /// # Arguments
 ///
 /// * `feed` - The feed, with pool fields already left out.
+/// * `scored` - What it was scored by, when known.
 ///
 /// # Returns
 ///
@@ -284,13 +380,20 @@ fn drop_null_card_fields(feed: &mut serde_json::Value) {
 /// # Errors
 ///
 /// Returns the JSON error when the feed does not serialize.
-fn encode_envelope(feed: &DiscoverFeed) -> Result<String, serde_json::Error> {
+fn encode_envelope(
+    feed: &DiscoverFeed,
+    scored: Option<&ScoringContext>,
+) -> Result<String, serde_json::Error> {
     let mut value = serde_json::to_value(feed)?;
     drop_null_card_fields(&mut value);
-    serde_json::to_string(&serde_json::json!({
+    let mut envelope = serde_json::json!({
         "format": STORED_FEED_FORMAT,
         "feed": value,
-    }))
+    });
+    if let (Some(scored), Some(fields)) = (scored, envelope.as_object_mut()) {
+        fields.insert("scored".into(), serde_json::to_value(scored)?);
+    }
+    serde_json::to_string(&envelope)
 }
 
 /// Encodes a ranked feed for storage, leaving out what the pool holds and
@@ -304,6 +407,7 @@ fn encode_envelope(feed: &DiscoverFeed) -> Result<String, serde_json::Error> {
 ///
 /// * `feed` - The ranked feed; its cards lose their pool fields.
 /// * `pool` - The subject's candidate pool the feed was ranked from.
+/// * `scored` - What the feed was scored by, stored beside it.
 /// * `budget` - Most bytes the stored feed may take as an escaped JSON string.
 ///
 /// # Returns
@@ -316,12 +420,13 @@ fn encode_envelope(feed: &DiscoverFeed) -> Result<String, serde_json::Error> {
 pub fn encode_stored_feed(
     feed: &mut DiscoverFeed,
     pool: &CandidatePool,
+    scored: Option<&ScoringContext>,
     budget: usize,
 ) -> Result<String, serde_json::Error> {
     for card in feed.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
         strip_card(card, pool);
     }
-    fit_feed_within(feed, budget, encode_envelope)
+    fit_feed_within(feed, budget, |feed| encode_envelope(feed, scored))
 }
 
 /// Decodes a stored feed, without its pool metadata yet.
@@ -334,9 +439,12 @@ pub fn encode_stored_feed(
 ///
 /// `None` when it is not a feed of [`STORED_FEED_FORMAT`].
 #[must_use]
-pub fn decode_stored_feed(json: &str) -> Option<DiscoverFeed> {
+pub fn decode_stored_feed(json: &str) -> Option<DecodedFeed> {
     let envelope = serde_json::from_str::<StoredFeedEnvelope>(json).ok()?;
-    (envelope.format == STORED_FEED_FORMAT).then_some(envelope.feed)
+    (envelope.format == STORED_FEED_FORMAT).then_some(DecodedFeed {
+        feed: envelope.feed,
+        scored: envelope.scored,
+    })
 }
 
 /// Whether any card of `feed` may have pool metadata to join.
@@ -487,13 +595,13 @@ mod tests {
         let original = feed(vec![card_from(&a), card_from(&b)]);
 
         let mut stored = original.clone();
-        let json = encode_stored_feed(&mut stored, &pool, 192 * 1024).unwrap();
+        let json = encode_stored_feed(&mut stored, &pool, None, 192 * 1024).unwrap();
         assert!(!json.contains("A long blurb"), "{json}");
         assert!(!json.contains("covers.example"), "{json}");
         assert!(!json.contains("null"), "{json}");
         assert!(json.contains("matches liked author"));
 
-        let mut read = decode_stored_feed(&json).unwrap();
+        let mut read = decode_stored_feed(&json).unwrap().feed;
         assert!(feed_needs_pool(&read));
         join_feed(&mut read, &pool);
         assert_eq!(
@@ -511,9 +619,9 @@ mod tests {
         let mut card = card_from(&a);
         card.description = Some("Merged blurb from another store.".into());
         let mut stored = feed(vec![card.clone()]);
-        let json = encode_stored_feed(&mut stored, &pool, 192 * 1024).unwrap();
+        let json = encode_stored_feed(&mut stored, &pool, None, 192 * 1024).unwrap();
         assert!(json.contains("Merged blurb"));
-        let mut read = decode_stored_feed(&json).unwrap();
+        let mut read = decode_stored_feed(&json).unwrap().feed;
         join_feed(&mut read, &pool);
         assert_eq!(
             read.shelves[0].items[0].description, card.description,
@@ -546,7 +654,7 @@ mod tests {
             product_id: "B001".into(),
         }];
         let mut stored = feed(vec![card]);
-        let json = encode_stored_feed(&mut stored, &pool, 192 * 1024).unwrap();
+        let json = encode_stored_feed(&mut stored, &pool, None, 192 * 1024).unwrap();
         assert!(!json.contains("node-b"), "{json}");
         assert!(!json.contains("available_through"), "{json}");
     }
@@ -564,9 +672,9 @@ mod tests {
             .push(StoreEdition::new("libro", "978001"));
         let original = feed(vec![card]);
         let mut stored = original.clone();
-        let json = encode_stored_feed(&mut stored, &pool, 192 * 1024).unwrap();
+        let json = encode_stored_feed(&mut stored, &pool, None, 192 * 1024).unwrap();
         assert!(!json.contains("Pub House"), "{json}");
-        let mut read = decode_stored_feed(&json).unwrap();
+        let mut read = decode_stored_feed(&json).unwrap().feed;
         join_feed(&mut read, &pool);
         assert_eq!(
             serde_json::to_value(&read).unwrap(),
@@ -584,10 +692,10 @@ mod tests {
         wish.from_request = true;
         let pool = CandidatePool::from_rows(&[row(&a)]);
         let mut stored = feed(vec![card_from(&a), wish]);
-        let json = encode_stored_feed(&mut stored, &pool, 192 * 1024).unwrap();
+        let json = encode_stored_feed(&mut stored, &pool, None, 192 * 1024).unwrap();
         assert!(json.contains("Wished blurb."));
 
-        let mut read = decode_stored_feed(&json).unwrap();
+        let mut read = decode_stored_feed(&json).unwrap().feed;
         join_feed(&mut read, &CandidatePool::default());
         let first = &read.shelves[0].items[0];
         assert_eq!(first.title, "Title B001");
@@ -661,10 +769,10 @@ mod tests {
 
         let pool = CandidatePool::from_rows(&rows);
         let mut stored = original.clone();
-        let json = encode_stored_feed(&mut stored, &pool, 192 * 1024).unwrap();
+        let json = encode_stored_feed(&mut stored, &pool, None, 192 * 1024).unwrap();
         let bytes = serde_json::to_string(&json).unwrap().len();
         assert!(bytes < 96 * 1024, "stored feed is {bytes} bytes");
-        let mut read = decode_stored_feed(&json).unwrap();
+        let mut read = decode_stored_feed(&json).unwrap().feed;
         join_feed(&mut read, &pool);
         assert_eq!(
             serde_json::to_value(&read).unwrap(),

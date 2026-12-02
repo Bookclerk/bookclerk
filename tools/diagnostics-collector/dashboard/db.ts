@@ -294,12 +294,11 @@ export type FixStatus = {
 /**
  * Default daily cap on reports /submit may index. Each indexed report writes
  * six D1 rows (five for the report row and its indexes, one for the day's
- * ledger), so the cap spends at most 60,000 of D1's 100,000 free daily row
- * writes. Usage check-ins (checkin.ts) take at most 15,000 more, which
- * leaves the rest for sign-ins, the access log, the issue sync, triage
- * marks and the owner's reindex.
+ * ledger). Together with access codes these reports cost eight rows each,
+ * plus the two daily counter indexes on their first insert. The queue,
+ * acknowledgements and expiry have their own caps (ingest-queue.ts).
  */
-export const DEFAULT_INDEX_DAILY_ROWS = 10_000;
+export const DEFAULT_INDEX_DAILY_ROWS = 2_000;
 
 /** Reports per page in the explorer. */
 export const PAGE_SIZE = 25;
