@@ -18,7 +18,11 @@ rm -rf /var/lib/apt/lists/*
 "${ENVELOPE_SEED_BIN}" --ignored --nocapture
 
 set +e
-bash "${ROOT}/scripts/bench/small-vps.sh"
+if [[ -n "${ENVELOPE_CALIBRATION_PAIRS:-}" ]]; then
+  python3 "${ROOT}/scripts/bench/calibrate_envelope.py"
+else
+  bash "${ROOT}/scripts/bench/small-vps.sh"
+fi
 status=$?
 set -e
 if [[ -n "${BOOKCLERK_FILES_DIR:-}" ]]; then

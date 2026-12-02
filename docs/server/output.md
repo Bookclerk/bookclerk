@@ -4,6 +4,13 @@ This page sets up where Bookclerk writes finished books: a folder, an S3
 bucket, or both. It also covers file naming and formats. For a
 plain-language overview, see [Where your books go](../guide/where-books-go.md).
 
+When an acquire job names a single title, Bookclerk resolves its holdings
+and checks each destination’s recorded copy and planned output keys. It
+can reuse an adopted file under its original name or a surviving copy on
+a secondary destination. Destination change tracking keeps known copies
+current. To discover files elsewhere in the bucket or repair their
+layout, run storage matching across the library.
+
 ## How destinations work
 
 A **destination** is a plugin that stores finished audio and its sidecar
@@ -462,6 +469,15 @@ The queue works like an SQS queue for the `s3` plugin (see
   drops when its retention runs out are found by the next scheduled
   listing.
 
+A replayed staged commit checks the published object's token, size and
+available digest. When a prior publication succeeded but stage cleanup
+failed, S3, R2 and B2 retry cleanup without creating another version.
+If S3 or R2 published a multipart object but its checksum sidecar write
+failed, a retry streams the published bytes and compares their SHA-256
+with the staged digest. It restores the sidecar for that ETag before
+removing the stage. A changed object or mismatched checksum keeps the
+stage available for investigation.
+
 ## Backblaze B2
 
 The `b2` plugin writes to a Backblaze B2 bucket through B2's native API.
@@ -493,7 +509,13 @@ It works like the other object stores, with these differences:
   part way never brings back an older version. A name with more than
   10,000 versions is refused instead of half deleted.
 - **Metadata.** Each file stores its SHA-256 and, for a staged write,
-  its commit token as B2 file info. A copy keeps both.
+  its commit token as B2 file info. A copy reads the source version's
+  complete file info by ID to preserve metadata such as content encoding.
+  Whole-file writes and copies carry a request identifier when it fits
+  within the metadata entry and encoded byte limits. If a
+  reply is lost, Bookclerk searches the exact name for the recorded version
+  before sending another request. Without room for an identifier, a lost
+  reply stops the operation for verification.
 - **Checked writes.** B2 cannot write a file only if it is new or
   unchanged. For such a write the plugin writes first, then reads the
   name's versions, and withdraws its own version when another program's

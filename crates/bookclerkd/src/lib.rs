@@ -56,6 +56,7 @@ mod live;
 mod maintenance;
 mod master_key_recovery;
 mod media_capabilities;
+mod my_taste;
 mod node_api;
 mod node_queue;
 mod notifications_api;
@@ -89,6 +90,7 @@ mod search_index;
 mod search_rerank;
 #[cfg(test)]
 mod startup_tests;
+mod taste_radar;
 mod totp;
 mod tray_companion;
 mod uploads;
@@ -656,6 +658,7 @@ async fn assemble_host(
         deployment_runtime: std::sync::OnceLock::new(),
         node_api_tls_bound: std::sync::OnceLock::new(),
         in_window: std::sync::OnceLock::new(),
+        catalog_lease: Default::default(),
         library_swaps: tokio::sync::watch::Sender::new(0),
         covers: Arc::new(open_cover_service(&paths.cache_dir)),
         samples: Arc::new(open_sample_service(&paths.cache_dir)),

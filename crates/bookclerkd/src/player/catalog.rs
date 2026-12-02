@@ -16,8 +16,8 @@ use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use bookclerk_library::{
-    facet_key, AcquireStatus, ChapterSpan, FacetValue, FacetValuesOf, MediaKind, PlayerItem,
-    WorkFacet, WorkFilter, WorkPageQuery, WorkSort,
+    AcquireStatus, ChapterSpan, FacetValue, FacetValuesOf, MediaKind, PlayerItem, WorkFacet,
+    WorkFilter, WorkPageQuery, WorkSort,
 };
 use bookclerk_player_api::ids::{facet_id, is_entity_id, parse_facet_id, WHOLE_LIBRARY_ID};
 use bookclerk_player_api::request::{
@@ -62,12 +62,6 @@ const DEFAULT_SEARCH_LIMIT: u64 = 12;
 
 /// Most progress rows read to attach progress or build shelves.
 const MAX_PROGRESS_ROWS: u64 = 500;
-
-/// Items the stats walk at most, to add up runtimes.
-const MAX_STATS_ITEMS: u64 = 20_000;
-
-/// Items per page of the stats walk.
-const STATS_PAGE: u64 = 500;
 
 /// A 404 unless `id` names the one library the API lists.
 fn require_library(id: &str) -> PlayerResult<()> {
@@ -1195,7 +1189,6 @@ pub(crate) async fn search_library(
     require_library(&id)?;
     let query = detail(&uri)?;
     let limit = query.limit.unwrap_or(DEFAULT_SEARCH_LIMIT).max(1);
-    let take = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut results = SearchResults {
         book: Vec::new(),
         podcast: Vec::new(),
@@ -1241,19 +1234,18 @@ pub(crate) async fn search_library(
         .into_iter()
         .map(|library_item| SearchBook { library_item })
         .collect();
-    let needle = facet_key(&q);
-    let matching = |values: Vec<FacetValue>| -> Vec<FacetValue> {
-        values
-            .into_iter()
-            .filter(|v| v.key.contains(&needle))
-            .take(take)
-            .collect()
+    let matching = |facet| {
+        patron
+            .library
+            .player_matching_facets(&filters, facet, &q, limit)
     };
-    let authors =
-        matching(facet_values(&patron, FacetValuesOf::Facet(WorkFacet::Author), ROUTE).await?);
+    let authors = matching(WorkFacet::Author)
+        .await
+        .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     results.authors = authors.iter().map(author_wire).collect();
-    let narrators =
-        matching(facet_values(&patron, FacetValuesOf::Facet(WorkFacet::Narrator), ROUTE).await?);
+    let narrators = matching(WorkFacet::Narrator)
+        .await
+        .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     results.narrators = narrators
         .into_iter()
         .map(|v| Narrator {
@@ -1262,8 +1254,9 @@ pub(crate) async fn search_library(
             num_books: v.works,
         })
         .collect();
-    let series =
-        matching(facet_values(&patron, FacetValuesOf::Facet(WorkFacet::Series), ROUTE).await?);
+    let series = matching(WorkFacet::Series)
+        .await
+        .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     for value in series {
         let items = items_of(&patron, WorkFacet::Series, &value.key, ROUTE).await?;
         let mut wire = series_wire(&value.key, &value.value, &items, None);
@@ -1282,7 +1275,7 @@ pub(crate) async fn search_library(
     path = "/player/api/libraries/{id}/stats",
     params(("id" = String, Path, description = "Library id.")),
     responses(
-        (status = 200, description = "Totals over the items the patron may see (runtimes over the first 20000).", body = LibraryStats),
+        (status = 200, description = "Totals over the items the patron may see.", body = LibraryStats),
         (status = 404, description = "No such library.", body = String, content_type = "text/plain"),
         (status = 500, description = "The library could not be read.", body = String, content_type = "text/plain"),
     ),
@@ -1294,29 +1287,17 @@ pub(crate) async fn get_library_stats(
     const ROUTE: &str = "GET /player/api/libraries/{id}/stats";
     require_library(&id)?;
     let query = base_query(&patron);
-    let mut offset = 0u64;
-    let mut minutes = 0u64;
-    let total_items = loop {
-        let (items, total) = patron
-            .library
-            .player_items_page(&query, offset, STATS_PAGE, false)
-            .await
-            .map_err(|err| PlayerError::failed(ROUTE, &err))?;
-        minutes =
-            minutes.saturating_add(items.iter().filter_map(|i| i.runtime_minutes).sum::<u64>());
-        offset = offset.saturating_add(STATS_PAGE);
-        if offset >= total || offset >= MAX_STATS_ITEMS {
-            break total;
-        }
-    };
-    let authors = facet_values(&patron, FacetValuesOf::Facet(WorkFacet::Author), ROUTE).await?;
-    let genres = facet_values(&patron, FacetValuesOf::Facet(WorkFacet::Genre), ROUTE).await?;
+    let totals = patron
+        .library
+        .player_catalog_totals(&query)
+        .await
+        .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     Ok(Json(LibraryStats {
-        total_items,
-        total_authors: u64::try_from(authors.len()).unwrap_or(u64::MAX),
-        total_genres: u64::try_from(genres.len()).unwrap_or(u64::MAX),
-        total_duration: ms_to_secs(minutes.saturating_mul(60_000)),
-        num_audio_tracks: total_items,
+        total_items: totals.items,
+        total_authors: totals.authors,
+        total_genres: totals.genres,
+        total_duration: ms_to_secs(totals.minutes.saturating_mul(60_000)),
+        num_audio_tracks: totals.items,
         total_size: 0,
     }))
 }

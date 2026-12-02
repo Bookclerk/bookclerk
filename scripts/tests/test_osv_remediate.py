@@ -681,7 +681,11 @@ class BundleTest(unittest.TestCase):
             _git(src, "commit", "-qm", "base")
             clone = base / "clone"
             _git(base, "clone", "-q", str(src), str(clone))
-            (src / "Cargo.lock").write_text("new\n", encoding="utf-8")
+            # Long, distinctive markers: a short one such as "new" turns up by
+            # chance in ~10 KB of ciphertext about once in 1,600 runs.
+            lock_marker = "osv-remediation-lock-marker-7d3f9b2c41e8a056"
+            summary_marker = "osv-remediation-summary-marker-c19e04b7f2a3d685"
+            (src / "Cargo.lock").write_text(lock_marker + "\n", encoding="utf-8")
             _git(src, "commit", "-qam", "bump")
             _git(src, "branch", "osv-remediation")
             sealed_dir = base / "sealed"
@@ -695,20 +699,25 @@ class BundleTest(unittest.TestCase):
                 "osv-remediation",
                 "^HEAD^",
             )
-            (sealed_dir / "summary.md").write_text("body\n", encoding="utf-8")
+            (sealed_dir / "summary.md").write_text(
+                summary_marker + "\n", encoding="utf-8"
+            )
             sealed = base / "sealed.bin"
             self.assertEqual(
                 self._bundle("seal", str(sealed_dir), str(sealed), key="k1").returncode,
                 0,
             )
-            self.assertNotIn(b"new", sealed.read_bytes())
+            sealed_bytes = sealed.read_bytes()
+            self.assertNotIn(lock_marker.encode(), sealed_bytes)
+            self.assertNotIn(summary_marker.encode(), sealed_bytes)
 
             opened = base / "opened"
             self.assertEqual(
                 self._bundle("open", str(sealed), str(opened), key="k1").returncode, 0
             )
             self.assertEqual(
-                (opened / "summary.md").read_text(encoding="utf-8"), "body\n"
+                (opened / "summary.md").read_text(encoding="utf-8"),
+                summary_marker + "\n",
             )
             _git(
                 clone,
@@ -722,7 +731,8 @@ class BundleTest(unittest.TestCase):
                 _git(clone, "rev-parse", "HEAD"), _git(src, "rev-parse", "HEAD")
             )
             self.assertEqual(
-                (clone / "Cargo.lock").read_text(encoding="utf-8"), "new\n"
+                (clone / "Cargo.lock").read_text(encoding="utf-8"),
+                lock_marker + "\n",
             )
 
             wrong = self._bundle("open", str(sealed), str(base / "wrong"), key="k2")

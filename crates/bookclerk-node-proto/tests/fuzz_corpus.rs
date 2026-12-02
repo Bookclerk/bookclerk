@@ -108,11 +108,16 @@ fn node_frame_corpus_keeps_every_invariant() {
     assert!(accepted > 0, "no corpus frame parsed");
 }
 
-/// True when `frame` is a `copy.grant` or `copy.granted` its receiver
-/// would act on.
+/// True when `frame` is a `copy.grant`, `copy.granted` or `copy.offer`
+/// its receiver would act on.
 fn copy_frame_is_taken(frame: &bookclerk_node_proto::Frame) -> bool {
-    use bookclerk_node_proto::{copy_grant_problem, copy_granted_problem, Body, CopyGrantedFrame};
+    use bookclerk_node_proto::{
+        copy_grant_problem, copy_granted_problem, copy_offer_problem, Body, CopyGrantedFrame,
+    };
     match &frame.body {
+        Body::CopyOffer {
+            holding_id, files, ..
+        } => copy_offer_problem(holding_id, files).is_none(),
         Body::CopyGrant {
             store,
             marketplace,

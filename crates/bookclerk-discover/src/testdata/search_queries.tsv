@@ -1,0 +1,40 @@
+q01	label	en	fantasy		fantasy
+q02	label	en	science fiction		science fiction
+q03	label	en	mystery		mystery thriller
+q04	label	en	historical fiction		historical fiction
+q05	label	en	war		war stories
+q06	label	en	memoir		memoir
+q07	label	en	romance		romance
+q08	paraphrase	en	fantasy		wizards, dragons and a quest to save the kingdom
+q09	paraphrase	en	fantasy		a school of magic and an ancient prophecy
+q10	paraphrase	en	science fiction		astronauts stranded far from Earth
+q11	paraphrase	en	science fiction		alien civilisations and interstellar travel
+q12	paraphrase	en	mystery		a detective investigates a murder in a small town
+q13	paraphrase	en	mystery		who killed her husband, with a twist at the end
+q14	paraphrase	en	historical fiction		a family saga set in nineteenth century Europe
+q15	paraphrase	en	historical fiction		life in a village in the 1930s
+q16	paraphrase	en	war		soldiers on the front line in the Second World War
+q17	paraphrase	en	war		a fighter pilot's missions in wartime
+q18	paraphrase	en	memoir		the true story of my childhood and how I overcame it
+q19	paraphrase	en	memoir		a comedian tells the story of his own life
+q20	paraphrase	en	romance		two people fall in love against the odds
+q21	paraphrase	en	romance		an enemies to lovers love story
+q22	known item	en		The Hobbit	a small homebody is recruited by dwarves to steal treasure from a dragon
+q23	known item	en		And Then There Were None	ten strangers invited to an island are killed one by one
+q24	known item	en		Educated	a woman raised by survivalists with no schooling earns a doctorate
+q25	known item	en		All the Light We Cannot See	a blind French girl and a German radio operator in an occupied seaside town
+q26	known item	en		The Girl with the Dragon Tattoo	a journalist and a hacker look into a decades-old disappearance in a Swedish family
+q27	known item	en		Project Hail Mary	a teacher wakes alone on a spaceship with no memory and has to save the sun
+q28	known item	en		The Martian	an astronaut left behind on Mars grows potatoes to survive
+q29	known item	en		Dune	a noble family takes over a desert planet that is the only source of a precious spice
+q30	known item	en		Gone Girl	a wife vanishes on her anniversary and her husband becomes the suspect
+q31	known item	en		Born a Crime	growing up mixed-race under apartheid in South Africa, told by a comedian
+q32	known item	en		Sapiens	a short history of humankind from the stone age to today
+q33	known item	en		Circe	the witch of Greek myth, exiled to an island, tells her own story
+q34	other language	de	fantasy		Zauberer, Drachen und eine Reise, um das Königreich zu retten
+q35	other language	fr	science fiction		des astronautes perdus loin de la Terre
+q36	other language	es	mystery		un detective investiga un asesinato en un pueblo pequeño
+q37	other language	it	romance		due persone si innamorano contro ogni previsione
+q38	other language	pt	memoir		a história verdadeira da minha infância e de como a superei
+q39	other language	ja	war		第二次世界大戦の前線にいた兵士たち
+q40	other language	de	historical fiction		eine Familiensaga im Europa des neunzehnten Jahrhunderts

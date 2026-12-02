@@ -119,6 +119,8 @@ pub struct AppState {
     /// the library-link supervisor restarts its host clients on the new
     /// store.
     pub library_swaps: tokio::sync::watch::Sender<u64>,
+    /// Membership last verified against deployment and grant authority.
+    pub(crate) catalog_lease: Mutex<crate::event_worker::CatalogLease>,
     /// Signs cover URLs into same-origin paths and serves the processed
     /// images (`GET /api/covers/{token}/{size}`).
     pub covers: Arc<crate::covers::CoverService>,
@@ -1714,6 +1716,17 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::library_works::list_works))
         .routes(routes!(crate::library_meaning::get_meaning_status))
         .routes(routes!(crate::library_meaning::list_similar_works))
+        .routes(routes!(crate::taste_radar::taste_radar))
+        .routes(routes!(
+            crate::my_taste::get_my_taste,
+            crate::my_taste::patch_my_taste
+        ))
+        .routes(routes!(crate::my_taste::patch_taste_axis))
+        .routes(routes!(
+            crate::my_taste::put_taste_exclusion,
+            crate::my_taste::delete_taste_exclusion
+        ))
+        .routes(routes!(crate::my_taste::reset_taste_choices))
         .routes(routes!(crate::library_works::get_work))
         .routes(routes!(crate::library_works::put_work_state))
         .routes(routes!(crate::library_works::list_facet_values))
@@ -2017,6 +2030,8 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/discover",
                 "/library",
                 "/wishlist",
+                // A patron's own view of their taste.
+                "/taste",
                 "/accounts",
                 // The Status page. `/status` stays the legacy JSON route.
                 "/library-status",
@@ -4478,6 +4493,7 @@ async fn post_plugin_consent(
         tracing::error!(error = %err, "failed to save plugin grants");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    crate::event_worker::upsert_event_subscriber_catalog(&state).await;
     let brand = plugin_consent_brand(&state, plugin).await;
     let limits = plugin_consent_limits(plugin, cfg.plugins.jail.cpu_rate_percent);
     let runtime = match plugin.manifest.runtime {
@@ -5923,8 +5939,7 @@ async fn discover_status_for_caller(
     let (subject_key, _) = auth::prefs_subject_for_caller(state, headers)
         .await
         .map_err(prefs_refusal)?;
-    let subject = bookclerk_library::DiscoverSubject::parse(&subject_key)
-        .unwrap_or(bookclerk_library::DiscoverSubject::Operator);
+    let subject = auth::discover_subject(&subject_key).map_err(prefs_refusal)?;
     // A feed that does not decode (another release wrote it) counts as
     // missing, so it is ranked again and not reported ready. Status needs
     // only the feed's presence and times, so card metadata is not joined.
@@ -5935,9 +5950,18 @@ async fn discover_status_for_caller(
         .newest_discover_candidate_fetch(&subject)
         .await
         .map_err(internal_err)?;
+    // A feed ranked before a visibility change is not ready to be read.
+    let (refresh, shown) = crate::discover_jobs::feed_read_plan(
+        &library,
+        &subject,
+        feed.as_ref(),
+        fetched,
+        chrono::Utc::now(),
+    )
+    .await
+    .map_err(internal_err)?;
+    let feed = feed.filter(|_| shown);
     if queue {
-        let refresh =
-            crate::discover_jobs::refresh_needed(feed.as_ref(), fetched, chrono::Utc::now());
         crate::discover_jobs::queue_refresh(state, &subject, refresh).await;
     }
     let updating = crate::discover_jobs::subject_refresh_active(&library, &subject)
@@ -6659,8 +6683,7 @@ async fn discover_recommendations(
     let (subject_key, identity_id) = auth::prefs_subject_for_caller(&state, &headers)
         .await
         .map_err(prefs_refusal)?;
-    let subject = bookclerk_library::DiscoverSubject::parse(&subject_key)
-        .unwrap_or(bookclerk_library::DiscoverSubject::Operator);
+    let subject = auth::discover_subject(&subject_key).map_err(prefs_refusal)?;
     let disabled_shelves = library
         .get_user_preferences_or_default(&subject_key, identity_id)
         .await
@@ -6676,7 +6699,19 @@ async fn discover_recommendations(
         .newest_discover_candidate_fetch(&subject)
         .await
         .map_err(internal_err)?;
-    let refresh = crate::discover_jobs::refresh_needed(read.as_ref(), newest, chrono::Utc::now());
+    // A feed ranked by an earlier taste, earlier choices or earlier
+    // evidence is ranked again, whether or not the event for the change
+    // arrived; one ranked before a visibility change is not shown at all.
+    let (refresh, shown) = crate::discover_jobs::feed_read_plan(
+        &library,
+        &subject,
+        read.as_ref(),
+        newest,
+        chrono::Utc::now(),
+    )
+    .await
+    .map_err(internal_err)?;
+    let read = read.filter(|_| shown);
     crate::discover_jobs::queue_refresh(&state, &subject, refresh).await;
     // A fetch or ranking queued by a taste event or the Refresh button is
     // also a rebuild the page should show.
@@ -7287,10 +7322,15 @@ async fn discover_catalog_search(
         && field.is_none()
         && q.rank.unwrap_or_default() == CatalogRank::Meaning
     {
+        // Between results that match the query equally well, the one
+        // closer to the searcher's taste comes first.
+        let taste = crate::taste_radar::caller_profile(&state, &library, &headers).await;
         crate::search_rerank::by_meaning(
             &state,
+            &library,
             &query,
             &mut page.items,
+            taste.as_ref(),
             CATALOG_SEARCH_TIMEOUT.saturating_sub(started.elapsed()),
         )
         .await;
@@ -9094,6 +9134,7 @@ tcp = {tcp}
             deployment_runtime: std::sync::OnceLock::new(),
             node_api_tls_bound: std::sync::OnceLock::new(),
             in_window: std::sync::OnceLock::new(),
+            catalog_lease: Default::default(),
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
@@ -9723,6 +9764,7 @@ default_port = 5432
             deployment_runtime: std::sync::OnceLock::new(),
             node_api_tls_bound: std::sync::OnceLock::new(),
             in_window: std::sync::OnceLock::new(),
+            catalog_lease: Default::default(),
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
@@ -9829,6 +9871,7 @@ default_port = 5432
             deployment_runtime: std::sync::OnceLock::new(),
             node_api_tls_bound: std::sync::OnceLock::new(),
             in_window: std::sync::OnceLock::new(),
+            catalog_lease: Default::default(),
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
@@ -9993,6 +10036,7 @@ default_port = 5432
             deployment_runtime: std::sync::OnceLock::new(),
             node_api_tls_bound: std::sync::OnceLock::new(),
             in_window: std::sync::OnceLock::new(),
+            catalog_lease: Default::default(),
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
