@@ -2378,14 +2378,14 @@ or an S3 ETag and version id) that stays the same while the object is
 unchanged. The host uses it to skip re-reading files it already knows.
 `modifiedAtMs` and `versionId` ride alongside it.
 
-The host's own `move` fallback copies, probes the source again, and deletes
-it only when the probe shows it is still the object it copied (same etag,
-else same size and modification time); a source rewritten during the copy,
-or one the probe cannot vouch for, is kept and the move fails with
-`conflict`. Without etags the check is a heuristic: a rewrite of the same
-size within the same millisecond passes it. The ABI has no delete
-conditioned on an etag, so a rewrite between that probe and the delete can
-still be lost too. A guest that declares `storage.move` avoids both gaps. With `noOverwrite`,
+The host's `move` fallback with `ifSourceMatch` reads the listed identity,
+verifies the target size, and calls `storage.deleteIfMatch` on the source.
+A backend without conditioned deletion returns `unsupported` before the
+copy. Without `ifSourceMatch`, the fallback probes the source again after
+copying. It compares ETags when available, otherwise size and modification
+time. A mismatch keeps the source and returns `conflict`. A rewrite
+between that final probe and an unconditional delete can still be lost.
+With `noOverwrite`,
 the fallback writes the target with `ifNoneMatch` when the guest declares
 `storage.conditionalWrite` or `storage.checkedWrite`, and otherwise checks
 for the target just before the copy (so `atomic` is false).

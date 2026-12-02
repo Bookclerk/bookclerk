@@ -311,7 +311,7 @@ class HelpersTest(unittest.TestCase):
         )
 
     def test_features_follow_the_backend(self) -> None:
-        """Conditional writes and a feed add their features."""
+        """The backend advertises only its implemented storage operations."""
         self.assertEqual(
             ObjectStoreDestination.features(object()), ["storage.copy", "storage.translateKeys"]
         )
@@ -325,6 +325,10 @@ class HelpersTest(unittest.TestCase):
             "storage.conditionalWrite",
             ObjectStoreDestination.features(_MemoryStore(conditional_writes="atomic")),
         )
+
+        store = _MemoryStore()
+        with patch.object(store, "delete_if_match", new=None, create=True):
+            self.assertNotIn("storage.deleteIfMatch", ObjectStoreDestination.features(store))
 
 
 class DestinationTest(unittest.IsolatedAsyncioTestCase):
@@ -508,6 +512,7 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
             await backend.delete(key)
 
         with patch.object(backend, "delete_if_match", replace_before_delete, create=True):
+            self.assertIn("storage.deleteIfMatch", ObjectStoreDestination.features(backend))
             await self._rejects(lambda: dest.move("drop", "archive", options), "conflict")
         self.assertEqual(backend.objects["archive"][0], b"first")
         self.assertEqual(backend.objects["drop"][0], b"newer")

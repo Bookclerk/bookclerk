@@ -19,6 +19,7 @@ import type {
   FEATURE_STORAGE_CHECKED_WRITE,
   FEATURE_STORAGE_CONDITIONAL_WRITE,
   FEATURE_STORAGE_COPY,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STORAGE_TRANSLATE_KEYS,
 } from "./abi.js";
 import { PluginError } from "./errors.js";
@@ -160,6 +161,7 @@ export interface ObjectStore {
    * Removes only the named identity using a provider-enforced condition or version id.
    * @param key - Source key.
    * @param etag - Nonempty ETag from the listing or probe.
+   * @returns Resolves when the provider has removed the listed identity.
    */
   deleteIfMatch?(key: string, etag: string): Promise<void>;
   /**
@@ -638,13 +640,13 @@ export class ObjectStoreDestination {
   /**
    * The `rpcFeatures` this destination supports natively, for `describe()`.
    *
-   * @param store - The backend (only how it keeps write conditions is read).
+   * @param store - The backend with its supported write and deletion conditions.
    * @param options - `changes: true` when the plugin serves a feed (even one
    *   that may be off; a page from a feed that is off says so).
    * @returns Feature names.
    */
   static features(
-    store: Pick<ObjectStore, "conditionalWrites">,
+    store: Pick<ObjectStore, "conditionalWrites" | "deleteIfMatch">,
     options: { changes?: boolean } = {},
   ): (
     | typeof FEATURE_STORAGE_COPY
@@ -652,6 +654,7 @@ export class ObjectStoreDestination {
     | typeof FEATURE_STORAGE_CONDITIONAL_WRITE
     | typeof FEATURE_STORAGE_CHECKED_WRITE
     | typeof FEATURE_STORAGE_CHANGES
+    | typeof FEATURE_STORAGE_DELETE_IF_MATCH
   )[] {
     const out: (
       | typeof FEATURE_STORAGE_COPY
@@ -659,9 +662,11 @@ export class ObjectStoreDestination {
       | typeof FEATURE_STORAGE_CONDITIONAL_WRITE
       | typeof FEATURE_STORAGE_CHECKED_WRITE
       | typeof FEATURE_STORAGE_CHANGES
+      | typeof FEATURE_STORAGE_DELETE_IF_MATCH
     )[] = ["storage.copy", "storage.translateKeys"];
     if (store.conditionalWrites === "atomic") out.push("storage.conditionalWrite");
     if (store.conditionalWrites === "checked") out.push("storage.checkedWrite");
+    if (typeof store.deleteIfMatch === "function") out.push("storage.deleteIfMatch");
     if (options.changes === true) out.push("storage.changes");
     return out;
   }
@@ -814,10 +819,13 @@ export class ObjectStoreDestination {
    * Deletes precisely the requested source identity.
    * @param key - Object key.
    * @param etag - Identity returned by the backend.
+   * @returns Resolves when the provider has removed the listed identity.
    */
   async deleteIfMatch(key: string, etag: string): Promise<void> {
     if (etag.length === 0) throw PluginError.fromWire("invalid_params", "missing object identity");
-    if (!this.store.deleteIfMatch) throw PluginError.fromWire("unsupported", "deleteIfMatch");
+    if (typeof this.store.deleteIfMatch !== "function") {
+      throw PluginError.fromWire("unsupported", "deleteIfMatch");
+    }
     await this.store.deleteIfMatch(key, etag);
   }
 
@@ -939,7 +947,7 @@ export class ObjectStoreDestination {
       throw PluginError.fromWire("conflict", `${from} changed since it was read`);
     }
     if (from === to) return { atomic: true, alreadyMoved: false };
-    if (options.ifSourceMatch !== undefined && this.store.deleteIfMatch === undefined) {
+    if (options.ifSourceMatch !== undefined && typeof this.store.deleteIfMatch !== "function") {
       throw PluginError.fromWire("unsupported", "cannot enforce the source identity of this move");
     }
     if (options.noOverwrite === true && this.store.conditionalWrites !== undefined) {

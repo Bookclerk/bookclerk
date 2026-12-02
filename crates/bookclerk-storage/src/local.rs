@@ -613,8 +613,8 @@ impl StorageBackend for LocalFsBackend {
     /// Renames the file (and its meta sidecar).
     ///
     /// - Source and target on different devices (a folder inside the
-    ///   library can be another mount): [`crate::intent::fallback_move`],
-    ///   which copies, syncs, verifies and then deletes.
+    ///   library can be another mount): copy, sync and verify. Conditioned moves
+    ///   keep a file handle to ensure a replacement survives source cleanup.
     /// - Both on a local disk: with `no_overwrite` the file is hard-linked
     ///   to the target first, which fails when anything is already there,
     ///   and then unlinked from the source; the move is atomic. Without
@@ -631,7 +631,8 @@ impl StorageBackend for LocalFsBackend {
         let Some(source) = metadata_if_present(&src).await? else {
             if src != dest && metadata_if_present(&dest).await?.is_some() {
                 return Ok(MoveResult {
-                    atomic: true,
+                    // The original publication may have used the copy fallback.
+                    atomic: false,
                     already_moved: true,
                 });
             }
@@ -660,7 +661,7 @@ impl StorageBackend for LocalFsBackend {
         // verify and delete path instead of relying on the error code.
         if let (Some(a), Some(b)) = (device_of(&src).await, device_of(&dest_dir).await) {
             if a != b {
-                return crate::intent::fallback_move(self, from, to, options).await;
+                return self.copy_local_move(from, to, options).await;
             }
         }
         let src_dir = src.parent().unwrap_or(&src).to_path_buf();
@@ -681,10 +682,10 @@ impl StorageBackend for LocalFsBackend {
                     return Err(StorageError::Conflict(format!("{to} already exists")));
                 }
                 // No hard links on this file system.
-                Err(_) => return crate::intent::fallback_move(self, from, to, options).await,
+                Err(_) => return self.copy_local_move(from, to, options).await,
             }
         } else {
-            let _held = if options.no_overwrite {
+            let held = if options.no_overwrite {
                 let held = self.check_then_write.lock().await;
                 if metadata_if_present(&dest).await?.is_some() {
                     return Err(StorageError::Conflict(format!("{to} already exists")));
@@ -696,7 +697,8 @@ impl StorageBackend for LocalFsBackend {
             match rename_settled(&src, &dest).await {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
-                    return crate::intent::fallback_move(self, from, to, options).await;
+                    drop(held);
+                    return self.copy_local_move(from, to, options).await;
                 }
                 Err(err) => return Err(io_for(from)(err)),
             }
@@ -760,7 +762,8 @@ impl StorageBackend for LocalFsBackend {
         meta: ObjectMeta,
         condition: &WriteCondition,
     ) -> Result<ConditionalPutResult> {
-        self.write_stream(key, body, meta, Some(condition)).await
+        self.write_stream(key, body, meta, Some(condition), false)
+            .await
     }
 
     /// Fills each entry's etag, signature and modification time from the
@@ -1045,13 +1048,64 @@ impl StorageBackend for LocalFsBackend {
         body: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
         meta: ObjectMeta,
     ) -> Result<crate::PutStreamResult> {
-        self.write_stream(key, body, meta, None)
+        self.write_stream(key, body, meta, None, false)
             .await
             .map(|written| written.put)
     }
 }
 
 impl LocalFsBackend {
+    /// Copies across mounts or filesystems without hard links. A conditioned
+    /// move reads the listed file handle and removes only that same file.
+    async fn copy_local_move(
+        &self,
+        from: &str,
+        to: &str,
+        options: &MoveOptions,
+    ) -> Result<MoveResult> {
+        let Some(expected) = options.if_source_match.as_deref() else {
+            return crate::intent::fallback_move(self, from, to, options).await;
+        };
+        let src = self.resolve(from)?;
+        let kind = self.fs_kind(src.parent().unwrap_or(&src)).await;
+        let source = LocalMoveFile::open(&src).map_err(io_for(from))?;
+        if source.signature(kind).as_deref() != Some(expected) {
+            return Err(StorageError::Conflict(format!(
+                "{from} changed before it could be copied"
+            )));
+        }
+        let sidecar = self.resolve(&bookclerk_meta_sidecar_key(from))?;
+        let original_sidecar = match LocalMoveFile::open(&sidecar) {
+            Ok(file) => Some(file),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(StorageError::Io(err)),
+        };
+        let mut meta = self.probe(from).await?.meta;
+        meta.content_length = Some(source.metadata.len());
+        let reader = fs::File::from_std(source.handle.as_file().try_clone()?);
+        self.write_stream(to, Box::pin(reader), meta, None, options.no_overwrite)
+            .await?;
+        if self.probe(to).await?.size != source.metadata.len() {
+            return Err(StorageError::Integrity(format!(
+                "{to} did not retain the complete copy of {from}"
+            )));
+        }
+        let from = from.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            source.remove_owned(&src, &from, kind)?;
+            if let Some(original) = original_sidecar {
+                original.remove_owned(&sidecar, &bookclerk_meta_sidecar_key(&from), kind)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        Ok(MoveResult {
+            atomic: false,
+            already_moved: false,
+        })
+    }
+
     /// Streams `body` into a sibling temp file, then publishes it under `key`
     /// when `condition` holds (always when it is `None`).
     ///
@@ -1065,6 +1119,7 @@ impl LocalFsBackend {
         mut body: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
         mut meta: ObjectMeta,
         condition: Option<&WriteCondition>,
+        require_absent: bool,
     ) -> Result<ConditionalPutResult> {
         use sha2::{Digest, Sha256};
         use tokio::io::AsyncWriteExt;
@@ -1135,7 +1190,24 @@ impl LocalFsBackend {
             file.flush().await?;
             file.sync_all().await?;
             drop(file);
-            let atomic = self.publish(&tmp, &path, key, condition).await?;
+            let atomic = if require_absent {
+                if let Err(err) = persist_noclobber(&tmp, &path) {
+                    if err.kind() == std::io::ErrorKind::AlreadyExists {
+                        return Err(StorageError::Conflict(format!("{key} already exists")));
+                    }
+                    // Some filesystems support neither no-replace rename nor
+                    // hard links. Reserve an absent name before copying bytes.
+                    let (tmp, path, key) = (tmp.clone(), path.clone(), key.to_owned());
+                    let kind = self.fs_kind(path.parent().unwrap_or(&path)).await;
+                    tokio::task::spawn_blocking(move || copy_to_absent(&tmp, &path, &key, kind))
+                        .await
+                        .map_err(std::io::Error::other)??;
+                }
+                sync_dir(path.parent().unwrap_or(&path)).await;
+                false
+            } else {
+                self.publish(&tmp, &path, key, condition).await?
+            };
             guard.disarm();
             Ok((bytes_written, atomic))
         };
@@ -1247,6 +1319,138 @@ impl LocalFsBackend {
             let _ = fs::remove_file(&dest).await;
         }
     }
+}
+
+/// The handle pins the selected file even if a publisher replaces its name.
+struct LocalMoveFile {
+    /// Identity and readable handle of the selected file.
+    handle: same_file::Handle,
+    /// Attributes before the copy, used to detect in-place changes.
+    metadata: std::fs::Metadata,
+}
+
+impl LocalMoveFile {
+    /// Opens and identifies the same file in one operation.
+    fn open(path: &Path) -> std::io::Result<Self> {
+        Self::from_file(std::fs::File::open(path)?)
+    }
+
+    /// Records the identity and attributes of an already open file.
+    fn from_file(file: std::fs::File) -> std::io::Result<Self> {
+        let metadata = file.metadata()?;
+        Ok(Self {
+            handle: same_file::Handle::from_file(file)?,
+            metadata,
+        })
+    }
+
+    /// Listing signature of this open file. Windows includes its file index.
+    fn signature(&self, kind: FsKind) -> Option<String> {
+        let signature = file_signature(&self.metadata, kind)?;
+        #[cfg(windows)]
+        if kind.is_local() {
+            if let Some(index) = fs_kind::file_index_of(self.handle.as_file()) {
+                return Some(format!("{index:x}-{signature}"));
+            }
+        }
+        Some(signature)
+    }
+
+    /// Checks identity and contents' metadata without relying on ctime, which
+    /// changes when the file is renamed into the recovery directory.
+    fn still_at(&self, path: &Path) -> std::io::Result<bool> {
+        let now = Self::open(path)?;
+        Ok(self.handle == now.handle
+            && self.metadata.len() == now.metadata.len()
+            && self.metadata.modified()? == now.metadata.modified()?)
+    }
+
+    /// Takes the name into a private directory, then checks what actually moved.
+    /// A concurrent replacement is restored without overwriting a newer upload.
+    fn remove_owned(&self, path: &Path, key: &str, kind: FsKind) -> Result<()> {
+        let current = Self::open(path)?;
+        if self.handle != current.handle || self.signature(kind) != current.signature(kind) {
+            return Err(StorageError::Conflict(format!(
+                "{key} changed during the copy"
+            )));
+        }
+        let dir = tempfile::Builder::new()
+            .prefix(".bookclerk-move-")
+            .tempdir_in(path.parent().unwrap_or(path))?
+            .keep();
+        let claimed = dir.join("source");
+        let outcome = std::fs::rename(path, &claimed)
+            .map_err(StorageError::Io)
+            .and_then(|()| self.finish_claimed(path, &claimed, key));
+        let _ = std::fs::remove_dir(dir);
+        outcome
+    }
+
+    /// Discards only the verified captured file. An unverified or unreleasable
+    /// file stays recoverable even if another publisher now occupies its name.
+    fn finish_claimed(&self, path: &Path, claimed: &Path, key: &str) -> Result<()> {
+        let cause = match self.still_at(claimed) {
+            Ok(true) => match std::fs::remove_file(claimed) {
+                Ok(()) => return Ok(()),
+                Err(err) => StorageError::Io(err),
+            },
+            Ok(false) => StorageError::Conflict(format!("{key} changed during cleanup")),
+            Err(err) => StorageError::Io(err),
+        };
+        if let Err(err) = persist_noclobber(claimed, path) {
+            return Err(StorageError::Conflict(format!(
+                "{cause}. Source file retained at {} because its name could not be restored: {err}",
+                claimed.display()
+            )));
+        }
+        Err(cause)
+    }
+}
+
+/// Publishes a complete temp file onto a filesystem without a no-replace
+/// rename or hard links. Readers can see the copy in progress, but another
+/// file can never be overwritten. An interrupted copy keeps its source.
+fn copy_to_absent(tmp: &Path, path: &Path, key: &str, kind: FsKind) -> Result<()> {
+    let mut input = std::fs::File::open(tmp)?;
+    let mut output = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                StorageError::Conflict(format!("{key} already exists"))
+            } else {
+                StorageError::Io(err)
+            }
+        })?;
+    let copy = (|| -> std::io::Result<()> {
+        let size = input.metadata()?.len();
+        if std::io::copy(&mut input, &mut output)? != size {
+            return Err(std::io::Error::other("incomplete exclusive copy"));
+        }
+        output.sync_all()
+    })();
+    let published = LocalMoveFile::from_file(output)?;
+    if let Err(err) = copy {
+        published.remove_owned(path, key, kind)?;
+        return Err(StorageError::Io(err));
+    }
+    if !published.still_at(path)? {
+        return Err(StorageError::Conflict(format!(
+            "{key} was replaced during publication"
+        )));
+    }
+    std::fs::remove_file(tmp)?;
+    Ok(())
+}
+
+/// Moves a file to an absent name on its own filesystem. Failure preserves
+/// both paths, including when a racing upload has already taken the target.
+fn persist_noclobber(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut path = tempfile::TempPath::try_from_path(from)?;
+    path.disable_cleanup(true);
+    path.persist_noclobber(to).map_err(|err| err.error)
 }
 
 /// Unique sibling temp path used for atomic [`LocalFsBackend::put_stream`].
@@ -2401,6 +2605,118 @@ mod tests {
                 ..ObjectMeta::default()
             },
         )
+    }
+
+    #[tokio::test]
+    async fn conditioned_local_copy_move_checks_both_names_and_keeps_the_sidecar() {
+        let (_dir, b) = intent_backend();
+        put_with_sidecar(&b, "drop", b"original").await;
+        b.put("taken", Bytes::from_static(b"other"), ObjectMeta::default())
+            .await
+            .unwrap();
+        let mut conditions = MoveOptions {
+            no_overwrite: true,
+            if_source_match: Some("stale".into()),
+        };
+        assert!(matches!(
+            b.copy_local_move("drop", "archive", &conditions).await,
+            Err(StorageError::Conflict(_))
+        ));
+        assert!(!b.exists("archive").await.unwrap());
+        conditions.if_source_match = b.probe("drop").await.unwrap().etag;
+        assert!(matches!(
+            b.copy_local_move("drop", "taken", &conditions).await,
+            Err(StorageError::Conflict(_))
+        ));
+        assert_eq!(b.get("taken").await.unwrap().as_ref(), b"other");
+        assert_eq!(b.get("drop").await.unwrap().as_ref(), b"original");
+        let result = b
+            .copy_local_move("drop", "archive", &conditions)
+            .await
+            .unwrap();
+        assert!(!result.atomic && !result.already_moved);
+        assert!(!b.exists("drop").await.unwrap());
+        assert!(!b.exists(&bookclerk_meta_sidecar_key("drop")).await.unwrap());
+        assert_eq!(b.get("archive").await.unwrap().as_ref(), b"original");
+        assert_eq!(
+            b.probe("archive").await.unwrap().meta.sha256_hex,
+            Some(hex::encode(sha2::Sha256::digest(b"original")))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn conditioned_local_copy_move_crosses_two_devices_through_move_object() {
+        // Linux CI offers a second filesystem at /dev/shm. The companion
+        // tests exercise the copy path on platforms with only one device.
+        let source_dir = tempdir().unwrap();
+        let Ok(archive_dir) = tempfile::tempdir_in("/dev/shm") else {
+            return;
+        };
+        if fs_kind::device_of(source_dir.path()) == fs_kind::device_of(archive_dir.path()) {
+            return;
+        }
+        let backend = LocalFsBackend::new(PathBuf::from("/")).unwrap();
+        let as_key = |path: PathBuf| path.strip_prefix("/").unwrap().to_str().unwrap().to_owned();
+        let from = as_key(source_dir.path().join("drop.m4b"));
+        let to = as_key(archive_dir.path().join("archive.m4b"));
+        put_with_sidecar(&backend, &from, b"cross-device").await;
+        let options = MoveOptions {
+            if_source_match: backend.probe(&from).await.unwrap().etag,
+            no_overwrite: true,
+        };
+        let result = backend.move_object(&from, &to, &options).await.unwrap();
+        assert!(!result.atomic && !result.already_moved);
+        assert_eq!(backend.get(&to).await.unwrap().as_ref(), b"cross-device");
+        assert!(!backend.exists(&from).await.unwrap());
+        let replay = backend.move_object(&from, &to, &options).await.unwrap();
+        assert!(replay.already_moved && !replay.atomic);
+    }
+
+    #[test]
+    fn conditioned_local_copy_move_without_hard_links_reserves_the_target_exclusively() {
+        let dir = tempdir().unwrap();
+        let tmp = dir.path().join("temp");
+        let output = dir.path().join("archive");
+        std::fs::write(&tmp, b"copied").unwrap();
+        std::fs::write(&output, b"other").unwrap();
+        assert!(matches!(
+            copy_to_absent(&tmp, &output, "archive", FsKind::Local),
+            Err(StorageError::Conflict(_))
+        ));
+        assert_eq!(std::fs::read(&output).unwrap(), b"other");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"copied");
+        std::fs::remove_file(&output).unwrap();
+        copy_to_absent(&tmp, &output, "archive", FsKind::Local).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"copied");
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn conditioned_local_copy_move_preserves_replacements_at_the_last_rename() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("drop");
+        let claimed = dir.path().join("claimed");
+        std::fs::write(&path, b"original").unwrap();
+        let original = LocalMoveFile::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // A fresh file took the source between the final check and rename.
+        std::fs::write(&claimed, b"replacement").unwrap();
+        assert!(matches!(
+            original.finish_claimed(&path, &claimed, "drop"),
+            Err(StorageError::Conflict(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert!(!claimed.exists());
+        // A third upload occupies the source before the replacement can be restored.
+        std::fs::rename(&path, &claimed).unwrap();
+        std::fs::write(&path, b"third").unwrap();
+        let error = original
+            .finish_claimed(&path, &claimed, "drop")
+            .unwrap_err();
+        assert!(error.to_string().contains(claimed.to_str().unwrap()));
+        assert_eq!(std::fs::read(&claimed).unwrap(), b"replacement");
+        assert_eq!(std::fs::read(&path).unwrap(), b"third");
     }
 
     #[tokio::test]

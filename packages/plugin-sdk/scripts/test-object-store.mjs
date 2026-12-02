@@ -245,6 +245,37 @@ function memoryStore(options = {}) {
   assert.ok(cancelled);
 }
 
+// A replacement between copying and cleanup survives a source-conditioned move.
+{
+  const backend = memoryStore({ conditionalWrites: "checked" });
+  const dest = new ObjectStoreDestination(backend);
+  await dest.put("incoming", streamOf("old"));
+  const original = (await dest.head("incoming")).etag;
+  for (const hook of [undefined, null, true]) {
+    backend.deleteIfMatch = hook;
+    assert.ok(!ObjectStoreDestination.features(backend).includes("storage.deleteIfMatch"));
+    await rejectsWith(() => dest.deleteIfMatch("incoming", original), "unsupported");
+    await rejectsWith(
+      () => dest.move("incoming", "imported", { noOverwrite: true, ifSourceMatch: original }),
+      "unsupported",
+    );
+    assert.equal(await dest.head("imported"), null);
+  }
+  backend.deleteIfMatch = async (key, expected) => {
+    await dest.put(key, streamOf("replacement"));
+    if (backend.objects.get(key).meta.etag !== expected)
+      throw PluginError.fromWire("conflict", key);
+    await backend.delete(key);
+  };
+  assert.ok(ObjectStoreDestination.features(backend).includes("storage.deleteIfMatch"));
+  await rejectsWith(
+    () => dest.move("incoming", "imported", { noOverwrite: true, ifSourceMatch: original }),
+    "conflict",
+  );
+  assert.equal(new TextDecoder().decode(backend.objects.get("imported").bytes), "old");
+  assert.equal(new TextDecoder().decode(backend.objects.get("incoming").bytes), "replacement");
+}
+
 // A failed cleanup or a lost copy reply keeps exactly one published version.
 for (const fault of ["cleanup", "copy reply"]) {
   const backend = memoryStore();

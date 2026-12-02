@@ -18,7 +18,8 @@ pub struct Model {
     pub item_key: String,
     /// `settling`, `queued`, `done` or `failed`.
     pub state: String,
-    /// The item's signature as 64 hex characters.
+    /// A 64-hex signature, or two separated by `:` on a failed cleanup whose
+    /// unacknowledged removal can leave either membership unchanged.
     pub signature: String,
     /// Unix milliseconds since which `signature` has not changed.
     pub quiet_since_ms: i64,

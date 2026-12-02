@@ -19358,7 +19358,7 @@ var ObjectStoreDestination = class {
   /**
    * The `rpcFeatures` this destination supports natively, for `describe()`.
    *
-   * @param store - The backend (only how it keeps write conditions is read).
+   * @param store - The backend with its supported write and deletion conditions.
    * @param options - `changes: true` when the plugin serves a feed (even one
    *   that may be off; a page from a feed that is off says so).
    * @returns Feature names.
@@ -19369,6 +19369,8 @@ var ObjectStoreDestination = class {
       out.push("storage.conditionalWrite");
     if (store.conditionalWrites === "checked")
       out.push("storage.checkedWrite");
+    if (typeof store.deleteIfMatch === "function")
+      out.push("storage.deleteIfMatch");
     if (options.changes === true)
       out.push("storage.changes");
     return out;
@@ -19497,12 +19499,14 @@ var ObjectStoreDestination = class {
    * Deletes precisely the requested source identity.
    * @param key - Object key.
    * @param etag - Identity returned by the backend.
+   * @returns Resolves when the provider has removed the listed identity.
    */
   async deleteIfMatch(key, etag) {
     if (etag.length === 0)
       throw PluginError.fromWire("invalid_params", "missing object identity");
-    if (!this.store.deleteIfMatch)
+    if (typeof this.store.deleteIfMatch !== "function") {
       throw PluginError.fromWire("unsupported", "deleteIfMatch");
+    }
     await this.store.deleteIfMatch(key, etag);
   }
   /**
@@ -19608,7 +19612,7 @@ var ObjectStoreDestination = class {
     }
     if (from === to)
       return { atomic: true, alreadyMoved: false };
-    if (options.ifSourceMatch !== void 0 && this.store.deleteIfMatch === void 0) {
+    if (options.ifSourceMatch !== void 0 && typeof this.store.deleteIfMatch !== "function") {
       throw PluginError.fromWire("unsupported", "cannot enforce the source identity of this move");
     }
     if (options.noOverwrite === true && this.store.conditionalWrites !== void 0) {

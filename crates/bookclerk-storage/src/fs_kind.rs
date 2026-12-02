@@ -249,16 +249,24 @@ mod imp {
 #[allow(unsafe_code)]
 pub(crate) fn file_index(path: &std::path::Path) -> Option<u64> {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
     let file = std::fs::OpenOptions::new()
         .access_mode(0)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .open(path)
         .ok()?;
+    file_index_of(&file)
+}
+
+/// File index of the open object, even if its original name has been replaced.
+#[cfg(windows)]
+pub(crate) fn file_index_of(file: &std::fs::File) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
     // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is a valid value of
     // this plain-data struct; the call only writes into it.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };

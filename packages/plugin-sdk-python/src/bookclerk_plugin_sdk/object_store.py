@@ -103,7 +103,9 @@ class ObjectStore(Protocol):
     are dicts shaped like ``ObjectMetadata`` (``key``, ``size``, optional
     ``contentType``, ``etag``, ``sha256``, ``modifiedAtMs``, ``versionId``,
     ``signature``) plus an optional ``commitToken``. Every failure is a
-    :class:`PluginError`. A backend that stores digests separately can
+    :class:`PluginError`. Backends that enforce source identity at deletion
+    may implement ``delete_if_match(key, etag)``.
+    A backend that stores digests separately can
     implement ``repair_published_digest(current, expected)``. It must read
     the published version, verify its SHA-256 and repair that version's
     metadata without rewriting the payload. It must raise on a changed
@@ -504,7 +506,7 @@ class ObjectStoreDestination:
         """Return the ``rpcFeatures`` the destination supports natively.
 
         Args:
-            store: The backend (only ``conditional_writes`` is read).
+            store: The backend with its supported write and deletion conditions.
             changes: Whether the plugin serves a change feed.
 
         Returns:
@@ -516,6 +518,8 @@ class ObjectStoreDestination:
             out.append("storage.conditionalWrite")
         if kind == "checked":
             out.append("storage.checkedWrite")
+        if callable(getattr(store, "delete_if_match", None)):
+            out.append("storage.deleteIfMatch")
         if changes:
             out.append("storage.changes")
         return out
@@ -656,6 +660,23 @@ class ObjectStoreDestination:
         """
         await self.store.delete(key)
 
+    async def delete_if_match(self, key: str, etag: str) -> None:
+        """Delete the observed version through a provider-enforced operation.
+
+        Args:
+            key: Object key.
+            etag: Source identity observed by the caller.
+
+        Raises:
+            PluginError: For an empty identity or an unsupported provider.
+        """
+        if not etag:
+            raise PluginError.from_wire("invalid_params", "missing object identity")
+        delete = getattr(self.store, "delete_if_match", None)
+        if not callable(delete):
+            raise PluginError.from_wire("unsupported", "deleteIfMatch")
+        await delete(key, etag)
+
     async def commit(self, key: str, commit_token: str) -> dict[str, Any]:
         """Reconcile the publication token before copying a staged write.
 
@@ -722,9 +743,18 @@ class ObjectStoreDestination:
                 raise
 
     async def _copy_streamed(
-        self, source: dict[str, Any], target: str, condition: WriteCondition | None
+        self,
+        source: dict[str, Any],
+        target: str,
+        condition: WriteCondition | None,
+        expected: str | None = None,
     ) -> None:
         stored, body = await self.store.get(source["key"], None)
+        if expected is not None and stored.get("etag") != expected:
+            await _cancel(body)
+            raise PluginError.from_wire(
+                "conflict", f"{source['key']} changed before opening its body"
+            )
         write: dict[str, Any] = {"contentLength": stored["size"]}
         if stored.get("contentType") is not None:
             write["contentType"] = stored["contentType"]
@@ -759,26 +789,33 @@ class ObjectStoreDestination:
                 return {"atomic": False, "alreadyMoved": True}
             raise PluginError.from_wire("not_found", source_key)
         expected = opts.get("ifSourceMatch")
-        if expected is not None and source.get("etag") != expected:
+        if expected is not None and (not expected or source.get("etag") != expected):
             raise PluginError.from_wire("conflict", f"{source_key} changed since it was read")
         if source_key == target:
             return {"atomic": True, "alreadyMoved": False}
+        if expected is not None and not callable(getattr(self.store, "delete_if_match", None)):
+            raise PluginError.from_wire(
+                "unsupported", "cannot enforce the source identity of this move"
+            )
         no_overwrite = opts.get("noOverwrite") is True
         if no_overwrite and getattr(self.store, "conditional_writes", None) is not None:
-            await self._copy_streamed(source, target, WriteCondition("ifNoneMatch"))
+            await self._copy_streamed(source, target, WriteCondition("ifNoneMatch"), expected)
         else:
             if no_overwrite and await self.store.head(target) is not None:
                 raise PluginError.from_wire("conflict", f"{target} already exists")
-            if self.store.server_copy:
+            if self.store.server_copy and expected is None:
                 await self.store.copy(source_key, target)
             else:
-                await self._copy_streamed(source, target, None)
+                await self._copy_streamed(source, target, None, expected)
         copied = await self.store.head(target)
         if copied is None or copied.get("size") != source.get("size"):
             raise PluginError.from_wire(
                 "internal",
                 f"integrity: {target} does not match {source_key} after the copy; the source was kept",
             )
+        if expected is not None:
+            await self.delete_if_match(source_key, expected)
+            return {"atomic": False, "alreadyMoved": False}
         now = await self.store.head(source_key)
         if now is not None:
             if not _same_object(source, now):

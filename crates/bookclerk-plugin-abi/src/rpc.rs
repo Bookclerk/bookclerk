@@ -1176,6 +1176,26 @@ impl DestinationServer {
     }
 }
 
+/// Reads the exact object key and provider identity for a conditional deletion.
+/// Both fields must be present as nonempty UTF-8. The delegate receives their
+/// original contents, including quotes and other provider-specific syntax.
+///
+/// # Errors
+///
+/// Returns a plugin error if either field cannot be read or is empty.
+pub fn read_delete_if_match(
+    params: dest_iface::delete_if_match_params::Reader<'_>,
+) -> Result<(String, String)> {
+    let key = strict_text(params.get_key())?;
+    let etag = strict_text(params.get_etag())?;
+    if key.is_empty() || etag.is_empty() {
+        return Err(PluginError::invalid_params(
+            "deleteIfMatch requires a key and identity",
+        ));
+    }
+    Ok((key, etag))
+}
+
 impl dest_iface::Server for DestinationServer {
     async fn head(
         self: Rc<Self>,
@@ -1370,16 +1390,7 @@ impl dest_iface::Server for DestinationServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let mut result = results.get().init_result();
-        let decoded = strict_text(p.get_key()).and_then(|key| {
-            let etag = strict_text(p.get_etag())?;
-            if key.is_empty() || etag.is_empty() {
-                return Err(PluginError::invalid_params(
-                    "deleteIfMatch requires a key and identity",
-                ));
-            }
-            Ok((key, etag))
-        });
-        let deleted = match decoded {
+        let deleted = match read_delete_if_match(p) {
             Ok((key, etag)) => self.inner.delete_if_match(&key, &etag).await,
             Err(err) => Err(err),
         };
