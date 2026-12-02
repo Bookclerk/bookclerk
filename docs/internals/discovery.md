@@ -291,6 +291,17 @@ so the resolver compares languages by their ISO 639-1 code (one store's
 "English" and another's `eng` or `en-US` are one language), and the Audible
 catalog reports abridgement from each product's format type.
 
+The rows an answer's titles are resolved against (stored listings,
+identifiers, editions, expressions, works and the work-level matches) are
+read once for the whole answer, in a number of reads that does not grow with
+the answer, instead of once per title. A title is resolved from those rows
+unless an earlier title of the same answer wrote something that bears on
+it: the same product, a shared identifier, the same work-level match, or a
+work, expression or edition the earlier write touched. Such a title reads
+its own rows, as every title did before. Each title is still written on its
+own, under the guards that make a write answer `retry` when another writer
+changed its rows first; a title that is retried reads its own rows too.
+
 The store's own text for the listing is stored on the row as parsed
 columns: subtitle, authors and narrators as the store prints them, series,
 the whole synopsis (never shortened), publisher, date, length, language,
