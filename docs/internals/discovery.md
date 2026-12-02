@@ -597,9 +597,13 @@ read of the works, one read of their stored text hashes, and model runs
 of 16 texts for the works whose vector is missing or whose text changed.
 It embeds in 10-second slices under the Discover gate, so a ranking
 waits one slice at most, and it stops between slices when cancelled.
-Each slice goes on after the last work the slice before looked at and
-looks at one page of works at least, so a library whose embedded works
-alone take longer than a slice to read is still finished.
+Each slice reads at least one page, including the open wishes for those
+works. After each unfinished slice the job saves the last completed work
+ID, model and revision, and number of vectors written. A replacement
+worker resumes there after a restart. Orphan vectors are pruned once at
+the start of a sweep. The checkpoint also records which model served at
+the start, so intermediate claims do not recalculate whole-library
+vector coverage.
 
 A first embedding of a large library takes many minutes, and a node runs
 one job at a time by default. So after 60 seconds the job looks whether

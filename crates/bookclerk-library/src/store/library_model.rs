@@ -170,13 +170,32 @@ where
     E: EntityTrait,
     F: Fn(&[String]) -> sea_orm::Select<E>,
 {
+    find_chunked_paged_by(store, ids, key, query).await
+}
+
+/// Pages a one-to-many lookup for keys of any type, using the same bind,
+/// byte and reply limits as [`find_chunked_paged`].
+///
+/// # Errors
+///
+/// Returns the store read error if a single row does not fit or the query fails.
+pub(super) async fn find_chunked_paged_by<K, E, F>(
+    store: &LibraryStore,
+    ids: &[K],
+    key: &[E::Column],
+    query: F,
+) -> Result<Vec<E::Model>>
+where
+    E: EntityTrait,
+    F: Fn(&[K]) -> sea_orm::Select<E>,
+{
     // A later page also binds its keyset condition: leave room for it,
     // valued as long text so a long key still fits.
     let probe_after: Vec<sea_orm::Value> = key
         .iter()
         .map(|_| sea_orm::Value::from(KEYSET_PROBE_VALUE))
         .collect();
-    let fits = |part: &[String]| {
+    let fits = |part: &[K]| {
         let probe = query(part).filter(super::keyset::after_key(key, &probe_after));
         crate::control_plane::sea_exec(&probe)
             .map(|stmt| store.admits_read(&stmt))

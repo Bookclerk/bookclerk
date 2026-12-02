@@ -2118,14 +2118,11 @@ impl LibraryStore {
         let mut unique = ids.to_vec();
         unique.sort_unstable();
         unique.dedup();
-        if unique.is_empty() {
-            return Ok(std::collections::HashMap::new());
-        }
-        let rows = portal_identities::Entity::find()
-            .filter(portal_identities::Column::Id.is_in(unique))
-            .all(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
+        let rows = library_model::find_chunked_by(self, &unique, 1, |part| {
+            portal_identities::Entity::find()
+                .filter(portal_identities::Column::Id.is_in(part.iter().copied()))
+        })
+        .await?;
         Ok(rows
             .into_iter()
             .map(|m| {
@@ -2151,14 +2148,10 @@ impl LibraryStore {
         let mut unique = ids.to_vec();
         unique.sort_unstable();
         unique.dedup();
-        if unique.is_empty() {
-            return Ok(std::collections::HashMap::new());
-        }
-        let rows = users::Entity::find()
-            .filter(users::Column::Id.is_in(unique))
-            .all(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
+        let rows = library_model::find_chunked_by(self, &unique, 1, |part| {
+            users::Entity::find().filter(users::Column::Id.is_in(part.iter().copied()))
+        })
+        .await?;
         Ok(rows
             .into_iter()
             .map(|m| {
@@ -5706,19 +5699,25 @@ impl LibraryStore {
         let ids: Vec<i64> = models.iter().map(|m| m.id).collect();
         let mut by_id: std::collections::HashMap<i64, Vec<TitleRequestSourceRecord>> =
             std::collections::HashMap::new();
-        for part in ids.chunks(self.lookup_chunk()) {
-            let found = title_request_sources::Entity::find()
-                .filter(title_request_sources::Column::TitleRequestId.is_in(part.iter().copied()))
-                .order_by_asc(title_request_sources::Column::Source)
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
-            for m in found {
-                by_id
-                    .entry(m.title_request_id)
-                    .or_default()
-                    .push(map_source(m));
-            }
+        let sources = library_model::find_chunked_paged_by(
+            self,
+            &ids,
+            &[
+                title_request_sources::Column::Source,
+                title_request_sources::Column::Id,
+            ],
+            |part| {
+                title_request_sources::Entity::find().filter(
+                    title_request_sources::Column::TitleRequestId.is_in(part.iter().copied()),
+                )
+            },
+        )
+        .await?;
+        for source in sources {
+            by_id
+                .entry(source.title_request_id)
+                .or_default()
+                .push(map_source(source));
         }
         Ok(models
             .into_iter()
@@ -5775,32 +5774,37 @@ impl LibraryStore {
         &self,
         edition_ids: &[String],
     ) -> Result<std::collections::HashMap<String, (Option<String>, Option<String>)>> {
+        use crate::entities::edition_identifiers::{Column, Entity};
         let mut out: std::collections::HashMap<String, (Option<String>, Option<String>)> =
             std::collections::HashMap::new();
-        for part in edition_ids.chunks(self.lookup_chunk()) {
-            let rows = crate::entities::edition_identifiers::Entity::find()
-                .filter(
-                    crate::entities::edition_identifiers::Column::EditionId
-                        .is_in(part.iter().cloned()),
-                )
-                .filter(crate::entities::edition_identifiers::Column::Scheme.is_in([
-                    bookclerk_resolve::IdentifierScheme::Asin.as_str(),
-                    bookclerk_resolve::IdentifierScheme::Isbn.as_str(),
-                ]))
-                .order_by_asc(crate::entities::edition_identifiers::Column::Value)
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
-            for m in rows {
-                let entry = out.entry(m.edition_id).or_default();
-                let slot = if m.scheme == bookclerk_resolve::IdentifierScheme::Asin.as_str() {
-                    &mut entry.0
-                } else {
-                    &mut entry.1
-                };
-                if slot.is_none() {
-                    *slot = Some(m.value);
-                }
+        let codes = library_model::find_chunked_paged(
+            self,
+            edition_ids,
+            &[
+                Column::EditionId,
+                Column::Scheme,
+                Column::Value,
+                Column::Marketplace,
+            ],
+            |part| {
+                Entity::find()
+                    .filter(Column::EditionId.is_in(part.iter().cloned()))
+                    .filter(Column::Scheme.is_in([
+                        bookclerk_resolve::IdentifierScheme::Asin.as_str(),
+                        bookclerk_resolve::IdentifierScheme::Isbn.as_str(),
+                    ]))
+            },
+        )
+        .await?;
+        for code in codes {
+            let entry = out.entry(code.edition_id).or_default();
+            let slot = if code.scheme == bookclerk_resolve::IdentifierScheme::Asin.as_str() {
+                &mut entry.0
+            } else {
+                &mut entry.1
+            };
+            if slot.is_none() {
+                *slot = Some(code.value);
             }
         }
         Ok(out)
@@ -5896,6 +5900,40 @@ impl LibraryStore {
     /// Returns an error when the operation fails.
     pub async fn list_global_request_queue(&self) -> Result<Vec<GlobalQueueEntry>> {
         let open = self.list_title_requests(Some(RequestStatus::Open)).await?;
+        self.group_open_requests(open).await
+    }
+
+    /// Open wishlist entries for the given works, with the same merged store
+    /// metadata as the global queue. Unrelated wishes are never hydrated.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database read error.
+    pub async fn request_queue_for_works(
+        &self,
+        work_ids: &[String],
+    ) -> Result<Vec<GlobalQueueEntry>> {
+        let mut ids = work_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut rows =
+            library_model::find_chunked_paged(self, &ids, &[title_requests::Column::Id], |part| {
+                title_requests::Entity::find()
+                    .filter(title_requests::Column::WorkId.is_in(part.iter().cloned()))
+                    .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+            })
+            .await?;
+        // Preserve the global queue's newest-first grouping order.
+        rows.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        self.group_open_requests(self.hydrate_requests(rows).await?)
+            .await
+    }
+
+    /// Merges the open wishes selected by a global or work-scoped queue read.
+    async fn group_open_requests(
+        &self,
+        open: Vec<TitleRequestRecord>,
+    ) -> Result<Vec<GlobalQueueEntry>> {
         let identity_ids: Vec<i64> = open.iter().filter_map(|r| r.identity_id).collect();
         let identities = self.portal_identities_by_ids(&identity_ids).await?;
         let user_ids: Vec<i64> = identities.values().filter_map(|i| i.user_id).collect();
