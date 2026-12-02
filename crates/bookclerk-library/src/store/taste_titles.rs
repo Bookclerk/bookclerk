@@ -52,20 +52,55 @@ struct KeptTitles {
     titles: Arc<Vec<TasteTitle>>,
 }
 
-/// The last read of the household's taste titles, shared by the clones of
-/// a store.
+/// How long the titles of the stored rows are brought up to date from
+/// changed rows before every row is read again.
+///
+/// The changed-rows read trusts that the `*held` counter only counts up
+/// and that every change of a row moved it. A database restored under a
+/// running daemon, or a row removed with its work, breaks that without a
+/// trace; reading every row a few times a day bounds how long such titles
+/// can stay wrong, at a cost that does not follow how often books change.
+const HELD_TITLES_KEPT: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// The held works' titles as the stored rows had them when the `*held`
+/// counter read [`Self::rev`].
+#[derive(Debug, Clone)]
+struct HeldTitles {
+    /// When every row was last read for these titles; reads of changed
+    /// rows since do not move it.
+    read: Instant,
+    /// The `*held` counter, read before the rows were: the titles hold
+    /// every change counted up to it, and perhaps later ones.
+    rev: i64,
+    /// The titles, in work id order.
+    titles: Arc<Vec<TasteTitle>>,
+}
+
+/// The household's taste titles as this process last read them, shared by
+/// the clones of a store.
 ///
 /// A taste is built from every held work, and a pass over one subject
 /// builds or verifies it several times (the fetch, its verification when
 /// an input moved, the ranking, the wishlist ranking), as does every other
-/// subject's pass. The titles are the same for all of them while the held
-/// works' counter stands still (or, while the taste rows have no finished
-/// build, the `library` topic and the catalog counter), which is the rule
-/// a stored taste's freshness already follows, so they are read once and
-/// kept for [`TASTE_TITLES_KEPT`]. A write that moves the revision makes
-/// the next read go to the database.
+/// subject's pass. Two copies are kept, for the two ways the titles are
+/// read:
+///
+/// - **From the stored rows** (the rows have a finished build): the titles
+///   stay, beside the `*held` counter value they were read at. When the counter has moved, only the rows marked
+///   above that value are read and merged in
+///   ([`LibraryStore::read_taste_rows_after`]), so a book added to a large
+///   library costs one row. A new process reads every row once, and
+///   every row is read again [`HELD_TITLES_KEPT`] after the last time.
+/// - **From the model** (no finished build yet): the titles are the same
+///   while the `library` topic and the catalog counter stand still, and
+///   are kept for [`TASTE_TITLES_KEPT`] only.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TasteTitlesCache(Arc<Mutex<Option<KeptTitles>>>);
+pub(crate) struct TasteTitlesCache {
+    /// The last read from the model, while it is fresh.
+    model: Arc<Mutex<Option<KeptTitles>>>,
+    /// The titles of the stored rows.
+    held: Arc<Mutex<Option<HeldTitles>>>,
+}
 
 impl TasteTitlesCache {
     /// The kept titles, when they were read at `at` and are not older
@@ -73,7 +108,7 @@ impl TasteTitlesCache {
     /// revisions, are dropped at once: while the library keeps changing
     /// (an import), no stale copy is held beside the one being read.
     fn get(&self, at: (i64, i64)) -> Option<Arc<Vec<TasteTitle>>> {
-        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.model.lock().unwrap_or_else(PoisonError::into_inner);
         if slot
             .as_ref()
             .is_some_and(|kept| kept.at != at || kept.kept.elapsed() > TASTE_TITLES_KEPT)
@@ -87,12 +122,12 @@ impl TasteTitlesCache {
     /// [`TASTE_TITLES_KEPT`] unless a later read replaced them.
     fn put(&self, at: (i64, i64), titles: Arc<Vec<TasteTitle>>) {
         let kept = Instant::now();
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+        *self.model.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(KeptTitles { at, kept, titles });
         // Without a runtime nothing is spawned, and the next read drops
         // titles kept too long.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let slot = Arc::clone(&self.0);
+            let slot = Arc::clone(&self.model);
             runtime.spawn(async move {
                 tokio::time::sleep(TASTE_TITLES_KEPT).await;
                 let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -101,6 +136,47 @@ impl TasteTitlesCache {
                 }
             });
         }
+    }
+
+    /// The titles of the stored rows as last read, if any.
+    fn held(&self) -> Option<HeldTitles> {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keeps `titles` as the stored rows' at counter value `rev`.
+    ///
+    /// Titles of a later value, kept meanwhile by another read, stay: an
+    /// older read that finishes late does not replace a newer one. The
+    /// exception is a counter that went back (the rows were built again
+    /// from nothing): the read that saw the kept value `seen` and found
+    /// the counter below it replaces those titles while they are still
+    /// the kept ones, or every later read would read every row again
+    /// until the counter passed the old value.
+    ///
+    /// # Arguments
+    ///
+    /// * `seen` - The kept titles' counter value when the read began, if
+    ///   any were kept.
+    /// * `rev` - The counter value `titles` were read at.
+    /// * `read` - When every row was last read for `titles`.
+    /// * `titles` - The titles.
+    fn keep_held(&self, seen: Option<i64>, rev: i64, read: Instant, titles: Arc<Vec<TasteTitle>>) {
+        let mut slot = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot
+            .as_ref()
+            .is_none_or(|kept| kept.rev <= rev || Some(kept.rev) == seen)
+        {
+            *slot = Some(HeldTitles { read, rev, titles });
+        }
+    }
+
+    /// Drops the titles of the stored rows: the rows have no finished
+    /// build any more, so what they held is not the library's titles.
+    fn drop_held(&self) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -158,9 +234,11 @@ impl LibraryStore {
     ///
     /// The titles are read from the rows the page index refresh keeps per
     /// work (`store::taste_rows`), so the read costs a narrow table, not
-    /// every held work's model; while those rows have no finished build
-    /// they are read from the model. Either way one read is shared for a
-    /// short while by everything that asks at the same revisions.
+    /// every held work's model, and this process reads that table whole
+    /// only once: afterwards it reads the rows changed since its last
+    /// read. While those rows have no finished build the titles are read
+    /// from the model, and one read is shared for a short while by
+    /// everything that asks at the same revisions.
     ///
     /// # Errors
     ///
@@ -170,21 +248,100 @@ impl LibraryStore {
         // revisions is at least as new as they are. No subject: the
         // titles are the household's, the same for all.
         let fence = self.taste_input_fence_of("").await?;
-        let built = fence.held_rows_built();
-        // The stored rows change only with the held counter. The model
-        // also changes with a metadata fill, which the catalog counter
-        // counts.
-        let at = (fence.library, if built { 0 } else { fence.catalog });
+        if fence.held_rows_built() {
+            let titles = self.held_taste_titles(fence.library).await?;
+            return Ok(Arc::unwrap_or_clone(titles));
+        }
+        self.taste_titles_cache.drop_held();
+        // The model changes with the library and with a metadata fill,
+        // which the catalog counter counts.
+        let at = (fence.library, fence.catalog);
         if let Some(titles) = self.taste_titles_cache.get(at) {
             return Ok(titles.as_ref().clone());
         }
-        let titles = Arc::new(if built {
-            self.stored_taste_titles().await?
-        } else {
-            self.read_taste_titles().await?
-        });
+        let titles = Arc::new(self.read_taste_titles().await?);
         self.taste_titles_cache.put(at, Arc::clone(&titles));
         Ok(Arc::unwrap_or_clone(titles))
+    }
+
+    /// [`Self::taste_titles`] while the stored rows have a finished build
+    /// and the `*held` counter reads `rev`: the kept titles when they were
+    /// read at `rev`, the kept titles with the rows changed since merged
+    /// in when they were read earlier, and every row otherwise (the first
+    /// read of a process, and again once [`HELD_TITLES_KEPT`] has passed
+    /// since every row was read).
+    ///
+    /// The counter moves in the batch that changes a row and marks the
+    /// row with its new value, and every such batch holds the counter's
+    /// row until it commits, so the rows marked up to `rev` were all
+    /// visible once `rev` was read: titles kept at one value plus the
+    /// rows marked above it miss nothing counted since.
+    ///
+    /// # Arguments
+    ///
+    /// * `rev` - The `*held` counter, read before this call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn held_taste_titles(&self, rev: i64) -> Result<Arc<Vec<TasteTitle>>> {
+        let kept = self.taste_titles_cache.held();
+        let seen = kept.as_ref().map(|kept| kept.rev);
+        let fresh = kept.filter(|kept| kept.read.elapsed() <= HELD_TITLES_KEPT);
+        let (read, titles) = match fresh {
+            Some(kept) if kept.rev == rev => return Ok(kept.titles),
+            Some(kept) if kept.rev < rev => (kept.read, self.held_titles_since(&kept).await?),
+            // Nothing kept, titles kept too long, or a counter that went
+            // back (the rows were rebuilt from nothing): read them all.
+            Some(_) | None => (Instant::now(), self.stored_taste_titles().await?),
+        };
+        let titles = Arc::new(titles);
+        self.taste_titles_cache
+            .keep_held(seen, rev, read, Arc::clone(&titles));
+        Ok(titles)
+    }
+
+    /// `kept` brought up to date: its titles with the rows changed since
+    /// they were read put in place of the kept ones, in work id order.
+    ///
+    /// A changed row that is wrong (see [`Self::stored_taste_titles`]) is
+    /// read from the library's model for that work alone, and refreshed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn held_titles_since(&self, kept: &HeldTitles) -> Result<Vec<TasteTitle>> {
+        let rows = self.read_taste_rows_after(kept.rev).await?;
+        // Each changed work's title now; `None` when nobody holds it.
+        let mut changed: BTreeMap<String, Option<TasteTitle>> =
+            rows.gone.into_iter().map(|work| (work, None)).collect();
+        if !rows.wrong.is_empty() {
+            tracing::warn!(
+                works = rows.wrong.len(),
+                "changed taste rows did not match their checksums; reading those works instead"
+            );
+            changed.extend(rows.wrong.iter().cloned().map(|work| (work, None)));
+            for title in self.taste_titles_of(&rows.wrong).await? {
+                changed.insert(title.work_id.clone(), Some(title));
+            }
+            if let Err(err) = self.refresh_taste_work_rows(&rows.wrong).await {
+                tracing::warn!(error = %err, "could not refresh the mismatched taste rows");
+            }
+        }
+        changed.extend(
+            rows.titles
+                .into_iter()
+                .map(|title| (title.work_id.clone(), Some(title))),
+        );
+        let mut titles: Vec<TasteTitle> = kept
+            .titles
+            .iter()
+            .filter(|title| !changed.contains_key(&title.work_id))
+            .cloned()
+            .collect();
+        titles.extend(changed.into_values().flatten());
+        titles.sort_by(|a, b| a.work_id.cmp(&b.work_id));
+        Ok(titles)
     }
 
     /// [`Self::taste_titles`] from the stored rows (`taste_work_rows`).
@@ -1054,6 +1211,74 @@ mod tests {
     use crate::models::UserRole;
     use crate::store::{NewBook, UserBookFields};
     use crate::test_support::{sqlite, Profile};
+
+    /// A newer read's titles are not replaced by an older read that
+    /// finishes late, but a counter that went back replaces what the
+    /// read saw, once.
+    #[test]
+    fn kept_held_titles_follow_the_counter_forward_and_a_reset_back() {
+        let cache = TasteTitlesCache::default();
+        let titles = || Arc::new(Vec::new());
+        cache.keep_held(None, 5, Instant::now(), titles());
+        // An older read (it began with nothing kept) finishing late.
+        cache.keep_held(None, 3, Instant::now(), titles());
+        assert_eq!(cache.held().map(|kept| kept.rev), Some(5));
+        cache.keep_held(Some(5), 9, Instant::now(), titles());
+        assert_eq!(cache.held().map(|kept| kept.rev), Some(9));
+        // The counter went back: the read that saw 9 replaces it.
+        cache.keep_held(Some(9), 2, Instant::now(), titles());
+        assert_eq!(cache.held().map(|kept| kept.rev), Some(2));
+        // A second read that also saw 9 no longer does.
+        cache.keep_held(Some(9), 1, Instant::now(), titles());
+        assert_eq!(cache.held().map(|kept| kept.rev), Some(2));
+        cache.drop_held();
+        assert!(cache.held().is_none());
+    }
+
+    /// Titles kept at the counter's value are served while they are
+    /// fresh, and every row is read again once they were kept too long,
+    /// so titles that went wrong without the counter moving do not stay.
+    #[tokio::test]
+    async fn held_titles_kept_too_long_are_read_again_from_every_row() {
+        let store = sqlite::memory(Profile::FirstParty).await.into_store();
+        store
+            .upsert_account("audible", "acct-1", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let saved = store
+            .upsert_book(&NewBook::minimal("B0KEPT0001", "acct-1", "us", "Kept"))
+            .await
+            .unwrap();
+        let work = store
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        store.refresh_taste_work_rows(&[work]).await.unwrap();
+        store.finish_library_index_build().await.unwrap();
+        let right = store.taste_titles().await.unwrap();
+        assert_eq!(right.len(), 1);
+        let rev = store.taste_input_fence_of("").await.unwrap().library;
+
+        // Wrong titles at the same counter value, as a database restored
+        // under the daemon would leave them.
+        let wrong = Arc::new(Vec::new());
+        store
+            .taste_titles_cache
+            .keep_held(Some(rev), rev, Instant::now(), Arc::clone(&wrong));
+        assert!(store.taste_titles().await.unwrap().is_empty());
+        let Some(long_ago) = Instant::now().checked_sub(HELD_TITLES_KEPT + Duration::from_secs(1))
+        else {
+            // A clock that started less than that long ago cannot say.
+            return;
+        };
+        store
+            .taste_titles_cache
+            .keep_held(Some(rev), rev, long_ago, wrong);
+        assert_eq!(store.taste_titles().await.unwrap(), right);
+        // The read replaced what was kept.
+        assert_eq!(store.taste_titles().await.unwrap(), right);
+    }
 
     /// Scans `product` on `account` (plugin `audible`) with an ASIN, an
     /// author, a narrator and a series.

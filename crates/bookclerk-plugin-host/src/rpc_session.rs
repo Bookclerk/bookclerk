@@ -36,6 +36,7 @@ use crate::discover::DiscoveredPlugin;
 use crate::event_publisher::{
     granted_event_subscriptions, manifest_event_subscriptions, EventOutbox, EventReaders,
 };
+use crate::host::statement_trace::StatementTrace;
 use crate::kv_binding::KvNamespaces;
 use crate::notify_raiser::NotifyOutbox;
 use crate::queue_producer::QueueOutbox;
@@ -1941,13 +1942,18 @@ impl PluginSession {
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let name = name.to_string();
-        self.call(|reply| Work::DbExecuteBindingRequest {
-            name,
-            request,
-            cancel,
-            reply,
-        })
-        .await
+        // Only observes the request: `None` unless a sink asks for the
+        // statement trace.
+        let trace = StatementTrace::start(&request.request, false);
+        let reply = self
+            .call(|reply| Work::DbExecuteBindingRequest {
+                name,
+                request,
+                cancel,
+                reply,
+            })
+            .await;
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `AdapterDatabaseSession.executeStreamed` on a named plugin
@@ -1966,14 +1972,19 @@ impl PluginSession {
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let name = name.to_string();
-        self.call(|reply| Work::DbExecuteStreamedBindingRequest {
-            name,
-            request,
-            limits,
-            cancel,
-            reply,
-        })
-        .await
+        // Only observes the request: `None` unless a sink asks for the
+        // statement trace.
+        let trace = StatementTrace::start(&request.request, false);
+        let reply = self
+            .call(|reply| Work::DbExecuteStreamedBindingRequest {
+                name,
+                request,
+                limits,
+                cancel,
+                reply,
+            })
+            .await;
+        StatementTrace::end(trace, reply)
     }
 
     /// Host-private envelope execute on a named plugin database binding.
@@ -1992,13 +2003,18 @@ impl PluginSession {
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let name = name.to_string();
-        self.call(|reply| Work::DbExecuteBindingEnvelopeRequest {
-            name,
-            envelope,
-            cancel,
-            reply,
-        })
-        .await
+        // Only observes the request: `None` unless a sink asks for the
+        // statement trace.
+        let trace = StatementTrace::start(&envelope.request, false);
+        let reply = self
+            .call(|reply| Work::DbExecuteBindingEnvelopeRequest {
+                name,
+                envelope,
+                cancel,
+                reply,
+            })
+            .await;
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `AdapterDatabaseSession.capabilities`.
@@ -2029,12 +2045,17 @@ impl PluginSession {
         request: bookclerk_plugin_abi::AdapterExecuteRequest,
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        self.call(|reply| Work::DbExecuteRequest {
-            request,
-            cancel,
-            reply,
-        })
-        .await
+        // Only observes the request: `None` unless a sink asks for the
+        // statement trace.
+        let trace = StatementTrace::start(&request.request, false);
+        let reply = self
+            .call(|reply| Work::DbExecuteRequest {
+                request,
+                cancel,
+                reply,
+            })
+            .await;
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `AdapterDatabaseSession.executeStreamed`, collected into one
@@ -2054,13 +2075,18 @@ impl PluginSession {
         limits: bookclerk_plugin_abi::ExecuteStreamLimits,
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        self.call(|reply| Work::DbExecuteStreamedRequest {
-            request,
-            limits,
-            cancel,
-            reply,
-        })
-        .await
+        // Only observes the request: `None` unless a sink asks for the
+        // statement trace.
+        let trace = StatementTrace::start(&request.request, false);
+        let reply = self
+            .call(|reply| Work::DbExecuteStreamedRequest {
+                request,
+                limits,
+                cancel,
+                reply,
+            })
+            .await;
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `HostAdapterDatabaseSession.execute`.
@@ -2073,12 +2099,17 @@ impl PluginSession {
         envelope: bookclerk_plugin_abi::AdapterExecuteRequest,
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        self.call(|reply| Work::DbExecuteEnvelopeRequest {
-            envelope,
-            cancel,
-            reply,
-        })
-        .await
+        // Only observes the request: `None` unless a sink asks for the
+        // statement trace.
+        let trace = StatementTrace::start(&envelope.request, false);
+        let reply = self
+            .call(|reply| Work::DbExecuteEnvelopeRequest {
+                envelope,
+                cancel,
+                reply,
+            })
+            .await;
+        StatementTrace::end(trace, reply)
     }
 
     /// Typed `AdapterTransaction.execute` on the vat-held open transaction.
@@ -2092,12 +2123,17 @@ impl PluginSession {
         request: bookclerk_plugin_abi::AdapterExecuteRequest,
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        self.call(|reply| Work::DbTxnExecuteRequest {
-            request,
-            cancel,
-            reply,
-        })
-        .await
+        // Only observes the request: `None` unless a sink asks for the
+        // statement trace.
+        let trace = StatementTrace::start(&request.request, true);
+        let reply = self
+            .call(|reply| Work::DbTxnExecuteRequest {
+                request,
+                cancel,
+                reply,
+            })
+            .await;
+        StatementTrace::end(trace, reply)
     }
 
     /// Begin a vat-held transaction.
@@ -2180,13 +2216,18 @@ impl PluginSession {
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let name = name.to_string();
-        self.call(|reply| Work::DbTxnExecuteBindingRequest {
-            name,
-            request,
-            cancel,
-            reply,
-        })
-        .await
+        // Only observes the request: `None` unless a sink asks for the
+        // statement trace.
+        let trace = StatementTrace::start(&request.request, true);
+        let reply = self
+            .call(|reply| Work::DbTxnExecuteBindingRequest {
+                name,
+                request,
+                cancel,
+                reply,
+            })
+            .await;
+        StatementTrace::end(trace, reply)
     }
 
     /// Adapter backup primitive on the library or binding session (uses the open txn when present).

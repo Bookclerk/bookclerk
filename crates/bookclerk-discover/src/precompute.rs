@@ -6118,7 +6118,8 @@ mod tests {
     /// The database cost of a subject's pass (the taste a fetch builds,
     /// the ranking, the wishlist ranking) stays within a budget, the held
     /// works' titles are read from their stored rows at a fraction of the
-    /// model's cost, and a new book costs one book's reads.
+    /// model's cost, and a new book costs one book's reads, both when its
+    /// row is refreshed and when the next taste is built.
     #[tokio::test]
     async fn a_pass_reads_the_library_within_its_budget() {
         const WORKS: usize = 300;
@@ -6231,7 +6232,24 @@ mod tests {
         );
         let after = library.taste_input_fence(&subject).await.unwrap();
         assert_eq!(after.library, before.library + 1);
-        assert_eq!(library.taste_titles().await.unwrap().len(), WORKS + 1);
+
+        // The build after it reads that book's row, not the library's:
+        // this process kept the titles and reads what changed since.
+        let (titles, one_row) = cost_of(&db, library.taste_titles()).await;
+        assert_eq!(titles.unwrap().len(), WORKS + 1);
+        eprintln!("titles after one book: {one_row:?}");
+        assert_eq!(one_row.reads.rows, 1, "{one_row:?}");
+        assert!(one_row.round_trips() <= 3, "{one_row:?}");
+        let (built, taste) = cost_of(&db, refresh_subject_taste(&library, &subject, &opts)).await;
+        built.unwrap();
+        // It also reads the taste stored before it, so bytes are held to
+        // the ranking's budget.
+        assert!(
+            taste.round_trips() <= TASTE_BUDGET.0
+                && taste.reads.rows <= TASTE_BUDGET.1
+                && taste.reads.bytes <= RANKING_BUDGET.2,
+            "the taste after one book: {taste:?}"
+        );
     }
 
     /// Most round trips, rows and bytes the taste build of

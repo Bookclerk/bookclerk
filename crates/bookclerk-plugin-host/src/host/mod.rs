@@ -12,6 +12,7 @@ mod plugin_backups;
 mod plugin_migration_apply;
 mod scan_pass;
 mod source;
+pub(crate) mod statement_trace;
 
 pub use database::{
     backup_adapter_id, database_connect_bindings, load_external_database, migrate_database_plugin,

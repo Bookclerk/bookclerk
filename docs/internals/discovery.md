@@ -1174,7 +1174,8 @@ The rows are kept current work by work:
   a later refresh already wrote the row. The batch that writes it
   compares the checksum with the row's as that batch finds it: the same
   checksum moves no revision, and a held title that was added, removed or
-  changed moves the `*held` revision in the same batch (see
+  changed moves the `*held` revision in the same batch and marks the row
+  with the revision's new value (see
   [input revisions](#input-revisions)). Two refreshes of one work that
   overlap therefore each count what they replace.
 - A title wider than one piece the database plugin carries continues in
@@ -1189,23 +1190,46 @@ provides; a row does not match its checksum; or a row does not parse.
 The works with such rows are refreshed, so the next read finds them
 right.
 
-The household's titles are the same for every subject, so one read of
-them is kept in the daemon for two minutes and shared by the jobs that
-follow: the fetch, its check when an input moved, the ranking, the
-wishlist ranking, and the same jobs of other subjects. The kept titles
-are used only while the `*held` revision reads as it did when they were
-read (while the rows have no finished build: the `library` live topic
-and the catalog counter). A write that moves it makes the next build
-read the rows again, and a taste built just before such a write is built
-again as any stored taste is.
+The household's titles are the same for every subject, so each daemon
+keeps them in memory once it has read the rows, beside the `*held`
+revision it read them at, and shares them with the jobs that follow: the
+fetch, its check when an input moved, the ranking, the wishlist ranking,
+and the same jobs of other subjects.
+
+- While the `*held` revision reads as it did, a build reads no row.
+- When it has moved, the build reads only the rows that changed. The
+  batch that moves the revision also writes its new value on the row it
+  changed (`taste_work_rows.rev`, indexed), so the daemon asks for the
+  rows with a `rev` above the revision it kept and puts them in place of
+  the kept ones: a held title replaces the kept one, an unheld work's
+  empty row removes it. Adding one book to a large library costs the
+  next build one row.
+- A daemon that has just started reads every row once. So does one whose
+  kept revision is above the stored one (the rows were built again from
+  nothing), once: it then keeps the titles at the lower revision.
+- A changed row that does not match its checksum is read from the
+  library's model for that work alone, and refreshed.
+- Six hours after a daemon last read every row, it reads them all again.
+  The changed-rows read trusts that the revision only counts up; this
+  bounds how long titles can stay wrong when something broke that
+  without a trace, such as a database restored under a running daemon.
+
+Every batch that changes a held title takes the revision's row, so the
+rows marked up to a revision are all written by the time a reader sees
+that revision. Titles kept at one revision plus the rows marked above it
+therefore miss no change, on every node, each with its own kept copy.
+
+While the rows have no finished build, the titles read from the model
+are kept for two minutes instead, and used only while the `library` live
+topic and the catalog counter read as they did.
 
 `a_pass_reads_the_library_within_its_budget` in `bookclerk-discover`
 holds the cost in place over a seeded library of 300 held works. It
 fails when reading the titles from the rows costs more than a third of
 reading them from the model (in round trips or bytes), when the taste
 build, the ranking or the wishlist ranking of one pass goes over its
-budget of round trips, rows and bytes, or when refreshing one new book
-does.
+budget of round trips, rows and bytes, when refreshing one new book
+does, or when the build after that book reads more than its one row.
 
 > [!NOTE]
 > The wish weight, the group counts and the naming thresholds are first

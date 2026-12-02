@@ -31,6 +31,11 @@ pub struct Model {
     pub refreshed_at: String,
     /// The first piece of the JSON title; empty for an unheld work.
     pub body: String,
+    /// What the `*held` counter read after the last write that added,
+    /// removed or changed this row's held title; 0 for a row that never
+    /// held one. A reader that kept the titles as of one counter value
+    /// reads the rows with a `rev` above it.
+    pub rev: i64,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).

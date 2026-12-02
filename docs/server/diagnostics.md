@@ -159,6 +159,41 @@ The design behind this split is in
 > To investigate locally, set `BOOKCLERK_LOG=bookclerk=debug`, or pass
 > `-v` or `-vv` to the CLI.
 
+### Database statement trace
+
+To see what a slow page or job asks of the database, turn on the
+statement trace. It is off by default and costs nothing while it is off.
+
+```sh
+BOOKCLERK_LOG=bookclerk=info,sql_trace=debug bookclerkd
+```
+
+Each request a host or a plugin sends to the database plugin then logs
+one `database request` event when it ends on the target `sql_trace`, with:
+
+| Field | Meaning |
+| --- | --- |
+| `statements`, `parameters` | How many statements and bound values the request carried |
+| `rows`, `rows_affected`, `bytes` | How many rows came back or were written, and the size of the values returned |
+| `elapsed_us` | Microseconds from sending the request to its reply, or to the moment the caller stopped waiting |
+| `in_transaction` | Whether the request ran inside an open transaction |
+| `outcome` | `ok` when a reply came back, `failed` when the request failed, `abandoned` when the caller stopped waiting first (a deadline, a cancelled job) |
+| `sql` | The shapes of the request's statements, up to 400 characters |
+
+The trace is safe to leave on while you look into a problem:
+
+- **It runs no statement.** It only observes a request that was being
+  sent anyway, so it adds no reads and no writes.
+- **It logs no value.** Bound values and returned cells are counted,
+  never written. In a statement's shape every string, number, quoted
+  or bracketed name and placeholder is replaced by `?` (a list of them by `?*3`) and
+  comments are dropped, so only unquoted table names, column names and
+  keywords remain. The request's operation id and an error's message are
+  left out too, since either can quote a value.
+- **It stays on your machine.** `sql_trace` is not one of Bookclerk's own
+  targets and logs at DEBUG, so the diagnostics ring buffer never keeps
+  it and no report carries it.
+
 Spawn stages and forwarded guest stderr are `bookclerk::spawn` tracing
 events, so they follow that filter and stay inside the JSON daemon sink.
 
