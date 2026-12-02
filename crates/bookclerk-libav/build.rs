@@ -8,10 +8,10 @@
 //! [`FFMPEG_SOURCES`] in turn, so an outage at one host doesn't fail the
 //! build; the digest, not the host, is what makes a copy acceptable.
 //! `configure` starts from `--disable-everything` and turns on only the
-//! decoders, demuxers and parser the media worker uses, with no programs, protocols, devices,
-//! filters, encoders, hardware acceleration, threads or autodetected
-//! libraries, and without the GPL or nonfree parts, so the libraries stay
-//! LGPL-2.1-or-later.
+//! decoders, demuxers and parser the media worker uses, with no programs,
+//! protocols, devices, filters, encoders, hardware acceleration, threads or
+//! autodetected libraries, and without the GPL or nonfree parts, so the
+//! libraries stay LGPL-2.1-or-later.
 //!
 //! The build needs `curl`, `tar` (with xz), a POSIX shell and `make` on the
 //! host, which every Linux and macOS builder has. On Windows the target
