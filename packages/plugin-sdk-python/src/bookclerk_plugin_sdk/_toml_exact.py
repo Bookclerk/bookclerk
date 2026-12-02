@@ -265,39 +265,48 @@ def swap_datetimes(text: str) -> tuple[str, list[str]]:
     return "".join(out), tokens
 
 
-_INTEGER_FIELDS: tuple[tuple[str, ...], ...] = tuple(
-    tuple(pattern.split("."))
-    for pattern in (
-        "api_version",
-        "capabilities.network.tcp.*.ports.*",
-        "kv_namespaces.*.max_value_bytes",
-        "kv_namespaces.*.max_keys",
-        "events.consumers.*.schema_versions.*",
-        "events.consumers.*.max_retries",
-        "events.consumers.*.message_retention_period",
-        "queues.consumers.*.max_batch_size",
-        "queues.consumers.*.max_batch_timeout",
-        "queues.consumers.*.max_retries",
-        "queues.consumers.*.retry_delay",
-        "queues.consumers.*.max_concurrency",
-        "queues.consumers.*.message_retention_period",
-        "workerd.limits.cpu_ms",
-        "workerd.limits.subrequests",
-        "webhooks.*.max_body_bytes",
-        "webhooks.*.rate_per_minute",
-        "webhooks.*.retention_secs",
-        "acquire.downloads_per_day",
-        "acquire.min_gap_seconds",
-        "acquire.cooldown_seconds",
-        "settings.*.default_port",
-        "settings.*.columns.*.default_port",
+_INTEGER_RANGES: dict[str, tuple[int, int]] = {
+    "u16": (0, 65535),
+    "u32": (0, 4294967295),
+    "i64": (-(2**63), 2**63 - 1),
+}
+"""Inclusive bounds of each Rust integer type a manifest field uses."""
+
+_INTEGER_FIELDS: tuple[tuple[tuple[str, ...], str], ...] = tuple(
+    (tuple(pattern.split(".")), rust_type)
+    for pattern, rust_type in (
+        ("api_version", "u32"),
+        ("capabilities.network.tcp.*.ports.*", "u16"),
+        ("kv_namespaces.*.max_value_bytes", "u32"),
+        ("kv_namespaces.*.max_keys", "u32"),
+        ("events.consumers.*.schema_versions.*", "u32"),
+        ("events.consumers.*.max_retries", "u32"),
+        ("events.consumers.*.message_retention_period", "u32"),
+        ("queues.consumers.*.max_batch_size", "u32"),
+        ("queues.consumers.*.max_batch_timeout", "u32"),
+        ("queues.consumers.*.max_retries", "u32"),
+        ("queues.consumers.*.retry_delay", "u32"),
+        ("queues.consumers.*.max_concurrency", "u32"),
+        ("queues.consumers.*.message_retention_period", "u32"),
+        ("workerd.limits.cpu_ms", "u32"),
+        ("workerd.limits.subrequests", "u32"),
+        ("webhooks.*.max_body_bytes", "u32"),
+        ("webhooks.*.rate_per_minute", "u32"),
+        ("webhooks.*.retention_secs", "u32"),
+        ("acquire.downloads_per_day", "i64"),
+        ("acquire.min_gap_seconds", "i64"),
+        ("acquire.cooldown_seconds", "i64"),
+        ("settings.*.default_port", "u16"),
+        ("settings.*.columns.*.default_port", "u16"),
     )
 )
 """Manifest fields the host reads as integers; ``*`` is any index or key.
 
 A float here fails the host's parse. A float anywhere else is free-form data
 the host keeps (``[vars]``, an event ``filter``, a setting ``default``), a key
-the host ignores, or a type error the validator reports.
+the host ignores, or a type error the validator reports. An integer here must
+fit the field's Rust type (see :data:`_INTEGER_RANGES`), or the host's parse
+fails.
 """
 
 _I64_MIN = -(2**63)
@@ -333,20 +342,21 @@ def _free_form_zone(path: list[str | int]) -> str | None:
     return None
 
 
-def _integer_field(path: list[str | int]) -> bool:
-    """Whether ``path`` is one of :data:`_INTEGER_FIELDS`.
+def _integer_field(path: list[str | int]) -> str | None:
+    """The host's integer type for ``path``, if it is one of :data:`_INTEGER_FIELDS`.
 
     Args:
         path: Keys and array indexes from the root.
 
     Returns:
-        ``True`` for a field the host reads as an integer.
+        The field's Rust type (``"u16"``, ``"u32"`` or ``"i64"``), or ``None``.
     """
-    return any(
-        len(pattern) == len(path)
-        and all(part in ("*", str(p)) for part, p in zip(pattern, path, strict=True))
-        for pattern in _INTEGER_FIELDS
-    )
+    for pattern, rust_type in _INTEGER_FIELDS:
+        if len(pattern) == len(path) and all(
+            part in ("*", str(p)) for part, p in zip(pattern, path, strict=True)
+        ):
+            return rust_type
+    return None
 
 
 def _path_text(path: list[str | int]) -> str:
@@ -371,13 +381,20 @@ def _refuse_numbers(value: Any, path: list[str | int]) -> None:
         path: Path of ``value`` from the root.
 
     Raises:
-        ValueError: On a float in a field the host reads as an integer, or an
-            integer outside the range its free-form value can hold.
+        ValueError: On a float in a field the host reads as an integer, an
+            integer outside that field's Rust type, or an integer outside the
+            range a free-form value can hold.
     """
     if isinstance(value, float):
-        if _integer_field(path):
+        if _integer_field(path) is not None:
             raise ValueError(f"plugin.toml: `{_path_text(path)}` must be an integer, not a float")
     elif isinstance(value, int) and not isinstance(value, bool):
+        rust_type = _integer_field(path)
+        if rust_type is not None:
+            lo, hi = _INTEGER_RANGES[rust_type]
+            if not lo <= value <= hi:
+                raise ValueError(f"plugin.toml: `{_path_text(path)}` must be between {lo} and {hi}")
+            return
         zone = _free_form_zone(path)
         if zone == "toml" and not _I64_MIN <= value <= _I64_MAX:
             raise ValueError(

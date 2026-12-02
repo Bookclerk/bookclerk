@@ -335,38 +335,51 @@ function mapLeaves(value: unknown, leaf: (v: unknown) => unknown): unknown {
   return leaf(value);
 }
 
+/** The host's Rust type for an integer manifest field. */
+type IntegerType = "u16" | "u32" | "i64";
+
+/** Inclusive bounds of each {@link IntegerType}. */
+const INTEGER_RANGES: Record<IntegerType, readonly [bigint, bigint]> = {
+  u16: [0n, 65535n],
+  u32: [0n, 4294967295n],
+  i64: [-(2n ** 63n), 2n ** 63n - 1n],
+};
+
 /**
  * Manifest fields the host reads as integers, as dotted patterns where `*`
  * stands for any array index or table key. A float here fails the host's
  * parse; a float anywhere else is either free-form data the host keeps
  * (`[vars]`, an event `filter`, a setting `default`), a key the host
- * ignores, or a type error the validator reports.
+ * ignores, or a type error the validator reports. An integer here must fit
+ * the field's Rust type, or the host's parse fails.
  */
-const INTEGER_FIELDS: ReadonlyArray<ReadonlyArray<string>> = [
-  "api_version",
-  "capabilities.network.tcp.*.ports.*",
-  "kv_namespaces.*.max_value_bytes",
-  "kv_namespaces.*.max_keys",
-  "events.consumers.*.schema_versions.*",
-  "events.consumers.*.max_retries",
-  "events.consumers.*.message_retention_period",
-  "queues.consumers.*.max_batch_size",
-  "queues.consumers.*.max_batch_timeout",
-  "queues.consumers.*.max_retries",
-  "queues.consumers.*.retry_delay",
-  "queues.consumers.*.max_concurrency",
-  "queues.consumers.*.message_retention_period",
-  "workerd.limits.cpu_ms",
-  "workerd.limits.subrequests",
-  "webhooks.*.max_body_bytes",
-  "webhooks.*.rate_per_minute",
-  "webhooks.*.retention_secs",
-  "acquire.downloads_per_day",
-  "acquire.min_gap_seconds",
-  "acquire.cooldown_seconds",
-  "settings.*.default_port",
-  "settings.*.columns.*.default_port",
-].map((pattern) => pattern.split("."));
+const INTEGER_FIELDS: ReadonlyArray<readonly [ReadonlyArray<string>, IntegerType]> = (
+  [
+    ["api_version", "u32"],
+    ["capabilities.network.tcp.*.ports.*", "u16"],
+    ["kv_namespaces.*.max_value_bytes", "u32"],
+    ["kv_namespaces.*.max_keys", "u32"],
+    ["events.consumers.*.schema_versions.*", "u32"],
+    ["events.consumers.*.max_retries", "u32"],
+    ["events.consumers.*.message_retention_period", "u32"],
+    ["queues.consumers.*.max_batch_size", "u32"],
+    ["queues.consumers.*.max_batch_timeout", "u32"],
+    ["queues.consumers.*.max_retries", "u32"],
+    ["queues.consumers.*.retry_delay", "u32"],
+    ["queues.consumers.*.max_concurrency", "u32"],
+    ["queues.consumers.*.message_retention_period", "u32"],
+    ["workerd.limits.cpu_ms", "u32"],
+    ["workerd.limits.subrequests", "u32"],
+    ["webhooks.*.max_body_bytes", "u32"],
+    ["webhooks.*.rate_per_minute", "u32"],
+    ["webhooks.*.retention_secs", "u32"],
+    ["acquire.downloads_per_day", "i64"],
+    ["acquire.min_gap_seconds", "i64"],
+    ["acquire.cooldown_seconds", "i64"],
+    ["settings.*.default_port", "u16"],
+    ["settings.*.columns.*.default_port", "u16"],
+  ] as const
+).map(([pattern, type]) => [pattern.split("."), type] as const);
 
 /** Smallest signed 64-bit integer. */
 const I64_MIN = -(2n ** 63n);
@@ -397,17 +410,18 @@ function freeFormZone(path: ReadonlyArray<string | number>): "toml" | "json" | n
 }
 
 /**
- * Whether `path` is one of {@link INTEGER_FIELDS}.
+ * The host's integer type for `path`, if it is one of {@link INTEGER_FIELDS}.
  *
  * @param path - Keys and array indexes from the root.
- * @returns `true` for a field the host reads as an integer.
+ * @returns The field's type, or `null` for any other path.
  */
-function integerField(path: ReadonlyArray<string | number>): boolean {
-  return INTEGER_FIELDS.some(
-    (pattern) =>
+function integerField(path: ReadonlyArray<string | number>): IntegerType | null {
+  const hit = INTEGER_FIELDS.find(
+    ([pattern]) =>
       pattern.length === path.length &&
       pattern.every((part, k) => part === "*" || part === String(path[k])),
   );
+  return hit ? hit[1] : null;
 }
 
 /**
@@ -422,8 +436,8 @@ function pathText(path: ReadonlyArray<string | number>): string {
 
 /**
  * Refuses the numbers the host's parse refuses: a float in a field it reads
- * as an integer, and an integer outside the range its free-form value can
- * hold.
+ * as an integer, an integer outside that field's Rust type, and an integer
+ * outside the range a free-form value can hold.
  *
  * @param value - Exact parse (integers are `bigint`, floats are `number`).
  * @param path - Path of `value` from the root.
@@ -431,12 +445,20 @@ function pathText(path: ReadonlyArray<string | number>): string {
  */
 function refuseNumbers(value: unknown, path: Array<string | number>): void {
   if (typeof value === "number") {
-    if (integerField(path)) {
+    if (integerField(path) !== null) {
       throw new Error(`plugin.toml: \`${pathText(path)}\` must be an integer, not a float`);
     }
     return;
   }
   if (typeof value === "bigint") {
+    const type = integerField(path);
+    if (type !== null) {
+      const [lo, hi] = INTEGER_RANGES[type];
+      if (value < lo || value > hi) {
+        throw new Error(`plugin.toml: \`${pathText(path)}\` must be between ${lo} and ${hi}`);
+      }
+      return;
+    }
     const zone = freeFormZone(path);
     if (zone === "toml" && (value < I64_MIN || value > I64_MAX)) {
       throw new Error(

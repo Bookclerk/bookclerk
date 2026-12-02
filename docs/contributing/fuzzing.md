@@ -1423,7 +1423,8 @@ Both SDKs' author tools (`check`, `fmt`, `package`, `types`, `smoke`) read
 TOML parser sees it, to keep 64-bit integers and nanosecond date-times as
 the host does. It refuses what the host's parse refuses: a float in a field
 the host reads as an integer (a fixed list; free-form values and keys the
-host ignores keep their floats), an integer outside the range a free-form
+host ignores keep their floats), an integer outside that field's Rust type
+(`u16`, `u32` or `i64`), an integer outside the range a free-form
 value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
 `filter` or a setting `default`), and an impossible calendar date, which
 `smol-toml` would roll forward.
@@ -1440,8 +1441,9 @@ value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
   same text. A document it refuses is refused. A document it accepts reads
   to the same shape and values, and each date-time's canonical text parses
   back to the oracle's value. The only other outcomes allowed are the float
-  refusal when the oracle's parse holds a float, the range refusal when it
-  holds an integer outside the signed 64-bit range, and (TypeScript) the
+  refusal when the oracle's parse holds a float, a typed field's range
+  refusal, the free-form range refusal when the oracle's parse holds an
+  integer outside the signed 64-bit range, and (TypeScript) the
   date refusal when JavaScript `Date` rolls the refused date forward.
 
 ### Docs publishing (Python)

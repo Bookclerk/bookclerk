@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import random
+import re
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -222,6 +223,9 @@ def _check(text: str) -> None:
     try:
         view, exact = read_manifest_text(text)
     except ValueError as err:
+        if re.search(r"` must be between -?\d+ and \d+$", str(err)):
+            # A typed field's range (the oracle knows no manifest types).
+            return
         if "64-bit integer range" in str(err):
             assert _out_of_range(oracle), (text, err)
             return

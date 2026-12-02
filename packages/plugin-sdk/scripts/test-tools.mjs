@@ -1171,6 +1171,17 @@ console.log("ok materialize rejects disk-only python even with both flags");
     `${base}[[events.consumers]]\ntype = "book_acquired"\nfilter = { n = 18446744073709551616 }\n`,
     "`events.consumers[0].filter.n` is outside the 64-bit integer range",
   );
+  // Typed integer fields hold only their Rust type's range.
+  expectThrow(
+    "u32 field past range",
+    `${base}[[events.consumers]]\ntype = "book_acquired"\nmax_retries = 9007199254740993\n`,
+    "`events.consumers[0].max_retries` must be between 0 and 4294967295",
+  );
+  expectThrow(
+    "u16 port past range",
+    `${base}[[capabilities.network.tcp]]\nhost = "a.example"\nports = [70000]\n`,
+    "`capabilities.network.tcp[0].ports[0]` must be between 0 and 65535",
+  );
   // Impossible calendar dates and times, which smol-toml rolls forward.
   for (const [token, field] of [
     ["2023-02-29", "day"],
@@ -1427,6 +1438,8 @@ console.log("ok materialize rejects disk-only python even with both flags");
       reads = readManifestText(text);
     } catch (err) {
       const message = String(err?.message);
+      // A typed field's range (the oracle knows no manifest types).
+      if (/` must be between -?\d+ and \d+$/.test(message)) return "float";
       if (message.includes("64-bit integer range")) {
         if (!outOfRange(oracle)) fail(text, "", `refused: ${message}`);
         return "float";

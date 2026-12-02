@@ -2371,8 +2371,16 @@ def test_read_manifest_keeps_floats_in_ignored_keys() -> None:
             '[[events.consumers]]\ntype = "book_acquired"\nfilter = { n = 18446744073709551616 }\n',
             "`events.consumers[0].filter.n` is outside the 64-bit",
         ),
+        (
+            '[[events.consumers]]\ntype = "book_acquired"\nmax_retries = 9007199254740993\n',
+            "`events.consumers[0].max_retries` must be between 0 and 4294967295",
+        ),
+        (
+            '[[capabilities.network.tcp]]\nhost = "a.example"\nports = [70000]\n',
+            "`capabilities.network.tcp[0].ports[0]` must be between 0 and 65535",
+        ),
     ],
-    ids=["vars-high", "vars-low", "filter-high"],
+    ids=["vars-high", "vars-low", "filter-high", "u32-field", "u16-field"],
 )
 def test_read_manifest_refuses_integers_the_host_cannot_hold(tables: str, message: str) -> None:
     from bookclerk_plugin_sdk._toml_exact import read_manifest_text
