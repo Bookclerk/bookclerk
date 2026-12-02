@@ -1656,19 +1656,8 @@ impl PluginSession {
     {
         // Goes through `call`, so a revoked grant is fenced before the work
         // is sent and again after the reply, like every other method.
-        self.call(move |reply: oneshot::Sender<Result<T>>| {
-            let erased: EntrypointCall<S> = Box::new(move |stub| {
-                Box::pin(async move {
-                    let out = match stub {
-                        Ok(stub) => call(stub).await.map_err(map_abi),
-                        Err(err) => Err(map_abi(err)),
-                    };
-                    let _ = reply.send(out);
-                })
-            });
-            work(erased)
-        })
-        .await
+        self.call(move |reply: oneshot::Sender<Result<T>>| work(erase_entrypoint_call(call, reply)))
+            .await
     }
 
     /// One typed `remoteLibrary` method on the opened primary entrypoints.
@@ -2901,6 +2890,48 @@ async fn run_entrypoint_call<S: ?Sized>(
         .map_err(host_err_to_abi);
     call(stub).await;
     Ok(())
+}
+
+/// Erases one typed entrypoint call for the vat's queue.
+///
+/// The session runs its calls one after another, so a call can wait behind
+/// others for longer than its caller does (a model call's router deadline,
+/// a dropped request). When its turn comes and the caller has stopped
+/// waiting (`reply` is closed), the call is skipped: the guest never runs a
+/// method whose result nobody would read.
+///
+/// # Arguments
+///
+/// * `call` - the typed method call against the opened entrypoint.
+/// * `reply` - the caller's reply channel.
+///
+/// # Returns
+///
+/// The erased call [`run_entrypoint_call`] runs with the entrypoint stub.
+fn erase_entrypoint_call<S, T, F, Fut>(
+    call: F,
+    reply: oneshot::Sender<Result<T>>,
+) -> EntrypointCall<S>
+where
+    S: ?Sized + 'static,
+    T: Send + 'static,
+    F: FnOnce(Box<S>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
+        + 'static,
+{
+    Box::new(move |stub| {
+        Box::pin(async move {
+            if reply.is_closed() {
+                tracing::debug!("skipping an entrypoint call whose caller stopped waiting");
+                return;
+            }
+            let out = match stub {
+                Ok(stub) => call(stub).await.map_err(map_abi),
+                Err(err) => Err(map_abi(err)),
+            };
+            let _ = reply.send(out);
+        })
+    })
 }
 
 fn missing_entrypoint(name: &str) -> PluginError {
@@ -5419,6 +5450,31 @@ mod tests {
             "no",
         ));
         assert!(matches!(plain, PluginError::Abi { .. }), "{plain:?}");
+    }
+
+    #[tokio::test]
+    async fn a_queued_call_whose_caller_stopped_waiting_is_skipped() {
+        let ran = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        let (reply, rx) = oneshot::channel::<Result<u32>>();
+        let erased: EntrypointCall<str> = erase_entrypoint_call(
+            move |_stub: Box<str>| async move {
+                seen.store(true, Ordering::SeqCst);
+                Ok(1)
+            },
+            reply,
+        );
+        // The caller gave up (deadline passed, future dropped) before the
+        // call's turn came.
+        drop(rx);
+        erased(Ok(Box::from("ai"))).await;
+        assert!(!ran.load(Ordering::SeqCst), "the guest method never ran");
+
+        let (reply, rx) = oneshot::channel::<Result<u32>>();
+        let erased: EntrypointCall<str> =
+            erase_entrypoint_call(|_stub: Box<str>| async move { Ok(7) }, reply);
+        erased(Ok(Box::from("ai"))).await;
+        assert_eq!(rx.await.expect("reply").expect("value"), 7);
     }
 
     #[test]

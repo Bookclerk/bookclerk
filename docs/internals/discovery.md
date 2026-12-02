@@ -1979,8 +1979,9 @@ meaning (`crates/bookclerkd/src/search_rerank.rs`):
    both to lead, so an exact title match the stores put first stays near
    the top. The equal weights are a first setting, not yet measured on real
    searches.
-4. A model plugin runs its calls one after another, and a call a search
-   stopped waiting for still runs. The model therefore works for a search
+4. A model plugin runs its calls one after another. A call whose caller
+   stopped waiting before its turn came is skipped, but one already under
+   way runs to its end. The model therefore works for a search
    in a task of its own that holds one of two slots until the model has
    answered (up to the model call's own timeout). What it made is kept for
    the next search of that page. A search that finds both slots taken, and
