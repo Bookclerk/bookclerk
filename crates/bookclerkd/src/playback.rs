@@ -177,7 +177,7 @@ pub(crate) async fn listener(state: &AppState, headers: &HeaderMap) -> Result<i6
             return op.elevated_from_user_id.ok_or_else(no_user);
         }
     }
-    caller_user_id(state, headers).await.ok_or_else(no_user)
+    caller_user_id(state, headers).await?.ok_or_else(no_user)
 }
 
 /// The edition `id` when it exists and the caller's patron scope shows

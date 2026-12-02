@@ -2046,45 +2046,76 @@ pub async fn require_operator_or_portal_auth(
 /// When an operator session is impersonating a User, returns that user's portal
 /// identity so **prefs / Discover personalization** follow the target. Library
 /// browsing is intentionally shared (not filtered by this identity).
-pub async fn caller_portal_identity(
+///
+/// `Ok(None)` means the caller is positively the operator (operator token,
+/// an operator session that is not impersonating, an impersonated user with
+/// no portal identity, or auth turned off), so a handler may treat the
+/// request as the operator's. A caller that cannot be identified is never
+/// read as the operator: that is an error, like [`caller_subject`] keeps
+/// it apart.
+///
+/// # Arguments
+///
+/// * `state` - Daemon state holding the auth configuration and library.
+/// * `headers` - Request headers carrying the operator token, operator
+///   session or portal session.
+///
+/// # Returns
+///
+/// The caller's portal identity, or `None` for the operator.
+///
+/// # Errors
+///
+/// [`CallerRefusal::Status`] 401 when the portal session ended after the
+/// access layer admitted it, and [`CallerRefusal::SessionCheckUnavailable`]
+/// when the library failed or did not answer in time.
+pub(crate) async fn caller_portal_identity(
     state: &AppState,
     headers: &HeaderMap,
-) -> Option<PortalIdentity> {
+) -> Result<Option<PortalIdentity>, CallerRefusal> {
     let auth = state.auth_snapshot().await;
     if !auth.enabled {
-        return None;
+        return Ok(None);
     }
-    if let Some(op) = resolve_operator_session(state, &auth, headers).await {
-        if let Some(user_id) = op.impersonating_user_id {
-            let library = state.library_snapshot().await;
+    let library = state.library_snapshot().await;
+    match lookup_operator_session(&library, headers).await {
+        OperatorSessionLookup::Found(op) => {
+            let Some(user_id) = op.impersonating_user_id else {
+                return Ok(None);
+            };
             return match timeout(
                 AUTH_DB_TIMEOUT,
                 library.first_portal_identity_for_user(user_id),
             )
             .await
             {
-                Ok(Ok(identity)) => identity,
-                _ => None,
+                Ok(Ok(identity)) => Ok(identity),
+                Ok(Err(err)) => {
+                    tracing::warn!(error = %err, "impersonated portal identity lookup failed");
+                    Err(CallerRefusal::SessionCheckUnavailable)
+                }
+                Err(_) => {
+                    tracing::warn!("impersonated portal identity lookup timed out");
+                    Err(CallerRefusal::SessionCheckUnavailable)
+                }
             };
         }
-        return None;
+        OperatorSessionLookup::Unavailable => return Err(CallerRefusal::SessionCheckUnavailable),
+        OperatorSessionLookup::Absent => {}
     }
     if authorize_operator_bearer_only(&auth, headers) {
-        return None;
+        return Ok(None);
     }
-    let library = state.library_snapshot().await;
-    optional_portal_identity(&library, headers)
-        .await
-        .ok()
-        .flatten()
+    require_portal_identity(&library, headers).await.map(Some)
 }
 
 /// Who an admitted request acts as, for checks that must fail closed.
 ///
-/// Unlike [`caller_portal_identity`], which folds "nobody", "the operator"
-/// and "the library did not answer" into `None`, this keeps them apart so a
-/// patron limit (scope or member control) is lifted only for a caller that
-/// is positively the operator.
+/// Unlike [`caller_portal_identity`], which answers with the caller's portal
+/// identity, this names the caller's library user and keeps "signed out"
+/// and "the library did not answer" apart as values, so a patron limit
+/// (scope or member control) is lifted only for a caller that is
+/// positively the operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallerSubject {
     /// The operator (token, operator session not impersonating, or auth
@@ -2401,6 +2432,42 @@ impl From<StatusCode> for CallerRefusal {
 impl IntoResponse for CallerRefusal {
     fn into_response(self) -> Response {
         self.answer(|status| status)
+    }
+}
+
+/// A refusal from a handler whose own errors are a status with a plain-text
+/// message, and which also resolves its caller.
+///
+/// Lets such a handler keep `?` on its `(StatusCode, String)` errors while
+/// answering a caller that could not be checked with
+/// [`session_check_unavailable`] (a 503 with `Retry-After`) rather than a
+/// bare status.
+#[derive(Debug)]
+pub(crate) enum TextRefusal {
+    /// The handler's own status and plain-text message.
+    Text(StatusCode, String),
+    /// The caller was signed out or could not be checked.
+    Caller(CallerRefusal),
+}
+
+impl From<(StatusCode, String)> for TextRefusal {
+    fn from((status, message): (StatusCode, String)) -> Self {
+        Self::Text(status, message)
+    }
+}
+
+impl From<CallerRefusal> for TextRefusal {
+    fn from(refusal: CallerRefusal) -> Self {
+        Self::Caller(refusal)
+    }
+}
+
+impl IntoResponse for TextRefusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Text(status, message) => (status, message).into_response(),
+            Self::Caller(refusal) => refusal.into_response(),
+        }
     }
 }
 
@@ -6083,6 +6150,65 @@ pub(crate) mod tests {
             optional_portal_identity(&library, &headers).await.err(),
             Some(CallerRefusal::SessionCheckUnavailable)
         );
+    }
+
+    /// A handler's own caller lookup never reads an unknown caller as the
+    /// operator: a session the library cannot check is a retry-later, and
+    /// one that ended since the layer admitted it is signed out. Only the
+    /// operator token is the operator.
+    #[tokio::test]
+    async fn caller_portal_identity_refuses_an_unknown_caller() {
+        let token = "op-token-caller-identity";
+        let (state, _app, library) = phase2_harness(token).await;
+        let cookie = portal_cookie_for(&library, "test", "member-ext").await;
+        let mut operator = HeaderMap::new();
+        operator.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        assert!(matches!(
+            caller_portal_identity(&state, &operator).await,
+            Ok(None)
+        ));
+        let mut patron = HeaderMap::new();
+        patron.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+        let identity = caller_portal_identity(&state, &patron)
+            .await
+            .expect("checked")
+            .expect("a patron");
+        let mut ended = HeaderMap::new();
+        ended.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("{PORTAL_SESSION_COOKIE}=not-a-session")).unwrap(),
+        );
+        assert_eq!(
+            caller_portal_identity(&state, &ended).await.map(|_| ()),
+            Err(CallerRefusal::Status(StatusCode::UNAUTHORIZED))
+        );
+        assert_eq!(
+            crate::library_works::caller_user_id(&state, &ended)
+                .await
+                .map_err(|(status, _)| status),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        break_portal_sessions(&library).await;
+        assert_eq!(
+            caller_portal_identity(&state, &patron).await.map(|_| ()),
+            Err(CallerRefusal::SessionCheckUnavailable),
+            "identity {} was read as someone else",
+            identity.id
+        );
+        assert_eq!(
+            crate::library_works::caller_user_id(&state, &patron)
+                .await
+                .map_err(|(status, _)| status),
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        // The operator is still the operator.
+        assert!(matches!(
+            caller_portal_identity(&state, &operator).await,
+            Ok(None)
+        ));
     }
 
     #[tokio::test]
