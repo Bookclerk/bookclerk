@@ -37,22 +37,50 @@ parallel fields for either.
 | Queued | The pull request is in the merge queue |
 | Done | Closed or merged |
 
-Built-in project workflows set most of these, so the board does not drift:
+Built-in project workflows and one repository workflow set them, so the
+board does not drift:
 
-| Event | Status |
-| --- | --- |
-| An issue or pull request is opened or added | Backlog |
-| An item is reopened | Backlog |
-| A pull request is linked to an issue | In progress |
-| A review requests changes | In progress |
-| An item is closed or a pull request is merged | Done |
+| Event | Status | Set by |
+| --- | --- | --- |
+| An issue is opened or added | Backlog | Built-in workflow |
+| An item is reopened | Backlog | Built-in workflow |
+| A pull request is linked to an issue | In progress | Built-in workflow |
+| A review requests changes | In progress | Built-in workflow |
+| A pull request is opened as a draft or converted to draft | In progress | `project-status.yml` |
+| A pull request is opened, reopened or marked ready for review | In review | `project-status.yml` |
+| A pull request leaves the merge queue without merging | In review | `project-status.yml` |
+| A pull request enters the merge queue | Queued | `project-status.yml` |
+| An item is closed or a pull request is merged | Done | Built-in workflow |
 
 Ready is set by hand when work is planned.
 
+### How pull requests get their status
+
+The built-in workflows cannot see a draft becoming ready for review or a
+pull request entering the merge queue, so a repository workflow sets those
+statuses:
+
+1. `project-status-trigger.yml` runs on `pull_request` with no token
+   permissions and no secrets. It does nothing but finish.
+2. Its completion starts `project-status.yml` on `workflow_run` from the
+   default branch. `scripts/project_status.py` finds the open pull requests
+   on the run's head commit, reads each one's current state and sets its
+   Status: **Queued** when it is in the merge queue, **In progress** when it
+   is a draft, **In review** otherwise. It adds the pull request to the
+   project first when it isn't there yet.
+
+The status comes from the pull request's state when the job runs, not from
+the event, so late or out-of-order runs still settle on the right status.
+Closed and merged pull requests are left to the built-in workflows.
+
 > [!NOTE]
-> The built-in workflows cannot see a draft becoming ready for review or a
-> pull request entering the merge queue. Until a repository workflow sets
-> **In review** and **Queued**, set those two by hand.
+> The built-in **Item added to project** workflow sets Backlog on every new
+> item. Limit it to issues, so it doesn't race the repository workflow on a
+> new pull request.
+
+The workflow writes the project with the automation App's token, which
+needs the organization permission **Projects: read and write** (see
+[Repository automation](automation.md#automation-app)).
 
 ## Views
 

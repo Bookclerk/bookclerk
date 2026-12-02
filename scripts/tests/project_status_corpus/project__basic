@@ -1,0 +1,1 @@
+{"data": {"organization": {"projectV2": {"id": "PVT_kwDOx", "field": {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_x", "options": [{"id": "opt0", "name": "Backlog"}, {"id": "opt1", "name": "Ready"}, {"id": "opt2", "name": "In progress"}, {"id": "opt3", "name": "In review"}, {"id": "opt4", "name": "Queued"}, {"id": "opt5", "name": "Done"}]}}}}}

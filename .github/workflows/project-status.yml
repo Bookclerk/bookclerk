@@ -1,0 +1,81 @@
+# Sets a pull request's Status on the organization project.
+#
+# Policy (scripts/project_status.py): an open pull request in the merge
+# queue is Queued, an open draft is In progress, any other open pull request
+# is In review; closed and merged ones are left to the project's built-in
+# workflows.
+#
+# Pull request events reach this workflow through `workflow_run`: the
+# unprivileged `Project status trigger` workflow (project-status-trigger.yml)
+# runs on `pull_request`, and its completion starts this one from the
+# default branch, fork pull requests included. This avoids
+# `pull_request_target`. The script takes nothing from the trigger run but
+# the head commit, branch and repository GitHub records for it, checks out
+# the default branch only, and never checks out or runs pull request code.
+#
+# Setup: docs/contributing/tracking-work.md#statuses and
+# docs/contributing/automation.md#automation-app.
+
+name: Project status
+
+on:
+  workflow_run:
+    workflows: ["Project status trigger"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  status:
+    name: Project status
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Runs for one head branch wait for each other; each reads the pull
+    # request's state when it runs, so the last one sets the current status.
+    concurrency:
+      group: project-status-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    env:
+      # Whether the automation App is configured (a fork may not have it).
+      HAS_APP: ${{ secrets.AUTOMATION_APP_CLIENT_ID != '' && secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
+    permissions:
+      # Read the script.
+      contents: read
+      # Find the pull requests on the run's head commit.
+      pull-requests: read
+    steps:
+      # The default branch's script, never the pull request's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_APP == 'true'
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/project_status.py
+            scripts/maintainer_review.py
+            scripts/cla_check.py
+          sparse-checkout-cone-mode: false
+
+      # Reads the pull request and writes the project item, narrowed to
+      # those two permissions and revoked when the job ends.
+      - name: Mint the App token
+        id: app-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          permission-pull-requests: read
+          permission-organization-projects: write
+
+      - name: Set the Status
+        if: env.HAS_APP == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT_APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          PROJECT_OWNER: ${{ github.repository_owner }}
+          PROJECT_NUMBER: "1"
+        run: python3 scripts/project_status.py

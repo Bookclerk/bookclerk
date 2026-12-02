@@ -1711,6 +1711,22 @@ for a copy restored from the workflow's cache as for a download.
     each table row keeps its two cells, and the only link is GitHub's
     signing guide.
 
+### Project status (Python)
+
+- **Project status** (`scripts/project_status.py`). It reads the workflow
+  event (the head a `workflow_run` names) and the GraphQL answers for the
+  pull request's state, the project's Status field and the item it writes.
+  Branch names and logins in the event are chosen by contributors. It
+  shares the CLA checker's JSON readers and the maintainer review check's
+  event reader and pull request lookup.
+  - Test and corpus: `scripts/tests/test_project_status.py`,
+    `scripts/tests/project_status_corpus/` (files named `<kind>__<case>`).
+  - Oracle: an independent field-by-field reading of each document, which
+    refuses unknown pull request states, non-boolean flags, node ids
+    outside GitHub's id characters, a Status field that isn't single
+    select, and two options with one name, and tells a GraphQL error
+    response apart from a malformed one.
+
 ### Coverage gate (Python)
 
 - **Coverage report and diff readers** (`parse_lcov` and `parse_diff` in

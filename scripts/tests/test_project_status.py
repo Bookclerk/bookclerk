@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""Project status: seed corpus replay, mutation fuzzing and end-to-end runs.
+
+``project_status.py`` parses the ``workflow_run`` payload, whose head branch
+and owner a contributor chooses, and GraphQL responses, and writes a project
+item, so every parser is an untrusted-input boundary. Each corpus file is
+named ``<kind>__<case>``; every corpus input and every mutation of one must
+be refused with ``ClaInputError``, reported as a GraphQL error, or read
+exactly as the oracle reads it. The oracle checks shapes field by field by
+hand instead of using the module's patterns. The end-to-end tests drive
+``main`` over a fake GitHub to check which status each pull request state
+gets and that closed pull requests are left alone.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType
+from typing import Callable
+
+ROOT = Path(__file__).resolve().parents[2]
+CORPUS = Path(__file__).resolve().parent / "project_status_corpus"
+
+
+def _load(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# The script imports these by name, as it does when the workflow runs it
+# from scripts/.
+cla = _load("cla_check", ROOT / "scripts" / "cla_check.py")
+_load("maintainer_review", ROOT / "scripts" / "maintainer_review.py")
+ps = _load("project_status", ROOT / "scripts" / "project_status.py")
+
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+
+
+class Refused(Exception):
+    """The oracle refuses the input."""
+
+
+class GraphQLError(Exception):
+    """The oracle reads a GraphQL error response."""
+
+
+# --- Oracle -----------------------------------------------------------------
+
+ALNUM = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+HEX = set("0123456789abcdef")
+
+
+def o_json(raw: bytes) -> object:
+    """Decodes JSON, refusing oversize, non-UTF-8 and NaN/Infinity documents."""
+    if len(raw) > 4 * 1024 * 1024:
+        raise Refused
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused
+
+    def bad(_: str) -> object:
+        raise Refused
+
+    try:
+        return json.loads(text, parse_constant=bad)
+    except (ValueError, RecursionError):
+        raise Refused
+
+
+def o_obj(value: object) -> dict:
+    if not isinstance(value, dict):
+        raise Refused
+    return value
+
+
+def o_str(value: object) -> str:
+    if not isinstance(value, str):
+        raise Refused
+    return value
+
+
+def o_bool(value: object) -> bool:
+    if value is not True and value is not False:
+        raise Refused
+    return value
+
+
+def o_node(value: object) -> str:
+    """A node id: 1 to 100 ASCII letters, digits, underscores, hyphens or equals signs."""
+    text = o_str(value)
+    if not 1 <= len(text) <= 100 or any(c not in ALNUM and c not in "_=-" for c in text):
+        raise Refused
+    return text
+
+
+def o_label(value: object) -> str:
+    """An option name or id: 1 to 100 printable characters."""
+    text = o_str(value)
+    if not 1 <= len(text) <= 100 or not text.isprintable():
+        raise Refused
+    return text
+
+
+def o_data(doc: object) -> dict:
+    obj = o_obj(doc)
+    if "errors" in obj and obj["errors"] is not None:
+        errors = obj["errors"]
+        if not isinstance(errors, list) or len(errors) == 0:
+            raise Refused
+        raise GraphQLError
+    return o_obj(obj.get("data"))
+
+
+def oracle(kind: str, raw: bytes) -> object:
+    """Reads ``raw`` as a document of ``kind``, independently of the module."""
+    doc = o_json(raw)
+    if kind == "event":
+        run = o_obj(o_obj(doc).get("workflow_run"))
+        if run.get("event") not in ("pull_request", "pull_request_review"):
+            raise Refused
+        repo = o_obj(run.get("head_repository"))
+        owner = o_str(o_obj(repo.get("owner")).get("login"))
+        if not (1 <= len(owner) <= 39 and owner[0] in ALNUM and all(c in ALNUM or c == "-" for c in owner)):
+            raise Refused
+        branch = o_str(run.get("head_branch"))
+        if not 1 <= len(branch) <= 255 or not branch.isprintable():
+            raise Refused
+        sha = o_str(run.get("head_sha"))
+        if len(sha) != 40 or any(c not in HEX for c in sha):
+            raise Refused
+        repo_id = repo.get("id")
+        if isinstance(repo_id, bool) or not isinstance(repo_id, int) or not 1 <= repo_id <= 2**53 - 1:
+            raise Refused
+        return (sha, branch, repo_id, owner)
+    data = o_data(doc)
+    if kind == "pull":
+        pull = o_obj(o_obj(data.get("repository")).get("pullRequest"))
+        state = o_str(pull.get("state"))
+        if state not in ("OPEN", "CLOSED", "MERGED"):
+            raise Refused
+        return (o_node(pull.get("id")), state, o_bool(pull.get("isDraft")), o_bool(pull.get("isInMergeQueue")))
+    if kind == "project":
+        project = o_obj(o_obj(data.get("organization")).get("projectV2"))
+        field = o_obj(project.get("field"))
+        if field.get("__typename") != "ProjectV2SingleSelectField":
+            raise Refused
+        entries = field.get("options")
+        if not isinstance(entries, list) or len(entries) > 50:
+            raise Refused
+        options: dict[str, str] = {}
+        for entry in entries:
+            option = o_obj(entry)
+            name = o_label(option.get("name"))
+            if name in options:
+                raise Refused
+            options[name] = o_label(option.get("id"))
+        return (o_node(project.get("id")), o_node(field.get("id")), options)
+    if kind == "added":
+        return o_node(o_obj(o_obj(data.get("addProjectV2ItemById")).get("item")).get("id"))
+    if kind == "set":
+        return o_node(o_obj(o_obj(data.get("updateProjectV2ItemFieldValue")).get("projectV2Item")).get("id"))
+    raise AssertionError(kind)
+
+
+def module(kind: str, raw: bytes) -> object:
+    """Reads ``raw`` with the module, shaped like the oracle's answer."""
+    if kind == "event":
+        h = ps.parse_event("workflow_run", raw)
+        return (h.sha, h.branch, h.repo_id, h.owner)
+    if kind == "pull":
+        p = ps.parse_pull(raw)
+        return (p.node_id, p.state.value, p.draft, p.queued)
+    if kind == "project":
+        p = ps.parse_project(raw)
+        return (p.node_id, p.field_id, p.options)
+    if kind == "added":
+        return ps.parse_added_item(raw)
+    if kind == "set":
+        return ps.parse_set_status(raw)
+    raise AssertionError(kind)
+
+
+def outcome(kind: str, raw: bytes, reader: Callable[[str, bytes], object]) -> tuple:
+    """Runs ``reader`` and folds a refusal or a GraphQL error into a marker."""
+    try:
+        return ("read", reader(kind, raw))
+    except (Refused, cla.ClaInputError):
+        return ("refused",)
+    except (GraphQLError, cla.ApiError):
+        return ("error",)
+
+
+def corpus() -> list[tuple[str, str, bytes]]:
+    cases = []
+    for path in sorted(CORPUS.iterdir()):
+        kind, _, case = path.name.partition("__")
+        cases.append((kind, case, path.read_bytes()))
+    return cases
+
+
+def assert_matches(test: unittest.TestCase, kind: str, raw: bytes, label: str) -> None:
+    test.assertEqual(outcome(kind, raw, module), outcome(kind, raw, oracle), label)
+
+
+class CorpusTests(unittest.TestCase):
+    """Replays the seed corpus against the oracle."""
+
+    def test_corpus_matches_oracle(self) -> None:
+        cases = corpus()
+        self.assertGreaterEqual(len(cases), 20)
+        for kind, case, raw in cases:
+            assert_matches(self, kind, raw, f"{kind}__{case}")
+
+    def test_expected_outcomes(self) -> None:
+        expected = {
+            "event__basic": "read",
+            "event__push": "refused",
+            "pull__open": "read",
+            "pull__unknown_state": "refused",
+            "pull__errors": "error",
+            "pull__empty_errors": "refused",
+            "project__basic": "read",
+            "project__duplicate_option": "refused",
+            "project__text_field": "refused",
+            "set__errors": "error",
+        }
+        for name, want in expected.items():
+            kind = name.partition("__")[0]
+            with self.subTest(name=name):
+                self.assertEqual(outcome(kind, (CORPUS / name).read_bytes(), module)[0], want)
+
+    def test_other_events_are_refused(self) -> None:
+        with self.assertRaises(cla.ClaInputError):
+            ps.parse_event("pull_request", (CORPUS / "event__basic").read_bytes())
+
+
+# --- Mutation fuzzing ---------------------------------------------------------
+
+VALUES: list[object] = [
+    None, True, False, 0, 1, -1, 7.0, 2**53, 2**53 - 1, "", "x", SHA_A, SHA_A.upper(), SHA_A[:39],
+    "alice", "-alice", "OPEN", "CLOSED", "MERGED", "open", "PR_kwDO", "PR kw", "a=b", "x" * 100, "x" * 101,
+    "Queued", "In review", "In progress", "ProjectV2SingleSelectField", "ProjectV2Field", "pull_request",
+    "push", "line\nbreak", [], {}, [1], {"id": 1}, {"message": "boom"}, [{"message": "boom"}],
+]
+
+#: Byte fragments the raw mutator splices in.
+FRAGMENTS = [b"{", b"}", b"[", b"]", b",", b":", b'"', b"\\", b"\\u0000", b"NaN", b"Infinity", b"1e999", b"\xff", b"\x00", b" "]
+
+
+def mutate_value(rng: random.Random, value: object, depth: int = 0) -> object:
+    """Returns a structurally mutated copy of a decoded JSON value."""
+    if isinstance(value, dict) and value and rng.random() < 0.8:
+        key = rng.choice(list(value))
+        op = rng.random()
+        if op < 0.2:
+            del value[key]
+        elif op < 0.5 or depth > 6:
+            value[key] = copy.deepcopy(rng.choice(VALUES))
+        else:
+            value[key] = mutate_value(rng, value[key], depth + 1)
+        return value
+    if isinstance(value, list) and value and rng.random() < 0.8:
+        i = rng.randrange(len(value))
+        op = rng.random()
+        if op < 0.2:
+            del value[i]
+        elif op < 0.3:
+            value.append(copy.deepcopy(value[i]))
+        elif op < 0.5 or depth > 6:
+            value[i] = copy.deepcopy(rng.choice(VALUES))
+        else:
+            value[i] = mutate_value(rng, value[i], depth + 1)
+        return value
+    return copy.deepcopy(rng.choice(VALUES))
+
+
+def mutate(rng: random.Random, raw: bytes) -> bytes:
+    """Mutates a corpus document structurally, then sometimes byte by byte."""
+    if rng.random() < 0.85:
+        try:
+            doc = json.loads(raw)
+            for _ in range(rng.randint(1, 3)):
+                doc = mutate_value(rng, doc)
+            raw = json.dumps(doc, ensure_ascii=rng.random() < 0.5).encode("utf-8")
+        except (ValueError, RecursionError):
+            pass  # Not JSON: mutate the bytes only.
+    if rng.random() < 0.3:
+        for _ in range(rng.randint(1, 3)):
+            pos = rng.randint(0, len(raw))
+            raw = raw[:pos] + rng.choice(FRAGMENTS) + raw[pos + rng.randint(0, 2):]
+    return raw
+
+
+class MutationFuzzTests(unittest.TestCase):
+    """Seeded mutation fuzzing over the corpus, replayable from the seed."""
+
+    ITERATIONS = 6000
+
+    def test_mutations_match_oracle(self) -> None:
+        cases = corpus()
+        rng = random.Random(20261202)
+        for n in range(self.ITERATIONS):
+            kind, case, raw = rng.choice(cases)
+            mutated = mutate(rng, raw)
+            assert_matches(self, kind, mutated, f"iteration {n} from {kind}__{case}: {mutated[:200]!r}")
+
+
+# --- End to end ----------------------------------------------------------------
+
+STATUS_NAMES = ["Backlog", "Ready", "In progress", "In review", "Queued", "Done"]
+
+
+class FakeGitHub:
+    """The REST and GraphQL calls the script makes, in memory."""
+
+    def __init__(self) -> None:
+        self.pulls: dict[int, dict] = {}
+        self.items: dict[str, str] = {}
+        self.status: dict[str, str] = {}
+        self.options = [{"id": f"opt{i}", "name": n} for i, n in enumerate(STATUS_NAMES)]
+        self.graphql_calls = 0
+        self.fail_mutations = False
+
+    def add_pull(self, number: int, state: str = "OPEN", draft: bool = False, queued: bool = False, sha: str = SHA_A, repo_id: int = 555) -> None:
+        self.pulls[number] = {"state": state, "draft": draft, "queued": queued, "sha": sha, "repo_id": repo_id}
+
+    def ref(self, number: int) -> dict:
+        pull = self.pulls[number]
+        return {
+            "number": number,
+            "state": "open" if pull["state"] == "OPEN" else "closed",
+            "head": {"sha": pull["sha"], "repo": {"id": pull["repo_id"]}},
+        }
+
+    def rest(self, method: str, path: str, body: dict | None) -> tuple[int, bytes]:
+        prefix = "repos/bookclerk/bookclerk/"
+        assert method == "GET" and path.startswith(prefix), (method, path)
+        route = path[len(prefix):].partition("?")[0]
+        parts = route.split("/")
+        if parts[0] == "commits" and parts[2] == "pulls":
+            refs = [self.ref(n) for n, p in self.pulls.items() if p["sha"] == parts[1] and p["repo_id"] == 555]
+            return 200, json.dumps(refs).encode()
+        if parts == ["pulls"]:
+            refs = [self.ref(n) for n, p in self.pulls.items() if p["repo_id"] != 555 and p["state"] == "OPEN"]
+            return 200, json.dumps(refs).encode()
+        raise AssertionError(path)
+
+    def graphql(self, method: str, path: str, body: dict | None) -> tuple[int, bytes]:
+        assert method == "POST" and path == "graphql" and body is not None
+        self.graphql_calls += 1
+        query, variables = body["query"], body["variables"]
+        if query == ps.PULL_QUERY:
+            pull = self.pulls[variables["number"]]
+            doc = {"id": f"PR_{variables['number']}", "state": pull["state"], "isDraft": pull["draft"], "isInMergeQueue": pull["queued"]}
+            return 200, json.dumps({"data": {"repository": {"pullRequest": doc}}}).encode()
+        if query == ps.PROJECT_QUERY:
+            assert variables == {"org": "Bookclerk", "number": 1}
+            field = {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_1", "options": self.options}
+            return 200, json.dumps({"data": {"organization": {"projectV2": {"id": "PVT_1", "field": field}}}}).encode()
+        if self.fail_mutations:
+            return 200, json.dumps({"errors": [{"message": "Resource not accessible by integration"}]}).encode()
+        if query == ps.ADD_ITEM:
+            item = self.items.setdefault(variables["content"], f"PVTI_{len(self.items) + 1}")
+            return 200, json.dumps({"data": {"addProjectV2ItemById": {"item": {"id": item}}}}).encode()
+        if query == ps.SET_STATUS:
+            name = next(o["name"] for o in self.options if o["id"] == variables["option"])
+            self.status[variables["item"]] = name
+            return 200, json.dumps({"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": variables["item"]}}}}).encode()
+        raise AssertionError(query)
+
+    def status_of(self, number: int) -> str | None:
+        item = self.items.get(f"PR_{number}")
+        return None if item is None else self.status.get(item)
+
+
+def run_main(gh: FakeGitHub, owner: str = "bookclerk", repo_id: int = 555, sha: str = SHA_A, env: dict | None = None) -> int:
+    """Runs ``main`` for one trigger run and returns its exit code."""
+    run = {"event": "pull_request", "head_sha": sha, "head_branch": "feature", "head_repository": {"id": repo_id, "owner": {"login": owner}}}
+    with tempfile.NamedTemporaryFile("wb", suffix=".json", delete=False) as handle:
+        handle.write(json.dumps({"workflow_run": run}).encode())
+    base = {
+        "GITHUB_REPOSITORY": "bookclerk/bookclerk",
+        "GITHUB_EVENT_NAME": "workflow_run",
+        "GITHUB_EVENT_PATH": handle.name,
+        "GITHUB_TOKEN": "t",
+        "PROJECT_APP_TOKEN": "app",
+        "PROJECT_OWNER": "Bookclerk",
+        "PROJECT_NUMBER": "1",
+    }
+    original = ps.urllib_transport
+    ps.urllib_transport = lambda token, url: gh.graphql if token == "app" else gh.rest
+    try:
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            return ps.main(base | (env or {}))
+    finally:
+        ps.urllib_transport = original
+        Path(handle.name).unlink()
+
+
+class EndToEndTests(unittest.TestCase):
+    """Runs the script over a fake GitHub."""
+
+    def test_each_open_state_gets_its_status(self) -> None:
+        for draft, queued, want in ((False, False, "In review"), (True, False, "In progress"), (False, True, "Queued")):
+            with self.subTest(draft=draft, queued=queued):
+                gh = FakeGitHub()
+                gh.add_pull(7, draft=draft, queued=queued)
+                self.assertEqual(run_main(gh), 0)
+                self.assertEqual(gh.status_of(7), want)
+
+    def test_closed_and_merged_pull_requests_are_left_alone(self) -> None:
+        for state in ("CLOSED", "MERGED"):
+            with self.subTest(state=state):
+                gh = FakeGitHub()
+                gh.add_pull(7, state=state)
+                self.assertEqual(run_main(gh), 0)
+                self.assertEqual(gh.items, {})
+
+    def test_a_status_change_reuses_the_item(self) -> None:
+        gh = FakeGitHub()
+        gh.add_pull(7, draft=True)
+        self.assertEqual(run_main(gh), 0)
+        gh.pulls[7]["draft"] = False
+        self.assertEqual(run_main(gh), 0)
+        gh.pulls[7]["queued"] = True
+        self.assertEqual(run_main(gh), 0)
+        self.assertEqual(len(gh.items), 1)
+        self.assertEqual(gh.status_of(7), "Queued")
+
+    def test_a_forks_pull_request_is_found_by_branch(self) -> None:
+        gh = FakeGitHub()
+        gh.add_pull(9, repo_id=700)
+        self.assertEqual(run_main(gh, owner="alice", repo_id=700), 0)
+        self.assertEqual(gh.status_of(9), "In review")
+
+    def test_no_pull_request_on_the_head_does_nothing(self) -> None:
+        gh = FakeGitHub()
+        gh.add_pull(7, sha=SHA_B)
+        self.assertEqual(run_main(gh), 0)
+        self.assertEqual(gh.graphql_calls, 0)
+
+    def test_a_missing_option_fails(self) -> None:
+        gh = FakeGitHub()
+        gh.options = [o for o in gh.options if o["name"] != "In review"]
+        gh.add_pull(7)
+        self.assertEqual(run_main(gh), 1)
+        self.assertEqual(gh.items, {})
+
+    def test_a_refused_write_fails(self) -> None:
+        gh = FakeGitHub()
+        gh.fail_mutations = True
+        gh.add_pull(7)
+        self.assertEqual(run_main(gh), 1)
+
+    def test_bad_environment_fails(self) -> None:
+        for env in ({"GITHUB_REPOSITORY": "nope"}, {"PROJECT_OWNER": "-x"}, {"PROJECT_NUMBER": "x"}, {"PROJECT_NUMBER": "0"}, {"GITHUB_EVENT_NAME": "push"}):
+            with self.subTest(env=env):
+                gh = FakeGitHub()
+                gh.add_pull(7)
+                self.assertEqual(run_main(gh, env=env), 1)
+                self.assertEqual(gh.items, {})
+
+    def test_status_names_match_the_project(self) -> None:
+        self.assertTrue({s.value for s in ps.Status} <= set(STATUS_NAMES))
+
+
+if __name__ == "__main__":
+    unittest.main()
