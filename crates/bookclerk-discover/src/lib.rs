@@ -35,6 +35,10 @@ mod scope_filter;
 mod shelves;
 mod stored_feed;
 mod stored_taste;
+mod taste_axes;
+#[cfg(test)]
+mod taste_eval;
+mod taste_profile;
 mod title_meta;
 mod ttl_cache;
 mod wish_pool;
@@ -55,10 +59,11 @@ pub use catalog_search::{
     CatalogSearchHit, CatalogSearchPage, CatalogSearchPageOpts,
 };
 pub use embed::{
-    bytes_to_vector, embed_dirty_works, embed_dirty_works_slice, embed_text, is_stand_in,
-    open_embedder, prune_vectors, serving_space, stand_in_space, text_for_work, text_vectors,
-    vector_to_bytes, EmbedFields, EmbedPass, Embedder, HashEmbedder, SharedEmbedder, VectorSource,
-    EMBED_PAGE_WORKS, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1, OLD_SPACE_MAX_AGE,
+    bytes_to_vector, embed_dirty_works, embed_dirty_works_from, embed_text, is_stand_in,
+    open_embedder, prune_vectors, serving_space, stand_in_space, text_for_wished_work,
+    text_for_work, text_hash, text_vectors, vector_to_bytes, EmbedFields, EmbedPass, Embedder,
+    HashEmbedder, KindPlan, SharedEmbedder, VectorSource, WishText, EMBED_PAGE_WORKS,
+    EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1, OLD_SPACE_MAX_AGE,
     TEXT_VECTOR_MAX_AGE,
 };
 pub use error::DiscoverError;
@@ -73,9 +78,10 @@ pub use metadata_enrich::{
     METADATA_ENRICH_SOURCE_PREFIX,
 };
 pub use precompute::{
-    fetch_subject_candidates, load_subject_taste, rank_subject_feed, refresh_subject_taste,
-    stored_subject_feed, stored_subject_feed_state, FetchReport, OwnedIdentities, RankReport,
-    StoredSubjectFeed, SubjectTaste, HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD, STARTER_GENRES,
+    feed_standing, fetch_subject_candidates, household_blend_weight, load_subject_taste,
+    rank_subject_feed, refresh_subject_taste, stored_subject_feed, stored_subject_feed_state,
+    FeedStanding, FetchReport, OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste,
+    HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES,
     STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
 pub use purchase::{
@@ -93,6 +99,17 @@ pub use request_queue::{read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MA
 pub use shelves::{
     build_discover_feed, flatten_feed, shelf_is_disabled, shelf_kind_catalog, DiscoverFeed,
     DiscoverShelf, FeedState, ShelfKindInfo, ShelfTaste, SERIES_CAP,
+};
+pub use stored_feed::ScoringContext;
+pub use taste_axes::{
+    axis_centroid, cluster, name_axes, taste_fit, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS,
+    MAX_AXIS_SEEDS, MAX_TASTE_AXES, MIN_TASTE_AXES, RADAR_MIN_AXES, WISH_SEED_WEIGHT,
+};
+pub use taste_profile::{
+    stored_profile, vector_stamp, AxisCalibration, AxisDraft, AxisFit, BookFit, Evidence,
+    FitUnavailable, ProfileAxis, ProfileMember, ProfileSeed, ProfileSpace, Reference, SeedCoverage,
+    SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION, IMPORTANCE_LEAST, IMPORTANCE_MOST,
+    SEMANTIC_PROFILE_FORMAT,
 };
 pub use title_meta::{
     check_title_meta_query, plan_title_meta_fill, resolve_title_meta, resolve_title_meta_answer,

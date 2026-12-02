@@ -60,10 +60,13 @@ operator, a household user, or a portal identity) has a **subject key**
    from that person's own taste (books on the store accounts linked to their
    identities, household books they have listened to, their listening and
    their open wishlist, with book and wishlist seeds alternating so each
-   store's call budget reaches both) and asks **every
+   store's call budget reaches both, and the books of each
+   [taste axis](#taste-axes) taking turns so it reaches every interest)
+   and asks **every
    deployed storefront**, not only the stores they have accounts with.
    While a person has fewer than five books and listens of their own, the
-   rest of the household's books **blend in** at half weight, behind their
+   rest of the household's books **blend in** at half weight or less
+   ([less with each book of their own](#my-taste)), behind their
    own, with the household's listening to those books at the same weight:
    a first wish or book adds to the shelves they already had instead
    of replacing them, and the household drops out once their own taste can
@@ -144,24 +147,31 @@ operator, a household user, or a portal identity) has a **subject key**
    identity or linked store account still gets a taste of their own once
    they have any. A portal visitor with no user has no stored state.
 
-   The fetch then stores what the ranking needs from that taste in
-   `discover_tastes`, one row per person: the languages they listen in,
+   The fetch then stores what the ranking needs from that taste as a new
+   generation in `discover_taste_generations`, which `discover_tastes`
+   names as the person's active one ([Storage](#storage)): the languages they listen in,
    the authors, narrators, categories and series they like with their
-   weights, the works whose embeddings make up the similarity centroid,
+   weights, the works whose embeddings make up the similarity centroid
+   (open wishes among them),
    and the shelf titles' context (wish titles and the stores they have an
-   account with included). The ranking reads that row instead of the
+   account with included). The person's [taste profile](#the-taste-profile)
+   is stored beside it by the same write. The ranking reads that row instead of the
    library, so its cost follows the person's candidates, not the size of
    the library. It checks the candidates it ranks against the library by
    their ASINs, ISBNs and product ids only. Like a stored feed, the row is
    one cell, written as one bind of one statement: a taste whose JSON would
    pass 128 KiB, or what the database's statements carry less 1 KiB for
-   the rest of the upsert (about 2.6 KiB on D1), keeps only its heaviest
-   entries, which move a score the most, and its first wish titles. A ranking with no stored taste,
-   or one more than a day old, loads the taste from the library and stores
-   it again. Every [taste event](#taste-events) queues a fetch, which
+   the rest of the generation's row (about 2.6 KiB on D1), keeps only its heaviest
+   entries, which move a score the most, and its first wish titles. The
+   profile is never cut. A ranking with no stored taste, one built
+   before an [input revision](#input-revisions) moved, or one whose
+   profile cannot serve it (see
+   [when a profile is built again](#when-a-profile-is-built-again)),
+   loads the taste from the library and stores it again. Every [taste event](#taste-events) queues a fetch, which
    stores a fresh taste (also with `discovery.storefront_candidates`
-   off, when the fetch calls no store), so the day only matters for finishes, ratings and
-   tags, which send no event.
+   off, when the fetch calls no store). A taste more than a day old is
+   also built again, as a backstop for the few writes that move no
+   revision.
 
    Both steps read through the database plugin's streamed result path
    ([SQL contract](../plugins/sql-contract/v1.md#streamed-results)), so a
@@ -201,6 +211,48 @@ operator, a household user, or a portal identity) has a **subject key**
    Writing a
    feed replaces the old row without reading it, so an old feed that is too
    large to read cannot block its replacement.
+
+   Beside its shelves the stored feed records what it was scored by
+   (`scored`):
+
+   | Field | Changes when |
+   | --- | --- |
+   | `profile_revision` | A new taste is published for the subject (`discover_tastes.revision`) |
+   | `choices_revision` | The person sets an axis to count more or less (a digest of those choices; renaming an axis does not change it) |
+   | `ranking_policy` | A release changes how evidence becomes scores (`RANKING_POLICY_VERSION`) |
+   | `inputs` | The [input revisions](#input-revisions) the ranking read before it read anything else: the person's choices, what patrons may see, and the evidence people give |
+
+   The record is used twice.
+
+   **When the feed is stored.** The statements that write the row check
+   that the three decision revisions still read as `inputs` has them and
+   that the subject's active taste is still `profile_revision`
+   (`put_discover_feed_if_current`). A ranking that started before a
+   choice, a rating, a wish, a visibility change or a newer taste
+   therefore stores nothing, whichever ranking finishes last: an older
+   ranking cannot overwrite a newer one. It is run again, three times at
+   most; after that the job ends with `overtaken` in its summary and the
+   stored feed is as it was.
+
+   **When the feed is read.** `GET /api/discover/recommendations` and
+   `GET /api/discover/status` compare the record with the revisions and
+   the taste as they are now (`feed_standing`), with two small reads:
+
+   | The feed is | When | The page |
+   | --- | --- | --- |
+   | Current | Nothing it records moved | Shows it |
+   | Outdated | The taste, a choice, the evidence or the policy is newer | Shows it as `refreshing` and queues a ranking |
+   | Withheld | A visibility rule or a membership changed since, or the feed has no `inputs` | Shows no feed (`preparing`) and queues a ranking |
+
+   So a feed ranked before a change is ranked again whether or not the
+   event for the change arrived, was delayed or was folded into another.
+   A withheld feed is not shown to anyone, because a card or a reason on
+   it may come from a book that is now hidden; the cards of a feed that
+   is shown are still filtered by the caller's scope on every answer.
+   The catalog's two revisions are not compared here: a scan moves them
+   constantly, and the next ranking builds the taste again when they
+   moved. A feed stored before `inputs` was recorded reads as withheld
+   and is ranked again once.
 
 > [!NOTE]
 > A candidate fetch asks the storefronts deployed on the node that claims
@@ -428,7 +480,7 @@ every row of `embeddings` is stamped with:
 | `model` | `@<plugin>/<model>`, or `local-hash-v1` |
 | `revision` | The digest the model listed when it made the vector (empty for the stand-in) |
 | `packs` | The language packs loaded then; recorded, not part of the space |
-| `text_hash` | SHA-256 of the text the vector was made from |
+| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`3:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one |
 
 A row is one of two kinds:
 
@@ -438,10 +490,54 @@ A row is one of two kinds:
   meets the same text reads the same row, so a candidate is embedded
   once for the whole library.
 
-The text of a work and of a candidate is built the same way: title,
-authors, series, genres and the first 1,200 characters of the
-description. Narrators are left out: a narrator reads books of every
-kind.
+The text of a work and of a candidate is built the same way (text
+format 3): title, genres and the first 1,200 characters of the
+description, with its markup removed first (tags dropped, common
+entities decoded) so tags do not use up the 1,200. Authors and series
+are left out of a book that has genres or a description: the ranking
+already adds points for a liked author on its own, and a name in the
+vector counted the author a second time. Measured on two models, taking
+names out cost no quality and put fewer of the ten best by authors the
+taste already has (see
+[Names and kinds of book](taste-evaluation.md#names-and-kinds-of-book)).
+A book with neither keeps its authors and series, the only text it has
+beside the title. Narrators are always left out: a narrator reads books
+of every kind.
+
+A book with genres gets its vector from two texts. The model reads a
+synopsis for what happens in it and tells kinds of book apart poorly:
+with the default model, of thirty books with real store records (five
+kinds: science fiction, fantasy, literary and historical fiction,
+mysteries, nonfiction), 21 sat nearest the other books of their own
+kind. So the genre line is also embedded alone, and the book's vector is
+the text's and the genre line's added together, each at length 1, and
+made length 1 again. The same thirty books then sit 29 nearest their own
+kind, and a search by meaning still finds each book by what its synopsis
+says. Leaving marketing lines out of the synopsis, repeating the genre
+line in the text and cutting the synopsis shorter were each tried and
+changed little (21 to 26 of 30). A genre line that many books share is
+embedded once per batch. A book with no genres has its text's vector
+alone.
+
+| Vector of a book | Nearest their own kind, of 30 |
+| --- | --- |
+| Text alone | 21 |
+| Text, marketing lines left out | 21 |
+| Text with the genre line twice | 26 |
+| Text and genre line, genre at half weight | 28 |
+| Text and genre line, equal weight (used) | 29 |
+| Text and genre line, genre at double weight | 29 |
+
+At double weight a store's first label decides too much: a space novel
+that a store files under thrillers first joins the thrillers.
+
+A work that only a wish names carries a title and an author and nothing
+else, which would group wishes by the words of their titles. Such a
+work is embedded with the series, genres and description its open wish
+holds from the store it was made at, each used only where the work has
+none of its own. A wishlist entry is ranked from the same fields. When a
+wish learns more of its book, the next embedding pass sees another text
+and embeds the work again.
 
 ### Which space serves
 
@@ -469,6 +565,24 @@ model ranks them.
 The stand-in's work vectors cost next to nothing, so the ranking job
 makes them itself while the stand-in serves.
 
+A candidate fetch writes the stores' listings as works, each without a
+vector, which costs a model's space its cover. So a ranking on a node
+whose model has embedded the library before embeds the new works itself
+first, for at most 10 seconds, and then reads the model's space as
+before. Without this the ranking after every fetch would score with the
+stand-in and store a taste with no profile. When 10 seconds do not embed
+them all (a busy database, a large fetch), the `discover_embed` job is
+queued for the rest and the ranking still reads the node's model's space
+as long as it holds a vector for at least 9 in 10 works; the works
+without one score no similarity. A library the model has not embedded
+that far is left to the job, and the stand-in serves meanwhile.
+
+A candidate fetch itself embeds nothing. It builds the taste's profile
+from the stored vectors of the space that serves (or of a model's space
+holding at least 9 in 10 works), so the profile people
+are shown stays in place through a fetch and the stores are asked by the
+taste's interests.
+
 A model's work vectors are made by a `discover_embed` job, pinned to the
 node whose plugin serves the model. It is queued when:
 
@@ -483,13 +597,20 @@ read of the works, one read of their stored text hashes, and model runs
 of 16 texts for the works whose vector is missing or whose text changed.
 It embeds in 10-second slices under the Discover gate, so a ranking
 waits one slice at most, and it stops between slices when cancelled.
-After each unfinished slice it checkpoints the last completed work ID and
-model revision and releases its worker. The next claim resumes after that
-work, including after a daemon restart. A change of model or revision
-starts a fresh sweep. Orphan vectors are pruned at the start of a sweep.
-The checkpoint also records the previously serving model and revision.
-Coverage across the whole library is checked at the start and completion
-of the sweep. Intermediate claims read only their pages.
+Each slice goes on after the last work the slice before looked at and
+looks at one page of works at least, so a library whose embedded works
+alone take longer than a slice to read is still finished.
+
+A first embedding of a large library takes many minutes, and a node runs
+one job at a time by default. So after 60 seconds the job looks whether
+another job waits. If one does, it parks itself (`pending`, with the
+model and the last work looked at as its checkpoint) for 2 seconds, the
+worker takes the waiting job, and the embedding goes on from its
+checkpoint when it is claimed again. A checkpoint of another model or
+revision is ignored and the walk starts over.
+Vectors written before a failure stay, and the next job continues from
+them. If the model changes revision while the job runs, the job fails
+and the next one starts on the new revision.
 
 When the job changed what rankings read, it queues a `discover_feed` job
 for every subject with a stored feed.
@@ -513,21 +634,513 @@ The CLI runs no model plugin: `bookclerk discover embed` and
 
 ### Scoring similarity
 
-A candidate's similarity is the cosine between its vector and the
-centroid of the reader's taste works.
+How a candidate's similarity counts depends on the vectors and on whether
+the reader's taste has [axes](#taste-axes).
 
-- **Stand-in**: a cosine above 0.15 adds `cosine × 12` points.
-- **Model**: a model's cosines sit in a narrow, high band (unrelated
-  books often score above 0.5), so a fixed threshold does not work. The
-  ranking takes the mean and standard deviation of the similarities of
-  all its candidates. A candidate more than 0.5 deviations above the
-  mean adds 2.5 points per deviation, up to 3 deviations. A ranking of
-  fewer than 12 texts gets no similarity score.
+- **Stand-in**: the cosine between the candidate and the centroid of the
+  reader's seed works. Above 0.15 it adds `cosine × 12` points.
+- **Model, taste with axes**: the candidate is measured against every
+  axis of the reader's [taste profile](#the-taste-profile). Its fit on
+  an axis runs from 0 (no closer to the axis than books that have
+  nothing to do with it) to 1 (as close as the axis's own works sit to
+  it), times the axis's pull (half, and half of its strength). The fit is a property of the
+  book and the profile: it does not change with the other candidates of
+  the ranking. The book scores as its best axis. A score above 0.25 adds
+  `score × 6` points, so a book at a full fit on the strongest axis gets
+  6 points, and a book between two interests gets no more than a book in
+  the middle of one. Adding the fits up (the best in full, the second at
+  half, the third at a quarter) was measured and put fewer books of a
+  person's smaller interest on the first row; see
+  [Taste evaluation](taste-evaluation.md) and
+  [the scale of an axis](#the-scale-of-an-axis).
+- **Model, taste without axes**: no similarity points. A taste has no
+  axis in a model's space when it has no seed work with a vector, one,
+  or a few that are not alike enough to be an interest. A model's
+  cosines sit in a narrow, high band that differs from model to model
+  (unrelated books often score above 0.5), so a cosine to one book or to
+  a centroid means nothing without a scale, and such a taste has no works
+  to take one from. No evidence means general discovery. One known book
+  still counts: its author, narrator, series and genres score as always,
+  and it is one of the books the stores are asked about, which is where
+  books like it come from. Similarity is measured from the first axis
+  on, which takes two works that share an interest. Candidate texts are
+  embedded all the same, so that ranking has their vectors.
 
 > [!NOTE]
-> The model weights are a first setting, chosen so that similarity
-> counts for about as much as it did with the stand-in. They are tested
-> on small built libraries, not measured on real ones.
+> Until this was so, a taste without axes was judged against the other
+> candidates of the same ranking (points for standing above their mean),
+> and only in a ranking of 12 texts or more. The same book then scored
+> differently beside different candidates, and a ranking of 11 differed
+> from one of 12. No score now depends on what else is ranked.
+
+> [!NOTE]
+> The weights are a first setting, chosen so that similarity counts for
+> about as much as it did with the stand-in. They are tested on small
+> built libraries, not measured on real ones.
+
+### Taste axes
+
+One average of everything a person likes sits between their tastes and
+is close to none of them: the mean of hard science fiction and cosy
+mysteries is neither. With a model's vectors, a taste is therefore split
+into axes when it is stored (`crates/bookclerk-discover/src/taste_axes.rs`),
+and the axes are kept as the person's [taste profile](#the-taste-profile).
+The stand-in's hash vectors do not group by meaning and get none.
+
+**Seeds.** The seed works are the taste's books and open wishes, each
+with a weight:
+
+| Signal | Weight |
+| --- | --- |
+| Finished | 3 |
+| Rated four stars or more (three) | 2 (1) |
+| In the library (an account or a branch holds it, with its audio or not) | 0.5 |
+| Listening | The listen's engagement, up to 6 |
+| Open wish | 1.5, or the book's own weight when that is more |
+
+The weights add up: a finished book in the library counts 3.5.
+
+A work's listening counts once. When several listening rows are about
+the same work (the same listen reported by two integrations, or two
+editions of the work), the row with the most engagement counts and the
+others add nothing, to the seed weight and to the liked authors alike.
+A row is a position in a book, not a count of listens, so listening to
+a finished book again adds nothing either.
+
+**A book rated low is no seed.** A book the person rated under three
+stars is taken out of the taste before anything is counted
+(`drop_disliked` in `precompute.rs`), with its listening: holding it,
+finishing it and the hours spent on it stop counting as liking it. It
+seeds no axis and no store query and adds nothing to a liked author,
+narrator or series. It is not held against anything either: one disliked
+book says nothing of its genre, so nothing is subtracted. It still counts
+as held, and as something known of the person.
+
+**One decision for every use of a wish.** A wish reaches a taste three
+ways: its work as a seed of the profile, its title as a seed asked of
+the stores, and its title as the name of a wish shelf. All three go
+through one check (`wish_shapes_taste` in `precompute.rs`). A wish does
+not shape the taste when its work is one the person left out of their
+taste, one their scope hides, or one they rated under three stars
+themselves: what they said of the book outright counts over having
+wished for it once. Wishes differ from books in one way on purpose:
+another person's low rating does not undo a wish, since a household
+rating is a mean of others' opinions and the wish is the person's own.
+The wish itself is never touched. It stays on the wishlist and in the
+request queue, with its owners and its listening. A wish whose work is
+not known yet has nothing said of it and counts.
+
+A household book blended into a member's taste counts at half or less,
+as it does everywhere. So a wish outweighs a book that is only in the house
+library and weighs less than a book the person finished or rated well.
+A patron's taste takes their own wishes alone, also while the library's
+books stand in for theirs; only the operator's taste, which is the
+library's, takes everyone's.
+
+**What a patron may not see is no seed.** A work the patron's scope
+hides (`work_scope_for_subject`, `works_hidden_by`) is taken out of the
+books a taste is loaded from, with its listening, before anything is
+counted, on every path: their own books, the library's books that blend
+in and the library's taste as a whole. A hidden work so shapes no
+centroid, name, count or score. The scope is read against the library's
+page index; until that is built a scoped patron's taste has no library
+books (nothing is assumed visible), and a scope that cannot be read
+builds no taste. The operator has no scope. A work nobody holds has no
+row for a scope to judge, so a patron's own wish for one still counts.
+A wish for a held work their scope hides does not, nor does a wish
+that names such a book by ASIN or ISBN.
+
+**Grouping.** The 400 heaviest seed works with a vector are grouped, with
+nothing left to chance, so the same taste gives the same axes:
+
+1. The two most alike groups are joined again and again, starting from
+   every work on its own. Two groups are as alike as their works are on
+   average. This gives one way to split the works into each number of
+   groups from two to six.
+2. Each split is settled: every work moves to the group whose centre it
+   is most like, until none moves.
+3. The split whose groups hold together best is kept. A split holds
+   together when its works sit closer to the works of their own group
+   than to those of the nearest other group (the mean silhouette).
+
+The number of axes so follows from the books, not from how many there
+are. A small taste with one clear leaning has two axes, the leaning and
+the rest, and not three made up to fill a chart.
+
+Works are grouped by meaning alone. A model's vectors all point roughly
+the same way, which hides what tells one theme from another, so the
+plain mean of the seed works' vectors is taken out of each before they
+are grouped. A work's weight does not decide which group it joins: it
+decides where the axis then points and how much the axis counts. A few
+heavy wishes therefore do not pull unlike wishes into one group.
+
+A work nothing is known of (no genre, series or description) is embedded
+from its title and author alone. Such works sit together whatever they
+are about, so they are left out of the grouping while the works
+something is known of are at least half of the taste. They stay seeds of
+the taste's one centroid.
+
+| Rule | Value |
+| --- | --- |
+| Groups tried | 2 to 6; fewer when there are not 2 works for each (4 works: 2 groups) |
+| Of two splits that hold together as well | The one with fewer groups |
+| Works that do not split (best score under 0.05), or fewer than 4 works | One group |
+| Works a group needs | 2; a smaller group is dissolved into the others |
+| Fewer than 2 seed works with a vector | No axes; a model's ranking gives no similarity points |
+| Order | The group with the most weight first |
+
+Measured on the default model with the demo library, this grouping kept
+the same groups in 34 of 40 trials when every vector was moved by about
+0.01 in cosine; fixed-count k-means, used before, kept them in 8.
+
+What the groups are depends on what the vectors tell apart. With a
+book's text alone, a member with 22 books and four wishes got a fantasy
+group, a science fiction group that held a history of humankind, and
+one group of everything else, novels, mysteries and memoirs alike,
+named after the two wishes in it. With the genre line in each vector
+([Vector spaces](#vector-spaces)) the same taste is five groups:
+literary and historical fiction, mysteries, nonfiction, space novels,
+and fantasy.
+
+A taste can so have one or two axes. They rank the same way; the
+[radar](#the-taste-radar) shows them as rows, since it takes three to
+make a shape.
+
+**Names.** An axis is named by what its works share and the person's
+other works lack, whatever genre a store files them under. A name is a
+genre label, a series, or a phrase of two to four words from the works'
+descriptions (their first 1,200 characters, markup removed, with no
+common word or number in it), such as "generation ship". Its distinctiveness is the share of the axis's works that
+carry it less the share of the other axes' works that do, each work
+counted by its weight: the wishes that make an axis name it, not the
+light library books that sit with them. A work only a wish names is
+read with the genres, series and description its wish holds.
+
+| Rule | Value |
+| --- | --- |
+| Works that must carry a genre or series | 2, and a third of the axis's weight |
+| Works that must carry a phrase | 2, and half of the axis's weight |
+| Least distinctiveness | 0.2 |
+| Phrase against genre or series | The phrase must be 0.15 more distinctive |
+| Works that count | Only works that carry a name of that kind at all: a work with no genre or series has no say in a genre, one with no description none in a phrase. They must make up half of the axis's weight for that kind of name to be used |
+| Names within 0.05 of the most distinctive | The one with more words, then the more distinctive, then by name |
+| Genre labels | The parts of a work's genre line, split on `;` or `>` when it has either (so "Mystery, Thriller & Suspense" stays one label), else on commas; broad labels such as "Fiction" are left out |
+| Nothing qualifies | "Like" and the title of the work nearest the axis's centroid |
+
+No two axes of a taste share a name.
+
+A phrase written all in capitals is shown with only each word's first
+letter so ("GENERATION SHIP" becomes "Generation Ship").
+A phrase made only of praise or of a reviewer's name ("Best Books",
+"Library Journal", "Starred Review") names no axis: it says how the books
+were received, not what they are about. Nor does a phrase that says how
+a book sold or what it won ("New York Times bestseller", "million copies
+sold", "National Book Award"): unrelated books carry the same claim.
+
+### The taste profile
+
+The axes of a taste are stored as one profile
+(`crates/bookclerk-discover/src/taste_profile.rs`). Discover's ranking,
+the [store search](#ordering-a-page-with-its-meaning) and the
+[radar](#the-taste-radar) all read that profile and score a book with
+the same function, so one book has one fit for one revision of the
+profile, wherever it is shown and whatever else is shown beside it.
+
+**What a profile holds.**
+
+| Part | Meaning |
+| --- | --- |
+| `revision` | The first 16 hex digits of the SHA-256 of the profile's content. A profile that was cut or changed after it was written does not read |
+| `space` | The model, its revision and language packs, and the format of the text books are embedded from. Vectors are only compared within one space |
+| `calibration_version` | The rules the scales were measured by. A profile of another version is built again |
+| `reference` | Absent on every install. The evaluation harness names a background it measured against here |
+| `axes` | Each axis: an id, its name, its works with their weight and evidence, where it points, its scale and its strength |
+| `unplaced` | Seed works with a vector that are on no axis |
+| `seeds` | How many seed works were wanted and how many had a vector |
+
+An axis's id is `ax_` and ten hex digits, taken from the work nearest
+the centre of the axis when it first appears. When a profile is built
+again, an axis that continues an axis of the stored profile keeps that
+axis's id, so what a person set for an axis stays with it as their
+library grows ([kept choices](#my-taste) has the rule).
+
+**Where an axis points** is stored: the weighted mean of its works' unit
+vectors when the profile was built. A reader of the profile does not
+compute it again from whatever vectors it has at hand.
+
+#### The scale of an axis
+
+Nearly every book sits within a narrow band of cosines to any centre,
+so a cosine says little by itself. Each axis carries its own scale, and
+a book's fit is where it lands on it.
+
+| End | Value |
+| --- | --- |
+| A fit of 1 | The weighted mean cosine of the axis's own works to the axis, each counted in where the axis points |
+| A fit of 0 | The cosine that 90% of the works on the taste's other axes stay under, and at most 0.20 below a fit of 1. For a taste's only axis, 0.20 below |
+| Narrowest scale | 0.02 |
+
+A work is part of where its axis points, so the upper end is a high bar
+for an axis of few works: with two works each is half of what it is
+measured against, and no other book reaches that. That is intended. A
+few works say little about an interest, and a bar set where a further
+book of their kind would sit (each work measured with itself taken out
+first) made much of the catalog a full fit on small axes and ranked
+worse ([Taste evaluation](taste-evaluation.md)). As an axis gains works
+the two bars meet. The profile records both, and the cosine a further
+book of the kind can be expected to reach (`own_inside`, `own_held_out`
+and `own_expected` in an axis's `calibration`).
+
+A low fit says little similarity was found. It does not say the person
+would dislike the book.
+
+**A scale comes from the taste's own works.** The lower end is set by
+books the person is known to like for another reason: the works on
+their other axes. Nothing else is read, so a scale does not move with
+the stores a person has, the candidates fetched for them or the order
+they came in, and building a profile calls no model. The 0.20 limit
+keeps interests that are far apart from making every book between them
+a part fit.
+
+An earlier version measured against 192 invented book texts that every
+install embedded. Ranking is as good without them
+([Scales without a background](taste-evaluation.md#scales-without-a-background)),
+so installs no longer embed or store them. What changed for a reader:
+
+- Fewer books pass the 0.25 that reads as "similar", and fewer of them
+  are of another kind.
+- The limit is a number in cosines, so it suits some models better than
+  others. It was measured on two.
+- Every group of seed works is an axis. Seed works in no group go to
+  `unplaced` and score nothing on an axis; a profile with no axis gets
+  no similarity points from a model's vectors.
+
+**Strength.** An axis also has a strength, used when ranking: the square
+root of its works' mean weight over that of the taste's heaviest axis.
+An axis of wishes (1.5 each) has strength 1 beside an axis of books that
+are only in the house library (0.25 each), which has 0.41. The radar
+shows the fit without the strength.
+
+A ranking multiplies a fit by the axis's **pull**: half, and half of the
+strength, so 0.5 to 1. The strength alone let three wishes take a whole
+shelf from ten library books; with no strength a wish counted no more
+than a held book ([Taste evaluation](taste-evaluation.md)).
+
+An axis also reports its **support** (how many works are on it) and a
+**confidence**, `n / (n + 2)` for `n` works counted by their weights:
+0.5 for two works, 0.8 for eight. Confidence is told to the reader and
+does not rank: lowering the fit of axes with few works was measured and
+ranked no better.
+
+**Works between two interests.** A work is on one axis, the one it is
+nearest, and counts toward where that axis points only. When it also
+fits another axis at 0.4 or more it is recorded as near that one too
+(`also` on the work), so a reader can show it under both. With few
+works of a kind this is common: a member with three hard science
+fiction novels and five epic fantasies has Dune on the fantasy axis and
+near the science fiction one.
+
+**A taste's own works.** A library work that is on an axis is measured
+against that axis without itself, so its fit says how well it goes with
+the person's other works there.
+The work is recognised by its work id, whichever edition or listing
+it is reached through. Each work on a profile records a stamp of the
+vector it was built with (`built_with`), and its share is taken out of
+the axis only when the vector being measured has that stamp. A caller
+that holds the vector in another form names the stored vector's stamp
+(`fit_known_stamped`): the radar's index keeps every vector at unit
+length, which stamps differently.
+
+A work on an axis that was embedded again since the build has **no fit**
+until the profile is built again (`FitUnavailable::KnownWorkChanged`).
+The axis still points where the earlier vector put it. Held out, the
+new vector would be subtracted from an axis it was never part of;
+measured as a stranger, the work would be compared with an axis its own
+earlier vector is still in, which reads as a closer fit than it has.
+The radar answers `rebuilding` for that work and queues the taste to be
+built again; other works are placed as before. A work the profile left
+unplaced is on no axis and is measured as any book. A profile stored
+before works recorded their stamp cannot tell, and holds the work out.
+
+**Evidence.** Each work on a profile records why it is there: the person
+finished it, rated it three stars or more, listened to some of it, holds
+it on an account of theirs, or wished for it. A work blended in from the
+household while the person has few books of their own is marked
+`household` and nothing else, so it is never presented as the person's
+own.
+
+#### Storage
+
+The profile is not part of the taste cell and is never cut to fit one.
+Each store of a taste writes a whole new, immutable *generation*, and
+`discover_tastes` is only a pointer naming the subject's active one:
+
+| Table | Holds |
+| --- | --- |
+| `discover_tastes` | The pointer: the active generation's id and a `revision` that grows by one with each activation |
+| `discover_taste_generations` | One row per write: the taste cell, the profile when it fits one piece, its piece count otherwise, the builder's input digest, the generation it was staged to replace, when it started and when it was retired |
+| `discover_taste_parts` | The pieces of a profile too wide for one statement or cell (D1, small adapters), under their generation |
+
+A store goes through
+`LibraryStore::publish_discover_taste` in four steps:
+
+1. **Stage.** The generation's row is written, then every piece. Each
+   piece goes in only while its row is live. Readers do not see any of
+   it yet.
+2. **Check the inputs.** The [input revisions](#input-revisions) are
+   read. When they are the ones the builder read before it read its
+   inputs, nothing it read can have changed and nothing is read again.
+   Otherwise the builder is asked for the digest of its inputs as they
+   are now; when that differs from the digest it built from (a patron
+   left a work out, a vector changed), nothing is published and the
+   answer is `InputsChanged`.
+3. **Activate.** One atomic SQL-v1 batch moves the pointer to the new
+   generation, only while the pointer still names the generation the
+   builder started from, the new one is live with all its pieces, and
+   the three decision revisions still read as step 2 read them. That
+   last condition is part of the statement that moves the pointer, so a
+   choice, a rating or a visibility change that lands after step 2 and
+   before the pointer moves keeps the generation from becoming active.
+   Step 2 is then made again, three times at most. The same batch
+   records the revisions on the generation and marks the replaced one
+   retired. A builder that lost to another writer is answered
+   `Superseded`, and its generation is withdrawn.
+4. **Sweep.** Generations of that subject that were retired at least
+   10 minutes ago, or staged at least an hour ago and never activated,
+   are deleted. The active generation is never deleted, whatever its age.
+
+The digest is a SHA-256 over everything a build reads
+(`taste_inputs` in `precompute.rs`):
+
+- the ranking policy version (`RANKING_POLICY_VERSION`: how evidence
+  becomes seed weights), the scale version, the embedding text format and
+  the stored taste format;
+- the subject and whether the taste is their own or the library's;
+- every seed work with its weight and the evidence behind it, so a rating,
+  a finish, a work left out or a work a scope now hides changes it;
+- the stored taste as it would be written, whole: the liked authors,
+  narrators, categories and series with their weights, and the context
+  the shelf titles are made from;
+- the wishes, the titles and identifiers asked of the stores for them,
+  and the linked store accounts;
+- the vector space, and the stamp of each seed work's stored vector, so a
+  work embedded again from changed text changes it;
+- what an axis is named from: each seed work's title, series, genres
+  and description.
+
+The builder computes it from the inputs it captured, in a canonical
+form (object keys in order), and again at step 2 only when a revision
+moved. A build that was withdrawn is made again from a fresh read, up
+to three times in one store; after that the ranking fails and the next
+one builds the taste again.
+
+#### Input revisions
+
+A clock cannot say whether a taste is older than a change, and a digest
+can only be compared by reading everything again. So each kind of input
+has a counter that a write to it moves forward by one, in
+`discover_input_revisions` (and the `library` row of
+`live_topic_revisions`). Nothing here is held in a process: every node
+reads and moves the same rows.
+
+| Revision | Moves with | Checked |
+| --- | --- | --- |
+| The subject's (`user:7`) | A work left out or taken back, the library setting, an axis renamed or weighed, the choices reset or forgotten | In the activating statement, when a feed is stored, and on each read |
+| `*scope` | A patron's visibility rules, a membership or a role change | The same |
+| `*evidence` | A finish (marked by hand or by the player reaching the end), a rating, a tag, a wish, a change to the series, genres or synopsis a store gave for a wish, listening, a store account linked or unlinked | The same |
+| `library` | Holdings, editions and scans (the live topic) | By readers of the taste |
+| `*catalog` | A work vector stored or made again, an edition's metadata filled in | By readers of the taste |
+
+A builder reads the five before it reads anything else, so whatever it
+then reads is at least that new. The generation records the five it was
+activated at (`input_fence`), and a ranking takes a stored taste as
+fresh only when they are the five as they are now.
+
+The first three are **decisions**: someone said something, and no taste
+or feed from before it may be published after it. They are checked in
+the statement that publishes. The last two are the **catalog**: a scan
+or an embedding pass moves them many times a second, and a build that
+had to outrun them would never publish. They are compared by readers
+instead: a taste activated before the catalog moved is built again by
+the next ranking, and its digest is compared again at step 2.
+
+> [!NOTE]
+> A write made as one batch moves its revision in that batch: taste
+> choices, a person's state on a book, a finish the player reports, a
+> store account's sign-in and a patron scope. A write that is a single
+> statement on the store connection or a named operation (a listening
+> batch, a wish and its store details, an account link, a role change,
+> a work vector, a metadata fill) moves it right after it commits. A build between the
+> two can publish a taste from before the write; the revision then marks
+> it as such and the next ranking builds it again. A scan's own writes
+> move the `library` revision when its job ends.
+
+An authorization change fails closed at each step: a build that began
+before a scope changed cannot activate, a ranking that began before it
+cannot store its feed, and a feed or profile stored before it is not
+shown ([what a taste may show](#what-a-taste-may-show)).
+
+A reader takes the pointer, then the generation it names, and takes the
+profile only when every piece is there. A retired generation stays
+readable for the 10-minute grace, so a reader part way through it when
+a writer wins still reads it whole; if a reader is slower than that and
+the generation is gone, it starts over once on the pointer as it is then.
+
+A rebuild that stops part way, at any step, changes nothing a reader
+sees: the previous generation stays active and whole, and the partial
+one is swept once it is an hour old. A writer that wakes after its
+staged generation was swept cannot activate it, because activation
+needs the row to be live.
+
+Each activation and sweep locks the pointer row first and then the
+generation rows, each in a statement of its own before the statements
+that decide. On an engine that reads each statement as of its start
+(PostgreSQL at `READ COMMITTED`), the deciding statements therefore see
+a concurrent writer's or sweep's outcome.
+
+> [!NOTE]
+> The grace and the abandon age are measured on each node's clock. They
+> are minutes and an hour so that ordinary clock skew between nodes
+> cannot make a sweep delete a generation still in use.
+
+#### When a profile is built again
+
+A ranking stores the taste again, with a new profile, when the stored
+one:
+
+- is missing, does not read whole, or is of another format;
+- belongs to another space than the ranking reads, or was measured by
+  another calibration version;
+- was built while fewer than half of the seed works had a vector (a
+  fresh library whose first taste is stored before it is embedded).
+
+A book whose vector is of another space or length than the profile has
+no fit. That is reported as such and never as a fit of 0: the radar
+answers `rebuilding`, a search keeps the stores' order, and a ranking
+builds the profile again before it scores.
+
+Building a taste reads every held work with its credits, series and
+editions. Those lookups bind as many ids per statement as the database
+allows, up to 900 (90 on a database with D1's bind cap), so a library of
+20,000 works is read in tens of statements per table rather than
+hundreds.
+
+The household's titles are the same for every subject, so one read of
+them is kept in the daemon for two minutes and shared by the jobs that
+follow: the fetch, its check when an input moved, the ranking, the
+wishlist ranking, and the same jobs of other subjects. The kept titles
+are used only while the `library` live topic and the catalog counter
+read as they did when the titles were read, the two revisions a taste's
+[input fence](#input-revisions) takes for what the titles are made of.
+A write that moves either one makes the next build read the library
+again, and a taste built just before such a write is built again as any
+stored taste is.
+
+> [!NOTE]
+> The wish weight, the group counts and the naming thresholds are first
+> settings. The scale's two ends and the best-axis score were chosen by
+> the [taste evaluation](taste-evaluation.md), on one model and one
+> library's books.
 
 ### Searching by meaning
 
@@ -553,6 +1166,10 @@ durable copy:
 
 - The matrix is built on the first question, from one keyset read of the
   space's work vectors.
+- The read runs in a task of its own, so a request that stops waiting
+  does not throw it away, and the node reads the matrix when it starts
+  with a model and after each `discover_embed` job: on a large library
+  the first read takes longer than a request may wait.
 - At most every 5 seconds a question compares the space's row count and
   newest write with what the matrix was built from, and rebuilds it when
   they differ. The node that ran `discover_embed` looks at once.
@@ -601,6 +1218,281 @@ node that answers. It lists only held works inside the caller's
 [patron scope](../guide/sharing.md#limit-what-a-patron-sees), and a work outside the scope
 answers `404` as its own page does.
 
+#### What a taste may show
+
+A profile is a summary of its works. Its axes, their names (a series, a
+phrase, a genre, a title), strengths, counts, confidence and every fit
+read against it come from all of its works together, so a work cannot
+be taken out of what a profile shows after it was built. The contract
+for a patron with a [patron scope](../guide/sharing.md#limit-what-a-patron-sees):
+
+1. **Built from what they may see.** A patron's profile is built only
+   from works their scope shows and from their own wishes
+   ([what a patron may not see is no seed](#taste-axes)). Another
+   patron's wishes never enter it; only the operator's taste, which is
+   the library's, takes everyone's.
+2. **Shown only while that holds.** The radar, My Taste and a search
+   ordered by taste show a patron's profile only when every work in
+   it, on an axis or unplaced, is one their scope shows now, or a wish
+   of their own for a book nobody holds (`shows_only_visible` in
+   `crates/bookclerkd/src/taste_radar.rs`). Otherwise they show no
+   taste at all, with `state` `rebuilding` (a search is ordered without
+   it), and queue the patron's taste to be built again. The check reads
+   the scope and the library's page index on every request, before any
+   kept profile is used, so a scope narrowed, or a work retagged so the
+   scope hides it, takes effect at once, without waiting for the
+   rebuild.
+3. **One patron's taste is theirs.** Each reader reads their own
+   subject's profile and choices; the profiles kept in memory are kept
+   by subject, so one patron never sees another's axes, names or
+   choices.
+4. **Titles as well.** On a profile that passes, a work the scope hides
+   is still never named.
+5. **A wish is judged like a book once the library holds it.** A wish
+   for a book nobody holds has no row a scope could show or hide, and
+   the patron wrote it, so it is theirs to see. A wished work the
+   library holds is judged by the scope like any other: hidden, it
+   hides a profile built before the rule, and the taste built again
+   leaves it out (`hidden_members`).
+6. **The caller is who they are.** A caller whose preferences key names
+   no Discover subject is refused (`403`), never read as the operator,
+   whose taste and shelves are the whole library's.
+
+A scope that cannot be read shows no taste. The operator has no scope
+and sees the library's taste whole. A person removed from the library
+has their feed, candidates, taste pointer, every generation and their
+choices deleted together (`forget_discover_subject`), and that moves
+their revision, so a build or ranking of theirs still running stores
+nothing.
+
+### The taste radar
+
+A book's dialog shows how well the book fits each part of the viewer's
+taste, as a radar: `POST /api/discover/taste/radar`
+(`crates/bookclerkd/src/taste_radar.rs`).
+
+**Axes.** The axes are those of the viewer's stored
+[taste profile](#the-taste-profile): the same ones their shelves are
+ranked against, so the chart explains the shelves. They are the
+viewer's books and open wishes grouped by meaning, one to six of them,
+the one that weighs most first. The web app draws three or more as a
+radar and one or two as a row each.
+
+**Score.** A book's score on an axis is its fit on
+[the axis's scale](#the-scale-of-an-axis), before the axis's strength.
+It is read from the profile, so it is the fit a ranking gives the same
+book for the same `profile_revision`, which the answer carries.
+
+**Contribution.** What an axis adds to the book's place on the
+viewer's shelves is `contribution`: the score times the axis's pull
+(half, and half of its strength) times `importance_factor`, the factor
+for what the viewer asked of the axis on [My Taste](#my-taste) (0.5,
+1 or 1.5). A ranking takes the largest; `ranked_by` names that axis,
+which need not be the axis of the largest score. The score itself is
+never weighed.
+
+**Strength.** Each axis also carries its strength in the viewer's
+taste. It is a property of the taste, not of the book, and the web app
+draws it as a dashed outline beside the book's filled shape. A book
+need not reach it to be a good match, and the gap between the two is
+not a measure of anything: the chart does not draw it as a score.
+
+**Confidence.** Each axis also carries its confidence,
+`ProfileAxis::confidence()`: `n / (n + 2)` for its works counted by
+weight, so two equal works give 0.5 and eight give 0.8. It tells the
+reader how settled an interest is and changes no score. `books` is
+`ProfileAxis::support()`, the number of works behind the axis.
+
+**Reading it.** A score says how alike the book is to the works of one
+part of the viewer's taste, on that part's own scale. It is a relative
+affinity: not a chance that they would enjoy the book, and not
+comparable between two people. The web app says it in words ("very
+close to", "close to", "some overlap with", "little overlap with") and
+shows no number. A book close to two parts scores on each by itself;
+nothing is added up. A taste of one or two parts is drawn as a row
+each, and one with no axis in the model's space shows no radar. When
+the book has little overlap with every part the chart is nearly empty,
+and a line under it says that this is how alike the book is to their
+books and wishes, not a guess at whether they would enjoy it.
+
+**Drawing.** A fit of 0 is drawn at the centre; nothing is drawn out
+to make the shape visible. Each axis answers a pointer, focus or tap
+over its whole wedge, out to the chart's edge, so an axis at the centre
+is as easy to reach as one at the rim.
+
+**Names.** An axis the viewer renamed on their [My Taste](#my-taste)
+page carries their name.
+
+**The book.** A library work is sent as `work_id` and read from the
+node's index of work vectors; a work outside the caller's
+[patron scope](../guide/sharing.md#limit-what-a-patron-sees) answers
+`404`. When `work_id` is sent, the work's own vector is measured and
+whatever else the request says of the book is not read, so one work has
+one fit however it was reached; a card that carries a work id sends it.
+A work that is one of the taste's own is measured against its
+axis without itself, and one embedded again since the profile was built
+answers `rebuilding`
+([a taste's own works](#the-taste-profile)). A store title is sent as its title, authors,
+series, genres and description (at most 16 KiB together). Its text is
+the one a candidate is embedded from (authors and series only when it
+has neither genres nor a description), and the vector is looked for in
+this order:
+
+1. The vectors kept in memory beside the
+   [store search](#ordering-a-page-with-its-meaning) vectors.
+2. The vector a ranking stored for the same text, so a title on a shelf
+   is measured from the vector it was ranked with, on a node with no
+   model too.
+3. The node's model, within 15 seconds, when its space is the
+   profile's. That vector is kept in memory only.
+
+**Examples.** Each axis names up to three of its works, books or wishes,
+nearest the book first, how many works make the axis, and whose they
+are (`provenance`: `own`, `library` or `mixed`). Each example carries
+its evidence. The book is never its own example.
+
+**What a caller may see.** The radar holds to
+[what a taste may show](#what-a-taste-may-show): a profile with a work
+the caller may not see is not shown, and the answer is `rebuilding`.
+On a profile that passes, a work the scope hides (only ever a wish of
+the caller's own) is still not named as an example, and an axis named
+after one ("Like *title*") is shown as "From the library's shelves".
+
+Profiles are kept in memory with their works' titles, by viewer,
+weighing, profile revision and index (32 entries), until the viewer's
+taste is stored again or the index is rebuilt. The radar keeps the
+profile as stored; a search keeps it weighed by the viewer's choices
+(`SemanticProfile::weighing_choices`), so its order follows what they
+asked of each axis as their shelves do. The radar writes nothing to the database.
+
+| `state` | Meaning |
+| --- | --- |
+| `ready` | `axes` places the book |
+| `no_taste` | No stored taste yet, the stored taste names no seed work (an empty library), or the viewer's books and wishes make no axis |
+| `no_model` | No model serves the library (for a store title never embedded: none on this node) |
+| `embedding` | The library, or this work, is not embedded with the model yet |
+| `rebuilding` | A taste is stored, but its profile cannot place this book: it is of another model or is being built. The next ranking replaces it |
+
+### My Taste
+
+A patron's **My taste** page (`/taste`) shows the axes of their stored
+[taste profile](#the-taste-profile) and lets them correct it
+(`crates/bookclerkd/src/my_taste.rs`). What they say is kept apart from
+the derived profile, so a rebuild never loses it
+(`crates/bookclerk-library/src/store/taste_choices.rs`).
+
+The page shows a profile built in the node's model's space even while
+works added since (a candidate fetch's store listings) wait for their
+vectors: the profile is as true as it was. The radar, which must place
+one book among the library's vectors, answers `embedding` meanwhile.
+
+The tables:
+
+| Table | Holds | Applied |
+| --- | --- | --- |
+| `discover_taste_axis_choices` | A name and an importance for an axis, by its stable id | When the profile is read |
+| `discover_taste_exclusions` | Works left out of the taste | When the profile is built |
+| `discover_taste_settings` | Whether the library's shelves may stand in (`library_prior`), and when a build choice last changed (`changed_at`) | When the profile is built |
+
+**Routes.** Each answers the page as it stands after the change.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/discover/taste` | The axes with up to 24 of their works each, heaviest first; each axis's strength, importance (and the `importance_factor` a ranking applies), `pull` (what a ranking multiplies a book's fit by, importance included) and name; the works left out; the library setting |
+| `PATCH /api/discover/taste/axes/{axis_id}` | Renames an axis (`name`, at most 60 characters; `null` gives back the profile's) or sets its `importance` (`less`, `usual`, `more`). The axis must be on the caller's current profile |
+| `PUT /api/discover/taste/exclusions/{work_id}` | Leaves out a work on the caller's current profile that they may see |
+| `DELETE /api/discover/taste/exclusions/{work_id}` | Takes a work back |
+| `PATCH /api/discover/taste` | Sets `library_prior` (`on`, `off`) |
+| `DELETE /api/discover/taste/choices` | Forgets every choice |
+
+**Names** are applied by axis id wherever the profile is shown (this
+page and the [radar](#the-taste-radar)), never written to the profile.
+
+**Importance** multiplies how much an axis counts when shelves are
+ranked: 0.5 for `less`, 1 for `usual`, 1.5 for `more`
+(`TasteImportance::factor`). It is applied when the profile is read, so
+it needs no rebuild. These are first settings, not measured.
+
+**Building again.** Leaving a work out, taking it back, changing the
+library setting, or a reset that undoes either, records `changed_at`
+and queues the caller's `discover_candidates` fetch 5 seconds later, so
+several changes fold into one. That fetch stores the taste again. The
+page reports `up_to_date: false` while `changed_at` is newer than the
+stored taste, and a ranking that finds the stored taste older than
+`changed_at` builds it again before it ranks.
+
+**What the builder does with them** (`load_subject_taste` and
+`ranking_taste` in `crates/bookclerk-discover/src/precompute.rs`):
+
+- A work left out is no seed: it is taken from the books, the listening
+  and the wishes the taste is made from, so it is on no axis and seeds no
+  store query. It still counts as held, so it is not offered as a book to
+  buy.
+- With `library_prior` `off` the library's books are not blended in.
+  A patron with nothing of their own then has an empty taste of their
+  own, and their shelves come from the starter genres until they have
+  books or wishes. This holds for every patron, with or without a linked
+  identity. The operator's taste is the library's, so the setting does
+  not apply to them.
+- Importance is put on the profile's axes when a ranking reads it
+  (`SemanticProfile::weighing_choices`). Each axis takes its own factor
+  (0.5, 1 or 1.5, kept within 0.25 and 2 whatever is stored), which
+  multiplies the pull the evidence gave it: a choice for one axis changes
+  that axis alone, and a patron with one axis can still make it count for
+  more or less beside authors, series and the rest of a ranking. A score
+  for similarity can then pass 1. The stored profile and its revision do
+  not change.
+- The axis a book **ranks by** is the one its score comes from (fit times
+  pull, `BookFit::best_axis`). The similar shelf shares its row by that
+  axis. It is not always the axis of the largest raw fit
+  (`BookFit::closest_axis`), which is what the radar draws: the radar
+  shows the profile's own fits, without a patron's importance.
+
+**The library's share declines and is bounded.** While fewer than five
+things are known of a patron (their books and listens, the works they
+wish for, and the books they rated, low ratings included), the library's
+other books blend in. They count 0.5 of an own book beside one such
+thing and less with each further one (0.375, 0.25, 0.125), then not at
+all (`household_blend_weight`). All of them together never weigh more
+than eight books that are only held would (`HOUSEHOLD_PRIOR_MASS`, 4
+points, shrinking in the same steps), so in a library of hundreds each
+counts for very little (`household_book_weight`). The bound is on what
+the books weigh as seeds, their listening included, not on how many
+there are: a book the household finished and rated weighs eleven times
+one that is only held, and a count alone let sixty such books weigh 22
+points beside a patron's three wishes at 1.5 each. These are first
+settings, not measured.
+
+> [!NOTE]
+> The bound is on weight. The library's books still take part in the
+> grouping of a patron's works into axes while they blend in, so a large
+> library can still decide which axes a patron with two books has.
+
+**Kept choices.** A choice belongs to an axis id. An id is born from the
+work at the middle of a new axis and is carried from then on
+(`SemanticProfile::continuing`): a rebuilt axis keeps the id of the
+earlier axis it continues, which is one made of mostly the same works
+(at least half of the works of either are in both, each counted once
+whatever it weighs), or one it grew out of or shrank from (most of the
+smaller is inside the larger, two works at least, and the two point the
+same way, cosine 0.9). So an id stays when every weight changes, when
+the axis gains works, and when its middle work leaves or is left out.
+Of all pairings of new axes with earlier ones the most alike in all is
+taken, and an id is given once. Two axes that merge keep the id of the
+one more like the result; an axis that splits leaves its id with the
+part more like it and the other part is new. A choice for an axis that
+is gone is kept and applies again if an axis with that id returns (the
+same middle work). A profile of another model is compared by works
+alone.
+
+**What a caller may see.** As on the radar, the page holds to
+[what a taste may show](#what-a-taste-may-show): a profile with a work
+the caller may not see is not shown (`state` `rebuilding`, no axes), and
+a rebuild is queued. On a profile that passes, a hidden work (only ever
+a wish of their own) is not listed or named. A hidden work cannot be left out, so the route cannot be used
+to learn whether one is on the profile. A left-out work that is now
+hidden is listed as "A book you can no longer see".
+
 ### OSV / `paste`
 
 `lofty`, the tag library `bookclerk-media` uses, pulls crates.io `paste`
@@ -645,7 +1537,19 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    up by the seed's ASIN; a seed with no ASIN or no genres gets none.
    Narrators also record children's books, so the narrator of *The Silent
    Patient* brought *Panda Panic*.
-3. Overlap with liked authors
+3. Liked **authors and narrators**. A candidate gets points for the
+   strongest of its liked authors only, rising with that author's weight
+   and saturating at 3 (narrators at 2): `most × (1 − e^(−weight / 3))`
+   (`liked_person_points` in `bookclerk-discover`). A second liked
+   author on the same book adds a reason but no points, and an author the
+   person has read many books of cannot push every other book off the
+   shelf. With a taste profile, the points also follow the candidate's
+   fit to the taste's axes: none at a fit of 0.25 or less, rising evenly
+   to all at 1 (a book as close as an axis's own; `liked_person_share`).
+   A liked author's book of another kind still names the author as a
+   reason but no longer outranks better fits by others. Without axes, or
+   for a candidate with no vector, the points are given in full. Series
+   completion keeps its own points.
 4. **Genres** the person likes, read from the candidate's own genres
    (`genre_match` in `bookclerk-discover`). The genres of the seed the
    store was asked about count only for a candidate whose store gave none,
@@ -962,8 +1866,16 @@ meaning (`crates/bookclerkd/src/search_rerank.rs`):
    seen before at about 0.7 s on one core with the default model
    ([Embedding benchmarks](embedding-benchmarks.md)).
 3. Each result has two places: its place in the stores' order and its place
-   by closeness to the query. The page is ordered by the sum of the two,
-   and the stores' order decides between equals. A result must do well in
+   by closeness to the query. The page is ordered by the sum of the two.
+   Between results with the same sum, the one that fits the searcher's
+   [taste profile](#the-taste-profile) better comes first, and the
+   stores' order decides between the rest. The taste never passes a better
+   match of the query. A result's fit is the one its shelf card and its
+   radar show: it is read from the vector stored or kept for the text a
+   candidate is embedded from (see [Vector spaces](#vector-spaces)), with
+   each axis's strength. The model is not asked for it. A
+   result with no such vector, or a profile of another space, has no
+   known fit and keeps the stores' order. A result must do well in
    both to lead, so an exact title match the stores put first stays near
    the top. The equal weights are a first setting, not yet measured on real
    searches.
@@ -1011,8 +1923,8 @@ still resolve by ASIN (e.g. English *A Game of Thrones* `B002UZZ93G`).
 | Surface | Commands / routes |
 | --- | --- |
 | CLI | `bookclerk discover recommend` (prints shelves), `embed`, `sync-listening`, `wishlist …` |
-| Daemon | `GET /api/discover/recommendations` (stored feed), `GET /api/discover/status`, `POST /api/discover/refresh`, `GET /api/discover/search?q=` (paged multi-store catalog browse + typeahead), `POST /api/discover/purchase-hints` (+ `/batch`), `GET`/`POST` `/api/wishlist`, `DELETE /api/wishlist/{uuid}`, `GET /api/request-queue`, `GET`/`PATCH /api/preferences` |
-| GUI | **Discover** — personalized shelves + catalog search (filter rail, sort + direction, language, Hide Virtual Voice); **Wishlist** — personal list with global queue sidebar |
+| Daemon | `GET /api/discover/recommendations` (stored feed), `GET /api/discover/status`, `POST /api/discover/refresh`, `GET /api/discover/search?q=` (paged multi-store catalog browse + typeahead), `POST /api/discover/taste/radar` (one book on the viewer's taste radar), `GET`/`PATCH /api/discover/taste` and the [My Taste](#my-taste) routes, `POST /api/discover/purchase-hints` (+ `/batch`), `GET`/`POST` `/api/wishlist`, `DELETE /api/wishlist/{uuid}`, `GET /api/request-queue`, `GET`/`PATCH /api/preferences` |
+| GUI | **Discover** — personalized shelves + catalog search (filter rail, sort + direction, language, Hide Virtual Voice); **My taste** (`/taste`) — the viewer's taste and their choices for it; **Wishlist** — personal list with global queue sidebar |
 
 A patron's scope ([ADR](../adr/patron-scopes.md)) filters the feed and
 catalog search on each answer, after the stored feed is read or the
@@ -1047,7 +1959,7 @@ queue order; Discover personalizes the feed (including wishlist items).
 | If you like {Author} | `because` | Related/similar titles **not** by that author |
 | Narrated by {Narrator} | `narrator` | Liked-narrator overlap |
 | Because you like {Genre} | `genre` | Category/subject overlap from finished titles |
-| Similar to books you finish | `similar_taste` | Embedding similarity |
+| Similar to your books and wishes | `similar_taste` | Titles that fit the taste by meaning, in order of that fit alone (a liked author or narrator does not move a title up this shelf), at most two by one author. One taste axis takes at most half of the row while titles of another axis fit at least 85% as well |
 | Popular in {Genre} | `starter_genre` (`starter_genre:fantasy`, …; a label in a non-Latin script also carries eight hex digits of its hash, so two such genres never share an id) | Genre browse: the genres the taste leans to, and the starter genres while it is thin |
 | Chirp deals right now | `chirp_deals` | Chirp top + free deals |
 | Picked for you on {Store} | `from_store` (`from_audible`, …) | Titles no personal shelf took, ranked by taste, under the store where they cost the person least |
