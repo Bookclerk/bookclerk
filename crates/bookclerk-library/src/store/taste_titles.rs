@@ -3,8 +3,8 @@
 //! rather than from per-account title rows.
 //!
 //! A work held through several accounts, stores or editions is one title.
-//! Its bibliographic fields come from the work (credits, series, subjects,
-//! description) and from one representative edition and listing; a
+//! Its bibliographic fields come from the work (credits, series, subjects)
+//! and from one representative edition and listing; a
 //! person's finished flag, ratings and tags come from `user_title_state`
 //! and are applied afterwards ([`apply_user_states`]), so one household
 //! read serves every subject.
@@ -41,8 +41,10 @@ const TASTE_TITLES_KEPT: Duration = Duration::from_secs(120);
 /// they were read at.
 #[derive(Debug)]
 struct KeptTitles {
-    /// The `library` live topic and the catalog counter, read before the
-    /// titles were.
+    /// What the input fence read of the held works
+    /// ([`super::taste_inputs::TasteInputFence::library`]) and, for
+    /// titles read from the model, the catalog counter (else 0), read
+    /// before the titles were.
     at: (i64, i64),
     /// When the titles were kept.
     kept: Instant,
@@ -56,11 +58,12 @@ struct KeptTitles {
 /// A taste is built from every held work, and a pass over one subject
 /// builds or verifies it several times (the fetch, its verification when
 /// an input moved, the ranking, the wishlist ranking), as does every other
-/// subject's pass. The titles are the same for all of them while the
-/// `library` topic and the catalog counter stand still, which is the rule
+/// subject's pass. The titles are the same for all of them while the held
+/// works' counter stands still (or, while the taste rows have no finished
+/// build, the `library` topic and the catalog counter), which is the rule
 /// a stored taste's freshness already follows, so they are read once and
-/// kept for [`TASTE_TITLES_KEPT`]. A write that moves either revision
-/// makes the next read go to the library.
+/// kept for [`TASTE_TITLES_KEPT`]. A write that moves the revision makes
+/// the next read go to the database.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TasteTitlesCache(Arc<Mutex<Option<KeptTitles>>>);
 
@@ -153,41 +156,70 @@ impl LibraryStore {
     /// of its editions. [`TasteTitle::holders`] lists the accounts that
     /// hold it (a branch-held work has none).
     ///
+    /// The titles are read from the rows the page index refresh keeps per
+    /// work (`store::taste_rows`), so the read costs a narrow table, not
+    /// every held work's model; while those rows have no finished build
+    /// they are read from the model. Either way one read is shared for a
+    /// short while by everything that asks at the same revisions.
+    ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
     pub async fn taste_titles(&self) -> Result<Vec<TasteTitle>> {
-        // Read before the library is, so what is kept under these
-        // revisions is at least as new as they are.
-        let at = self.taste_titles_revisions().await?;
+        // Read before the titles are, so what is kept under these
+        // revisions is at least as new as they are. No subject: the
+        // titles are the household's, the same for all.
+        let fence = self.taste_input_fence_of("").await?;
+        let built = fence.held_rows_built();
+        // The stored rows change only with the held counter. The model
+        // also changes with a metadata fill, which the catalog counter
+        // counts.
+        let at = (fence.library, if built { 0 } else { fence.catalog });
         if let Some(titles) = self.taste_titles_cache.get(at) {
             return Ok(titles.as_ref().clone());
         }
-        let titles = Arc::new(self.read_taste_titles().await?);
+        let titles = Arc::new(if built {
+            self.stored_taste_titles().await?
+        } else {
+            self.read_taste_titles().await?
+        });
         self.taste_titles_cache.put(at, Arc::clone(&titles));
         Ok(Arc::unwrap_or_clone(titles))
     }
 
-    /// The revisions the household's taste titles are kept under: the
-    /// `library` live topic (holdings, editions and scans) and the catalog
-    /// counter (metadata fills), the two a taste's input fence reads for
-    /// what the titles are made of.
+    /// [`Self::taste_titles`] from the stored rows (`taste_work_rows`).
     ///
-    /// # Errors
-    ///
-    /// Returns the database error.
-    async fn taste_titles_revisions(&self) -> Result<(i64, i64)> {
-        // No subject: the titles are the household's, the same for all.
-        let fence = self.taste_input_fence_of("").await?;
-        Ok((fence.library, fence.catalog))
-    }
-
-    /// [`Self::taste_titles`], read from the library.
+    /// A row that does not match its checksum, lacks a piece or does not
+    /// parse makes this read go to the library's model instead, and the
+    /// works with such rows are refreshed so the next read finds them
+    /// right.
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
-    async fn read_taste_titles(&self) -> Result<Vec<TasteTitle>> {
+    async fn stored_taste_titles(&self) -> Result<Vec<TasteTitle>> {
+        let rows = self.read_taste_rows().await?;
+        if rows.wrong.is_empty() {
+            return Ok(rows.titles);
+        }
+        tracing::warn!(
+            works = rows.wrong.len(),
+            "taste rows did not match their checksums; reading the library instead"
+        );
+        let titles = self.read_taste_titles().await?;
+        if let Err(err) = self.rewrite_taste_work_rows(&rows.wrong).await {
+            tracing::warn!(error = %err, "could not refresh the mismatched taste rows");
+        }
+        Ok(titles)
+    }
+
+    /// [`Self::taste_titles`], read from the library: every holding, then
+    /// the works they hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub(crate) async fn read_taste_titles(&self) -> Result<Vec<TasteTitle>> {
         let held = self.held_listing_rows().await?;
         if held.is_empty() {
             return Ok(Vec::new());
@@ -198,6 +230,99 @@ impl LibraryStore {
                 .filter(store_listings::Column::Id.is_in(part.iter().cloned()))
         })
         .await?;
+        self.assemble_taste_titles(held, listings).await
+    }
+
+    /// The [`TasteTitle`]s of the works among `work_ids` the library
+    /// holds, in work id order, with no person's state applied: what
+    /// [`Self::taste_titles`] holds for those works, read for them alone.
+    ///
+    /// The cost follows the works asked about, not the library: their
+    /// expressions, editions, listings and holdings are read by key.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_ids` - Works to read; one the library does not hold, or
+    ///   does not know, has no title.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub(crate) async fn taste_titles_of(&self, work_ids: &[String]) -> Result<Vec<TasteTitle>> {
+        let ids: Vec<String> = work_ids
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let expression_ids: Vec<String> =
+            find_chunked_paged(self, &ids, &[expressions::Column::Id], |part| {
+                expressions::Entity::find()
+                    .filter(expressions::Column::WorkId.is_in(part.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        let edition_ids: Vec<String> =
+            find_chunked_paged(self, &expression_ids, &[editions::Column::Id], |part| {
+                editions::Entity::find()
+                    .filter(editions::Column::ExpressionId.is_in(part.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        let mut listings =
+            find_chunked_paged(self, &edition_ids, &[store_listings::Column::Id], |part| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::EditionId.is_in(part.iter().cloned()))
+            })
+            .await?;
+        let listing_ids: Vec<String> = listings.iter().map(|l| l.id.clone()).collect();
+        let mut held: BTreeMap<String, Vec<HoldingRow>> = BTreeMap::new();
+        for row in find_chunked_paged(self, &listing_ids, &[holdings::Column::Id], |part| {
+            // Without `share_title`, which may be wider than one cell.
+            super::holdings::find_holdings()
+                .filter(holdings::Column::ListingId.is_in(part.iter().cloned()))
+        })
+        .await?
+        {
+            held.entry(row.listing_id.clone())
+                .or_default()
+                .push(HoldingRow {
+                    id: row.id,
+                    listing_id: row.listing_id,
+                    plugin_key: row.plugin_key,
+                    account_id: row.account_id,
+                    purchased_at: row.purchased_at,
+                });
+        }
+        listings.retain(|listing| held.contains_key(&listing.id));
+        self.assemble_taste_titles(held, listings).await
+    }
+
+    /// Builds the titles of the works `listings` belong to.
+    ///
+    /// # Arguments
+    ///
+    /// * `held` - Each held listing id with the holdings that hold it.
+    /// * `listings` - The rows of those listings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn assemble_taste_titles(
+        &self,
+        held: BTreeMap<String, Vec<HoldingRow>>,
+        listings: Vec<store_listings::Model>,
+    ) -> Result<Vec<TasteTitle>> {
+        if listings.is_empty() {
+            return Ok(Vec::new());
+        }
         let edition_ids: Vec<String> = listings
             .iter()
             .map(|l| l.edition_id.clone())
@@ -323,7 +448,6 @@ impl LibraryStore {
                     .clone()
                     .or_else(|| work.categories.clone()),
                 subjects: work.subjects.clone(),
-                description: work.description.clone(),
                 language: place.language.clone(),
                 cover_url: place
                     .edition

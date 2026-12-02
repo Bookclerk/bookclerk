@@ -7,7 +7,7 @@
 //! opens an interactive transaction passes the test and fails in production.
 //! Wrapping the engine proxy in a [`BeginGate`] closes that gap.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -41,6 +41,41 @@ struct GateState {
     /// The result limits plain reads are held to, once set: rows, encoded
     /// result bytes and cell bytes ([`ReadCaps`]).
     read_caps: Mutex<Option<ReadCaps>>,
+    /// Plain reads from the code under test so far.
+    reads: AtomicU64,
+    /// Rows those reads returned.
+    read_rows: AtomicU64,
+    /// Encoded JSON bytes of those rows.
+    read_bytes: AtomicU64,
+}
+
+/// What the plain reads through a [`BeginGate`] have cost so far: the
+/// reads the code under test made outside an atomic batch, not a test's
+/// own look at the tables ([`with_uncapped_reads`]).
+///
+/// A test takes one before and one after the code it measures and holds
+/// the difference to a budget, so a change that reads more of the library
+/// fails there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReadTally {
+    /// Read statements sent.
+    pub statements: u64,
+    /// Rows returned.
+    pub rows: u64,
+    /// Encoded JSON bytes of the rows returned.
+    pub bytes: u64,
+}
+
+impl ReadTally {
+    /// What was read between `earlier` and this tally.
+    #[must_use]
+    pub fn since(&self, earlier: &Self) -> Self {
+        Self {
+            statements: self.statements.saturating_sub(earlier.statements),
+            rows: self.rows.saturating_sub(earlier.rows),
+            bytes: self.bytes.saturating_sub(earlier.bytes),
+        }
+    }
 }
 
 /// The result limits a database plugin holds a host's plain proxy read to.
@@ -131,6 +166,16 @@ impl BeginGateHandle {
     #[must_use]
     pub fn refused(&self) -> u32 {
         self.0.refused.load(Ordering::SeqCst)
+    }
+
+    /// What the code under test's plain reads have cost so far.
+    #[must_use]
+    pub fn read_tally(&self) -> ReadTally {
+        ReadTally {
+            statements: self.0.reads.load(Ordering::SeqCst),
+            rows: self.0.read_rows.load(Ordering::SeqCst),
+            bytes: self.0.read_bytes.load(Ordering::SeqCst),
+        }
     }
 
     /// Holds every plain read outside an atomic batch to `caps` (`None`
@@ -228,10 +273,24 @@ impl ProxyDatabaseTrait for BeginGate {
             .read_caps
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(caps) = caps {
-            if BATCH_IN_PROGRESS.try_with(|()| ()).is_err()
-                && READS_UNCAPPED.try_with(|()| ()).is_err()
-            {
+        let own = BATCH_IN_PROGRESS.try_with(|()| ()).is_err()
+            && READS_UNCAPPED.try_with(|()| ()).is_err();
+        if own {
+            // Counted whether or not the reply is then refused: the
+            // statement was sent either way.
+            let bytes: usize = rows
+                .iter()
+                .map(|row| crate::encoded_proxy_row_len(&row.values))
+                .sum();
+            self.state.reads.fetch_add(1, Ordering::SeqCst);
+            self.state.read_rows.fetch_add(
+                u64::try_from(rows.len()).unwrap_or(u64::MAX),
+                Ordering::SeqCst,
+            );
+            self.state
+                .read_bytes
+                .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::SeqCst);
+            if let Some(caps) = caps {
                 caps.check(&rows)?;
             }
         }

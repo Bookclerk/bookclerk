@@ -1,0 +1,416 @@
+//! Taste row tests against a store under the kit, each under every
+//! database profile.
+
+use sea_orm::EntityTrait;
+
+use super::TASTE_ROWS_LAYOUT_KEY;
+use crate::control_plane::batch;
+use crate::control_plane::LiveTopic;
+use crate::entities::{taste_work_row_parts, taste_work_rows};
+use crate::store::holdings::HoldingSelection;
+use crate::store::{LibraryStore, NewBook};
+use crate::test_support::{uncapped, Profile};
+
+/// A store under the kit with `profile`'s capability advertisement,
+/// holding the two test accounts.
+async fn store_under(profile: Profile) -> LibraryStore {
+    let store = crate::test_support::sqlite::memory(profile)
+        .await
+        .into_store();
+    for account in ["acct-1", "acct-2"] {
+        store
+            .upsert_account("audible", account, "us", None, true, "audible")
+            .await
+            .unwrap();
+    }
+    store
+}
+
+/// Scans `book` and returns its work id.
+async fn scan(store: &LibraryStore, book: &NewBook) -> String {
+    let saved = store.upsert_book(book).await.unwrap();
+    store
+        .work_of_holding(&saved.holding_id)
+        .await
+        .unwrap()
+        .expect("a scanned title has a work")
+}
+
+/// A book of `account` with an author and a genre.
+fn book(asin: &str, account: &str, title: &str) -> NewBook {
+    let mut book = NewBook::minimal(asin, account, "us", title);
+    book.authors = Some("Ann Author".into());
+    book.categories = Some("Science Fiction".into());
+    book
+}
+
+/// The `*held` counter as it stands.
+async fn held(store: &LibraryStore) -> i64 {
+    let reply = store
+        .execute_host_batch(batch::request(
+            "test-held-counter",
+            vec![batch::query(
+                "SELECT revision FROM discover_input_revisions WHERE fence_key = ?",
+                vec![batch::text("*held")],
+                1,
+            )],
+        ))
+        .await
+        .unwrap();
+    match reply.statements[0]
+        .rows
+        .first()
+        .and_then(|r| r.values.first())
+    {
+        Some(bookclerk_plugin_abi::DbValue::Int64(revision)) => *revision,
+        _ => 0,
+    }
+}
+
+/// Every stored row, read past the profile's result limits.
+async fn rows(store: &LibraryStore) -> Vec<taste_work_rows::Model> {
+    uncapped(taste_work_rows::Entity::find().all(store.db()))
+        .await
+        .unwrap()
+}
+
+/// Every stored later piece, read past the profile's result limits.
+async fn pieces(store: &LibraryStore) -> Vec<taste_work_row_parts::Model> {
+    uncapped(taste_work_row_parts::Entity::find().all(store.db()))
+        .await
+        .unwrap()
+}
+
+/// The rows hold what the full read of the library holds, and once their
+/// build is recorded the titles are read from them.
+#[tokio::test]
+async fn the_rows_hold_what_the_library_read_holds_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = store_under(profile).await;
+        let hobbit = scan(&store, &book("B001", "acct-1", "The Hobbit")).await;
+        let again = scan(&store, &book("B001", "acct-2", "The Hobbit")).await;
+        assert_eq!(hobbit, again, "{name}");
+        let mut series = book("B002", "acct-1", "Dune");
+        series.series = Some("Dune".into());
+        series.series_index = Some("1".into());
+        series.narrators = Some("Nat Narrator".into());
+        let dune = scan(&store, &series).await;
+        let changed = store
+            .refresh_taste_work_rows(&[hobbit.clone(), dune.clone()])
+            .await
+            .unwrap();
+        assert_eq!(changed, 2, "{name}");
+
+        let from_model = store.read_taste_titles().await.unwrap();
+        assert_eq!(from_model.len(), 2, "{name}");
+        let stored = store.read_taste_rows().await.unwrap();
+        assert!(stored.wrong.is_empty(), "{name}: {:?}", stored.wrong);
+        assert_eq!(stored.titles, from_model, "{name}");
+        let both = from_model
+            .iter()
+            .find(|title| title.work_id == hobbit)
+            .unwrap();
+        assert_eq!(both.holders.len(), 2, "{name}");
+        // One work's titles are the library's titles for that work.
+        assert_eq!(
+            store
+                .taste_titles_of(std::slice::from_ref(&dune))
+                .await
+                .unwrap(),
+            from_model
+                .iter()
+                .filter(|title| title.work_id == dune)
+                .cloned()
+                .collect::<Vec<_>>(),
+            "{name}"
+        );
+
+        // Until a build is recorded the titles come from the model.
+        assert!(!store.taste_rows_built().await.unwrap(), "{name}");
+        assert_eq!(store.taste_titles().await.unwrap(), from_model, "{name}");
+        store.finish_library_index_build().await.unwrap();
+        assert!(store.taste_rows_built().await.unwrap(), "{name}");
+        assert!(store.library_index_built().await.unwrap(), "{name}");
+        assert_eq!(store.taste_titles().await.unwrap(), from_model, "{name}");
+    }
+}
+
+/// The held counter moves when a held title is added, changed or removed,
+/// and stands still when a refresh derives the same title again.
+#[tokio::test]
+async fn the_held_counter_moves_only_with_a_title_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = store_under(profile).await;
+        let work = scan(&store, &book("B010", "acct-1", "Anathem")).await;
+        let ids = [work.clone()];
+        let start = held(&store).await;
+        assert_eq!(store.refresh_taste_work_rows(&ids).await.unwrap(), 1);
+        assert_eq!(held(&store).await, start + 1, "{name}: a book added");
+
+        // The same title again: the stamp moves, the counter does not.
+        let stamp = rows(&store).await[0].refreshed_at.clone();
+        assert_eq!(store.refresh_taste_work_rows(&ids).await.unwrap(), 0);
+        assert_eq!(held(&store).await, start + 1, "{name}: nothing changed");
+        assert!(rows(&store).await[0].refreshed_at > stamp, "{name}");
+
+        // Another account holds it: who holds a work is part of its title.
+        scan(&store, &book("B010", "acct-2", "Anathem")).await;
+        assert_eq!(store.refresh_taste_work_rows(&ids).await.unwrap(), 1);
+        assert_eq!(held(&store).await, start + 2, "{name}: a second holder");
+
+        // Nobody holds it any more: the row stays as the fence, empty.
+        for account in ["acct-1", "acct-2"] {
+            store
+                .remove_account_holdings("audible", account, HoldingSelection::All)
+                .await
+                .unwrap();
+        }
+        assert_eq!(store.refresh_taste_work_rows(&ids).await.unwrap(), 1);
+        assert_eq!(held(&store).await, start + 3, "{name}: the book removed");
+        let left = rows(&store).await;
+        assert_eq!(left.len(), 1, "{name}");
+        assert_eq!(
+            (left[0].held, left[0].parts, left[0].body.as_str()),
+            (0, 0, ""),
+            "{name}"
+        );
+        assert!(store.read_taste_rows().await.unwrap().titles.is_empty());
+        assert_eq!(store.refresh_taste_work_rows(&ids).await.unwrap(), 0);
+        assert_eq!(held(&store).await, start + 3, "{name}: still unheld");
+
+        // A work nobody ever held keeps a fence row and moves nothing; an
+        // id with no work writes nothing.
+        assert_eq!(
+            store
+                .refresh_taste_work_rows(&["no-such-work".to_string()])
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(rows(&store).await.len(), 1, "{name}");
+    }
+}
+
+/// A title wider than one piece is stored in pieces, read back whole, and
+/// its pieces go when a narrower title replaces it.
+#[tokio::test]
+async fn a_wide_title_is_stored_in_pieces_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = store_under(profile).await;
+        let width = store.taste_row_piece_bytes();
+        // An ordinary title is already wider than a piece of the smallest
+        // advertisement; a profile whose piece holds it keeps it in one.
+        let mut wide = book(
+            "B020",
+            "acct-1",
+            "A Title Long Enough To Need More Than One Piece Where Pieces Are Small",
+        );
+        wide.narrators = Some("Nora Narrator, Ned Narrator".into());
+        wide.series = Some("The Wide Books".into());
+        let work = scan(&store, &wide).await;
+        let ids = [work.clone()];
+        store.refresh_taste_work_rows(&ids).await.unwrap();
+        let from_model = store.read_taste_titles().await.unwrap();
+        assert_eq!(from_model.len(), 1, "{name}");
+        let body = serde_json::to_string(&from_model[0]).unwrap();
+        let expected = body.len().div_ceil(width);
+        let head = rows(&store).await.remove(0);
+        assert_eq!(
+            usize::try_from(head.parts).unwrap(),
+            expected,
+            "{name}: {} bytes in pieces of {width}",
+            body.len()
+        );
+        assert_eq!(pieces(&store).await.len(), expected - 1, "{name}");
+        if profile == Profile::Minimum {
+            assert!(expected > 1, "{name}: {} bytes fit {width}", body.len());
+        }
+        let stored = store.read_taste_rows().await.unwrap();
+        assert!(stored.wrong.is_empty(), "{name}");
+        assert_eq!(stored.titles, from_model, "{name}");
+
+        // The same wide title again is written whole again and counts as
+        // no change.
+        let before = held(&store).await;
+        assert_eq!(store.refresh_taste_work_rows(&ids).await.unwrap(), 0);
+        assert_eq!(held(&store).await, before, "{name}");
+        assert_eq!(
+            store.read_taste_rows().await.unwrap().titles,
+            from_model,
+            "{name}"
+        );
+
+        // A piece lost: the row no longer matches its checksum.
+        if expected > 1 {
+            store
+                .execute_host_batch(batch::request(
+                    "test-lose-piece",
+                    vec![batch::exec(
+                        "DELETE FROM taste_work_row_parts WHERE work_id = ? AND seq = 1",
+                        vec![batch::text(&work)],
+                    )],
+                ))
+                .await
+                .unwrap();
+            let torn = store.read_taste_rows().await.unwrap();
+            assert_eq!(torn.wrong, ids, "{name}");
+            assert!(torn.titles.is_empty(), "{name}");
+        }
+    }
+}
+
+/// A row that does not match its checksum makes the read go to the
+/// library's model, and is refreshed so the next read finds it right.
+#[tokio::test]
+async fn a_row_failing_its_checksum_is_read_from_the_library_and_repaired() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = store_under(profile).await;
+        let work = scan(&store, &book("B030", "acct-1", "Blindsight")).await;
+        let other = scan(&store, &book("B031", "acct-1", "Echopraxia")).await;
+        store
+            .refresh_taste_work_rows(&[work.clone(), other])
+            .await
+            .unwrap();
+        store.finish_library_index_build().await.unwrap();
+        let right = store.read_taste_titles().await.unwrap();
+        store
+            .execute_host_batch(batch::request(
+                "test-corrupt-row",
+                vec![batch::exec(
+                    "UPDATE taste_work_rows SET body = ? WHERE work_id = ?",
+                    vec![batch::text("{\"work_id\":\"x\"}"), batch::text(&work)],
+                )],
+            ))
+            .await
+            .unwrap();
+        let read = store.read_taste_rows().await.unwrap();
+        assert_eq!(read.wrong, std::slice::from_ref(&work), "{name}");
+        assert_eq!(read.titles.len(), 1, "{name}");
+        assert_eq!(store.taste_titles().await.unwrap(), right, "{name}");
+        let repaired = store.read_taste_rows().await.unwrap();
+        assert!(repaired.wrong.is_empty(), "{name}");
+        assert_eq!(repaired.titles, right, "{name}");
+    }
+}
+
+/// A refresh that started before the row was last written does not
+/// replace it.
+#[tokio::test]
+async fn a_row_stamped_later_is_not_replaced_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = store_under(profile).await;
+        let work = scan(&store, &book("B040", "acct-1", "Embassytown")).await;
+        let ids = [work.clone()];
+        store.refresh_taste_work_rows(&ids).await.unwrap();
+        // A later refresh found nobody holding it.
+        store
+            .execute_host_batch(batch::request(
+                "test-later-row",
+                vec![batch::exec(
+                    "UPDATE taste_work_rows SET held = 0, digest = '', parts = 0, body = '', \
+                     refreshed_at = ? WHERE work_id = ?",
+                    vec![
+                        batch::text("9999-01-01T00:00:00.000000Z"),
+                        batch::text(&work),
+                    ],
+                )],
+            ))
+            .await
+            .unwrap();
+        store.refresh_taste_work_rows(&ids).await.unwrap();
+        let row = rows(&store).await.remove(0);
+        assert_eq!(row.held, 0, "{name}");
+        assert_eq!(row.refreshed_at, "9999-01-01T00:00:00.000000Z", "{name}");
+    }
+}
+
+/// The fence reads the `library` topic until the rows have a build, then
+/// the held counter, which a page index write alone does not move.
+#[tokio::test]
+async fn the_fence_follows_the_held_counter_once_the_rows_are_built() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = store_under(profile).await;
+        let work = scan(&store, &book("B050", "acct-1", "Excession")).await;
+        let unbuilt = store.taste_input_fence_of("").await.unwrap();
+        assert!(!unbuilt.held_rows_built(), "{name}");
+        store.bump_live_topic(LiveTopic::Library).await.unwrap();
+        let moved = store.taste_input_fence_of("").await.unwrap();
+        assert_ne!(moved.library, unbuilt.library, "{name}: the topic counts");
+
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        store.finish_library_index_build().await.unwrap();
+        let built = store.taste_input_fence_of("").await.unwrap();
+        assert!(built.held_rows_built(), "{name}");
+        assert_eq!(built.library, held(&store).await, "{name}");
+        // The page index is written again and its topic moves; nothing a
+        // taste reads changed.
+        store.bump_live_topic(LiveTopic::Library).await.unwrap();
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.taste_input_fence_of("").await.unwrap(),
+            built,
+            "{name}"
+        );
+        // A book added moves it.
+        let added = scan(&store, &book("B051", "acct-1", "Matter")).await;
+        store.refresh_library_works(&[added]).await.unwrap();
+        let after = store.taste_input_fence_of("").await.unwrap();
+        assert_eq!(after.library, built.library + 1, "{name}");
+        assert_eq!(store.taste_titles().await.unwrap().len(), 2, "{name}");
+
+        // A build of another layout does not count.
+        store
+            .execute_host_batch(batch::request(
+                "test-old-layout",
+                vec![batch::exec(
+                    "UPDATE discover_input_revisions SET revision = ? WHERE fence_key = ?",
+                    vec![batch::int(0), batch::text(TASTE_ROWS_LAYOUT_KEY)],
+                )],
+            ))
+            .await
+            .unwrap();
+        assert!(!store.taste_rows_built().await.unwrap(), "{name}");
+        assert!(!store.library_index_built().await.unwrap(), "{name}");
+    }
+}
+
+/// The index rebuild fills the rows of every held work, and a finished
+/// one records their build.
+#[tokio::test]
+async fn a_rebuild_fills_the_rows_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = store_under(profile).await;
+        scan(&store, &book("B060", "acct-1", "Ancillary Justice")).await;
+        scan(&store, &book("B061", "acct-2", "Ancillary Sword")).await;
+        let mut after = None;
+        while let Some(last) = store
+            .rebuild_library_index_page(after.as_deref())
+            .await
+            .unwrap()
+        {
+            after = Some(last);
+        }
+        store.finish_library_index_build().await.unwrap();
+        let from_model = store.read_taste_titles().await.unwrap();
+        assert_eq!(from_model.len(), 2, "{name}");
+        assert_eq!(
+            store.read_taste_rows().await.unwrap().titles,
+            from_model,
+            "{name}"
+        );
+        assert_eq!(store.taste_titles().await.unwrap(), from_model, "{name}");
+    }
+}

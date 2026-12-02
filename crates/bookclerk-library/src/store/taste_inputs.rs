@@ -16,13 +16,17 @@
 //! - **Decisions**, checked in the activating statement: the subject's own
 //!   taste choices, what patrons may see ([`TasteInputKey::Scope`]) and the
 //!   evidence people give ([`TasteInputKey::Evidence`]).
-//! - **Catalog**, recorded and compared by readers only: the `library`
-//!   live topic (holdings, editions and scans) and the catalog's other
-//!   machine writes ([`TasteInputKey::Catalog`]: work vectors, metadata
-//!   fills). A scan or an embedding run moves these
-//!   many times a second, and a build that had to outrun them would never
-//!   publish; the input digest is compared again when they moved, and a
-//!   reader sees a later move as a stale taste.
+//! - **Catalog**, recorded and compared by readers only: what the taste
+//!   reads of the held works ([`TasteInputKey::Held`], which moves only
+//!   when a held work's stored title was added, removed or changed; see
+//!   `store::taste_rows`) and the catalog's other machine writes
+//!   ([`TasteInputKey::Catalog`]: work vectors, metadata fills). A scan or
+//!   an embedding run moves these many times a second, and a build that
+//!   had to outrun them would never publish; the input digest is compared
+//!   again when they moved, and a reader sees a later move as a stale
+//!   taste. While the taste rows have no finished build, the `library`
+//!   live topic (holdings, editions and scans) stands in for the held
+//!   counter.
 //!
 //! A write made as one atomic batch carries its bump in the batch
 //! ([`taste_input_bump`]). A write that is a single statement on the store
@@ -53,6 +57,9 @@ pub(crate) enum TasteInputKey<'a> {
     /// Machine writes to the catalog that no live topic counts: a work
     /// vector stored or made again, an edition's metadata filled in.
     Catalog,
+    /// What a taste reads of the held works: a held work's stored title
+    /// (`taste_work_rows`) was added, removed or changed.
+    Held,
 }
 
 impl TasteInputKey<'_> {
@@ -64,6 +71,7 @@ impl TasteInputKey<'_> {
             Self::Scope => "*scope",
             Self::Evidence => "*evidence",
             Self::Catalog => "*catalog",
+            Self::Held => "*held",
         }
     }
 }
@@ -79,7 +87,12 @@ pub struct TasteInputFence {
     pub scope: i64,
     /// Evidence people give.
     pub evidence: i64,
-    /// The `library` live topic: holdings, editions and scans.
+    /// What the taste reads of the held works. Zero or more: the `*held`
+    /// counter ([`TasteInputKey::Held`]), read while the taste rows have a
+    /// finished build. Below zero: the `library` live topic (holdings,
+    /// editions and scans) as `-(revision + 1)`, read while they have
+    /// none and the titles come from the library's model, so the two
+    /// sources never read alike.
     pub library: i64,
     /// Work vectors and metadata fills.
     pub catalog: i64,
@@ -110,6 +123,14 @@ impl TasteInputFence {
             catalog: next()?,
         };
         parts.next().is_none().then_some(fence)
+    }
+
+    /// Whether the fence was read while the taste rows had a finished
+    /// build ([`super::taste_rows::TASTE_ROWS_LAYOUT`]), so the held
+    /// works' titles are read from them.
+    #[must_use]
+    pub fn held_rows_built(&self) -> bool {
+        self.library >= 0
     }
 
     /// Whether the counters of people's decisions (choices, scope and
@@ -234,6 +255,8 @@ impl LibraryStore {
                 1,
             ),
             counter(TasteInputKey::Catalog.as_str()),
+            counter(TasteInputKey::Held.as_str()),
+            counter(super::taste_rows::TASTE_ROWS_LAYOUT_KEY),
         ];
         let reply = self
             .execute_host_batch(batch::request(
@@ -260,11 +283,19 @@ impl LibraryStore {
                 ) => 0,
             }
         };
+        // The rows count only once a build of this layout finished; until
+        // then the titles are read from the model, which the `library`
+        // topic covers.
+        let library = if at(6) == super::taste_rows::TASTE_ROWS_LAYOUT {
+            at(5)
+        } else {
+            at(3).saturating_add(1).saturating_neg()
+        };
         Ok(TasteInputFence {
             subject: at(0),
             scope: at(1),
             evidence: at(2),
-            library: at(3),
+            library,
             catalog: at(4),
         })
     }

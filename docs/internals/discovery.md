@@ -1039,8 +1039,7 @@ one builds the taste again.
 A clock cannot say whether a taste is older than a change, and a digest
 can only be compared by reading everything again. So each kind of input
 has a counter that a write to it moves forward by one, in
-`discover_input_revisions` (and the `library` row of
-`live_topic_revisions`). Nothing here is held in a process: every node
+`discover_input_revisions`. Nothing here is held in a process: every node
 reads and moves the same rows.
 
 | Revision | Moves with | Checked |
@@ -1048,7 +1047,7 @@ reads and moves the same rows.
 | The subject's (`user:7`) | A work left out or taken back, the library setting, an axis renamed or weighed, the choices reset or forgotten | In the activating statement, when a feed is stored, and on each read |
 | `*scope` | A patron's visibility rules, a membership or a role change | The same |
 | `*evidence` | A finish (marked by hand or by the player reaching the end), a rating, a tag, a wish, a change to the series, genres or synopsis a store gave for a wish, listening, a store account linked or unlinked | The same |
-| `library` | Holdings, editions and scans (the live topic) | By readers of the taste |
+| `*held` | A held work's title record added, removed or changed ([the held works' titles](#the-held-works-titles)); a refresh that finds the same checksum moves nothing | By readers of the taste |
 | `*catalog` | A work vector stored or made again, an edition's metadata filled in | By readers of the taste |
 
 A builder reads the five before it reads anything else, so whatever it
@@ -1060,7 +1059,12 @@ The first three are **decisions**: someone said something, and no taste
 or feed from before it may be published after it. They are checked in
 the statement that publishes. The last two are the **catalog**: a scan
 or an embedding pass moves them many times a second, and a build that
-had to outrun them would never publish. They are compared by readers
+had to outrun them would never publish. `*held` does not follow the
+`library` live topic, which every page index write moves: it moves only
+for what a taste reads of a held work, so a scan that changes nothing of
+that leaves stored tastes fresh. While the rows behind it have no
+finished build, the `library` live topic is read in its place (recorded
+as a negative number, so the two are never taken for each other). They are compared by readers
 instead: a taste activated before the catalog moved is built again by
 the next ranking, and its digest is compared again at step 2.
 
@@ -1119,22 +1123,57 @@ no fit. That is reported as such and never as a fit of 0: the radar
 answers `rebuilding`, a search keeps the stores' order, and a ranking
 builds the profile again before it scores.
 
-Building a taste reads every held work with its credits, series and
-editions. Those lookups bind as many ids per statement as the database
-allows, up to 900 (90 on a database with D1's bind cap), so a library of
-20,000 works is read in tens of statements per table rather than
-hundreds.
+#### The held works' titles
+
+A taste reads the same few things of every held work: its authors,
+narrators, genres and series, the identifiers that mark a store's book
+as owned, who holds it and which edition stands for it. The library
+keeps that per work in `taste_work_rows`, one row with the work's title
+record as JSON and its SHA-256, so a build reads one narrow table
+instead of every held work's works, editions, listings, holdings,
+credits and series. A work's synopsis is not in the row; the taste loads
+it with the rest of the work for its seed works only (at most 400).
+
+The rows are kept current work by work:
+
+- The [library index](jobs.md#library-index) refresh writes them for the
+  works it refreshes, so the events that announce a book added, removed,
+  linked, updated or acquired refresh that book's row, a podcast
+  episode's under its own work. A metadata fill refreshes the work it
+  filled. Adding one book costs one book's reads.
+- A refresh derives the title again and compares its checksum with the
+  stored one. The same checksum moves nothing. A held title that was
+  added, removed or changed is written, and the `*held` revision moves in
+  the batch that writes it (see [input revisions](#input-revisions)).
+- A title wider than one piece the database plugin carries continues in
+  `taste_work_row_parts`. A reader joins the pieces and checks the
+  checksum.
+
+The titles are read from the library's model, the way every build read
+them before, in three cases: the rows have no finished build yet (a new
+library, a database copied to another backend, or a release that changed
+the row format, `TASTE_ROWS_LAYOUT`), which the index rebuild then
+provides; a row does not match its checksum; or a row does not parse.
+The works with such rows are refreshed, so the next read finds them
+right.
 
 The household's titles are the same for every subject, so one read of
 them is kept in the daemon for two minutes and shared by the jobs that
 follow: the fetch, its check when an input moved, the ranking, the
 wishlist ranking, and the same jobs of other subjects. The kept titles
-are used only while the `library` live topic and the catalog counter
-read as they did when the titles were read, the two revisions a taste's
-[input fence](#input-revisions) takes for what the titles are made of.
-A write that moves either one makes the next build read the library
-again, and a taste built just before such a write is built again as any
-stored taste is.
+are used only while the `*held` revision reads as it did when they were
+read (while the rows have no finished build: the `library` live topic
+and the catalog counter). A write that moves it makes the next build
+read the rows again, and a taste built just before such a write is built
+again as any stored taste is.
+
+`a_pass_reads_the_library_within_its_budget` in `bookclerk-discover`
+holds the cost in place over a seeded library of 300 held works. It
+fails when reading the titles from the rows costs more than a third of
+reading them from the model (in round trips or bytes), when the taste
+build, the ranking or the wishlist ranking of one pass goes over its
+budget of round trips, rows and bytes, or when refreshing one new book
+does.
 
 > [!NOTE]
 > The wish weight, the group counts and the naming thresholds are first

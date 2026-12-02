@@ -5764,4 +5764,316 @@ mod tests {
             );
         }
     }
+
+    /// What a job cost the database: its plain reads, and the batches it
+    /// sent (each one round trip).
+    #[derive(Debug, Clone, Copy)]
+    struct Cost {
+        /// The plain reads.
+        reads: bookclerk_db_testkit::ReadTally,
+        /// The batches.
+        batches: usize,
+    }
+
+    impl Cost {
+        /// Every round trip: read statements and batches.
+        fn round_trips(&self) -> u64 {
+            self.reads.statements + u64::try_from(self.batches).unwrap()
+        }
+    }
+
+    /// Runs `job` and returns what it cost `db`.
+    async fn cost_of<F, T>(db: &bookclerk_db_testkit::TestDatabase, job: F) -> (T, Cost)
+    where
+        F: std::future::Future<Output = T>,
+    {
+        let reads = db.read_tally();
+        let batches = db.batch_sizes().len();
+        let out = job.await;
+        let cost = Cost {
+            reads: db.read_tally().since(&reads),
+            batches: db.batch_sizes().len() - batches,
+        };
+        (out, cost)
+    }
+
+    /// A library of `works` held books in ten genres, twenty series and
+    /// forty authors, each with a synopsis, behind a database that counts
+    /// its round trips.
+    async fn counted_library(works: usize) -> bookclerk_db_testkit::TestDatabase {
+        let db =
+            bookclerk_db_testkit::TestDatabase::open(bookclerk_db_testkit::Profile::FirstParty)
+                .await
+                .unwrap();
+        let library = db.store();
+        library
+            .upsert_account("audible", "acct", "us", Some("Main"), true, "audible")
+            .await
+            .unwrap();
+        for at in 0..works {
+            let mut book = bookclerk_library::NewBook::minimal(
+                format!("B1{at:08}"),
+                "acct",
+                "us",
+                format!("Book {at}"),
+            );
+            book.authors = Some(format!("Author {}", at % 40));
+            book.narrators = Some(format!("Narrator {}", at % 15));
+            book.categories = Some(format!("Genre {}", at % 10));
+            book.series = Some(format!("Series {}", at % 20));
+            book.series_index = Some((at / 20 + 1).to_string());
+            let saved = library.upsert_book(&book).await.unwrap();
+            describe(
+                library,
+                &saved.holding_id,
+                &format!("The long blurb of book {at}. ").repeat(40),
+            )
+            .await;
+        }
+        db
+    }
+
+    /// Walks the page index rebuild to its end and records the build, as
+    /// the `library_index_rebuild` job does.
+    async fn build_index(library: &LibraryStore) {
+        let mut after = None;
+        while let Some(last) = library
+            .rebuild_library_index_page(after.as_deref())
+            .await
+            .unwrap()
+        {
+            after = Some(last);
+        }
+        library.finish_library_index_build().await.unwrap();
+    }
+
+    /// The database cost of a subject's pass (the taste a fetch builds,
+    /// the ranking, the wishlist ranking) stays within a budget, the held
+    /// works' titles are read from their stored rows at a fraction of the
+    /// model's cost, and a new book costs one book's reads.
+    #[tokio::test]
+    async fn a_pass_reads_the_library_within_its_budget() {
+        const WORKS: usize = 300;
+        let db = counted_library(WORKS).await;
+        let library = db.store().clone();
+        wish_for(&library, "Wished One", "B0WISH0001").await;
+        let subject = DiscoverSubject::Operator;
+        let registry = SourceRegistry::new();
+        let opts = RecommendOptions::default();
+
+        // Before the rows are built the titles come from the model.
+        let (titles, model) = cost_of(&db, library.taste_titles()).await;
+        let model_titles = titles.unwrap();
+        assert_eq!(model_titles.len(), WORKS);
+        build_index(&library).await;
+        let (titles, rows) = cost_of(&db, library.taste_titles()).await;
+        assert_eq!(
+            titles.unwrap(),
+            model_titles,
+            "the rows hold the same titles"
+        );
+        eprintln!("titles from the model: {model:?}\ntitles from the rows: {rows:?}");
+        assert!(
+            rows.round_trips() * 3 <= model.round_trips(),
+            "rows {rows:?} against the model {model:?}"
+        );
+        assert!(
+            rows.reads.bytes * 3 <= model.reads.bytes,
+            "rows {rows:?} against the model {model:?}"
+        );
+        // One narrow row per held work, in a few pages.
+        assert!(rows.reads.rows <= u64::try_from(WORKS).unwrap());
+        assert!(rows.round_trips() <= 4, "{rows:?}");
+        assert!(
+            rows.reads.bytes <= 2 * 1024 * u64::try_from(WORKS).unwrap(),
+            "{rows:?}"
+        );
+        // Asked again at the same revision, the kept read answers.
+        let (_, kept) = cost_of(&db, library.taste_titles()).await;
+        assert_eq!(kept.reads.statements, 0, "{kept:?}");
+        assert_eq!(kept.batches, 1, "only the revisions are read: {kept:?}");
+
+        // One pass, each job as the daemon runs it.
+        let (built, taste) = cost_of(&db, refresh_subject_taste(&library, &subject, &opts)).await;
+        built.unwrap();
+        let (ranked, ranking) =
+            cost_of(&db, rank_subject_feed(&library, &registry, &subject, &opts)).await;
+        assert!(ranked.unwrap().stored);
+        let (queue, wishlist) = cost_of(
+            &db,
+            crate::recommend::rank_request_queue_taste(&library, &opts),
+        )
+        .await;
+        assert_eq!(queue.unwrap().len(), 1);
+        eprintln!("taste: {taste:?}\nranking: {ranking:?}\nwishlist: {wishlist:?}");
+        for (job, cost, round_trips, rows, bytes) in [
+            (
+                "taste",
+                taste,
+                TASTE_BUDGET.0,
+                TASTE_BUDGET.1,
+                TASTE_BUDGET.2,
+            ),
+            (
+                "ranking",
+                ranking,
+                RANKING_BUDGET.0,
+                RANKING_BUDGET.1,
+                RANKING_BUDGET.2,
+            ),
+            (
+                "wishlist",
+                wishlist,
+                WISHLIST_BUDGET.0,
+                WISHLIST_BUDGET.1,
+                WISHLIST_BUDGET.2,
+            ),
+        ] {
+            assert!(
+                cost.round_trips() <= round_trips,
+                "{job}: {} round trips, budget {round_trips}",
+                cost.round_trips()
+            );
+            assert!(
+                cost.reads.rows <= rows,
+                "{job}: {} rows, budget {rows}",
+                cost.reads.rows
+            );
+            assert!(
+                cost.reads.bytes <= bytes,
+                "{job}: {} bytes, budget {bytes}",
+                cost.reads.bytes
+            );
+        }
+
+        // One more book: its refresh reads that book, not the library,
+        // and moves the held revision once.
+        let before = library.taste_input_fence(&subject).await.unwrap();
+        let mut book =
+            bookclerk_library::NewBook::minimal("B1NEW00001", "acct", "us", "One More Book");
+        book.authors = Some("Author 1".into());
+        let saved = library.upsert_book(&book).await.unwrap();
+        let work = work_of(&library, &saved.holding_id).await;
+        let (refreshed, one_book) = cost_of(&db, library.refresh_library_works(&[work])).await;
+        refreshed.unwrap();
+        eprintln!("one book: {one_book:?}");
+        assert!(
+            one_book.round_trips() <= ONE_BOOK_BUDGET.0 && one_book.reads.rows <= ONE_BOOK_BUDGET.1,
+            "{one_book:?}"
+        );
+        let after = library.taste_input_fence(&subject).await.unwrap();
+        assert_eq!(after.library, before.library + 1);
+        assert_eq!(library.taste_titles().await.unwrap().len(), WORKS + 1);
+    }
+
+    /// Most round trips, rows and bytes the taste build of
+    /// [`a_pass_reads_the_library_within_its_budget`] may cost, about half
+    /// again what it cost when the budget was set. The held works' titles
+    /// are read once before the jobs and held to a budget of their own;
+    /// none of the three reads them again.
+    const TASTE_BUDGET: (u64, u64, u64) = (32, 50, 16 * 1024);
+
+    /// The same for its ranking.
+    const RANKING_BUDGET: (u64, u64, u64) = (36, 50, 64 * 1024);
+
+    /// The same for its wishlist ranking.
+    const WISHLIST_BUDGET: (u64, u64, u64) = (26, 50, 16 * 1024);
+
+    /// Most round trips and rows the refresh of one new book may cost
+    /// there.
+    const ONE_BOOK_BUDGET: (u64, u64) = (50, 40);
+
+    /// With the held works read from their stored rows, a new wish still
+    /// makes the stored taste stale at once and seeds an axis: a wish is
+    /// the person's evidence, counted by its own revision, and a wished
+    /// work nobody holds is read with the seeds, not from the rows.
+    #[tokio::test]
+    async fn a_new_wish_rebuilds_a_taste_read_from_the_rows_and_seeds_an_axis() {
+        let (library, _, _, _) = finished_shelf().await;
+        build_index(&library).await;
+        assert!(library.taste_rows_built().await.unwrap());
+        let space = bookclerk_library::VectorSpace {
+            model: "@embedder/topics".into(),
+            revision: "r1".into(),
+            packs: String::new(),
+        };
+        // The household's taste, which takes the household's wishes.
+        let subject = DiscoverSubject::Operator;
+        let opts = RecommendOptions {
+            vectors: crate::embed::VectorSource::new(space.clone(), None),
+            ..RecommendOptions::default()
+        };
+        crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
+            .await
+            .unwrap();
+        refresh_subject_taste(&library, &subject, &opts)
+            .await
+            .unwrap();
+        let (_, before, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let before = before.profile.unwrap();
+        assert!(
+            before.seeds.wanted >= 4,
+            "the finished shelf: {:?}",
+            before.seeds
+        );
+        let fence = library.taste_input_fence(&subject).await.unwrap();
+        assert!(fence.held_rows_built());
+
+        // The wish, with what its store says it is about.
+        let wish = library
+            .create_title_request(&bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: None,
+                title: "Dragon Rider".into(),
+                authors: None,
+                asin: Some("B0WISH0001".into()),
+                isbn: None,
+                notes: None,
+                status: RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        library
+            .upsert_title_request_sources(
+                wish.id,
+                &[bookclerk_library::NewTitleRequestSource {
+                    source: "audible".into(),
+                    product_id: "B0WISH0001".into(),
+                    categories: Some("Fantasy".into()),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .unwrap();
+        // Nobody holds the wished work: no stored row is its, and the
+        // held revision stands. The evidence revision moved, which is
+        // what makes the stored taste stale, with no event and no wait.
+        let moved = library.taste_input_fence(&subject).await.unwrap();
+        assert_eq!(moved.library, fence.library);
+        assert!(moved.evidence > fence.evidence);
+        assert!(!moved.same_decisions(&fence));
+        assert!(library
+            .taste_titles()
+            .await
+            .unwrap()
+            .iter()
+            .all(|title| title.work_id != wish.work_id));
+
+        crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
+            .await
+            .unwrap();
+        let (_, rebuilt, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let profile = rebuilt.profile.unwrap();
+        assert_eq!(profile.seeds.wanted, before.seeds.wanted + 1);
+        let wished = profile
+            .axes
+            .iter()
+            .flat_map(|axis| &axis.members)
+            .find(|member| member.work_id == wish.work_id)
+            .expect("the wish is a member of an axis");
+        assert_eq!(wished.evidence, [crate::taste_profile::Evidence::Wished]);
+        assert!(rebuilt.scores.seed_work_ids.contains(&wish.work_id));
+    }
 }

@@ -402,6 +402,16 @@ library database, so the whole library shares one index:
   `library_index_timing` test in `bookclerk-library` times a rebuild of
   10,000 works.
 
+The same refresh keeps what Discover reads of each work for a taste
+(`taste_work_rows`, see
+[the held works' titles](discovery.md#the-held-works-titles)): each
+refreshed work's title record is derived again and written only when its
+checksum changed, a podcast episode's under its own work. The rebuild
+fills these rows for a show's episodes too, and a finished rebuild
+records their layout beside the index's, so a library whose taste rows
+have no build of the current layout is walked again like one with no
+index.
+
 Two refreshes of one work can run at once, from two deliveries or a
 delivery and the rebuild. Each stamps its row with the time it started
 reading, and a write only replaces a row stamped no later, so a slow

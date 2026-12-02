@@ -77,7 +77,7 @@ pub struct LibraryStore {
     /// Shared by clones; a new store starts over.
     expire_cursor: Arc<std::sync::Mutex<Option<(String, String)>>>,
     /// The household's taste titles as last read, kept briefly so the
-    /// jobs of one pass read the library once
+    /// jobs of one pass read them once
     /// ([`taste_titles::TasteTitlesCache`]). Shared by clones.
     taste_titles_cache: taste_titles::TasteTitlesCache,
 }
@@ -7346,6 +7346,7 @@ pub(crate) mod storage_scan;
 pub(crate) mod taste_choices;
 pub(crate) mod taste_inputs;
 mod taste_request;
+pub(crate) mod taste_rows;
 pub(crate) mod taste_titles;
 pub(crate) mod user_title_state;
 pub(crate) mod vectors;

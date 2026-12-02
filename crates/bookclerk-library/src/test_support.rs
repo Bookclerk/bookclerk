@@ -42,7 +42,7 @@ use crate::store::LibraryStore;
 
 pub mod paging;
 
-pub use bookclerk_db_exec::begin_gate::INTERACTIVE_TRANSACTIONS_REFUSED;
+pub use bookclerk_db_exec::begin_gate::{ReadTally, INTERACTIVE_TRANSACTIONS_REFUSED};
 
 /// A capability advertisement a database plugin may present to the host.
 ///
@@ -465,6 +465,15 @@ impl ProfileStore {
     #[must_use]
     pub fn batch_sizes(&self) -> Vec<usize> {
         self.exec.batch_sizes()
+    }
+
+    /// What the store's plain reads have cost so far (statements, rows
+    /// and encoded bytes), leaving out a test's own [`uncapped`] reads.
+    /// With [`Self::batch_sizes`], whose length counts the batches, this
+    /// is every round trip the store made to the database.
+    #[must_use]
+    pub fn read_tally(&self) -> ReadTally {
+        self.gate.read_tally()
     }
 
     /// The next `n` batches are applied but their replies are lost: the
