@@ -9,11 +9,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{
+    sea_query::Expr, ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter,
+};
 use sea_orm::{QueryOrder, QuerySelect};
 
+use super::taste_inputs::{taste_input_bump_when, TasteInputKey};
 use super::work_texts::WorkTexts;
 use super::{now_str, parse_dt, LibraryStore};
+use crate::control_plane::{batch, bump_if_any, sea_exec, LiveTopic};
 use crate::entities::{
     edition_enrich_attempts, edition_identifiers, editions, expressions, holdings, store_listings,
     works,
@@ -388,20 +392,58 @@ impl LibraryStore {
         }
 
         let cover = lacking(edition.cover_url.as_deref(), fill.cover_url.as_ref());
+        let prior_cover = edition.cover_url.clone();
         let mut am: editions::ActiveModel = edition.into();
-        if let Some(cover) = cover {
-            am.cover_url = Set(Some(cover));
-        }
         am.enrich_source = Set(Some(fill.source.clone()));
         am.enrich_confidence = Set(Some(fill.confidence));
         let now = now_str();
         am.enrich_updated_at = Set(Some(now.clone()));
-        am.updated_at = Set(now);
-        am.update(self.db()).await.map_err(LibraryError::Orm)?;
-        // Narrators, series and genres name and shape tastes: one built
-        // before the fill reads as stale.
-        self.bump_taste_inputs(super::taste_inputs::TasteInputKey::Catalog)
+        am.updated_at = Set(now.clone());
+        let Some(cover) = cover else {
+            am.update(self.db()).await.map_err(LibraryError::Orm)?;
+            return self.bump_taste_inputs(TasteInputKey::Catalog).await;
+        };
+        // Keep a cover another writer supplied after the read. Publish this
+        // write and its browse revision in one transaction on every adapter.
+        let old_cover_matches = match prior_cover {
+            Some(value) => editions::Column::CoverUrl.eq(value),
+            None => editions::Column::CoverUrl.is_null(),
+        };
+        let retain_or_fill = Expr::case(old_cover_matches, cover.clone())
+            .finally(Expr::col(editions::Column::CoverUrl));
+        let update = editions::Entity::update_many()
+            .set(am)
+            .col_expr(editions::Column::CoverUrl, retain_or_fill.into())
+            .filter(editions::Column::Id.eq(edition_id));
+        let probe = batch::query(
+            "SELECT 1 FROM editions WHERE id = ? AND enrich_updated_at = ? AND cover_url = ?",
+            vec![
+                batch::text(edition_id),
+                batch::text(&now),
+                batch::text(&cover),
+            ],
+            1,
+        );
+        let mut statements = vec![sea_exec(&update)?, bump_if_any(LiveTopic::Library, probe)];
+        // Even if a concurrent cover wins, the provenance and other metadata
+        // still changed. Mark the catalog taste input in the same transaction.
+        statements.extend(taste_input_bump_when(
+            TasteInputKey::Catalog,
+            "EXISTS (SELECT 1 FROM editions WHERE id = ? AND enrich_updated_at = ?)",
+            vec![batch::text(edition_id), batch::text(&now)],
+        ));
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("enrich-edition-{}", uuid::Uuid::new_v4()),
+                statements,
+            ))
             .await?;
+        if batch::rows_affected(&reply, 0) == 0 {
+            return Err(LibraryError::not_found(
+                crate::EntityKind::Edition,
+                edition_id,
+            ));
+        }
         Ok(())
     }
 
@@ -580,6 +622,9 @@ mod tests {
             assert_eq!(dune.description, None, "{name}");
             assert_eq!(dune.enrich_source, None, "{name}");
 
+            let subject = crate::DiscoverSubject::Operator;
+            let before_fill = store.taste_input_fence(&subject).await.unwrap();
+            let before_cover = store.browse_revision().await.unwrap();
             store
                 .enrich_edition(
                     &dune.edition_id,
@@ -595,6 +640,14 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            let after_cover = store.browse_revision().await.unwrap();
+            let after_fill = store.taste_input_fence(&subject).await.unwrap();
+            assert_eq!(after_fill.catalog, before_fill.catalog + 1, "{name}");
+            assert_eq!(
+                after_cover,
+                before_cover + 2,
+                "{name}: work and edition covers publish separately"
+            );
             let filled = walk(store).await.remove(0);
             assert_eq!(filled.description.as_deref(), Some("Spice"), "{name}");
             assert_eq!(filled.subjects.as_deref(), Some("Fiction"), "{name}");
@@ -624,6 +677,16 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            assert_eq!(
+                store.taste_input_fence(&subject).await.unwrap().catalog,
+                after_fill.catalog + 1,
+                "{name}: a metadata-only fill still invalidates tastes"
+            );
+            assert_eq!(
+                store.browse_revision().await.unwrap(),
+                after_cover,
+                "{name}: provenance alone leaves the cover current"
+            );
             let again = walk(store).await.remove(0);
             assert_eq!(again.description.as_deref(), Some("Spice"), "{name}");
             assert_eq!(again.language.as_deref(), Some("en"), "{name}");

@@ -70,6 +70,15 @@ pub struct LibraryStore {
     /// so the sqlite-shaped proxy never physically lowers. Native in-process
     /// tests set [`bookclerk_db_exec::SqlExecTarget::InProcess`].
     sql_exec: bookclerk_db_exec::SqlExecTarget,
+    /// Identifier of this store opening. A tab reconnecting after a restart or
+    /// backend change must replace its page, even when revision numbers happen to match.
+    browse_epoch: uuid::Uuid,
+    /// Recent page-index refreshes committed on this store, by durable topic revision.
+    /// A gap (another node, scope change or eviction) requires a fresh page.
+    browse_changes: Arc<std::sync::Mutex<library_index::BrowseHistory>>,
+    /// Latest transitive merge of linked books, shared by this open store and its clones.
+    pub(crate) window_snapshot:
+        Arc<tokio::sync::Mutex<Option<Arc<crate::control_plane::WindowSnapshot>>>>,
     /// Where the last bounded delivery-expiry scan stopped, as the
     /// `(created_at, id)` of the last delivery it examined. The next scan
     /// resumes after it, so deliveries that cannot expire yet do not keep a
@@ -107,6 +116,9 @@ impl LibraryStore {
             caps: Arc::new(bookclerk_plugin_abi::DbCapabilities::advertised_d1()),
             sql_exec: bookclerk_db_exec::SqlExecTarget::Canonical,
             expire_cursor: Arc::default(),
+            browse_epoch: uuid::Uuid::new_v4(),
+            browse_changes: Arc::default(),
+            window_snapshot: Arc::default(),
             taste_titles_cache: taste_titles::TasteTitlesCache::default(),
         }
     }
@@ -184,6 +196,12 @@ impl LibraryStore {
     #[must_use]
     pub fn same_store(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.caps, &other.caps)
+    }
+
+    /// Opaque identity of this open store; clones share it, a reopened database gets a new one.
+    #[must_use]
+    pub fn browse_epoch(&self) -> uuid::Uuid {
+        self.browse_epoch
     }
 
     /// Records the full negotiated [`bookclerk_plugin_abi::DbCapabilities`].
