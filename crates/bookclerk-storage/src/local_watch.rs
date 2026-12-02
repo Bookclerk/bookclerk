@@ -23,6 +23,7 @@ use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::fs_kind;
+use crate::list_index::is_internal_name;
 use crate::{ChangeFeedPage, ObjectChange, ObjectChangeKind, Result, StorageError};
 
 /// Changes kept in memory before the oldest are dropped. A cursor older
@@ -323,6 +324,16 @@ impl EventSink {
             lock(&self.journal).gap();
             return;
         }
+        // A rename out of a private directory must still report the public
+        // endpoint. Events confined to scratch space cannot invalidate a cursor.
+        if !event.paths.is_empty()
+            && event
+                .paths
+                .iter()
+                .all(|path| is_internal_path(&self.base, &self.prefix, path))
+        {
+            return;
+        }
         match event.kind {
             EventKind::Access(_) => {}
             EventKind::Remove(kind) => {
@@ -386,6 +397,9 @@ impl EventSink {
     /// land in it before the watcher adds a watch, so the walk names them.
     /// A directory too large to walk is a gap instead.
     fn walk_new_dir(&self, dir: &Path) {
+        if is_internal_path(&self.base, &self.prefix, dir) {
+            return;
+        }
         let mut found = Vec::new();
         let mut pending = vec![dir.to_path_buf()];
         while let Some(next) = pending.pop() {
@@ -393,6 +407,9 @@ impl EventSink {
                 continue;
             };
             for entry in entries.flatten() {
+                if entry.file_name().to_str().is_some_and(is_internal_name) {
+                    continue;
+                }
                 let Ok(file_type) = entry.file_type() else {
                     continue;
                 };
@@ -425,21 +442,30 @@ impl EventSink {
     }
 }
 
+/// Whether a path or any directory above it within the watched namespace
+/// belongs to the backend, including when the configured prefix itself does.
+fn is_internal_path(base: &Path, prefix: &str, path: &Path) -> bool {
+    prefix.split('/').any(is_internal_name)
+        || path.strip_prefix(base).is_ok_and(|relative| {
+            relative
+                .iter()
+                .any(|part| part.to_str().is_some_and(is_internal_name))
+        })
+}
+
 /// The object key for `path` under `base`, or `None` for a path outside it,
-/// the base itself, a name that is not UTF-8, or a temporary file the local
-/// backend writes before renaming it into place.
+/// the base itself, a name that is not UTF-8, or a backend scratch path.
 fn key_for(base: &Path, prefix: &str, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(base).ok()?;
+    if rel.as_os_str().is_empty() || is_internal_path(base, prefix, path) {
+        return None;
+    }
     let mut parts = Vec::new();
     for component in rel.components() {
         match component {
             std::path::Component::Normal(part) => parts.push(part.to_str()?),
             _ => return None,
         }
-    }
-    let name = parts.last()?;
-    if name.starts_with('.') && name.contains(".bookclerk-tmp-") {
-        return None;
     }
     Some(format!("{prefix}{}", parts.join("/")))
 }
@@ -613,6 +639,53 @@ mod tests {
                 "lib/Author/Title/book.m4b".into(),
                 ObjectChangeKind::Changed
             )]
+        );
+    }
+
+    #[test]
+    fn recovery_files_are_hidden_from_walks_and_events_but_the_published_key_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (watch, events) = sink(dir.path(), "lib/");
+        let start = watch.changes(None, 0).unwrap().cursor;
+        let author = dir.path().join("Author");
+        let recovery = author.join(".bookclerk-move-claimed");
+        std::fs::create_dir_all(&recovery).unwrap();
+        let saved = recovery.join("body");
+        let archive = author.join("published.m4b");
+        let public = author.join(".ordinary");
+        let stage = author.join(".archive.bookclerk-tmp-copy");
+        for path in [&saved, &public, &stage] {
+            std::fs::write(path, b"x").unwrap();
+        }
+
+        events.handle(event(EventKind::Create(CreateKind::Folder), &[&author]));
+        events.handle(event(EventKind::Create(CreateKind::Folder), &[&recovery]));
+        events.handle(event(
+            EventKind::Create(CreateKind::File),
+            &[&saved, &stage],
+        ));
+        events.handle(event(
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            &[&saved],
+        ));
+        std::fs::rename(&saved, &archive).unwrap();
+        events.handle(event(
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            &[&saved, &archive],
+        ));
+
+        let page = watch.changes(Some(&start), 0).unwrap();
+        assert!(page.complete);
+        assert_eq!(
+            keys(&page),
+            vec![
+                ("lib/Author/.ordinary".into(), ObjectChangeKind::Changed),
+                ("lib/Author/published.m4b".into(), ObjectChangeKind::Changed),
+            ]
+        );
+        assert_eq!(
+            key_for(&recovery, "Author/.bookclerk-move-claimed/", &saved),
+            None
         );
     }
 

@@ -59,11 +59,33 @@ source. A file with no usable identity stays in place.
 Amazon S3, S3-compatible endpoints, and Cloudflare R2 currently keep
 sources in place after every ingest. This includes failed imports and
 previously configured move, delete and prune policies. Plugins without
-the version-conditioned delete capability use the same retention policy. The verified platform `local` plugin also supports cleanup.
+the version-conditioned delete capability use the same retention policy.
 
-Local moves preserve files already at the target. If one file of an item cannot be moved or deleted, the files
-already moved stay moved, the rest stay in place, and Bookclerk records
-why; the files left behind are not added again unless they change.
+For a local drop folder on one filesystem, Bookclerk claims the selected file
+and its metadata in a private directory beside the source. It then renames
+each claimed file into the archive. Cleanup preserves uploads arriving under
+the original names. Local drop-folder moves also preserve existing archive
+files.
+
+If the archive is on another mount, the filesystem is remote, or the
+filesystem lacks the required rename operation, Bookclerk copies the opened
+file and metadata to vacant archive names. It verifies the copied size,
+checksum, and published file identities. Bookclerk reports a cleanup
+conflict and keeps the source. Check both locations before removing a
+retained file, including when a conflict leaves only part of an archive.
+
+If the process stops during a same-filesystem move, look beside the source
+for `.bookclerk-move-*/<original-filename>` and its
+`.bookclerk-meta.json` companion. A restore collision also records the
+recovery directory in the error. Stop writers, compare the source,
+archive and recovery files, then restore each missing file to its vacant
+original name. If a newer upload occupies the name, recover the held
+file under a separate name. Remove the recovery directory once you have
+verified the files. Listings and the local watcher skip these directories.
+
+If one file of an item cannot be moved or deleted, the files already
+moved stay moved, the rest stay in place, and Bookclerk records why.
+Files left behind are added again only if they change.
 
 If the job could not be queued (for example, the queue is full) or
 Bookclerk stopped before the batch was created, the item's files are left
