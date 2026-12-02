@@ -212,7 +212,8 @@ async fn destination_copy_enforces_bind_and_payload_limits_and_retries() {
 }
 
 /// A singleton the adapter cannot accept aborts the whole row transaction,
-/// including a preceding smaller insert that the adapter already accepted.
+/// including a preceding smaller insert that the adapter already accepted
+/// and the destination rows cleared before it.
 #[tokio::test]
 async fn destination_copy_rolls_back_when_a_single_row_exceeds_the_payload_limit() {
     let width = works::Column::iter().count();
@@ -220,6 +221,13 @@ async fn destination_copy_rolls_back_when_a_single_row_exceeds_the_payload_limit
         let cap = usize::try_from(profile.capabilities().max_payload_bytes).unwrap();
         let source = source(&[7, cap + 1]).await;
         let (dest, inserts) = destination(profile, DbBackend::Sqlite).await;
+        // The copy clears this destination-only singleton before inserting
+        // works; the rollback must bring it back.
+        let replaced = crate::entities::event_outbox_stats::Entity::find()
+            .all(dest.db())
+            .await
+            .unwrap();
+        assert!(!replaced.is_empty(), "{profile:?}");
         let opts = BackendMigrateOptions {
             dry_run: false,
             force: false,
@@ -227,6 +235,14 @@ async fn destination_copy_rolls_back_when_a_single_row_exceeds_the_payload_limit
         let err = migrate_with_access(&source, &dest, &opts, WriterAccess::IsolatedFixture)
             .await
             .unwrap_err();
+        assert_eq!(
+            crate::entities::event_outbox_stats::Entity::find()
+                .all(dest.db())
+                .await
+                .unwrap(),
+            replaced,
+            "{profile:?}"
+        );
         assert_eq!(
             err.limit().as_ref().map(|limit| limit.limit.as_str()),
             Some("maxPayloadBytes"),
