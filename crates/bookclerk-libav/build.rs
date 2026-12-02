@@ -242,6 +242,9 @@ fn fetch_source(host: Host, out: &Path) -> PathBuf {
     let tarball = out.join(format!("{name}.tar.xz"));
     if !tarball.exists() || digest(&tarball) != FFMPEG_SHA256 {
         let partial = out.join(format!("{name}.tar.xz.part"));
+        // A cached tarball that failed the digest is never extracted:
+        // only a download that `download` verified replaces it.
+        let mut fetched = false;
         let mut failures = Vec::new();
         for base in FFMPEG_SOURCES {
             let url = format!("{base}/{name}.tar.xz");
@@ -249,6 +252,7 @@ fn fetch_source(host: Host, out: &Path) -> PathBuf {
                 Ok(()) => {
                     fs::rename(&partial, &tarball)
                         .unwrap_or_else(|err| panic!("keep tarball: {err}"));
+                    fetched = true;
                     break;
                 }
                 Err(why) => {
@@ -259,7 +263,7 @@ fn fetch_source(host: Host, out: &Path) -> PathBuf {
                 }
             }
         }
-        if !tarball.exists() {
+        if !fetched {
             panic!(
                 "no FFmpeg source served {name}.tar.xz with SHA-256 {FFMPEG_SHA256}:\n{}",
                 failures.join("\n")
