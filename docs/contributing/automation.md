@@ -180,7 +180,10 @@ The probes share `.github/actions/api-drift-report`:
   a fixed branch that closes the issue. A maintainer marks it ready after
   CI and review.
 
-Each workflow's own `GITHUB_TOKEN` stays read-only. Each job mints the App
+Each workflow's own `GITHUB_TOKEN` stays read-only, except in
+`project-status.yml`, whose jobs use it with `issues: write` to set the
+Priority, Start date and Target date issue fields (see
+[tracking work](tracking-work.md#how-the-issue-fields-are-written)). Each job mints the App
 token only when it has something to write, scoped to the permissions that
 step needs. Commits are made through the API (`sign-commits`), so they are
 signed and attributed to the App.

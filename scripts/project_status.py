@@ -10,7 +10,9 @@ cannot:
 - **Queued** for an open pull request in the merge queue;
 - **In progress** for an open draft (a pull request converted back to draft).
 
-Closed and merged pull requests are left to the built-in workflows.
+Closed and merged pull requests are left to the built-in workflows, except
+that a pull request found closed or merged right after a run wrote its
+status is set to Done, so the run's write never outlasts theirs.
 
 It also sets an open issue's **Priority**, the organization's issue field,
 from its labels, so a labeled issue leaves the Triage view without waiting
@@ -234,6 +236,9 @@ class Status(Enum):
     IN_REVIEW = "In review"
     #: An open pull request in the merge queue.
     QUEUED = "Queued"
+    #: A pull request that closed or merged while a run was writing its
+    #: status, so the run's write does not outlast the built-in workflow's.
+    DONE = "Done"
 
 
 class Priority(Enum):
@@ -896,6 +901,11 @@ def run(api: GitHub, head: RunHead, org: str, number: int, start_field: int, tod
         if status is not None:
             project = project or api.project(org, number)
             api.set_status(project, pull, status)
+            # The built-in workflow may have set Done between the read and
+            # the write; read again so the write cannot leave it In review.
+            if api.snapshot(pull_number).state is not PullState.OPEN:
+                status = Status.DONE
+                api.set_status(project, pull, status)
             for issue in api.closing_issues(pull_number):
                 ensure_date(api, issue, start_field, today)
         results.append((pull_number, status))

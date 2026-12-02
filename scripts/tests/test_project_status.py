@@ -516,6 +516,8 @@ class FakeGitHub:
         #: Milestone entries: (kind, state, project item ids on PVT_1).
         self.milestone: list[tuple[str, str, list[str]]] = []
         self.archived: list[str] = []
+        #: Pull requests that merge right after the run writes their status.
+        self.merge_on_write: set[int] = set()
         #: Issues by number: (state, labels).
         self.issues: dict[int, tuple[str, list[str]]] = {}
         #: Issue numbers that have an assignee, and milestone due times by issue.
@@ -626,6 +628,10 @@ class FakeGitHub:
         if query == ps.SET_STATUS:
             name = next(o["name"] for o in self.options if o["id"] == variables["option"])
             self.status[variables["item"]] = name
+            for number in list(self.merge_on_write):
+                if self.items.get(f"PR_{number}") == variables["item"]:
+                    self.pulls[number]["state"] = "MERGED"
+                    self.merge_on_write.discard(number)
             return 200, json.dumps({"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": variables["item"]}}}}).encode()
         raise AssertionError(query)
 
@@ -669,6 +675,13 @@ class EndToEndTests(unittest.TestCase):
                 gh.add_pull(7, draft=draft, queued=queued)
                 self.assertEqual(run_main(gh), 0)
                 self.assertEqual(gh.status_of(7), want)
+
+    def test_a_merge_during_the_run_ends_on_done(self) -> None:
+        gh = FakeGitHub()
+        gh.add_pull(7)
+        gh.merge_on_write.add(7)
+        self.assertEqual(run_main(gh), 0)
+        self.assertEqual(gh.status_of(7), "Done")
 
     def test_an_open_pull_request_starts_the_issues_it_closes(self) -> None:
         gh = FakeGitHub()
