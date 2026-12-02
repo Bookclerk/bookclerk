@@ -97,7 +97,12 @@ import { MAX_CURSOR_CHARS, commitCursor, parseCursor, readCursor } from "./inges
 import { handleTriage, readCapped } from "./triage.ts";
 import { looksLikeSecretLeak, MAX_SUBMIT_BYTES, parseSubmit } from "./submit.ts";
 import { extractVersionFromKey, normalizeVersion, versionAcceptable } from "./version-filter.ts";
-import { decodeVersionPage, type B2Access, type B2Auth } from "./dashboard/storage.ts";
+import {
+  decodeVersionPage,
+  MAX_STORED_REPORT_CHARS,
+  type B2Access,
+  type B2Auth,
+} from "./dashboard/storage.ts";
 import type { Background, Env } from "./env.ts";
 import { asObject, isObject } from "./json.ts";
 
@@ -716,6 +721,11 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   };
 
   const bodyText = JSON.stringify(enriched);
+  // Stored reports past this size are skipped by the dashboard, the lookup
+  // and a reindex, so one is refused here rather than stored unreadable.
+  if (bodyText.length > MAX_STORED_REPORT_CHARS) {
+    return json({ error: "payload too large" }, 413);
+  }
   if (looksLikeSecretLeak(bodyText)) {
     return json({ error: "enriched payload rejected" }, 400);
   }

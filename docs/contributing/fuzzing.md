@@ -380,7 +380,7 @@ only that. The others check:
   `bookclerk-config`.
 - **`diagnostics_lookup_reply`**: each input goes through both the lookup
   and the delete reader for one fixed report ID. An answer longer than
-  1 MiB is refused. Otherwise, read independently as a JSON value, it is
+  2 MiB is refused. Otherwise, read independently as a JSON value, it is
   accepted exactly when it is an object for that report with every field
   of its type (only `deleted_at_unix_ms`, `report`, `fix` and the fix's
   fields may be absent or null), issue and pull request links start
@@ -1870,7 +1870,7 @@ The tests and corpora live in `tools/diagnostics-collector/`.
   - Oracle: a report exactly when the body is JSON naming an object whose
     trigger (1–64 characters), version (at most 64, not all whitespace)
     and OS (at most 64) are strings, whose `archived_at_unix_ms` is absent
-    or a number, and whose `events` is an array of at most 500 objects
+    or a number, and whose `events` is an array of at most 1000 objects
     with no string `message`, `level` or `target` over 8,000, 32 or 256
     characters. An admitted report equals the parsed body.
 - **Report lookup body** (`parseLookupInput` in `report-access.ts`). It
@@ -1926,7 +1926,7 @@ In `dashboard/report-ids.ts`, `dashboard/signature.ts`,
   signature.
 - **Event log** (`eventLog`) renders a report page's stored events. Corpus
   `corpus/signature/` (shared with the signature reader). Oracle: one row
-  per event up to 500, level counts that add up to the rows, no event text
+  per event up to 1000, level counts that add up to the rows, no event text
   left as markup, and no throw.
 - **Session check** (`sessionToken` and `memberFromRow`) decides whether a
   request is signed in, and as whom. Corpus `corpus/session/`. Oracle: a

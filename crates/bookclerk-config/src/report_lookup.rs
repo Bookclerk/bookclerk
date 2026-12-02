@@ -28,9 +28,11 @@ use crate::report_history::{AccessCode, ReportId};
 use crate::settings::DiagnosticsConfig;
 
 /// Longest collector answer, in bytes, that [`parse_lookup_reply`] and
-/// [`parse_delete_reply`] read. A stored report is at most 256 KiB, and the
-/// answer caps every event, so a real answer is well under this.
-pub const MAX_LOOKUP_REPLY_BYTES: usize = 1024 * 1024;
+/// [`parse_delete_reply`] read. The collector accepts a report of up to
+/// 1 MiB and 1000 events; the answer caps every event but gives each one all
+/// of its keys, and adds the report's issues, so it can run somewhat past
+/// the report's own size. Twice that size leaves the margin.
+pub const MAX_LOOKUP_REPLY_BYTES: usize = 2 * 1024 * 1024;
 
 /// How long a lookup or delete request may take in all.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(20);

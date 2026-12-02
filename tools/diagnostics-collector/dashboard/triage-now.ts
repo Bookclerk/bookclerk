@@ -108,7 +108,9 @@ export type Proposal =
 
 /**
  * Whether the model sees an event: every event except a database
- * statement trace event whose request did not fail.
+ * statement trace event whose request succeeded. Failed and abandoned
+ * requests (an abandoned one ran out of time) stay, since they can explain
+ * the fault.
  *
  * @param e - One stored event (untrusted).
  * @returns True when the event goes into the batch.
@@ -118,7 +120,9 @@ export function forTriage(e: unknown): boolean {
   if (ev.target !== "sql_trace") return true;
   return (
     Array.isArray(ev.fields) &&
-    ev.fields.some((f) => Array.isArray(f) && f[0] === "outcome" && f[1] === "failed")
+    ev.fields.some(
+      (f) => Array.isArray(f) && f[0] === "outcome" && (f[1] === "failed" || f[1] === "abandoned"),
+    )
   );
 }
 

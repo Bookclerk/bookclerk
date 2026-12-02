@@ -54,7 +54,7 @@ describe("triage now batch", () => {
     assert.equal(triageItem(ID, "f", null).event_count, 0);
   });
 
-  it("leaves out database requests that did not fail", () => {
+  it("leaves out database requests that succeeded", () => {
     const sql = (outcome: unknown): unknown => ({
       level: "DEBUG",
       target: "sql_trace",
@@ -73,9 +73,10 @@ describe("triage now batch", () => {
     const shown = item.events as { message: string; fields: unknown[] }[];
     assert.deepEqual(
       shown.map((e) => e.message),
-      ["database request", "boom"],
+      ["database request", "database request", "boom"],
     );
     assert.deepEqual(shown[0]?.fields, [["outcome", "failed"]]);
+    assert.deepEqual(shown[1]?.fields, [["outcome", "abandoned"]]);
   });
 });
 

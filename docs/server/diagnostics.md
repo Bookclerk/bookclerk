@@ -203,8 +203,9 @@ The trace is built to stay on:
   column names and keywords remain. The request's operation id is left
   out, since its words are free text.
 - **Errors are kept.** A failed request's message is logged in `error`.
-  Like every event, it passes through [redaction](#redaction--privacy),
-  so a registered secret never appears; the message can still quote a
+  It is redacted whole before it is cut to 400 characters, and again,
+  like every event, by [redaction](#redaction--privacy), so a registered
+  secret never appears, not even in part; the message can still quote a
   value the statement was about, which is what makes it useful.
 - **It is cheap.** Building and writing one event takes about 4 µs in a
   release build, against a database round trip that usually takes
@@ -213,8 +214,9 @@ The trace is built to stay on:
   at DEBUG beside Bookclerk's own events, so a report shows the database
   requests that led up to it. A report is sent only when you turn
   sharing on, and uploads add their own redaction (emails masked, home
-  paths removed). The triage model skips requests that did not fail, so
-  routine queries don't crowd out the events that matter.
+  paths removed). The triage model skips requests that succeeded and
+  keeps failed and abandoned ones, so routine queries don't crowd out
+  the events that matter.
 
 Spawn stages and forwarded guest stderr are `bookclerk::spawn` tracing
 events, so they follow that filter and stay inside the JSON daemon sink.

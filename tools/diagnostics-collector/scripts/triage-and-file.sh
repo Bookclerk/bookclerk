@@ -78,7 +78,8 @@ jq -c '
       event_count: ((.report.payload.events // .report.events // []) | length),
       events: ((.report.payload.events // .report.events // [])
         | map(select(.target != "sql_trace"
-            or ((.fields | arrays) // [] | any(. == ["outcome", "failed"]))))
+            or ((.fields | arrays) // []
+              | any(. == ["outcome", "failed"] or . == ["outcome", "abandoned"]))))
         | .[0:40]
         | map({
             level,

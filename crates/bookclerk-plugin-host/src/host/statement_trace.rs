@@ -13,8 +13,9 @@
 //! - The operation id is not recorded. Its words are free text: an id
 //!   built from an account or a person's id would print it.
 //! - An error is recorded as `outcome = "failed"` with its message in
-//!   `error`, cut to [`ERROR_CHARS`]. Every sink redacts registered
-//!   secrets from it, as from any other event; a message can still quote a
+//!   `error`, redacted whole and then cut to [`ERROR_CHARS`], so a
+//!   registered secret that crosses the cut leaves no prefix behind; every
+//!   sink redacts it again, as any other event; a message can still quote a
 //!   value the statement was about, which is the point of keeping it.
 //!
 //! The events carry the target [`TARGET`]. The diagnostics ring keeps
@@ -142,7 +143,7 @@ impl StatementTrace {
         if let Some(trace) = trace {
             match &reply {
                 Ok(answer) => trace.finish(Ok(answer)),
-                Err(error) => trace.finish(Err(&cut(&error.to_string(), ERROR_CHARS))),
+                Err(error) => trace.finish(Err(&error_text(error))),
             }
         }
         reply
@@ -416,6 +417,18 @@ fn fold_placeholder_lists(shape: &str) -> String {
     out
 }
 
+/// A failed request's error as the trace prints it: redacted whole, then
+/// cut to [`ERROR_CHARS`].
+///
+/// Redaction runs before the cut so a registered secret that crosses the
+/// cut cannot leave a prefix the sinks' own redaction no longer matches.
+fn error_text(error: &impl std::fmt::Display) -> String {
+    cut(
+        &bookclerk_config::redact_str(&error.to_string()),
+        ERROR_CHARS,
+    )
+}
+
 /// `text` cut to at most `chars` characters, with `…` when it was cut.
 fn cut(text: &str, chars: usize) -> String {
     match text.char_indices().nth(chars) {
@@ -591,6 +604,17 @@ mod tests {
         // Finishing is safe with no sink and with a failed request.
         trace.finish(Ok(&reply));
         StatementTrace::of(&request, false).finish(Err("constraint failed"));
+    }
+
+    #[test]
+    fn an_error_is_redacted_before_it_is_cut() {
+        let secret = "statement-trace-cut-secret-4f1c9a";
+        bookclerk_config::register_secret(secret);
+        let error = format!("{}{secret}", "e".repeat(ERROR_CHARS - 10));
+        let text = error_text(&error);
+        bookclerk_config::unregister_secret(secret);
+        assert!(!text.contains("statement-t"), "{text}");
+        assert!(text.chars().count() <= ERROR_CHARS + 1, "{text}");
     }
 
     #[test]
