@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::library_model::{find_chunked, find_chunked_paged};
-use super::taste_inputs::{taste_input_bump, TasteInputKey};
+use super::taste_inputs::{taste_input_bump_when, TasteInputKey};
 use super::write_batches::WriteBatches;
 use super::LibraryStore;
 use crate::control_plane::batch;
@@ -107,17 +107,6 @@ struct StoredHead {
     parts: i64,
 }
 
-/// What a write of taste rows does with a work whose title reads as its
-/// stored checksum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RowWrite {
-    /// Stamp the row, so an older refresh still loses to this one.
-    Refresh,
-    /// Write the title whole: the stored body is not what the checksum
-    /// names.
-    Rewrite,
-}
-
 /// The rows as one read found them.
 #[derive(Debug, Default)]
 pub(crate) struct ReadRows {
@@ -137,43 +126,6 @@ impl LibraryStore {
             .max(PIECE_FLOOR)
     }
 
-    /// Refreshes the taste rows of `work_ids`: stores each held work's
-    /// title and keeps an empty row for a work nobody holds (the row of a
-    /// work that is gone went with the work).
-    ///
-    /// The `*held` counter moves, in the batch that writes the row, for
-    /// each work whose held title was added, removed or changed; a work
-    /// whose title reads the same as its stored checksum moves nothing.
-    ///
-    /// # Arguments
-    ///
-    /// * `work_ids` - The works to refresh, episodes by their own id.
-    ///
-    /// # Returns
-    ///
-    /// How many works' held titles were added, removed or changed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::LibraryError::Orm`] or a batch error when a read
-    /// or write fails.
-    pub async fn refresh_taste_work_rows(&self, work_ids: &[String]) -> Result<u64> {
-        self.write_taste_work_rows(work_ids, RowWrite::Refresh)
-            .await
-    }
-
-    /// [`Self::refresh_taste_work_rows`] for rows a read found wrong: each
-    /// held title is written whole even when its checksum is the stored
-    /// one, since the stored body is not what the checksum names.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::refresh_taste_work_rows`].
-    pub(crate) async fn rewrite_taste_work_rows(&self, work_ids: &[String]) -> Result<u64> {
-        self.write_taste_work_rows(work_ids, RowWrite::Rewrite)
-            .await
-    }
-
     /// Brings the taste rows of the works `listing_ids` sell up to date
     /// after a write to those listings, or to the editions they sell, that
     /// no library event announces: a rescan that only corrects a listing's
@@ -186,8 +138,9 @@ impl LibraryStore {
     /// written: a catalog answer nobody holds costs four reads and gains
     /// no row, and a held work that has no row yet gets one from the
     /// refresh its own event asks for. A work whose title still reads as
-    /// its stored checksum is only stamped, so an older refresh that read
-    /// the work before this write still loses to this one.
+    /// its stored checksum moves no counter, and its row is stamped, so
+    /// an older refresh that read the work before this write loses to
+    /// this one.
     ///
     /// # Arguments
     ///
@@ -245,11 +198,36 @@ impl LibraryStore {
             .filter(|(_, head)| head.held)
             .map(|(work_id, _)| work_id)
             .collect();
-        self.write_taste_work_rows(&held, RowWrite::Refresh).await
+        self.refresh_taste_work_rows(&held).await
     }
 
-    /// Refreshes the rows of `work_ids` as `mode` says.
-    async fn write_taste_work_rows(&self, work_ids: &[String], mode: RowWrite) -> Result<u64> {
+    /// Refreshes the taste rows of `work_ids`: stores each held work's
+    /// title and keeps an empty row for a work nobody holds (the row of a
+    /// work that is gone went with the work).
+    ///
+    /// The `*held` counter moves, in the batch that writes the row, for
+    /// each work whose held title was added, removed or changed; a work
+    /// whose title reads the same as its stored checksum moves nothing.
+    /// Whether a title changed is decided inside that batch, against the
+    /// row as it stands once the batch holds it, so a refresh that
+    /// overlaps another counts what it replaces and not what it read
+    /// earlier. The title is written whole each time: a row that changed
+    /// since it was read is still replaced.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_ids` - The works to refresh, episodes by their own id.
+    ///
+    /// # Returns
+    ///
+    /// How many works' held titles were added, removed or changed, going
+    /// by the rows as this refresh read them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::LibraryError::Orm`] or a batch error when a read
+    /// or write fails.
+    pub async fn refresh_taste_work_rows(&self, work_ids: &[String]) -> Result<u64> {
         let ids: Vec<String> = work_ids
             .iter()
             .cloned()
@@ -284,14 +262,29 @@ impl LibraryStore {
             };
             changed += u64::from(moves);
             // The row's statements, which share a batch, and the later
-            // pieces' after them.
-            let mut group = Vec::new();
+            // pieces' after them. The batch first takes the row (the
+            // insert makes one for a work that has none; a work that is
+            // gone gets none, its row went with it), then counts the
+            // change against the row as it stands, then writes it: the
+            // counter row is locked after the taste row, and no reader
+            // sees one without the other.
+            let mut group = vec![
+                empty_row(work_id),
+                batch::exec(
+                    "UPDATE taste_work_rows SET parts = parts WHERE work_id = ?",
+                    vec![batch::text(work_id)],
+                ),
+            ];
             let mut pieces = Vec::new();
             match &write {
                 None => {
-                    // Nobody holds the work (or it is gone, and its row
-                    // went with it: the insert then adds none).
-                    group.push(empty_row(work_id));
+                    // Nobody holds the work.
+                    group.extend(taste_input_bump_when(
+                        TasteInputKey::Held,
+                        "EXISTS (SELECT 1 FROM taste_work_rows \
+                            WHERE work_id = ? AND refreshed_at <= ? AND held = 1)",
+                        vec![batch::text(work_id), batch::text(&refreshed_at)],
+                    ));
                     group.push(batch::exec(
                         "UPDATE taste_work_rows SET held = 0, digest = '', parts = 0, \
                             refreshed_at = ?, body = '' \
@@ -308,66 +301,50 @@ impl LibraryStore {
                 }
                 Some((body, digest)) => {
                     let cut = crate::control_plane::cut_text(body, width);
-                    let same = mode != RowWrite::Rewrite
-                        && before.is_some_and(|head| {
-                            head.held && head.digest == *digest && head.parts == 1 && cut.len() == 1
-                        });
-                    if same {
-                        // The same title in one piece: only the stamp
-                        // moves, so an older refresh still loses to this
-                        // one.
-                        group.push(batch::exec(
-                            "UPDATE taste_work_rows SET refreshed_at = ? \
-                             WHERE work_id = ? AND refreshed_at <= ? AND held = 1 AND digest = ?",
+                    group.extend(taste_input_bump_when(
+                        TasteInputKey::Held,
+                        "EXISTS (SELECT 1 FROM taste_work_rows \
+                            WHERE work_id = ? AND refreshed_at <= ? \
+                              AND NOT (held = 1 AND digest = ?))",
+                        vec![
+                            batch::text(work_id),
+                            batch::text(&refreshed_at),
+                            batch::text(digest),
+                        ],
+                    ));
+                    let parts = i64::try_from(cut.len()).unwrap_or(i64::MAX);
+                    group.push(batch::exec(
+                        "UPDATE taste_work_rows SET held = 1, digest = ?, parts = ?, \
+                            refreshed_at = ?, body = ? \
+                         WHERE work_id = ? AND refreshed_at <= ?",
+                        vec![
+                            batch::text(digest),
+                            batch::int(parts),
+                            batch::text(&refreshed_at),
+                            batch::text(cut.first().copied().unwrap_or_default()),
+                            batch::text(work_id),
+                            batch::text(&refreshed_at),
+                        ],
+                    ));
+                    if cut.len() > 1 || before.is_some_and(|head| head.parts > 1) {
+                        pieces.push(drop_pieces(work_id, &refreshed_at));
+                    }
+                    for (seq, piece) in (1_i64..).zip(cut.iter().skip(1)) {
+                        pieces.push(batch::exec(
+                            &format!(
+                                "INSERT OR IGNORE INTO taste_work_row_parts \
+                                    (work_id, seq, body) SELECT ?, ?, ? WHERE {STAMP_FENCE}"
+                            ),
                             vec![
-                                batch::text(&refreshed_at),
+                                batch::text(work_id),
+                                batch::int(seq),
+                                batch::text(piece),
                                 batch::text(work_id),
                                 batch::text(&refreshed_at),
-                                batch::text(digest),
                             ],
                         ));
-                    } else {
-                        let parts = i64::try_from(cut.len()).unwrap_or(i64::MAX);
-                        group.push(empty_row(work_id));
-                        group.push(batch::exec(
-                            "UPDATE taste_work_rows SET held = 1, digest = ?, parts = ?, \
-                                refreshed_at = ?, body = ? \
-                             WHERE work_id = ? AND refreshed_at <= ?",
-                            vec![
-                                batch::text(digest),
-                                batch::int(parts),
-                                batch::text(&refreshed_at),
-                                batch::text(cut.first().copied().unwrap_or_default()),
-                                batch::text(work_id),
-                                batch::text(&refreshed_at),
-                            ],
-                        ));
-                        if cut.len() > 1 || before.is_some_and(|head| head.parts > 1) {
-                            pieces.push(drop_pieces(work_id, &refreshed_at));
-                        }
-                        for (seq, piece) in (1_i64..).zip(cut.iter().skip(1)) {
-                            pieces.push(batch::exec(
-                                &format!(
-                                    "INSERT OR IGNORE INTO taste_work_row_parts \
-                                        (work_id, seq, body) SELECT ?, ?, ? WHERE {STAMP_FENCE}"
-                                ),
-                                vec![
-                                    batch::text(work_id),
-                                    batch::int(seq),
-                                    batch::text(piece),
-                                    batch::text(work_id),
-                                    batch::text(&refreshed_at),
-                                ],
-                            ));
-                        }
                     }
                 }
-            }
-            if moves {
-                // After the row's write, so the counter row is locked
-                // last, and in its batch, so no reader sees one without
-                // the other.
-                group.extend(taste_input_bump(TasteInputKey::Held));
             }
             batches.extend(plan.push_group(group)?);
             for piece in pieces {

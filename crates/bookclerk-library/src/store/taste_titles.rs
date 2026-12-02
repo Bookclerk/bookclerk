@@ -207,7 +207,7 @@ impl LibraryStore {
             "taste rows did not match their checksums; reading the library instead"
         );
         let titles = self.read_taste_titles().await?;
-        if let Err(err) = self.rewrite_taste_work_rows(&rows.wrong).await {
+        if let Err(err) = self.refresh_taste_work_rows(&rows.wrong).await {
             tracing::warn!(error = %err, "could not refresh the mismatched taste rows");
         }
         Ok(titles)

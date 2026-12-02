@@ -1157,11 +1157,14 @@ The rows are kept current work by work:
   an identifier, and store text (subtitle, series id, cover) filled after
   the listing was resolved. The listing's work is followed under its own
   id, a podcast episode's too, and only when its row says somebody holds
-  it. A title that still matches its checksum is only stamped.
-- A refresh derives the title again and compares its checksum with the
-  stored one. The same checksum moves nothing. A held title that was
-  added, removed or changed is written, and the `*held` revision moves in
-  the batch that writes it (see [input revisions](#input-revisions)).
+  it. A title that still matches its checksum moves no counter.
+- A refresh derives the title again and writes it with its stamp, unless
+  a later refresh already wrote the row. The batch that writes it
+  compares the checksum with the row's as that batch finds it: the same
+  checksum moves no revision, and a held title that was added, removed or
+  changed moves the `*held` revision in the same batch (see
+  [input revisions](#input-revisions)). Two refreshes of one work that
+  overlap therefore each count what they replace.
 - A title wider than one piece the database plugin carries continues in
   `taste_work_row_parts`. A reader joins the pieces and checks the
   checksum.
