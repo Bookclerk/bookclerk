@@ -442,6 +442,11 @@ impl StorageBackend for OnDemandStorage {
             .await
     }
 
+    async fn delete_if_match(&self, key: &str, etag: &str) -> bookclerk_storage::Result<()> {
+        let (guest, _busy) = self.awake().await?;
+        guest.backend().delete_if_match(key, etag).await
+    }
+
     async fn delete_many(
         &self,
         keys: &[String],

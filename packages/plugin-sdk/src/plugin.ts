@@ -201,6 +201,7 @@ export {
   FEATURE_STORAGE_CHECKED_WRITE,
   FEATURE_STORAGE_CONDITIONAL_WRITE,
   FEATURE_STORAGE_COPY,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STORAGE_DELETE_MANY,
   FEATURE_STORAGE_HEAD_MANY,
   FEATURE_STORAGE_MOVE,
@@ -656,6 +657,17 @@ export class Destination extends RpcTarget {
    */
   moveMany(_request: MoveManyRequest): Promise<MoveManyPage> {
     return Promise.reject(unsupported("moveMany"));
+  }
+
+  /**
+   * Delete only the listed version of a key, enforced by the provider.
+   *
+   * @param _key - Source key.
+   * @param _etag - Nonempty identity from the listing or probe.
+   * @returns Resolves after the identified object is gone.
+   */
+  deleteIfMatch(_key: string, _etag: string): Promise<void> {
+    return Promise.reject(unsupported("deleteIfMatch"));
   }
 
   /**
@@ -2802,6 +2814,7 @@ const STORAGE_METHODS = Object.freeze([
   "abortStage",
   "move",
   "moveMany",
+  "deleteIfMatch",
   "deleteMany",
   "headMany",
   "changes",
@@ -2923,6 +2936,17 @@ export class StorageEntrypoint<
    */
   moveMany(_request: MoveManyRequest): Promise<MoveManyPage> {
     return Promise.reject(unsupported("moveMany"));
+  }
+
+  /**
+   * Delete only the listed version of a key, enforced by the provider.
+   *
+   * @param _key - Source key.
+   * @param _etag - Nonempty identity from the listing or probe.
+   * @returns Resolves after the identified object is gone.
+   */
+  deleteIfMatch(_key: string, _etag: string): Promise<void> {
+    return Promise.reject(unsupported("deleteIfMatch"));
   }
 
   /**

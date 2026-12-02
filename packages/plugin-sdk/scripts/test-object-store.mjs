@@ -245,6 +245,78 @@ function memoryStore(options = {}) {
   assert.ok(cancelled);
 }
 
+// A replacement between copying and cleanup survives a source-conditioned move.
+{
+  const backend = memoryStore({ conditionalWrites: "checked" });
+  const dest = new ObjectStoreDestination(backend);
+  await dest.put("incoming", streamOf("old"));
+  const original = (await dest.head("incoming")).etag;
+  for (const hook of [undefined, null, true]) {
+    backend.deleteIfMatch = hook;
+    assert.ok(!ObjectStoreDestination.features(backend).includes("storage.deleteIfMatch"));
+    await rejectsWith(() => dest.deleteIfMatch("incoming", original), "unsupported");
+    await rejectsWith(
+      () => dest.move("incoming", "imported", { noOverwrite: true, ifSourceMatch: original }),
+      "unsupported",
+    );
+    assert.equal(await dest.head("imported"), null);
+  }
+  backend.deleteIfMatch = async (key, expected) => {
+    await dest.put(key, streamOf("replacement"));
+    if (backend.objects.get(key).meta.etag !== expected)
+      throw PluginError.fromWire("conflict", key);
+    await backend.delete(key);
+  };
+  assert.ok(ObjectStoreDestination.features(backend).includes("storage.deleteIfMatch"));
+  await rejectsWith(
+    () => dest.move("incoming", "imported", { noOverwrite: true, ifSourceMatch: original }),
+    "conflict",
+  );
+  assert.equal(new TextDecoder().decode(backend.objects.get("imported").bytes), "old");
+  assert.equal(new TextDecoder().decode(backend.objects.get("incoming").bytes), "replacement");
+}
+
+// The empty wire sentinel also skips the condition on direct SDK calls.
+for (const options of [{}, { conditionalWrites: "checked" }]) {
+  const backend = memoryStore(options);
+  const dest = new ObjectStoreDestination(backend);
+  await dest.put("incoming", streamOf("original"));
+  await dest.move("incoming", "archive", { ifSourceMatch: "", noOverwrite: true });
+  assert.equal(await dest.head("incoming"), null);
+  assert.equal(new TextDecoder().decode(backend.objects.get("archive").bytes), "original");
+}
+
+// Changing the caller's options during either source probing or target
+// verification must not retarget the copy or the final conditioned deletion.
+{
+  const backend = memoryStore();
+  const dest = new ObjectStoreDestination(backend);
+  await dest.put("incoming", streamOf("original"));
+  const original = (await dest.head("incoming")).etag;
+  const options = { ifSourceMatch: original };
+  const head = backend.head;
+  backend.head = async (key) => {
+    const object = await head(key);
+    if (key === "archive" && object !== null) {
+      await dest.put("incoming", streamOf("replacement"));
+      options.ifSourceMatch = (await head("incoming")).etag;
+    }
+    return object;
+  };
+  const deletions = [];
+  backend.deleteIfMatch = async (key, expected) => {
+    deletions.push(expected);
+    if ((await head(key)).etag !== expected) throw PluginError.fromWire("conflict", key);
+    await backend.delete(key);
+  };
+  const moving = dest.move("incoming", "archive", options);
+  options.ifSourceMatch = "changed while waiting for head";
+  await rejectsWith(() => moving, "conflict");
+  assert.deepEqual(deletions, [original]);
+  assert.equal(new TextDecoder().decode(backend.objects.get("archive").bytes), "original");
+  assert.equal(new TextDecoder().decode(backend.objects.get("incoming").bytes), "replacement");
+}
+
 // A failed cleanup or a lost copy reply keeps exactly one published version.
 for (const fault of ["cleanup", "copy reply"]) {
   const backend = memoryStore();

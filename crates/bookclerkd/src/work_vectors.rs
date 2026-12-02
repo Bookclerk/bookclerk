@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 
 use bookclerk_library::{LibraryStore, VectorSpace};
 use chrono::{DateTime, Utc};
+use futures::{
+    future::{BoxFuture, Shared},
+    FutureExt,
+};
 use tokio::sync::Mutex;
 
 /// Least time between two looks at the table for a change, so a burst of
@@ -28,6 +32,12 @@ const REVALIDATE_EVERY: Duration = Duration::from_secs(5);
 
 /// Query vectors kept, so the pages of one search embed its text once.
 const QUERY_CACHE_ENTRIES: usize = 32;
+
+/// Maximum distinct ordered searches retained by a matrix.
+const RANKING_CACHE_ENTRIES: usize = 8;
+
+/// Maximum combined heap payload of cached queries and ordered ids per matrix.
+const RANKING_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Store hit vectors kept ([`WorkVectors::cached_hits`]). A vector is a
 /// few kilobytes at most, so this stays within a few megabytes.
@@ -55,6 +65,88 @@ pub(crate) struct WorkMatrix {
     rows: HashMap<String, usize>,
     /// `ids.len() * dims` numbers; each row has length 1 (or is all zero).
     data: Vec<f32>,
+    /// Recent ordered searches in exactly this matrix generation.
+    searches: std::sync::Mutex<RankingCache>,
+}
+
+/// One cached query, including the heap allocations retained for its result.
+#[derive(Debug)]
+struct Ranking {
+    /// Exact query embedded in this vector space.
+    text: String,
+    /// Results above the standing threshold in descending order.
+    ids: Arc<Vec<String>>,
+    /// Bytes of variable-sized allocations counted against the cache budget.
+    bytes: usize,
+}
+
+/// Failures while waiting for the node to score a query.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RankError {
+    /// The node closed its scoring semaphore.
+    Stopping,
+    /// The blocking scoring task failed.
+    Failed,
+}
+
+/// One result that every concurrent reader of this query can await.
+type RankFuture = Shared<BoxFuture<'static, Result<Arc<Vec<String>>, RankError>>>;
+
+/// Recently read searches, ordered from oldest to most recently used.
+#[derive(Debug, Default)]
+struct RankingCache {
+    /// At most a handful of entries, so a linear lookup avoids duplicating query keys.
+    entries: VecDeque<Ranking>,
+    /// Distinct computations with a node permit, shared across readers of each query.
+    running: HashMap<String, RankFuture>,
+    /// Total variable-sized payload owned by the retained rankings.
+    bytes: usize,
+}
+
+impl RankingCache {
+    /// Reuses a result and moves it to the most recently read end of the queue.
+    fn get(&mut self, text: &str) -> Option<Arc<Vec<String>>> {
+        let position = self.entries.iter().position(|entry| entry.text == text)?;
+        let ranking = self.entries.remove(position)?;
+        let ids = Arc::clone(&ranking.ids);
+        self.entries.push_back(ranking);
+        Some(ids)
+    }
+
+    /// A completed ranking or one already being computed for this query.
+    fn lookup(&mut self, text: &str) -> Option<RankFuture> {
+        self.get(text)
+            .map(|ids| futures::future::ready(Ok(ids)).boxed().shared())
+            .or_else(|| self.running.get(text).cloned())
+    }
+
+    /// Keeps this result if it fits. Large one-off searches leave the cache intact.
+    fn remember(&mut self, ranking: Ranking) {
+        let bytes = ranking.bytes;
+        if bytes > RANKING_CACHE_BYTES {
+            return;
+        }
+        while self.entries.len() >= RANKING_CACHE_ENTRIES
+            || self.bytes + bytes > RANKING_CACHE_BYTES
+        {
+            let Some(old) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= old.bytes;
+        }
+        self.bytes += bytes;
+        self.entries.push_back(ranking);
+    }
+}
+
+impl Ranking {
+    /// Accounts for the stored query and ids on the scoring thread.
+    fn new(text: String, ids: Arc<Vec<String>>) -> Self {
+        let bytes = text.capacity()
+            + ids.capacity() * size_of::<String>()
+            + ids.iter().map(String::capacity).sum::<usize>();
+        Self { text, ids, bytes }
+    }
 }
 
 /// One work and how alike it is to what was asked.
@@ -95,6 +187,7 @@ impl WorkMatrix {
             stamps: Vec::with_capacity(stored.len()),
             rows: HashMap::with_capacity(stored.len()),
             data: Vec::new(),
+            searches: std::sync::Mutex::default(),
         };
         for (work_id, bytes) in stored {
             let mut vector = bookclerk_discover::bytes_to_vector(&bytes);
@@ -139,6 +232,87 @@ impl WorkMatrix {
     pub(crate) fn stamp_of(&self, work_id: &str) -> Option<&str> {
         let row = *self.rows.get(work_id)?;
         self.stamps.get(row).map(String::as_str)
+    }
+
+    /// Consults completed and in-flight results without taking a scoring permit.
+    fn query_cache(&self) -> std::sync::MutexGuard<'_, RankingCache> {
+        self.searches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Computes one missing ranking on a blocking worker. The matrix cache lock
+    /// is taken only to look up or publish a result. A detached completion task
+    /// publishes even if the reader that started the computation disconnects.
+    async fn get_or_score(
+        self: &Arc<Self>,
+        text: String,
+        slots: &SearchSlots,
+        score: impl FnOnce(&Self) -> Vec<String> + Send + 'static,
+    ) -> Result<Arc<Vec<String>>, RankError> {
+        let existing = self.query_cache().lookup(&text);
+        if let Some(existing) = existing {
+            return existing.await;
+        }
+        let permit = Arc::clone(&slots.0)
+            .acquire_owned()
+            .await
+            .map_err(|_| RankError::Stopping)?;
+        let result = {
+            let mut cache = self.query_cache();
+            if let Some(existing) = cache.lookup(&text) {
+                // Another caller claimed this query while we waited.
+                drop(permit);
+                existing
+            } else {
+                let (send, recv) = tokio::sync::oneshot::channel();
+                let shared = async move { recv.await.map_err(|_| RankError::Failed)? }
+                    .boxed()
+                    .shared();
+                cache.running.insert(text.clone(), shared.clone());
+                let matrix = Arc::clone(self);
+                tokio::spawn(async move {
+                    let worker_matrix = Arc::clone(&matrix);
+                    let key = text.clone();
+                    let scored = tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        Ranking::new(key, Arc::new(score(&worker_matrix)))
+                    })
+                    .await;
+                    let mut cache = matrix.query_cache();
+                    cache.running.remove(&text);
+                    let answer = scored
+                        .map(|ranking| {
+                            let ids = Arc::clone(&ranking.ids);
+                            cache.remember(ranking);
+                            ids
+                        })
+                        .map_err(|err| {
+                            tracing::error!(%err, "semantic search scoring task failed");
+                            RankError::Failed
+                        });
+                    let _ = send.send(answer);
+                });
+                shared
+            }
+        };
+        result.await
+    }
+
+    /// Returns ids above the standing threshold, sharing cached or concurrent rankings.
+    pub(crate) async fn matches(
+        self: &Arc<Self>,
+        text: String,
+        query: Arc<Vec<f32>>,
+        slots: &SearchSlots,
+    ) -> Result<Arc<Vec<String>>, RankError> {
+        self.get_or_score(text, slots, move |matrix| {
+            standing_out(matrix.ranked(&query, None), MATCH_STANDING)
+                .into_iter()
+                .map(|scored| scored.work_id)
+                .collect()
+        })
+        .await
     }
 
     /// Every work's similarity to `query`, best first; ties in work id
@@ -245,6 +419,8 @@ pub(crate) struct WorkVectors {
     pub(crate) radars: crate::taste_radar::ProfileCache,
     /// The store searches whose model work is under way.
     pub(crate) search_work: SearchSlots,
+    /// Blocking CPU searches allowed at once, including superseded matrices.
+    pub(crate) rank_work: SearchSlots,
 }
 
 /// Most store searches whose model work may be under way at once. A model
@@ -488,6 +664,110 @@ mod tests {
         assert!(WorkMatrix::build(space("m"), Vec::new())
             .ranked(&[1.0], None)
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn repeated_query_shares_ids_only_on_the_same_matrix() {
+        let slots = SearchSlots::default();
+        let old = Arc::new(WorkMatrix::build(space("m"), vec![stored("a", &[1.0])]));
+        let query = Arc::new(vec![1.0]);
+        let first = old
+            .matches("query".into(), Arc::clone(&query), &slots)
+            .await
+            .unwrap();
+        let second = old
+            .matches("different".into(), Arc::new(vec![-1.0]), &slots)
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        let repeated = old
+            .matches("query".into(), Arc::clone(&query), &slots)
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &repeated));
+        let new = Arc::new(WorkMatrix::build(space("m"), vec![stored("b", &[1.0])]));
+        assert_eq!(
+            new.matches("query".into(), query, &slots)
+                .await
+                .unwrap()
+                .as_slice(),
+            ["b"]
+        );
+    }
+
+    #[tokio::test]
+    async fn warm_and_identical_queries_bypass_busy_scoring_slots() {
+        let matrix = Arc::new(WorkMatrix::build(space("m"), Vec::new()));
+        let slots = Arc::new(SearchSlots::default());
+        let warm = matrix
+            .get_or_score("warm".into(), &slots, |_| vec!["hit".into()])
+            .await
+            .unwrap();
+        // Both unrelated cold queries reach their blocking computation concurrently.
+        let mut cold = Vec::new();
+        for key in ["cold-a", "cold-b"] {
+            let node = Arc::clone(&matrix);
+            let pool = Arc::clone(&slots);
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (release, frozen) = std::sync::mpsc::channel();
+            let rank = tokio::spawn(async move {
+                node.get_or_score(key.into(), &pool, move |_| {
+                    entered.send(()).unwrap();
+                    frozen.recv_timeout(Duration::from_secs(10)).unwrap();
+                    vec![key.into()]
+                })
+                .await
+                .unwrap()
+            });
+            tokio::time::timeout(Duration::from_secs(5), started)
+                .await
+                .unwrap()
+                .unwrap();
+            cold.push((release, rank));
+        }
+        assert_eq!(slots.0.available_permits(), 0);
+        let hit = tokio::time::timeout(
+            Duration::from_secs(1),
+            matrix.get_or_score("warm".into(), &slots, |_| panic!("warm result recomputed")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(Arc::ptr_eq(&warm, &hit));
+        let same =
+            matrix.get_or_score("cold-b".into(), &slots, |_| panic!("duplicate computation"));
+        tokio::pin!(same);
+        assert!(futures::poll!(&mut same).is_pending());
+        let (release_b, task_b) = cold.pop().unwrap();
+        release_b.send(()).unwrap();
+        let b = task_b.await.unwrap();
+        assert!(Arc::ptr_eq(&b, &same.await.unwrap()));
+        let (release_a, task_a) = cold.pop().unwrap();
+        release_a.send(()).unwrap();
+        task_a.await.unwrap();
+    }
+
+    #[test]
+    fn ranking_cache_evicts_by_recency_and_heap_payload() {
+        let mut cache = RankingCache::default();
+        let tiny = Arc::new(vec!["small".to_string()]);
+        for key in 0..RANKING_CACHE_ENTRIES {
+            cache.remember(Ranking::new(key.to_string(), Arc::clone(&tiny)));
+        }
+        assert!(cache.get("0").is_some());
+        cache.remember(Ranking::new("next".into(), Arc::clone(&tiny)));
+        assert!(cache.get("1").is_none());
+        assert!(cache.get("0").is_some());
+
+        let half = Arc::new(vec!["x".repeat(RANKING_CACHE_BYTES / 2)]);
+        cache.remember(Ranking::new("first half".into(), Arc::clone(&half)));
+        cache.remember(Ranking::new("second half".into(), Arc::clone(&half)));
+        assert!(cache.get("first half").is_none());
+        let huge = Arc::new(vec!["x".repeat(RANKING_CACHE_BYTES)]);
+        cache.remember(Ranking::new("too big".into(), Arc::clone(&huge)));
+        assert!(cache.get("too big").is_none());
+        assert!(cache.get("second half").is_some());
+        assert!(cache.bytes <= RANKING_CACHE_BYTES);
     }
 
     #[test]

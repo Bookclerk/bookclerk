@@ -878,6 +878,20 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "delete", [String(p.key ?? "")]),
       ok: okEmpty,
     }),
+    deleteIfMatch: spec<
+      W.DestinationDeleteIfMatchParams,
+      W.DestinationDeleteIfMatchResults["result"]
+    >({
+      params: W.DestinationDeleteIfMatchParamsCodec,
+      results: W.DestinationDeleteIfMatchResultsCodec,
+      stub: "storage",
+      call: (s, p, cx) => {
+        if (!p.key || !p.etag)
+          throw PluginError.fromWire("invalid_params", "deleteIfMatch requires a key and identity");
+        return named(s, cx.host.bindContext(cx.ctx), "deleteIfMatch", [p.key, p.etag]);
+      },
+      ok: okEmpty,
+    }),
     commit: spec<W.DestinationCommitParams, W.DestinationCommitResults["result"]>({
       params: W.DestinationCommitParamsCodec,
       results: W.DestinationCommitResultsCodec,

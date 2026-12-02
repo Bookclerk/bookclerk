@@ -104,10 +104,18 @@ operator, a household user, or a portal identity) has a **subject key**
    `storefront_max_remote_calls` is split across all deployed stores, on
    this node and the others, so all stores
    together never make more calls than it allows (deals count as one call,
-   and a store whose share is zero is not asked). Only calls the store
-   actually answers count: an answer read from the 24-hour store-call cache
-   is free, so a new wish is asked about on top of the books whose answers
-   are cached instead of pushing their titles off the shelves.
+   and a store whose share is zero is not asked). The first claim saves
+   allowances in stable instance ID order.
+   An uncached call reserves a durable slot before it reaches the store,
+   including one slot per uncached title sent for pricing. A source can
+   implement batch pricing as a separate request for each title. A timeout
+   or lost response keeps the reserved slots spent across retries. Job
+   retention keeps the subject fetch and its spent slots while a pinned
+   store is waiting or running. The next retention pass can remove the
+   expired fetch and its slots after the last pinned job finishes.
+   An answer from the 24-hour cache is free, so
+   a new wish is asked about on top of the books whose answers are cached
+   instead of pushing their titles off the shelves.
    Stores run concurrently, each call has a 10 s timeout, a store stops
    starting new calls 20 s into a fetch and saves what it has, and each store's
    rows are saved as that store finishes, so one slow store never discards
@@ -1163,9 +1171,14 @@ questions, both in the Library:
 it before it offers either.
 
 **The index.** Each node keeps the work vectors of the serving space in
-memory as one flat matrix of unit-length rows, and scans all of it for
-every question. The scan is exact; there is no approximate index and no
-engine-specific vector type. The `embeddings` table stays the one
+memory as one flat matrix of unit-length rows. A matrix keeps ordered work
+ids for up to eight recent queries, with a combined 4 MiB budget for query
+text and result storage. Paging an interleaved search reuses its ranking.
+The least recently read rankings leave first. A single result larger than
+the budget is returned directly. Replacing the matrix drops its cached
+rankings. Up to two blocking workers score distinct queries at once. Requests
+for an in-progress query share its result. Cached pages use no scoring slot.
+The scan computes exact scores. The `embeddings` table stays the one
 durable copy:
 
 - The matrix is built on the first question, from one keyset read of the

@@ -551,6 +551,7 @@ var FEATURE_STREAMS = "rpc.streams";
 var FEATURE_STORAGE_COPY = "storage.copy";
 var FEATURE_STORAGE_MOVE = "storage.move";
 var FEATURE_STORAGE_MOVE_MANY = "storage.moveMany";
+var FEATURE_STORAGE_DELETE_IF_MATCH = "storage.deleteIfMatch";
 var FEATURE_STORAGE_DELETE_MANY = "storage.deleteMany";
 var FEATURE_STORAGE_HEAD_MANY = "storage.headMany";
 var FEATURE_STORAGE_CONDITIONAL_WRITE = "storage.conditionalWrite";
@@ -9104,6 +9105,36 @@ var DestinationTranslateKeysResultsCodec = {
     };
   }
 };
+var DestinationDeleteIfMatchParamsCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.key ?? "");
+    s.setText(1, v.etag ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      key: s.getText(0),
+      etag: s.getText(1)
+    };
+  }
+};
+var DestinationDeleteIfMatchResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var JobRunnerJobParamsCodec = {
   dataWords: 0,
   pointerCount: 1,
@@ -13055,6 +13086,17 @@ var METHODS = {
       call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "delete", [String(p.key ?? "")]),
       ok: okEmpty
     }),
+    deleteIfMatch: spec({
+      params: DestinationDeleteIfMatchParamsCodec,
+      results: DestinationDeleteIfMatchResultsCodec,
+      stub: "storage",
+      call: (s, p, cx) => {
+        if (!p.key || !p.etag)
+          throw PluginError.fromWire("invalid_params", "deleteIfMatch requires a key and identity");
+        return named(s, cx.host.bindContext(cx.ctx), "deleteIfMatch", [p.key, p.etag]);
+      },
+      ok: okEmpty
+    }),
     commit: spec({
       params: DestinationCommitParamsCodec,
       results: DestinationCommitResultsCodec,
@@ -14174,6 +14216,16 @@ var Destination = class extends RpcTarget {
    */
   moveMany(_request) {
     return Promise.reject(unsupported("moveMany"));
+  }
+  /**
+   * Delete only the listed version of a key, enforced by the provider.
+   *
+   * @param _key - Source key.
+   * @param _etag - Nonempty identity from the listing or probe.
+   * @returns Resolves after the identified object is gone.
+   */
+  deleteIfMatch(_key, _etag) {
+    return Promise.reject(unsupported("deleteIfMatch"));
   }
   /**
    * Remove up to `MAX_BATCH_KEYS` objects (declare `storage.deleteMany`).
@@ -15469,6 +15521,7 @@ var STORAGE_METHODS = Object.freeze([
   "abortStage",
   "move",
   "moveMany",
+  "deleteIfMatch",
   "deleteMany",
   "headMany",
   "changes",
@@ -15575,6 +15628,16 @@ var StorageEntrypoint = class extends NamedEntrypoint {
    */
   moveMany(_request) {
     return Promise.reject(unsupported("moveMany"));
+  }
+  /**
+   * Delete only the listed version of a key, enforced by the provider.
+   *
+   * @param _key - Source key.
+   * @param _etag - Nonempty identity from the listing or probe.
+   * @returns Resolves after the identified object is gone.
+   */
+  deleteIfMatch(_key, _etag) {
+    return Promise.reject(unsupported("deleteIfMatch"));
   }
   /**
    * Remove up to `MAX_BATCH_KEYS` objects (declare `storage.deleteMany`).
@@ -19295,7 +19358,7 @@ var ObjectStoreDestination = class {
   /**
    * The `rpcFeatures` this destination supports natively, for `describe()`.
    *
-   * @param store - The backend (only how it keeps write conditions is read).
+   * @param store - The backend with its supported write and deletion conditions.
    * @param options - `changes: true` when the plugin serves a feed (even one
    *   that may be off; a page from a feed that is off says so).
    * @returns Feature names.
@@ -19306,6 +19369,8 @@ var ObjectStoreDestination = class {
       out.push("storage.conditionalWrite");
     if (store.conditionalWrites === "checked")
       out.push("storage.checkedWrite");
+    if (typeof store.deleteIfMatch === "function")
+      out.push("storage.deleteIfMatch");
     if (options.changes === true)
       out.push("storage.changes");
     return out;
@@ -19431,6 +19496,20 @@ var ObjectStoreDestination = class {
     await this.store.delete(key);
   }
   /**
+   * Deletes precisely the requested source identity.
+   * @param key - Object key.
+   * @param etag - Identity returned by the backend.
+   * @returns Resolves when the provider has removed the listed identity.
+   */
+  async deleteIfMatch(key, etag) {
+    if (etag.length === 0)
+      throw PluginError.fromWire("invalid_params", "missing object identity");
+    if (typeof this.store.deleteIfMatch !== "function") {
+      throw PluginError.fromWire("unsupported", "deleteIfMatch");
+    }
+    await this.store.deleteIfMatch(key, etag);
+  }
+  /**
    * Publish a staged write. Committing again after the stage is gone
    * succeeds when the object carries the same commit token.
    *
@@ -19494,9 +19573,14 @@ var ObjectStoreDestination = class {
    * @param source - The source object.
    * @param to - Target key.
    * @param condition - A precondition on the target.
+   * @param expected - Required identity of the opened source stream.
    */
-  async copyStreamed(source, to, condition) {
+  async copyStreamed(source, to, condition, expected) {
     const { object, body } = await this.store.get(source.key, void 0);
+    if (expected !== void 0 && object.etag !== expected) {
+      await body.cancel();
+      throw PluginError.fromWire("conflict", `${source.key} changed before opening its body`);
+    }
     const write = { contentLength: object.size };
     if (object.contentType !== void 0)
       write.contentType = object.contentType;
@@ -19517,31 +19601,40 @@ var ObjectStoreDestination = class {
    * @returns How the move was done.
    */
   async move(from, to, options = {}) {
+    const { ifSourceMatch, noOverwrite } = options;
+    const expected = ifSourceMatch === "" ? void 0 : ifSourceMatch;
     const source = await this.store.head(from);
     if (source === null) {
       if (from !== to && await this.store.head(to) !== null)
         return { atomic: false, alreadyMoved: true };
       throw PluginError.fromWire("not_found", from);
     }
-    if (options.ifSourceMatch !== void 0 && source.etag !== options.ifSourceMatch) {
+    if (expected !== void 0 && source.etag !== expected) {
       throw PluginError.fromWire("conflict", `${from} changed since it was read`);
     }
     if (from === to)
       return { atomic: true, alreadyMoved: false };
-    if (options.noOverwrite === true && this.store.conditionalWrites !== void 0) {
-      await this.copyStreamed(source, to, { kind: "ifNoneMatch" });
+    if (expected !== void 0 && typeof this.store.deleteIfMatch !== "function") {
+      throw PluginError.fromWire("unsupported", "cannot enforce the source identity of this move");
+    }
+    if (noOverwrite === true && this.store.conditionalWrites !== void 0) {
+      await this.copyStreamed(source, to, { kind: "ifNoneMatch" }, expected);
     } else {
-      if (options.noOverwrite === true && await this.store.head(to) !== null) {
+      if (noOverwrite === true && await this.store.head(to) !== null) {
         throw PluginError.fromWire("conflict", `${to} already exists`);
       }
-      if (this.store.serverCopy)
+      if (this.store.serverCopy && expected === void 0)
         await this.store.copy(from, to);
       else
-        await this.copyStreamed(source, to, null);
+        await this.copyStreamed(source, to, null, expected);
     }
     const copied = await this.store.head(to);
     if (copied === null || copied.size !== source.size) {
       throw PluginError.fromWire("internal", `integrity: ${to} does not match ${from} after the copy; the source was kept`);
+    }
+    if (expected !== void 0) {
+      await this.deleteIfMatch(from, expected);
+      return { atomic: false, alreadyMoved: false };
     }
     const now = await this.store.head(from);
     if (now !== null) {
@@ -20030,6 +20123,7 @@ export {
   FEATURE_STORAGE_CHECKED_WRITE,
   FEATURE_STORAGE_CONDITIONAL_WRITE,
   FEATURE_STORAGE_COPY,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STORAGE_DELETE_MANY,
   FEATURE_STORAGE_HEAD_MANY,
   FEATURE_STORAGE_MOVE,
