@@ -3031,13 +3031,122 @@ fn keeps_delivered(req: &AcquireRequest) -> bool {
         .all(|copy| copy.format == bookclerk_config::CopyFormat::Original)
 }
 
-/// True when an MP3 the store delivers is encoded again at the request's
-/// quality instead of stored as delivered: the request makes MP3 and the
+/// True when the MP3 files at `paths` are encoded again at the request's
+/// quality instead of stored as they are: the request makes MP3, the
 /// library keeps several copies (`output.copies`), so each copy must hold
-/// the audio its quality names. A library with one copy keeps a store's
-/// MP3 as delivered.
-fn reencodes_mp3(req: &AcquireRequest) -> bool {
-    req.options.wants_mp3() && !req.options.copies.is_empty()
+/// the audio its quality names, and the files are not already that audio
+/// ([`already_encoded`]). A library with one copy keeps a store's MP3 as
+/// delivered.
+async fn reencodes_mp3(req: &AcquireRequest, paths: &[&Path]) -> bool {
+    if !req.options.wants_mp3() || req.options.copies.is_empty() {
+        return false;
+    }
+    let quality = bookclerk_config::CopyQuality::of_lame(&req.options.lame);
+    let wanted = Encoded {
+        codec: bookclerk_tags::AudioCodec::Mp3,
+        kbps: mp3_target_kbps(&req.options.lame),
+        mono: quality.is_mono(),
+    };
+    !already_encoded(req, paths, wanted).await
+}
+
+/// True when the Opus file at `path` is encoded again at the request's
+/// quality: as for MP3 ([`reencodes_mp3`]), the library keeps several
+/// copies and the file is not already that audio.
+async fn reencodes_opus(req: &AcquireRequest, path: &Path) -> bool {
+    if req.options.copies.is_empty() {
+        return false;
+    }
+    let wanted = Encoded {
+        codec: bookclerk_tags::AudioCodec::Opus,
+        kbps: Some(u32::from(req.options.opus.kbps)),
+        mono: req.options.opus.mono,
+    };
+    !already_encoded(req, &[path], wanted).await
+}
+
+/// The lossy audio a copy holds ([`already_encoded`]).
+#[derive(Debug, Clone, Copy)]
+struct Encoded {
+    /// The encoding.
+    codec: bookclerk_tags::AudioCodec,
+    /// The average bitrate the copy's quality aims at, in kbit/s; `None`
+    /// when it names none.
+    kbps: Option<u32>,
+    /// True when the copy is mixed down to one channel.
+    mono: bool,
+}
+
+/// The average bitrate in kbit/s an MP3 at `lame`'s settings comes out
+/// at: the constant rate, or the usual average of a VBR level.
+fn mp3_target_kbps(lame: &bookclerk_config::LameConfig) -> Option<u32> {
+    if lame.constant_bitrate || lame.target.eq_ignore_ascii_case("bitrate") {
+        return Some(lame.bitrate_kbps);
+    }
+    // LAME's documented average rates for V0 to V9.
+    const VBR_KBPS: [u32; 10] = [245, 225, 190, 175, 165, 130, 115, 100, 85, 65];
+    VBR_KBPS.get(usize::from(lame.vbr_quality)).copied()
+}
+
+/// How far above a copy's bitrate audio may run and still count as that
+/// copy, in percent: encoders overshoot their target a little, and
+/// encoding again at the same rate only loses quality.
+const ENCODED_KBPS_SLACK_PERCENT: u64 = 10;
+
+/// True when every file at `paths` already holds the audio `wanted`
+/// names, so encoding it again would only cost quality: the confined tag
+/// reader finds `wanted`'s codec, one channel when `wanted` is mono, a
+/// sample rate within the request's ceiling, and an average bitrate (size
+/// over running time) no more than [`ENCODED_KBPS_SLACK_PERCENT`] above
+/// the copy's. A file the reader cannot read, or whose running time it
+/// cannot tell, is encoded.
+///
+/// This is how a copy already packaged elsewhere (a branch's MP3 copy, a
+/// file dropped in an upload folder) is stored as it is.
+async fn already_encoded(req: &AcquireRequest, paths: &[&Path], wanted: Encoded) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let media = req.library_copies.media();
+    for path in paths {
+        let Ok(meta) = tokio::fs::metadata(path).await else {
+            return false;
+        };
+        let size = meta.len();
+        let Ok(record) = media
+            .read_tags(size, &bookclerk_media::FileRange::new(path))
+            .await
+        else {
+            return false;
+        };
+        if record.codec != Some(wanted.codec) {
+            return false;
+        }
+        if wanted.mono && record.format.channels != Some(1) {
+            return false;
+        }
+        if let Some(ceiling) = req.options.max_sample_rate {
+            if record
+                .format
+                .sample_rate_hz
+                .is_none_or(|rate| rate > ceiling)
+            {
+                return false;
+            }
+        }
+        let Some(ms) = record.duration.map(|d| d.ms).filter(|ms| *ms > 0) else {
+            return false;
+        };
+        if let Some(kbps) = wanted.kbps {
+            // Bits per millisecond is kbit/s.
+            let actual = size.saturating_mul(8) / ms;
+            let ceiling = u64::from(kbps) * (100 + ENCODED_KBPS_SLACK_PERCENT) / 100;
+            if actual > ceiling {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Encodes each part of `plain` to MP3 at the request's quality, under
@@ -3472,7 +3581,8 @@ async fn store_plain_fetch(
         if let Some(edition_id) = edition_id.as_deref() {
             record_chapter_claims(library, edition_id, &evidence).await;
         }
-        let plain = if reencodes_mp3(req) {
+        let paths: Vec<&Path> = plain.parts.iter().map(|part| part.path.as_path()).collect();
+        let plain = if reencodes_mp3(req, &paths).await {
             encode_plain_parts(req, work_dir, plain).await?
         } else {
             plain
@@ -3609,7 +3719,7 @@ async fn store_plain_fetch(
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("");
-        if !ext.eq_ignore_ascii_case("mp3") || reencodes_mp3(req) {
+        if !ext.eq_ignore_ascii_case("mp3") || reencodes_mp3(req, &[&acquired_path]).await {
             let mut mp3_out = work_dir.join(format!("{}.mp3", status_key(req)));
             if mp3_out == acquired_path {
                 mp3_out = work_dir.join(format!("{}.encoded.mp3", status_key(req)));
@@ -3628,12 +3738,13 @@ async fn store_plain_fetch(
     if want_opus {
         // Like MP3 (`reencodes_mp3`): a store's Opus file is kept as
         // delivered unless the library keeps several copies, which must
-        // each hold the audio their quality names.
+        // each hold the audio their quality names, and it is not already
+        // that audio.
         let ext = acquired_path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("");
-        if !ext.eq_ignore_ascii_case("opus") || !req.options.copies.is_empty() {
+        if !ext.eq_ignore_ascii_case("opus") || reencodes_opus(req, &acquired_path).await {
             let mut opus_out = work_dir.join(format!("{}.opus", status_key(req)));
             if opus_out == acquired_path {
                 opus_out = work_dir.join(format!("{}.encoded.opus", status_key(req)));
@@ -6469,6 +6580,59 @@ mod tests {
             .expect_err("stream must stop at the remaining-byte cap");
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
         assert!(!path.exists());
+    }
+
+    /// A library keeping several copies encodes an MP3 again only when it
+    /// is not already the copy's audio: one at or under the copy's bitrate
+    /// is stored as it is, and another encoding is always encoded.
+    #[tokio::test]
+    async fn audio_already_at_a_copys_quality_is_not_encoded_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("book.mp3");
+        std::fs::write(&path, bookclerk_tags::fixtures::tagged_mp3()).unwrap();
+        let mut req = dummy_req(tmp.path(), None, None);
+        req.options.format = bookclerk_config::OutputFormat::SingleMp3;
+        req.options.lame = bookclerk_config::LameConfig {
+            target: "bitrate".into(),
+            constant_bitrate: true,
+            bitrate_kbps: 320,
+            ..bookclerk_config::LameConfig::default()
+        };
+        // One copy keeps a store's MP3 as delivered whatever its rate.
+        assert!(!reencodes_mp3(&req, &[&path]).await);
+        req.options.copies = vec![bookclerk_config::OutputCopy::parse("mp3:320k").unwrap()];
+        assert!(
+            !reencodes_mp3(&req, &[&path]).await,
+            "an MP3 under 320 kbit/s is already the copy's audio"
+        );
+        req.options.lame.mode = "mono".into();
+        req.options.lame.downsample_mono = true;
+        let mono = bookclerk_media::pool()
+            .read_tags(
+                std::fs::metadata(&path).unwrap().len(),
+                &bookclerk_media::FileRange::new(&path),
+            )
+            .await
+            .unwrap()
+            .format
+            .channels
+            == Some(1);
+        assert_eq!(
+            reencodes_mp3(&req, &[&path]).await,
+            !mono,
+            "a mono copy is encoded from audio with more channels"
+        );
+        assert!(
+            reencodes_opus(&req, &path).await,
+            "an MP3 is never an Opus copy's audio"
+        );
+        let missing = tmp.path().join("missing.mp3");
+        req.options.lame.mode = "default".into();
+        req.options.lame.downsample_mono = false;
+        assert!(
+            reencodes_mp3(&req, &[&path, &missing]).await,
+            "a file the reader cannot read is encoded"
+        );
     }
 
     #[tokio::test]
