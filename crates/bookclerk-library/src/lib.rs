@@ -188,6 +188,7 @@ pub use store::library_index::{
     FacetValue, FacetValuesOf, FacetValuesPage, LibraryWorkRow, UnheldItem, WorkCursor, WorkFacet,
     WorkFilter, WorkPage, WorkPageQuery, WorkScope, WorkSort, LIBRARY_INDEX_LAYOUT,
 };
+pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
     EditionDetail, EditionListing, HoldingHolder, ListingHolding, StoreGenres, WorkDetail,
     WorkGenre,

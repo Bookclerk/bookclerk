@@ -77,7 +77,7 @@ pub struct LibraryStore {
     /// Shared by clones; a new store starts over.
     expire_cursor: Arc<std::sync::Mutex<Option<(String, String)>>>,
     /// The household's taste titles as last read, kept briefly so the
-    /// jobs of one pass read the library once
+    /// jobs of one pass read them once
     /// ([`taste_titles::TasteTitlesCache`]). Shared by clones.
     taste_titles_cache: taste_titles::TasteTitlesCache,
 }
@@ -4412,7 +4412,12 @@ impl LibraryStore {
             &plan.listing.edition_id,
             &WorkEnrichment::of_new_book(&book),
         )
-        .await
+        .await?;
+        // A taste reads the listing's text and its work's, and no library
+        // event announces a change to either alone.
+        self.refresh_taste_rows_of_listings(std::slice::from_ref(&plan.listing.id))
+            .await?;
+        Ok(())
     }
 
     /// Records a scanned title: the listing its plugin's structured record
@@ -4524,6 +4529,10 @@ impl LibraryStore {
         self.record_listing_detail(&plan.listing.id, &detail)
             .await?;
         self.fill_work_from_book(&plan.listing.edition_id, &WorkEnrichment::of_new_book(book))
+            .await?;
+        // A taste reads the listing's text and its work's, and no library
+        // event announces a change to either alone.
+        self.refresh_taste_rows_of_listings(std::slice::from_ref(&plan.listing.id))
             .await?;
         self.acquire_title(
             &plan.listing.key.plugin_key,
@@ -7384,6 +7393,7 @@ pub(crate) mod storage_scan;
 pub(crate) mod taste_choices;
 pub(crate) mod taste_inputs;
 mod taste_request;
+pub(crate) mod taste_rows;
 pub(crate) mod taste_titles;
 pub(crate) mod user_title_state;
 pub(crate) mod vectors;

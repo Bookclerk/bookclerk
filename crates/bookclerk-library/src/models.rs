@@ -628,9 +628,15 @@ pub struct TasteHolder {
 
 /// One work the library holds, as Discover reads it for taste and seeds.
 ///
-/// Bibliographic fields come from the work (credits, series, subjects,
-/// description) and from a representative edition and store listing: one
-/// whose edition has files, else the most recently bought. The person's
+/// Bibliographic fields come from the work (credits, series, subjects) and
+/// from a representative edition and store listing: one whose edition has
+/// files, else the most recently bought. The work's synopsis is not part
+/// of it: a reader that needs one loads the work (a taste does for its
+/// seed works only).
+///
+/// The library stores these per work (`taste_work_rows`) as JSON: a
+/// change to the fields or to how one is derived bumps
+/// `TASTE_ROWS_LAYOUT`. The person's
 /// fields (`is_finished`, ratings, `tags`) start empty and are filled from
 /// `user_title_state` for whichever people the reader asks about.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -671,8 +677,6 @@ pub struct TasteTitle {
     pub categories: Option<String>,
     /// Subject tags of the work (serialized), when enriched.
     pub subjects: Option<String>,
-    /// The work's synopsis (may contain HTML).
-    pub description: Option<String>,
     /// The expression's language, when known.
     pub language: Option<String>,
     /// Cover art URL of the edition, else of the work.

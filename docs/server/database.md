@@ -1052,6 +1052,15 @@ library holds as works, expressions and editions:
   has none. A refresh's facets can span several batches, so the row's
   `facets_ready` is 0 until the last of them is written, and a patron
   scope admits only rows at 1.
+- `taste_work_rows` and `taste_work_row_parts`: what Discover reads of
+  each work for a taste, one row per work a refresh has looked at. A held
+  work's row (`held` 1) carries its title record as JSON (authors,
+  narrators, series, genres, identifiers, holders and the edition that
+  stands for it), its SHA-256 and how many pieces it is cut into; a title
+  wider than one piece continues in `taste_work_row_parts`. An unheld
+  work keeps an empty row as the refresh fence. Derived data, written by
+  the page index refresh and rebuilt with it; see
+  [the held works' titles](../internals/discovery.md#the-held-works-titles).
 - `user_title_state`: one user's finished flag, ratings and tags for a
   work, keyed `(user_id, work_id)`. Fields imported for an account reach
   every user linked to that account, and each user edits their own with
