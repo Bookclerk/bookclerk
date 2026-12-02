@@ -1557,13 +1557,12 @@ function validateParsedUrl(parsed: URL, original: string): { kind: "remote"; val
       `plugin.toml: \`logo\` URL must use http:// or https:// (got scheme \`${scheme}\`)`,
     );
   }
-  // Align with Rust `url::Url`: require an explicit `://` authority. WHATWG
-  // normalizes forms like `http:example.com` into a host URL; the Rust parser
-  // does not treat those as remote logos with a host.
-  if (!/^https?:\/\//i.test(original.trim())) {
-    throw new Error(
-      `plugin.toml: \`logo\` URL must use http:// or https:// (got scheme \`${scheme}\`)`,
-    );
+  // Every checker requires an authority as typed: exactly `//` after the
+  // scheme's colon, then a host character. WHATWG skips extra or missing
+  // slashes (`https:///a.png`, `https:a.png` both get host `a.png`), and
+  // Python's urllib reads those as hostless, so all three refuse them.
+  if (!/^[a-z][a-z0-9+.-]*:\/\/[^/\\]/i.test(original)) {
+    throw new Error("plugin.toml: `logo` URL is missing a host");
   }
   if (parsed.username || parsed.password) {
     throw new Error("plugin.toml: `logo` URL must not include userinfo (user:pass@host)");

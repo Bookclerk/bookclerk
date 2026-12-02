@@ -6,8 +6,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { parse as parseToml } from "smol-toml";
-import { validateLogo, validateManifest, type Manifest } from "./validate.js";
+import { readManifestText } from "./toml-exact.js";
+import { validateLogo, validateManifest } from "./validate.js";
 import { assertPathInside, refuseSymlinkPath, writeFileUnder } from "../sparse-workerd/ensure.js";
 
 function hostTarget(): string {
@@ -81,7 +81,7 @@ export function packagePlugin(pluginDir: string, outDir: string): string {
   const root = fs.realpathSync(path.resolve(pluginDir));
   const tomlPath = assertPathInside(root, "plugin.toml");
   refuseSymlinkPath(root, tomlPath);
-  const m = parseToml(fs.readFileSync(tomlPath, "utf8")) as Manifest;
+  const m = readManifestText(fs.readFileSync(tomlPath, "utf8")).view;
   validateManifest(m);
   const version = m.version ?? "0.0.0";
   const id = m.id;

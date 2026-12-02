@@ -46,12 +46,18 @@ max_retries = 3
 
 [events.consumers.filter]
 abridged = false
+big = 9007199254740993
+lines = "one\n\ttwo"
+low = -9223372036854775808
 min_minutes = 30
+note = "Say \"hi\" \\ bye"
+"say \"hi\"" = "\u007F\u0001 é"
 source = "audible"
 tags = [
     "a",
     "b",
 ]
+whole = 1.0
 
 [[events.producers]]
 type = "fmt_full_synced"
@@ -62,12 +68,22 @@ binding = "DB"
 
 [vars]
 alpha = 1
+at = 12:00:00.123456789
 beta = true
+day = 1979-05-27
 delta = [
     "x",
     "y",
 ]
 gamma = 2.5
+local = 1979-05-27T07:32:00
+times = [
+    07:00:00,
+    1979-05-27T07:32:00.0Z,
+    { on = 1979-05-27 },
+]
+west = 1979-05-27T00:32:00.0+00:00
+when = 1979-05-27T07:32:00.5Z
 zeta = "last"
 
 [secrets]

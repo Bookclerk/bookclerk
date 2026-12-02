@@ -134,6 +134,9 @@ fn validate_parsed_url(parsed: Url, original: &str) -> Result<LogoKind> {
             )));
         }
     }
+    if !has_typed_authority(original) {
+        return Err(Error::message("plugin.toml: `logo` URL is missing a host"));
+    }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(Error::message(
             "plugin.toml: `logo` URL must not include userinfo (user:pass@host)",
@@ -149,6 +152,32 @@ fn validate_parsed_url(parsed: Url, original: &str) -> Result<LogoKind> {
         url::Host::Domain(_) | url::Host::Ipv4(_) | url::Host::Ipv6(_) => {}
     }
     Ok(LogoKind::RemoteUrl(original.to_string()))
+}
+
+/// Whether the URL text names an authority as typed: exactly `//` after the
+/// scheme's colon, followed by something other than a slash or backslash.
+///
+/// WHATWG parsing (the `url` crate and the TypeScript SDK's `URL`) skips extra
+/// or missing slashes and takes the first path segment as the host, so
+/// `https:///a.png` and `https:a.png` both parse with host `a.png`. Python's
+/// `urllib` reads them as hostless. Every checker refuses them instead, since a
+/// logo URL with no host as typed is an authoring mistake.
+///
+/// # Arguments
+///
+/// * `original` - Trimmed `logo` text that parsed as an absolute URL.
+///
+/// # Returns
+///
+/// `true` when the text after `scheme:` starts with `//` and a host character.
+fn has_typed_authority(original: &str) -> bool {
+    let Some((_, rest)) = original.split_once(':') else {
+        return false;
+    };
+    let Some(after) = rest.strip_prefix("//") else {
+        return false;
+    };
+    !matches!(after.chars().next(), None | Some('/' | '\\'))
 }
 
 /// Accepts a relative image path under the plugin root; absolute/`..` paths fail.

@@ -1108,4 +1108,78 @@ console.log("ok materialize rejects disk-only python even with both flags");
   }
   console.log("ok smoke probes every health entrypoint and fails when not ready");
 }
+
+// Exact reads (#1388): floats in integer fields, 64-bit integers, nanoseconds.
+{
+  const { readManifestText, swapDatetimes, canonicalDatetime } =
+    await import("../dist/tools/toml-exact.js");
+  const { validateManifest } = await import("../dist/tools/validate.js");
+  const base =
+    'api_version = 3\nid = "exact"\nruntime = "native"\ncommand = "./x"\nentrypoints = ["cli"]\n';
+  const expectThrow = (label, text, needle) => {
+    try {
+      readManifestText(text);
+    } catch (err) {
+      if (String(err && err.message).includes(needle)) return;
+      console.error(`FAIL ${label}: wrong error`, err);
+      process.exit(1);
+    }
+    console.error(`FAIL ${label}: accepted`);
+    process.exit(1);
+  };
+  expectThrow(
+    "float schema version",
+    `${base}[[events.consumers]]\ntype = "book_acquired"\nschema_versions = [1.0]\n`,
+    "`events.consumers[0].schema_versions[0]` must be an integer, not a float",
+  );
+  expectThrow(
+    "float api_version",
+    base.replace("api_version = 3", "api_version = 3.0"),
+    "`api_version`",
+  );
+  expectThrow(
+    "float tcp port",
+    `${base}[[capabilities.network.tcp]]\nhost = "a.example"\nports = [993.0]\n`,
+    "must be an integer, not a float",
+  );
+  // Free-form values keep their floats.
+  for (const tables of [
+    `[vars]\nratio = 1.5\n`,
+    `[[events.consumers]]\ntype = "book_acquired"\n[events.consumers.filter]\nmin = 2.5\n`,
+    `[[settings]]\nkey = "x"\nlabel = "X"\nkind = "string"\ndefault = 1.5\n`,
+  ]) {
+    readManifestText(base + tables);
+  }
+  const big = readManifestText(`${base}[vars]\nbig = 9007199254740993\n`);
+  validateManifest(big.view);
+  if (big.exact.vars.big !== 9007199254740993n) {
+    console.error("FAIL 64-bit integer lost", big.exact.vars.big);
+    process.exit(1);
+  }
+  const swapped = swapDatetimes(
+    "a = \"12:00:00.5\" # 12:00:00.5\n2024-01-01 = 1979-05-27\n[t]\nx = [07:00:00, { y = 1979-05-27 07:32:00Z }]\ns = '''it''s 01:02:03'''\n",
+  );
+  if (
+    swapped.tokens.join("|") !== "1979-05-27|07:00:00|1979-05-27 07:32:00Z" ||
+    !swapped.text.startsWith('a = "12:00:00.5" # 12:00:00.5\n2024-01-01 = 1000-06-15\n') ||
+    !swapped.text.includes("it''s 01:02:03")
+  ) {
+    console.error("FAIL swapDatetimes", swapped);
+    process.exit(1);
+  }
+  for (const [token, want] of [
+    ["12:00:00.123456789123", "12:00:00.123456789"],
+    ["12:00:00.000", "12:00:00.0"],
+    ["12:00", "12:00"],
+    ["1979-05-27 07:32:00.50z", "1979-05-27T07:32:00.5Z"],
+    ["1979-05-27T07:32:00-00:00", "1979-05-27T07:32:00+00:00"],
+    ["1979-05-27t07:32:00-07:00", "1979-05-27T07:32:00-07:00"],
+  ]) {
+    if (canonicalDatetime(token) !== want) {
+      console.error("FAIL canonicalDatetime", token, canonicalDatetime(token), want);
+      process.exit(1);
+    }
+  }
+  console.log("ok exact manifest reads keep integers, floats and nanoseconds as the host does");
+}
 console.log("tools conformance passed");

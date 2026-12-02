@@ -100,6 +100,30 @@
     "error": "plugin.toml: `logo` URL is missing a host"
   },
   {
+    "input": "https:///a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "https:////a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "https:/a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "http:example.com/a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "https:\\\\a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "https://\\a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
     "input": "/abs/logo.png",
     "error": "plugin.toml: embedded `logo` must be a relative path under the plugin root"
   },

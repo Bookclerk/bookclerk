@@ -530,11 +530,11 @@ def test_fmt_check_gold(name):
 
 @pytest.mark.parametrize("name", FMT_GOLDS)
 def test_format_manifest_matches_gold(name: str) -> None:
-    import tomllib
+    from bookclerk_plugin_sdk._toml_exact import read_manifest_text
 
     source = (FIXTURES / name / "plugin.toml").read_text(encoding="utf-8")
     gold = (FIXTURES / name / "plugin.fmt.toml").read_text(encoding="utf-8")
-    assert format_manifest(tomllib.loads(source)) == gold
+    assert format_manifest(read_manifest_text(source)[1]) == gold
 
 
 def test_fmt_rewrites_to_gold(tmp_path: Path) -> None:
@@ -2313,3 +2313,74 @@ def test_wildcard_suffix_is_trimmed_like_the_host() -> None:
 
     network = {"mode": "outbound", "tcp": [{"host": "*. example.com", "ports": [443]}]}
     validate_manifest({**_DECODE_BASE, "capabilities": {"network": network}})
+
+
+# Exact reads (#1388): floats in integer fields and nanosecond date-times.
+
+EXACT_BASE = (
+    'api_version = 3\nid = "exact"\nruntime = "native"\ncommand = "./x"\nentrypoints = ["cli"]\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("tables", "where"),
+    [
+        (
+            '[[events.consumers]]\ntype = "book_acquired"\nschema_versions = [1.0]\n',
+            "`events.consumers[0].schema_versions[0]`",
+        ),
+        ('[[capabilities.network.tcp]]\nhost = "a.example"\nports = [993.0]\n', "`capabilities"),
+    ],
+    ids=["schema-version", "tcp-port"],
+)
+def test_read_manifest_refuses_floats_in_integer_fields(tables: str, where: str) -> None:
+    from bookclerk_plugin_sdk._toml_exact import read_manifest_text
+
+    with pytest.raises(ValueError, match="must be an integer, not a float") as err:
+        read_manifest_text(EXACT_BASE + tables)
+    assert where in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [
+        "[vars]\nratio = 1.5\n",
+        '[[events.consumers]]\ntype = "book_acquired"\n[events.consumers.filter]\nmin = 2.5\n',
+        '[[settings]]\nkey = "x"\nlabel = "X"\nkind = "string"\ndefault = 1.5\n',
+    ],
+    ids=["vars", "filter", "setting-default"],
+)
+def test_read_manifest_keeps_free_form_floats(tables: str) -> None:
+    from bookclerk_plugin_sdk._toml_exact import read_manifest_text
+
+    read_manifest_text(EXACT_BASE + tables)
+
+
+def test_swap_datetimes_skips_strings_comments_and_keys() -> None:
+    from bookclerk_plugin_sdk._toml_exact import swap_datetimes
+
+    text, tokens = swap_datetimes(
+        'a = "12:00:00.5" # 12:00:00.5\n2024-01-01 = 1979-05-27\n[t]\n'
+        "x = [07:00:00, { y = 1979-05-27 07:32:00Z }]\n"
+        "s = '''it''s 01:02:03'''\n"
+    )
+    assert tokens == ["1979-05-27", "07:00:00", "1979-05-27 07:32:00Z"]
+    assert text.startswith('a = "12:00:00.5" # 12:00:00.5\n2024-01-01 = 1000-06-15\n')
+    assert "it''s 01:02:03" in text
+
+
+@pytest.mark.parametrize(
+    ("token", "want"),
+    [
+        ("12:00:00.123456789123", "12:00:00.123456789"),
+        ("12:00:00.000", "12:00:00.0"),
+        ("12:00", "12:00"),
+        ("1979-05-27 07:32:00.50z", "1979-05-27T07:32:00.5Z"),
+        ("1979-05-27T07:32:00-00:00", "1979-05-27T07:32:00+00:00"),
+        ("1979-05-27t07:32:00-07:00", "1979-05-27T07:32:00-07:00"),
+    ],
+)
+def test_canonical_datetime_matches_the_host(token: str, want: str) -> None:
+    from bookclerk_plugin_sdk._toml_exact import canonical_datetime
+
+    assert canonical_datetime(token) == want

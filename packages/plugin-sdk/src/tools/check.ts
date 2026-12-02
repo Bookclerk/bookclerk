@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse as parseToml } from "smol-toml";
+import { readManifestText } from "./toml-exact.js";
 import {
   assertPathInside,
   copyFileUnder,
@@ -151,7 +151,7 @@ export function checkPlugin(pluginDir: string): string {
   const root = path.resolve(pluginDir);
   const tomlPath = assertPathInside(root, "plugin.toml");
   const text = fs.readFileSync(tomlPath, "utf8");
-  const m = parseToml(text) as Manifest;
+  const m = readManifestText(text).view;
   validateManifest(m);
   if (m.logo != null) {
     const logo = validateLogo(String(m.logo));
@@ -273,7 +273,7 @@ export function syncEmbed(pluginDir: string): string {
   const root = fs.realpathSync(path.resolve(pluginDir));
   const tomlPath = assertPathInside(root, "plugin.toml");
   refuseSymlinkPath(root, tomlPath);
-  const m = parseToml(fs.readFileSync(tomlPath, "utf8")) as Manifest;
+  const m = readManifestText(fs.readFileSync(tomlPath, "utf8")).view;
   validateManifest(m);
   if ((m.runtime ?? "native") !== "workerd") {
     throw new Error('sync-embed requires runtime = "workerd"');

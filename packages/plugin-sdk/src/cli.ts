@@ -19,12 +19,12 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { parse as parseToml } from "smol-toml";
 import { checkPlugin, syncEmbed } from "./tools/check.js";
 import { formatManifest } from "./tools/format.js";
 import { packagePlugin } from "./tools/package.js";
+import { readManifestText } from "./tools/toml-exact.js";
 import { generateTypes } from "./tools/types.js";
-import { validateManifest, type Manifest } from "./tools/validate.js";
+import { validateManifest } from "./tools/validate.js";
 import { runSmoke } from "./sparse-workerd/smoke.js";
 
 function usage(): void {
@@ -75,11 +75,10 @@ async function main(argv: string[]): Promise<number> {
           else throw new Error(`unknown fmt flag: ${a}`);
         }
         const text = fs.readFileSync(file, "utf8");
-        const m = parseToml(text) as Manifest;
-        validateManifest(m);
-        // A second parse keeps integers apart from floats (`1` vs `1.0`) in
-        // free-form values, which the host writes back as it read them.
-        const exact = parseToml(text, { integersAsBigInt: true }) as unknown as Manifest;
+        // The exact read keeps 64-bit integers, `1` apart from `1.0` and a
+        // date-time's nanoseconds, which the host writes back as it read them.
+        const { view, exact } = readManifestText(text);
+        validateManifest(view);
         const formatted = formatManifest(exact, { integersAsBigInt: true });
         if (checkOnly) {
           const norm = (s: string) =>
