@@ -258,6 +258,33 @@ describe("POST /submit", () => {
     assert.ok(upload.body.length > MAX_SUBMIT_BYTES, "the envelope adds to the payload");
     assert.ok(upload.body.length <= MAX_STORED_REPORT_CHARS, `${upload.body.length} stored`);
   });
+
+  it("refuses a report that would serialize past what the dashboard reads", async () => {
+    const env: Env = {
+      B2_KEY_ID: "id",
+      B2_APPLICATION_KEY: "secret-application-key",
+      B2_BUCKET_ID: "bucket",
+    };
+    // `1e21` re-serializes as `1e+21`, so a body under the submit limit can
+    // still come out larger than the stored-report allowance.
+    const head = JSON.stringify({ ...PAYLOAD, events: [{ level: "INFO", n: [] }] });
+    const room = MAX_SUBMIT_BYTES - head.length - 1;
+    const numbers = Array.from({ length: Math.floor(room / 5) }, () => "1e21").join(",");
+    const body = head.replace('"n":[]', `"n":[${numbers}]`);
+    assert.ok(body.length <= MAX_SUBMIT_BYTES);
+    const upload = stubUpload();
+    const res = await worker.fetch(
+      new Request("https://collector.test/submit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      }),
+      env,
+      { waitUntil: () => {} },
+    );
+    assert.equal(res.status, 413);
+    assert.equal(upload.body, "", "nothing reaches B2");
+  });
 });
 
 describe("/lookup", () => {
