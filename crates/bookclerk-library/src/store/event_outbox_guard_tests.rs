@@ -1,14 +1,12 @@
-//! The in-process edition status writers guard their own update (#1055).
+//! Every edition acquire state write decides in its own batch: the holding
+//! guards (#1055), the edition row's lock (#1305), the `book_acquired`
+//! repeat check (#1407) and the release guard (#1240).
 
-use super::{
-    update_edition_acquisition_on, update_edition_pdf_on, write_guarded_acquisition,
-    write_guarded_pdf,
-};
-use crate::entities::{edition_acquisitions, holdings};
+use crate::entities::{domain_events, edition_acquisitions, holdings};
 use crate::models::AcquireStatus;
-use crate::store::now_str;
+use crate::store::AcquireTitle;
 use crate::test_support::{sqlite, Profile};
-use crate::{LibraryStore, NewBook};
+use crate::{LibraryError, LibraryStore, NewBook};
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 /// Two accounts holding one edition; answers the edition and each
@@ -35,6 +33,15 @@ async fn two_holders(store: &LibraryStore) -> (String, String, String) {
     )
 }
 
+/// The title of holding `holding_id`, as a writer reads it before its write.
+async fn title_of(store: &LibraryStore, holding_id: &str) -> AcquireTitle {
+    store
+        .acquire_title_of_holding(holding_id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 /// Deletes holding `holding_id`, as a revoke does.
 async fn revoke(store: &LibraryStore, holding_id: &str) {
     holdings::Entity::delete_many()
@@ -44,8 +51,21 @@ async fn revoke(store: &LibraryStore, holding_id: &str) {
         .unwrap();
 }
 
+/// The `book_acquired` events in the outbox naming holding `holding_id`.
+async fn acquired_events(store: &LibraryStore, holding_id: &str) -> usize {
+    crate::test_support::uncapped(
+        domain_events::Entity::find()
+            .filter(domain_events::Column::EventType.eq("book_acquired"))
+            .filter(domain_events::Column::OrderingKey.eq(holding_id))
+            .all(store.db()),
+    )
+    .await
+    .unwrap()
+    .len()
+}
+
 /// The issue's sequence: A reads, A's holding is revoked, B acquires, A
-/// writes. A's write changes neither B's audio nor B's PDF.
+/// writes. A's write is not found and changes neither B's audio nor B's PDF.
 #[tokio::test]
 async fn a_revoked_holdings_late_write_keeps_another_holdings_acquired_edition() {
     for profile in Profile::ALL {
@@ -53,6 +73,7 @@ async fn a_revoked_holdings_late_write_keeps_another_holdings_acquired_edition()
         let store = sqlite::memory(profile).await.into_store();
         let (edition, a, b) = two_holders(&store).await;
         // A has read its holding; then it is revoked and B acquires.
+        let title_a = title_of(&store, &a).await;
         revoke(&store, &a).await;
         store
             .set_holding_acquire_status(&b, AcquireStatus::Acquired, Some("B/b.m4b"), None)
@@ -63,32 +84,15 @@ async fn a_revoked_holdings_late_write_keeps_another_holdings_acquired_edition()
             .await
             .unwrap();
         // A's stale writes land now.
-        let now = now_str();
-        let changed = write_guarded_acquisition(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::Error,
-            None,
-            Some("stale"),
-            &now,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            changed, 0,
-            "the revoked holding's write changes no row ({name})"
-        );
-        write_guarded_pdf(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::NotAcquired,
-            None,
-            &now,
-        )
-        .await
-        .unwrap();
+        let err = store
+            .write_title_acquire_status(&title_a, AcquireStatus::Error, None, Some("stale"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LibraryError::NotFound(_)), "{err:?} ({name})");
+        store
+            .write_pdf_status(&edition, &a, AcquireStatus::NotAcquired, None)
+            .await
+            .unwrap();
         let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(row.status, AcquireStatus::Acquired, "{name}");
         assert_eq!(row.storage_key.as_deref(), Some("B/b.m4b"), "{name}");
@@ -115,54 +119,27 @@ async fn a_live_holding_takes_over_only_from_a_holding_that_is_gone() {
             .set_holding_pdf_status(&b, AcquireStatus::Acquired, Some("B/b.pdf"))
             .await
             .unwrap();
-        let now = now_str();
-        write_guarded_acquisition(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::Acquired,
-            Some("A/a.m4b"),
-            None,
-            &now,
-        )
-        .await
-        .unwrap();
-        write_guarded_pdf(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::Acquired,
-            Some("A/a.pdf"),
-            &now,
-        )
-        .await
-        .unwrap();
+        store
+            .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .unwrap();
+        store
+            .set_holding_pdf_status(&a, AcquireStatus::Acquired, Some("A/a.pdf"))
+            .await
+            .unwrap();
         let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(row.holding_id, b, "B still owns the audio ({name})");
         assert_eq!(row.pdf_holding_id.as_deref(), Some(b.as_str()), "{name}");
 
         revoke(&store, &b).await;
-        write_guarded_acquisition(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::Acquired,
-            Some("A/a.m4b"),
-            None,
-            &now,
-        )
-        .await
-        .unwrap();
-        write_guarded_pdf(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::Acquired,
-            Some("A/a.pdf"),
-            &now,
-        )
-        .await
-        .unwrap();
+        store
+            .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .unwrap();
+        store
+            .set_holding_pdf_status(&a, AcquireStatus::Acquired, Some("A/a.pdf"))
+            .await
+            .unwrap();
         let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(row.holding_id, a, "{name}");
         assert_eq!(row.storage_key.as_deref(), Some("A/a.m4b"), "{name}");
@@ -185,27 +162,17 @@ async fn a_revoked_holding_creates_no_edition_row() {
             .exec(store.db())
             .await
             .unwrap();
+        let title_a = title_of(&store, &a).await;
         revoke(&store, &a).await;
-        let changed = update_edition_acquisition_on(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::Acquired,
-            Some("A/a.m4b"),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(changed, 0, "{name}");
-        update_edition_pdf_on(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::Acquired,
-            Some("A/a.pdf"),
-        )
-        .await
-        .unwrap();
+        let err = store
+            .write_title_acquire_status(&title_a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LibraryError::NotFound(_)), "{err:?} ({name})");
+        store
+            .write_pdf_status(&edition, &a, AcquireStatus::Acquired, Some("A/a.pdf"))
+            .await
+            .unwrap();
         assert!(
             store.edition_acquisition(&edition).await.unwrap().is_none(),
             "a revoked holding recorded acquisition state ({name})"
@@ -213,40 +180,29 @@ async fn a_revoked_holding_creates_no_edition_row() {
 
         // A live holding's PDF write creates the row with the audio not
         // acquired; its audio write then fills the audio columns.
-        update_edition_pdf_on(
-            store.db(),
-            &edition,
-            &b,
-            AcquireStatus::Acquired,
-            Some("B/b.pdf"),
-        )
-        .await
-        .unwrap();
+        store
+            .set_holding_pdf_status(&b, AcquireStatus::Acquired, Some("B/b.pdf"))
+            .await
+            .unwrap();
         let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(row.status, AcquireStatus::NotAcquired, "{name}");
         assert_eq!(row.pdf_holding_id.as_deref(), Some(b.as_str()), "{name}");
         assert_eq!(row.pdf_storage_key.as_deref(), Some("B/b.pdf"), "{name}");
-        let changed = update_edition_acquisition_on(
-            store.db(),
-            &edition,
-            &b,
-            AcquireStatus::Acquired,
-            Some("B/b.m4b"),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(changed, 1, "{name}");
+        store
+            .set_holding_acquire_status(&b, AcquireStatus::Acquired, Some("B/b.m4b"), None)
+            .await
+            .unwrap();
         let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(row.status, AcquireStatus::Acquired, "{name}");
         assert_eq!(row.holding_id, b, "{name}");
         assert_eq!(row.storage_key.as_deref(), Some("B/b.m4b"), "{name}");
+        assert_eq!(row.pdf_holding_id.as_deref(), Some(b.as_str()), "{name}");
     }
 }
 
 /// A revoked holding's late write leaves a row the owner guard alone would
 /// let it change (queued, owned by the revoked holding) untouched: the
-/// `held_by` guard stops it.
+/// holding guard stops it.
 #[tokio::test]
 async fn a_revoked_holdings_late_write_leaves_a_queued_row_alone() {
     for profile in Profile::ALL {
@@ -261,30 +217,16 @@ async fn a_revoked_holdings_late_write_leaves_a_queued_row_alone() {
             .set_holding_pdf_status(&a, AcquireStatus::Queued, None)
             .await
             .unwrap();
+        let title_a = title_of(&store, &a).await;
         revoke(&store, &a).await;
-        let now = now_str();
-        let changed = write_guarded_acquisition(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::Acquired,
-            Some("A/a.m4b"),
-            None,
-            &now,
-        )
-        .await
-        .unwrap();
-        assert_eq!(changed, 0, "{name}");
-        write_guarded_pdf(
-            store.db(),
-            &edition,
-            &a,
-            AcquireStatus::Acquired,
-            Some("A/a.pdf"),
-            &now,
-        )
-        .await
-        .unwrap();
+        assert!(store
+            .write_title_acquire_status(&title_a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .is_err());
+        store
+            .write_pdf_status(&edition, &a, AcquireStatus::Acquired, Some("A/a.pdf"))
+            .await
+            .unwrap();
         let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(row.status, AcquireStatus::Queued, "{name}");
         assert_eq!(row.storage_key, None, "{name}");
@@ -293,4 +235,256 @@ async fn a_revoked_holdings_late_write_leaves_a_queued_row_alone() {
         assert_eq!(row.pdf_storage_key, None, "{name}");
         assert_eq!(row.pdf_holding_id.as_deref(), Some(a.as_str()), "{name}");
     }
+}
+
+/// An acquire repeated with nothing in between announces nothing new; one
+/// after a reset of the edition (through any holding) announces again.
+/// The check is part of the outbox insert (#1407), on every profile.
+#[tokio::test]
+async fn a_repeated_acquire_is_announced_once_and_again_after_a_reset() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = sqlite::memory(profile).await.into_store();
+        let (_edition, a, b) = two_holders(&store).await;
+        let acquire = |holding: String| {
+            let store = store.clone();
+            async move {
+                store
+                    .set_holding_acquire_status(
+                        &holding,
+                        AcquireStatus::Acquired,
+                        Some("A/a.m4b"),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        acquire(a.clone()).await;
+        assert_eq!(acquired_events(&store, &a).await, 1, "{name}");
+        acquire(a.clone()).await;
+        assert_eq!(acquired_events(&store, &a).await, 1, "a repeat ({name})");
+        // Another holding of the edition announces its own acquire.
+        acquire(b.clone()).await;
+        assert_eq!(acquired_events(&store, &b).await, 1, "{name}");
+        // A reset through B counts for A's next acquire too.
+        store
+            .set_holding_acquire_status(&b, AcquireStatus::Queued, None, None)
+            .await
+            .unwrap();
+        acquire(a.clone()).await;
+        assert_eq!(
+            acquired_events(&store, &a).await,
+            2,
+            "after a reset ({name})"
+        );
+        acquire(a.clone()).await;
+        assert_eq!(acquired_events(&store, &a).await, 2, "{name}");
+    }
+}
+
+/// A release decides in its batch: a stored copy recorded after the
+/// releaser read the copies keeps the edition acquired, and a release
+/// with no stored copy left (other than the losing destination's) writes
+/// not acquired (#1240).
+#[tokio::test]
+async fn a_release_keeps_an_edition_a_copy_was_stored_for_since() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = sqlite::memory(profile).await.into_store();
+        let (edition, a, _b) = two_holders(&store).await;
+        store
+            .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .unwrap();
+        let title_a = title_of(&store, &a).await;
+        // The releaser has seen no stored copy; an acquire stores one now.
+        store
+            .set_copy_stored(&edition, "local", "A/a.m4b")
+            .await
+            .unwrap();
+        assert!(
+            !store.release_unstored_title(&title_a, None).await.unwrap(),
+            "{name}"
+        );
+        let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
+        assert_eq!(row.status, AcquireStatus::Acquired, "{name}");
+        // The losing destination's own copy does not count.
+        assert!(
+            store
+                .release_unstored_title(&title_a, Some("local"))
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
+        assert_eq!(row.status, AcquireStatus::NotAcquired, "{name}");
+        // A release of an edition that is no longer acquired writes nothing.
+        assert!(
+            !store.release_unstored_title(&title_a, None).await.unwrap(),
+            "{name}"
+        );
+    }
+}
+
+/// PostgreSQL `READ COMMITTED`: holding A's write waits on the edition row
+/// while holding B is created and acquires the edition in one
+/// transaction. A's write then runs after B committed and sees B's
+/// holding, so it keeps B's acquired state (#1305). Before the row lock,
+/// A's guarded update re-checked the row but read whether B exists from a
+/// snapshot taken before B's holding was created, and replaced B's state.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_write_waiting_on_the_edition_sees_an_owner_created_meanwhile() {
+    use sea_orm::TransactionTrait as _;
+    use sea_orm::{ActiveModelTrait as _, ConnectionTrait as _, IntoActiveModel as _};
+    let store = crate::store::tests::postgres_test_store().await;
+    let (edition, a, b) = two_holders(&store).await;
+    store
+        .set_holding_acquire_status(&a, AcquireStatus::Downloading, None, None)
+        .await
+        .unwrap();
+    // B's holding goes away for now; B's transaction creates it again.
+    let b_row = holdings::Entity::find_by_id(b.clone())
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+    revoke(&store, &b).await;
+    #[allow(clippy::disallowed_methods)]
+    let txn_b = store.db().begin().await.unwrap();
+    txn_b
+        .execute_unprepared(&format!(
+            "SELECT 1 FROM edition_acquisitions WHERE edition_id = '{edition}' FOR UPDATE"
+        ))
+        .await
+        .unwrap();
+    // A's write starts while B holds the row.
+    let title_a = title_of(&store, &a).await;
+    let writer = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            store
+                .write_title_acquire_status(&title_a, AcquireStatus::Error, None, Some("late"))
+                .await
+        })
+    };
+    // Wait until A's batch waits on a lock.
+    wait_for_a_lock_waiter(&txn_b).await;
+    // B's holding is created and acquires the edition, then commits.
+    b_row
+        .into_active_model()
+        .reset_all()
+        .insert(&txn_b)
+        .await
+        .unwrap();
+    txn_b
+        .execute_unprepared(&format!(
+            "UPDATE edition_acquisitions SET status = 'acquired', storage_key = 'B/b.m4b', \
+             holding_id = '{b}' WHERE edition_id = '{edition}'"
+        ))
+        .await
+        .unwrap();
+    txn_b.commit().await.unwrap();
+    writer.await.unwrap().unwrap();
+    let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
+    assert_eq!(row.status, AcquireStatus::Acquired);
+    assert_eq!(row.holding_id, b);
+    assert_eq!(row.storage_key.as_deref(), Some("B/b.m4b"));
+}
+
+/// Waits (up to 30 s) until another session of this test's database waits
+/// on a lock, as seen from `holder`, the transaction holding it.
+///
+/// # Panics
+///
+/// Panics when none does within the time, or a read fails.
+async fn wait_for_a_lock_waiter(holder: &sea_orm::DatabaseTransaction) {
+    use sea_orm::{ConnectionTrait as _, Statement};
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        // A transaction keeps its first view of `pg_stat_activity` until
+        // the view is cleared.
+        holder
+            .execute_unprepared("SELECT pg_stat_clear_snapshot()")
+            .await
+            .unwrap();
+        let waiting: i64 = holder
+            .query_one_raw(Statement::from_string(
+                holder.get_database_backend(),
+                "SELECT count(*)::bigint AS waiting FROM pg_stat_activity \
+                 WHERE datname = current_database() AND pid <> pg_backend_pid() \
+                 AND wait_event_type = 'Lock'",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "waiting")
+            .unwrap();
+        if waiting >= 1 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no session waited on the lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// PostgreSQL `READ COMMITTED`: a repeated acquire of holding A waits on
+/// the edition row while another writer resets the edition. A's batch then
+/// sees the reset and announces the acquire again (#1407). Before the
+/// check moved into the insert, A read "nothing reset since my last
+/// acquire" before its batch, reused that event's key, and the acquire
+/// after the reset was swallowed as a duplicate.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_an_acquire_waiting_on_a_reset_announces_again() {
+    use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
+    let store = crate::store::tests::postgres_test_store().await;
+    let (edition, a, _b) = two_holders(&store).await;
+    store
+        .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+        .await
+        .unwrap();
+    assert_eq!(acquired_events(&store, &a).await, 1);
+    #[allow(clippy::disallowed_methods)]
+    let resetter = store.db().begin().await.unwrap();
+    resetter
+        .execute_unprepared(&format!(
+            "SELECT 1 FROM edition_acquisitions WHERE edition_id = '{edition}' FOR UPDATE"
+        ))
+        .await
+        .unwrap();
+    let writer = {
+        let (store, a) = (store.clone(), a.clone());
+        tokio::spawn(async move {
+            store
+                .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+                .await
+        })
+    };
+    wait_for_a_lock_waiter(&resetter).await;
+    // The reset: the edition queued again, announced as a change.
+    let changed = format!("{}:{edition}:reset", crate::EDITION_ACQUIRE_CHANGED);
+    resetter
+        .execute_unprepared(&format!(
+            "UPDATE edition_acquisitions SET status = 'queued' WHERE edition_id = '{edition}'; \
+             INSERT INTO domain_events (id, event_type, schema_version, occurred_at, account_id, \
+               source, correlation_id, causation_id, dedup_key, payload, ordering_key, \
+               dispatch_state, created_at, wake_pending) \
+             VALUES ('reset-evt', '{kind}', 1, '9999-01-01T00:00:00Z', 'b-acct', 'audible', '', '', \
+               '{changed}', '{{}}', '', 'pending', '9999-01-01T00:00:00Z', 1)",
+            kind = crate::EDITION_ACQUIRE_CHANGED,
+        ))
+        .await
+        .unwrap();
+    resetter.commit().await.unwrap();
+    writer.await.unwrap().unwrap();
+    assert_eq!(
+        acquired_events(&store, &a).await,
+        2,
+        "the acquire after the reset is announced"
+    );
 }

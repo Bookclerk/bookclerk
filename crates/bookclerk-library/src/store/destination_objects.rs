@@ -881,9 +881,10 @@ impl LibraryStore {
         else {
             return Ok(false);
         };
-        self.set_holding_acquire_status(&title.holding_id, AcquireStatus::NotAcquired, None, None)
-            .await?;
-        Ok(true)
+        // The reads above only skip work: the write decides again in its
+        // own batch, so a copy an acquire stored since they ran keeps the
+        // edition acquired (#1240).
+        self.release_unstored_title(&title, losing).await
     }
 
     /// The primary audio keys of `destination`'s stored copies that have no

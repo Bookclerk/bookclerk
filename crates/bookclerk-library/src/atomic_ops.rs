@@ -32,6 +32,32 @@ pub mod atomic_status {
     pub const RETRY: &str = "retry";
 }
 
+/// Which edition state a [`DbAtomicParams::SetAcquireStatus`] write may
+/// replace, decided by the batch itself.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AcquireWriteGuard {
+    /// Write under the holding rules alone: the writing holding must still
+    /// hold the edition, and an edition another live holding acquired
+    /// keeps its state.
+    #[default]
+    Plain,
+    /// Release an acquired edition whose copies are gone: write (and
+    /// publish) only while the edition is acquired by the writing holding
+    /// and no destination other than `losing` holds a stored copy of it.
+    ///
+    /// A copy an acquire records after this write's read of the copies is
+    /// seen by the batch, so the release never leaves a stored copy behind
+    /// an edition that reads not acquired.
+    #[serde(rename_all = "camelCase")]
+    ReleaseUnstored {
+        /// The destination whose copy is being lost, which does not count
+        /// as stored; `None` when every stored copy counts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        losing: Option<String>,
+    },
+}
+
 /// Named atomic library operation compiled by the host into a generic plan.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "camelCase")]
@@ -268,6 +294,10 @@ pub enum DbAtomicParams {
         /// FIFO key copied onto deliveries.
         #[serde(default)]
         ordering_key: String,
+        /// Which edition state the write may replace; a plain write by
+        /// default.
+        #[serde(default)]
+        guard: AcquireWriteGuard,
     },
     /// Create per-subscriber deliveries and mark the event dispatched.
     #[serde(rename_all = "camelCase")]

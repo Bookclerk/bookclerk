@@ -114,7 +114,13 @@ pub trait AtomicTxnBackend: Send + Sync {
     /// the write, and publish its event, in one batch.
     ///
     /// Only the holding that acquired an edition, while it exists, changes
-    /// it.
+    /// it. `guard` narrows the write further, decided in the batch
+    /// ([`crate::AcquireWriteGuard`]).
+    ///
+    /// # Returns
+    ///
+    /// False when `guard` kept the write (and its event) from applying,
+    /// else true.
     ///
     /// # Errors
     ///
@@ -127,7 +133,8 @@ pub trait AtomicTxnBackend: Send + Sync {
         storage_key: Option<&str>,
         error_message: Option<&str>,
         event: PublishDomainEventSpec,
-    ) -> Result<()>;
+        guard: crate::AcquireWriteGuard,
+    ) -> Result<bool>;
 
     /// Create deliveries for `subscribers`. `mark_dispatched` finishes the parent event.
     async fn dispatch_event_deliveries(

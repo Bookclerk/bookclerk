@@ -4,7 +4,7 @@
 //! other non-interactive backends never need mid-transaction round-trips.
 //! Consume-once ops use `DELETE … RETURNING`. Receipt wrapping is host SQL.
 
-use crate::atomic_ops::{atomic_status, DbAtomicParams};
+use crate::atomic_ops::{atomic_status, AcquireWriteGuard, DbAtomicParams};
 use bookclerk_plugin_abi::{
     DbPlanStatementKind, DbResultSelection, DbType, DbValue, ExecuteRequest, TypedDbStatement,
 };
@@ -563,6 +563,7 @@ fn plan_inner(op: &DbAtomicParams, now: &str) -> AtomicPlan {
             dedup_key,
             payload,
             ordering_key,
+            guard,
         } => {
             let minted = if event_id.trim().is_empty() && !event_type.trim().is_empty() {
                 uuid::Uuid::new_v4().to_string()
@@ -585,6 +586,7 @@ fn plan_inner(op: &DbAtomicParams, now: &str) -> AtomicPlan {
                 dedup_key,
                 payload,
                 ordering_key,
+                guard,
                 now,
             )
         }
@@ -2531,6 +2533,26 @@ fn plan_publish_domain_event(row: &PublishRow<'_>, now: &str) -> AtomicPlan {
 /// Every statement runs only while the holding still holds the edition:
 /// the holding was read before the write, and a revoke or rescan may have
 /// removed it since. The outcome is `notFound` when it no longer does.
+///
+/// The batch decides against the state the last writer of the edition
+/// committed, on every engine:
+///
+/// 1. It takes the edition row's lock first
+///    ([`crate::store::acquire_state_sql::lock_edition_row`]). Every
+///    writer of an edition's acquire state does, so under PostgreSQL
+///    `READ COMMITTED` the statements after it start once the previous
+///    writer committed and see its writes, including the holding that
+///    writer acquired through (the owner-liveness subquery of the update
+///    would otherwise read a snapshot taken before that holding existed).
+///    A missing row is serialized by the insert that creates it.
+/// 2. A `book_acquired` that only repeats an acquire already announced
+///    (nothing reset the edition since) is not inserted
+///    ([`crate::store::event_outbox::repeated_acquire_guard`]), decided in
+///    the insert itself rather than by a read before the batch.
+/// 3. A [`AcquireWriteGuard::ReleaseUnstored`] write applies (and
+///    publishes) only while the edition is acquired by the holding and no
+///    other destination holds a stored copy; when it does not apply, the
+///    outcome is `empty`.
 #[allow(clippy::too_many_arguments)]
 fn plan_set_acquire_status(
     holding_id: &str,
@@ -2548,17 +2570,98 @@ fn plan_set_acquire_status(
     dedup_key: &str,
     payload: &str,
     ordering_key: &str,
+    guard: &AcquireWriteGuard,
     now: &str,
 ) -> AtomicPlan {
-    const HOLDS: &str = "EXISTS (SELECT 1 FROM holdings WHERE id = ? \
-         AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?))";
-    let holds = || [j_str(holding_id), j_str(edition_id)];
-    let with_holds = |mut binds: Vec<DbValue>| {
+    use crate::store::acquire_state_sql::{
+        holds_binds, lock_edition_row, release_unstored_guard, HOLDS,
+    };
+    let holds = || holds_binds(holding_id, edition_id);
+    let (guard_sql, guard_binds) = match guard {
+        AcquireWriteGuard::Plain => (String::new(), Vec::new()),
+        AcquireWriteGuard::ReleaseUnstored { losing } => {
+            release_unstored_guard(holding_id, edition_id, losing.as_deref())
+        }
+    };
+    let (repeat_sql, repeat_binds) = if event_type == "book_acquired" {
+        crate::store::event_outbox::repeated_acquire_guard(
+            ordering_key,
+            event_account_id,
+            source,
+            edition_id,
+        )
+    } else {
+        (String::new(), Vec::new())
+    };
+    let gated = |mut binds: Vec<DbValue>| {
         binds.extend(holds());
+        binds.extend(guard_binds.iter().cloned());
         binds
+    };
+    let (lock_sql, lock_binds) = lock_edition_row(edition_id);
+    let mut event_binds = gated(vec![
+        j_str(event_id),
+        j_str(event_type),
+        j_i64(schema_version.max(1)),
+        j_str(now),
+        j_str(event_account_id),
+        j_str(source),
+        j_str(correlation_id),
+        j_str(causation_id),
+        j_str(dedup_key),
+        j_str(payload),
+        j_str(ordering_key),
+        j_str(now),
+        j_str(event_type),
+        j_str(event_account_id),
+        j_str(source),
+        j_str(event_type),
+        j_str(dedup_key),
+    ]);
+    event_binds.extend(repeat_binds);
+    let status_stmt = match guard {
+        AcquireWriteGuard::Plain => sql(
+            &format!("SELECT CASE WHEN {HOLDS} THEN 'ok' ELSE 'notFound' END AS status"),
+            holds().to_vec(),
+        ),
+        // The release's event is inserted exactly when its guard held.
+        AcquireWriteGuard::ReleaseUnstored { .. } => {
+            let mut binds = holds().to_vec();
+            binds.push(j_str(event_id));
+            sql(
+                &format!(
+                    "SELECT CASE WHEN NOT {HOLDS} THEN 'notFound' \
+                        WHEN EXISTS (SELECT 1 FROM domain_events WHERE id = ?) THEN 'ok' \
+                        ELSE 'empty' END AS status"
+                ),
+                binds,
+            )
+        }
     };
     AtomicPlan {
         statements: vec![
+            sql(&lock_sql, lock_binds),
+            // The edition's row: created when missing, then set unless
+            // another holding that still exists acquired it (that holding's
+            // writes alone change an acquired edition).
+            sql(
+                &format!(
+                    "INSERT OR IGNORE INTO edition_acquisitions (\
+                        edition_id, status, storage_key, error_message, holding_id, updated_at\
+                     ) SELECT ?, ?, ?, ?, ?, ? \
+                     WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) AND {HOLDS}{guard_sql}"
+                ),
+                gated(vec![
+                    j_str(edition_id),
+                    j_str(status),
+                    j_opt_str(storage_key),
+                    j_opt_str(error_message),
+                    j_str(holding_id),
+                    j_str(now),
+                    j_str(edition_id),
+                ]),
+            ),
+            // The event, decided against the state before the update below.
             sql(
                 &format!(
                     "INSERT INTO domain_events (\
@@ -2570,47 +2673,9 @@ fn plan_set_acquire_status(
                         SELECT 1 FROM domain_events \
                         WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
                           AND event_type = ? AND dedup_key = ?\
-                     ) AND {HOLDS}"
+                     ) AND {HOLDS}{guard_sql}{repeat_sql}"
                 ),
-                with_holds(vec![
-                    j_str(event_id),
-                    j_str(event_type),
-                    j_i64(schema_version.max(1)),
-                    j_str(now),
-                    j_str(event_account_id),
-                    j_str(source),
-                    j_str(correlation_id),
-                    j_str(causation_id),
-                    j_str(dedup_key),
-                    j_str(payload),
-                    j_str(ordering_key),
-                    j_str(now),
-                    j_str(event_type),
-                    j_str(event_account_id),
-                    j_str(source),
-                    j_str(event_type),
-                    j_str(dedup_key),
-                ]),
-            ),
-            // The edition's row: created when missing, then set unless
-            // another holding that still exists acquired it (that holding's
-            // writes alone change an acquired edition).
-            sql(
-                &format!(
-                    "INSERT OR IGNORE INTO edition_acquisitions (\
-                        edition_id, status, storage_key, error_message, holding_id, updated_at\
-                     ) SELECT ?, ?, ?, ?, ?, ? \
-                     WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) AND {HOLDS}"
-                ),
-                with_holds(vec![
-                    j_str(edition_id),
-                    j_str(status),
-                    j_opt_str(storage_key),
-                    j_opt_str(error_message),
-                    j_str(holding_id),
-                    j_str(now),
-                    j_str(edition_id),
-                ]),
+                event_binds,
             ),
             sql(
                 &format!(
@@ -2620,9 +2685,9 @@ fn plan_set_acquire_status(
                        AND (status != 'acquired' OR holding_id = ? \
                             OR NOT EXISTS (SELECT 1 FROM holdings \
                               WHERE id = edition_acquisitions.holding_id)) \
-                       AND {HOLDS}"
+                       AND {HOLDS}{guard_sql}"
                 ),
-                with_holds(vec![
+                gated(vec![
                     j_str(status),
                     j_opt_str(storage_key),
                     j_opt_str(error_message),
@@ -2632,12 +2697,9 @@ fn plan_set_acquire_status(
                     j_str(holding_id),
                 ]),
             ),
-            sql(
-                &format!("SELECT CASE WHEN {HOLDS} THEN 'ok' ELSE 'notFound' END AS status"),
-                holds().to_vec(),
-            ),
+            status_stmt,
         ],
-        outcome_index: 3,
+        outcome_index: 4,
         payload_index: None,
         consume_once: None,
         receipt_select_index: None,
@@ -5142,6 +5204,7 @@ mod tests {
                 dedup_key: String::new(),
                 payload: String::new(),
                 ordering_key: String::new(),
+                guard: AcquireWriteGuard::Plain,
             },
             &format!("acq-{step}"),
         )
@@ -5281,6 +5344,7 @@ mod tests {
                     dedup_key: format!("book_acquired:{holding}"),
                     payload: format!(r#"{{"titleId":"{holding}"}}"#),
                     ordering_key: holding.into(),
+                    guard: AcquireWriteGuard::Plain,
                 },
                 step,
             )
@@ -5767,6 +5831,7 @@ mod tests {
                 dedup_key: "dedup-2".into(),
                 payload: "{}".into(),
                 ordering_key: String::new(),
+                guard: AcquireWriteGuard::Plain,
             },
             DbAtomicParams::DispatchEventDeliveries {
                 event_id: "evt-1".into(),

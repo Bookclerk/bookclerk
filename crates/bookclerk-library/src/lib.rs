@@ -58,7 +58,7 @@ pub mod test_support;
 mod token_hash;
 mod wishlist_merge;
 
-pub use atomic_ops::{atomic_status, DbAtomicParams, DbAtomicResult};
+pub use atomic_ops::{atomic_status, AcquireWriteGuard, DbAtomicParams, DbAtomicResult};
 pub use atomic_txn::{AtomicTxnBackend, TypedAtomicExec};
 pub use backend_migrate::{
     migrate_library_backend, preview_backend_migration, BackendMigrateOptions,

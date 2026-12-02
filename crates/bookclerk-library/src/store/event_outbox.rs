@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::anyhow;
 use chrono::{Duration, Utc};
-use sea_orm::sea_query::{Expr, OnConflict, Query};
+use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
     ColumnTrait, Condition, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, QueryTrait, StreamTrait, TransactionTrait,
+    QuerySelect, StreamTrait, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -22,8 +22,7 @@ use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::column_read::SelectColumnExt;
 use crate::control_plane::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 use crate::entities::{
-    domain_events, edition_acquisitions, event_deliveries, event_outbox_stats,
-    event_subscriber_nodes, holdings, plugin_instances, store_listings,
+    domain_events, event_deliveries, event_outbox_stats, event_subscriber_nodes, plugin_instances,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
@@ -285,19 +284,11 @@ thread_local! {
     static DISPATCH_PAGE_FAULTS: AtomicU32 = const { AtomicU32::new(0) };
     static DISPATCH_CHUNK_OVERRIDE: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
-    /// Remaining injected `publish_domain_event_on` failures (library tests only).
-    static PUBLISH_FAULTS: AtomicU32 = const { AtomicU32::new(0) };
 }
 
 #[cfg(test)]
 static SNAPSHOT_CLAIM_BARRIER: std::sync::Mutex<Option<std::sync::Arc<tokio::sync::Barrier>>> =
     std::sync::Mutex::new(None);
-
-/// Fail the next `n` outbox inserts (used to prove acquire+publish rollback).
-#[cfg(test)]
-pub(crate) fn inject_event_publish_failures(n: u32) {
-    PUBLISH_FAULTS.with(|c| c.store(n, Ordering::SeqCst));
-}
 
 /// Take and reset the dispatch-call counter (library tests only).
 #[cfg(test)]
@@ -441,18 +432,6 @@ fn dispatch_page_operation_id(
 
 fn take_dispatch_page_fault() -> bool {
     DISPATCH_PAGE_FAULTS.with(|c| {
-        let n = c.load(Ordering::SeqCst);
-        if n == 0 {
-            false
-        } else {
-            c.store(n - 1, Ordering::SeqCst);
-            true
-        }
-    })
-}
-
-fn take_publish_fault() -> bool {
-    PUBLISH_FAULTS.with(|c| {
         let n = c.load(Ordering::SeqCst);
         if n == 0 {
             false
@@ -3149,8 +3128,7 @@ impl<'a> AcquireEventTitle<'a> {
 /// The spec's dedup key is new for every call
 /// (`book_acquired:{title id}:{edition id}:{stamp}`), so a title acquired again after a
 /// reset or a failure publishes again. A write that only repeats an acquire
-/// already announced reuses that event's key instead, through
-/// [`acquired_event_key`], and is dropped as a duplicate.
+/// already announced is not inserted ([`repeated_acquire_guard`]).
 pub(crate) fn book_acquired_spec(
     title: AcquireEventTitle<'_>,
     storage_key: Option<&str>,
@@ -3197,79 +3175,71 @@ fn book_acquired_key_prefix(title_id: &str, edition_id: &str) -> String {
     format!("book_acquired:{title_id}:{edition_id}:")
 }
 
-/// The dedup key the `book_acquired` of `title`'s edition `edition_id`
-/// should carry, or `None` for a new acquire (the key
-/// [`book_acquired_spec`] made stays).
+/// The ` AND NOT EXISTS (…)` condition that keeps a `book_acquired`
+/// insert from announcing again an acquire already announced, with its
+/// binds, for the `book_acquired` of title `title_id` (its holding, which
+/// is also the event's ordering key) under `account_id` / `source` naming
+/// edition `edition_id`.
 ///
-/// A write is a repeat of an acquire already announced when the title's
-/// newest `book_acquired` of this edition still in the outbox is newer
-/// than every `edition_acquire_changed` of the edition (published through
-/// any of its holdings): nothing reset, queued or failed the edition in
-/// between. An acquire of an edition the title never announced is new. A repeat reuses
-/// that event's key, so a retried acquire is dropped as a duplicate while
-/// an acquire after a reset publishes again. Both reads are key-prefix
-/// range reads: the `book_acquired` one through the outbox's unique key
-/// (`queue_name, account_id, source, event_type, dedup_key`), the
-/// `edition_acquire_changed` one, which spans every holding's account and
-/// source, through `idx_domain_events_type_key`.
+/// A write is a repeat of an acquire already announced when the title has
+/// a `book_acquired` of this edition still in the outbox that no
+/// `edition_acquire_changed` of the edition (published through any of its
+/// holdings) is newer than: nothing reset, queued or failed the edition in
+/// between. An acquire of an edition the title never announced is new. A
+/// repeat inserts nothing, so a retried acquire is dropped while an
+/// acquire after a reset publishes again.
 ///
-/// Two writers that race past this read both publish; consumers already
-/// take an event more than once.
-///
-/// # Errors
-///
-/// Returns [`LibraryError::Orm`] when a read fails.
-pub(crate) async fn acquired_event_key<C: ConnectionTrait>(
-    db: &C,
-    title: AcquireEventTitle<'_>,
+/// The condition is part of the insert, so it is decided against the
+/// outbox as the batch sees it after the edition row's lock
+/// ([`super::acquire_state_sql::lock_edition_row`]); a check made before
+/// the batch let two writers both publish, or a reset between the check
+/// and the write swallow the next acquire (#1407). Both reads are
+/// key-prefix range reads: the `book_acquired` one through the outbox's
+/// unique key (`queue_name, account_id, source, event_type, dedup_key`),
+/// the `edition_acquire_changed` one, which spans every holding's account
+/// and source, through `idx_domain_events_type_key`.
+pub(crate) fn repeated_acquire_guard(
+    title_id: &str,
+    account_id: &str,
+    source: &str,
     edition_id: &str,
-) -> Result<Option<String>> {
-    // `holding` narrows the read to the acquiring holding (its account,
-    // source and ordering key); without it every holding's rows count.
-    let newest = |event_type: &str, prefix: String, holding: bool| {
-        // The prefix's range: every key that starts with it sorts at or
-        // after it and before the prefix with its last byte (`:`) raised.
+) -> (String, Vec<bookclerk_plugin_abi::DbValue>) {
+    use bookclerk_plugin_abi::DbValue;
+    // A prefix's range: every key that starts with it sorts at or after
+    // it and before the prefix with its last byte (`:`) raised.
+    let range = |prefix: String| {
         let mut end = prefix.clone();
         end.pop();
         end.push(';');
-        domain_events::Entity::find()
-            .filter(domain_events::Column::QueueName.eq(CORE_EVENTS_QUEUE))
-            .filter(domain_events::Column::EventType.eq(event_type))
-            .filter(domain_events::Column::DedupKey.gte(prefix))
-            .filter(domain_events::Column::DedupKey.lt(end))
-            .apply_if(holding.then_some(title), |q, title| {
-                q.filter(domain_events::Column::AccountId.eq(title.account_id))
-                    .filter(domain_events::Column::Source.eq(title.source))
-                    .filter(domain_events::Column::OrderingKey.eq(title.title_id))
-            })
-            .order_by_desc(domain_events::Column::CreatedAt)
-            .order_by_desc(domain_events::Column::Id)
+        [DbValue::Text(prefix), DbValue::Text(end)]
     };
-    let Some(acquired) = newest(
-        "book_acquired",
-        book_acquired_key_prefix(title.title_id, edition_id),
-        true,
+    let mut binds = vec![
+        DbValue::Text(account_id.to_owned()),
+        DbValue::Text(source.to_owned()),
+        DbValue::Text(title_id.to_owned()),
+    ];
+    binds.extend(range(book_acquired_key_prefix(title_id, edition_id)));
+    binds.push(DbValue::Text(crate::EDITION_ACQUIRE_CHANGED.to_owned()));
+    binds.extend(range(format!(
+        "{}:{edition_id}:",
+        crate::EDITION_ACQUIRE_CHANGED
+    )));
+    (
+        " AND NOT EXISTS (SELECT 1 FROM domain_events announced \
+           WHERE announced.queue_name = 'core.events' \
+             AND announced.event_type = 'book_acquired' \
+             AND announced.account_id = ? AND announced.source = ? \
+             AND announced.ordering_key = ? \
+             AND announced.dedup_key >= ? AND announced.dedup_key < ? \
+             AND NOT EXISTS (SELECT 1 FROM domain_events changed \
+               WHERE changed.queue_name = 'core.events' AND changed.event_type = ? \
+                 AND changed.dedup_key >= ? AND changed.dedup_key < ? \
+                 AND (changed.created_at > announced.created_at \
+                   OR (changed.created_at = announced.created_at \
+                     AND changed.id > announced.id))))"
+            .to_owned(),
+        binds,
     )
-    .one(db)
-    .await
-    .map_err(LibraryError::Orm)?
-    else {
-        return Ok(None);
-    };
-    let changed = newest(
-        crate::EDITION_ACQUIRE_CHANGED,
-        // A reset through any holding of the edition counts.
-        format!("{}:{edition_id}:", crate::EDITION_ACQUIRE_CHANGED),
-        false,
-    )
-    .one(db)
-    .await
-    .map_err(LibraryError::Orm)?;
-    let repeat = changed.is_none_or(|changed| {
-        (changed.created_at.as_str(), changed.id.as_str())
-            < (acquired.created_at.as_str(), acquired.id.as_str())
-    });
-    Ok(repeat.then_some(acquired.dedup_key))
 }
 
 /// Build the `edition_acquire_changed` outbox spec for a title's edition.
@@ -3343,419 +3313,11 @@ pub(crate) struct AcquireStatusWrite<'a> {
     pub(crate) error_message: Option<&'a str>,
 }
 
-/// Apply an acquire state write and publish its outbox row
-/// ([`acquire_status_event`]): the edition's `edition_acquisitions` row
-/// ([`update_edition_acquisition_on`]) and the event, both only while the
-/// holding still holds the edition.
-///
-/// # Errors
-///
-/// Returns [`LibraryError::NotFound`] when the holding no longer holds the
-/// edition (a revoke or rescan removed it since it was read), or the read
-/// or write error.
-pub(crate) async fn set_acquire_status_on<C: ConnectionTrait>(
-    db: &C,
-    write: AcquireStatusWrite<'_>,
-) -> Result<()> {
-    let holding = write.holding;
-    if !holding_holds_edition(db, &holding.holding_id, &holding.edition_id).await? {
-        return Err(LibraryError::not_found(
-            crate::EntityKind::Book,
-            holding.holding_id.as_str(),
-        ));
-    }
-    let mut spec = acquire_status_event(
-        write.title,
-        &holding.edition_id,
-        write.status,
-        write.storage_key,
-    )?;
-    if write.status == AcquireStatus::Acquired {
-        if let Some(key) = acquired_event_key(db, write.title, &holding.edition_id).await? {
-            spec.dedup_key = key;
-        }
-    }
-    let changed = update_edition_acquisition_on(
-        db,
-        &holding.edition_id,
-        &holding.holding_id,
-        write.status,
-        write.storage_key,
-        write.error_message,
-    )
-    .await?;
-    // A revoke between the check above and the guarded write leaves the
-    // row untouched: report it rather than publish a state never stored.
-    // (No change while the holding still holds the edition is the guard
-    // keeping another live holding's acquired row, which publishes as before.)
-    if changed == 0 && !holding_holds_edition(db, &holding.holding_id, &holding.edition_id).await? {
-        return Err(LibraryError::not_found(
-            crate::EntityKind::Book,
-            holding.holding_id.as_str(),
-        ));
-    }
-    crate::control_plane::bump_on(db, crate::control_plane::LiveTopic::Library).await?;
-    publish_domain_event_on(db, spec).await?;
-    Ok(())
-}
-
-/// Whether holding `holding_id` still exists and holds a listing of
-/// edition `edition_id`, read when the write runs.
-///
-/// The holding a write names was read before the write (from the title's
-/// title's holding); a revoke or rescan in between deletes or replaces it, and
-/// such a write must not name a holding that no longer holds the edition.
-///
-/// # Errors
-///
-/// Returns [`LibraryError::Orm`] when a read fails.
-async fn holding_holds_edition<C: ConnectionTrait>(
-    db: &C,
-    holding_id: &str,
-    edition_id: &str,
-) -> Result<bool> {
-    let Some(holding) = super::holdings::find_holdings()
-        .filter(holdings::Column::Id.eq(holding_id))
-        .one(db)
-        .await
-        .map_err(LibraryError::Orm)?
-    else {
-        return Ok(false);
-    };
-    Ok(store_listings::Entity::find()
-        .filter(store_listings::Column::Id.eq(holding.listing_id))
-        .filter(store_listings::Column::EditionId.eq(edition_id))
-        .into_column::<String, _>(store_listings::Column::Id)
-        .one(db)
-        .await
-        .map_err(LibraryError::Orm)?
-        .is_some())
-}
-
-/// The edition rows holding `holding_id` holds a listing of: one guard on
-/// `edition_acquisitions.edition_id`, read by the write itself, so a
-/// holding a revoke or rescan removed since it was read writes nothing.
-fn held_by(holding_id: &str) -> Condition {
-    Condition::all().add(
-        edition_acquisitions::Column::EditionId.in_subquery(
-            Query::select()
-                .column(store_listings::Column::EditionId)
-                .from(store_listings::Entity)
-                .and_where(
-                    store_listings::Column::Id.in_subquery(
-                        Query::select()
-                            .column(holdings::Column::ListingId)
-                            .from(holdings::Entity)
-                            .and_where(holdings::Column::Id.eq(holding_id))
-                            .to_owned(),
-                    ),
-                )
-                .to_owned(),
-        ),
-    )
-}
-
-/// True for an owner column that names no holding that still exists.
-fn owner_gone(owner: edition_acquisitions::Column) -> sea_orm::sea_query::SimpleExpr {
-    owner.not_in_subquery(
-        Query::select()
-            .column(holdings::Column::Id)
-            .from(holdings::Entity)
-            .to_owned(),
-    )
-}
-
-/// Creates edition `edition_id`'s row from `values` when it has none and
-/// holding `holding_id` holds the edition; an existing row is left alone.
-///
-/// One `INSERT … SELECT … WHERE EXISTS` statement: whether the holding
-/// still holds the edition is read by the insert itself, so a holding a
-/// revoke removed after it was read creates no row.
-///
-/// # Returns
-///
-/// The rows inserted: 1 when the insert created the row with `values`
-/// (the caller then has nothing more to write), else 0.
-///
-/// # Errors
-///
-/// Returns the write error.
-async fn insert_edition_row_if_missing<C: ConnectionTrait>(
-    db: &C,
-    holding_id: &str,
-    edition_id: &str,
-    values: Vec<(edition_acquisitions::Column, sea_orm::sea_query::SimpleExpr)>,
-) -> Result<u64> {
-    let (columns, exprs): (Vec<_>, Vec<_>) = values.into_iter().unzip();
-    let held = Query::select()
-        .expr(Expr::value(1))
-        .from(store_listings::Entity)
-        .and_where(store_listings::Column::EditionId.eq(edition_id))
-        .and_where(
-            store_listings::Column::Id.in_subquery(
-                Query::select()
-                    .column(holdings::Column::ListingId)
-                    .from(holdings::Entity)
-                    .and_where(holdings::Column::Id.eq(holding_id))
-                    .to_owned(),
-            ),
-        )
-        .to_owned();
-    let source = Query::select()
-        .exprs(exprs)
-        .and_where(Expr::exists(held))
-        .to_owned();
-    let insert = Query::insert()
-        .into_table(edition_acquisitions::Entity)
-        .columns(columns)
-        .select_from(source)
-        .map_err(|e| LibraryError::Other(anyhow!("edition row insert: {e}")))?
-        .on_conflict(
-            OnConflict::column(edition_acquisitions::Column::EditionId)
-                .do_nothing()
-                .to_owned(),
-        )
-        .to_owned();
-    Ok(db
-        .execute(&insert)
-        .await
-        .map_err(LibraryError::Orm)?
-        .rows_affected())
-}
-
-/// Write an edition's acquire state for a write from account holding
-/// `holding_id`: creates the row when missing, and leaves an edition
-/// another holding that still exists acquired alone, since that holding's
-/// writes alone change it (the same rule as the named atomic operation's
-/// plan).
-///
-/// The update is one guarded statement: whether the writing holding still
-/// holds the edition, and whether another live holding owns the acquired
-/// row, are read by the write itself, so a write whose holding was revoked
-/// after it was read changes nothing.
-///
-/// # Returns
-///
-/// The rows the guarded update changed: 0 when the holding no longer holds
-/// the edition, or another live holding owns the acquired row.
-///
-/// # Errors
-///
-/// Returns the write error.
-pub(crate) async fn update_edition_acquisition_on<C: ConnectionTrait>(
-    db: &C,
-    edition_id: &str,
-    holding_id: &str,
-    status: AcquireStatus,
-    storage_key: Option<&str>,
-    error_message: Option<&str>,
-) -> Result<u64> {
-    let now = now_str();
-    let inserted = insert_edition_row_if_missing(
-        db,
-        holding_id,
-        edition_id,
-        // The PDF columns are left to their defaults: the PDF state is
-        // written by `update_edition_pdf_on`.
-        vec![
-            (
-                edition_acquisitions::Column::EditionId,
-                Expr::value(edition_id),
-            ),
-            (
-                edition_acquisitions::Column::Status,
-                Expr::value(status.as_str()),
-            ),
-            (
-                edition_acquisitions::Column::StorageKey,
-                Expr::value(storage_key.map(str::to_string)),
-            ),
-            (
-                edition_acquisitions::Column::ErrorMessage,
-                Expr::value(error_message.map(str::to_string)),
-            ),
-            (
-                edition_acquisitions::Column::HoldingId,
-                Expr::value(holding_id),
-            ),
-            (
-                edition_acquisitions::Column::UpdatedAt,
-                Expr::value(now.clone()),
-            ),
-        ],
-    )
-    .await?;
-    if inserted > 0 {
-        // The insert wrote this state; a second statement would only race
-        // a later write from the same holding.
-        return Ok(inserted);
-    }
-    write_guarded_acquisition(
-        db,
-        edition_id,
-        holding_id,
-        status,
-        storage_key,
-        error_message,
-        &now,
-    )
-    .await
-}
-
-/// The guarded update of [`update_edition_acquisition_on`]: sets the audio
-/// columns of edition `edition_id`'s row while holding `holding_id` holds
-/// the edition, unless another holding that still exists acquired it.
-async fn write_guarded_acquisition<C: ConnectionTrait>(
-    db: &C,
-    edition_id: &str,
-    holding_id: &str,
-    status: AcquireStatus,
-    storage_key: Option<&str>,
-    error_message: Option<&str>,
-    now: &str,
-) -> Result<u64> {
-    let changed = edition_acquisitions::Entity::update_many()
-        .col_expr(
-            edition_acquisitions::Column::Status,
-            Expr::value(status.as_str()),
-        )
-        .col_expr(
-            edition_acquisitions::Column::StorageKey,
-            Expr::value(storage_key.map(str::to_string)),
-        )
-        .col_expr(
-            edition_acquisitions::Column::ErrorMessage,
-            Expr::value(error_message.map(str::to_string)),
-        )
-        .col_expr(
-            edition_acquisitions::Column::HoldingId,
-            Expr::value(holding_id),
-        )
-        .col_expr(edition_acquisitions::Column::UpdatedAt, Expr::value(now))
-        .filter(edition_acquisitions::Column::EditionId.eq(edition_id))
-        .filter(held_by(holding_id))
-        .filter(
-            Condition::any()
-                .add(edition_acquisitions::Column::Status.ne(AcquireStatus::Acquired.as_str()))
-                .add(edition_acquisitions::Column::HoldingId.eq(holding_id))
-                .add(owner_gone(edition_acquisitions::Column::HoldingId)),
-        )
-        .exec(db)
-        .await
-        .map_err(LibraryError::Orm)?
-        .rows_affected;
-    Ok(changed)
-}
-
-/// Records holding `holding_id`'s companion PDF state on its edition's
-/// row, creating the row (audio not acquired) when the edition has none.
-///
-/// Once the PDF is acquired, only the holding that acquired it changes it,
-/// while that holding exists; the audio columns are never touched. As for
-/// [`update_edition_acquisition_on`], the update is one guarded statement.
-///
-/// # Errors
-///
-/// Returns the read or write error.
-pub(crate) async fn update_edition_pdf_on<C: ConnectionTrait>(
-    db: &C,
-    edition_id: &str,
-    holding_id: &str,
-    status: AcquireStatus,
-    pdf_storage_key: Option<&str>,
-) -> Result<()> {
-    let now = now_str();
-    let inserted = insert_edition_row_if_missing(
-        db,
-        holding_id,
-        edition_id,
-        vec![
-            (
-                edition_acquisitions::Column::EditionId,
-                Expr::value(edition_id),
-            ),
-            (
-                edition_acquisitions::Column::Status,
-                Expr::value(AcquireStatus::NotAcquired.as_str()),
-            ),
-            (
-                edition_acquisitions::Column::HoldingId,
-                Expr::value(holding_id),
-            ),
-            (
-                edition_acquisitions::Column::PdfStatus,
-                Expr::value(status.as_str()),
-            ),
-            (
-                edition_acquisitions::Column::PdfStorageKey,
-                Expr::value(pdf_storage_key.map(str::to_string)),
-            ),
-            (
-                edition_acquisitions::Column::PdfHoldingId,
-                Expr::value(holding_id),
-            ),
-            (
-                edition_acquisitions::Column::UpdatedAt,
-                Expr::value(now.clone()),
-            ),
-        ],
-    )
-    .await?;
-    if inserted > 0 {
-        // As in `update_edition_acquisition_on`: the insert wrote it.
-        return Ok(());
-    }
-    write_guarded_pdf(db, edition_id, holding_id, status, pdf_storage_key, &now).await
-}
-
-/// The guarded update of [`update_edition_pdf_on`]: sets the PDF columns
-/// of edition `edition_id`'s row while holding `holding_id` holds the
-/// edition, unless another holding that still exists acquired the PDF.
-async fn write_guarded_pdf<C: ConnectionTrait>(
-    db: &C,
-    edition_id: &str,
-    holding_id: &str,
-    status: AcquireStatus,
-    pdf_storage_key: Option<&str>,
-    now: &str,
-) -> Result<()> {
-    edition_acquisitions::Entity::update_many()
-        .col_expr(
-            edition_acquisitions::Column::PdfStatus,
-            Expr::value(status.as_str()),
-        )
-        .col_expr(
-            edition_acquisitions::Column::PdfStorageKey,
-            Expr::value(pdf_storage_key.map(str::to_string)),
-        )
-        .col_expr(
-            edition_acquisitions::Column::PdfHoldingId,
-            Expr::value(holding_id),
-        )
-        .col_expr(edition_acquisitions::Column::UpdatedAt, Expr::value(now))
-        .filter(edition_acquisitions::Column::EditionId.eq(edition_id))
-        .filter(held_by(holding_id))
-        .filter(
-            Condition::any()
-                .add(edition_acquisitions::Column::PdfStatus.ne(AcquireStatus::Acquired.as_str()))
-                .add(edition_acquisitions::Column::PdfHoldingId.is_null())
-                .add(edition_acquisitions::Column::PdfHoldingId.eq(holding_id))
-                .add(owner_gone(edition_acquisitions::Column::PdfHoldingId)),
-        )
-        .exec(db)
-        .await
-        .map_err(LibraryError::Orm)?;
-    Ok(())
-}
-
 /// Insert an outbox row or return the existing id for the same namespaced key.
 pub(crate) async fn publish_domain_event_on<C: ConnectionTrait>(
     db: &C,
     spec: PublishDomainEventSpec,
 ) -> Result<PublishDomainEventOutcome> {
-    if take_publish_fault() {
-        return Err(LibraryError::Other(anyhow!("injected event publish fault")));
-    }
     let spec = prepare_publish_domain_event(spec)?;
     if let Some(existing) = domain_events::Entity::find()
         .filter(domain_events::Column::QueueName.eq(&spec.queue_name))

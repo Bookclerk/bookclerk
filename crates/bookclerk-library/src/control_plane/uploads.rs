@@ -53,8 +53,9 @@ use crate::entities::{edition_acquisitions, node_upload_sessions};
 use crate::error::{LibraryError, Result};
 use crate::models::{is_downloadable, AcquireStatus, JobRecord};
 use crate::models::{JobKind, JobState};
+use crate::store::acquire_state_sql::lock_edition_row;
 use crate::store::event_outbox::{
-    acquired_event_key, book_acquired_spec, prepare_publish_domain_event, AcquireEventTitle,
+    book_acquired_spec, prepare_publish_domain_event, repeated_acquire_guard, AcquireEventTitle,
 };
 use crate::store::{AcquireTitle, EditionFile, FileOwner, FileProbe, FileRole, LibraryStore};
 
@@ -2524,6 +2525,11 @@ async fn commit_upload_checked(
         {
             let edition = title.edition_id.as_str();
             let holding = title.holding_id.as_str();
+            // The edition row's lock first, as every acquire state writer
+            // takes it, so the statements below decide against the last
+            // writer's commit (`acquire_state_sql::lock_edition_row`).
+            let (lock_sql, lock_binds) = lock_edition_row(edition);
+            statements.push(exec(&lock_sql, lock_binds));
             let mut binds = vec![
                 text(edition),
                 text(&session.primary_key),
@@ -2642,17 +2648,20 @@ async fn commit_upload_checked(
         // `book_acquired` names the uploading holding.
         {
             let event_title = AcquireEventTitle::of_title(title);
-            let mut spec = book_acquired_spec(
+            let spec = book_acquired_spec(
                 event_title,
                 Some(&session.primary_key),
                 Some(&title.edition_id),
             );
-            if let Some(key) =
-                acquired_event_key(store.db(), event_title, &title.edition_id).await?
-            {
-                spec.dedup_key = key;
-            }
             let event = prepare_publish_domain_event(spec)?;
+            // An upload that only repeats an acquire already announced
+            // publishes nothing, decided in the insert.
+            let (repeat_sql, repeat_binds) = repeated_acquire_guard(
+                &event.ordering_key,
+                &event.account_id,
+                &event.source,
+                &title.edition_id,
+            );
             let mut binds = vec![
                 text(&event.id),
                 text(&event.event_type),
@@ -2672,6 +2681,7 @@ async fn commit_upload_checked(
                 text(&event.dedup_key),
             ];
             binds.extend(gate());
+            binds.extend(repeat_binds);
             statements.push(exec(
                 &format!(
                     "INSERT INTO domain_events (\
@@ -2683,7 +2693,7 @@ async fn commit_upload_checked(
                         SELECT 1 FROM domain_events \
                         WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
                           AND event_type = ? AND dedup_key = ?\
-                     ) AND {gate_sql}"
+                     ) AND {gate_sql}{repeat_sql}"
                 ),
                 binds,
             ));

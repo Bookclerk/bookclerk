@@ -1062,8 +1062,8 @@ library holds as works, expressions and editions:
   error and when the next background attempt is due, `failed` after 8
   failed attempts in a row, or `missing` when its file disappeared from
   the destination and `output.missing_files` is `mark_missing`. An acquire records each destination's outcome
-  when it returns, and a branch's upload records the destinations it
-  wrote when it commits. Acquire runs read it to visit an acquired
+  before it marks the title acquired, and a branch's upload records the
+  destinations it wrote when it commits. Acquire runs read it to visit an acquired
   edition a destination still lacks (see [Several
   destinations](output.md#several-destinations)).
 - `destination_objects`: the last state Bookclerk saw of each file at
@@ -1087,7 +1087,16 @@ library holds as works, expressions and editions:
   acquiring holding is gone, the edition has no owner and any title that
   holds it (reconcile included) may change it. The companion PDF's state
   (`pdf_status`, `pdf_storage_key`) and the holding that set it
-  (`pdf_holding_id`) follow the same rule.
+  (`pdf_holding_id`) follow the same rule. Every write of this row
+  (a title's status, its PDF, a branch's upload) is one batch that
+  first takes the row's lock, so it decides against what the previous
+  writer committed on every engine, PostgreSQL included; the
+  `book_acquired` it publishes is left out when it only repeats an
+  acquire already announced, decided in the same batch. When
+  `mark_missing` releases an edition whose copies are gone, the batch
+  writes not acquired only while no destination still holds a stored
+  copy, so an acquire's copy recorded meanwhile keeps the edition
+  acquired.
 - `library_work_rows`: the page index, one row per top-level work that
   has ever been held (title and author sort keys, first series, cover
   edition, media kinds, furthest acquire state, edition and holding
