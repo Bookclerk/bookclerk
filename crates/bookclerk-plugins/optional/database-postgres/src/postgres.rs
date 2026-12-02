@@ -752,7 +752,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
-    async fn a_staged_schema_replaces_the_live_schema_atomically() {
+    async fn postgres_staged_schema_replaces_the_live_schema_atomically() {
         use sea_orm::ConnectionTrait;
 
         let url = postgres_test_url();
