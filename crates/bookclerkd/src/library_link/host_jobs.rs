@@ -1100,7 +1100,7 @@ pub(super) fn offer_plan(destinations: &[HostDestination]) -> Option<OfferPlan> 
 /// # Errors
 ///
 /// Returns an error when the scratch library cannot be read.
-async fn offered_copies(
+pub(super) async fn offered_copies(
     scratch: &LibraryStore,
     edition_id: &str,
     destinations: &[HostDestination],
@@ -1109,11 +1109,7 @@ async fn offered_copies(
     let (Some(plan), Some(primary)) = (offer_plan(destinations), destinations.first()) else {
         return Ok((Vec::new(), Vec::new()));
     };
-    let copy = if primary.options.copies_to_make().first() == Some(&plan.main) {
-        outbox_copy(scratch, edition_id, primary.id.as_str(), primary_key).await?
-    } else {
-        outbox_copy_in(scratch, edition_id, primary.id.as_str(), &plan.main).await?
-    };
+    let copy = planned_copy(scratch, edition_id, primary, &plan.main, Some(primary_key)).await?;
     if copy.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -1122,7 +1118,7 @@ async fn offered_copies(
         let Some(destination) = destinations.get(*index) else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let files = outbox_copy_in(scratch, edition_id, destination.id.as_str(), wanted).await?;
+        let files = planned_copy(scratch, edition_id, destination, wanted, None).await?;
         if files.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -1132,6 +1128,81 @@ async fn offered_copies(
         });
     }
     Ok((copy, own))
+}
+
+/// The files of copy `wanted` of `destination` an offer lists: its main
+/// copy by the title's key where `main_key` gives it, any other by its
+/// recorded format. Another copy than the main one is stored without the
+/// companion PDF, which stays beside the main audio, so the main copy's PDF
+/// is listed with it when the destination keeps one; empty (so the title is
+/// uploaded) when the copy is not recorded or the PDF's name is taken.
+///
+/// # Errors
+///
+/// Returns an error when the scratch library cannot be read.
+async fn planned_copy(
+    scratch: &LibraryStore,
+    edition_id: &str,
+    destination: &HostDestination,
+    wanted: &bookclerk_config::OutputCopy,
+    main_key: Option<&str>,
+) -> anyhow::Result<Vec<OutboxCopyFile>> {
+    let id = destination.id.as_str();
+    let copies = destination.options.copies_to_make();
+    let main = copies.first();
+    if main == Some(wanted) {
+        return main_copy(scratch, edition_id, id, main_key, main).await;
+    }
+    let mut files = outbox_copy_in(scratch, edition_id, id, wanted).await?;
+    let has_pdf = |files: &[OutboxCopyFile]| {
+        files
+            .iter()
+            .any(|file| file.file.role == bookclerk_node_proto::CopyRole::Pdf)
+    };
+    if files.is_empty() || !destination.options.download_pdf || has_pdf(&files) {
+        return Ok(files);
+    }
+    let Some(mut pdf) = main_copy(scratch, edition_id, id, main_key, main)
+        .await?
+        .into_iter()
+        .find(|file| file.file.role == bookclerk_node_proto::CopyRole::Pdf)
+    else {
+        return Ok(files);
+    };
+    let name = pdf
+        .file
+        .name
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    if files.iter().any(|file| file.file.name == name) {
+        return Ok(Vec::new());
+    }
+    pdf.file.name = name;
+    files.push(pdf);
+    Ok(files)
+}
+
+/// The files of `destination`'s main copy `main` of edition `edition_id`,
+/// read by the title's key where `main_key` gives it, else by its recorded
+/// format; empty when neither finds it.
+///
+/// # Errors
+///
+/// Returns an error when the scratch library cannot be read.
+async fn main_copy(
+    scratch: &LibraryStore,
+    edition_id: &str,
+    destination: &str,
+    main_key: Option<&str>,
+    main: Option<&bookclerk_config::OutputCopy>,
+) -> anyhow::Result<Vec<OutboxCopyFile>> {
+    match (main_key, main) {
+        (Some(key), _) => outbox_copy(scratch, edition_id, destination, key).await,
+        (None, Some(main)) => outbox_copy_in(scratch, edition_id, destination, main).await,
+        (None, None) => Ok(Vec::new()),
+    }
 }
 
 /// The files of copy `copy` of edition `edition_id` that `scratch`

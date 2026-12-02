@@ -871,6 +871,9 @@ Which copies an offer carries:
   keeps a cover, companion PDF or `.metadata.json` the primary doesn't.
   Its own copy is its copy in the store's own quality where it keeps one,
   else its main copy.
+- **The companion PDF.** A copy other than a destination's main one is
+  stored without the PDF, which stays beside the main audio, so the offer
+  lists the main copy's PDF with it when the destination keeps one.
 
 1. **Offer.** The host sends `copy.offer` over the node socket with the
    title's holding id from the plan and every file of each copy: its name

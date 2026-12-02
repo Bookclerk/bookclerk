@@ -1359,7 +1359,7 @@ pub(crate) async fn take_offered_copy(
         };
         // The main copy's destinations hold the title now; the fill writes
         // only the one that lacks it, from this copy.
-        let fill = offer_destinations(
+        let mut fill = offer_destinations(
             &destinations,
             |id| id == filled || unnamed(id),
             bookclerk_config::MultiDestinationMode::RefetchMissing,
@@ -1371,7 +1371,22 @@ pub(crate) async fn take_offered_copy(
                 }
             },
         );
+        // The fill's request takes its options (the companion PDF among
+        // them) from its primary, so the filled destination is the primary
+        // here; the title's key is put back below.
+        let Some(filled_id) = fill
+            .items
+            .iter()
+            .find(|dest| dest.id.as_str() == filled)
+            .map(|dest| dest.id.clone())
+        else {
+            continue;
+        };
+        fill.primary = filled_id;
         let mut fill_req = req.clone();
+        fill_req
+            .options
+            .clone_from(&fill.primary_destination().options);
         fill_req.library_copies = bookclerk_acquire::LibraryCopySource::new(copy.copies);
         // A fill that fails while the main copy's destinations hold the
         // title answers its copy failed rather than an error.

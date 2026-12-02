@@ -2411,6 +2411,161 @@ mod results_and_uploads {
         assert!(copy[1].file.probe.is_none());
     }
 
+    /// An offer reads each copy its plan names from the scratch library:
+    /// the primary's main copy by the title's key, another copy of the
+    /// primary or a destination's own copy by its recorded format, and
+    /// nothing at all when a copy the plan names is not recorded.
+    #[tokio::test]
+    async fn an_offer_reads_each_planned_copy_from_the_recorded_files() {
+        use super::super::host_jobs::offered_copies;
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let world = linked().await;
+        let book = world
+            .owner
+            .scope(PLUGIN, "test")
+            .upsert_book(&owner_book("riley-acct", "t1"))
+            .await
+            .unwrap();
+        let title = world
+            .owner
+            .acquire_title_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let owner = world
+            .owner
+            .file_owner_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let named = |id: &str, mut destination: super::super::host_jobs::HostDestination| {
+            destination.id = bookclerk_config::DestinationId::new(id).unwrap();
+            destination
+        };
+        let mut mp3 = bare_destination();
+        mp3.options.format = bookclerk_config::OutputFormat::SingleMp3;
+        let mp3_copy = mp3.options.copies_to_make()[0].clone();
+        let m4b = bare_destination();
+        let m4b_copy = m4b.options.copies_to_make()[0].clone();
+        let destinations = vec![named("local", mp3.clone()), named("phone", m4b)];
+        let mp3_key = "Author/Title t1/Title t1.mp3";
+        let m4b_key = "Author/Title t1/Title t1.m4b";
+        let edition = title.edition_id.as_str();
+        // Nothing recorded yet: nothing is offered.
+        let (copy, own) = offered_copies(&world.owner, edition, &destinations, mp3_key)
+            .await
+            .unwrap();
+        assert!(copy.is_empty() && own.is_empty());
+        world
+            .owner
+            .record_edition_copy_file(
+                "local",
+                mp3_key,
+                &owner,
+                bookclerk_library::FileRole::Audio,
+                Some(&mp3_copy),
+            )
+            .await
+            .unwrap();
+        // The primary's copy alone, without the phone's own: still nothing.
+        let (copy, own) = offered_copies(&world.owner, edition, &destinations, mp3_key)
+            .await
+            .unwrap();
+        assert!(copy.is_empty() && own.is_empty());
+        world
+            .owner
+            .record_edition_copy_file(
+                "phone",
+                m4b_key,
+                &owner,
+                bookclerk_library::FileRole::Audio,
+                Some(&m4b_copy),
+            )
+            .await
+            .unwrap();
+        let (copy, own) = offered_copies(&world.owner, edition, &destinations, mp3_key)
+            .await
+            .unwrap();
+        assert_eq!(
+            copy.iter()
+                .map(|file| file.key.as_str())
+                .collect::<Vec<_>>(),
+            [mp3_key]
+        );
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].index, 1);
+        assert_eq!(own[0].files[0].key, m4b_key);
+        assert_eq!(
+            own[0].files[0].file.role,
+            bookclerk_node_proto::CopyRole::Audio
+        );
+        // A primary that also keeps the as-delivered copy offers that one,
+        // read by its format, and the phone needs no copy of its own.
+        let original_key = "Author/Title t1/original/Title t1.m4a";
+        world
+            .owner
+            .record_edition_copy_file(
+                "local",
+                original_key,
+                &owner,
+                bookclerk_library::FileRole::Audio,
+                Some(&original_copy()),
+            )
+            .await
+            .unwrap();
+        let mut both = mp3;
+        both.options.copies = vec![original_copy()];
+        let destinations = vec![named("local", both), destinations[1].clone()];
+        let (copy, own) = offered_copies(&world.owner, edition, &destinations, mp3_key)
+            .await
+            .unwrap();
+        assert_eq!(
+            copy.iter()
+                .map(|file| file.key.as_str())
+                .collect::<Vec<_>>(),
+            [original_key]
+        );
+        assert!(own.is_empty());
+        // The companion PDF stays beside the main audio, so a destination
+        // keeping one has it listed with the other copy, named in its folder.
+        let pdf_key = "Author/Title t1/Title t1.pdf";
+        world
+            .owner
+            .record_edition_file("local", pdf_key, &owner, bookclerk_library::FileRole::Pdf)
+            .await
+            .unwrap();
+        let mut with_pdf = destinations.clone();
+        with_pdf[0].options.download_pdf = true;
+        let (copy, _) = offered_copies(&world.owner, edition, &with_pdf, mp3_key)
+            .await
+            .unwrap();
+        let listed: Vec<_> = copy
+            .iter()
+            .map(|file| (file.key.as_str(), file.file.name.as_str(), file.file.role))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    original_key,
+                    "Title t1.m4a",
+                    bookclerk_node_proto::CopyRole::Audio
+                ),
+                (pdf_key, "Title t1.pdf", bookclerk_node_proto::CopyRole::Pdf),
+            ]
+        );
+        // Without the PDF option the copy is listed alone.
+        let (copy, _) = offered_copies(&world.owner, edition, &destinations, mp3_key)
+            .await
+            .unwrap();
+        assert_eq!(copy.len(), 1);
+        assert!(offered_copies(&world.owner, edition, &[], mp3_key)
+            .await
+            .unwrap()
+            .0
+            .is_empty());
+    }
+
     /// A title whose destinations keep clips and bookmarks, the nested
     /// chapter tree, or a chapter sidecar a copy without fixed-up tags may
     /// not embed, is uploaded, not offered: the offer would not carry them
