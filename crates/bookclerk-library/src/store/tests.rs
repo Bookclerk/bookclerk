@@ -1234,6 +1234,137 @@ async fn wishlist_is_personal_and_global_queue_ranks_by_wish_count() {
 }
 
 #[tokio::test]
+async fn scoped_wishlist_pages_and_hydrates_under_every_profile() {
+    use crate::test_support::Profile;
+    for profile in Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let mut people = Vec::new();
+        for name in ["Alice", "Bob", "Cara"] {
+            let user = store
+                .create_user(UserRole::Member, Some(name), None)
+                .await
+                .unwrap();
+            let identity = store
+                .ensure_local_portal_identity(user.id, None)
+                .await
+                .unwrap();
+            people.push((user.id, identity.id));
+        }
+        let shared_asin = "B09ASHES";
+        let shared_isbn = "9781984811234";
+        let mut wishes = Vec::new();
+        for (title, asin, isbn, identity_id) in [
+            (
+                "Ashes of Man",
+                shared_asin,
+                Some(shared_isbn),
+                Some(people[0].1),
+            ),
+            (
+                "Ashes of Man",
+                shared_asin,
+                Some(shared_isbn),
+                Some(people[1].1),
+            ),
+            ("Solaris", "B00SOLARIS", None, Some(people[2].1)),
+            ("The Odyssey", "B00ODYSSEY", None, None),
+            ("Unrelated wish", "B00OTHER", None, None),
+            ("Ashes of Man", shared_asin, Some(shared_isbn), None),
+        ] {
+            let wish = store
+                .create_title_request(&NewTitleRequest {
+                    uuid: None,
+                    identity_id,
+                    title: title.into(),
+                    authors: None,
+                    asin: Some(asin.into()),
+                    isbn: isbn.map(str::to_owned),
+                    notes: None,
+                    status: RequestStatus::Open,
+                    resolved_edition_id: None,
+                    cover_url: None,
+                })
+                .await
+                .unwrap();
+            wishes.push(wish);
+        }
+        let shared = &wishes[0];
+        assert_eq!(shared.work_id, wishes[1].work_id);
+        assert_eq!(shared.work_id, wishes[5].work_id);
+        store
+            .update_title_request_status(&wishes[5].uuid, RequestStatus::Cancelled, None)
+            .await
+            .unwrap();
+        let offers: Vec<_> = ["audible", "chirp", "libro"]
+            .into_iter()
+            .map(|source| NewTitleRequestSource {
+                source: source.into(),
+                product_id: format!("{source}-ashes"),
+                description: Some("A shared synopsis".into()),
+                ..Default::default()
+            })
+            .collect();
+        store
+            .upsert_title_request_sources(shared.id, &offers)
+            .await
+            .unwrap();
+
+        let selected = [
+            wishes[2].work_id.clone(),
+            shared.work_id.clone(),
+            wishes[3].work_id.clone(),
+            shared.work_id.clone(),
+        ];
+        let caps = store.db_capabilities();
+        for limit in
+            std::iter::once(caps.max_result_rows).chain((profile != Profile::Minimum).then_some(2))
+        {
+            let mut caps = caps.clone();
+            caps.max_result_rows = limit;
+            let reader = store.clone().with_db_capabilities(caps);
+            let queue = reader.request_queue_for_works(&selected).await.unwrap();
+            assert_eq!(queue.len(), 3, "{profile:?}, {limit} rows");
+            let first = &queue[0];
+            assert_eq!(first.work_id, shared.work_id);
+            assert_eq!(first.wish_count, 2);
+            assert_eq!(first.asin.as_deref(), Some(shared_asin));
+            assert_eq!(first.isbn.as_deref(), Some(shared_isbn));
+            assert_eq!(first.edition_id, shared.edition_id);
+            assert!(first.expression_id.is_some());
+            assert_eq!(first.description.as_deref(), Some("A shared synopsis"));
+            let sources: std::collections::BTreeSet<_> = first
+                .store_editions
+                .iter()
+                .map(|e| e.source.as_str())
+                .collect();
+            assert_eq!(sources, ["audible", "chirp", "libro"].into_iter().collect());
+            let wishers: std::collections::BTreeSet<_> = first
+                .wishers
+                .iter()
+                .map(|w| (w.user_id, w.display_name.as_deref()))
+                .collect();
+            assert_eq!(
+                wishers,
+                [
+                    (Some(people[0].0), Some("Alice")),
+                    (Some(people[1].0), Some("Bob"))
+                ]
+                .into_iter()
+                .collect()
+            );
+            for wish in &wishes[2..4] {
+                let entry = queue.iter().find(|e| e.work_id == wish.work_id).unwrap();
+                assert_eq!(entry.wish_count, 1);
+                assert_eq!(entry.sample_uuids, [wish.uuid.clone()]);
+                assert!(entry.expression_id.is_some());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn wishlist_sources_merge_description_and_editions() {
     let store = kit_store().await;
     let row = store
