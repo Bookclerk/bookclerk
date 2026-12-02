@@ -26193,6 +26193,7 @@
           "Library"
         ],
         "summary": "`GET /api/config/join/window`: \"Books in other libraries\" for the\noperator or an Owner: every book of each library this install is a\nbranch of, or holds a library card for, merged by work, each edition marked when it\nis this install's person's (`{libraries, cards, books}`).",
+        "description": "With no query parameters the response includes every linked work. With\n`work_ids` it includes only attachments for those exact ids, regardless\nof paging or filtering options, and omits `next_cursor`. Any other listed\nparameter, including `sort` alone, requests a page of up to 40 entries\nby default.",
         "operationId": "get_join_window",
         "parameters": [
           {
@@ -26207,7 +26208,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Most entries in a page, clamped to 1–200.",
+            "description": "Most entries in a page, clamped to 1–200. Defaults to 40 in paged requests.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -26217,11 +26218,12 @@
           {
             "name": "work_ids",
             "in": "query",
-            "description": "Comma-separated visible local work ids, up to 200. An empty list requests links alone.",
+            "description": "Select attachments for up to 200 distinct, comma-separated local work ids.\nEmpty fields are skipped. With zero ids the response contains links alone.\nThis mode ignores paging and filters and omits the cursor.",
             "required": false,
             "schema": {
               "type": "string"
-            }
+            },
+            "allowEmptyValue": true
           },
           {
             "name": "sort",
@@ -26239,6 +26241,15 @@
                 "purchased",
                 "length"
               ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Match all search terms before paging. Double quotes group a phrase. Fields include\ntitle, author, narrator, series, asin and isbn. Ignored for attachments.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -26281,7 +26292,7 @@
             }
           },
           "400": {
-            "description": "The linked-work cursor or attachment selection is invalid.",
+            "description": "A query parameter, linked-work cursor, or attachment selection is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28931,7 +28942,8 @@
             "required": false,
             "schema": {
               "type": "string"
-            }
+            },
+            "allowEmptyValue": true
           },
           {
             "name": "limit",
@@ -83315,6 +83327,12 @@
           "books"
         ],
         "properties": {
+          "revision": {
+            "type": "string",
+            "description": "Opaque revision shared by pages and attachments for the same authorized inventory.\nOmitted for the full legacy view or when the read could not establish a stable revision.",
+            "example": "6ace7a9e1803e42cc150db77a7e54a6161cd4a494fef23b84fdad795188d478c",
+            "nullable": true
+          },
           "libraries": {
             "type": "array",
             "items": {
@@ -83340,7 +83358,7 @@
             "items": {
               "$ref": "#/components/schemas/WindowEntryView"
             },
-            "description": "Their books, every one they list for a member, one entry per work,\nby title; each edition says whether it is this install's person's."
+            "description": "Linked works selected by the request: the ordered page, attachments for the\nrequested ids, or every linked work in title order for the full legacy view."
           }
         }
       },

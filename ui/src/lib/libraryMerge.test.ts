@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkSummary } from "./api";
 import type { WindowEditionView, WindowEntryView } from "./join";
 import {
+  comparePageEnds,
   compareRows,
   mergeLibraryList,
   searchTerms,
@@ -99,10 +100,13 @@ describe("sort keys", () => {
     expect(sortTitle("  The Hobbit ")).toBe("hobbit");
     expect(sortTitle("A")).toBe("a");
     expect(sortTitle("An Unkindness")).toBe("unkindness");
+    expect(sortTitle("\u0085The Ａ")).toBe("ａ");
+    expect(sortTitle("\uFEFFA")).toBe("\uFEFFa");
     expect(sortAuthor("Frank Herbert, Brian Herbert")).toBe("herbert, frank");
     expect(sortAuthor("Plato")).toBe("plato");
     expect(sortAuthor(null)).toBe("");
     expect(sortSeries(null, "1")).toBe("1");
+    expect(sortSeries("", null)).toBe("0\u0001~");
     expect(sortSeries("Dune", "Book 2")).toBe("0dune\u00010000000002");
     expect(sortSeries("Dune", "#003.5")).toBe("0dune\u00010000000003.5");
     expect(sortSeries("Dune", "00")).toBe("0dune\u00010000000000");
@@ -149,6 +153,7 @@ describe("searchTerms", () => {
       { field: "series", text: "x" },
     ]);
     expect(searchTerms('"" genre:sci')).toEqual([{ field: null, text: "genre:sci" }]);
+    expect(searchTerms("constructor:x")).toEqual([{ field: null, text: "constructor:x" }]);
     expect(searchTerms("   ")).toEqual([]);
   });
 });
@@ -168,6 +173,33 @@ describe("mergeLibraryList", () => {
     // A book placed on a work joins that work's row.
     const mobyRow = items.find((item) => item.kind === "work" && item.work.id === "w-moby");
     expect(mobyRow?.kind === "work" ? mobyRow.elsewhere : []).toEqual([mobyThere]);
+  });
+
+  it("keeps the daemon's Unicode order when the next linked page arrives", () => {
+    const first = entry("first", "Ａ");
+    const next = entry("next", "😀");
+    const between = work("local", "The Ｚ");
+    expect(comparePageEnds("title", between, first)).toBeGreaterThan(0);
+    expect(comparePageEnds("title", between, next)).toBeLessThan(0);
+    expect(
+      labels(mergeLibraryList([between], [first], { ...OPTIONS, remoteThrough: first })),
+    ).toEqual(["@first"]);
+    expect(labels(mergeLibraryList([between], [first, next], OPTIONS))).toEqual([
+      "@first",
+      "local",
+      "@next",
+    ]);
+  });
+
+  it("breaks linked sort ties by normalized title and then by entry key", () => {
+    const rows = [entry("😀", "The Ａ"), entry("first", "The 😀"), entry("Ａ", "Ａ")];
+    for (const sort of ["title", "author", "series", "length", "added", "purchased"] as const) {
+      expect(labels(mergeLibraryList([], rows, { ...OPTIONS, sort }))).toEqual([
+        "@Ａ",
+        "@😀",
+        "@first",
+      ]);
+    }
   });
 
   it("shows only what sorts before the last work while pages remain", () => {
@@ -233,6 +265,15 @@ describe("mergeLibraryList", () => {
     expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, q: "k" }))).toEqual(["@kim"]);
     expect(labels(mergeLibraryList([], [kim], { ...OPTIONS, q: "asin:p-kim" }))).toEqual(["@kim"]);
   });
+
+  it.each(["constructor", "__proto__"])(
+    "treats the unknown field %s as literal search text",
+    (field) => {
+      const needle = `${field}:space`;
+      const books = [entry("literal", needle), entry("suffix", "space")];
+      expect(labels(mergeLibraryList([], books, { ...OPTIONS, q: needle }))).toEqual(["@literal"]);
+    },
+  );
 
   it("applies the filters a remote book can answer", () => {
     expect(labels(mergeLibraryList([], [kim, emma], { ...OPTIONS, status: "queued" }))).toEqual([]);

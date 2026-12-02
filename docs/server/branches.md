@@ -1532,6 +1532,11 @@ one work. An ISBN alone doesn't join two libraries' books, since one ISBN
 can sit on several editions. Titles are never compared, because work ids
 differ between libraries.
 
+B resolves linked editions against its own catalog each time it reads A's
+inventory. If B imports a matching work between reads, the two entries can
+appear separately until B receives that edition again. While A is offline,
+B keeps the placement from its last successful read.
+
 - A book B has too stays on B's row, with an **Also in** line naming the
   other libraries, and **Yours there** when it is on the person's own
   store accounts in one of them.
@@ -1647,6 +1652,33 @@ shared stay in the library, marked as from a branch that left (see
 - Adding connections later and disconnecting everywhere work only
   through links the join could bind to a person.
 
+## Browsing linked libraries
+
+The Library tab reads local and linked books one page at a time in the selected
+sort order. In **This library**, it requests linked editions for the local
+works visible on screen.
+
+An unchanged local browse keeps its scroll position when the live connection
+reconciles. A changed ordering or an expired revision starts a new first page.
+
+A local browse revision covers the effective page size (1–200). Changing that
+size requests a full page. If the index changes during a read, Bookclerk
+returns the rows without a reusable revision.
+
+Progress and personal tag filters read the caller’s current state on each
+refresh. A refresh whose writes have all been superseded leaves the browse
+revision in place.
+
+For an Owner, a periodic check reads one page to verify that the linked
+inventory is still current. A matching revision preserves the loaded rows,
+cursor and scroll position. If the inventory changes or the server supplies
+no revision, Bookclerk reads the displayed range again.
+
+For a patron with restricted access, the local browse revision includes the
+store accounts whose holdings they can see. Linking or revoking an account
+replaces the page on the next refresh. If the database cannot return all
+account keys in one bounded read, each refresh returns a fresh page.
+
 ## Next steps
 
 - [Node API and the live socket](../internals/node-api.md): the
@@ -1657,22 +1689,3 @@ shared stay in the library, marked as from a branch that left (see
 - [Managing plugins](plugins.md): deploy plugins to nodes.
 - [Branches](../guide/branches.md) on the Use Bookclerk shelf: joining a
   library in plain language.
-
-The Library tab reads linked books a page at a time in the selected sort order.
-It appends local and linked pages as each reaches the end of the list on screen.
-In **This library**, it
-requests linked editions for the local works visible on screen. An unchanged
-local browse keeps its scroll position when the live connection reconciles.
-A changed ordering or an expired browse revision starts a new first page.
-A browse revision covers the effective page size (1–200). Changing that size
-requests a full page. If the index changes while Bookclerk reads the page,
-Bookclerk returns its rows without a reusable revision.
-Marking a work finished, or changing its tags, advances the browse revision,
-so a filtered page drops or gains the work on the next refresh. A refresh that
-finds a newer one already wrote its works leaves the revision as it is.
-An Owner's periodic refresh of linked books reads as many entries as are
-already loaded, so the list keeps its length and scroll position.
-For a patron with a restricted scope, the revision includes the store accounts
-whose holdings the patron can see. Linking or revoking an account replaces the
-page on the next refresh. If the database cannot return the complete set of
-account keys in one bounded read, each refresh returns a fresh page.

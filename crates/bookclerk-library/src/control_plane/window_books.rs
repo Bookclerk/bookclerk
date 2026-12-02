@@ -50,8 +50,8 @@ use super::catalog_lookup::{
     result_page, run_batches, stamp, title_edition, trusted_branches, work_for_question,
     works_of_editions, BRANCH_LISTING_PREFIX, BRANCH_LISTING_TTL, PAGED_FIXED_BINDS,
 };
-use super::clerk_links::list_clerk_links;
-use super::library_links::list_library_links;
+use super::clerk_links::{list_clerk_links, ClerkLink};
+use super::library_links::{list_library_links, LibraryLink};
 use crate::column_read::SelectColumnExt;
 use crate::entities::{
     account_links, edition_acquisitions, edition_files, holdings, nodes, portal_identities,
@@ -1324,6 +1324,30 @@ async fn read_parts(
     read_paged_by(store, select, None, result_page(store).min(by_bytes)).await
 }
 
+/// Reads only versions named by the headers. Removing unnamed parts cannot
+/// shift the offset of a page in this filtered set.
+async fn read_published_parts(
+    store: &LibraryStore,
+    parent_library_id: &str,
+    versions: &[String],
+) -> Result<Vec<window_book_parts::Model>> {
+    let mut parts = Vec::new();
+    // Room for the owner filter and the page's limit and offset beside the
+    // versions.
+    for chunk in versions.chunks(in_chunk(store, PAGED_FIXED_BINDS)) {
+        parts.extend(
+            read_parts(
+                store,
+                window_book_parts::Entity::find()
+                    .filter(window_book_parts::Column::ParentLibraryId.eq(parent_library_id))
+                    .filter(window_book_parts::Column::Version.is_in(chunk.to_vec())),
+            )
+            .await?,
+        );
+    }
+    Ok(parts)
+}
+
 /// Drops library `parent_library_id`'s pieces no row names (left by a
 /// newer write, a dropped row, or a write cut short).
 ///
@@ -1399,20 +1423,7 @@ async fn published_editions(
         .filter(|(_, row)| row.seen_at == seen_at || !row.parts_version.contains(':'))
         .map(|(_, row)| row.parts_version.clone())
         .collect();
-    let mut parts = Vec::new();
-    // Room for the owner filter and the page's limit and offset beside the
-    // versions.
-    for chunk in versions.chunks(in_chunk(store, PAGED_FIXED_BINDS)) {
-        parts.extend(
-            read_parts(
-                store,
-                window_book_parts::Entity::find()
-                    .filter(window_book_parts::Column::ParentLibraryId.eq(parent_library_id))
-                    .filter(window_book_parts::Column::Version.is_in(chunk.to_vec())),
-            )
-            .await?,
-        );
-    }
+    let parts = read_published_parts(store, parent_library_id, &versions).await?;
     let mut books = join_parts(parts);
     Ok(rows
         .into_iter()
@@ -1628,8 +1639,10 @@ pub struct WindowSnapshot {
     pub revision: i64,
     /// Keysets for the Library's sort orders, populated when each is first used.
     orders: [std::sync::OnceLock<Vec<WindowOrderKey>>; 6],
-    /// Merged entries by stable identity. Private so the entry set cannot
-    /// change after a sort order's keyset was built from it.
+    /// Active linked libraries and origins used to build this cached inventory.
+    origins: BTreeMap<String, String>,
+    /// Merged entries by stable identity. The entry set is fixed after
+    /// construction so every sort index describes the same books.
     entries: BTreeMap<String, WindowEntry>,
 }
 
@@ -1692,6 +1705,7 @@ impl WindowSnapshot {
     pub fn from_entries(revision: i64, entries: Vec<WindowEntry>) -> Self {
         Self {
             revision,
+            origins: BTreeMap::new(),
             entries: entries
                 .into_iter()
                 .map(|entry| (entry.key.clone(), entry))
@@ -1701,9 +1715,20 @@ impl WindowSnapshot {
     }
 
     /// Returns the merged entries by stable identity.
+    ///
+    /// ```compile_fail
+    /// use bookclerk_library::control_plane::WindowSnapshot;
+    /// let mut snapshot = WindowSnapshot::from_entries(0, Vec::new());
+    /// snapshot.entries.clear();
+    /// ```
     #[must_use]
     pub fn entries(&self) -> &BTreeMap<String, WindowEntry> {
         &self.entries
+    }
+
+    /// Yields the exact, nonempty work ids in a comma-separated attachment selection.
+    pub fn attachment_ids(work_ids: &str) -> impl Iterator<Item = &str> {
+        work_ids.split(',').filter(|id| !id.is_empty())
     }
 
     /// Returns only the merged editions attached to the selected visible local works.
@@ -1712,7 +1737,7 @@ impl WindowSnapshot {
     ///
     /// Returns an invalid-input error for selections over 200 ids.
     pub fn attachments(&self, work_ids: &str) -> Result<Vec<WindowEntry>> {
-        let ids: BTreeSet<_> = work_ids.split(',').filter(|id| !id.is_empty()).collect();
+        let ids: BTreeSet<_> = Self::attachment_ids(work_ids).collect();
         if ids.len() > 200 {
             return Err(LibraryError::Invalid(
                 "at most 200 work ids may be requested".into(),
@@ -1784,26 +1809,61 @@ impl WindowSnapshot {
     }
 }
 
+/// Maximum full inventory reads for a request racing linked-library writes.
+const SNAPSHOT_ATTEMPTS: usize = 3;
+
 /// Shares the transitive identifier merge across pages of the same linked inventory.
 ///
 /// # Errors
 ///
-/// Returns the database read error when the revision or linked inventory cannot be read.
+/// Returns the database read error, or an unavailable error if publications
+/// keep changing the revision while the snapshot is read.
 pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<WindowSnapshot>> {
+    let links = list_library_links(store).await?;
+    let cards = list_clerk_links(store).await?;
+    window_snapshot_for_links(store, &links, &cards).await
+}
+
+/// Reads the sorted inventory for the current links and cards already read
+/// from this store. Cache hits reuse those listings without rereading them.
+/// A rebuild checks both the revision and the active origins before caching.
+///
+/// # Errors
+///
+/// Returns a database read error or an unavailable error under continuous publication.
+pub async fn window_snapshot_for_links(
+    store: &LibraryStore,
+    links: &[LibraryLink],
+    cards: &[ClerkLink],
+) -> Result<std::sync::Arc<WindowSnapshot>> {
+    let origins = active_origins(links, cards);
     let mut cached = store.window_snapshot.lock().await;
-    let mut revision = store.topic_counter(super::LiveTopic::Libraries).await?;
-    if let Some(snapshot) = cached.as_ref().filter(|view| view.revision == revision) {
+    let topic = super::LiveTopic::Libraries;
+    let mut revision = store.topic_counter(topic).await?;
+    if let Some(snapshot) = cached
+        .as_ref()
+        .filter(|view| view.revision == revision && view.origins == origins)
+    {
         return Ok(std::sync::Arc::clone(snapshot));
     }
-    // Inventory writers do not take the cache lock, so a publication can
-    // commit while the view is assembled. The revision is read again
-    // afterwards, and the view is labelled and cached only when it did not
-    // move; otherwise the read is retried a bounded number of times.
+    // Inventory writers need no cache lock. Check their revision and active
+    // origins again after assembly, before labelling or publishing a view.
     for _ in 0..SNAPSHOT_ATTEMPTS {
-        let entries = window_view(store).await?;
-        let after = store.topic_counter(super::LiveTopic::Libraries).await?;
-        if after == revision {
-            let view = std::sync::Arc::new(WindowSnapshot::from_entries(revision, entries));
+        let entries = window_view_for_origins(store, &origins).await?;
+        let current = active_origins(
+            &list_library_links(store).await?,
+            &list_clerk_links(store).await?,
+        );
+        let after = store.topic_counter(topic).await?;
+        if origins != current {
+            return Err(LibraryError::Unavailable(
+                "active linked libraries changed during the snapshot read".into(),
+            ));
+        }
+        if revision == after {
+            let mut view = WindowSnapshot::from_entries(revision, entries);
+            view.origins = origins;
+            let view = std::sync::Arc::new(view);
             *cached = Some(std::sync::Arc::clone(&view));
             return Ok(view);
         }
@@ -1813,10 +1873,6 @@ pub async fn window_snapshot(store: &LibraryStore) -> Result<std::sync::Arc<Wind
         "the linked inventory kept changing while it was read".into(),
     ))
 }
-
-/// How many times [`window_snapshot`] reads the linked inventory before
-/// giving up when its revision moves during every read.
-const SNAPSHOT_ATTEMPTS: usize = 3;
 
 /// One edition of a [`WindowEntry`], and the library that holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1946,27 +2002,39 @@ fn merge_keys(row: &window_books::Model, identifiers: &[LookupIdentifier]) -> Ve
 ///
 /// Returns the read error.
 pub async fn window_view(store: &LibraryStore) -> Result<Vec<WindowEntry>> {
-    let mut windows: BTreeMap<String, String> = list_library_links(store)
-        .await?
-        .into_iter()
+    let origins = active_origins(
+        &list_library_links(store).await?,
+        &list_clerk_links(store).await?,
+    );
+    window_view_for_origins(store, &origins).await
+}
+
+/// Collects active library IDs and display origins, preferring a branch link
+/// over a clerk card when both reference the same library.
+fn active_origins(links: &[LibraryLink], cards: &[ClerkLink]) -> BTreeMap<String, String> {
+    let mut origins: BTreeMap<_, _> = links
+        .iter()
         .filter(|link| link.is_active())
-        .map(|link| (link.parent_library_id, link.owner_origin))
+        .map(|link| (link.parent_library_id.clone(), link.owner_origin.clone()))
         .collect();
-    // Libraries this install holds a library card for (as a clerk) read
-    // into the same rows. A clerk link is refused while a library link to
-    // that library is active, so the two never share a library; should
-    // both be found, the branch link's origin is kept.
-    for link in list_clerk_links(store).await? {
-        if link.is_active() {
-            windows.entry(link.library_id).or_insert(link.origin);
-        }
+    for card in cards.iter().filter(|card| card.is_active()) {
+        origins
+            .entry(card.library_id.clone())
+            .or_insert_with(|| card.origin.clone());
     }
+    origins
+}
+
+/// Assembles linked editions for this specific set of active libraries.
+async fn window_view_for_origins(
+    store: &LibraryStore,
+    windows: &BTreeMap<String, String>,
+) -> Result<Vec<WindowEntry>> {
     if windows.is_empty() {
         return Ok(Vec::new());
     }
-    let libraries: Vec<String> = windows.keys().cloned().collect();
     let mut parsed: Vec<(window_books::Model, StoredBook)> = Vec::new();
-    for library in &libraries {
+    for library in windows.keys() {
         let rows = read_paged(
             store,
             window_books::Entity::find()
@@ -1974,24 +2042,9 @@ pub async fn window_view(store: &LibraryStore) -> Result<Vec<WindowEntry>> {
             None,
         )
         .await?;
-        // Only the published versions are read. An orphan sweep deletes
-        // unnamed versions while this runs, and an unfiltered paged read
-        // would shift past rows of a published edition when it does.
         let versions: BTreeSet<String> = rows.iter().map(|row| row.parts_version.clone()).collect();
         let versions: Vec<String> = versions.into_iter().collect();
-        let mut parts = Vec::new();
-        for chunk in versions.chunks(in_chunk(store, PAGED_FIXED_BINDS)) {
-            parts.extend(
-                read_parts(
-                    store,
-                    window_book_parts::Entity::find()
-                        .filter(window_book_parts::Column::ParentLibraryId.eq(library.as_str()))
-                        .filter(window_book_parts::Column::Version.is_in(chunk.to_vec())),
-                )
-                .await?,
-            );
-        }
-        let mut books = join_parts(parts);
+        let mut books = join_parts(read_published_parts(store, library, &versions).await?);
         for row in rows {
             let key = (
                 (

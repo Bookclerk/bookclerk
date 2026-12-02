@@ -1009,6 +1009,87 @@ pub(crate) type WorkRowWrite = (
     Vec<(WorkFacet, String, String)>,
 );
 
+/// A row refresh transaction, including its conditional Library counter.
+/// Each counted row names the work that belongs in history if its fence succeeds.
+struct WorkRefreshBatch<'a> {
+    /// All row writes, counter maintenance and final revision read.
+    statements: Vec<bookclerk_plugin_abi::TypedDbStatement>,
+    /// Position of the conditional counter update in `statements`.
+    bump_at: usize,
+    /// Positions and IDs of the row mutations whose affected counts matter.
+    rows: Vec<(usize, &'a str)>,
+}
+
+/// Locks the row before continuing its facet writes in a later transaction.
+/// A PostgreSQL writer must retain the fence through the counter update.
+///
+/// # Arguments
+///
+/// * `work_id` - The work continued from the preceding transaction.
+/// * `refreshed_at` - The stamp of the refresh that owns the pending facets.
+fn lock_facet_continuation(
+    work_id: &str,
+    refreshed_at: &str,
+) -> bookclerk_plugin_abi::TypedDbStatement {
+    batch::exec(
+        "UPDATE library_work_rows SET refreshed_at = refreshed_at \
+         WHERE work_id = ? AND refreshed_at = ?",
+        vec![batch::text(work_id), batch::text(refreshed_at)],
+    )
+}
+
+/// Builds the commit trailer for exactly the distinct works in this batch.
+/// Updated rows carry this refresh's stamp across facet-only batches. Rows
+/// due for deletion keep it until the counter has observed them.
+///
+/// # Arguments
+///
+/// * `writes` - The works whose data statements are in the transaction.
+/// * `refreshed_at` - The stamp shared by these writes.
+///
+/// # Returns
+///
+/// The conditional bump, any marked-row deletion, and the committed counter read.
+fn work_row_trailer(
+    writes: &[&WorkRowWrite],
+    refreshed_at: &str,
+) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
+    let topic = crate::control_plane::LiveTopic::Library;
+    let predicate = |ids: &[&str]| {
+        let sql = format!(
+            "refreshed_at = ? AND work_id IN ({})",
+            vec!["?"; ids.len()].join(", ")
+        );
+        let mut params = vec![batch::text(refreshed_at)];
+        params.extend(ids.iter().map(|id| batch::text(id)));
+        (sql, params)
+    };
+    let ids: Vec<_> = writes.iter().map(|(id, _, _)| id.as_str()).collect();
+    let (sql, params) = predicate(&ids);
+    let mut trailer = vec![crate::control_plane::bump_if_any(
+        topic,
+        batch::query(
+            &format!("SELECT 1 FROM library_work_rows WHERE {sql}"),
+            params,
+            1,
+        ),
+    )];
+    let removed: Vec<_> = writes
+        .iter()
+        .filter(|(_, row, _)| row.is_none())
+        .map(|(id, _, _)| id.as_str())
+        .collect();
+    if !removed.is_empty() {
+        let (sql, params) = predicate(&removed);
+        trailer.push(batch::exec(
+            &format!("DELETE FROM library_work_rows WHERE {sql}"),
+            params,
+        ));
+    }
+    trailer.push(crate::control_plane::read_topic_counter(topic));
+    trailer
+}
+
 /// Separates the series name from the position in a series sort key; below
 /// every printable character, so "Dune" sorts before "Dune Chronicles".
 const SERIES_KEY_SEPARATOR: char = '\u{1}';
@@ -1490,39 +1571,107 @@ impl LibraryStore {
     /// # Returns
     ///
     /// How many rows were written or deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a write cannot fit the adapter's limits, a batch
+    /// fails, or its reply lacks the committed counter.
     async fn write_work_rows(&self, writes: &[WorkRowWrite], refreshed_at: &str) -> Result<u64> {
-        // Holds while the row carries this refresh's stamp.
+        let mut remaining = writes;
+        let mut batches = Vec::new();
+        while !remaining.is_empty() {
+            let mut width = self.lookup_chunk().min(remaining.len());
+            // The trailer must fit both the adapter's bind limit and its byte
+            // budget, including the data that must share this transaction.
+            loop {
+                match self.plan_work_refresh(&remaining[..width], refreshed_at) {
+                    Ok(planned) => {
+                        batches.extend(planned);
+                        break;
+                    }
+                    Err(_) if width > 1 => width /= 2,
+                    Err(err) => return Err(err),
+                }
+            }
+            remaining = &remaining[width..];
+        }
+        let complete = batches.len() == 1 && writes.len() <= BROWSE_CHANGE_LIMIT;
+        let mut changed = 0;
+        for batch in batches {
+            let operation_id = format!("library-index-{}", Uuid::new_v4());
+            let reply = self
+                .execute_host_batch(batch::request(&operation_id, batch.statements))
+                .await?;
+            if batch::rows_affected(&reply, batch.bump_at) == 0 {
+                continue;
+            }
+            let mut ids = complete.then(Vec::new);
+            for (position, work_id) in batch.rows {
+                if batch::rows_affected(&reply, position) > 0 {
+                    changed += 1;
+                    if let Some(ids) = &mut ids {
+                        ids.push(work_id.to_owned());
+                    }
+                }
+            }
+            let revision = crate::control_plane::committed_topic_counter(&reply)?;
+            self.browse_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record(revision, ids);
+        }
+        Ok(changed)
+    }
+
+    /// Packs contiguous works into adapter-sized transactions, reserving room
+    /// for their indexed counter probes and for the lock on a split work.
+    ///
+    /// # Arguments
+    ///
+    /// * `writes` - The slice of work rows and facets to fit into batches.
+    /// * `refreshed_at` - The stamp guarding every write in this refresh.
+    ///
+    /// # Returns
+    ///
+    /// The transactions in commit order, with their row and counter result slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a trailer or an indivisible row exceeds the
+    /// adapter's bind, statement, or request limit.
+    fn plan_work_refresh<'a>(
+        &self,
+        writes: &'a [WorkRowWrite],
+        refreshed_at: &str,
+    ) -> Result<Vec<WorkRefreshBatch<'a>>> {
         const FENCE: &str =
             "EXISTS (SELECT 1 FROM library_work_rows WHERE work_id = ? AND refreshed_at = ?)";
-        let topic = crate::control_plane::LiveTopic::Library;
-        // A batch whose stamp guards all failed (a later refresh already
-        // wrote its works) changes nothing a reader sees, so it does not
-        // advance the revision. Any row or value this refresh writes carries
-        // its stamp; a removed row leaves nothing to probe, so a refresh that
-        // removes one always advances it.
-        let bump = if writes.iter().any(|(_, row, _)| row.is_none()) {
-            crate::control_plane::bump(topic)
-        } else {
-            crate::control_plane::bump_if_any(
-                topic,
-                batch::query(
-                    "SELECT 1 FROM library_work_rows WHERE refreshed_at = ?",
-                    vec![batch::text(refreshed_at)],
-                    1,
-                ),
-            )
-        };
-        let batches = WriteBatches::new(self.db_capabilities(), "library index")
-            .with_trailer(bump)?
-            .with_trailer(crate::control_plane::read_topic_counter(topic))?;
+        let mut batches = WriteBatches::new(self.db_capabilities(), "library index");
+        let all: Vec<_> = writes.iter().collect();
+        for statement in work_row_trailer(&all, refreshed_at) {
+            self.db_capabilities()
+                .admit_statement(&statement.sql, &statement.parameters)
+                .map_err(LibraryError::from_abi_err)?;
+            batches.reserve_statement(&statement)?;
+        }
+        if let Some(longest) = writes.iter().max_by_key(|(id, _, _)| id.len()) {
+            batches.reserve_statement(&lock_facet_continuation(&longest.0, refreshed_at))?;
+        }
         let mut plan = CountedBatches::new(batches);
-        for (work_id, row, facets) in writes {
+        // One reference per data statement, including a split work's facets.
+        let mut owners = Vec::new();
+        for write @ (work_id, row, facets) in writes {
+            let mut push_group = |group: Vec<_>, count| {
+                owners.extend(std::iter::repeat_n(write, group.len()));
+                plan.push_group(group, count)
+            };
             let Some(row) = row else {
-                // The work is gone; its values went with it.
-                plan.push_group(
+                // Lock and stamp the doomed row first. The trailer observes an
+                // accepted delete before removing it in this same transaction.
+                push_group(
                     vec![batch::exec(
-                        "DELETE FROM library_work_rows WHERE work_id = ? AND refreshed_at <= ?",
-                        vec![batch::text(work_id), batch::text(refreshed_at)],
+                        "UPDATE library_work_rows SET refreshed_at = ? WHERE work_id = ? AND refreshed_at <= ?",
+                        vec![batch::text(refreshed_at), batch::text(work_id), batch::text(refreshed_at)],
                     )],
                     0,
                 )?;
@@ -1557,7 +1706,7 @@ impl LibraryStore {
             update.push(batch::text(&row.work_id));
             update.push(batch::text(refreshed_at));
             // The row's `UPDATE` (the group's second statement) counts it.
-            plan.push_group(
+            push_group(
                 vec![
                     batch::exec(
                         "INSERT OR IGNORE INTO library_work_rows (\
@@ -1591,6 +1740,7 @@ impl LibraryStore {
                 1,
             )?;
             for (facet, key, value) in facets {
+                owners.push(write);
                 plan.push(batch::exec(
                     &format!(
                         "INSERT OR IGNORE INTO library_work_facets (work_id, facet, key, value) \
@@ -1608,43 +1758,38 @@ impl LibraryStore {
             }
             // Batches run in order, so this lands after every facet above;
             // until it does, scoped patrons don't see the work.
+            owners.push(write);
             plan.push(batch::exec(
                 "UPDATE library_work_rows SET facets_ready = 1 \
                  WHERE work_id = ? AND refreshed_at = ?",
                 vec![batch::text(work_id), batch::text(refreshed_at)],
             ))?;
         }
-        let mut changed = 0;
-        let batches = plan.finish();
-        // A split refresh can expose an unfinished set of facets. Its durable
-        // revisions deliberately have no local IDs, even if a later batch or
-        // its reply fails. Readers crossing one must replace the page.
-        let complete = batches.len() == 1 && writes.len() <= BROWSE_CHANGE_LIMIT;
-        for (statements, counted) in batches {
-            // The bump is the second of the two trailers.
-            let bump_index = statements.len().saturating_sub(2);
-            let operation_id = format!("library-index-{}", Uuid::new_v4());
-            let reply = self
-                .execute_host_batch(batch::request(&operation_id, statements))
-                .await?;
-            for index in counted {
-                changed += batch::rows_affected(&reply, index).min(1);
+        let mut planned = Vec::new();
+        let mut owners = owners.as_slice();
+        let mut previous: Option<&WorkRowWrite> = None;
+        for (mut statements, counted) in plan.finish() {
+            let (these, rest) = owners.split_at(statements.len());
+            owners = rest;
+            let mut distinct = these.to_vec();
+            distinct.dedup_by(|a, b| a.0 == b.0);
+            let continuation = previous.is_some_and(|last| last.0 == these[0].0);
+            if continuation {
+                statements.insert(0, lock_facet_continuation(&these[0].0, refreshed_at));
             }
-            if batch::rows_affected(&reply, bump_index) == 0 {
-                // Nothing visible changed, and the revision did not move.
-                continue;
-            }
-            let revision = crate::control_plane::committed_topic_counter(&reply)?;
-            let mut history = self
-                .browse_changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            history.record(
-                revision,
-                complete.then(|| writes.iter().map(|(id, _, _)| id.clone()).collect()),
-            );
+            previous = these.last().copied();
+            let bump_at = statements.len();
+            statements.extend(work_row_trailer(&distinct, refreshed_at));
+            planned.push(WorkRefreshBatch {
+                statements,
+                bump_at,
+                rows: counted
+                    .into_iter()
+                    .map(|index| (index + usize::from(continuation), these[index].0.as_str()))
+                    .collect(),
+            });
         }
-        Ok(changed)
+        Ok(planned)
     }
 
     /// Refreshes one page of the rebuild: the works with an id after
@@ -3178,3 +3323,6 @@ mod tests {
 #[cfg(test)]
 #[path = "library_index_tests.rs"]
 mod store_tests;
+
+#[cfg(test)]
+pub(crate) use store_tests::verify_postgres_facet_continuation;

@@ -117,7 +117,12 @@ impl LibraryStore {
         let bump_index = (edit.is_finished.is_some() || !matches!(edit.tags, FieldEdit::Keep))
             .then_some(statements.len());
         if bump_index.is_some() {
-            statements.extend(super::library_index::browse_bump(None));
+            let existing_work = batch::query(
+                "SELECT 1 FROM works WHERE id = ?",
+                vec![batch::text(work_id)],
+                1,
+            );
+            statements.extend(super::library_index::browse_bump(Some(existing_work)));
         }
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
         let reply = self
@@ -570,6 +575,7 @@ mod tests {
                 .unwrap();
             assert!(tag_rows.is_empty(), "{name}: tag rows cleared");
 
+            let before_missing = store.browse_revision().await.unwrap();
             let missing = store
                 .edit_user_title_state(
                     ana.id,
@@ -583,6 +589,11 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(missing, None, "{name}: unknown work writes nothing");
+            assert_eq!(
+                store.browse_revision().await.unwrap(),
+                before_missing,
+                "{name}: a missing work leaves conditional browse pages current"
+            );
             let tag_rows = crate::entities::user_work_tags::Entity::find()
                 .filter(crate::entities::user_work_tags::Column::UserId.eq(ana.id))
                 .all(store.db())

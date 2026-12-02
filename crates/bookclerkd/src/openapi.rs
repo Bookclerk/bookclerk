@@ -647,10 +647,40 @@ pub fn document() -> OpenApi {
     add_middleware_refusals(&mut doc);
     fill_untyped_content(&mut doc);
     add_extractor_rejections(&mut doc);
+    allow_empty_query_values(&mut doc);
     add_middleware_error_examples(&mut doc);
     crate::player::add_error_examples(&mut doc);
     close_nested_output_schemas(&mut doc);
     doc
+}
+
+/// Marks the two query parameters for which an explicitly empty value selects a mode.
+/// Utoipa omits OpenAPI's `allowEmptyValue` field from its Rust parameter model.
+fn allow_empty_query_values(doc: &mut OpenApi) {
+    use utoipa::openapi::RefOr;
+
+    for (path, name) in [
+        ("/api/config/join/window", "work_ids"),
+        ("/api/library/works", "since"),
+    ] {
+        let params = doc
+            .paths
+            .paths
+            .get_mut(path)
+            .and_then(|item| item.get.as_mut())
+            .and_then(|op| op.parameters.as_mut());
+        for parameter in params.into_iter().flatten() {
+            let RefOr::T(parameter) = parameter else {
+                continue;
+            };
+            if parameter.name == name {
+                parameter
+                    .extensions
+                    .get_or_insert_with(Default::default)
+                    .insert("allowEmptyValue".into(), true.into());
+            }
+        }
+    }
 }
 
 /// Gives every error response the middleware answers its example: the
@@ -1969,6 +1999,28 @@ mod tests {
     /// The document as JSON, for walking.
     fn document_value() -> serde_json::Value {
         serde_json::to_value(document()).expect("the document serializes")
+    }
+
+    /// The empty attachment selector requests links, and an empty browse revision starts reuse.
+    #[test]
+    fn query_parameters_with_empty_modes_allow_an_empty_value() {
+        let current = document();
+        for document in [
+            serde_json::to_value(&current).unwrap(),
+            serde_json::to_value(document_v30(&current).unwrap()).unwrap(),
+        ] {
+            for (path, name) in [
+                ("/api/config/join/window", "work_ids"),
+                ("/api/library/works", "since"),
+            ] {
+                let params = document["paths"][path]["get"]["parameters"]
+                    .as_array()
+                    .unwrap();
+                let param = params.iter().find(|p| p["name"] == name).unwrap();
+                assert_eq!(param["allowEmptyValue"], true, "{path} {name}");
+                assert_eq!(param["required"], false);
+            }
+        }
     }
 
     /// Every `(method, path, operation)` in a JSON document.

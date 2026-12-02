@@ -212,6 +212,7 @@ export function LibraryPage({
     role,
     standalone ? place : "this",
     debouncedQ ? "title" : sortKey,
+    standalone && debouncedQ ? debouncedQ : undefined,
     filterByAttachment ? "" : visibleIds,
   );
   const view = otherLibraries.view;
@@ -893,7 +894,7 @@ export function LibraryPage({
                   <option value="this">This library</option>
                   <option value="other">Other libraries</option>
                   <option value="yours">Yours in other libraries</option>
-                  {otherHosts.length > 1
+                  {otherHosts.length > 1 || shownPlace.startsWith("host:")
                     ? otherHosts.map((host) => (
                         <option key={host} value={`host:${host}`}>
                           {host}

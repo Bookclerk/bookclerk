@@ -1755,3 +1755,14 @@ async fn postgres_connection_killed_mid_commit_replays_once_after_reconnect() {
         changes + 1
     );
 }
+
+/// A split facet write and its browse counter stay fenced against a later
+/// refresh on a second PostgreSQL connection.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_split_library_facet_cannot_outlive_its_browse_counter() {
+    if postgres_tests_enabled() {
+        let (old, winner) = postgres_stores().await;
+        crate::store::library_index::verify_postgres_facet_continuation(old, winner).await;
+    }
+}

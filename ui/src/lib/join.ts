@@ -769,13 +769,15 @@ export interface WindowEntryView {
 
 /** `GET /api/config/join/window`. */
 export interface WindowBooks {
+  /** Opaque revision shared by selections from the same authorized linked inventory. */
+  revision?: string;
   /** Exclusive key supplied to read the next group of linked works. */
   next_cursor?: string;
   /** The libraries this server is an active branch of. */
   libraries: BranchLinkView[];
   /** The libraries this server holds an active library card for. */
   cards: ClerkCardView[];
-  /** Their books, every one they list for a member, by title. */
+  /** The requested page or attachments. An unpaged legacy response lists every linked work by title. */
   books: WindowEntryView[];
 }
 
@@ -789,6 +791,7 @@ export interface WindowBooks {
  */
 export function fetchWindowBooks(query?: {
   sort?: WorkSort;
+  q?: string;
   after?: string;
   limit?: number;
   workIds?: string;
@@ -796,12 +799,13 @@ export function fetchWindowBooks(query?: {
   host?: string;
 }): Promise<WindowBooks> {
   const params = new URLSearchParams();
-  if (query?.after) params.set("after", query.after);
-  if (query?.limit) params.set("limit", String(query.limit));
+  if (query?.after !== undefined) params.set("after", query.after);
+  if (query?.limit !== undefined) params.set("limit", String(query.limit));
   if (query?.workIds !== undefined) params.set("work_ids", query.workIds);
   if (query?.sort) params.set("sort", query.sort);
-  if (query?.host) params.set("host", query.host);
-  if (query?.yours) params.set("yours", "true");
+  if (query?.q !== undefined) params.set("q", query.q);
+  if (query?.host !== undefined) params.set("host", query.host);
+  if (query?.yours !== undefined) params.set("yours", String(query.yours));
   return request(`/api/config/join/window${params.size ? `?${params}` : ""}`);
 }
 

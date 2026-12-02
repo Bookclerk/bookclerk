@@ -9,6 +9,19 @@ import {
 import type { LibraryPlace } from "@/lib/libraryMerge";
 import { useLiveRefresh } from "@/lib/live";
 
+/**
+ * @param previous - A page in the displayed linked view.
+ * @param next - A newly fetched page of the same selection.
+ * @returns Whether both pages report the same inventory revision and sharing settings.
+ */
+function sameWindowScope(previous: WindowBooks, next: WindowBooks): boolean {
+  return (
+    previous.revision === next.revision &&
+    JSON.stringify(previous.libraries) === JSON.stringify(next.libraries) &&
+    JSON.stringify(previous.cards) === JSON.stringify(next.cards)
+  );
+}
+
 /** The books of other libraries the Library list merges in. */
 export interface WindowBooksState {
   /** The last view read; `null` before the first read or when not allowed. */
@@ -52,6 +65,7 @@ function pageLimit(remaining: number): number {
  * @param role - The signed-in role that determines access and live updates.
  * @param place - Which linked books are needed for the current view.
  * @param sort - Order in the current Library view.
+ * @param q - Search applied before paging standalone linked books.
  * @param visibleIds - Visible local work ids requested for their attachments.
  * @returns The view, whether it is stale, and a reload.
  */
@@ -59,16 +73,27 @@ export function useWindowBooks(
   role: AuthRole | undefined,
   place: LibraryPlace,
   sort: WorkSort,
+  q: string | undefined,
   visibleIds: string,
 ): WindowBooksState {
   const enabled = canChangeBranchSharing(role);
   const [loaded, setLoaded] = useState<{
+    role: AuthRole | undefined;
     place: LibraryPlace;
     sort: WorkSort;
+    q: string | undefined;
     generation: number;
     view: WindowBooks;
   } | null>(null);
-  const view = enabled && loaded?.place === place && loaded.sort === sort ? loaded.view : null;
+  const view =
+    enabled &&
+    loaded &&
+    loaded.role === role &&
+    loaded.place === place &&
+    loaded.sort === sort &&
+    loaded.q === q
+      ? loaded.view
+      : null;
   const attachmentOwner = view ? loaded?.generation : undefined;
   const [failure, setFailure] = useState<"refresh" | "append" | null>(null);
   // Only the latest refresh may change the view, so an older answer that
@@ -86,48 +111,75 @@ export function useWindowBooks(
     view: WindowBooks | null;
     owner: number;
   } | null>(null);
+  const clearView = useCallback(() => {
+    current.current = null;
+    setLoaded(null);
+    setAttachments(null);
+  }, []);
   const reload = useCallback(async () => {
     const request = ++latest.current;
+    const previous = current.current;
+    const base =
+      previous?.place === place &&
+      previous.sort === sort &&
+      previous.role === role &&
+      previous.q === q
+        ? previous
+        : null;
+    const interruptedAppend = appending.current;
     refreshing.current = enabled;
     appending.current = false;
     if (!enabled) {
-      current.current = null;
-      setLoaded(null);
-      setAttachments(null);
+      clearView();
       setFailure(null);
       return;
     }
     try {
-      // A refresh of the same view reads as far as the reader already
-      // scrolled, so a background refresh never shortens the list or loses
-      // its cursor; the pages are replaced together once all are read.
-      const before = current.current;
-      const through =
-        !local && before?.place === place && before.sort === sort ? before.view.books.length : 0;
-      let next = local
-        ? await fetchWindowBooks({ workIds: "" })
-        : await fetchWindowBooks({ limit: pageLimit(through), yours, host, sort });
-      while (!local && next.next_cursor && next.books.length < through) {
-        if (request !== latest.current) return;
+      const through = local ? 0 : (base?.view.books.length ?? 0);
+      // Revision-aware views need only the first 40 rows to check freshness.
+      // A legacy view still reads back to its previous scroll position.
+      const readFirst = (limit: number) =>
+        fetchWindowBooks(local ? { workIds: "" } : { limit, yours, host, sort, q });
+      let next = await readFirst(base?.view.revision ? 40 : pageLimit(through));
+      if (request !== latest.current) return;
+      if (base && next.revision && sameWindowScope(base.view, next)) {
+        // All appended pages belong to this snapshot. An interrupted append
+        // still needs to wake the sentinel so it can retry the retained cursor.
+        if (interruptedAppend) {
+          current.current = { ...base, generation: request };
+          setLoaded(current.current);
+        }
+        setFailure((prev) => (prev === "append" ? prev : null));
+        return;
+      }
+      if (base && !sameWindowScope(base.view, next)) clearView();
+      while (next.next_cursor && next.books.length < through) {
         const page = await fetchWindowBooks({
           after: next.next_cursor,
           limit: pageLimit(through - next.books.length),
           yours,
           host,
           sort,
+          q,
         });
+        if (request !== latest.current) return;
+        if (!sameWindowScope(next, page)) {
+          // A writer or a link change overtook the replay. Start once from
+          // a fresh authorized first page instead of combining snapshots.
+          clearView();
+          next = await readFirst(40);
+          if (request !== latest.current) return;
+          break;
+        }
         next = { ...page, books: [...next.books, ...page.books] };
       }
-      if (request !== latest.current) return;
-      current.current = { place, sort, generation: request, view: next };
+      current.current = { role, place, sort, q, generation: request, view: next };
       setLoaded(current.current);
       setFailure(null);
     } catch (err) {
       if (request !== latest.current) return;
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        current.current = null;
-        setLoaded(null);
-        setAttachments(null);
+        clearView();
         setFailure(null);
       } else {
         setFailure("refresh");
@@ -135,18 +187,31 @@ export function useWindowBooks(
     } finally {
       if (request === latest.current) refreshing.current = false;
     }
-  }, [enabled, local, yours, host, place, sort]);
+  }, [enabled, role, local, yours, host, place, sort, q, clearView]);
 
   const append = useCallback(async () => {
     const base = current.current;
     if (!enabled || local || refreshing.current || appending.current) return;
-    if (base?.place !== place || base.sort !== sort || !base.view.next_cursor) return;
+    if (
+      base?.place !== place ||
+      base.role !== role ||
+      base.sort !== sort ||
+      base.q !== q ||
+      !base.view.next_cursor
+    )
+      return;
     const after = base.view.next_cursor;
     appending.current = true;
     const request = latest.current;
     try {
-      const page = await fetchWindowBooks({ after, limit: 40, yours, host, sort });
+      const page = await fetchWindowBooks({ after, limit: 40, yours, host, sort, q });
       if (request !== latest.current) return;
+      if (!sameWindowScope(base.view, page)) {
+        // This cursor belongs to a different inventory or access context.
+        clearView();
+        await reload();
+        return;
+      }
       current.current = {
         ...base,
         view: { ...page, books: [...base.view.books, ...page.books] },
@@ -156,9 +221,7 @@ export function useWindowBooks(
     } catch (err) {
       if (request !== latest.current) return;
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        current.current = null;
-        setLoaded(null);
-        setAttachments(null);
+        clearView();
         setFailure(null);
       } else {
         setFailure((prev) => prev ?? "append");
@@ -166,7 +229,7 @@ export function useWindowBooks(
     } finally {
       if (request === latest.current) appending.current = false;
     }
-  }, [enabled, local, yours, host, place, sort]);
+  }, [enabled, role, local, yours, host, place, sort, q, clearView, reload]);
   useEffect(() => {
     // Coalesce strict-mode's cleanup/remount pair before starting network I/O.
     let active = true;
@@ -201,9 +264,7 @@ export function useWindowBooks(
         ++latest.current;
         refreshing.current = false;
         appending.current = false;
-        current.current = null;
-        setLoaded(null);
-        setAttachments(null);
+        clearView();
         setFailure(null);
       } else {
         setAttachments({ ids: visibleIds, owner: attachmentOwner, view: null });
@@ -211,7 +272,7 @@ export function useWindowBooks(
     } finally {
       if (request === attachmentRequest.current) attachmentPending.current = false;
     }
-  }, [linked, visibleIds, attachmentOwner]);
+  }, [linked, visibleIds, attachmentOwner, clearView]);
   useEffect(() => {
     void readAttachments();
     return () => {

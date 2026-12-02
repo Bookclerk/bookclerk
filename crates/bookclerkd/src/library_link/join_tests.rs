@@ -23,6 +23,19 @@ use crate::api::AppState;
 use crate::auth::UserCaller;
 use crate::node_api::branch::tests::{call, routes, LOOPBACK};
 
+tokio::task_local! {
+    /// Gate for a single request assembling a linked-window response.
+    pub(crate) static WINDOW_READ: Arc<tokio::sync::Barrier>;
+}
+
+/// Allows a test to change a card or edition after the response read its inventory.
+pub(super) async fn before_window_revision_check() {
+    if let Ok(gate) = WINDOW_READ.try_with(Arc::clone) {
+        gate.wait().await;
+        gate.wait().await;
+    }
+}
+
 /// Tests have no database guests installed: treat the library's as present.
 pub(super) static ASSUME_DATABASE_GUESTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);

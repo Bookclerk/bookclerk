@@ -1811,3 +1811,260 @@ async fn finishing_or_tagging_a_work_advances_the_browse_revision() {
         );
     }
 }
+
+#[tokio::test]
+async fn stale_row_and_facet_batches_preserve_the_last_committed_browse_change() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let stale = scan(&store, "STALE", "acct-1", "Stale", "A").await;
+        let fresh = scan(&store, "FRESH", "acct-1", "Fresh", "B").await;
+        let earlier = "2099-01-01T00:00:00.000000Z";
+        let later = "2099-01-02T00:00:00.000000Z";
+        let inputs = store.work_row_inputs(&stale).await.unwrap();
+        let winner = (
+            stale.clone(),
+            super::build_work_row(&inputs, later),
+            Vec::new(),
+        );
+        store.write_work_rows(&[winner], later).await.unwrap();
+        let loser = (
+            stale.clone(),
+            super::build_work_row(&inputs, earlier),
+            Vec::new(),
+        );
+        let other_inputs = store.work_row_inputs(&fresh).await.unwrap();
+        let accepted = (
+            fresh.clone(),
+            super::build_work_row(&other_inputs, earlier),
+            Vec::new(),
+        );
+        let before = store.browse_revision().await.unwrap();
+        assert_eq!(
+            store
+                .write_work_rows(&[loser.clone(), accepted], earlier)
+                .await
+                .unwrap(),
+            1
+        );
+        let after = store.browse_revision().await.unwrap();
+        assert_eq!(after, before + 1, "{profile:?}");
+        let previous = format!("scope.{before}");
+        let only_fresh = super::BrowseRevisionDecision::Changed(vec![fresh.clone()]);
+        assert_eq!(
+            store.browse_revision_decision(&previous, "scope", after),
+            only_fresh
+        );
+
+        // Even facet-only transactions split off the obsolete row must see
+        // its winning stamp. The no-op cannot overwrite the previous history.
+        let mut caps = store.db_capabilities().clone();
+        caps.max_statements = bookclerk_plugin_abi::HOST_MIN_STATEMENTS;
+        let small = store.clone().with_db_capabilities(caps);
+        let facets = (0..(bookclerk_plugin_abi::HOST_MIN_STATEMENTS * 2))
+            .map(|i| (WorkFacet::Author, i.to_string(), i.to_string()))
+            .collect();
+        let later_than_fresh = "2099-01-01T01:00:00.000000Z";
+        let first = (
+            fresh.clone(),
+            super::build_work_row(&other_inputs, later_than_fresh),
+            Vec::new(),
+        );
+        let loser = (
+            stale.clone(),
+            super::build_work_row(&inputs, later_than_fresh),
+            facets,
+        );
+        let writes = [first, loser];
+        let planned = small.plan_work_refresh(&writes, later_than_fresh).unwrap();
+        assert!(planned.len() >= 3);
+        let lock = super::lock_facet_continuation(&stale, later_than_fresh);
+        assert!(
+            planned
+                .iter()
+                .skip(1)
+                .all(|batch| batch.statements.first() == Some(&lock)),
+            "each continued facet write must hold its work row until the counter commits"
+        );
+        assert_eq!(
+            small
+                .write_work_rows(&writes, later_than_fresh)
+                .await
+                .unwrap(),
+            1
+        );
+        let split = store.browse_revision().await.unwrap();
+        assert_eq!(
+            split,
+            after + 1,
+            "{profile:?}: only the first of three batches wrote a work"
+        );
+        assert_eq!(
+            store.browse_revision_decision(&previous, "scope", after),
+            only_fresh
+        );
+        // A stale delete is also a no-op. An accepted delete bumps once and
+        // repeated cleanup of the absent row leaves that revision intact.
+        let remove = [(stale.clone(), None, Vec::new())];
+        assert_eq!(store.write_work_rows(&remove, earlier).await.unwrap(), 0);
+        assert_eq!(store.browse_revision().await.unwrap(), split);
+        assert_eq!(store.write_work_rows(&remove, later).await.unwrap(), 1);
+        assert_eq!(store.write_work_rows(&remove, later).await.unwrap(), 0);
+        assert_eq!(store.browse_revision().await.unwrap(), split + 1);
+        assert_eq!(
+            store.browse_revision_decision(&format!("scope.{split}"), "scope", split + 1),
+            super::BrowseRevisionDecision::Changed(vec![stale])
+        );
+    }
+}
+
+/// Exercises the planned continuation in an open transaction so a second
+/// PostgreSQL connection can try to supersede it before its counter trailer.
+///
+/// # Arguments
+///
+/// * `old` - Pool that starts the older multi-batch refresh.
+/// * `winner` - Independent pool that writes a newer stamp for the same work.
+///
+/// # Panics
+///
+/// Panics if the winner passes the row fence or an obsolete facet remains.
+pub(crate) async fn verify_postgres_facet_continuation(old: LibraryStore, winner: LibraryStore) {
+    use crate::control_plane::batch;
+    use sea_orm::{
+        ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, Statement,
+        TransactionTrait,
+    };
+    use std::time::Duration;
+
+    // Use the same canonical lowering and bound values as the database adapter.
+    let pg = |stmt: &bookclerk_plugin_abi::TypedDbStatement| {
+        Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            bookclerk_db_exec::lower_canonical_sql(DatabaseBackend::Postgres, &stmt.sql),
+            stmt.parameters
+                .iter()
+                .map(bookclerk_db_exec::db_value_to_sea),
+        )
+    };
+    old.upsert_account("audible", "acct-1", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let work = scan(&old, "RACE", "acct-1", "Race", "Author").await;
+    let inputs = old.work_row_inputs(&work).await.unwrap();
+    let first_stamp = "2099-01-01T00:00:00.000000Z";
+    let next_stamp = "2099-01-02T00:00:00.000000Z";
+    let mut caps = old.db_capabilities().clone();
+    caps.max_statements = bookclerk_plugin_abi::HOST_MIN_STATEMENTS;
+    let facets = (0..caps.max_statements * 2)
+        .map(|i| {
+            let key = format!("old-{i}");
+            (WorkFacet::Author, key.clone(), key)
+        })
+        .collect();
+    let old = old.with_db_capabilities(caps);
+    let rows = [(
+        work.clone(),
+        super::build_work_row(&inputs, first_stamp),
+        facets,
+    )];
+    let mut batches = old
+        .plan_work_refresh(&rows, first_stamp)
+        .unwrap()
+        .into_iter();
+    let first = batches.next().unwrap();
+    old.execute_host_batch(batch::request("older-row", first.statements))
+        .await
+        .unwrap();
+    let before = old.browse_revision().await.unwrap();
+    // The middle batch has no readiness UPDATE or work-row upsert to take
+    // an incidental row lock. It contains only the continuation fence and facets.
+    let middle = batches.next().unwrap();
+    let last = batches.next().unwrap();
+    assert!(batches.next().is_none());
+    assert!(middle.statements[1..middle.bump_at].iter().all(|stmt| stmt
+        .sql
+        .starts_with("INSERT OR IGNORE INTO library_work_facets")));
+    // This native PostgreSQL test pauses a real adapter batch between statements
+    // to expose the competing writer. Production still submits the whole batch.
+    #[allow(clippy::disallowed_methods)]
+    let open = old.db().begin().await.unwrap();
+    let holder: i32 = open
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SELECT pg_backend_pid() AS holder",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "holder")
+        .unwrap();
+    for stmt in &middle.statements[..middle.bump_at] {
+        open.execute_raw(pg(stmt)).await.unwrap();
+    }
+    let winner_rows = [(
+        work.clone(),
+        super::build_work_row(&inputs, next_stamp),
+        vec![(WorkFacet::Author, "winner".into(), "Winner".into())],
+    )];
+    let task = tokio::spawn(async move { winner.write_work_rows(&winner_rows, next_stamp).await });
+    // A separate connection sees fresh pg_stat_activity snapshots. A failed
+    // fence lets the winner finish before the older transaction can publish.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            assert!(
+                !task.is_finished(),
+                "winner passed the open facet transaction"
+            );
+            let blocked = old
+                .db()
+                .query_one_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                    [holder.into()],
+                ))
+                .await
+                .unwrap();
+            if blocked.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("later refresh blocks on the same work");
+    assert_eq!(
+        open.execute_raw(pg(&middle.statements[middle.bump_at]))
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
+    let revision: i64 = open
+        .query_one_raw(pg(middle.statements.last().unwrap()))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "revision")
+        .unwrap();
+    assert_eq!(revision, before + 1);
+    open.commit().await.unwrap();
+    assert_eq!(task.await.unwrap().unwrap(), 1);
+    let obsolete = old
+        .execute_host_batch(batch::request("older-unfinished", last.statements))
+        .await
+        .unwrap();
+    assert_eq!(batch::rows_affected(&obsolete, last.bump_at), 0);
+    assert_eq!(old.browse_revision().await.unwrap(), before + 2);
+    let facets = super::library_work_facets::Entity::find()
+        .filter(super::library_work_facets::Column::WorkId.eq(work))
+        .all(old.db())
+        .await
+        .unwrap();
+    assert_eq!(
+        facets
+            .iter()
+            .map(|row| row.key.as_str())
+            .collect::<Vec<_>>(),
+        ["winner"]
+    );
+}

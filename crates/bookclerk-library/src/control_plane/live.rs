@@ -163,7 +163,14 @@ pub(crate) fn committed_topic_counter(reply: &ExecuteReply) -> Result<i64> {
         .and_then(|row| row.values.first())
     {
         Some(DbValue::Int64(revision)) => Ok(*revision),
-        _ => Err(LibraryError::Invalid("missing live topic revision".into())),
+        None
+        | Some(
+            DbValue::Null(_)
+            | DbValue::Text(_)
+            | DbValue::Bytes(_)
+            | DbValue::Boolean(_)
+            | DbValue::Float64(_),
+        ) => Err(LibraryError::Invalid("missing live topic revision".into())),
     }
 }
 
@@ -547,7 +554,7 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database read error or a missing-counter error.
-    pub(crate) async fn topic_counter(&self, topic: LiveTopic) -> Result<i64> {
+    pub async fn topic_counter(&self, topic: LiveTopic) -> Result<i64> {
         let reply = self
             .execute_host_batch(request(
                 &format!("live.counter:{}", uuid::Uuid::new_v4()),
@@ -653,6 +660,37 @@ mod tests {
             .unwrap();
         crate::apply_host_schema(&db).await.unwrap();
         LibraryStore::from_connection(db)
+    }
+
+    #[test]
+    fn committed_topic_revision_requires_an_integer_result() {
+        use bookclerk_plugin_abi::{DbRow, DbType, StatementResult};
+        let mut reply = ExecuteReply {
+            operation_id: String::new(),
+            statements: Vec::new(),
+            timing: Default::default(),
+        };
+        assert!(committed_topic_counter(&reply).is_err());
+        let values = [
+            DbValue::Null(DbType::Int64),
+            DbValue::Boolean(false),
+            DbValue::Float64(4.0),
+            DbValue::Text("4".into()),
+            DbValue::Bytes(vec![4]),
+        ];
+        for value in values {
+            reply.statements = vec![StatementResult {
+                rows: vec![DbRow {
+                    values: vec![value],
+                }],
+                ..Default::default()
+            }];
+            assert!(
+                matches!(committed_topic_counter(&reply), Err(LibraryError::Invalid(message)) if message == "missing live topic revision")
+            );
+        }
+        reply.statements[0].rows[0].values[0] = DbValue::Int64(4);
+        assert_eq!(committed_topic_counter(&reply).unwrap(), 4);
     }
 
     /// A queued job changes only the jobs topic; an unchanged database

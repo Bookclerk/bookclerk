@@ -558,21 +558,14 @@ fn ten_thousand_linked_editions_only_transfer_the_requested_page_or_attachments(
                 copy: None,
                 work_ref: id.clone(),
             };
-            (
-                key.clone(),
-                WindowEntry {
-                    key,
-                    work_id: Some(id),
-                    editions: vec![book],
-                },
-            )
+            WindowEntry {
+                key,
+                work_id: Some(id),
+                editions: vec![book],
+            }
         })
         .collect();
-    let snapshot = WindowSnapshot {
-        revision: 1,
-        orders: Default::default(),
-        entries,
-    };
+    let snapshot = WindowSnapshot::from_entries(1, entries);
     assert!(snapshot.attachments("").unwrap().is_empty());
     let attached = snapshot.attachments("00020,00020,09999,missing").unwrap();
     assert_eq!(
@@ -612,7 +605,7 @@ fn ten_thousand_linked_editions_only_transfer_the_requested_page_or_attachments(
 fn linked_pages_resume_in_each_sort_after_filtering_the_visible_editions() {
     use crate::WorkSort;
 
-    let mut entries = BTreeMap::new();
+    let mut entries = Vec::new();
     for (title, author, position, minutes, own) in [
         ("Aster", "Zara Baker", Some("10"), Some(10), true),
         ("Dawn", "Ana Clark", Some("2"), None, true),
@@ -640,20 +633,13 @@ fn linked_pages_resume_in_each_sort_after_filtering_the_visible_editions() {
             editions.push(unabridged);
         }
         let key = format!("work:{title}");
-        entries.insert(
-            key.clone(),
-            WindowEntry {
-                key,
-                work_id: Some(title.into()),
-                editions,
-            },
-        );
+        entries.push(WindowEntry {
+            key,
+            work_id: Some(title.into()),
+            editions,
+        });
     }
-    let snapshot = WindowSnapshot {
-        revision: 1,
-        orders: Default::default(),
-        entries,
-    };
+    let snapshot = WindowSnapshot::from_entries(1, entries);
     let owned = |entry: &WindowEntry| entry.editions.iter().any(|held| held.yours);
     for (sort, expected) in [
         (WorkSort::Title, ["Aster", "Dawn", "Iris"]),
@@ -854,6 +840,104 @@ async fn the_window_merges_its_libraries_by_work_and_drops_what_they_stop_holdin
     assert_eq!(clear_window_books(&store, "beta").await.unwrap(), 2);
 }
 
+/// The view consumes the locally resolved work stored in a linked edition's
+/// published header. A normal remote read re-resolves that placement even if
+/// the remote sends the same edition and identifiers.
+#[tokio::test]
+async fn linked_placement_changes_on_publication_after_a_local_holding_arrives() {
+    use std::sync::Arc;
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path()).await;
+    let owner = store
+        .create_user(UserRole::Owner, Some("Window owner"), None)
+        .await
+        .unwrap()
+        .id;
+    link(&store, "lib").await;
+    let product = "B0WINDOW01";
+    let mut page = cleanup_work();
+    page.identifiers = vec![asin(product)];
+    record_window_page(&store, "lib", "first", std::slice::from_ref(&page))
+        .await
+        .unwrap();
+    let initial = window_snapshot(&store).await.unwrap();
+    let unplaced = initial.entries().values().next().unwrap();
+    assert!(unplaced.work_id.is_none());
+    let local_before = store
+        .topic_counter(super::super::LiveTopic::Library)
+        .await
+        .unwrap();
+    let local = hold(&store, owner, "source", &[product.into()])
+        .await
+        .remove(0);
+    store
+        .refresh_library_works(std::slice::from_ref(&local))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .topic_counter(super::super::LiveTopic::Library)
+            .await
+            .unwrap()
+            > local_before
+    );
+    assert_eq!(
+        window_view(&store).await.unwrap().as_slice(),
+        std::slice::from_ref(unplaced)
+    );
+    assert!(Arc::ptr_eq(
+        &initial,
+        &window_snapshot(&store).await.unwrap()
+    ));
+
+    record_window_page(&store, "lib", "second", std::slice::from_ref(&page))
+        .await
+        .unwrap();
+    let placed = window_snapshot(&store).await.unwrap();
+    assert_eq!(placed.revision, initial.revision + 1);
+    assert_eq!(placed.entries().len(), 1);
+    assert!(!placed.entries().contains_key(&unplaced.key));
+    let attached = placed.attachments(&local).unwrap();
+    assert_eq!(attached.len(), 1);
+    assert_eq!(attached[0].key, format!("work:{local}"));
+    assert_eq!(window_view(&store).await.unwrap(), attached);
+
+    // Moving or removing an account's holding does not erase the catalog
+    // edition/work identity that binds the published linked header.
+    store
+        .upsert_account(PLUGIN, "moved", "us", None, true, "audible")
+        .await
+        .unwrap();
+    store
+        .remap_account_id(PLUGIN, "source", "moved")
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &placed,
+        &window_snapshot(&store).await.unwrap()
+    ));
+    assert_eq!(
+        store
+            .remove_account_holdings(PLUGIN, "moved", crate::HoldingSelection::All)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(window_view(&store).await.unwrap(), attached);
+    assert!(Arc::ptr_eq(
+        &placed,
+        &window_snapshot(&store).await.unwrap()
+    ));
+    record_window_page(&store, "lib", "third", &[page])
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &placed,
+        &window_snapshot(&store).await.unwrap()
+    ));
+}
+
 /// One stored edition shared by the profile and concurrent cleanup cases.
 fn cleanup_work() -> WindowWork {
     WindowWork {
@@ -861,6 +945,213 @@ fn cleanup_work() -> WindowWork {
         identifiers: Vec::new(),
         editions: vec![yours(edition("B0WINDOW01", "Window title"))],
     }
+}
+
+/// Commits real window publications after returning the database's counter
+/// value to the executor and before delivering that value to the snapshot reader.
+struct PublishDuringSnapshot {
+    /// Executes the reader's original typed batch under the adapter profile.
+    reader: crate::test_support::ProfileExec,
+    /// Shares the database and cache, retaining the writer's ordinary executor.
+    writer: LibraryStore,
+    /// How many revision samples have been taken.
+    samples: std::sync::atomic::AtomicUsize,
+    /// Number of initial samples after which a publication is interleaved.
+    publish_samples: usize,
+}
+
+#[async_trait::async_trait]
+impl crate::TypedAtomicExec for PublishDuringSnapshot {
+    async fn execute_typed(
+        &self,
+        envelope: bookclerk_db_exec::AdapterExecuteRequest,
+    ) -> std::result::Result<bookclerk_plugin_abi::ExecuteReply, bookclerk_plugin_abi::PluginError>
+    {
+        let counter = envelope.request.operation_id.starts_with("live.counter:");
+        let reply = self.reader.execute_typed(envelope).await?;
+        if counter {
+            let sample = self
+                .samples
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if sample < self.publish_samples {
+                let mut work = cleanup_work();
+                work.editions[0].edition.metadata.title = format!("Publication {sample}");
+                record_window_page(&self.writer, "lib", "interleaved", &[work])
+                    .await
+                    .unwrap();
+            }
+        }
+        Ok(reply)
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_retries_real_publications_and_bounds_rebuilds_under_continuous_writes() {
+    use sea_orm::ConnectionTrait;
+    use std::sync::{atomic::Ordering, Arc};
+
+    let topic = super::super::LiveTopic::Libraries;
+    for profile in crate::test_support::Profile::ALL {
+        let writer = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        writer.db().execute_unprepared(
+            "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, state, enrolled_at) \
+             VALUES ('lib', 'https://lib.example', 'node-lib', 'active', '2026-01-01')"
+        ).await.unwrap();
+        let reader = |publish_samples| {
+            let probe = Arc::new(PublishDuringSnapshot {
+                reader: crate::test_support::ProfileExec::new(
+                    writer.db().clone(),
+                    writer.db_capabilities().clone(),
+                ),
+                writer: writer.clone(),
+                samples: 0.into(),
+                publish_samples,
+            });
+            (writer.clone().with_typed_exec(probe.clone()), probe)
+        };
+        let (once, measured) = reader(1);
+        let snapshot = window_snapshot(&once).await.unwrap();
+        assert_eq!(
+            snapshot.entries().values().next().unwrap().title(),
+            "Publication 0"
+        );
+        assert_eq!(
+            snapshot.revision,
+            writer.topic_counter(topic).await.unwrap()
+        );
+        assert_eq!(measured.samples.load(Ordering::SeqCst), 3);
+        assert!(Arc::ptr_eq(
+            &snapshot,
+            &window_snapshot(&once).await.unwrap()
+        ));
+        assert_eq!(
+            measured.samples.load(Ordering::SeqCst),
+            4,
+            "one sample on a cache hit"
+        );
+
+        record_window_page(&writer, "lib", "changed", &[cleanup_work()])
+            .await
+            .unwrap();
+        let (busy, measured) = reader(SNAPSHOT_ATTEMPTS + 1);
+        assert!(matches!(
+            window_snapshot(&busy).await,
+            Err(LibraryError::Unavailable(_))
+        ));
+        assert_eq!(
+            measured.samples.load(Ordering::SeqCst),
+            SNAPSHOT_ATTEMPTS + 1
+        );
+        assert!(Arc::ptr_eq(
+            &snapshot,
+            writer.window_snapshot.lock().await.as_ref().unwrap()
+        ));
+        let stable = window_snapshot(&writer).await.unwrap();
+        assert_eq!(stable.revision, writer.topic_counter(topic).await.unwrap());
+        assert_eq!(
+            stable.entries().values().next().unwrap().title(),
+            format!("Publication {SNAPSHOT_ATTEMPTS}")
+        );
+    }
+}
+
+/// Sweep an orphan that sorts before both published editions after the
+/// first one-row page. Neither the second edition nor the cache revision can move.
+#[tokio::test]
+async fn snapshots_keep_published_editions_during_an_interleaved_orphan_sweep() {
+    use sea_orm::ConnectionTrait;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.db");
+    let db = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
+    crate::apply_host_schema(&db).await.unwrap();
+    let writer = LibraryStore::from_connection(db);
+    writer.db().execute_unprepared(
+        "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, state, enrolled_at) \
+         VALUES ('lib', 'https://lib.example', 'node-lib', 'active', '2026-01-01')"
+    ).await.unwrap();
+    let mut second = cleanup_work();
+    second.work = "Second work".into();
+    second.editions[0].edition = edition("B0WINDOW02", "Second title");
+    record_window_page(&writer, "lib", "read", &[cleanup_work(), second])
+        .await
+        .unwrap();
+    writer.db().execute_unprepared(
+        "INSERT INTO window_book_parts (parent_library_id, store, marketplace, product_id, version, seq, body) \
+         VALUES ('lib','audible','us','A0ORPHAN','orphan',0,'{}')"
+    ).await.unwrap();
+    let engine = TextCapped {
+        inner: bookclerk_plugin_database_sqlite::sqlite::SqliteProxy::new(
+            rusqlite::Connection::open(&path).unwrap(),
+        )
+        .unwrap(),
+        sweep_on_part_page: std::sync::Mutex::new(Some(writer.clone())),
+        cap: Default::default(),
+        max_binds: 0,
+        max_cell: Default::default(),
+    };
+    let db = sea_orm::Database::connect_proxy(
+        sea_orm::DbBackend::Sqlite,
+        std::sync::Arc::new(Box::new(engine)),
+    )
+    .await
+    .unwrap();
+    let reader = LibraryStore::from_connection(db).with_plan_limits(128, 1, 1_000_000);
+    let before = writer
+        .topic_counter(super::super::LiveTopic::Libraries)
+        .await
+        .unwrap();
+    let snapshot = window_snapshot(&reader).await.unwrap();
+    assert_eq!(snapshot.revision, before);
+    assert_eq!(snapshot.entries().len(), 2);
+    assert_eq!(
+        snapshot
+            .page(crate::WorkSort::Title, None, 2, |_| true)
+            .unwrap()
+            .0
+            .iter()
+            .map(WindowEntry::title)
+            .collect::<Vec<_>>(),
+        ["Second title", "Window title"]
+    );
+    assert!(
+        window_book_parts::Entity::find()
+            .filter(window_book_parts::Column::Version.eq("orphan"))
+            .one(writer.db())
+            .await
+            .unwrap()
+            .is_none(),
+        "the sweep ran between parts pages"
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &snapshot,
+        &window_snapshot(&reader).await.unwrap()
+    ));
+
+    // Some link writes use a best-effort live bump. A changed origin or
+    // deactivated link must invalidate the cached read even at this same revision.
+    let stale_links = list_library_links(&reader).await.unwrap();
+    writer.db().execute_unprepared("UPDATE library_links SET owner_origin='https://new.example' WHERE parent_library_id='lib'").await.unwrap();
+    let updated = window_snapshot(&reader).await.unwrap();
+    assert_eq!(updated.revision, before);
+    assert!(updated
+        .entries()
+        .values()
+        .flat_map(|entry| &entry.editions)
+        .all(|edition| edition.owner_origin == "https://new.example"));
+    assert!(matches!(
+        window_snapshot_for_links(&reader, &stale_links, &[]).await,
+        Err(LibraryError::Unavailable(_))
+    ));
+    writer
+        .db()
+        .execute_unprepared("DELETE FROM library_links WHERE parent_library_id='lib'")
+        .await
+        .unwrap();
+    let gone = window_snapshot(&reader).await.unwrap();
+    assert_eq!(gone.revision, before);
+    assert!(gone.entries().is_empty());
 }
 
 /// Staging, repeat reads and failed publication leave the cached snapshot
@@ -1909,6 +2200,8 @@ struct TextCapped {
     /// Most binds one read may carry (0: no limit), the way a plugin
     /// refuses a statement past its `maxBinds`.
     max_binds: usize,
+    /// A second connection that sweeps orphan parts after the first part page is read.
+    sweep_on_part_page: std::sync::Mutex<Option<LibraryStore>>,
     /// Most bytes one text cell of a reply may carry, once set (0 until
     /// then), the way a plugin refuses a cell past its `maxCellBytes`.
     max_cell: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -1931,7 +2224,14 @@ impl sea_orm::ProxyDatabaseTrait for TextCapped {
                 .to_message(),
             ));
         }
+        let parts = statement.sql.contains("FROM \"window_book_parts\"");
         let rows = self.inner.query(statement).await?;
+        if parts {
+            let writer = self.sweep_on_part_page.lock().unwrap().take();
+            if let Some(writer) = writer {
+                drop_unnamed_parts(&writer, "lib").await.unwrap();
+            }
+        }
         let max_cell = self.max_cell.load(std::sync::atomic::Ordering::SeqCst);
         let widest = rows
             .iter()
@@ -2076,6 +2376,7 @@ pub(crate) async fn capped_store(dir: &std::path::Path) -> (LibraryStore, Caps) 
         cell: std::sync::Arc::default(),
     };
     let engine = TextCapped {
+        sweep_on_part_page: Default::default(),
         inner: bookclerk_plugin_database_sqlite::sqlite::SqliteProxy::new(conn).unwrap(),
         cap: std::sync::Arc::clone(&caps.reply),
         max_binds: 0,
@@ -2230,6 +2531,7 @@ async fn many_editions_repeated_in_one_read_stay_within_the_bind_limit() {
     let dir = tempfile::tempdir().unwrap();
     let conn = rusqlite::Connection::open(dir.path().join("library.db")).unwrap();
     let engine = TextCapped {
+        sweep_on_part_page: Default::default(),
         inner: bookclerk_plugin_database_sqlite::sqlite::SqliteProxy::new(conn).unwrap(),
         cap: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         max_binds: 32,

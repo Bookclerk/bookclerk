@@ -593,6 +593,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn metadata_fill_reports_an_edition_removed_after_the_initial_read() {
+        use sea_orm::ConnectionTrait;
+
+        for profile in Profile::ALL {
+            let kit = crate::test_support::sqlite::memory(profile).await;
+            let store = kit.store();
+            store
+                .upsert_account("audible", "acct", "us", None, true, "audible")
+                .await
+                .unwrap();
+            store
+                .upsert_book(&NewBook::minimal("GONE", "acct", "us", "Gone"))
+                .await
+                .unwrap();
+            let edition = walk(store).await.remove(0).edition_id;
+            // Filling the language occurs after loading the edition, before
+            // writing provenance. Delete it at this precise point in the call.
+            kit.connection()
+                .execute_unprepared(
+                    "CREATE TRIGGER remove_edition AFTER UPDATE OF language ON expressions \
+                     BEGIN DELETE FROM editions WHERE expression_id = NEW.id; END",
+                )
+                .await
+                .unwrap();
+            let subject = crate::DiscoverSubject::Operator;
+            let before = store.taste_input_fence(&subject).await.unwrap();
+            let err = store
+                .enrich_edition(
+                    &edition,
+                    &EditionEnrichment {
+                        language: Some("en".into()),
+                        source: "test".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, LibraryError::NotFound(missing)
+                if missing.entity == crate::EntityKind::Edition && missing.id.as_deref() == Some(&edition)));
+            assert_eq!(
+                store.taste_input_fence(&subject).await.unwrap().catalog,
+                before.catalog
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn held_editions_are_walked_and_filled_under_every_profile() {
         for profile in Profile::ALL {
             let kit = crate::test_support::sqlite::memory(profile).await;

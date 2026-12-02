@@ -67,6 +67,9 @@ export function showsStandaloneLinkedBooks(
 /** Leading articles a title's sort key drops (as the works index does). */
 const ARTICLES = ["the ", "a ", "an "];
 
+/** Rust's str::trim uses the Unicode White_Space property for sort fields. */
+const SORT_WHITESPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
 /**
  * The sort key of a title, as the works index computes it: lower case,
  * with one leading English article dropped, so "The Hobbit" sorts under h.
@@ -75,10 +78,10 @@ const ARTICLES = ["the ", "a ", "an "];
  * @returns The key.
  */
 export function sortTitle(title: string): string {
-  const lower = title.trim().toLowerCase();
+  const lower = title.replaceAll(SORT_WHITESPACE, "").toLowerCase();
   for (const article of ARTICLES) {
     if (lower.startsWith(article)) {
-      const rest = lower.slice(article.length).trimStart();
+      const rest = lower.slice(article.length).replaceAll(SORT_WHITESPACE, "");
       if (rest) return rest;
     }
   }
@@ -93,7 +96,7 @@ export function sortTitle(title: string): string {
  * @returns The key; empty when there is no author.
  */
 export function sortAuthor(authors: string | null | undefined): string {
-  const first = (authors ?? "").split(",")[0]?.trim() ?? "";
+  const first = (authors ?? "").split(",")[0]?.replaceAll(SORT_WHITESPACE, "") ?? "";
   const at = first.lastIndexOf(" ");
   const name = at > 0 ? `${first.slice(at + 1)}, ${first.slice(0, at)}` : first;
   return name.toLowerCase();
@@ -113,14 +116,14 @@ export function sortSeries(
   series: string | null | undefined,
   position: string | null | undefined,
 ): string {
-  if (!series) return "1";
+  if (series == null) return "1";
   const found = /(\d+)(?:\.(\d+))?/.exec(position ?? "");
   let key = "~";
   if (found) {
     const whole = (found[1] ?? "").replace(/^0+/, "") || "0";
     key = whole.padStart(10, "0") + (found[2] ? `.${found[2]}` : "");
   }
-  return `0${series.trim().toLowerCase()}\u0001${key}`;
+  return `0${series.replaceAll(SORT_WHITESPACE, "").toLowerCase()}\u0001${key}`;
 }
 
 /** The fields a search term can name, mapped to the editions' fields. */
@@ -156,7 +159,7 @@ export function searchTerms(q: string): SearchTerm[] {
   for (const match of q.matchAll(pattern)) {
     const [whole, rawField, phrase, word] = match;
     const field = rawField?.toLowerCase() ?? null;
-    if (field !== null && !(field in SEARCH_FIELDS)) {
+    if (field !== null && !Object.hasOwn(SEARCH_FIELDS, field)) {
       const text = whole.toLowerCase().replaceAll('"', "").trim();
       if (text) terms.push({ field: null, text });
       continue;
@@ -275,14 +278,22 @@ function descending<T extends string | number>(a: T | null, b: T | null): number
 }
 
 /**
- * Compares two strings ascending.
+ * Rust compares the UTF-8 bytes of each sort field. For valid Unicode this
+ * is scalar-value order, which differs from JavaScript's UTF-16 string order.
  *
  * @param a - The first string.
  * @param b - The second string.
  * @returns Negative when `a` comes first.
  */
 function ascending(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
+  let offset = 0;
+  while (offset < a.length && offset < b.length) {
+    const left = a.codePointAt(offset)!;
+    const right = b.codePointAt(offset)!;
+    if (left !== right) return left - right;
+    offset += left > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
 }
 
 /**
@@ -423,7 +434,12 @@ export function mergeLibraryList(
     .filter((entry) => !placed.has(entry.key) && remoteShows(entry, options, terms))
     .map((entry) => ({ entry, fields: entryFields(entry) }));
   const sort: WorkSort = options.q ? "title" : options.sort;
-  remote.sort((a, b) => compareRows(sort, a.fields, b.fields));
+  remote.sort(
+    (a, b) =>
+      compareRows(sort, a.fields, b.fields) ||
+      ascending(sortTitle(a.fields.title), sortTitle(b.fields.title)) ||
+      ascending(a.entry.key, b.entry.key),
+  );
 
   if (options.q) {
     // Relevance order: another library's matches cannot be ranked against
