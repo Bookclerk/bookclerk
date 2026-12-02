@@ -2533,6 +2533,16 @@ mod results_and_uploads {
         two_copies.options.copies = vec![original_copy()];
         assert!(offer_falls_short(&[two_copies.clone()]).is_some());
         assert!(offer_falls_short(&[host_destination(false, false), two_copies]).is_some());
+        // A destination of another format than the primary's is uploaded
+        // to; one of the same format that keeps more is offered its copy.
+        let mut mp3 = host_destination(false, false);
+        mp3.options.format = bookclerk_config::OutputFormat::SingleMp3;
+        assert!(offer_falls_short(&[host_destination(false, false), mp3]).is_some());
+        let mut covered = host_destination(false, false);
+        covered.options.download_cover = true;
+        let mut bare_primary = host_destination(false, false);
+        bare_primary.options.download_cover = false;
+        assert_eq!(offer_falls_short(&[bare_primary, covered]), None);
         let bare = bare_destination();
         // The flat chapter list comes from the copy's own chapters; the
         // nested tree needs the store's provider, so it is uploaded.

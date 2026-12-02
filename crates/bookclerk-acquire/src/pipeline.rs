@@ -4240,9 +4240,12 @@ impl<'a> CompanionPdf<'a> {
 /// Stores the companion PDF a library's copy carried, as
 /// [`store_companion_pdf_sidecars`] stores a downloaded one.
 ///
-/// Nothing is written when companion PDFs are off, or when the edition
-/// already stores one and the request is not forced. A failure is recorded
-/// on the companion PDF, never on the audio stored before it.
+/// Nothing is written when companion PDFs are off. When the edition
+/// already stores one and the request is not forced, the file is written
+/// only to the destinations that lack it and the recorded PDF key is kept
+/// (a library filling another destination from that destination's own
+/// copy brings the PDF it keeps). A failure is recorded on the companion
+/// PDF, never on the audio stored before it.
 ///
 /// # Returns
 ///
@@ -4258,7 +4261,9 @@ async fn store_library_companion_pdf(
     }
     if !req.force {
         match stored_edition_pdf(library, destinations, req).await {
-            Ok(Some(_)) => return Vec::new(),
+            Ok(Some(_)) => {
+                return put_missing_companion_pdf(library, destinations, req, pdf_path).await;
+            }
             Ok(None) => {}
             Err(err) => {
                 record_companion_pdf_failure(library, req, &err).await;
@@ -4267,6 +4272,47 @@ async fn store_library_companion_pdf(
         }
     }
     put_companion_pdf(library, destinations, req, pdf_path).await
+}
+
+/// Writes the companion PDF at `pdf_path` beside the planned audio key of
+/// each destination that does not hold it there yet, recording nothing:
+/// the title's PDF key stays the one already stored. A destination that
+/// cannot be checked or written is logged and skipped.
+///
+/// # Returns
+///
+/// The keys written.
+async fn put_missing_companion_pdf(
+    library: &LibraryStore,
+    destinations: &AcquireDestinations,
+    req: &AcquireRequest,
+    pdf_path: &Path,
+) -> Vec<String> {
+    let mut written = Vec::new();
+    for dest in &destinations.items {
+        let dest_req = request_for_destination(req, dest);
+        if !dest_req.options.download_pdf {
+            continue;
+        }
+        let pdf_key = sidecar_key(&planned_storage_key(library, &dest_req).await, "pdf");
+        match dest.backend.exists(&pdf_key).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(id = %status_key(req), error = %err, "PDF presence check failed");
+                continue;
+            }
+        }
+        let asin_str = object_asin_for(library, &dest_req).await;
+        let meta = sidecar_meta(&asin_str, &dest_req.title, "application/pdf", pdf_path).await;
+        match dest.backend.put_file(&pdf_key, pdf_path, meta).await {
+            Ok(()) => written.push(pdf_key),
+            Err(err) => {
+                tracing::warn!(id = %status_key(req), error = %err, "PDF store failed");
+            }
+        }
+    }
+    written
 }
 
 /// Writes the companion PDF at `pdf_path` beside the planned audio key of
@@ -6952,6 +6998,78 @@ mod tests {
             std::fs::read(dest.join(pdf_key)).unwrap(),
             b"%PDF-1.4 companion"
         );
+    }
+
+    /// A library filling another destination from that destination's own
+    /// copy, after the title's PDF is already stored on the first one,
+    /// writes the copy's PDF to the filled destination too, and the title
+    /// keeps the PDF key it had.
+    #[tokio::test]
+    async fn a_filled_destination_gets_its_copys_pdf_when_the_title_has_one() {
+        use crate::library_copies::tests::{MemoryCopy, OneCopy};
+        use bookclerk_library::FileRole;
+
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let with_pdf = |root: &Path, id: &str| {
+            let mut destinations = title_named_destinations(root, puts.clone());
+            for item in &mut destinations.items {
+                item.options.download_pdf = true;
+                item.id = DestinationId::new(id).unwrap();
+            }
+            destinations.primary = DestinationId::new(id).unwrap();
+            destinations
+        };
+        let first_root = tmp.path().join("first");
+        let phone_root = tmp.path().join("phone");
+        let uuid = edition_book(&store, "B00FILL", "user-1", "Twin", None).await;
+        let source = CountingSource {
+            fetches: fetches.clone(),
+            pdf_url: None,
+        };
+        let copy = || {
+            MemoryCopy::new(
+                Some("audible"),
+                vec![
+                    (
+                        "Twin.m4b",
+                        FileRole::Audio,
+                        bookclerk_tags::fixtures::tagged_m4b(),
+                    ),
+                    ("Twin.pdf", FileRole::Pdf, b"%PDF-1.4 companion".to_vec()),
+                ],
+            )
+        };
+        let job = job_id(&store).await;
+        for (root, id) in [(&first_root, "local"), (&phone_root, "phone")] {
+            let job = job.clone();
+            let mut req =
+                copy_req(&store, &cache, job, "B00FILL", &uuid, OneCopy::of(copy())).await;
+            req.options.download_pdf = true;
+            acquire_book(&store, &with_pdf(root, id), req, &source)
+                .await
+                .unwrap();
+        }
+        let book = store
+            .acquire_title_of_holding(&uuid)
+            .await
+            .unwrap()
+            .unwrap();
+        let pdf_key = book.pdf_storage_key.expect("the PDF was stored");
+        assert_eq!(
+            std::fs::read(first_root.join(&pdf_key)).unwrap(),
+            b"%PDF-1.4 companion"
+        );
+        assert_eq!(
+            std::fs::read(phone_root.join(&pdf_key)).unwrap(),
+            b"%PDF-1.4 companion",
+            "the filled destination got its copy's PDF"
+        );
+        assert_eq!(fetches.load(Ordering::SeqCst), 0);
     }
 
     /// With companion PDFs off, the library's PDF is neither downloaded

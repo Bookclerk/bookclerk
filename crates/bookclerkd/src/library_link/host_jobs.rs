@@ -1063,9 +1063,10 @@ fn offered_copy(options: &DownloadOptions) -> Option<bookclerk_config::OutputCop
 /// only a destination that keeps exactly that copy, and any other
 /// destination is handed its own; so is one that keeps a cover, companion
 /// PDF or catalog record (`.metadata.json`) the primary does not, which the
-/// primary's copy does not list. A destination keeping more than one copy
-/// is never offered ([`offer_falls_short`]). `None` when the primary makes
-/// no copy.
+/// primary's copy does not list. A title for a destination keeping more
+/// than one copy, or another copy than the primary's, is never offered
+/// ([`offer_falls_short`]), so only the second kind of own copy is sent.
+/// `None` when the primary makes no copy.
 pub(super) fn offer_plan(destinations: &[HostDestination]) -> Option<OfferPlan> {
     let (primary, others) = destinations.split_first()?;
     let main = offered_copy(&primary.options)?;
@@ -2455,6 +2456,17 @@ pub(super) fn offer_falls_short(destinations: &[HostDestination]) -> Option<&'st
     {
         return Some(
             "a destination keeps more than one copy, which one offered copy cannot make faithfully",
+        );
+    }
+    // A destination whose main copy is another format than the primary's
+    // would be packaged again by the library from the copy it is offered
+    // (an MP3 encoded once more, chapter files the take cannot read back),
+    // so the branch's packaged files are uploaded to it instead.
+    if offer_plan(destinations)
+        .is_some_and(|plan| plan.own.iter().any(|(_, copy)| *copy != plan.main))
+    {
+        return Some(
+            "a destination keeps another format than the primary's, which the library would package again",
         );
     }
     // The library rebuilds a flat chapter list or a CUE sheet from the

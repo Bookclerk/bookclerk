@@ -862,12 +862,15 @@ Which copies an offer carries:
 
 - **The primary destination's copy.** The primary's main copy is
   offered. It fills every destination that keeps exactly that copy.
-- **A destination's own copy.** Any other destination gets its own main
-  copy in the offer, since no packaged copy is a faithful source for
-  another format (an M4B made from an MP3 download is already transcoded,
-  and the file as delivered is never fixed up). So does a destination
-  that keeps a cover, companion PDF or `.metadata.json` the primary
-  doesn't.
+- **A destination's own copy.** A destination that keeps the same copy
+  as the primary, plus a cover, companion PDF or `.metadata.json` the
+  primary doesn't, gets its own copy in the offer.
+- **Another format.** A destination that keeps another format than the
+  primary is uploaded to instead. No packaged copy is a faithful source
+  for another format (an M4B made from an MP3 download is already
+  transcoded), and the library would package the destination's own copy
+  again (an MP3 encoded once more, or chapter files its acquire can't
+  read back).
 
 1. **Offer.** The host sends `copy.offer` over the node socket with the
    title's holding id from the plan and every file of each copy: its name
@@ -883,8 +886,9 @@ Which copies an offer carries:
    them), a nested chapter tree a destination keeps (it comes from the
    store's chapter provider, not the copy), or a flat chapter list or CUE
    sheet a destination keeps when any destination doesn't fix up tags
-   (an offered copy may not embed its chapters), or a second copy a
-   destination keeps (the library would make it from the one offered). The library answers
+   (an offered copy may not embed its chapters), a second copy a
+   destination keeps (the library would make it from the one offered),
+   or another format than the primary's. The library answers
    `upload.granted`, as for an upload. A title whose edition the library
    already holds is answered `edition_acquired`, and the host counts it as
    acquired. A copy larger in total than the library's
@@ -912,9 +916,10 @@ Which copies an offer carries:
 
 The take runs the library's acquire once for the primary destination's
 copy, writing every destination no other copy names, and then once for
-each destination's own copy, writing only that destination. A
-destination whose own copy can't be taken is filled later from the copies
-the library stores, as after a local acquire; the title stays acquired.
+each destination's own copy, writing only that destination and its
+companion PDF. A destination whose own copy can't be taken is filled
+later from the copies the library stores, as after a local acquire; the
+title stays acquired.
 
 The acquire writes to the destinations reachable at the time, with their
 filters. A companion PDF the host didn't offer isn't fetched; a later
