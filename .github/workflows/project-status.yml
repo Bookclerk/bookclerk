@@ -1,9 +1,11 @@
-# Sets a pull request's Status on the organization project.
+# Sets a pull request's Status on the organization project, and archives a
+# milestone's finished items when the milestone is closed.
 #
 # Policy (scripts/project_status.py): an open pull request in the merge
 # queue is Queued, an open draft is In progress, any other open pull request
 # is In review; closed and merged ones are left to the project's built-in
-# workflows.
+# workflows. Closing a milestone archives the project items of its closed
+# issues and closed or merged pull requests.
 #
 # Pull request events reach this workflow through `workflow_run`: the
 # unprivileged `Project status trigger` workflow (project-status-trigger.yml)
@@ -22,6 +24,10 @@ on:
   workflow_run:
     workflows: ["Project status trigger"]
     types: [completed]
+  # Only people with write access close milestones; the run uses the
+  # default branch's workflow and script.
+  milestone:
+    types: [closed]
 
 permissions: {}
 
@@ -29,14 +35,16 @@ jobs:
   status:
     name: Project status
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success'
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success') ||
+      github.event_name == 'milestone'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Runs for one head branch wait for each other; each reads the pull
     # request's state when it runs, so the last one sets the current status.
     concurrency:
-      group: project-status-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      group: project-status-${{ github.event_name == 'milestone' && format('milestone-{0}', github.event.milestone.number) || format('{0}-{1}', github.event.workflow_run.head_repository.id, github.event.workflow_run.head_branch) }}
       cancel-in-progress: false
     env:
       # Whether the automation App is configured (a fork may not have it).
@@ -59,8 +67,8 @@ jobs:
             scripts/cla_check.py
           sparse-checkout-cone-mode: false
 
-      # Reads the pull request and writes the project item, narrowed to
-      # those two permissions and revoked when the job ends.
+      # Reads issues and pull requests and writes project items, narrowed to
+      # those permissions and revoked when the job ends.
       - name: Mint the App token
         id: app-token
         if: env.HAS_APP == 'true'
@@ -68,10 +76,11 @@ jobs:
         with:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          permission-issues: read
           permission-pull-requests: read
           permission-organization-projects: write
 
-      - name: Set the Status
+      - name: Set the Status or archive the milestone
         if: env.HAS_APP == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

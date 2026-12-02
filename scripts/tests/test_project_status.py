@@ -9,7 +9,8 @@ be refused with ``ClaInputError``, reported as a GraphQL error, or read
 exactly as the oracle reads it. The oracle checks shapes field by field by
 hand instead of using the module's patterns. The end-to-end tests drive
 ``main`` over a fake GitHub to check which status each pull request state
-gets and that closed pull requests are left alone.
+gets, that closed pull requests are left alone, and that closing a
+milestone archives exactly its finished items on the project.
 """
 
 from __future__ import annotations
@@ -127,9 +128,19 @@ def o_data(doc: object) -> dict:
     return o_obj(obj.get("data"))
 
 
+CURSOR_CHARS = ALNUM | set("+/=_:-")
+
+
 def oracle(kind: str, raw: bytes) -> object:
     """Reads ``raw`` as a document of ``kind``, independently of the module."""
     doc = o_json(raw)
+    if kind == "mlevent":
+        payload = o_obj(doc)
+        action = o_str(payload.get("action"))
+        number = o_obj(payload.get("milestone")).get("number")
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 2**53 - 1:
+            raise Refused
+        return number if action == "closed" else None
     if kind == "event":
         run = o_obj(o_obj(doc).get("workflow_run"))
         if run.get("event") not in ("pull_request", "pull_request_review"):
@@ -171,6 +182,31 @@ def oracle(kind: str, raw: bytes) -> object:
                 raise Refused
             options[name] = o_label(option.get("id"))
         return (o_node(project.get("id")), o_node(field.get("id")), options)
+    if kind in ("mlissues", "mlprs"):
+        milestone = o_obj(o_obj(data.get("repository")).get("milestone"))
+        connection = o_obj(milestone.get("issues" if kind == "mlissues" else "pullRequests"))
+        info = o_obj(connection.get("pageInfo"))
+        cursor = None
+        if o_bool(info.get("hasNextPage")):
+            cursor = o_str(info.get("endCursor"))
+            if not 1 <= len(cursor) <= 200 or any(c not in CURSOR_CHARS for c in cursor):
+                raise Refused
+        nodes = connection.get("nodes")
+        if not isinstance(nodes, list) or len(nodes) > 50:
+            raise Refused
+        items = []
+        for node in nodes:
+            entries = o_obj(o_obj(node).get("projectItems")).get("nodes")
+            if not isinstance(entries, list) or len(entries) > 20:
+                raise Refused
+            for entry in entries:
+                item = o_obj(entry)
+                item_id = o_node(item.get("id"))
+                if o_node(o_obj(item.get("project")).get("id")) == "PVT_1":
+                    items.append(item_id)
+        return (items, cursor)
+    if kind == "archived":
+        return o_node(o_obj(o_obj(data.get("archiveProjectV2Item")).get("item")).get("id"))
     if kind == "added":
         return o_node(o_obj(o_obj(data.get("addProjectV2ItemById")).get("item")).get("id"))
     if kind == "set":
@@ -189,6 +225,14 @@ def module(kind: str, raw: bytes) -> object:
     if kind == "project":
         p = ps.parse_project(raw)
         return (p.node_id, p.field_id, p.options)
+    if kind == "mlevent":
+        return ps.parse_milestone_event(raw)
+    if kind in ("mlissues", "mlprs"):
+        which = ps.MilestoneList.ISSUES if kind == "mlissues" else ps.MilestoneList.PULL_REQUESTS
+        page = ps.parse_milestone_page(raw, which, "PVT_1")
+        return (page.items, page.next_cursor)
+    if kind == "archived":
+        return ps.parse_archived_item(raw)
     if kind == "added":
         return ps.parse_added_item(raw)
     if kind == "set":
@@ -239,6 +283,11 @@ class CorpusTests(unittest.TestCase):
             "project__duplicate_option": "refused",
             "project__text_field": "refused",
             "set__errors": "error",
+            "mlissues__basic": "read",
+            "mlissues__bad_cursor": "refused",
+            "mlprs__errors": "error",
+            "mlevent__closed": "read",
+            "mlevent__bad_number": "refused",
         }
         for name, want in expected.items():
             kind = name.partition("__")[0]
@@ -256,7 +305,7 @@ VALUES: list[object] = [
     None, True, False, 0, 1, -1, 7.0, 2**53, 2**53 - 1, "", "x", SHA_A, SHA_A.upper(), SHA_A[:39],
     "alice", "-alice", "OPEN", "CLOSED", "MERGED", "open", "PR_kwDO", "PR kw", "a=b", "x" * 100, "x" * 101,
     "Queued", "In review", "In progress", "ProjectV2SingleSelectField", "ProjectV2Field", "pull_request",
-    "push", "line\nbreak", [], {}, [1], {"id": 1}, {"message": "boom"}, [{"message": "boom"}],
+    "push", "line\nbreak", "closed", "opened", "PVT_1", "Y3Vyc29y", "bad cursor", [], {}, [1], {"id": 1}, {"message": "boom"}, [{"message": "boom"}],
 ]
 
 #: Byte fragments the raw mutator splices in.
@@ -336,6 +385,9 @@ class FakeGitHub:
         self.options = [{"id": f"opt{i}", "name": n} for i, n in enumerate(STATUS_NAMES)]
         self.graphql_calls = 0
         self.fail_mutations = False
+        #: Milestone entries: (kind, state, project item ids on PVT_1).
+        self.milestone: list[tuple[str, str, list[str]]] = []
+        self.archived: list[str] = []
 
     def add_pull(self, number: int, state: str = "OPEN", draft: bool = False, queued: bool = False, sha: str = SHA_A, repo_id: int = 555) -> None:
         self.pulls[number] = {"state": state, "draft": draft, "queued": queued, "sha": sha, "repo_id": repo_id}
@@ -373,11 +425,25 @@ class FakeGitHub:
             assert variables == {"org": "Bookclerk", "number": 1}
             field = {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_1", "options": self.options}
             return 200, json.dumps({"data": {"organization": {"projectV2": {"id": "PVT_1", "field": field}}}}).encode()
+        if "milestone(number: $number)" in query:
+            assert variables["number"] == 3
+            kind = "issues" if "issues(" in query else "pullRequests"
+            states = ["CLOSED"] if kind == "issues" else ["CLOSED", "MERGED"]
+            entries = [e for e in self.milestone if e[0] == kind and e[1] in states]
+            start = int(variables["after"] or 0)
+            chunk = entries[start:start + 50]
+            more = start + 50 < len(entries)
+            nodes = [{"projectItems": {"nodes": [{"id": i, "project": {"id": "PVT_1"}} for i in items if i not in self.archived] + [{"id": "PVTI_elsewhere", "project": {"id": "PVT_9"}}]}} for _, _, items in chunk]
+            page = {"pageInfo": {"hasNextPage": more, "endCursor": str(start + 50) if more else None}, "nodes": nodes}
+            return 200, json.dumps({"data": {"repository": {"milestone": {kind: page}}}}).encode()
         if self.fail_mutations:
             return 200, json.dumps({"errors": [{"message": "Resource not accessible by integration"}]}).encode()
         if query == ps.ADD_ITEM:
             item = self.items.setdefault(variables["content"], f"PVTI_{len(self.items) + 1}")
             return 200, json.dumps({"data": {"addProjectV2ItemById": {"item": {"id": item}}}}).encode()
+        if query == ps.ARCHIVE_ITEM:
+            self.archived.append(variables["item"])
+            return 200, json.dumps({"data": {"archiveProjectV2Item": {"item": {"id": variables["item"]}}}}).encode()
         if query == ps.SET_STATUS:
             name = next(o["name"] for o in self.options if o["id"] == variables["option"])
             self.status[variables["item"]] = name
@@ -389,11 +455,11 @@ class FakeGitHub:
         return None if item is None else self.status.get(item)
 
 
-def run_main(gh: FakeGitHub, owner: str = "bookclerk", repo_id: int = 555, sha: str = SHA_A, env: dict | None = None) -> int:
-    """Runs ``main`` for one trigger run and returns its exit code."""
+def run_main(gh: FakeGitHub, owner: str = "bookclerk", repo_id: int = 555, sha: str = SHA_A, env: dict | None = None, payload: dict | None = None) -> int:
+    """Runs ``main`` for one trigger run (or ``payload``) and returns its exit code."""
     run = {"event": "pull_request", "head_sha": sha, "head_branch": "feature", "head_repository": {"id": repo_id, "owner": {"login": owner}}}
     with tempfile.NamedTemporaryFile("wb", suffix=".json", delete=False) as handle:
-        handle.write(json.dumps({"workflow_run": run}).encode())
+        handle.write(json.dumps(payload if payload is not None else {"workflow_run": run}).encode())
     base = {
         "GITHUB_REPOSITORY": "bookclerk/bookclerk",
         "GITHUB_EVENT_NAME": "workflow_run",
@@ -475,6 +541,29 @@ class EndToEndTests(unittest.TestCase):
                 gh.add_pull(7)
                 self.assertEqual(run_main(gh, env=env), 1)
                 self.assertEqual(gh.items, {})
+
+    def test_closing_a_milestone_archives_its_finished_items(self) -> None:
+        gh = FakeGitHub()
+        gh.milestone = [("issues", "CLOSED", ["PVTI_i1"]), ("issues", "OPEN", ["PVTI_i2"]), ("pullRequests", "MERGED", ["PVTI_p1"]), ("pullRequests", "CLOSED", ["PVTI_p2"]), ("pullRequests", "OPEN", ["PVTI_p3"])]
+        gh.milestone += [("issues", "CLOSED", [f"PVTI_bulk{n}"]) for n in range(120)]
+        event = {"action": "closed", "milestone": {"number": 3}}
+        self.assertEqual(run_main(gh, env={"GITHUB_EVENT_NAME": "milestone"}, payload=event), 0)
+        self.assertEqual(sorted(gh.archived), sorted(["PVTI_i1", "PVTI_p1", "PVTI_p2"] + [f"PVTI_bulk{n}" for n in range(120)]))
+        self.assertNotIn("PVTI_elsewhere", gh.archived)
+
+    def test_other_milestone_actions_do_nothing(self) -> None:
+        gh = FakeGitHub()
+        gh.milestone = [("issues", "CLOSED", ["PVTI_i1"])]
+        event = {"action": "edited", "milestone": {"number": 3}}
+        self.assertEqual(run_main(gh, env={"GITHUB_EVENT_NAME": "milestone"}, payload=event), 0)
+        self.assertEqual(gh.graphql_calls, 0)
+
+    def test_a_refused_archive_fails(self) -> None:
+        gh = FakeGitHub()
+        gh.fail_mutations = True
+        gh.milestone = [("issues", "CLOSED", ["PVTI_i1"])]
+        event = {"action": "closed", "milestone": {"number": 3}}
+        self.assertEqual(run_main(gh, env={"GITHUB_EVENT_NAME": "milestone"}, payload=event), 1)
 
     def test_status_names_match_the_project(self) -> None:
         self.assertTrue({s.value for s in ps.Status} <= set(STATUS_NAMES))

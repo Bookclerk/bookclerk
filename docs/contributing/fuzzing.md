@@ -1714,8 +1714,10 @@ for a copy restored from the workflow's cache as for a download.
 ### Project status (Python)
 
 - **Project status** (`scripts/project_status.py`). It reads the workflow
-  event (the head a `workflow_run` names) and the GraphQL answers for the
-  pull request's state, the project's Status field and the item it writes.
+  event (the head a `workflow_run` names, the milestone a `milestone` event
+  closes) and the GraphQL answers for the pull request's state, the
+  project's Status field, a milestone's pages of items and the items it
+  writes or archives.
   Branch names and logins in the event are chosen by contributors. It
   shares the CLA checker's JSON readers and the maintainer review check's
   event reader and pull request lookup.
@@ -1724,8 +1726,9 @@ for a copy restored from the workflow's cache as for a download.
   - Oracle: an independent field-by-field reading of each document, which
     refuses unknown pull request states, non-boolean flags, node ids
     outside GitHub's id characters, a Status field that isn't single
-    select, and two options with one name, and tells a GraphQL error
-    response apart from a malformed one.
+    select, two options with one name, and malformed page cursors; keeps
+    only items on the one project; and tells a GraphQL error response apart
+    from a malformed one.
 
 ### Coverage gate (Python)
 

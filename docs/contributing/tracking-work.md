@@ -11,8 +11,10 @@ of truth; the board only arranges them.
 
 The [Bookclerk project](https://github.com/orgs/Bookclerk/projects/1) is
 one organization project for the `Bookclerk/bookclerk` repository. New
-issues and pull requests are added to it automatically, and closed items
-are archived two weeks after they last changed.
+issues and pull requests are added to it automatically. Finished work stays
+on the project until its release ships: closing a milestone archives that
+milestone's closed issues and merged or closed pull requests (see
+[Archiving a release](#archiving-a-release)).
 
 The board adds one field of its own, **Status**. Every other column comes
 from the issue or pull request itself, so it reads the same on the board
@@ -81,6 +83,26 @@ Closed and merged pull requests are left to the built-in workflows.
 The workflow writes the project with the automation App's token, which
 needs the organization permission **Projects: read and write** (see
 [Repository automation](automation.md#automation-app)).
+
+## Archiving a release
+
+The project keeps finished items so the history of the work stays visible;
+the **Board** view hides closed items. When a release ships, close its
+milestone:
+
+1. Open the milestone under **Issues → Milestones** in the repository.
+2. Select **Close**.
+
+`project-status.yml` then archives the project items of the milestone's
+closed issues and closed or merged pull requests. Open items in it stay on
+the board. Archived items are not deleted: find them in the project's
+**Archived items** list and restore them from there.
+
+Items with no milestone are never archived automatically.
+
+> [!NOTE]
+> The project's built-in **Auto-archive items** workflow stays off; its
+> filter can't match milestones, so it would archive by age instead.
 
 ## Views
 

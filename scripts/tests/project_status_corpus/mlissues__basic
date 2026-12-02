@@ -1,0 +1,1 @@
+{"data": {"repository": {"milestone": {"issues": {"pageInfo": {"hasNextPage": false, "endCursor": "Y3Vyc29yOjUw"}, "nodes": [{"projectItems": {"nodes": [{"id": "PVTI_1", "project": {"id": "PVT_1"}}]}}, {"projectItems": {"nodes": [{"id": "PVTI_2", "project": {"id": "PVT_other"}}]}}, {"projectItems": {"nodes": []}}]}}}}}

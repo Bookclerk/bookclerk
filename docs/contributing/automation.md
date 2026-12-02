@@ -168,7 +168,7 @@ GitHub App as [Dependabot auto-merge](#dependabot-auto-merge), not
 | `cla.yml` | Signature commits on the `cla-signatures` branch, the only writer its ruleset allows; the check's pull request comment and `Bookclerk CLA` check run ([CLA check](licensing.md#the-cla-check)) |
 | `maintainer-review.yml` | The `Maintainer review` check run and the `touches-ci-or-build` label ([maintainer review](#maintainer-review)) |
 | `signed-commits.yml` | The `Signed commits` check run and the pull request comment on how to sign ([signed commits](#signed-commits)) |
-| `project-status.yml` | A pull request's Status on the organization project ([tracking work](tracking-work.md#how-pull-requests-get-their-status)) |
+| `project-status.yml` | A pull request's Status on the organization project, and archived items when a milestone closes ([tracking work](tracking-work.md#how-pull-requests-get-their-status)) |
 | `visual-baselines.yml` | Pending sets and `approved/*` tags on the `bookclerk-visual-baselines` repository; the review comment and the approved lock on a pull request's branch, for CI runs and for visual rechecks of main; reads `visual-reviewers` membership ([visual baselines](ui/visual-testing.md#baselines)) |
 
 The probes share `.github/actions/api-drift-report`:
@@ -216,7 +216,7 @@ signed and attributed to the App.
    - **Metadata: read** (always granted).
    - **Projects: read and write**, as an organization permission, for
      `project-status.yml`, which adds pull requests to the organization
-     project and sets their Status.
+     project, sets their Status and archives a closed milestone's items.
    - **Variables: read and write**, as an organization or repository
      permission, or both. `diagnostics-collector-deploy.yml` stores the
      workers.dev collector URL when `DOMAIN` is unset, organization first
