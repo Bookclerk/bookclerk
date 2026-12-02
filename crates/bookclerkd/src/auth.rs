@@ -6217,6 +6217,38 @@ pub(crate) mod tests {
             caller_portal_identity(&state, &operator).await,
             Ok(None)
         ));
+
+        // An operator-session cookie the library cannot check: the token
+        // beside it is still the operator, the cookie alone is refused.
+        {
+            use sea_orm::ConnectionTrait;
+            library
+                .db()
+                .execute_unprepared("DROP TABLE operator_sessions")
+                .await
+                .unwrap();
+        }
+        let session_cookie = HeaderValue::from_str(&format!("{SESSION_COOKIE}=unknown")).unwrap();
+        let mut token_and_cookie = operator.clone();
+        token_and_cookie.insert(header::COOKIE, session_cookie.clone());
+        assert!(matches!(
+            caller_portal_identity(&state, &token_and_cookie).await,
+            Ok(None)
+        ));
+        let mut cookie_only = HeaderMap::new();
+        cookie_only.insert(header::COOKIE, session_cookie);
+        let refusal = caller_portal_identity(&state, &cookie_only)
+            .await
+            .map(|_| ())
+            .expect_err("an unchecked operator session is refused");
+        assert_eq!(refusal, CallerRefusal::SessionCheckUnavailable);
+
+        // Handlers with plain-text errors answer both kinds of refusal.
+        let unavailable = TextRefusal::from(refusal).into_response();
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(unavailable.headers().contains_key(header::RETRY_AFTER));
+        let text = TextRefusal::from((StatusCode::BAD_REQUEST, String::from("no"))).into_response();
+        assert_eq!(text.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
