@@ -120,6 +120,7 @@ pub mod plugin_cron_cursors;
 pub mod plugin_deployment_observations;
 pub mod plugin_deployments;
 pub mod plugin_installs;
+pub mod plugin_instance_defaults;
 pub mod plugin_instances;
 pub mod plugin_kv;
 pub mod plugin_placements;
