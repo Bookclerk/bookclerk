@@ -175,7 +175,7 @@ one `database request` event when it ends on the target `sql_trace`, with:
 | --- | --- |
 | `statements`, `parameters` | How many statements and bound values the request carried |
 | `rows`, `rows_affected`, `bytes` | How many rows came back or were written, and the size of the values returned |
-| `elapsed_us` | Microseconds from sending the request to its reply |
+| `elapsed_us` | Microseconds from sending the request to its reply, or to the moment the caller stopped waiting |
 | `in_transaction` | Whether the request ran inside an open transaction |
 | `outcome` | `ok` when a reply came back, `failed` when the request failed, `abandoned` when the caller stopped waiting first (a deadline, a cancelled job) |
 | `sql` | The shapes of the request's statements, up to 400 characters |
