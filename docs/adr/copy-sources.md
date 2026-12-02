@@ -114,7 +114,7 @@ the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
   `unsupported` and the branch uploads instead.
 - Format requests between a branch and its library come down to the
   source: the branch offers the best one it has, its packaged primary
-  copy when packaging kept the store's audio, else the store's audio as
+  copy when it is an M4B remuxed from the store's audio, else the store's audio as
   delivered (tags fixed up) with the packaged copy's companion files, and
   the library's acquire makes every destination's format and copy from
   it. That acquire never encodes audio again when it is already the

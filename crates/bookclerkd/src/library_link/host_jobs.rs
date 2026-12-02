@@ -981,13 +981,21 @@ async fn acquire_into(
     if let Some(store_audio) = &store_audio {
         let dir = destination_outbox(outbox, source_outbox_index(&title.destinations));
         tokio::fs::create_dir_all(&dir).await?;
-        items.push(bookclerk_acquire::AcquireDestination {
-            id: store_audio.id.clone(),
-            backend: Box::new(bookclerk_storage::LocalFsBackend::new(dir)?.keeping_host_keys()),
-            options: store_audio.options.clone(),
-            filter: bookclerk_config::DestinationFilter::default(),
-        });
+        route_store_audio(
+            &mut items,
+            bookclerk_acquire::AcquireDestination {
+                id: store_audio.id.clone(),
+                backend: Box::new(bookclerk_storage::LocalFsBackend::new(dir)?.keeping_host_keys()),
+                options: store_audio.options.clone(),
+                filter: bookclerk_config::DestinationFilter::default(),
+            },
+        );
     }
+    // The primary's options as the pipeline packages them, with the
+    // store-audio copy added to its copies when there is one.
+    let packaging = items
+        .first()
+        .map_or_else(|| primary.options.clone(), |item| item.options.clone());
     // The pipeline packages once and writes each destination under the
     // keys its own options give, exactly as a local acquire does.
     let destinations = bookclerk_acquire::AcquireDestinations {
@@ -997,7 +1005,7 @@ async fn acquire_into(
     };
     // The owner names keys from the same request; the scratch dir does not
     // enter a key.
-    let mut request = acquire_request(cfg, book.into(), &primary.options);
+    let mut request = acquire_request(cfg, book.into(), &packaging);
     request.cache_dir = cache_dir.to_path_buf();
     request.call_number.clone_from(&title.call_number);
     request
@@ -1088,14 +1096,51 @@ pub(super) fn source_destination(destinations: &[HostDestination]) -> Option<Hos
     })
 }
 
+/// Adds `store_audio` (from [`source_destination`]) to a title's acquire
+/// destinations `items`, whose first is the primary, so the pipeline
+/// writes the store's audio there and nowhere else.
+///
+/// The pipeline makes the copies the primary's options list and gives each
+/// to the destinations whose filters take it, so the primary lists the
+/// `original` copy as one more copy, `store_audio` takes only that copy,
+/// and the title's own destinations refuse it unless the primary asked
+/// for an `original` copy itself.
+fn route_store_audio(
+    items: &mut Vec<bookclerk_acquire::AcquireDestination>,
+    mut store_audio: bookclerk_acquire::AcquireDestination,
+) {
+    let Some(original) = store_audio.options.copies_to_make().into_iter().next() else {
+        return;
+    };
+    let rule = |effect| bookclerk_config::FilterRule {
+        field: bookclerk_config::FilterField::Format,
+        value: original.format.as_str().to_owned(),
+        effect,
+    };
+    if let Some(primary) = items.first_mut() {
+        if !primary.options.copies_to_make().contains(&original) {
+            primary.options.copies.push(original.clone());
+            for item in items.iter_mut() {
+                item.filter
+                    .rules
+                    .push(rule(bookclerk_config::FilterEffect::Exclude));
+            }
+        }
+    }
+    store_audio.filter = bookclerk_config::DestinationFilter {
+        rules: vec![rule(bookclerk_config::FilterEffect::Include)],
+    };
+    items.push(store_audio);
+}
+
 /// The copy of edition `edition_id` an offer carries, read from
 /// `scratch` (`docs/adr/copy-sources.md`).
 ///
 /// The library makes every destination's files from the one copy it is
 /// offered, so the offer carries the best source the branch has: the
 /// primary destination's packaged copy (at `primary_key`) when packaging
-/// kept the store's audio ([`keeps_audio`]: an M4B remuxed from the
-/// store's AAC), else the store's audio as delivered (`source`, recorded on
+/// kept the store's audio ([`remuxes`] and [`keeps_audio`]: an M4B
+/// remuxed from the store's AAC), else the store's audio as delivered (`source`, recorded on
 /// the store-audio destination) with the packaged copy's cover, PDF and
 /// sidecars beside it, so an M4B encoded from a store's MP3 is never
 /// encoded again. Empty when the primary's copy is not recorded.
@@ -1141,7 +1186,7 @@ pub(super) async fn offered_source(
     else {
         return Ok(packaged);
     };
-    if keeps_audio(&packaged_audio.file, &delivered_audio.file) {
+    if remuxes(&primary.options) && keeps_audio(&packaged_audio.file, &delivered_audio.file) {
         return Ok(packaged);
     }
     let companions = packaged.iter().filter(|file| {
@@ -1159,6 +1204,26 @@ pub(super) async fn offered_source(
         .collect();
     offered.extend(companions.cloned());
     Ok(offered)
+}
+
+/// True when the primary's main copy at `options` can keep the store's
+/// audio as it is: an M4B, remuxed from a store's AAC without a
+/// sample-rate ceiling. An MP3 or Opus copy may be mixed down or resampled
+/// at the store's bitrate, which a probe does not tell apart, so the
+/// store's audio is offered for those, losing nothing when packaging kept
+/// it ([`offered_source`]).
+fn remuxes(options: &bookclerk_source::DownloadOptions) -> bool {
+    let Some(main) = options.copies_to_make().into_iter().next() else {
+        return false;
+    };
+    let remux_format = match main.format {
+        bookclerk_config::CopyFormat::M4b => true,
+        bookclerk_config::CopyFormat::Mp3
+        | bookclerk_config::CopyFormat::Mp3Chapters
+        | bookclerk_config::CopyFormat::Original
+        | bookclerk_config::CopyFormat::Opus => false,
+    };
+    remux_format && options.max_sample_rate.is_none()
 }
 
 /// How far under the store audio's bitrate packaged audio may run and
@@ -2822,6 +2887,81 @@ mod tests {
             &audio("audio/mp4", Some((Some(32), false))),
             &audio("audio/mp4", Some((Some(64), false))),
         ));
+    }
+
+    #[test]
+    fn only_the_store_audio_destination_receives_the_original_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let item = |id: &str, options: bookclerk_source::DownloadOptions| {
+            bookclerk_acquire::AcquireDestination {
+                id: DestinationId::new(id).unwrap(),
+                backend: Box::new(
+                    bookclerk_storage::LocalFsBackend::new(tmp.path().join(id)).unwrap(),
+                ),
+                options,
+                filter: bookclerk_config::DestinationFilter::default(),
+            }
+        };
+        let title = [
+            HostDestination {
+                id: DestinationId::new("local").unwrap(),
+                options: bookclerk_source::DownloadOptions::default(),
+            },
+            HostDestination {
+                id: DestinationId::new("s3").unwrap(),
+                options: bookclerk_source::DownloadOptions::default(),
+            },
+        ];
+        let source = source_destination(&title).unwrap();
+        let mut items: Vec<_> = title
+            .iter()
+            .map(|dest| item(dest.id.as_str(), dest.options.clone()))
+            .collect();
+        route_store_audio(&mut items, item(source.id.as_str(), source.options.clone()));
+        let destinations = bookclerk_acquire::AcquireDestinations {
+            items,
+            primary: title[0].id.clone(),
+            multi_destination: bookclerk_config::MultiDestinationMode::default(),
+        };
+        let plan: Vec<_> = destinations
+            .copy_plan()
+            .into_iter()
+            .map(|(copy, targets)| {
+                let ids: Vec<String> = targets
+                    .items
+                    .iter()
+                    .map(|dest| dest.id.as_str().to_owned())
+                    .collect();
+                (copy.format, ids)
+            })
+            .collect();
+        assert_eq!(
+            plan,
+            [
+                (
+                    bookclerk_config::CopyFormat::M4b,
+                    vec!["local".to_owned(), "s3".to_owned()]
+                ),
+                (
+                    bookclerk_config::CopyFormat::Original,
+                    vec!["offer_source".to_owned()]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_remuxed_m4b_can_keep_the_store_audio() {
+        let mut options = bookclerk_source::DownloadOptions::default();
+        assert!(remuxes(&options));
+        options.max_sample_rate = Some(22_050);
+        assert!(!remuxes(&options));
+        options.max_sample_rate = None;
+        options.format = bookclerk_config::OutputFormat::SingleMp3;
+        assert!(
+            !remuxes(&options),
+            "an MP3 may be mixed down at the store's rate"
+        );
     }
 
     #[test]

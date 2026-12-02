@@ -859,12 +859,14 @@ library.
 
 Which copy an offer carries:
 
-- **The primary destination's packaged copy**, when packaging kept the
-  store's audio (an M4B remuxed from the store's AAC, say).
+- **The primary destination's packaged copy**, when it's an M4B remuxed
+  from the store's audio: the same media type at the store's bitrate,
+  with no sample-rate ceiling.
 - **The store's audio as delivered**, with its tags fixed up and the
-  packaged copy's cover, PDF and sidecars beside it, when packaging
-  encoded the audio again (an M4B made from a store's MP3). The host
-  keeps this copy beside the destinations' own while it acquires.
+  packaged copy's cover, PDF and sidecars beside it, in every other case:
+  an M4B made from a store's MP3, and any MP3 or Opus copy, which may be
+  mixed down or resampled at the store's bitrate. The host writes this
+  copy into an outbox of its own while it acquires.
 
 The library makes every other format and copy from the offered one. Its
 acquire never encodes audio again when it's already the copy's encoding
