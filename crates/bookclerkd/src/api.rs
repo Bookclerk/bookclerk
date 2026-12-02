@@ -5089,7 +5089,7 @@ async fn reload_config(
     request_body(content = DatabaseMigrateRequest, example = json!({"to": "postgres", "dry_run": true})),
     responses(
         (status = 200, description = "The preview counted source rows and resolved the destination adapter id. It did not open or validate the destination database.", body = ActionResponse, example = json!({"ok": true, "message": "Counted 1284 source rows in `sqlite`. The preview did not open or validate the destination database for `postgres`.", "job_id": ""})),
-        (status = 400, description = "The preview did not count the source. `error` is `invalid_adapter` (fix `from` or `to`), `source_missing` (the source database does not exist), or `source_unreadable` (it exists but cannot be opened read-only); `message` says what to change.", body = crate::http_error::ErrorJson, example = json!({"error": "source_missing", "message": "The `sqlite` source database does not exist. Check the source path or connection settings; the preview never creates a source."})),
+        (status = 400, description = "The preview did not count the source. `error` is `invalid_adapter` (fix `from` or `to`), `source_missing` (the source database does not exist), or `source_unreadable` (it exists but cannot be opened read-only); `message` says what to change.", body = crate::http_error::ErrorJson, example = json!({"error": "source_missing", "message": "The `sqlite` source database does not exist. Check the source path or connection settings; the preview never creates a source.", "status": 400})),
         (status = 409, description = "The adapters cannot exclude every writer through cutover.", body = crate::http_error::ErrorDetail, example = json!({"error": "migration_requires_exclusivity", "detail": bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY})),
     ),
 )]
@@ -5164,6 +5164,7 @@ fn migration_preview_error(err: &bookclerk_plugin_host::MigrationPreviewError) -
         Json(serde_json::json!({
             "error": err.code(),
             "message": err.public_message(),
+            "status": status.as_u16(),
         })),
     )
         .into_response()

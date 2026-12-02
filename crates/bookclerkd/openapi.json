@@ -14812,7 +14812,8 @@
                 },
                 "example": {
                   "error": "source_missing",
-                  "message": "The `sqlite` source database does not exist. Check the source path or connection settings; the preview never creates a source."
+                  "message": "The `sqlite` source database does not exist. Check the source path or connection settings; the preview never creates a source.",
+                  "status": 400
                 }
               },
               "text/plain": {
