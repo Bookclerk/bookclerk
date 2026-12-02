@@ -88,7 +88,7 @@ pub struct TasteInputFence {
     /// Evidence people give.
     pub evidence: i64,
     /// What the taste reads of the held works. Zero or more: the `*held`
-    /// counter ([`TasteInputKey::Held`]), read while the taste rows have a
+    /// counter (`TasteInputKey::Held`), read while the taste rows have a
     /// finished build. Below zero: the `library` live topic (holdings,
     /// editions and scans) as `-(revision + 1)`, read while they have
     /// none and the titles come from the library's model, so the two
