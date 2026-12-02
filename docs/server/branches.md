@@ -860,20 +860,14 @@ host never names a file on the library.
 
 Which copies an offer carries:
 
-- **The primary destination's copy.** When the primary keeps an M4B
-  copy, that copy is offered, even if the primary's main format is MP3:
-  it keeps the store's audio and the chapters the acquire fixed up, so
-  the library can make any other format from it. Otherwise the primary's
-  main copy is offered. The file as delivered isn't preferred, since it
-  is never fixed up and may not embed the store's chapters.
-- **A destination's own copy.** A destination gets its own copy in the
-  offer when the primary's offered copy isn't an M4B and the destination
-  keeps anything other than exactly that copy, or when it keeps a cover,
-  companion PDF or `.metadata.json` the primary doesn't. Its own copy is
-  its M4B copy where it keeps one, else its main copy.
-- **The companion PDF.** A copy other than a destination's main one is
-  stored without the PDF, which stays beside the main audio, so the offer
-  lists the main copy's PDF with it when the destination keeps one.
+- **The primary destination's copy.** The primary's main copy is
+  offered. It fills every destination that keeps exactly that copy.
+- **A destination's own copy.** Any other destination gets its own main
+  copy in the offer, since no packaged copy is a faithful source for
+  another format (an M4B made from an MP3 download is already transcoded,
+  and the file as delivered is never fixed up). So does a destination
+  that keeps a cover, companion PDF or `.metadata.json` the primary
+  doesn't.
 
 1. **Offer.** The host sends `copy.offer` over the node socket with the
    title's holding id from the plan and every file of each copy: its name
@@ -889,7 +883,8 @@ Which copies an offer carries:
    them), a nested chapter tree a destination keeps (it comes from the
    store's chapter provider, not the copy), or a flat chapter list or CUE
    sheet a destination keeps when any destination doesn't fix up tags
-   (an offered copy may not embed its chapters). The library answers
+   (an offered copy may not embed its chapters), or a second copy a
+   destination keeps (the library would make it from the one offered). The library answers
    `upload.granted`, as for an upload. A title whose edition the library
    already holds is answered `edition_acquired`, and the host counts it as
    acquired. A copy larger in total than the library's

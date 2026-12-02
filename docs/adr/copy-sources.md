@@ -113,14 +113,13 @@ the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
   `taking` until it ends. A library that predates offers answers
   `unsupported` and the branch uploads instead.
 - Format requests between a branch and its library are part of the offer:
-  the branch offers the primary destination's M4B copy where it has one
-  (the store's audio with the chapters the acquire fixed up), and adds a
-  destination's own copy (its M4B where it keeps one) when the primary's
-  copy is not an M4B and the destination keeps another, or when the
-  destination keeps a cover, PDF or catalog record the primary doesn't.
-  The library takes each destination's copy into that destination only.
-  A destination keeping two copies and no M4B has the second made from
-  its first.
+  the branch offers the primary destination's main copy, and adds each
+  other destination's own main copy when it keeps a different copy, or
+  when it keeps a cover, PDF or catalog record the primary doesn't. No
+  packaged copy stands in for another format, since an M4B of an MP3
+  download is already transcoded and the file as delivered is never fixed
+  up. The library takes each destination's copy into that destination
+  only. A title for a destination keeping more than one copy is uploaded.
 - `upload.grant` and its key checks are removed in a later change; until
   then a branch still writes every destination's copy into its outbox, so
   it can fall back.

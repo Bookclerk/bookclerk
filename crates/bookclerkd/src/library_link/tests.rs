@@ -2412,9 +2412,9 @@ mod results_and_uploads {
     }
 
     /// An offer reads each copy its plan names from the scratch library:
-    /// the primary's main copy by the title's key, another copy of the
-    /// primary or a destination's own copy by its recorded format, and
-    /// nothing at all when a copy the plan names is not recorded.
+    /// the primary's main copy by the title's key, a destination's own copy
+    /// by its recorded format, and nothing at all when a copy the plan
+    /// names is not recorded.
     #[tokio::test]
     async fn an_offer_reads_each_planned_copy_from_the_recorded_files() {
         use super::super::host_jobs::offered_copies;
@@ -2499,66 +2499,6 @@ mod results_and_uploads {
             own[0].files[0].file.role,
             bookclerk_node_proto::CopyRole::Audio
         );
-        // A primary that also keeps an M4B copy offers that one, read by
-        // its format, and the phone needs no copy of its own.
-        let original_key = "Author/Title t1/m4b/Title t1.m4b";
-        world
-            .owner
-            .record_edition_copy_file(
-                "local",
-                original_key,
-                &owner,
-                bookclerk_library::FileRole::Audio,
-                Some(&m4b_copy),
-            )
-            .await
-            .unwrap();
-        let mut both = mp3;
-        both.options.copies = vec![m4b_copy.clone()];
-        let destinations = vec![named("local", both), destinations[1].clone()];
-        let (copy, own) = offered_copies(&world.owner, edition, &destinations, mp3_key)
-            .await
-            .unwrap();
-        assert_eq!(
-            copy.iter()
-                .map(|file| file.key.as_str())
-                .collect::<Vec<_>>(),
-            [original_key]
-        );
-        assert!(own.is_empty());
-        // The companion PDF stays beside the main audio, so a destination
-        // keeping one has it listed with the other copy, named in its folder.
-        let pdf_key = "Author/Title t1/Title t1.pdf";
-        world
-            .owner
-            .record_edition_file("local", pdf_key, &owner, bookclerk_library::FileRole::Pdf)
-            .await
-            .unwrap();
-        let mut with_pdf = destinations.clone();
-        with_pdf[0].options.download_pdf = true;
-        let (copy, _) = offered_copies(&world.owner, edition, &with_pdf, mp3_key)
-            .await
-            .unwrap();
-        let listed: Vec<_> = copy
-            .iter()
-            .map(|file| (file.key.as_str(), file.file.name.as_str(), file.file.role))
-            .collect();
-        assert_eq!(
-            listed,
-            [
-                (
-                    original_key,
-                    "Title t1.m4b",
-                    bookclerk_node_proto::CopyRole::Audio
-                ),
-                (pdf_key, "Title t1.pdf", bookclerk_node_proto::CopyRole::Pdf),
-            ]
-        );
-        // Without the PDF option the copy is listed alone.
-        let (copy, _) = offered_copies(&world.owner, edition, &destinations, mp3_key)
-            .await
-            .unwrap();
-        assert_eq!(copy.len(), 1);
         assert!(offered_copies(&world.owner, edition, &[], mp3_key)
             .await
             .unwrap()
@@ -2569,7 +2509,8 @@ mod results_and_uploads {
     /// A title whose destinations keep clips and bookmarks, the nested
     /// chapter tree, or a chapter sidecar a copy without fixed-up tags may
     /// not embed, is uploaded, not offered: the offer would not carry them
-    /// faithfully. Other copies and files travel in the offer.
+    /// faithfully, and so is one a destination keeping two copies would get
+    /// one of from the other. Other files travel in the offer.
     #[test]
     fn an_offer_that_would_leave_files_out_is_not_made() {
         use super::super::host_jobs::offer_falls_short;
@@ -2586,15 +2527,12 @@ mod results_and_uploads {
             host_destination(true, false)
         ])
         .is_some());
-        // A second copy, or a cover only a secondary destination keeps,
-        // travels as that destination's own copy.
+        // A destination keeping a second copy would have it made from the
+        // one offered rather than the store's audio.
         let mut two_copies = host_destination(false, false);
         two_copies.options.copies = vec![original_copy()];
-        assert_eq!(offer_falls_short(&[two_copies.clone()]), None);
-        assert_eq!(
-            offer_falls_short(&[host_destination(false, false), two_copies]),
-            None
-        );
+        assert!(offer_falls_short(&[two_copies.clone()]).is_some());
+        assert!(offer_falls_short(&[host_destination(false, false), two_copies]).is_some());
         let bare = bare_destination();
         // The flat chapter list comes from the copy's own chapters; the
         // nested tree needs the store's provider, so it is uploaded.
@@ -2658,10 +2596,9 @@ mod results_and_uploads {
         }
     }
 
-    /// An offer carries the primary's copy in the store's own quality where
-    /// it has one, which fills any destination; an encoded copy fills only
-    /// a destination that keeps exactly it, and every other destination,
-    /// or one keeping a file the primary does not, gets its own copy.
+    /// An offer carries the primary's main copy, which fills only a
+    /// destination keeping exactly that copy; every other destination, or
+    /// one keeping a file the primary does not, gets its own main copy.
     #[test]
     fn an_offer_carries_each_destination_the_copy_it_needs() {
         use super::super::host_jobs::{offer_plan, OfferPlan};
@@ -2672,12 +2609,13 @@ mod results_and_uploads {
         mp3.options.format = bookclerk_config::OutputFormat::SingleMp3;
         let mp3_copy = mp3.options.copies_to_make()[0].clone();
         assert!(!mp3_copy.quality.is_original());
-        // An M4B primary fills an MP3 destination.
+        // An M4B primary does not fill an MP3 destination: an M4B of an MP3
+        // download is already transcoded.
         assert_eq!(
             offer_plan(&[m4b.clone(), mp3.clone()]),
             Some(OfferPlan {
                 main: m4b_copy.clone(),
-                own: Vec::new()
+                own: vec![(1, mp3_copy.clone())]
             })
         );
         // An MP3 primary fills only an identical MP3 destination; an M4B one
@@ -2689,28 +2627,7 @@ mod results_and_uploads {
                 own: vec![(2, m4b_copy.clone())]
             })
         );
-        // An MP3 primary that also keeps an M4B copy offers that one, which
-        // fills the rest.
-        let mut mp3_and_m4b = mp3.clone();
-        mp3_and_m4b.options.copies = vec![m4b_copy.clone()];
-        assert_eq!(
-            offer_plan(&[mp3_and_m4b, m4b.clone()]),
-            Some(OfferPlan {
-                main: m4b_copy.clone(),
-                own: Vec::new()
-            })
-        );
-        // The file as delivered is never fixed up, so it is not preferred
-        // and fills only a destination that keeps exactly it.
-        let mut mp3_and_original = mp3.clone();
-        mp3_and_original.options.copies = vec![original_copy()];
-        assert_eq!(
-            offer_plan(&[mp3_and_original, m4b.clone()]),
-            Some(OfferPlan {
-                main: mp3_copy.clone(),
-                own: vec![(1, m4b_copy.clone())]
-            })
-        );
+        // The file as delivered fills only a destination that keeps it.
         let mut original = m4b.clone();
         original.options.format = bookclerk_config::OutputFormat::None;
         assert_eq!(
