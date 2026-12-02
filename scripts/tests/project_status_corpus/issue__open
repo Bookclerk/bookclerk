@@ -1,1 +1,1 @@
-{"number": 4, "state": "open", "labels": [{"id": 1, "name": "bug"}, {"id": 2, "name": "priority:high"}]}
+{"number": 4, "state": "open", "labels": [{"id": 1, "name": "bug"}, {"id": 2, "name": "priority:high"}], "assignees": [], "milestone": null}

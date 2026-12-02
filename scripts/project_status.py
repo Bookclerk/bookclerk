@@ -19,8 +19,17 @@ for a person (``issues`` opened, reopened, labeled or unlabeled):
 makes it at least Medium, and a ``priority:high``, ``priority:medium`` or
 ``priority:low`` label sets that level. The highest level any label implies
 wins; an issue none of them covers keeps its Priority, and stays in Triage
-while it has none. This part uses the workflow's own token (issues write)
-and the REST issue field values API, not the App.
+while it has none.
+
+And it fills in an issue's **Start date** issue field with the day work on it
+starts, when it has none yet: the first time it has an assignee, or the
+first time an open pull request names it as an issue it closes. It fills in
+the **Target date** issue field with the due date of the issue's milestone,
+when the milestone has one and the issue has no Target date yet. A date
+already there is never changed.
+
+The issue field writes use the workflow's own token (issues write) and the
+REST issue field values API, not the App.
 
 It also archives a release's finished work: when a milestone is closed, every
 closed issue and closed or merged pull request in it is archived on the
@@ -49,13 +58,15 @@ pull requests and write organization projects, ``PROJECT_OWNER``, the
 organization that owns the project, and ``PROJECT_NUMBER``, its number. It
 exits 0 when every pull request on the head has its status, every finished
 item of a closed milestone is archived, or the issue has the Priority its
-labels imply, and 1 otherwise. For ``issues`` events it needs
-``PRIORITY_FIELD_ID``, the Priority issue field's numeric id, instead of the
-App token and project.
+labels imply, and 1 otherwise. ``PRIORITY_FIELD_ID`` and ``START_FIELD_ID``
+and ``TARGET_FIELD_ID`` are the Priority, Start date and Target date issue
+fields' numeric ids; ``issues`` events need all three, pull request runs
+the Start date one.
 """
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import sys
@@ -90,6 +101,12 @@ MAX_LABELS = 100
 
 #: The most field values an issue's field value list may hold.
 MAX_FIELD_VALUES = 100
+
+#: The most closing issues read for one pull request.
+MAX_CLOSING_ISSUES = 20
+
+#: A date issue field's value.
+ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 
 #: The longest label name GitHub allows.
 MAX_LABEL_CHARS = 50
@@ -131,6 +148,16 @@ query($org: String!, $number: Int!) {
         __typename
         ... on ProjectV2SingleSelectField { id options { id name } }
       }
+    }
+  }
+}
+"""
+
+CLOSING_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      closingIssuesReferences(first: 20) { nodes { number repository { nameWithOwner } } }
     }
   }
 }
@@ -260,6 +287,22 @@ class IssueSnapshot:
     state: IssueState
     #: Its label names.
     labels: frozenset[str]
+    #: Whether anyone is assigned to it.
+    assigned: bool
+    #: Its milestone's due date (``YYYY-MM-DD``), or ``None`` without one.
+    due: str | None
+
+
+@dataclass(frozen=True)
+class IssueFields:
+    """The numeric ids of the organization issue fields this sets."""
+
+    #: The Priority single-select field.
+    priority: int
+    #: The Start date field.
+    start: int
+    #: The Target date field.
+    target: int
 
 
 class PullState(Enum):
@@ -415,7 +458,36 @@ def parse_issue(raw: bytes) -> IssueSnapshot:
         if not 1 <= len(name) <= MAX_LABEL_CHARS or not name.isprintable():
             raise ClaInputError("label name is malformed")
         labels.add(name)
-    return IssueSnapshot(state=state, labels=frozenset(labels))
+    assignees = issue.get("assignees")
+    if not isinstance(assignees, list):
+        raise ClaInputError("issue assignees is not a list")
+    due: str | None = None
+    milestone = issue.get("milestone")
+    if milestone is not None:
+        due_on = _object(milestone, "issue milestone").get("due_on")
+        if due_on is not None:
+            text = _string(due_on, "milestone due date")
+            if len(text) > 40 or ISO_DATE.fullmatch(text[:10]) is None or text[10:11] != "T":
+                raise ClaInputError("milestone due date is not an ISO 8601 time")
+            due = text[:10]
+    return IssueSnapshot(state=state, labels=frozenset(labels), assigned=bool(assignees), due=due)
+
+
+def _field_entry(raw: bytes, field_id: int) -> dict[str, object] | None:
+    """Returns field ``field_id``'s entry in an issue's field values, or ``None``.
+
+    # Errors
+    ``ClaInputError`` when the list is too long or an entry is malformed.
+    """
+    entries = _load_json(raw)
+    if not isinstance(entries, list) or len(entries) > MAX_FIELD_VALUES:
+        raise ClaInputError("field values is not a list of values")
+    found: dict[str, object] | None = None
+    for entry in entries:
+        value = _object(entry, "field value")
+        if _id(value.get("issue_field_id"), "issue field id") == field_id:
+            found = value
+    return found
 
 
 def parse_field_value(raw: bytes, field_id: int) -> str | None:
@@ -430,23 +502,67 @@ def parse_field_value(raw: bytes, field_id: int) -> str | None:
     ``ClaInputError`` when the list is too long, the field is not a
     single-select field, or an entry is malformed.
     """
-    entries = _load_json(raw)
-    if not isinstance(entries, list) or len(entries) > MAX_FIELD_VALUES:
-        raise ClaInputError("field values is not a list of values")
-    for entry in entries:
-        value = _object(entry, "field value")
-        if _id(value.get("issue_field_id"), "issue field id") != field_id:
-            continue
-        if value.get("data_type") != "single_select":
-            raise ClaInputError("the Priority field is not a single-select field")
-        option = value.get("single_select_option")
-        if option is None:
-            return None
-        name = _string(_object(option, "selected option").get("name"), "selected option name")
-        if not 1 <= len(name) <= MAX_OPTION_CHARS or not name.isprintable():
-            raise ClaInputError("selected option name is malformed")
-        return name
-    return None
+    value = _field_entry(raw, field_id)
+    if value is None:
+        return None
+    if value.get("data_type") != "single_select":
+        raise ClaInputError("the Priority field is not a single-select field")
+    option = value.get("single_select_option")
+    if option is None:
+        return None
+    name = _string(_object(option, "selected option").get("name"), "selected option name")
+    if not 1 <= len(name) <= MAX_OPTION_CHARS or not name.isprintable():
+        raise ClaInputError("selected option name is malformed")
+    return name
+
+
+def parse_date_value(raw: bytes, field_id: int) -> str | None:
+    """Reads an issue's field values and returns date field ``field_id``'s value.
+
+    # Returns
+    The date as ``YYYY-MM-DD``, or ``None`` when the field has no value.
+
+    # Errors
+    ``ClaInputError`` when the list is too long, the field is not a date
+    field, or an entry is malformed.
+    """
+    value = _field_entry(raw, field_id)
+    if value is None:
+        return None
+    if value.get("data_type") != "date":
+        raise ClaInputError("the date field is not a date field")
+    date = value.get("value")
+    if date is None:
+        return None
+    text = _string(date, "date value")
+    if ISO_DATE.fullmatch(text) is None:
+        raise ClaInputError("date value is not YYYY-MM-DD")
+    return text
+
+
+def parse_closing_issues(raw: bytes, repository: str) -> list[int]:
+    """Reads the response to ``CLOSING_QUERY``.
+
+    # Returns
+    The numbers of the issues in ``repository`` the pull request closes;
+    issues in other repositories are left out.
+
+    # Errors
+    ``ApiError`` when GraphQL reports errors; ``ClaInputError`` when the
+    pull request is missing, the list is too long, or a field is malformed.
+    """
+    pull = _object(_object(_data(raw).get("repository"), "repository").get("pullRequest"), "pull request")
+    nodes = _object(pull.get("closingIssuesReferences"), "closing issues").get("nodes")
+    if not isinstance(nodes, list) or len(nodes) > MAX_CLOSING_ISSUES:
+        raise ClaInputError("closing issues is not a short list")
+    numbers: list[int] = []
+    for node in nodes:
+        issue = _object(node, "closing issue")
+        number = _id(issue.get("number"), "closing issue number")
+        repo = _object(issue.get("repository"), "closing issue repository")
+        if _string(repo.get("nameWithOwner"), "closing issue repository name").lower() == repository.lower():
+            numbers.append(number)
+    return numbers
 
 
 def parse_added_item(raw: bytes) -> str:
@@ -539,8 +655,8 @@ def parse_issue_event(raw: bytes) -> int | None:
     """Reads an ``issues`` event payload.
 
     # Returns
-    The issue's number when it was opened, reopened, labeled or unlabeled,
-    ``None`` for other actions.
+    The issue's number when it was opened, reopened, labeled, unlabeled,
+    assigned or milestoned, ``None`` for other actions.
 
     # Errors
     ``ClaInputError`` when the payload is malformed.
@@ -548,7 +664,7 @@ def parse_issue_event(raw: bytes) -> int | None:
     payload = _object(_load_json(raw), "event payload")
     action = _string(payload.get("action"), "issue action")
     number = _id(_object(payload.get("issue"), "issue").get("number"), "issue number")
-    return number if action in ("opened", "reopened", "labeled", "unlabeled") else None
+    return number if action in ("opened", "reopened", "labeled", "unlabeled", "assigned", "milestoned") else None
 
 
 def desired_priority(issue: IssueSnapshot) -> Priority | None:
@@ -634,6 +750,30 @@ class GitHub(ReviewGitHub):
         """Reads issue ``number``'s Priority option name, or ``None`` when unset."""
         return parse_field_value(self.call(f"issues/{number}/issue-field-values"), field_id)
 
+    def date(self, number: int, field_id: int) -> str | None:
+        """Reads issue ``number``'s date field ``field_id``, or ``None`` when unset."""
+        return parse_date_value(self.call(f"issues/{number}/issue-field-values"), field_id)
+
+    def set_date(self, number: int, field_id: int, date: str) -> None:
+        """Sets issue ``number``'s date field ``field_id`` to ``date`` (``YYYY-MM-DD``).
+
+        # Errors
+        ``ApiError`` when GitHub refuses the write; ``ClaInputError`` when
+        the response does not show the new value.
+        """
+        body = {"issue_field_values": [{"field_id": field_id, "value": date}]}
+        status, data = self.send("POST", f"{self.base}/issues/{number}/issue-field-values", body)
+        if status not in (200, 201):
+            raise ApiError(f"POST issue field values: HTTP {status}")
+        if parse_date_value(data, field_id) != date:
+            raise ClaInputError("the response does not show the new date")
+
+    def closing_issues(self, number: int) -> list[int]:
+        """Reads the numbers of this repository's issues pull request ``number`` closes."""
+        owner, name = self.repository.split("/", 1)
+        raw = self.query(CLOSING_QUERY, {"owner": owner, "name": name, "number": number})
+        return parse_closing_issues(raw, self.repository)
+
     def set_priority(self, number: int, field_id: int, priority: Priority) -> None:
         """Sets issue ``number``'s Priority to ``priority``.
 
@@ -699,11 +839,26 @@ def archive_milestone(api: GitHub, milestone: int, org: str, number: int) -> int
     return archived
 
 
-def triage_issue(api: GitHub, issue_number: int, field_id: int) -> Priority | None:
-    """Sets issue ``issue_number``'s Priority from its labels.
+def ensure_date(api: GitHub, issue_number: int, field_id: int, date: str) -> bool:
+    """Sets issue ``issue_number``'s date field ``field_id`` to ``date`` when it has none.
 
-    Writes only when the Priority differs, so a run never adds a no-op
-    entry to the issue's timeline.
+    # Returns
+    Whether it wrote the date.
+
+    # Errors
+    ``ApiError`` or ``ClaInputError`` when a read or write fails.
+    """
+    if api.date(issue_number, field_id) is not None:
+        return False
+    api.set_date(issue_number, field_id, date)
+    return True
+
+
+def triage_issue(api: GitHub, issue_number: int, fields: IssueFields, today: str) -> Priority | None:
+    """Sets issue ``issue_number``'s Priority from its labels, and its dates when they are known.
+
+    Writes only when a value differs, so a run never adds a no-op entry to
+    the issue's timeline.
 
     # Returns
     The Priority its labels imply, or ``None`` when it was left alone.
@@ -711,14 +866,19 @@ def triage_issue(api: GitHub, issue_number: int, field_id: int) -> Priority | No
     # Errors
     ``ApiError`` or ``ClaInputError`` when a read or write fails.
     """
-    priority = desired_priority(api.issue(issue_number))
-    if priority is not None and api.priority(issue_number, field_id) != priority.value:
-        api.set_priority(issue_number, field_id, priority)
+    issue = api.issue(issue_number)
+    priority = desired_priority(issue)
+    if priority is not None and api.priority(issue_number, fields.priority) != priority.value:
+        api.set_priority(issue_number, fields.priority, priority)
+    if issue.state is IssueState.OPEN and issue.assigned:
+        ensure_date(api, issue_number, fields.start, today)
+    if issue.state is IssueState.OPEN and issue.due is not None:
+        ensure_date(api, issue_number, fields.target, issue.due)
     return priority
 
 
-def run(api: GitHub, head: RunHead, org: str, number: int) -> list[tuple[int, Status | None]]:
-    """Sets the status of every open pull request on ``head``.
+def run(api: GitHub, head: RunHead, org: str, number: int, start_field: int, today: str) -> list[tuple[int, Status | None]]:
+    """Sets the status of every open pull request on ``head`` and starts the issues it closes.
 
     # Returns
     Each pull request number with the status it was given, or ``None`` when
@@ -735,6 +895,8 @@ def run(api: GitHub, head: RunHead, org: str, number: int) -> list[tuple[int, St
         if status is not None:
             project = project or api.project(org, number)
             api.set_status(project, pull, status)
+            for issue in api.closing_issues(pull_number):
+                ensure_date(api, issue, start_field, today)
         results.append((pull_number, status))
     return results
 
@@ -753,13 +915,18 @@ def main(env: dict[str, str]) -> int:
         print("project_status: GITHUB_REPOSITORY is not owner/name", file=sys.stderr)
         return 1
     event_name = env.get("GITHUB_EVENT_NAME", "")
-    field_id = 0
-    if event_name == "issues":
-        try:
-            field_id = _id(int(env.get("PRIORITY_FIELD_ID", "")), "Priority field id")
-        except (ValueError, ClaInputError):
-            print("project_status: PRIORITY_FIELD_ID is not a field id", file=sys.stderr)
-            return 1
+    needed = {"issues": ("PRIORITY_FIELD_ID", "START_FIELD_ID", "TARGET_FIELD_ID"), "milestone": ()}.get(event_name, ("START_FIELD_ID",))
+    try:
+        ids = {name: _id(int(env.get(name, "")), name) for name in needed}
+    except (ValueError, ClaInputError):
+        print(f"project_status: {' and '.join(needed)} must be issue field ids", file=sys.stderr)
+        return 1
+    fields = IssueFields(
+        priority=ids.get("PRIORITY_FIELD_ID", 0),
+        start=ids.get("START_FIELD_ID", 0),
+        target=ids.get("TARGET_FIELD_ID", 0),
+    )
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     org = env.get("PROJECT_OWNER", "")
     if ORG_LOGIN.fullmatch(org) is None:
         print("project_status: PROJECT_OWNER is not an organization login", file=sys.stderr)
@@ -794,10 +961,10 @@ def main(env: dict[str, str]) -> int:
             return 0
         if event_name == "issues":
             if issue is not None:
-                priority = triage_issue(api, issue, field_id)
+                priority = triage_issue(api, issue, fields, today)
                 print(f"issue #{issue}: {priority.value if priority else 'no Priority label, left alone'}")
             return 0
-        for pull_number, status in run(api, head, org, number):
+        for pull_number, status in run(api, head, org, number, fields.start, today):
             print(f"#{pull_number}: {status.value if status else 'closed, left to the built-in workflows'}")
     except (ApiError, ClaInputError, OSError) as err:
         print(f"project_status: {err}", file=sys.stderr)

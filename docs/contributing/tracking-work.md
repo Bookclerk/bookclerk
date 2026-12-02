@@ -116,11 +116,28 @@ configuration file at the repository root. Labels that other automation
 owns, such as `review-followup`, `diagnostics` and `fuzz-crash`, are left
 to that automation.
 
-The job runs with the workflow's own token (`issues: write`) and the REST
-issue field values API; it needs no App permission. `PRIORITY_FIELD_ID` in
-the workflow is the organization field's numeric id. Read it from
-`GET /repos/Bookclerk/bookclerk/issues/<number>/issue-field-values` on an
-issue that has a Priority (`issue_field_id`).
+## Dates
+
+The workflow also fills in the two date issue fields the **Roadmap** view
+draws, when they are empty:
+
+| Field | Set to | When |
+| --- | --- | --- |
+| Start date | The day it runs | An open issue is first assigned, or an open pull request names it as an issue it closes (`Closes #123`) |
+| Target date | The milestone's due date | An open issue is in a milestone that has a due date |
+
+A date already on the issue is never changed, so a date set by hand stays,
+and moving an issue to another milestone keeps its Target date. Clear the
+field to let the workflow fill it again.
+
+## How the issue fields are written
+
+`project-status.yml` writes Priority and the dates with the workflow's own
+token (`issues: write`) through the REST issue field values API; it needs no
+App permission for them. `PRIORITY_FIELD_ID`, `START_FIELD_ID` and
+`TARGET_FIELD_ID` in the workflow are the organization fields' numeric ids.
+Read one from `GET /repos/Bookclerk/bookclerk/issues/<number>/issue-field-values`
+on an issue that has that field set (`issue_field_id`).
 
 ## Archiving a release
 

@@ -1717,8 +1717,9 @@ for a copy restored from the workflow's cache as for a download.
   event (the head a `workflow_run` names, the milestone a `milestone` event
   closes, the issue an `issues` event names) and the GraphQL answers for
   the pull request's state, the project's Status field, a milestone's pages
-  of items and the items it writes or archives, plus the REST issue (state
-  and labels) and its issue field values.
+  of items, the issues a pull request closes and the items it writes or
+  archives, plus the REST issue (state, labels, assignees and milestone due
+  date) and its issue field values.
   Branch names and logins in the event are chosen by contributors. It
   shares the CLA checker's JSON readers and the maintainer review check's
   event reader and pull request lookup.
@@ -1730,8 +1731,9 @@ for a copy restored from the workflow's cache as for a download.
     select, two options with one name, and malformed page cursors; keeps
     only items on the one project; and tells a GraphQL error response apart
     from a malformed one. For issues it refuses pull requests, unknown
-    states, label names longer than GitHub allows, and a Priority value that
-    isn't single select.
+    states, label names longer than GitHub allows, a Priority value that
+    isn't single select, dates that aren't `YYYY-MM-DD`, and closing issues
+    in other repositories.
 
 ### Coverage gate (Python)
 

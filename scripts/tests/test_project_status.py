@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import datetime
 import importlib.util
 import io
 import json
@@ -50,6 +51,8 @@ _load("maintainer_review", ROOT / "scripts" / "maintainer_review.py")
 ps = _load("project_status", ROOT / "scripts" / "project_status.py")
 
 SHA_A = "a" * 40
+#: The date ``main`` writes as the Start date.
+TODAY = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 SHA_B = "b" * 40
 
 
@@ -111,6 +114,12 @@ def o_node(value: object) -> str:
     return text
 
 
+def o_isodate(text: str) -> bool:
+    """Whether ``text`` is four digits, a hyphen, two digits, a hyphen and two digits."""
+    digits = set("0123456789")
+    return len(text) == 10 and text[4] == "-" and text[7] == "-" and all(c in digits for i, c in enumerate(text) if i not in (4, 7))
+
+
 def o_label(value: object) -> str:
     """An option name or id: 1 to 100 printable characters."""
     text = o_str(value)
@@ -165,24 +174,74 @@ def oracle(kind: str, raw: bytes) -> object:
             if not 1 <= len(name) <= 50 or not name.isprintable():
                 raise Refused
             labels.add(name)
-        return (state, sorted(labels))
-    if kind == "fields":
+        assignees = issue.get("assignees")
+        if not isinstance(assignees, list):
+            raise Refused
+        due = None
+        milestone = issue.get("milestone")
+        if milestone is not None:
+            due_on = o_obj(milestone).get("due_on")
+            if due_on is not None:
+                text = o_str(due_on)
+                if len(text) > 40 or len(text) < 11 or text[10] != "T" or not o_isodate(text[:10]):
+                    raise Refused
+                due = text[:10]
+        return (state, sorted(labels), len(assignees) > 0, due)
+    if kind == "dates":
         if not isinstance(doc, list) or len(doc) > 100:
             raise Refused
+        found = None
         for entry in doc:
             value = o_obj(entry)
             field = value.get("issue_field_id")
             if isinstance(field, bool) or not isinstance(field, int) or not 1 <= field <= 2**53 - 1:
                 raise Refused
-            if field != 77:
-                continue
-            if value.get("data_type") != "single_select":
+            if field == 78:
+                found = value
+        if found is None:
+            return None
+        if found.get("data_type") != "date":
+            raise Refused
+        if found.get("value") is None:
+            return None
+        text = o_str(found.get("value"))
+        if not o_isodate(text):
+            raise Refused
+        return text
+    if kind == "closing":
+        data = o_data(doc)
+        pull = o_obj(o_obj(data.get("repository")).get("pullRequest"))
+        nodes = o_obj(pull.get("closingIssuesReferences")).get("nodes")
+        if not isinstance(nodes, list) or len(nodes) > 20:
+            raise Refused
+        numbers = []
+        for node in nodes:
+            issue = o_obj(node)
+            number = issue.get("number")
+            if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 2**53 - 1:
                 raise Refused
-            option = value.get("single_select_option")
-            if option is None:
-                return None
-            return o_label(o_obj(option).get("name"))
-        return None
+            if o_str(o_obj(issue.get("repository")).get("nameWithOwner")).lower() == "bookclerk/bookclerk":
+                numbers.append(number)
+        return numbers
+    if kind == "fields":
+        if not isinstance(doc, list) or len(doc) > 100:
+            raise Refused
+        found = None
+        for entry in doc:
+            value = o_obj(entry)
+            field = value.get("issue_field_id")
+            if isinstance(field, bool) or not isinstance(field, int) or not 1 <= field <= 2**53 - 1:
+                raise Refused
+            if field == 77:
+                found = value
+        if found is None:
+            return None
+        if found.get("data_type") != "single_select":
+            raise Refused
+        option = found.get("single_select_option")
+        if option is None:
+            return None
+        return o_label(o_obj(option).get("name"))
     if kind == "event":
         run = o_obj(o_obj(doc).get("workflow_run"))
         if run.get("event") not in ("pull_request", "pull_request_review"):
@@ -266,7 +325,11 @@ def module(kind: str, raw: bytes) -> object:
         return (p.node_id, p.state.value, p.draft, p.queued)
     if kind == "issue":
         i = ps.parse_issue(raw)
-        return (i.state.value, sorted(i.labels))
+        return (i.state.value, sorted(i.labels), i.assigned, i.due)
+    if kind == "dates":
+        return ps.parse_date_value(raw, 78)
+    if kind == "closing":
+        return ps.parse_closing_issues(raw, "bookclerk/bookclerk")
     if kind == "fields":
         return ps.parse_field_value(raw, 77)
     if kind == "issueevent":
@@ -345,6 +408,12 @@ class CorpusTests(unittest.TestCase):
             "issue__pull_request": "refused",
             "fields__high": "read",
             "fields__text_type": "refused",
+            "issue__milestone_due": "read",
+            "issue__bad_due": "refused",
+            "dates__set": "read",
+            "dates__bad_date": "refused",
+            "closing__basic": "read",
+            "closing__errors": "error",
         }
         for name, want in expected.items():
             kind = name.partition("__")[0]
@@ -362,7 +431,7 @@ VALUES: list[object] = [
     None, True, False, 0, 1, -1, 7.0, 2**53, 2**53 - 1, "", "x", SHA_A, SHA_A.upper(), SHA_A[:39],
     "alice", "-alice", "OPEN", "CLOSED", "MERGED", "open", "PR_kwDO", "PR kw", "a=b", "x" * 100, "x" * 101,
     "Queued", "In review", "In progress", "ProjectV2SingleSelectField", "ProjectV2Field", "pull_request",
-    "push", "line\nbreak", "labeled", "security", "bug", "x" * 50, "x" * 51, "closed", "opened", "PVT_1", "Y3Vyc29y", "bad cursor", [], {}, [1], {"id": 1}, {"message": "boom"}, [{"message": "boom"}],
+    "push", "line\nbreak", "2026-12-31", "2026-12-31T08:00:00Z", "2026-1-31", "assigned", "milestoned", "labeled", "security", "bug", "x" * 50, "x" * 51, "closed", "opened", "PVT_1", "Y3Vyc29y", "bad cursor", [], {}, [1], {"id": 1}, {"message": "boom"}, [{"message": "boom"}],
 ]
 
 #: Byte fragments the raw mutator splices in.
@@ -449,6 +518,14 @@ class FakeGitHub:
         self.archived: list[str] = []
         #: Issues by number: (state, labels).
         self.issues: dict[int, tuple[str, list[str]]] = {}
+        #: Issue numbers that have an assignee, and milestone due times by issue.
+        self.assigned: set[int] = set()
+        self.due: dict[int, str] = {}
+        #: Date field values by (issue, field id).
+        self.dates: dict[tuple[int, int], str] = {}
+        self.date_writes = 0
+        #: Issues each pull request closes: (repository, number).
+        self.closes: dict[int, list[tuple[str, int]]] = {}
         #: Priority by issue number.
         self.priority: dict[int, str] = {}
         self.priority_writes = 0
@@ -467,6 +544,9 @@ class FakeGitHub:
 
     def field_values(self, number: int) -> bytes:
         values = [{"issue_field_id": 12, "data_type": "date", "value": "2026-12-01", "single_select_option": None}]
+        for (issue, field), date in self.dates.items():
+            if issue == number:
+                values.append({"issue_field_id": field, "data_type": "date", "value": date, "single_select_option": None})
         if number in self.priority:
             name = self.priority[number]
             values.append({"issue_field_id": 77, "data_type": "single_select", "value": name, "single_select_option": {"id": 1, "name": name, "color": "red"}})
@@ -483,6 +563,10 @@ class FakeGitHub:
                 if self.fail_rest_writes:
                     return 403, b'{"message": "Must have push access"}'
                 (entry,) = body["issue_field_values"]
+                if entry["field_id"] in (78, 79):
+                    self.dates[(number, entry["field_id"])] = entry["value"]
+                    self.date_writes += 1
+                    return 200, self.field_values(number)
                 assert entry["field_id"] == 77 and entry["value"] in PRIORITY_NAMES
                 self.priority[number] = entry["value"]
                 self.priority_writes += 1
@@ -492,7 +576,11 @@ class FakeGitHub:
         assert method == "GET", (method, path)
         if parts[0] == "issues" and len(parts) == 2:
             state, labels = self.issues[int(parts[1])]
-            return 200, json.dumps({"number": int(parts[1]), "state": state, "labels": [{"name": n} for n in labels]}).encode()
+            number = int(parts[1])
+            milestone = {"number": 3, "due_on": self.due[number]} if number in self.due else None
+            assignees = [{"login": "alice"}] if number in self.assigned else []
+            doc = {"number": number, "state": state, "labels": [{"name": n} for n in labels], "assignees": assignees, "milestone": milestone}
+            return 200, json.dumps(doc).encode()
         if parts[0] == "commits" and parts[2] == "pulls":
             refs = [self.ref(n) for n, p in self.pulls.items() if p["sha"] == parts[1] and p["repo_id"] == 555]
             return 200, json.dumps(refs).encode()
@@ -509,6 +597,9 @@ class FakeGitHub:
             pull = self.pulls[variables["number"]]
             doc = {"id": f"PR_{variables['number']}", "state": pull["state"], "isDraft": pull["draft"], "isInMergeQueue": pull["queued"]}
             return 200, json.dumps({"data": {"repository": {"pullRequest": doc}}}).encode()
+        if query == ps.CLOSING_QUERY:
+            nodes = [{"number": n, "repository": {"nameWithOwner": r}} for r, n in self.closes.get(variables["number"], [])]
+            return 200, json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": nodes}}}}}).encode()
         if query == ps.PROJECT_QUERY:
             assert variables == {"org": "Bookclerk", "number": 1}
             field = {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_1", "options": self.options}
@@ -556,6 +647,7 @@ def run_main(gh: FakeGitHub, owner: str = "bookclerk", repo_id: int = 555, sha: 
         "PROJECT_APP_TOKEN": "app",
         "PROJECT_OWNER": "Bookclerk",
         "PROJECT_NUMBER": "1",
+        "START_FIELD_ID": "78",
     }
     original = ps.urllib_transport
     ps.urllib_transport = lambda token, url: gh.graphql if token == "app" else gh.rest
@@ -577,6 +669,20 @@ class EndToEndTests(unittest.TestCase):
                 gh.add_pull(7, draft=draft, queued=queued)
                 self.assertEqual(run_main(gh), 0)
                 self.assertEqual(gh.status_of(7), want)
+
+    def test_an_open_pull_request_starts_the_issues_it_closes(self) -> None:
+        gh = FakeGitHub()
+        gh.add_pull(7, draft=True)
+        gh.closes[7] = [("Bookclerk/bookclerk", 4), ("Bookclerk/bookclerk", 5), ("someone/else", 6)]
+        gh.dates[(5, 78)] = "2026-01-05"
+        self.assertEqual(run_main(gh), 0)
+        self.assertEqual(gh.dates, {(4, 78): TODAY, (5, 78): "2026-01-05"})
+
+    def test_a_pull_request_run_needs_the_start_field(self) -> None:
+        gh = FakeGitHub()
+        gh.add_pull(7)
+        self.assertEqual(run_main(gh, env={"START_FIELD_ID": ""}), 1)
+        self.assertEqual(gh.items, {})
 
     def test_closed_and_merged_pull_requests_are_left_alone(self) -> None:
         for state in ("CLOSED", "MERGED"):
@@ -654,7 +760,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(run_main(gh, env={"GITHUB_EVENT_NAME": "milestone"}, payload=event), 1)
 
     def triage(self, gh: FakeGitHub, action: str = "labeled", number: int = 4, env: dict | None = None) -> int:
-        base = {"GITHUB_EVENT_NAME": "issues", "PRIORITY_FIELD_ID": "77"}
+        base = {"GITHUB_EVENT_NAME": "issues", "PRIORITY_FIELD_ID": "77", "TARGET_FIELD_ID": "79"}
         return run_main(gh, env=base | (env or {}), payload={"action": action, "issue": {"number": number}})
 
     def test_labels_set_the_priority_they_imply(self) -> None:
@@ -717,12 +823,50 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(self.triage(gh), 1)
 
     def test_a_missing_field_id_fails(self) -> None:
-        for value in ("", "x", "0"):
-            with self.subTest(value=value):
-                gh = FakeGitHub()
-                gh.issues[4] = ("open", ["security"])
-                self.assertEqual(self.triage(gh, env={"PRIORITY_FIELD_ID": value}), 1)
-                self.assertEqual(gh.priority, {})
+        for name in ("PRIORITY_FIELD_ID", "START_FIELD_ID", "TARGET_FIELD_ID"):
+            for value in ("", "x", "0"):
+                with self.subTest(name=name, value=value):
+                    gh = FakeGitHub()
+                    gh.issues[4] = ("open", ["security"])
+                    self.assertEqual(self.triage(gh, env={name: value}), 1)
+                    self.assertEqual(gh.priority, {})
+
+    def test_assigning_an_issue_starts_it_once(self) -> None:
+        gh = FakeGitHub()
+        gh.issues[4] = ("open", [])
+        self.assertEqual(self.triage(gh, "opened"), 0)
+        self.assertEqual(gh.dates, {})
+        gh.assigned.add(4)
+        self.assertEqual(self.triage(gh, "assigned"), 0)
+        self.assertEqual(gh.dates, {(4, 78): TODAY})
+        gh.dates[(4, 78)] = "2026-01-05"
+        self.assertEqual(self.triage(gh, "assigned"), 0)
+        self.assertEqual(gh.dates, {(4, 78): "2026-01-05"})
+        self.assertEqual(gh.date_writes, 1)
+
+    def test_a_closed_issue_is_not_started(self) -> None:
+        gh = FakeGitHub()
+        gh.issues[4] = ("closed", [])
+        gh.assigned.add(4)
+        gh.due[4] = "2026-12-31T08:00:00Z"
+        self.assertEqual(self.triage(gh, "assigned"), 0)
+        self.assertEqual(gh.dates, {})
+
+    def test_a_milestone_due_date_sets_an_empty_target(self) -> None:
+        gh = FakeGitHub()
+        gh.issues[4] = ("open", [])
+        gh.due[4] = "2026-12-31T08:00:00Z"
+        self.assertEqual(self.triage(gh, "milestoned"), 0)
+        self.assertEqual(gh.dates, {(4, 79): "2026-12-31"})
+        gh.due[4] = "2027-03-01T08:00:00Z"
+        self.assertEqual(self.triage(gh, "milestoned"), 0)
+        self.assertEqual(gh.dates, {(4, 79): "2026-12-31"})
+
+    def test_a_milestone_without_a_due_date_leaves_the_target(self) -> None:
+        gh = FakeGitHub()
+        gh.issues[4] = ("open", [])
+        self.assertEqual(self.triage(gh, "milestoned"), 0)
+        self.assertEqual(gh.dates, {})
 
     def test_priority_names_match_the_field(self) -> None:
         self.assertEqual([p.value for p in ps.Priority], PRIORITY_NAMES)
