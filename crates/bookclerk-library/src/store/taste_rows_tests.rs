@@ -155,10 +155,12 @@ async fn the_held_counter_moves_only_with_a_title_under_every_profile() {
         assert_eq!(held(&store).await, start + 1, "{name}: nothing changed");
         assert!(rows(&store).await[0].refreshed_at > stamp, "{name}");
 
-        // Another account holds it: who holds a work is part of its title.
+        // Another account holds it: who holds a work is part of its title,
+        // and the scan of a title with a held row refreshes that row.
         scan(&store, &book("B010", "acct-2", "Anathem")).await;
-        assert_eq!(store.refresh_taste_work_rows(&ids).await.unwrap(), 1);
         assert_eq!(held(&store).await, start + 2, "{name}: a second holder");
+        assert_eq!(store.refresh_taste_work_rows(&ids).await.unwrap(), 0);
+        assert_eq!(held(&store).await, start + 2, "{name}: refreshed already");
 
         // Nobody holds it any more: the row stays as the fence, empty.
         for account in ["acct-1", "acct-2"] {
@@ -535,5 +537,44 @@ async fn a_cover_filled_later_refreshes_an_episodes_own_row() {
             "{profile:?}"
         );
         assert!(held(&store).await > before, "{profile:?}");
+    }
+}
+
+/// A series id learned for a held book, by a rescan or by a metadata
+/// update of the one title, is store text no library event announces: the
+/// write refreshes the book's row.
+#[tokio::test]
+async fn a_series_id_learned_for_one_title_refreshes_the_row() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let first = book("B00SER0001", "acct-1", "In A Series");
+        let work = scan(&store, &first).await;
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        assert_eq!(stored_title(&store, &work).await.series_store_id, None);
+        let before = held(&store).await;
+
+        let mut rescanned = first.clone();
+        rescanned.series_asin = Some("B00SERIES1".into());
+        store.upsert_book(&rescanned).await.unwrap();
+        assert_eq!(
+            stored_title(&store, &work).await.series_store_id.as_deref(),
+            Some("B00SERIES1"),
+            "{profile:?}"
+        );
+        let rescan = held(&store).await;
+        assert!(rescan > before, "{profile:?}");
+
+        let mut updated = rescanned.clone();
+        updated.series_asin = Some("B00SERIES2".into());
+        store.update_book_metadata(&updated).await.unwrap();
+        assert_eq!(
+            stored_title(&store, &work).await.series_store_id.as_deref(),
+            Some("B00SERIES2"),
+            "{profile:?}"
+        );
+        assert!(held(&store).await > rescan, "{profile:?}");
     }
 }

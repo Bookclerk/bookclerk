@@ -116,8 +116,6 @@ enum RowWrite {
     /// Write the title whole: the stored body is not what the checksum
     /// names.
     Rewrite,
-    /// Leave the row alone, stamp included.
-    Confirm,
 }
 
 /// The rows as one read found them.
@@ -188,8 +186,8 @@ impl LibraryStore {
     /// written: a catalog answer nobody holds costs four reads and gains
     /// no row, and a held work that has no row yet gets one from the
     /// refresh its own event asks for. A work whose title still reads as
-    /// its stored checksum is left alone, stamp included: its row was
-    /// written by a refresh that already saw the rows as they are now.
+    /// its stored checksum is only stamped, so an older refresh that read
+    /// the work before this write still loses to this one.
     ///
     /// # Arguments
     ///
@@ -247,7 +245,7 @@ impl LibraryStore {
             .filter(|(_, head)| head.held)
             .map(|(work_id, _)| work_id)
             .collect();
-        self.write_taste_work_rows(&held, RowWrite::Confirm).await
+        self.write_taste_work_rows(&held, RowWrite::Refresh).await
     }
 
     /// Refreshes the rows of `work_ids` as `mode` says.
@@ -284,9 +282,6 @@ impl LibraryStore {
                 (None, Some(head)) => head.held,
                 (None, None) => false,
             };
-            if mode == RowWrite::Confirm && !moves {
-                continue;
-            }
             changed += u64::from(moves);
             // The row's statements, which share a batch, and the later
             // pieces' after them.
