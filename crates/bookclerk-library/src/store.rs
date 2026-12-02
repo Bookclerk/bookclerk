@@ -70,21 +70,16 @@ pub struct LibraryStore {
     /// so the sqlite-shaped proxy never physically lowers. Native in-process
     /// tests set [`bookclerk_db_exec::SqlExecTarget::InProcess`].
     sql_exec: bookclerk_db_exec::SqlExecTarget,
-    /// Identifier of this store opening. A tab reconnecting after a restart or
-    /// backend change must replace its page, even when revision numbers happen to match.
-    browse_epoch: uuid::Uuid,
-    /// Recent page-index refreshes committed on this store, by durable topic revision.
-    /// A gap (another node, scope change or eviction) requires a fresh page.
-    browse_changes: Arc<std::sync::Mutex<library_index::BrowseHistory>>,
-    /// Latest transitive merge of linked books, shared by this open store and its clones.
-    pub(crate) window_snapshot:
-        Arc<tokio::sync::Mutex<Option<Arc<crate::control_plane::WindowSnapshot>>>>,
     /// Where the last bounded delivery-expiry scan stopped, as the
     /// `(created_at, id)` of the last delivery it examined. The next scan
     /// resumes after it, so deliveries that cannot expire yet do not keep a
     /// later expired one from being reached. `None` starts from the oldest.
     /// Shared by clones; a new store starts over.
     expire_cursor: Arc<std::sync::Mutex<Option<(String, String)>>>,
+    /// The household's taste titles as last read, kept briefly so the
+    /// jobs of one pass read the library once
+    /// ([`taste_titles::TasteTitlesCache`]). Shared by clones.
+    taste_titles_cache: taste_titles::TasteTitlesCache,
 }
 
 impl std::fmt::Debug for LibraryStore {
@@ -112,9 +107,7 @@ impl LibraryStore {
             caps: Arc::new(bookclerk_plugin_abi::DbCapabilities::advertised_d1()),
             sql_exec: bookclerk_db_exec::SqlExecTarget::Canonical,
             expire_cursor: Arc::default(),
-            browse_epoch: uuid::Uuid::new_v4(),
-            browse_changes: Arc::default(),
-            window_snapshot: Arc::default(),
+            taste_titles_cache: taste_titles::TasteTitlesCache::default(),
         }
     }
 
@@ -191,12 +184,6 @@ impl LibraryStore {
     #[must_use]
     pub fn same_store(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.caps, &other.caps)
-    }
-
-    /// Opaque identity of this open store; clones share it, a reopened database gets a new one.
-    #[must_use]
-    pub fn browse_epoch(&self) -> uuid::Uuid {
-        self.browse_epoch
     }
 
     /// Records the full negotiated [`bookclerk_plugin_abi::DbCapabilities`].
@@ -1277,6 +1264,10 @@ impl LibraryStore {
         // deleted the feed row that named them.
         self.drop_unnamed_feed_parts(&DiscoverSubject::User(id).key())
             .await?;
+        // And the generations of their taste and its pieces, for the same
+        // reason.
+        self.drop_orphan_taste_generations(&DiscoverSubject::User(id).key())
+            .await?;
         for wish in wishes {
             self.publish_wishlist_changed(&wish.uuid, wish.identity_id, "deleted")
                 .await;
@@ -1445,6 +1436,30 @@ impl LibraryStore {
 
         user_preferences::Entity::delete_many()
             .filter(user_preferences::Column::SubjectKey.eq(user_prefs_key(id)))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
+        // What they said about their taste is theirs, and goes with them.
+        crate::entities::discover_taste_axis_choices::Entity::delete_many()
+            .filter(
+                crate::entities::discover_taste_axis_choices::Column::SubjectKey
+                    .eq(user_prefs_key(id)),
+            )
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
+        crate::entities::discover_taste_exclusions::Entity::delete_many()
+            .filter(
+                crate::entities::discover_taste_exclusions::Column::SubjectKey
+                    .eq(user_prefs_key(id)),
+            )
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
+        crate::entities::discover_taste_settings::Entity::delete_many()
+            .filter(
+                crate::entities::discover_taste_settings::Column::SubjectKey.eq(user_prefs_key(id)),
+            )
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
@@ -1840,10 +1855,18 @@ impl LibraryStore {
     ///
     /// Returns an error when the operation fails.
     pub async fn set_user_role(&self, id: i64, role: UserRole) -> Result<UserRecord> {
-        if let Some(atomic) = &self.atomic {
-            return atomic.set_user_role(id, role).await;
-        }
-        crate::db_atomic::set_user_role(&self.db, id, role).await
+        let user = match &self.atomic {
+            Some(atomic) => atomic.set_user_role(id, role).await?,
+            None => crate::db_atomic::set_user_role(&self.db, id, role).await?,
+        };
+        // A role decides whether a scope applies at all, so a change is a
+        // visibility change: a taste or feed built under the earlier role
+        // reads as stale and is not shown. The counter moves after the
+        // role is stored; a taste published in between was built under
+        // the earlier role and reads as stale from here on.
+        self.bump_taste_inputs(taste_inputs::TasteInputKey::Scope)
+            .await?;
+        Ok(user)
     }
 
     /// Sets user role inside an open transaction; demoting the last active owner fails.
@@ -4288,6 +4311,8 @@ impl LibraryStore {
             created_at: Set(now_str()),
         };
         let model = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
+        self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
+            .await?;
         Ok(map_account_link(model))
     }
 
@@ -4341,6 +4366,8 @@ impl LibraryStore {
         if res.rows_affected == 0 {
             return Err(LibraryError::not_found(EntityKind::Account, account_id));
         }
+        self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
+            .await?;
         Ok(())
     }
 
@@ -5440,6 +5467,14 @@ impl LibraryStore {
     /// * `status` - The row's status after the write (`open` or `cancelled`),
     ///   or `deleted` when the row was removed with its user.
     async fn publish_wishlist_changed(&self, uuid: &str, identity_id: Option<i64>, status: &str) {
+        // A wish is evidence of taste: a taste built before this one
+        // reads as stale. Best effort like the event, for the same reason.
+        if let Err(err) = self
+            .bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
+            .await
+        {
+            tracing::warn!(request = %uuid, error = %err, "could not mark tastes stale after a wish");
+        }
         let payload = serde_json::json!({
             "requestId": uuid,
             "identityId": identity_id,
@@ -5471,6 +5506,9 @@ impl LibraryStore {
         sources: &[NewTitleRequestSource],
     ) -> Result<TitleRequestRecord> {
         let now = now_str();
+        // Whether a snapshot's series, genres or synopsis changed: the text
+        // a wished work is embedded from when the work itself lacks them.
+        let mut text_changed = false;
         for src in sources {
             let decoded;
             let src = if src.needs_html_entity_decode() {
@@ -5496,8 +5534,14 @@ impl LibraryStore {
                 .await
                 .map_err(LibraryError::Orm)?;
             if let Some(model) = existing {
+                let before = (
+                    model.series.clone(),
+                    model.categories.clone(),
+                    model.description.clone(),
+                );
                 let am = merged_source_active(model, src, &now);
-                am.update(&self.db).await.map_err(LibraryError::Orm)?;
+                let stored = am.update(&self.db).await.map_err(LibraryError::Orm)?;
+                text_changed |= before != (stored.series, stored.categories, stored.description);
             } else {
                 let am = title_request_sources::ActiveModel {
                     id: NotSet,
@@ -5532,8 +5576,18 @@ impl LibraryStore {
                     created_at: Set(now.clone()),
                     updated_at: Set(now.clone()),
                 };
-                am.insert(&self.db).await.map_err(LibraryError::Orm)?;
+                let stored = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
+                text_changed |= stored.series.is_some()
+                    || stored.categories.is_some()
+                    || stored.description.is_some();
             }
+        }
+        if text_changed {
+            // What a wish knows of its book is part of what a taste is built
+            // from: one built before this reads as stale, and one being
+            // built is not published.
+            self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
+                .await?;
         }
         let mut row = self
             .get_title_request_by_id(title_request_id)
@@ -7289,6 +7343,9 @@ pub(crate) mod request_queue;
 pub(crate) mod retention;
 pub(crate) mod scan_state;
 pub(crate) mod storage_scan;
+pub(crate) mod taste_choices;
+pub(crate) mod taste_inputs;
+mod taste_request;
 pub(crate) mod taste_titles;
 pub(crate) mod user_title_state;
 pub(crate) mod vectors;
@@ -7304,8 +7361,9 @@ pub use destination_objects::{
     ChangedObject, DestinationFeed, FeedState, LostCopies, SeenObject, OBJECT_TOMBSTONE_DAYS,
 };
 pub use discover::{
-    CandidateRef, DiscoverSubject, SeedScope, StoreCallHit, StoredCandidate, StoredDiscoverTaste,
-    StoredFeed,
+    CandidateRef, DiscoverSubject, FeedGuard, SeedScope, StoreCallHit, StoredCandidate,
+    StoredDiscoverTaste, StoredFeed, TasteBase, TasteGeneration, TasteInputDigest, TasteInputFence,
+    TastePublication, TastePublished, TasteRevision,
 };
 pub use edition_copies::{
     copy_retry_delay, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,
@@ -7327,6 +7385,14 @@ pub use recovery_requests::{
     CompletedRecovery, RecoveryCompletion, RecoveryRefusal, RECOVERY_NOTICE_INTERVAL,
 };
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
+pub use taste_choices::{
+    LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
+    TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
+};
+pub use taste_request::{
+    parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
+    AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
+};
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
 pub use vectors::{NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_TEXT, VECTOR_KIND_WORK};
 pub(crate) mod job_queue;
