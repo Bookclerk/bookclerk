@@ -25,7 +25,10 @@ use bookclerk_library::notifications::{
     AccountMailKind, RecoveryCancelLink, RecoveryPolicy, RecoveryPolicyRequest, RecoveryRequest,
     MAX_RECOVERY_DELAY_DAYS,
 };
-use bookclerk_library::{LibraryStore, RecoveryCompletion, RecoveryRefusal, UserRecord, UserRole};
+use bookclerk_library::{
+    CompletedRecovery, LibraryStore, OwedRecoveryNotice, RecoveryCompletion, RecoveryRefusal,
+    UserRecord, UserRole,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -403,23 +406,73 @@ async fn queue_owner_alerts(
 /// mails the patron that it completed. The caller holds an admission
 /// permit and completed the recovery in `library`, taken under it, so the
 /// notice lands on the store that changed.
-async fn completed(state: &AppState, library: &LibraryStore, user_id: i64, address: &str) {
+async fn completed(state: &AppState, library: &LibraryStore, done: &CompletedRecovery) {
     state
         .auth_snapshot()
         .await
-        .clear_login_failures(&password_throttle_key(user_id))
+        .clear_login_failures(&password_throttle_key(done.notice.user_id))
         .await;
-    if let Err(_) | Ok(Err(_)) = crate::account_mail::queue_into(
+    send_completed_notice(state, library, &done.notice).await;
+}
+
+/// Queues an owed recovery-completed notice, at least once: the batch that
+/// completed the recovery recorded it as owed, and it stays owed until the
+/// mail queue takes it, so a failed queue is retried by the next sweep
+/// ([`sweep_once`]) without repeating the recovery.
+///
+/// # Arguments
+///
+/// * `state` - Daemon state.
+/// * `library` - The library, taken under an admission permit the caller
+///   holds.
+/// * `notice` - The owed notice.
+async fn send_completed_notice(
+    state: &AppState,
+    library: &LibraryStore,
+    notice: &OwedRecoveryNotice,
+) {
+    let user_id = notice.user_id;
+    let claimed_at = Utc::now();
+    match library.claim_recovery_notice(notice, claimed_at).await {
+        Ok(true) => {}
+        // Another sender holds it, or it was sent already.
+        Ok(false) => return,
+        Err(err) => {
+            warn!(user_id, error = %err, "could not claim a recovery-completed notice");
+            return;
+        }
+    }
+    let sent = match crate::account_mail::queue_into(
         state,
         library,
         AccountMailKind::RecoveryCompleted,
         user_id,
-        address,
+        &notice.email,
         None,
     )
     .await
     {
-        warn!(user_id, "could not queue the recovery-completed notice");
+        Ok(Ok(_)) => true,
+        // Account mail is off, so no account mail goes out; the notice is
+        // not owed later.
+        Ok(Err(_)) => true,
+        Err(_) => {
+            warn!(user_id, "could not queue the recovery-completed notice");
+            false
+        }
+    };
+    match library
+        .finish_recovery_notice(notice, claimed_at, sent)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => warn!(
+            user_id,
+            "a recovery-completed notice's claim was taken over"
+        ),
+        Err(err) => {
+            warn!(user_id, error = %err, "could not record a recovery-completed notice")
+        }
     }
 }
 
@@ -459,17 +512,18 @@ pub(crate) async fn sweep_once(
 ) -> anyhow::Result<()> {
     let now = Utc::now();
     for user_id in library.due_recoveries(now, batch).await? {
-        let Some(request) = library.recovery_request(user_id).await? else {
-            continue;
-        };
         match library
             .complete_recovery(user_id, &RecoveryCompletion::Delay, now)
             .await
         {
-            Ok(Some(_)) => completed(state, library, user_id, &request.email).await,
+            Ok(Some(done)) => completed(state, library, &done).await,
             Ok(None) => {}
             Err(err) => warn!(user_id, error = %err, "could not complete a recovery"),
         }
+    }
+    // Completed notices a failed queue left owed.
+    for notice in library.owed_recovery_notices(now, batch).await? {
+        send_completed_notice(state, library, &notice).await;
     }
     for request in library.recoveries_due_a_notice(now, batch).await? {
         send_notices(state, library, &request).await;
@@ -712,7 +766,7 @@ pub(crate) async fn post_recovery_approve(
         .await
     {
         Ok(Some(done)) => {
-            completed(&state, &library, user_id, &request.email).await;
+            completed(&state, &library, &done).await;
             Json(RecoveryApproved {
                 ok: true,
                 revoked_sessions: done.revoked_sessions,
