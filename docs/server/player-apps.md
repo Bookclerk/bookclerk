@@ -34,6 +34,8 @@ no Audiobookshelf server is involved. The decisions are in the
 ## What apps can do
 
 - Browse the books you can see: your patron scope applies, as on the web.
+- Search all visible acquired books by author, narrator, or series. Library
+  statistics count the full visible collection and its known runtime.
 - Stream any book you can see, and keep your place, finished books and
   bookmarks in step with the web app.
 - See a book's chapters and skip between them.

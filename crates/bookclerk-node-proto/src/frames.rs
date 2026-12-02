@@ -461,6 +461,27 @@ pub enum Body {
         /// job.
         files: Vec<UploadFile>,
     },
+    /// Host → owner: offer one title's copy, which the library takes
+    /// through its own acquire instead of the host naming its keys
+    /// (`copy_offer_problem`). Answered with [`Body::UploadGranted`]: the
+    /// files stream to the upload endpoint as an upload's do, the library
+    /// keeps them aside until the commit, and the commit takes them into
+    /// its destinations. Answered `error` with `refused` (with the reason)
+    /// or `unavailable`, or [`Body::Lost`]. A library that predates offers
+    /// answers `unsupported`, and the host uploads the title instead.
+    #[serde(rename = "copy.offer")]
+    CopyOffer {
+        /// The acquire job.
+        job_id: String,
+        /// Lease generation the host holds.
+        fence: i64,
+        /// The account holding of the title the copy is for
+        /// (`holdings.id` on the owner; one of the job's targets).
+        holding_id: String,
+        /// Every file of the copy, the primary audio first; a file's index
+        /// here is its `<n>` on the upload endpoint.
+        files: Vec<crate::copies::OfferedFile>,
+    },
     /// Owner → host: the upload is open.
     #[serde(rename = "upload.granted")]
     UploadGranted {
@@ -1473,8 +1494,10 @@ pub struct UploadCommitRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct UploadAnswer {
     /// Stable outcome: `received`, `partial` (a part that is not the
-    /// file's last was taken), `committed`, `lost`, `refused`,
-    /// `misdirected`, `unauthorized`, `unavailable`.
+    /// file's last was taken), `committed`, `taking` (an offered copy's
+    /// commit is still running on the library: commit again to wait for
+    /// it), `lost`, `refused`, `misdirected`, `unauthorized`,
+    /// `unavailable`.
     #[schema(example = "received")]
     pub status: String,
     /// Why, for `refused`, and `resume` for an `unavailable` part that

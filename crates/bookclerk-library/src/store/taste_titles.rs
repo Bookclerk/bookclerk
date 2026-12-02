@@ -14,6 +14,8 @@
 //! read in keyset pages.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
@@ -27,10 +29,82 @@ use crate::entities::{
 use crate::error::{LibraryError, Result};
 use crate::models::{TasteHolder, TasteTitle, UserTitleState};
 
+/// How long the household's taste titles are kept after they were read.
+///
+/// Long enough for the jobs of one pass (a fetch, the ranking after it and
+/// the wishlist ranking, for each subject) to share one read of the
+/// library, short enough that an idle daemon does not hold a large
+/// library's titles in memory.
+const TASTE_TITLES_KEPT: Duration = Duration::from_secs(120);
+
+/// The household's taste titles as one read found them, and the revisions
+/// they were read at.
+#[derive(Debug)]
+struct KeptTitles {
+    /// The `library` live topic and the catalog counter, read before the
+    /// titles were.
+    at: (i64, i64),
+    /// When the titles were kept.
+    kept: Instant,
+    /// The titles.
+    titles: Arc<Vec<TasteTitle>>,
+}
+
+/// The last read of the household's taste titles, shared by the clones of
+/// a store.
+///
+/// A taste is built from every held work, and a pass over one subject
+/// builds or verifies it several times (the fetch, its verification when
+/// an input moved, the ranking, the wishlist ranking), as does every other
+/// subject's pass. The titles are the same for all of them while the
+/// `library` topic and the catalog counter stand still, which is the rule
+/// a stored taste's freshness already follows, so they are read once and
+/// kept for [`TASTE_TITLES_KEPT`]. A write that moves either revision
+/// makes the next read go to the library.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TasteTitlesCache(Arc<Mutex<Option<KeptTitles>>>);
+
+impl TasteTitlesCache {
+    /// The kept titles, when they were read at `at` and are not older
+    /// than [`TASTE_TITLES_KEPT`]. Titles kept too long, or read at other
+    /// revisions, are dropped at once: while the library keeps changing
+    /// (an import), no stale copy is held beside the one being read.
+    fn get(&self, at: (i64, i64)) -> Option<Arc<Vec<TasteTitle>>> {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot
+            .as_ref()
+            .is_some_and(|kept| kept.at != at || kept.kept.elapsed() > TASTE_TITLES_KEPT)
+        {
+            *slot = None;
+        }
+        slot.as_ref().map(|kept| Arc::clone(&kept.titles))
+    }
+
+    /// Keeps `titles` as read at `at`, and drops them again after
+    /// [`TASTE_TITLES_KEPT`] unless a later read replaced them.
+    fn put(&self, at: (i64, i64), titles: Arc<Vec<TasteTitle>>) {
+        let kept = Instant::now();
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(KeptTitles { at, kept, titles });
+        // Without a runtime nothing is spawned, and the next read drops
+        // titles kept too long.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let slot = Arc::clone(&self.0);
+            runtime.spawn(async move {
+                tokio::time::sleep(TASTE_TITLES_KEPT).await;
+                let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                if slot.as_ref().is_some_and(|held| held.kept == kept) {
+                    *slot = None;
+                }
+            });
+        }
+    }
+}
+
 /// Most holdings read per keyset page; the page is narrowed further to the
 /// database plugin's `maxResultRows`, and halved when a reply is refused
 /// as over a negotiated limit.
-const HOLDINGS_PAGE: u64 = 500;
+const HOLDINGS_PAGE: u64 = 1_000;
 
 /// The columns of one holding a taste read needs.
 #[derive(Debug, sea_orm::FromQueryResult)]
@@ -83,6 +157,37 @@ impl LibraryStore {
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
     pub async fn taste_titles(&self) -> Result<Vec<TasteTitle>> {
+        // Read before the library is, so what is kept under these
+        // revisions is at least as new as they are.
+        let at = self.taste_titles_revisions().await?;
+        if let Some(titles) = self.taste_titles_cache.get(at) {
+            return Ok(titles.as_ref().clone());
+        }
+        let titles = Arc::new(self.read_taste_titles().await?);
+        self.taste_titles_cache.put(at, Arc::clone(&titles));
+        Ok(Arc::unwrap_or_clone(titles))
+    }
+
+    /// The revisions the household's taste titles are kept under: the
+    /// `library` live topic (holdings, editions and scans) and the catalog
+    /// counter (metadata fills), the two a taste's input fence reads for
+    /// what the titles are made of.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn taste_titles_revisions(&self) -> Result<(i64, i64)> {
+        // No subject: the titles are the household's, the same for all.
+        let fence = self.taste_input_fence_of("").await?;
+        Ok((fence.library, fence.catalog))
+    }
+
+    /// [`Self::taste_titles`], read from the library.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn read_taste_titles(&self) -> Result<Vec<TasteTitle>> {
         let held = self.held_listing_rows().await?;
         if held.is_empty() {
             return Ok(Vec::new());
@@ -862,8 +967,19 @@ mod tests {
             assert_eq!(work, again, "{name}");
             let other = scan(store, "B0SWORD", "a2", "Ancillary Sword").await;
 
+            // The titles read a moment ago are kept while the library's
+            // revision stands, so the jobs of one pass read the library
+            // once. A write that moves the revision, as a holdings write does,
+            // makes the next read a new one.
+            assert!(store.taste_titles().await.unwrap().is_empty(), "{name}");
+            store
+                .bump_live_topic(crate::control_plane::LiveTopic::Library)
+                .await
+                .unwrap();
             let titles = store.taste_titles().await.unwrap();
             assert_eq!(titles.len(), 2, "{name}");
+            // Kept again: the same titles without another read.
+            assert_eq!(store.taste_titles().await.unwrap(), titles, "{name}");
             let justice = titles.iter().find(|t| t.work_id == work).unwrap();
             assert_eq!(justice.title, "Ancillary Justice", "{name}");
             assert_eq!(justice.asin.as_deref(), Some("B0JUSTICE"), "{name}");

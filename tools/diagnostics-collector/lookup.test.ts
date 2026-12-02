@@ -204,6 +204,8 @@ describe("POST /submit", () => {
       B2_BUCKET_ID: "bucket",
     };
     const { reply, stored } = await submit(env);
+    const admission = await db.prepare("SELECT object_key,file_id,done FROM ingest_queue").first();
+    assert.deepEqual(admission, { object_key: reply.key, file_id: "f", done: 0 });
     const code = String(reply.access_code);
     assert.equal(normalizeAccessCode(code), code);
     assert.ok(!stored.includes(code), "the code never reaches storage");
@@ -513,6 +515,7 @@ describe("/lookup", () => {
     assert.deepEqual(deleted, [key]);
     assert.equal((await first(db, "SELECT deleted_at FROM reports"))?.deleted_at, NOW);
     assert.equal((await first(db, "SELECT deleted_at FROM report_access"))?.deleted_at, NOW);
+    assert.equal((await first(db, "SELECT done FROM ingest_queue"))?.done, 1);
     assert.equal((await all(db, "SELECT * FROM report_issue")).length, 1);
 
     // Deleting again does nothing more; the lookup now says it is deleted.

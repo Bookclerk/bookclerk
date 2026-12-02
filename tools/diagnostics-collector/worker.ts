@@ -85,6 +85,14 @@ import {
 import { sweepDemoRuns } from "./demo-runs.ts";
 import { lookupFetch } from "./lookup.ts";
 import { newAccessCode, pruneAccess, storeAccess } from "./report-access.ts";
+import {
+  acknowledge,
+  admit,
+  remainingQuota,
+  pending,
+  queueCap,
+  repairPage,
+} from "./ingest-queue.ts";
 import { MAX_CURSOR_CHARS, commitCursor, parseCursor, readCursor } from "./ingest-cursor.ts";
 import { handleTriage, readCapped } from "./triage.ts";
 import { looksLikeSecretLeak, MAX_SUBMIT_BYTES, parseSubmit } from "./submit.ts";
@@ -145,6 +153,12 @@ export type ReportAnswer = {
   next_since: number;
   /** Cursor for the next pull: object name. */
   next_after: string;
+  /** Admission id of the last pending row examined, for a queued pull. */
+  queue_through?: number;
+  /** Age of the oldest unacknowledged submission on this pull. */
+  oldest_pending_ms?: number;
+  /** Number of queue rows considered, including skipped reports. */
+  examined?: number;
   /** Reports returned. */
   count: number;
   /** Whether more reports wait past this pull. */
@@ -202,6 +216,9 @@ const MAX_REPORT_FILES = 100;
  * response bodies, so it is safe to return to an authenticated caller.
  */
 export class UpstreamError extends Error {
+  /** Whether B2 says the exact requested version no longer exists. */
+  readonly missingFile: boolean;
+
   /**
    * @param stage - Which call failed, e.g. "b2 list".
    * @param status - HTTP status of the failed response.
@@ -214,11 +231,33 @@ export class UpstreamError extends Error {
     if (typeof code === "string" && /^[a-z_]{1,40}$/.test(code)) parts.push(code);
     super(parts.join(": "));
     this.name = "UpstreamError";
+    this.missingFile = status === 404 || (status === 400 && code === "file_not_present");
   }
 }
 
 /** Longest B2 error body, in UTF-16 units, parsed when looking for its error code. */
 const MAX_B2_ERROR_CHARS = 4096;
+
+/** Byte limit for a single diagnostics upload's B2 file metadata. */
+const MAX_B2_RECEIPT_BYTES = 64 * 1024;
+
+/**
+ * @param text - The B2 upload response body, or null if reading it failed.
+ * @returns Its opaque file ID, using the B2 destination's 1–256 visible
+ * ASCII byte limit, or null for an invalid or oversized receipt.
+ */
+export function parseB2UploadReceipt(text: string | null): string | null {
+  if (text === null || text.length > MAX_B2_RECEIPT_BYTES) return null;
+  if (new TextEncoder().encode(text).byteLength > MAX_B2_RECEIPT_BYTES) return null;
+  try {
+    const id = asObject(JSON.parse(text)).fileId;
+    return typeof id === "string" && id.length > 0 && id.length <= 256 && !/[^!-~]/.test(id)
+      ? id
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Reads B2's error code from an error response body. Sans-IO, so the fuzz
@@ -350,6 +389,7 @@ export default {
     ctx.waitUntil(dashboardScheduled(env, now));
     const db = env.DASHBOARD_DB;
     if (db) {
+      if (env.B2_BUCKET_ID) ctx.waitUntil(reconcileQueue(env, db));
       ctx.waitUntil(
         pruneUsage(db, now).catch((err: unknown) => {
           console.error(`usage prune failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -537,6 +577,12 @@ async function handleCursorCommit(request: Request, env: Env): Promise<Response>
   if (next === null) return json({ error: 'expected {"since": <ms>, "after": "<name>"}' }, 400);
   if (!env.DASHBOARD_DB)
     return json({ error: "no DASHBOARD_DB binding to store the cursor in" }, 503);
+  if (new URL(request.url).searchParams.get("queue") === "1") {
+    if (next.after !== "") return json({ error: "expected a queue sequence" }, 400);
+    if (!(await acknowledge(env.DASHBOARD_DB, next.since, Date.now(), queueCap(env, "ack"))))
+      return json({ error: "daily acknowledgement limit reached" }, 429);
+    return json({ ok: true });
+  }
   const { advanced, cursor } = await commitCursor(env.DASHBOARD_DB, next);
   return json({
     ok: true,
@@ -645,7 +691,9 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   let key: string | null = null;
   if (env.DASHBOARD_DB && isInstallId(installId)) {
     try {
-      key = await installKey(env.DASHBOARD_DB, installId, receivedAt);
+      // An over-budget upload still reaches B2 without creating a new monthly salt.
+      if (await remainingQuota(env.DASHBOARD_DB, receivedAt, queueCap(env, "submit"), "submit"))
+        key = await installKey(env.DASHBOARD_DB, installId, receivedAt);
     } catch (err) {
       console.error(`install key failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -676,7 +724,7 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   const objectKey = `${DIAGNOSTICS_PREFIX}${versionToken}/${reportId}.json`;
   const auth = await b2Authorize(env);
   const upload = await b2GetUploadUrl(auth, env.B2_BUCKET_ID ?? "");
-  await b2Upload(upload, objectKey, bodyText, {
+  const file = await b2Upload(upload, objectKey, bodyText, {
     report_id: reportId,
     received_at_unix_ms: String(receivedAt),
     trigger: safeToken(payload.trigger, "report"),
@@ -688,6 +736,20 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   const db = env.DASHBOARD_DB;
   let accessCode: string | null = null;
   if (db) {
+    // B2 already holds the object. On saturation the separate reconciliation
+    // allowance can admit it without issuing an access code or indexing it here.
+    try {
+      const recorded = await admit(
+        db,
+        [{ ...file, fileName: objectKey, uploadTimestamp: receivedAt }],
+        Date.now(),
+        queueCap(env, "submit"),
+      );
+      if (!recorded) return json({ error: "daily ingest limit reached" }, 429);
+    } catch (err) {
+      console.error(`ingest queue unavailable: ${errorText(err)}`);
+      return json({ error: "ingest queue unavailable" }, 503);
+    }
     const code = newAccessCode();
     try {
       const stored = await storeAccess(
@@ -786,7 +848,14 @@ async function handleReport(request: Request, env: Env, url: URL): Promise<Respo
   // Reports an issue already lists are passed over (and the cursor moves past
   // them) so a re-pull cannot file them a second time. Off when the dashboard
   // database is not bound: nothing records the links then.
-  const filed = url.searchParams.get("unfiled") === "1" ? await dashboardFiledReportIds(env) : null;
+  const queued = url.searchParams.get("queue") === "1";
+  if (queued && !env.DASHBOARD_DB) return json({ error: "no ingest queue binding" }, 503);
+
+  const batch =
+    queued && env.DASHBOARD_DB
+      ? await pending(env.DASHBOARD_DB, Date.now(), queueCap(env, "ack"))
+      : null;
+  if (batch?.capped) return json({ error: "daily acknowledgement limit reached" }, 429);
 
   // Optional override for tests/ops; otherwise resolve latest stable from GitHub.
   let baselineVersion: string | null = null;
@@ -801,12 +870,27 @@ async function handleReport(request: Request, env: Env, url: URL): Promise<Respo
     baselineSource = resolved.source;
   }
 
-  const auth = await b2Authorize(env);
-  const listed = await b2ListIncoming(auth, env.B2_BUCKET_ID ?? "");
-  const files = listed.files;
-  const newer = files
-    .filter((f) => f.action === "upload" && isAfterCursor(f, since, afterName))
-    .sort(compareUploadOrder);
+  let auth: B2Auth | undefined;
+  let listTruncated = false;
+  let newer: B2File[];
+  if (batch) {
+    newer = batch.files;
+  } else {
+    auth = await b2Authorize(env);
+    const listed = await b2ListIncoming(auth, env.B2_BUCKET_ID ?? "");
+    listTruncated = listed.listTruncated;
+    newer = listed.files
+      .filter((f) => f.action === "upload" && isAfterCursor(f, since, afterName))
+      .sort(compareUploadOrder);
+  }
+  const filed =
+    url.searchParams.get("unfiled") === "1"
+      ? await dashboardFiledReportIds(
+          env,
+          Date.now(),
+          batch?.files.map((f) => reportIdOf(f.fileName)).filter((id) => id !== null),
+        )
+      : null;
 
   // First pass: pick the objects this pull covers and move the cursor past
   // them; downloads wait until the dashboard has had a chance to link some
@@ -898,7 +982,16 @@ async function handleReport(request: Request, env: Env, url: URL): Promise<Respo
       linked.push({ report_id: listedId, issue: closed.linked.get(listedId), state: "closed" });
       continue;
     }
-    const downloaded = await b2DownloadById(auth, f.fileId);
+    auth ??= await b2Authorize(env);
+    let downloaded: string;
+    try {
+      downloaded = await b2DownloadById(auth, f.fileId);
+    } catch (err) {
+      if (!batch || !(err instanceof UpstreamError) || !err.missingFile) throw err;
+      // Lifecycle expiry or sender erasure after the queue read.
+      skippedCorrupt += 1;
+      continue;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(downloaded);
@@ -939,8 +1032,11 @@ async function handleReport(request: Request, env: Env, url: URL): Promise<Respo
     next_since: advanced ? maxTs : since,
     next_after: advanced ? nextAfter : afterName,
     count: reports.length,
-    truncated: truncated || listed.listTruncated,
-    list_truncated: listed.listTruncated,
+    ...(batch
+      ? { queue_through: batch.through, oldest_pending_ms: batch.age, examined: batch.files.length }
+      : {}),
+    truncated: truncated || listTruncated || !!batch?.more,
+    list_truncated: listTruncated,
     baseline_version: baselineVersion || null,
     baseline_source: baselineSource,
     skipped_version: skippedVersion,
@@ -1245,7 +1341,7 @@ async function b2Upload(
   fileName: string,
   bodyText: string,
   info: Record<string, string> = {},
-): Promise<void> {
+): Promise<{ fileId: string; contentLength: number }> {
   const bytes = new TextEncoder().encode(bodyText);
   const hashBuffer = await crypto.subtle.digest("SHA-1", bytes);
   const sha1 = [...new Uint8Array(hashBuffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -1268,6 +1364,10 @@ async function b2Upload(
     body: bytes,
   });
   if (!res.ok) throw await b2Error("b2 upload", res);
+  const text = await readCapped(res, MAX_B2_RECEIPT_BYTES).catch(() => null);
+  const fileId = parseB2UploadReceipt(text);
+  if (fileId === null) throw new UpstreamError("b2 upload receipt");
+  return { fileId, contentLength: bytes.length };
 }
 
 /**
@@ -1281,18 +1381,19 @@ async function b2Upload(
 async function b2ListIncoming(
   auth: B2Auth,
   bucketId: string,
-): Promise<{ files: B2File[]; listTruncated: boolean }> {
+  startFileName: string | null = null,
+  maxPages = 500,
+  pageSize = 1000,
+): Promise<{ files: B2File[]; listTruncated: boolean; next: string | null }> {
   const files: B2File[] = [];
-  let startFileName: string | null = null;
   // Paginate until exhausted. Soft cap avoids runaway Worker CPU on huge buckets;
   // /report surfaces list_truncated when hit so ingest can alert.
-  const maxPages = 500;
   for (let i = 0; i < maxPages; i++) {
     const body: { bucketId: string; prefix: string; maxFileCount: number; startFileName?: string } =
       {
         bucketId,
         prefix: DIAGNOSTICS_PREFIX,
-        maxFileCount: 1000,
+        maxFileCount: pageSize,
       };
     if (startFileName) body.startFileName = startFileName;
     const res = await upstreamFetch("b2 list", `${auth.apiUrl}/b2api/v2/b2_list_file_names`, {
@@ -1319,11 +1420,41 @@ async function b2ListIncoming(
       });
     }
     if (!data.nextFileName) {
-      return { files, listTruncated: false };
+      return { files, listTruncated: false, next: null };
     }
     startFileName = String(data.nextFileName);
   }
-  return { files, listTruncated: true };
+  return { files, listTruncated: true, next: startFileName };
+}
+
+/** Repair one page of unrecorded uploads per cron tick, advancing only after all inserts commit. */
+export async function reconcileQueue(env: Env, db: D1Database): Promise<void> {
+  const stateKey = "ingest_reconcile_next";
+  const start = await db
+    .prepare("SELECT value FROM sync_state WHERE key = ?")
+    .bind(stateKey)
+    .first<string>("value");
+  const legacy = await readCursor(db);
+  const auth = await b2Authorize(env);
+  const page = await b2ListIncoming(
+    auth,
+    env.B2_BUCKET_ID ?? "",
+    start || null,
+    1,
+    MAX_REPORT_FILES,
+  );
+  const now = Date.now();
+  const retentionFloor = now - 180 * 86_400_000;
+  const files = page.files.filter(
+    (f) =>
+      f.action === "upload" &&
+      Number.isSafeInteger(f.contentLength) &&
+      f.contentLength >= 0 &&
+      f.uploadTimestamp >= retentionFloor &&
+      reportIdOf(f.fileName) &&
+      isAfterCursor(f, legacy.since, legacy.after),
+  );
+  await repairPage(db, files, now, env, start ?? "", page.next ?? "");
 }
 
 /**

@@ -119,6 +119,7 @@ boundary extends it.
 | `playback_request` | What a player sends the playback routes: the bodies of `POST /api/playback/sessions`, `.../{id}/sync` and `.../close`, `PUT /api/playback/progress/{edition_id}`, `POST /api/library/editions/{id}/bookmarks` and `PUT /api/playback/bookmarks/{id}`, the `cursor` of `GET /api/playback/progress`, and the path of `GET /api/playback/sessions/{id}/tracks/{n}` | `bookclerk-library::parse_playback_sync_request`, `parse_progress_cursor`, `parse_open_session_request`, `parse_progress_edit_request`, `parse_new_bookmark_request`, `parse_bookmark_edit_request`, `parse_track_path` |
 | `player_request` | What a player app sends the `/player` API: the bodies of `POST /player/login`, session syncs, offline sessions, progress changes and bookmarks, card tokens (`Authorization: Bearer` or `?token=`), list and detail queries, author, series and file ids in paths, and the browser sign-in's queries | `bookclerk-player-api::request`, `ids`, `oauth` |
 | `player_socket` | Text frames a player app sends on the live socket, `GET /player/socket.io/` (Engine.IO 4 and Socket.IO 5 over a websocket) | `bookclerk-player-api::socket::parse_client_frame` |
+| `taste_request` | What a patron sends the taste routes: the bodies of `POST /api/discover/taste/radar`, `PATCH /api/discover/taste/axes/{axis_id}` and `PATCH /api/discover/taste`, and the axis and work ids in their paths | `bookclerk-library::parse_taste_radar_request`, `parse_taste_axis_request`, `parse_taste_settings_request`, `TasteAxisId::parse`, `TasteWorkId::parse` |
 | `work_tags_request` | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags` | `bookclerk-library::parse_work_tags_request` |
 | `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::control_plane::parse_collections_request` |
 | `connections_request` | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect` | `bookclerk-library::control_plane::parse_add_connections_request`, `parse_disconnect_request` |
@@ -155,7 +156,8 @@ only that. The others check:
   framing promises.
 - **`egress_relay_head`**: byte 0 picks a request head (even) or a
   response head (odd). Every head the relay accepts is one `httparse` reads
-  the same way (method, target, status). A rewritten request is in origin
+  the same way (method, target, status), and a bracketed authority names
+  an IPv6 address and nothing else. A rewritten request is in origin
   form with exactly one `host` naming the tunnel target, one `connection:
   close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   and every other header intact. A final response head carries exactly one
@@ -851,7 +853,10 @@ only that. The others check:
   (at most 512 bytes, no `.` or `..` segment, backslash, control
   character or drive prefix), each at most 1 TiB, exactly one of them the
   primary audio, and only the primary audio (track 1) and parts carry a
-  track, every one of them numbered 1 to n when the copy has parts. The
+  track, every one of them numbered 1 to n when the copy has parts. A
+  `copy.offer` that passes its validator names a holding id of 1 to 128
+  bytes with no control character and 1 to 512 files under the same name
+  and track rules, each at most 8 GiB with a lowercase hex SHA-256. The
   `copy_*` seeds' names say whether the receiver takes
   the frame, and the replay test checks each against its name. An
   `accounts.refresh_wanted` that passes its validator names at most 256
@@ -1185,6 +1190,19 @@ only that. The others check:
   (else an empty token), and any other event's name is at most 64 bytes.
   The shared oracle is `fuzz/oracles/player_socket.rs`, replayed from
   `bookclerk-player-api`.
+- **`taste_request`**: the first byte picks a radar body, an axis body, a
+  taste settings body, an axis id or a work id. The oracle reads a body
+  key by key as untyped JSON values. A radar body is accepted exactly
+  when its six fields are each absent, `null` or a string written at most
+  once and it names a work, or else a title with at most 16,384 bytes of
+  text fields; other keys are not read. An axis body takes only `name`
+  (absent, `null`, or 1 to 60 characters once its white space is cleaned,
+  none of them a control character) and `importance` (`less`, `usual` or
+  `more`), a settings body only `library_prior` (`on` or `off`), with no
+  key written twice. The ids are checked byte by byte: `ax_` and 1 to 40
+  ASCII letters, digits or underscores, and 1 to 64 ASCII letters, digits
+  or hyphens. A refused body is `Invalid`. The shared oracle is
+  `fuzz/oracles/taste_request.rs`, replayed from `bookclerk-library`.
 - **`work_tags_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with no repeated keys and exactly
   the key `tags`, an array of strings each at most 256 bytes once trimmed,
@@ -1774,6 +1792,11 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     is a safe non-negative integer, and whose `after` (absent or null
     meaning empty) is a string of at most 1,024 characters with no control
     characters.
+- **B2 upload receipt** (`parseB2UploadReceipt` in `worker.ts`). It reads
+  the file ID the diagnostics queue uses to download the stored report.
+  - Test and corpus: `b2-receipt.fuzz.test.ts`, `corpus/b2_receipt/`.
+  - Oracle: a JSON object up to 64 KiB whose top-level `fileId` contains
+    1 to 256 visible ASCII characters. The reader keeps that exact ID.
 - **B2 error-code reader** (`b2ErrorCode` in `worker.ts`). It picks the
   `code` out of a B2 error body for logs and authenticated responses.
   - Test and corpus: `b2-error.fuzz.test.ts`, `corpus/b2_error/`.

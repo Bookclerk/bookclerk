@@ -48,6 +48,11 @@ paths = ["third_party/sentencepiece-lite/**"]
 package = "bookclerkd"
 paths = ["crates/bookclerk-integrations/src/portal/**"]
 
+# The installed-upgrade test packages two versions of the native echo guest.
+[[test_input]]
+package = "bookclerkd"
+paths = ["examples/plugins-echo-native-rust/plugin.toml"]
+
 # `cli_reference_is_current` compares the generated CLI reference with the
 # clap definitions.
 [[test_input]]
@@ -190,6 +195,8 @@ paths = [
     "fuzz/oracles/sharing_request.rs",
     "fuzz/corpus/connections_request/**",
     "fuzz/oracles/connections_request.rs",
+    "fuzz/corpus/taste_request/**",
+    "fuzz/oracles/taste_request.rs",
     "fuzz/corpus/pace_request/**",
     "fuzz/oracles/pace_request.rs",
     "fuzz/corpus/account_mail_request/**",
@@ -641,6 +648,7 @@ ensure_workerd = true
 
 [test_guests.bookclerkd]
 build = [
+    "bookclerk-plugin-echo-native-rust",
     "bookclerk-plugin-source-audible",
     "bookclerk-plugin-destination-local",
     "bookclerk-jail",

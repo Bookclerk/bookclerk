@@ -3,9 +3,17 @@
 //! A store orders its results by its own relevance. When this node has the
 //! library's embedding model, `GET /api/discover/search` also asks how
 //! close each result on the page is to the query in meaning, and returns
-//! the page in an order that blends the two ([`blended_order`]). The page
+//! the page in an order that blends the two ([`blended_order`]); the
+//! searcher's taste decides between results the blend ranks equal. The page
 //! is ordered before it is returned, so nothing moves after a client shows
 //! it.
+//!
+//! What was searched for comes first: the taste never passes a better
+//! match of the query. A result's fit to the taste is the one its shelf
+//! card and its radar show: it is read from the vector stored for the
+//! text a candidate is embedded from ([`taste_text`]), measured against
+//! the searcher's stored profile. No model is asked for it. A result
+//! with no such vector has no known fit and keeps the store's order.
 //!
 //! A result is embedded from its title, authors and series alone: a search
 //! page carries little else, and short texts keep a page of new results
@@ -34,6 +42,7 @@ use bookclerk_discover::{embed_text, CatalogSearchHit, DiscoverError, EmbedField
 
 use crate::api::AppState;
 use crate::embedding::ModelEmbedder;
+use crate::taste_radar::KeptProfile;
 
 /// The longest a page waits for the model. A page of 24 results never seen
 /// before takes about 0.7 s with the default model on one core
@@ -70,7 +79,7 @@ fn hit_text(hit: &CatalogSearchHit) -> String {
 
 /// The cosine of the angle between two vectors; 0 when either has no
 /// direction or they differ in length.
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() {
         return 0.0;
     }
@@ -97,13 +106,19 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 /// Each result has two places: its place in the store's order, and its
 /// place when the page is ordered by `scores` (closest in meaning first).
 /// The page is ordered by the sum of the two, so a result must do well in
-/// both to lead, and the store's order decides between equals. A first
-/// setting, not yet measured on real searches.
+/// both to lead. Between results with the same sum, the one that fits the
+/// searcher's taste better comes first, and the store's order decides
+/// between those that fit it equally: the taste never passes a better
+/// match of the query. A first setting, not yet measured on real searches.
 ///
 /// # Arguments
 ///
 /// * `scores` - Each result's closeness to the query, in the store's order.
-fn blended_order(scores: &[f32]) -> Vec<usize> {
+/// * `taste` - Each result's fit to the searcher's taste, in the store's
+///   order, `None` where it is not known; empty when the taste is not
+///   used. A result whose fit is not known is ordered with those that
+///   show none: by the store. It is never shown as a fit of zero.
+fn blended_order(scores: &[f32], taste: &[Option<f32>]) -> Vec<usize> {
     let mut by_meaning: Vec<usize> = (0..scores.len()).collect();
     by_meaning.sort_by(|a, b| scores[*b].total_cmp(&scores[*a]).then(a.cmp(b)));
     let mut meaning_place = vec![0_usize; scores.len()];
@@ -111,8 +126,92 @@ fn blended_order(scores: &[f32]) -> Vec<usize> {
         meaning_place[position] = place;
     }
     let mut order: Vec<usize> = (0..scores.len()).collect();
-    order.sort_by_key(|position| (position + meaning_place[*position], *position));
+    let fit = |position: usize| taste.get(position).copied().flatten().unwrap_or(0.0);
+    order.sort_by(|a, b| {
+        (a + meaning_place[*a])
+            .cmp(&(b + meaning_place[*b]))
+            .then_with(|| fit(*b).total_cmp(&fit(*a)))
+            .then_with(|| a.cmp(b))
+    });
     order
+}
+
+/// The text a store result's fit to a taste is read from: the one a
+/// shelf candidate is embedded from (title, authors, series, genres and
+/// synopsis), so a result that is on a shelf finds the vector it was
+/// ranked with.
+fn taste_text(hit: &CatalogSearchHit) -> String {
+    embed_text(&EmbedFields {
+        title: &hit.title,
+        authors: hit.authors.as_deref(),
+        series: hit.series.as_deref(),
+        genres: hit.genres.as_deref(),
+        description: hit.description.as_deref(),
+    })
+}
+
+/// How well each of a page's results fits `taste`, in their order.
+///
+/// Each fit is read from the vector kept or stored for the result's
+/// [`taste_text`] in the profile's space; nothing is embedded for it.
+///
+/// # Returns
+///
+/// `None` where no such vector is there or it cannot be measured against
+/// the profile; empty without a taste or when the stored vectors cannot
+/// be read.
+pub(crate) async fn taste_fits(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+    taste: Option<&KeptProfile>,
+    hits: &[CatalogSearchHit],
+) -> Vec<Option<f32>> {
+    let Some(taste) = taste else {
+        return Vec::new();
+    };
+    let space = taste.space();
+    let texts: Vec<String> = hits.iter().map(taste_text).collect();
+    let mut vectors = state.work_vectors.cached_hits(&space, &texts).await;
+    let missing: HashMap<String, &String> = texts
+        .iter()
+        .zip(&vectors)
+        .filter(|(_, vector)| vector.is_none())
+        .map(|(text, _)| (bookclerk_discover::text_hash(text), text))
+        .collect();
+    if !missing.is_empty() {
+        let mut hashes: Vec<String> = missing.keys().cloned().collect();
+        hashes.sort();
+        let stored = match library
+            .vectors(bookclerk_library::VECTOR_KIND_TEXT, &space, &hashes)
+            .await
+        {
+            Ok(stored) => stored,
+            Err(err) => {
+                tracing::debug!(error = %err, "could not read stored vectors for a search's taste");
+                return Vec::new();
+            }
+        };
+        let found: HashMap<String, Arc<Vec<f32>>> = stored
+            .into_iter()
+            .filter_map(|(hash, bytes)| {
+                let text = (*missing.get(&hash)?).clone();
+                Some((text, Arc::new(bookclerk_discover::bytes_to_vector(&bytes))))
+            })
+            .collect();
+        for (text, vector) in texts.iter().zip(&mut vectors) {
+            if vector.is_none() {
+                *vector = found.get(text).cloned();
+            }
+        }
+        state
+            .work_vectors
+            .cache_hits(&space, found.into_iter().collect())
+            .await;
+    }
+    vectors
+        .iter()
+        .map(|vector| taste.fit(&space, vector.as_deref()?))
+        .collect()
 }
 
 /// How close each of `texts` is to `query`, when the vectors of all of
@@ -125,13 +224,11 @@ async fn kept_scores(
 ) -> Option<Vec<f32>> {
     let space = model.vector_space();
     let query_vector = state.work_vectors.cached_query(space, query).await?;
-    state
-        .work_vectors
-        .cached_hits(space, texts)
-        .await
-        .into_iter()
-        .map(|vector| Some(cosine(&query_vector, vector?.as_slice())))
-        .collect()
+    let vectors = state.work_vectors.cached_hits(space, texts).await;
+    vectors
+        .iter()
+        .map(|vector| Some(cosine(&query_vector, vector.as_deref()?.as_slice())))
+        .collect::<Option<Vec<f32>>>()
 }
 
 /// How close each of `texts` (the texts of a page's results) is to
@@ -208,8 +305,12 @@ async fn scores(
 /// # Arguments
 ///
 /// * `state` - The daemon.
+/// * `library` - The library the stored vectors are read from.
 /// * `query` - The search text.
 /// * `hits` - The page in the store's order; reordered in place.
+/// * `taste` - The searcher's taste profile, which decides between
+///   results that match the query equally well; `None` to leave that to
+///   the store's order.
 /// * `budget` - Time left in the search's own budget.
 ///
 /// # Returns
@@ -217,8 +318,10 @@ async fn scores(
 /// Whether the page was reordered. `false` leaves `hits` untouched.
 pub(crate) async fn by_meaning(
     state: &Arc<AppState>,
+    library: &bookclerk_library::LibraryStore,
     query: &str,
     hits: &mut Vec<CatalogSearchHit>,
+    taste: Option<&Arc<KeptProfile>>,
     budget: Duration,
 ) -> bool {
     let budget = budget.min(RERANK_BUDGET);
@@ -255,7 +358,21 @@ pub(crate) async fn by_meaning(
         })
         .map(Some)
     };
-    let scores = match tokio::time::timeout(budget, asked).await {
+    // The fits are read once the model has answered: they ask it for
+    // nothing, and a result embedded from the same text a moment ago is
+    // then found in memory.
+    let both = async {
+        let scores = asked.await;
+        let fits = match &scores {
+            Ok(Some(_)) => taste_fits(state, library, taste.map(Arc::as_ref), hits).await,
+            Ok(None) | Err(_) => Vec::new(),
+        };
+        (scores, fits)
+    };
+    let (scores, fits) = match tokio::time::timeout(budget, both)
+        .await
+        .map(|(scores, fits)| scores.map(|scores| scores.map(|scores| (scores, fits))))
+    {
         Ok(Ok(Some(scores))) => scores,
         // No model on this node: the store's order is all there is.
         Ok(Ok(None)) => return false,
@@ -274,7 +391,7 @@ pub(crate) async fn by_meaning(
     let mut taken: Vec<Option<CatalogSearchHit>> =
         std::mem::take(hits).into_iter().map(Some).collect();
     hits.extend(
-        blended_order(&scores)
+        blended_order(&scores, &fits)
             .into_iter()
             .filter_map(|position| taken.get_mut(position).and_then(Option::take)),
     );
@@ -310,21 +427,32 @@ mod tests {
     #[test]
     fn a_result_leads_when_both_orders_agree_and_the_store_breaks_ties() {
         // Equal in meaning: the store's order stands.
-        assert_eq!(blended_order(&[0.5, 0.5, 0.5]), vec![0, 1, 2]);
+        assert_eq!(blended_order(&[0.5, 0.5, 0.5], &[]), vec![0, 1, 2]);
         // The last result is closest in meaning and the first is furthest:
         // every sum ties, so the store's order still stands.
-        assert_eq!(blended_order(&[0.1, 0.5, 0.9]), vec![0, 1, 2]);
+        assert_eq!(blended_order(&[0.1, 0.5, 0.9], &[]), vec![0, 1, 2]);
+        // On that tie, the result that fits the searcher's taste leads;
+        // the taste does not pass a better match of the query. A result
+        // whose fit is not known is ordered by the store.
+        assert_eq!(
+            blended_order(&[0.1, 0.5, 0.9], &[Some(0.0), None, Some(1.0)]),
+            vec![2, 0, 1]
+        );
+        assert_eq!(
+            blended_order(&[0.9, 0.5, 0.1], &[Some(0.0), None, Some(1.0)]),
+            vec![0, 1, 2]
+        );
         // The store's third and fourth results are the closest in meaning:
         // each passes one result that is far from the query, and the
         // store's first result keeps its lead over the third on the tie.
-        assert_eq!(blended_order(&[0.1, 0.0, 0.9, 0.8]), vec![0, 2, 1, 3]);
+        assert_eq!(blended_order(&[0.1, 0.0, 0.9, 0.8], &[]), vec![0, 2, 1, 3]);
         // A leading result that is the furthest of a longer page drops
         // behind the ones both orders like.
         assert_eq!(
-            blended_order(&[0.0, 0.9, 0.8, 0.7, 0.6, 0.5]),
+            blended_order(&[0.0, 0.9, 0.8, 0.7, 0.6, 0.5], &[]),
             vec![1, 2, 0, 3, 4, 5]
         );
-        assert!(blended_order(&[]).is_empty());
+        assert!(blended_order(&[], &[]).is_empty());
     }
 
     #[test]
@@ -353,9 +481,19 @@ mod tests {
     #[tokio::test]
     async fn without_a_model_the_page_keeps_the_stores_order() {
         let files = tempfile::tempdir().unwrap();
-        let (state, _library) = daemon(&files, &[], None).await;
+        let (state, library) = daemon(&files, &[], None).await;
         let mut hits = vec![hit("Emma"), hit("Dragon Flight")];
-        assert!(!by_meaning(&state, "Dragon", &mut hits, Duration::from_secs(5)).await);
+        assert!(
+            !by_meaning(
+                &state,
+                &library,
+                "Dragon",
+                &mut hits,
+                None,
+                Duration::from_secs(5)
+            )
+            .await
+        );
         assert_eq!(titles(&hits), ["Emma", "Dragon Flight"]);
     }
 
@@ -363,7 +501,7 @@ mod tests {
     async fn a_page_is_ordered_with_its_meaning_and_embedded_once() {
         let files = tempfile::tempdir().unwrap();
         let model = FakeModel::new();
-        let (state, _library) = daemon(&files, &[], Some(&model)).await;
+        let (state, library) = daemon(&files, &[], Some(&model)).await;
         let page = || {
             vec![
                 hit("Emma"),
@@ -373,7 +511,17 @@ mod tests {
             ]
         };
         let mut hits = page();
-        assert!(by_meaning(&state, "Dragon tales", &mut hits, Duration::from_secs(5)).await);
+        assert!(
+            by_meaning(
+                &state,
+                &library,
+                "Dragon tales",
+                &mut hits,
+                None,
+                Duration::from_secs(5)
+            )
+            .await
+        );
         // Each result about dragons passes one that is not; the store's
         // first result keeps its place on the tie.
         assert_eq!(
@@ -384,7 +532,17 @@ mod tests {
         assert_eq!(model.texts_embedded(), 5);
         // The same page again asks the model for nothing.
         let mut again = page();
-        assert!(by_meaning(&state, "Dragon tales", &mut again, Duration::from_secs(5)).await);
+        assert!(
+            by_meaning(
+                &state,
+                &library,
+                "Dragon tales",
+                &mut again,
+                None,
+                Duration::from_secs(5)
+            )
+            .await
+        );
         assert_eq!(titles(&again), titles(&hits));
         assert_eq!(model.texts_embedded(), 5);
     }
@@ -393,7 +551,7 @@ mod tests {
     async fn a_search_asks_a_busy_model_for_nothing_new() {
         let files = tempfile::tempdir().unwrap();
         let model = FakeModel::new();
-        let (state, _library) = daemon(&files, &[], Some(&model)).await;
+        let (state, library) = daemon(&files, &[], Some(&model)).await;
         let page = || vec![hit("Emma"), hit("Dragon Flight"), hit("Dragon Song")];
         let budget = Duration::from_secs(5);
         // Earlier searches hold every slot: their model calls are still
@@ -404,13 +562,13 @@ mod tests {
             .await
             .unwrap();
         let mut hits = page();
-        assert!(!by_meaning(&state, "Dragon tales", &mut hits, budget).await);
+        assert!(!by_meaning(&state, &library, "Dragon tales", &mut hits, None, budget).await);
         assert_eq!(titles(&hits), ["Emma", "Dragon Flight", "Dragon Song"]);
         assert_eq!(model.texts_embedded(), 0);
         drop(held);
         // With a slot free the page is ordered, and the slot comes back.
         let mut hits = page();
-        assert!(by_meaning(&state, "Dragon tales", &mut hits, budget).await);
+        assert!(by_meaning(&state, &library, "Dragon tales", &mut hits, None, budget).await);
         let asked = model.texts_embedded();
         assert_eq!(asked, 4);
         assert_eq!(
@@ -423,7 +581,7 @@ mod tests {
             .await
             .unwrap();
         let mut again = page();
-        assert!(by_meaning(&state, "Dragon tales", &mut again, budget).await);
+        assert!(by_meaning(&state, &library, "Dragon tales", &mut again, None, budget).await);
         assert_eq!(titles(&again), titles(&hits));
         assert_eq!(model.texts_embedded(), asked);
         drop(held);
@@ -433,11 +591,31 @@ mod tests {
     async fn too_little_time_or_one_result_asks_the_model_for_nothing() {
         let files = tempfile::tempdir().unwrap();
         let model = FakeModel::new();
-        let (state, _library) = daemon(&files, &[], Some(&model)).await;
+        let (state, library) = daemon(&files, &[], Some(&model)).await;
         let mut hits = vec![hit("Emma"), hit("Dragon Flight")];
-        assert!(!by_meaning(&state, "Dragon", &mut hits, Duration::from_millis(10)).await);
+        assert!(
+            !by_meaning(
+                &state,
+                &library,
+                "Dragon",
+                &mut hits,
+                None,
+                Duration::from_millis(10)
+            )
+            .await
+        );
         let mut one = vec![hit("Dragon Flight")];
-        assert!(!by_meaning(&state, "Dragon", &mut one, Duration::from_secs(5)).await);
+        assert!(
+            !by_meaning(
+                &state,
+                &library,
+                "Dragon",
+                &mut one,
+                None,
+                Duration::from_secs(5)
+            )
+            .await
+        );
         assert_eq!(titles(&hits), ["Emma", "Dragon Flight"]);
         assert_eq!(model.texts_embedded(), 0);
     }
