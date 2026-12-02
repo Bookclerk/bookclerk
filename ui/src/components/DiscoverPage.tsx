@@ -84,7 +84,7 @@ import {
   type UserPreferences,
 } from "@/lib/api";
 import { formatDuration } from "@/lib/libraryFilters";
-import { takeQueuedDiscoverSearch, type DiscoverSearchHandoff } from "@/lib/routes";
+import { pathForView, takeQueuedDiscoverSearch, type DiscoverSearchHandoff } from "@/lib/routes";
 import { descriptionPlainText } from "@/lib/safeHtml";
 
 /**
@@ -820,18 +820,32 @@ export function DiscoverPage({
             nav={nav}
             onSignOut={onSignOut}
             actions={
-              <Button
-                variant="secondary"
-                onClick={() => void rebuild()}
-                disabled={busy || feed.state === "refreshing"}
-              >
-                {feed.state === "refreshing" ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                ) : (
-                  <Sparkles className="h-4 w-4" />
-                )}
-                Refresh
-              </Button>
+              <>
+                <a
+                  href={pathForView("taste")}
+                  onClick={(e) => {
+                    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    nav.onNavigate("taste");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink"
+                >
+                  <SlidersHorizontal className="h-4 w-4" aria-hidden />
+                  My taste
+                </a>
+                <Button
+                  variant="secondary"
+                  onClick={() => void rebuild()}
+                  disabled={busy || feed.state === "refreshing"}
+                >
+                  {feed.state === "refreshing" ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                  ) : (
+                    <Sparkles className="h-4 w-4" />
+                  )}
+                  Refresh
+                </Button>
+              </>
             }
           />
 

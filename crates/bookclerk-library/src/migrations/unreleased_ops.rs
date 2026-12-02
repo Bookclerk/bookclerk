@@ -731,12 +731,113 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // One subject's stored taste: what their books, listening and wishes say
     // they like, written by each candidate fetch and read by each ranking,
     // so a ranking never reads the whole library. Derived data.
+    // `discover_tastes` is only the pointer: it names the subject's active
+    // generation in `discover_taste_generations` and counts activations in
+    // `revision`. Each write stores a whole new generation first and then
+    // moves the pointer in one conditional statement, fenced on the
+    // generation it replaces (`store::discover`, *Taste generations*).
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_tastes (
         subject_key TEXT PRIMARY KEY NOT NULL,
+        generation TEXT NOT NULL,
+        revision INTEGER NOT NULL
+    )",
+    ),
+    // One immutable write of a subject's taste. `taste_json` is the compact
+    // ranking context; the taste profile (the axes, their works and their
+    // calibration) is stored whole beside it: in `profile_json` when it fits
+    // one piece, otherwise in `profile_parts` pieces in
+    // `discover_taste_parts`. `input_digest` names the inputs the builder
+    // read, `input_fence` the input revisions (`discover_input_revisions`)
+    // it was activated at, and `base_generation` the generation it was staged to replace
+    // (empty for a subject with none). `started_ms` is when the write began
+    // and `retired_ms` when a newer generation replaced it (both Unix
+    // milliseconds); a retired generation stays readable for a grace
+    // period, and one that never became active is abandoned after an age,
+    // never sooner.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_generations (
+        subject_key TEXT NOT NULL,
+        generation TEXT NOT NULL,
         taste_json TEXT NOT NULL,
         seed_scope TEXT NOT NULL,
-        computed_at TEXT NOT NULL
+        computed_at TEXT NOT NULL,
+        input_digest TEXT NOT NULL,
+        input_fence TEXT NOT NULL DEFAULT '',
+        base_generation TEXT NOT NULL,
+        profile_json TEXT NOT NULL DEFAULT '',
+        profile_parts INTEGER,
+        started_ms INTEGER NOT NULL,
+        retired_ms INTEGER,
+        PRIMARY KEY (subject_key, generation)
+    )",
+    ),
+    // Revisions of what a taste is built from (`store::taste_inputs`): one
+    // counter per key, moved forward by one in the same atomic batch as a
+    // write the key covers. A subject's key (`operator`, `user:<id>`,
+    // `portal:<id>`) counts that person's taste choices; `*scope` counts
+    // changes to what patrons may see, `*evidence` ratings, finishes, tags,
+    // wishes, listening and account links, and `*catalog` work vectors and
+    // metadata fills. A
+    // taste generation is activated only while the counters it was verified
+    // at still stand, and a reader compares them to tell a taste built
+    // before a change. Counters only move forward and are never reset.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_input_revisions (
+        fence_key TEXT PRIMARY KEY NOT NULL,
+        revision INTEGER NOT NULL
+    )",
+    ),
+    MigrationOp::Data(
+        r"INSERT OR IGNORE INTO discover_input_revisions (fence_key, revision) VALUES
+        ('*scope', 0), ('*evidence', 0), ('*catalog', 0)",
+    ),
+    // A taste profile too wide for one statement or cell of the database
+    // plugin, cut into pieces joined again in `seq` order under the
+    // generation they belong to. A generation becomes active only once all
+    // its pieces are in, so a profile is read whole or not at all.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_parts (
+        subject_key TEXT NOT NULL,
+        generation TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (subject_key, generation, seq)
+    )",
+    ),
+    // A patron's own corrections to their taste profile, kept apart from
+    // the derived taste so a rebuild never loses them (`store::taste_choices`).
+    // One row per axis they renamed or weighted, by the axis's stable id; a
+    // choice for an axis that is gone waits in case it comes back.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_axis_choices (
+        subject_key TEXT NOT NULL,
+        axis_id TEXT NOT NULL,
+        name TEXT,
+        importance TEXT NOT NULL DEFAULT 'usual',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (subject_key, axis_id)
+    )",
+    ),
+    // Works a patron asked to leave out when their taste is worked out.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_exclusions (
+        subject_key TEXT NOT NULL,
+        work_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (subject_key, work_id)
+    )",
+    ),
+    // A patron's taste settings: whether the library's shelves may stand in
+    // while they have few books of their own (`library_prior`, `on` or
+    // `off`), and when a choice that changes how the taste is built (an
+    // exclusion or this setting) last changed, so a reader can tell a
+    // profile built before it.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_taste_settings (
+        subject_key TEXT PRIMARY KEY NOT NULL,
+        library_prior TEXT NOT NULL DEFAULT 'on',
+        changed_at TEXT NOT NULL
     )",
     ),
     MigrationOp::Schema(

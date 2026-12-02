@@ -49,6 +49,11 @@ impl LibraryStore {
         if let Some(tags) = fields.tags.as_deref() {
             statements.extend(user_work_tags_replace(user_id, work_id, tags));
         }
+        // A rating, a finish or a tag is evidence of taste: a taste being
+        // built without it is not published.
+        statements.extend(super::taste_inputs::taste_input_bump(
+            super::taste_inputs::TasteInputKey::Evidence,
+        ));
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -91,6 +96,11 @@ impl LibraryStore {
                 statements.extend(user_work_tags_replace(user_id, work_id, tags));
             }
         }
+        // A rating, a finish or a tag is evidence of taste: a taste being
+        // built without it is not published.
+        statements.extend(super::taste_inputs::taste_input_bump(
+            super::taste_inputs::TasteInputKey::Evidence,
+        ));
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;

@@ -125,6 +125,8 @@ export class FakeB2 {
   readonly failures = new Map<string, number[]>();
   /** Operations whose next success is answered and then dropped (the store sees a network error). */
   readonly drops = new Set<string>();
+  /** Operations whose next reply headers arrive before the transport drops its body. */
+  readonly droppedBodies = new Set<string>();
   /** Versions a write races in right after each upload, by name (another writer). */
   readonly raceAfterUpload = new Map<string, Uint8Array>();
   /** Next id. */
@@ -249,6 +251,16 @@ export class FakeB2 {
     if (this.drops.delete(op)) {
       throw new TypeError("connection reset");
     }
+    if (this.droppedBodies.delete(op)) {
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(new TypeError("connection reset while reading the reply"));
+          },
+        }),
+        { status: reply.status, headers: reply.headers },
+      );
+    }
     return reply;
   }
 
@@ -343,8 +355,10 @@ export class FakeB2 {
       case "b2_copy_file": {
         const source = this.#byId(String(args["sourceFileId"]));
         if (source === undefined) return this.#error(404, "not_found");
-        const v = this.put(String(args["fileName"]), source.data, { ...source.fileInfo }, "copy");
-        v.contentType = source.contentType;
+        const replace = args["metadataDirective"] === "REPLACE";
+        const info = replace ? (args["fileInfo"] as Record<string, string>) : source.fileInfo;
+        const v = this.put(String(args["fileName"]), source.data, { ...info }, "copy");
+        v.contentType = replace ? String(args["contentType"]) : source.contentType;
         return this.#json(this.#wire(v));
       }
       case "b2_copy_part": {
@@ -510,7 +524,10 @@ export class FakeB2 {
       "x-bz-upload-timestamp": String(v.uploadTimestamp),
       "content-type": v.contentType,
     };
-    for (const [k, val] of Object.entries(v.fileInfo)) out[`x-bz-info-${k}`] = encode(val);
+    for (const [k, val] of Object.entries(v.fileInfo)) {
+      if (k === "b2-content-encoding") out["content-encoding"] = val;
+      else out[`x-bz-info-${k}`] = encode(val);
+    }
     if (status === 206) out["content-range"] = `bytes ${start}-${end}/${size}`;
     return new Response(method === "HEAD" ? null : v.data.slice(start, end + 1), {
       status,

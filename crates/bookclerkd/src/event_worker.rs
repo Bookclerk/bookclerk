@@ -40,21 +40,111 @@ const RECONCILE_BACKSTOP_TICKS: u32 = 12;
 /// Page size for `wake_pending` replay after pending dispatch.
 const WAKE_PENDING_PAGE: u64 = 32;
 
+/// Rows this process successfully registered. A heartbeat only renews
+/// these rows, so a removed member or an old process cannot be kept alive.
+#[derive(Default)]
+pub(crate) struct CatalogLease {
+    /// Library and node identity against which the rows were registered.
+    target: Option<(LibraryStore, String)>,
+    /// Current host and plugin row keys.
+    members: Vec<String>,
+    /// Membership inputs from the last deployment reconciliation, including missed wakes.
+    deployments: Option<bookclerk_plugin_host::DeploymentCatalogSnapshot>,
+    /// A transient read or write failure requires a fresh discovery pass.
+    retry: bool,
+}
+
+impl CatalogLease {
+    /// Renews the last verified catalog. A missing row or incomplete discovery
+    /// requires refreshing the membership and subscriptions from the sources.
+    async fn needs_refresh(&self) -> bool {
+        let Some((library, node)) = &self.target else {
+            return true;
+        };
+        if self.retry {
+            return true;
+        }
+        match library.renew_event_subscribers(node, &self.members).await {
+            Ok(count) => count != u64::try_from(self.members.len()).unwrap_or(u64::MAX),
+            Err(err) => {
+                warn!(error = %err, "catalog heartbeat failed");
+                true
+            }
+        }
+    }
+}
+
+/// Stores a permit if an install or deployment changes during registration.
+static MEMBERSHIP_CHANGED: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+/// Requests fresh membership after a control-plane change.
+pub(crate) fn membership_changed() {
+    MEMBERSHIP_CHANGED.notify_one();
+}
+
+/// Recovers committed changes whose best-effort wake was lost. The deployment
+/// backstop already read these inputs. An unchanged pass performs no catalog
+/// discovery, row renewal or registration.
+pub(crate) async fn deployment_reconciled(
+    state: &AppState,
+    snapshot: bookclerk_plugin_host::DeploymentCatalogSnapshot,
+) {
+    let mut lease = state.catalog_lease.lock().await;
+    if lease.deployments.as_ref() == Some(&snapshot) {
+        return;
+    }
+    lease.deployments = Some(snapshot);
+    // The initial startup reconciliation precedes initial catalog registration.
+    if lease.target.is_some() {
+        drop(lease);
+        upsert_event_subscriber_catalog(state).await;
+    }
+}
+
+/// Renews verified rows independently of work traffic. A node that dies
+/// stops renewing and the existing 60-second SQL cutoff excludes it.
+async fn maintain_catalog(state: Arc<AppState>, mut grants: tokio::sync::watch::Receiver<u64>) {
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    heartbeat.tick().await;
+    loop {
+        let refresh = tokio::select! {
+            () = MEMBERSHIP_CHANGED.notified() => true,
+            result = grants.changed() => {
+                if result.is_err() {
+                    return;
+                }
+                true
+            }
+            _ = heartbeat.tick() => {
+                state.catalog_lease.lock().await.needs_refresh().await
+            }
+        };
+        if refresh {
+            upsert_event_subscriber_catalog(&state).await;
+        }
+    }
+}
+
 /// Dispatch undispatched outbox rows and run configured delivery workers.
 pub fn start_event_runtime(state: Arc<AppState>) {
     tokio::spawn(async move {
+        let grants = bookclerk_plugin_host::subscribe_grant_changes();
         upsert_event_subscriber_catalog(&state).await;
+        tokio::spawn(maintain_catalog(state.clone(), grants));
         let workers = state.config.read().await.events.concurrency.max(1);
         info!(event_workers = workers, "starting durable event dispatcher");
-        spawn_dispatcher(state.clone());
+        let deliveries = Arc::new(tokio::sync::Notify::new());
+        spawn_dispatcher(state.clone(), deliveries.clone());
         for _ in 0..workers {
-            spawn_delivery_worker(state.clone());
+            spawn_delivery_worker(state.clone(), deliveries.clone());
         }
     });
 }
 
 /// Tick the outbox dispatcher on notify and a 5s idle interval.
-fn spawn_dispatcher(state: Arc<AppState>) {
+fn spawn_dispatcher(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) {
     tokio::spawn(async move {
         let mut idle = tokio::time::interval(Duration::from_secs(5));
         idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -62,28 +152,21 @@ fn spawn_dispatcher(state: Arc<AppState>) {
         let mut last_reconcile_empty = false;
         let mut ticks_since_reconcile = 0u32;
         loop {
-            upsert_event_subscriber_catalog(&state).await;
             let library = state.library_snapshot().await;
-            let (retention_days, files_dir) = {
-                let cfg = state.config.read().await;
-                (cfg.events.retention_days, cfg.paths().files_dir.clone())
-            };
-            crate::node_queue::upsert_catalog_row(&library, &files_dir).await;
-            let node_id = event_node_id(&files_dir);
-            crate::discover_events::upsert_catalog_row(&library, &node_id).await;
-            crate::search_index::upsert_catalog_row(&library, &node_id).await;
-            crate::library_index::upsert_catalog_row(&library, &node_id).await;
+            let retention_days = state.config.read().await.events.retention_days;
             let more = match dispatch_pending(
                 &library,
                 retention_days,
                 &last_catalog_fp,
                 last_reconcile_empty,
                 ticks_since_reconcile,
-                &node_id,
             )
             .await
             {
-                Ok((fp, empty, reconciled, more)) => {
+                Ok((fp, empty, reconciled, more, ready)) => {
+                    if ready {
+                        deliveries.notify_waiters();
+                    }
                     last_catalog_fp = fp;
                     last_reconcile_empty = empty;
                     ticks_since_reconcile = if reconciled {
@@ -99,7 +182,6 @@ fn spawn_dispatcher(state: Arc<AppState>) {
                     false
                 }
             };
-            state.job_notify.notify_waiters();
             if more {
                 continue;
             }
@@ -130,7 +212,7 @@ fn host_consumer_ids(files_dir: &std::path::Path, node_id: &str) -> Vec<String> 
 }
 
 /// Claim and run deliveries, reclaiming expired leases between idle waits.
-fn spawn_delivery_worker(state: Arc<AppState>) {
+fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) {
     tokio::spawn(async move {
         let owner = format!("event-{}", Uuid::new_v4());
         let mut idle = tokio::time::interval(Duration::from_secs(5));
@@ -156,7 +238,7 @@ fn spawn_delivery_worker(state: Arc<AppState>) {
                 }
                 Ok(None) => {
                     tokio::select! {
-                        () = state.job_notify.notified() => {}
+                        () = deliveries.notified() => {}
                         _ = idle.tick() => {}
                     }
                 }
@@ -175,6 +257,9 @@ fn spawn_delivery_worker(state: Arc<AppState>) {
 /// has one. Otherwise it is the provenance-qualified PluginKey. Two instances
 /// of one key each get their own row so event delivery does not collapse them.
 pub async fn upsert_event_subscriber_catalog(state: &AppState) {
+    let mut lease = state.catalog_lease.lock().await;
+    let mut members = Vec::new();
+    let mut retry = false;
     let cfg = state.config.read().await.clone();
     let node_id = event_node_id(&cfg.paths().files_dir);
     let loaded = {
@@ -194,6 +279,11 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
             .collect::<Vec<_>>()
     };
     let library = state.library_snapshot().await;
+    crate::node_queue::upsert_catalog_row(&library, &cfg.paths().files_dir).await;
+    crate::discover_events::upsert_catalog_row(&library, &node_id).await;
+    crate::search_index::upsert_catalog_row(&library, &node_id).await;
+    crate::library_index::upsert_catalog_row(&library, &node_id).await;
+    members.extend(host_consumer_ids(&cfg.paths().files_dir, &node_id));
     let loaded_instances: std::collections::HashSet<&str> = loaded
         .iter()
         .filter_map(|row| row.instance_id.as_deref())
@@ -204,21 +294,18 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     let deployed = deployed_subscribers(&library, &node_id).await;
     // Instances a present deployment runs here, or `None` when the control
     // plane could not be read (the loaded processes are then all we know).
+    retry |= deployed.is_none();
     let running: Option<std::collections::HashSet<String>> = deployed.as_ref().map(|rows| {
         rows.iter()
             .map(|deployed| deployed.instance_id.clone())
             .collect()
     });
-    let dormant: Vec<DeployedSubscriber> = deployed
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|deployed| !loaded_instances.contains(deployed.instance_id.as_str()))
-        .collect();
+    let deployed = deployed.unwrap_or_default();
     let instance_keys: std::collections::HashSet<String> = loaded
         .iter()
         .filter(|row| row.instance_id.is_some())
         .map(|row| row.key.clone())
-        .chain(dormant.iter().map(|deployed| deployed.key.clone()))
+        .chain(deployed.iter().map(|deployed| deployed.key.clone()))
         .collect();
     let mut granted_by_key =
         std::collections::HashMap::<String, Vec<EventCatalogSubscription>>::new();
@@ -231,14 +318,19 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     match discovered {
         Ok(Ok(plugins)) => {
             for plugin in plugins {
+                let plugin_id = plugin.plugin_key().canonical().to_string();
                 if !plugin.manifest.consumes_events() && plugin.manifest.queues.consumers.is_empty()
                 {
+                    // An updated local manifest can explicitly remove every
+                    // consumer while the old instance is still loaded.
+                    if instance_keys.contains(&plugin_id) {
+                        granted_by_key.insert(plugin_id, Vec::new());
+                    }
                     continue;
                 }
                 // Not loaded on this node: no present deployment runs it here,
                 // so its catalog row is recorded disabled until one does.
                 let enabled = false;
-                let plugin_id = plugin.plugin_key().canonical().to_string();
                 let grant = bookclerk_plugin_host::PluginGrantStore::load(&cfg.paths().files_dir)
                     .ok()
                     .and_then(|store| {
@@ -264,31 +356,47 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
                         error = %err,
                         "event subscriber catalog upsert failed"
                     );
+                    retry = true;
+                } else {
+                    members.push(plugin_id.clone());
                 }
                 catalogued.insert(plugin_id);
             }
         }
         Ok(Err(err)) => {
+            retry = true;
             warn!(error = %err, "plugin discovery for event catalog failed");
         }
         Err(err) => {
+            retry = true;
             warn!(error = %err, "plugin discovery task for event catalog failed");
         }
     }
-    for deployed in &dormant {
-        // Resolve what would run the way deployment reconcile does: the
-        // active installed version first, then a host-local tree found by
-        // discovery. A plugin with neither cannot run here; its row is left
-        // to expire with the heartbeat TTL.
-        let subs = match active_version_subscriptions(&library, &deployed.key).await {
-            ActiveVersion::Subscriptions(subs) => subs,
-            ActiveVersion::NotInstalled => match granted_by_key.get(&deployed.key) {
-                Some(subs) => subs.clone(),
-                None => continue,
-            },
-            // Reconcile stops on the same read error, so the local tree is
-            // not what runs; skip this tick and let the row ride its TTL.
-            ActiveVersion::Unreadable => continue,
+    // A loaded guest may still advertise the previous version during an
+    // upgrade. The installed manifest and its approved grant take precedence
+    // for both loaded and dormant instances.
+    let mut installed = std::collections::HashMap::new();
+    for key in &instance_keys {
+        installed.insert(
+            key.clone(),
+            active_version_subscriptions(&library, key).await,
+        );
+    }
+    let subscriptions =
+        |key: &str, runtime: Option<&Vec<EventCatalogSubscription>>| match installed.get(key) {
+            Some(ActiveVersion::Subscriptions(subs)) => Some(subs.clone()),
+            Some(ActiveVersion::NotInstalled) => granted_by_key.get(key).or(runtime).cloned(),
+            _ => None,
+        };
+    retry |= installed
+        .values()
+        .any(|v| matches!(v, ActiveVersion::Unreadable));
+    for deployed in &deployed {
+        if loaded_instances.contains(deployed.instance_id.as_str()) {
+            continue;
+        }
+        let Some(subs) = subscriptions(&deployed.key, None) else {
+            continue;
         };
         if let Err(err) = library
             .upsert_event_subscriber(&node_id, &deployed.instance_id, &subs, true)
@@ -300,14 +408,16 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
                 error = %err,
                 "deployed instance event subscriber catalog upsert failed"
             );
+            retry = true;
+        } else {
+            members.push(deployed.instance_id.clone());
         }
     }
     for row in &loaded {
         if let Some(instance_id) = &row.instance_id {
-            let subs = granted_by_key
-                .get(&row.key)
-                .cloned()
-                .unwrap_or_else(|| row.runtime_subs.clone());
+            let Some(subs) = subscriptions(&row.key, Some(&row.runtime_subs)) else {
+                continue;
+            };
             // A guest whose deployment is gone stays loaded until deployment
             // reconcile retires it; its row is disabled meanwhile so dispatch
             // stops creating deliveries for it.
@@ -325,6 +435,9 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
                     error = %err,
                     "instance event subscriber catalog upsert failed"
                 );
+                retry = true;
+            } else {
+                members.push(instance_id.clone());
             }
             continue;
         }
@@ -344,8 +457,43 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
                 error = %err,
                 "loaded integration catalog upsert failed"
             );
+            retry = true;
+        } else {
+            members.push(row.key.clone());
         }
     }
+    members.sort_unstable();
+    members.dedup();
+    // A removed guest may already be gone from the runtime. Disable its
+    // previous row now instead of letting an old subscription live to its TTL.
+    if !retry
+        && lease
+            .target
+            .as_ref()
+            .is_some_and(|(_, node)| node == &node_id)
+    {
+        for previous in &lease.members {
+            if members.binary_search(previous).is_err() {
+                if let Err(err) = library
+                    .upsert_event_subscriber(&node_id, previous, &[], false)
+                    .await
+                {
+                    warn!(plugin_id = %previous, error = %err, "could not disable retired subscriber");
+                    retry = true;
+                }
+            }
+        }
+    }
+    if retry {
+        // A failed pass never renews its rows. Remember them so a successful
+        // retry can still disable an instance that retired during the error.
+        members.extend_from_slice(&lease.members);
+        members.sort_unstable();
+        members.dedup();
+    }
+    lease.target = Some((library, node_id));
+    lease.members = members;
+    lease.retry = retry;
 }
 
 /// A plugin instance the deployment table runs on this node.
@@ -651,10 +799,10 @@ pub(crate) async fn dispatch_pending(
     last_catalog_fp: &str,
     last_reconcile_empty: bool,
     ticks_since_reconcile: u32,
-    _node_id: &str,
-) -> Result<(String, bool, bool, bool), bookclerk_library::LibraryError> {
+) -> Result<(String, bool, bool, bool, bool), bookclerk_library::LibraryError> {
     let catalog = library.list_live_event_subscribers().await?;
     let fingerprint = catalog_fingerprint(&catalog);
+    let mut new_deliveries = false;
     let mut dispatched = 0u64;
     let mut dispatch_more = false;
     loop {
@@ -674,6 +822,7 @@ pub(crate) async fn dispatch_pending(
             deliveries = n,
             "dispatched domain event"
         );
+        new_deliveries |= n > 0;
         dispatched = dispatched.saturating_add(1);
         if dispatched >= WAKE_PENDING_PAGE {
             dispatch_more = true;
@@ -710,6 +859,7 @@ pub(crate) async fn dispatch_pending(
         empty,
         !skip_reconcile,
         dispatch_more || wakes.still_pending,
+        new_deliveries || wakes.claimed > 0 || n > 0,
     ))
 }
 
@@ -931,7 +1081,15 @@ async fn claim_group(
             )
             .await
         {
-            Ok(row) => return Ok(row),
+            Ok(row) => {
+                tracing::trace!(
+                    node_id,
+                    empty_claims = u64::from(row.is_none()),
+                    claimed_deliveries = u64::from(row.is_some()),
+                    "event claim completed"
+                );
+                return Ok(row);
+            }
             Err(bookclerk_library::LibraryError::Unavailable(msg)) => {
                 if Instant::now() >= deadline {
                     return Err(bookclerk_library::LibraryError::Unavailable(format!(
@@ -1868,6 +2026,72 @@ mod tests {
         }
     }
 
+    /// A heartbeat preserves verified subscriptions. A disappeared row or
+    /// incomplete discovery asks for a fresh registration.
+    #[tokio::test]
+    async fn heartbeat_repairs_only_incomplete_catalogs() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        assert!(state.catalog_lease.lock().await.needs_refresh().await);
+        store
+            .upsert_event_subscriber("n", "p", &[], false)
+            .await
+            .unwrap();
+        let mut lease = CatalogLease {
+            target: Some((store, "n".into())),
+            members: vec!["p".into()],
+            ..Default::default()
+        };
+        assert!(!lease.needs_refresh().await);
+        lease.members.push("missing".into());
+        assert!(lease.needs_refresh().await);
+        lease.members.pop();
+        lease.retry = true;
+        assert!(lease.needs_refresh().await);
+    }
+
+    /// A grant notification initializes the catalog before the next heartbeat.
+    /// Closing the watch ends maintenance without another registration pass.
+    #[tokio::test]
+    async fn a_grant_change_refreshes_the_catalog_without_waiting_for_heartbeat() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, _) = crate::node_api::tests::test_state(&files).await;
+        let (changed, grants) = tokio::sync::watch::channel(0);
+        let task = tokio::spawn(maintain_catalog(state.clone(), grants));
+        changed.send_replace(1);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !state.catalog_lease.lock().await.members.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(changed);
+        task.await.unwrap();
+    }
+
+    /// An idle dispatch leaves other workers asleep and preserves the row's heartbeat.
+    #[tokio::test]
+    async fn idle_dispatch_leaves_registration_and_claimers_alone() {
+        let store = LibraryStore::from_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .unwrap(),
+        );
+        store
+            .upsert_event_subscriber("node", "plugin", &[], false)
+            .await
+            .unwrap();
+        let before = store.list_live_event_subscriber_nodes(60).await.unwrap();
+        let (_, _, _, more, ready) = dispatch_pending(&store, 7, "", false, 0).await.unwrap();
+        assert!(!more && !ready);
+        let after = store.list_live_event_subscriber_nodes(60).await.unwrap();
+        assert_eq!(before[0].heartbeat_at, after[0].heartbeat_at);
+    }
+
     #[tokio::test]
     async fn dispatch_pending_caps_undispatched_and_still_wakes() {
         let store = LibraryStore::from_connection(
@@ -1924,9 +2148,8 @@ mod tests {
                 .unwrap();
         }
 
-        let (_, _, _, more) = dispatch_pending(&store, 7, "", false, 0, "test-node")
-            .await
-            .unwrap();
+        let (_, _, _, more, ready) = dispatch_pending(&store, 7, "", false, 0).await.unwrap();
+        assert!(ready, "created deliveries must wake claimers");
         assert!(more, "undispatched backlog should request another tick");
         assert!(store.next_undispatched_event().await.unwrap().is_some());
         let woken = store
@@ -1972,9 +2195,7 @@ mod tests {
         let store = store.with_atomic_txn(std::sync::Arc::new(InProcessSqliteAtomic::on(db)));
         bookclerk_library::set_dispatch_chunk_for_test(Some(1));
         bookclerk_library::inject_dispatch_page_failures(1);
-        let err = dispatch_pending(&store, 7, "", false, 0, "test-node")
-            .await
-            .unwrap_err();
+        let err = dispatch_pending(&store, 7, "", false, 0).await.unwrap_err();
         assert!(
             err.to_string().contains("injected dispatch page failure"),
             "{err}"
@@ -1995,9 +2216,7 @@ mod tests {
             "exactly one of two subscribers must be inserted before the fault"
         );
         bookclerk_library::inject_dispatch_page_failures(0);
-        dispatch_pending(&store, 7, "", false, 0, "test-node")
-            .await
-            .unwrap();
+        dispatch_pending(&store, 7, "", false, 0).await.unwrap();
         bookclerk_library::set_dispatch_chunk_for_test(None);
         let event = store.get_domain_event(&id).await.unwrap().unwrap();
         assert_eq!(event.dispatch_state, "dispatched");
@@ -2291,6 +2510,107 @@ queue = "other"
                 .collect::<Vec<_>>(),
             ["book_acquired"]
         );
+    }
+
+    /// Both deployment notifications fail to publish. The same reconciliation
+    /// that the slow timer runs registers a dormant subscriber and retires it.
+    #[tokio::test]
+    async fn deployment_backstop_recovers_lost_wakes_without_idle_catalog_writes() {
+        use bookclerk_library::control_plane as cp;
+        let files = tempfile::tempdir().unwrap();
+        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let node = event_node_id(files.path());
+        let actor = cp::ConfigActor::Bootstrap;
+        cp::add_plugin_version(&store, &actor, installed_echo(installed_echo_grant()))
+            .await
+            .unwrap();
+        cp::activate_version(&store, &actor, INSTALLED_ECHO_KEY, "0.1.0", &node)
+            .await
+            .unwrap();
+        let instance = cp::create_plugin_instance(&store, &actor, INSTALLED_ECHO_KEY, "")
+            .await
+            .unwrap();
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        upsert_event_subscriber_catalog(&state).await;
+
+        // Deployment authority commits even when its separate wakeup cannot.
+        break_table(&store, "CREATE TRIGGER refuse_node_wake BEFORE INSERT ON domain_events WHEN NEW.queue_name <> '' BEGIN SELECT RAISE(FAIL, 'queue unavailable'); END").await;
+        let row = cp::ensure_plugin_deployment(
+            &store,
+            &actor,
+            &instance.id,
+            &node,
+            DesiredState::Present,
+        )
+        .await
+        .unwrap();
+        let message = cp::NodeMessage::DeploymentChanged {
+            deployment_id: row.deployment_id,
+            plugin_instance_id: instance.id.to_string(),
+            desired: "present".into(),
+            revision: row.revision,
+        };
+        assert!(cp::publish_node_message(&store, &node, &message)
+            .await
+            .is_err());
+        assert!(!store
+            .list_live_event_subscribers()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.plugin_id == instance.id.as_str()));
+
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        let registered = store.list_live_event_subscribers().await.unwrap();
+        let member = registered
+            .iter()
+            .find(|r| r.plugin_id == instance.id.as_str())
+            .unwrap();
+        assert!(member.enabled);
+        assert_eq!(member.subscriptions[0].event_type, "book_acquired");
+        assert!(
+            state.integrations.read().await.all().is_empty(),
+            "the guest is still dormant"
+        );
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        let idle = store.list_live_event_subscribers().await.unwrap();
+        assert_eq!(
+            registered, idle,
+            "an unchanged backstop must not rewrite even a heartbeat"
+        );
+
+        // Even a dormant guest in spawn backoff observes approval changes on
+        // the same installed version when the install wake is also lost.
+        cp::approve_version_grant(&store, &actor, INSTALLED_ECHO_KEY, "0.1.0", "")
+            .await
+            .unwrap();
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        let revoked = store.list_live_event_subscribers().await.unwrap();
+        let member = revoked
+            .iter()
+            .find(|r| r.plugin_id == instance.id.as_str())
+            .unwrap();
+        assert!(member.enabled && member.subscriptions.is_empty());
+
+        cp::undeploy_instance(
+            &store,
+            &cp::ConfigActor::Operator { id: "test".into() },
+            &instance.id,
+        )
+        .await
+        .unwrap();
+        crate::config_authority::reconcile_deployments(&state)
+            .await
+            .unwrap();
+        assert!(!catalog_enabled(&store, instance.id.as_str()).await);
     }
 
     /// Runs `sql` on the store's connection to break a table the way a
@@ -2677,9 +2997,7 @@ message_retention_period = 120
         let PublishDomainEventOutcome::Created { id } = created else {
             panic!("{created:?}");
         };
-        dispatch_pending(&store, 7, "", false, 0, "test-node")
-            .await
-            .unwrap();
+        dispatch_pending(&store, 7, "", false, 0).await.unwrap();
         assert!(store
             .get_event_delivery(&format!("{id}:{left}"))
             .await

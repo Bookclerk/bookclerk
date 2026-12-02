@@ -753,7 +753,10 @@ when it commits the upload.
 3. The host acquires each title into a per-title outbox, with one
    sub-directory per owner destination. So each destination's file names
    come out exactly as a local acquire on the owner would name them.
-4. The host **uploads** the title, as described in [Uploads](#uploads).
+4. The host **offers** the title's copy to the library, as described in
+   [Copy offers](#copy-offers). A library that predates offers, or that
+   refuses one, gets the title **uploaded** instead, as described in
+   [Uploads](#uploads).
 
 The host also keeps a copy of each of its owner's own titles in its own
 deployed destinations. A title acquired for another member is copied
@@ -844,6 +847,67 @@ It runs as the user who owns this node:
 
 The command then polls the jobs (`job.status`), which shows only jobs this
 node would be trusted to claim.
+
+## Copy offers
+
+A host acquiring a title for the library offers it the copy it made for
+the library's primary destination, in that destination's format. The
+library then takes the files through **its own acquire**: it converts
+what its other destinations need, names every file itself, records them
+and marks the title acquired, as it would after a store download. The
+host never names a file on the library.
+
+1. **Offer.** The host sends `copy.offer` over the node socket with the
+   title's holding id from the plan and every file of the copy: its name
+   below the title's folder, its role (`audio`, `part`, `cover`, `pdf`,
+   `sidecar` and so on), its size and SHA-256, the probe of the audio, and
+   for the primary audio and parts their place in playing order
+   (`track`, the primary 1 and its parts 2 to n). A copy whose parts
+   can't be numbered that way is uploaded instead, and so is a title the
+   offer would leave something out of: clips and bookmarks a destination
+   keeps (copies never carry them), a nested chapter tree a destination
+   keeps (it comes from the store's chapter provider, not the copy), a
+   flat chapter list or CUE sheet a destination keeps when the primary
+   destination doesn't fix up tags (the copy may not embed its chapters), a
+   second copy or another destination's
+   different copy (the library would make it from the offered copy rather
+   than the store's audio), or a cover, PDF or `.metadata.json` only a
+   destination other than the primary keeps. The library answers
+   `upload.granted`, as for an upload. A title whose edition the library
+   already holds is answered `edition_acquired`, and the host counts it as
+   acquired. A copy larger in total than the library's `jobs.temp_quota_bytes`
+   is answered `copy_too_large` before anything is kept aside, since its
+   acquire could never hold it, and the host uploads the title instead.
+2. **Send.** The host sends each file to the upload endpoint, as for an
+   upload, in parts and resumably. The receiving shared node checks the
+   size, digest and fence the same way, but keeps the files aside in
+   `offers/<upload id>/` under its files folder until the commit.
+3. **Commit.** The host sends the commit. The shared node starts its own
+   acquire of the title with the offered files as its copy, which never
+   asks the store, and answers `202 taking`. The host commits again every
+   2 seconds until the answer is `200 committed` (the title is acquired)
+   or `422 refused` with `copy_not_taken`. That refusal means the
+   library's acquire could not take the copy (for example, an output that
+   splits by chapter needs MP4 audio and the copy is one MP3), and the host
+   uploads the title's packaged files instead. If an earlier take of the
+   same title (a superseded offer's) acquired it first, the commit is
+   refused `edition_acquired` and the host shares the library's files, as
+   it does when the offer itself is refused that way. The files kept aside
+   are deleted either way.
+
+The acquire writes to the destinations reachable at the time, with their
+filters. A companion PDF the host didn't offer isn't fetched; a later
+acquire of the library fetches it. An offer that's aborted (its fence
+lost, or the title offered again) has its files deleted by the same
+sweep as an upload's. While an offered copy of a title is being taken, an upload grant for
+that title is answered `unavailable` (`copy_offer_taking`), so an upload
+never writes the title's destinations alongside the take; once the take
+ends, the title is acquired and its upload is not planned.
+
+Uploads stay for one release beside offers, so a branch and a library
+of different releases still work together. The host still writes every
+destination's copy into its outbox, so it can upload when an offer isn't
+taken.
 
 ## Uploads
 

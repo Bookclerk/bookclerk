@@ -665,6 +665,13 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.taste_request]
+crate = "bookclerk-library"
+boundary = "What a patron sends the taste routes: the bodies of POST /api/discover/taste/radar, PATCH /api/discover/taste/axes/{axis_id} and PATCH /api/discover/taste, and the axis and work ids in their paths"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.pace_request]
 crate = "bookclerk-library"
 boundary = "A person's pace for one of their store accounts, from POST /api/portal/sources/{source}/connections/{account_id}/pace"

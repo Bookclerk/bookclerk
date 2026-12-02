@@ -262,7 +262,7 @@ describe("POST /submit with an install ID", () => {
       { install_key: key, route: "/api/library/works/{id}", peak_latency_ms: 2896 },
     );
   });
-  it("still stores the report, without a key, when the database fails", async () => {
+  it("leaves the B2 report for reconciliation and returns 503 when admission fails", async () => {
     const broken = new Proxy(
       {},
       {
@@ -312,7 +312,7 @@ describe("POST /submit with an install ID", () => {
       env,
       { waitUntil: (p: Promise<unknown>) => void p.catch(() => undefined) },
     );
-    assert.equal(res.status, 201);
+    assert.equal(res.status, 503);
     assert.ok(uploaded, "the report was uploaded");
     assert.ok(!uploaded.includes(ID), "the install ID never reaches storage");
     assert.equal((JSON.parse(uploaded) as { install_key?: string }).install_key, undefined);

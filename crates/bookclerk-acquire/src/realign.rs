@@ -88,56 +88,126 @@ pub async fn realign_copy(
     files: &[CopyAudio],
     options: &DownloadOptions,
 ) -> RealignOutcome {
-    let copy_ms = files
-        .iter()
-        .fold(0u64, |sum, file| sum.saturating_add(file.duration_ms));
     if files.is_empty() || files.iter().any(|file| file.duration_ms == 0) {
         return RealignOutcome::NoAudio;
     }
-    let marketplace = if target.marketplace.trim().is_empty() {
-        "us"
-    } else {
-        target.marketplace
-    };
-    let answer = providers
-        .chapters(&MetadataChaptersParams {
-            identifiers: vec![asin_identifier(target.asin, marketplace)],
-            marketplace: Some(marketplace.to_string()),
-        })
-        .await;
-    for failure in &answer.failures {
-        tracing::warn!(
-            edition = %target.edition_id,
-            provider = %failure.provider,
-            error = %failure.message,
-            "chapter layout lookup failed for re-align"
-        );
-    }
-    let Some(found) = answer.found else {
-        return RealignOutcome::NoLayout;
-    };
-    let info = chapter_info_from_layout(&found.chapters);
-    let (flat, tree) = copy_timeline(&info, copy_ms, options);
-    if flat.is_empty() {
-        return RealignOutcome::NoLayout;
-    }
-    let aligned = align_across_files(files, &flat).await;
-    let start_map: HashMap<u64, u64> = flat
+    let copy_ms = files
         .iter()
-        .zip(&aligned)
-        .map(|((_, old), (_, new))| (*old, *new))
-        .collect();
-    let provider = found.provider.clone();
-    let evidence = ChapterEvidence {
-        provider: Some(found),
-        processed: Some(apply_start_map_to_chapter_tree(&tree, &start_map)),
-        runtime_ms: Some(copy_ms),
-        ..ChapterEvidence::default()
-    };
-    record_chapter_claims(library, target.edition_id, &evidence).await;
-    RealignOutcome::Recorded {
-        provider,
-        chapters: aligned.len(),
+        .fold(0u64, |sum, file| sum.saturating_add(file.duration_ms));
+    match PreparedAlignment::lookup(providers, target, copy_ms, options).await {
+        Some(plan) => plan.record(library, target.edition_id, files).await,
+        None => RealignOutcome::NoLayout,
+    }
+}
+
+/// A provider layout placed on the timeline of a specific copy. Preparing
+/// it requires durations; only recording it needs the audio.
+pub struct PreparedAlignment {
+    /// Unmodified provider reply, retained as a claim.
+    found: bookclerk_enrich::ProvidedChapters,
+    /// Chapter titles and starts on the copy's timeline.
+    flat: Vec<(String, u64)>,
+    /// Chapter tree before snapping interior starts to audio.
+    tree: Value,
+    /// Sum of the copy's durations, in milliseconds.
+    copy_ms: u64,
+}
+
+impl PreparedAlignment {
+    /// Asks the providers once and applies the destination's layout rules
+    /// using the probed duration. Returns no plan for an absent or empty layout.
+    pub async fn lookup(
+        providers: &dyn MetadataProviders,
+        target: RealignTarget<'_>,
+        copy_ms: u64,
+        options: &DownloadOptions,
+    ) -> Option<Self> {
+        let marketplace = if target.marketplace.trim().is_empty() {
+            "us"
+        } else {
+            target.marketplace
+        };
+        let answer = providers
+            .chapters(&MetadataChaptersParams {
+                identifiers: vec![asin_identifier(target.asin, marketplace)],
+                marketplace: Some(marketplace.to_string()),
+            })
+            .await;
+        for failure in &answer.failures {
+            tracing::warn!(
+                edition = %target.edition_id,
+                provider = %failure.provider,
+                error = %failure.message,
+                "chapter layout lookup failed for re-align"
+            );
+        }
+        let found = answer.found?;
+        let info = chapter_info_from_layout(&found.chapters);
+        // Use the same two-percent scaling window as the media aligner,
+        // allowing either a branded or a plain copy of the same edition.
+        if let Some(full) = runtime_length_ms_from_chapter_info(&info).filter(|ms| *ms > 0) {
+            let brand = brand_durations_from_chapter_info(&info);
+            let plain = full
+                .saturating_sub(brand.intro_ms)
+                .saturating_sub(brand.outro_ms);
+            let compatible = [full, plain].into_iter().any(|ms| {
+                ms.abs_diff(copy_ms) < 250
+                    || u128::from(ms.abs_diff(copy_ms)) * 100 <= u128::from(ms) * 2
+            });
+            if !compatible {
+                return None;
+            }
+        }
+        let (flat, tree) = copy_timeline(&info, copy_ms, options);
+        (!flat.is_empty() && flat.iter().all(|(_, at)| *at <= copy_ms)).then_some(Self {
+            found,
+            flat,
+            tree,
+            copy_ms,
+        })
+    }
+
+    /// True when an interior chapter start needs decoding in the file that
+    /// spans these absolute offsets (milliseconds). File boundaries stay fixed.
+    #[must_use]
+    pub fn needs_audio(&self, start_ms: u64, end_ms: u64) -> bool {
+        self.flat
+            .iter()
+            .any(|(_, at)| *at > start_ms && *at < end_ms)
+    }
+
+    /// Records the original and aligned claims for the edition. Supply every
+    /// file's duration in order; paths are read only for interior starts.
+    pub async fn record(
+        self,
+        library: &LibraryStore,
+        edition_id: &str,
+        files: &[CopyAudio],
+    ) -> RealignOutcome {
+        let Self {
+            found,
+            flat,
+            tree,
+            copy_ms,
+        } = self;
+        let aligned = align_across_files(files, &flat).await;
+        let start_map: HashMap<u64, u64> = flat
+            .iter()
+            .zip(&aligned)
+            .map(|((_, old), (_, new))| (*old, *new))
+            .collect();
+        let provider = found.provider.clone();
+        let evidence = ChapterEvidence {
+            provider: Some(found),
+            processed: Some(apply_start_map_to_chapter_tree(&tree, &start_map)),
+            runtime_ms: Some(copy_ms),
+            ..ChapterEvidence::default()
+        };
+        record_chapter_claims(library, edition_id, &evidence).await;
+        RealignOutcome::Recorded {
+            provider,
+            chapters: aligned.len(),
+        }
     }
 }
 
@@ -378,6 +448,27 @@ mod tests {
                 failures: Vec::new(),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn staging_requires_a_compatible_layout_and_an_interior_start() {
+        let target = RealignTarget {
+            edition_id: "e",
+            asin: "B000000001",
+            marketplace: "us",
+        };
+        let options = DownloadOptions::default();
+        assert!(
+            PreparedAlignment::lookup(&OneLayout, target, 90_000, &options)
+                .await
+                .is_none()
+        );
+        let plan = PreparedAlignment::lookup(&OneLayout, target, 60_000, &options)
+            .await
+            .unwrap();
+        assert!(!plan.needs_audio(0, 30_000));
+        assert!(!plan.needs_audio(30_000, 60_000));
+        assert!(plan.needs_audio(20_000, 60_000));
     }
 
     #[tokio::test]
