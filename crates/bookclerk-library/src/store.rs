@@ -5896,6 +5896,40 @@ impl LibraryStore {
     /// Returns an error when the operation fails.
     pub async fn list_global_request_queue(&self) -> Result<Vec<GlobalQueueEntry>> {
         let open = self.list_title_requests(Some(RequestStatus::Open)).await?;
+        self.group_open_requests(open).await
+    }
+
+    /// Open wishlist entries for the given works, with the same merged store
+    /// metadata as the global queue. Unrelated wishes are never hydrated.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database read error.
+    pub async fn request_queue_for_works(
+        &self,
+        work_ids: &[String],
+    ) -> Result<Vec<GlobalQueueEntry>> {
+        let mut ids = work_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut rows =
+            library_model::find_chunked_paged(self, &ids, &[title_requests::Column::Id], |part| {
+                title_requests::Entity::find()
+                    .filter(title_requests::Column::WorkId.is_in(part.iter().cloned()))
+                    .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+            })
+            .await?;
+        // Preserve the global queue's newest-first grouping order.
+        rows.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        self.group_open_requests(self.hydrate_requests(rows).await?)
+            .await
+    }
+
+    /// Merges the open wishes selected by a global or work-scoped queue read.
+    async fn group_open_requests(
+        &self,
+        open: Vec<TitleRequestRecord>,
+    ) -> Result<Vec<GlobalQueueEntry>> {
         let identity_ids: Vec<i64> = open.iter().filter_map(|r| r.identity_id).collect();
         let identities = self.portal_identities_by_ids(&identity_ids).await?;
         let user_ids: Vec<i64> = identities.values().filter_map(|i| i.user_id).collect();
