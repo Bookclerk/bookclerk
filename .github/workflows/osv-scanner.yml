@@ -4,7 +4,8 @@
 #
 # Behavior:
 #   - PR / merge_group: fail the check when the PR introduces *new* vulns
-#     (reusable-pr diff). Gates merges.
+#     (osv-scanner-pr.yml diff against the target branch, or the merge
+#     group's base commit). Gates merges.
 #   - push / schedule / workflow_dispatch: always upload SARIF; do not fail
 #     the workflow. Existing advisories are tracked in Security → Code scanning.
 #
@@ -38,8 +39,14 @@ jobs:
   scan-pr:
     name: PR scan
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    # A local copy of upstream's reusable PR scan: upstream compares with
+    # `$GITHUB_BASE_REF`, which merge groups lack (see osv-scanner-pr.yml).
+    uses: ./.github/workflows/osv-scanner-pr.yml
     with:
+      # The target branch for a pull request; for a merge group, the commit
+      # the group is built on, so what the group adds (a sibling pull
+      # request included) counts as new.
+      base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}
       # Fork and Dependabot pull_request runs get a read-only GITHUB_TOKEN, so
       # security-events: write is not granted and SARIF upload would fail the job.
       # Still scan (annotations/artifacts); only skip Code Scanning upload.
