@@ -116,6 +116,9 @@ pub(crate) struct ReadRows {
     /// The works whose row did not match its checksum, lacked a piece or
     /// did not parse.
     pub wrong: Vec<String>,
+    /// The works whose row says nobody holds them; only a read of changed
+    /// rows ([`LibraryStore::read_taste_rows_after`]) finds any.
+    pub gone: Vec<String>,
 }
 
 impl LibraryStore {
@@ -265,9 +268,10 @@ impl LibraryStore {
             // pieces' after them. The batch first takes the row (the
             // insert makes one for a work that has none; a work that is
             // gone gets none, its row went with it), then counts the
-            // change against the row as it stands, then writes it: the
-            // counter row is locked after the taste row, and no reader
-            // sees one without the other.
+            // change against the row as it stands and marks the row with
+            // the counter's new value (`rev`), then writes it: the counter
+            // row is locked after the taste row, and no reader sees one
+            // without the other.
             let mut group = vec![
                 empty_row(work_id),
                 batch::exec(
@@ -285,6 +289,7 @@ impl LibraryStore {
                             WHERE work_id = ? AND refreshed_at <= ? AND held = 1)",
                         vec![batch::text(work_id), batch::text(&refreshed_at)],
                     ));
+                    group.push(stamp_rev(work_id, &refreshed_at, "held = 1", Vec::new()));
                     group.push(batch::exec(
                         "UPDATE taste_work_rows SET held = 0, digest = '', parts = 0, \
                             refreshed_at = ?, body = '' \
@@ -311,6 +316,12 @@ impl LibraryStore {
                             batch::text(&refreshed_at),
                             batch::text(digest),
                         ],
+                    ));
+                    group.push(stamp_rev(
+                        work_id,
+                        &refreshed_at,
+                        "NOT (held = 1 AND digest = ?)",
+                        vec![batch::text(digest)],
                     ));
                     let parts = i64::try_from(cut.len()).unwrap_or(i64::MAX);
                     group.push(batch::exec(
@@ -375,6 +386,7 @@ impl LibraryStore {
                 .column(taste_work_rows::Column::Digest)
                 .column(taste_work_rows::Column::Parts)
                 .column(taste_work_rows::Column::RefreshedAt)
+                .column(taste_work_rows::Column::Rev)
                 .column_as(Expr::cust("''"), "body")
                 .filter(taste_work_rows::Column::WorkId.is_in(part.iter().cloned()))
         })
@@ -430,10 +442,41 @@ impl LibraryStore {
     ///
     /// Returns [`crate::LibraryError::Orm`] when a read fails.
     pub(crate) async fn read_taste_rows(&self) -> Result<ReadRows> {
+        self.taste_rows_where(taste_work_rows::Column::Held.eq(1))
+            .await
+    }
+
+    /// The rows whose held title was added, removed or changed after the
+    /// `*held` counter read `rev`: the titles now held, the works no
+    /// longer held ([`ReadRows::gone`]) and the works whose row is wrong.
+    ///
+    /// The cost follows what changed, not the library: the rows are found
+    /// through the index on `rev`.
+    ///
+    /// # Arguments
+    ///
+    /// * `rev` - A value the `*held` counter had; rows marked above it
+    ///   are read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::LibraryError::Orm`] when a read fails.
+    pub(crate) async fn read_taste_rows_after(&self, rev: i64) -> Result<ReadRows> {
+        self.taste_rows_where(taste_work_rows::Column::Rev.gt(rev))
+            .await
+    }
+
+    /// The rows `filter` keeps, read in keyset pages with their later
+    /// pieces and sorted into held titles, unheld works and wrong rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::LibraryError::Orm`] when a read fails.
+    async fn taste_rows_where(&self, filter: sea_orm::sea_query::SimpleExpr) -> Result<ReadRows> {
         let mut page = ROWS_PAGE.min(self.result_row_cap());
         let rows = super::keyset::read_keyset_pages(
             self,
-            taste_work_rows::Entity::find().filter(taste_work_rows::Column::Held.eq(1)),
+            taste_work_rows::Entity::find().filter(filter),
             &[taste_work_rows::Column::WorkId],
             &mut page,
         )
@@ -462,6 +505,10 @@ impl LibraryStore {
         }
         let mut out = ReadRows::default();
         for row in rows {
+            if row.held == 0 {
+                out.gone.push(row.work_id);
+                continue;
+            }
             let mut body = row.body;
             let mut pieces = later.remove(&row.work_id).unwrap_or_default();
             pieces.sort_by_key(|piece| piece.seq);
@@ -490,6 +537,43 @@ fn empty_row(work_id: &str) -> bookclerk_plugin_abi::TypedDbStatement {
             (work_id, held, digest, parts, refreshed_at, body) \
          SELECT ?, 0, '', 0, '', '' WHERE EXISTS (SELECT 1 FROM works WHERE id = ?)",
         vec![batch::text(work_id), batch::text(work_id)],
+    )
+}
+
+/// The mark of the `*held` counter's value on `work_id`'s row, for a batch
+/// that just counted a change of the row's held title: `rev` becomes what
+/// the counter reads now while the row is stamped no later than
+/// `refreshed_at` and `condition` holds.
+///
+/// `condition` and the stamp are the ones the counter's own bump was
+/// decided on, and this runs before the row's write, so the mark moves
+/// exactly when the counter did.
+///
+/// # Arguments
+///
+/// * `work_id` - The work whose row is marked.
+/// * `refreshed_at` - The writing refresh's stamp.
+/// * `condition` - A SQL condition over the row's columns as they stand.
+/// * `binds` - The condition's binds, in order.
+fn stamp_rev(
+    work_id: &str,
+    refreshed_at: &str,
+    condition: &str,
+    binds: Vec<bookclerk_plugin_abi::DbValue>,
+) -> bookclerk_plugin_abi::TypedDbStatement {
+    let mut values = vec![
+        batch::text(TasteInputKey::Held.as_str()),
+        batch::text(work_id),
+        batch::text(refreshed_at),
+    ];
+    values.extend(binds);
+    batch::exec(
+        &format!(
+            "UPDATE taste_work_rows SET rev = \
+                (SELECT revision FROM discover_input_revisions WHERE fence_key = ?) \
+             WHERE work_id = ? AND refreshed_at <= ? AND {condition}"
+        ),
+        values,
     )
 }
 

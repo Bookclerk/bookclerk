@@ -65,7 +65,7 @@ pub(crate) enum TasteInputKey<'a> {
 impl TasteInputKey<'_> {
     /// The counter's key in `discover_input_revisions`. A library-wide
     /// key starts with `*`, which no subject key does.
-    fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         match self {
             Self::Subject(key) => key,
             Self::Scope => "*scope",

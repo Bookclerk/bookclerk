@@ -1995,7 +1995,10 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // row whose `refreshed_at` is no later than its own. The `*held`
     // counter of `discover_input_revisions` moves in the batch that adds,
     // removes or changes a held row, and not when a refresh finds the same
-    // digest.
+    // digest; `rev` is what that counter read after the row's last such
+    // change (0 for a row that never held a title), so a node that kept
+    // the titles as of one counter value reads only the rows changed
+    // since (`rev` above it) through the index.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS taste_work_rows (
         work_id TEXT PRIMARY KEY NOT NULL REFERENCES works(id) ON DELETE CASCADE,
@@ -2003,8 +2006,12 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         digest TEXT NOT NULL,
         parts INTEGER NOT NULL,
         refreshed_at TEXT NOT NULL,
-        body TEXT NOT NULL
+        body TEXT NOT NULL,
+        rev INTEGER NOT NULL DEFAULT 0
     )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_taste_work_rows_rev ON taste_work_rows(rev)",
     ),
     // The later pieces of a taste title wider than one piece the database
     // plugin carries, written after the work's `taste_work_rows` row and

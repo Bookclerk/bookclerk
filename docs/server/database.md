@@ -1053,7 +1053,9 @@ library holds as works, expressions and editions:
   narrators, series, genres, identifiers, holders and the edition that
   stands for it), its SHA-256 and how many pieces it is cut into; a title
   wider than one piece continues in `taste_work_row_parts`. An unheld
-  work keeps an empty row as the refresh fence. Derived data, written by
+  work keeps an empty row as the refresh fence. `rev` is the `*held`
+  revision as of the row's last change, which lets a daemon read only
+  the rows changed since its last read. Derived data, written by
   the page index refresh and rebuilt with it; see
   [the held works' titles](../internals/discovery.md#the-held-works-titles).
 - `user_title_state`: one user's finished flag, ratings and tags for a

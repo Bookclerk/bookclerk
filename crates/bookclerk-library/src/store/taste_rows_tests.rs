@@ -616,3 +616,180 @@ async fn a_series_id_learned_for_one_title_refreshes_the_row() {
         assert!(held(&store).await > rescan, "{profile:?}");
     }
 }
+
+/// A store under the kit holding `count` scanned books of `acct-1` with
+/// their rows refreshed and the rows' build recorded, and those works.
+async fn built_library(
+    profile: Profile,
+    count: usize,
+) -> (crate::test_support::ProfileStore, Vec<String>) {
+    let library = crate::test_support::sqlite::memory(profile).await;
+    let store = library.store();
+    for account in ["acct-1", "acct-2"] {
+        store
+            .upsert_account("audible", account, "us", None, true, "audible")
+            .await
+            .unwrap();
+    }
+    let mut works = Vec::new();
+    for n in 0..count {
+        let title = format!("Shelf Book {n}");
+        works.push(scan(store, &book(&format!("B9{n:05}"), "acct-1", &title)).await);
+    }
+    store.refresh_taste_work_rows(&works).await.unwrap();
+    store.finish_library_index_build().await.unwrap();
+    (library, works)
+}
+
+/// Once a process has read the rows, a book added, changed or removed
+/// costs a build the rows that changed, whatever the library's size, and
+/// the titles still read as the library's.
+#[tokio::test]
+async fn a_build_reads_only_the_rows_changed_since_its_last_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let mut costs = Vec::new();
+        for count in [5usize, 40] {
+            let (library, works) = built_library(profile, count).await;
+            let store = library.store();
+            // The first read of a process reads every row.
+            assert_eq!(store.taste_titles().await.unwrap().len(), count, "{name}");
+
+            // Nothing changed: the counter is read and no row.
+            let before = library.read_tally();
+            assert_eq!(store.taste_titles().await.unwrap().len(), count, "{name}");
+            let idle = library.read_tally().since(&before);
+
+            // A book added. Its row is asked for the way its event does.
+            let added = scan(store, &book("B800001", "acct-1", "A New Arrival")).await;
+            store
+                .refresh_taste_work_rows(std::slice::from_ref(&added))
+                .await
+                .unwrap();
+            let before = library.read_tally();
+            let titles = store.taste_titles().await.unwrap();
+            let one = library.read_tally().since(&before);
+            assert_eq!(titles.len(), count + 1, "{name}");
+            // The one row, and its later pieces where the profile cuts a
+            // title into several.
+            assert!(
+                (1..=4).contains(&one.rows) && idle.rows == 0,
+                "{name}: one new book among {count} cost {one:?}, an idle read {idle:?}"
+            );
+            assert_eq!(titles, store.read_taste_titles().await.unwrap(), "{name}");
+            // Bytes follow the row's own width, which is not the library's.
+            costs.push((idle.statements, idle.rows, one.statements, one.rows));
+
+            // A title changed and another no longer held, between two
+            // reads: both reach the kept titles, in work id order.
+            let mut corrected = book("B800001", "acct-1", "A New Arrival");
+            corrected.categories = Some("Fantasy".into());
+            store.upsert_book(&corrected).await.unwrap();
+            let elsewhere = scan(store, &book("B800002", "acct-2", "Held Elsewhere")).await;
+            store
+                .remove_account_holdings("audible", "acct-2", HoldingSelection::All)
+                .await
+                .unwrap();
+            store
+                .remove_account_holdings("audible", "acct-1", HoldingSelection::All)
+                .await
+                .unwrap();
+            let again = scan(store, &book("B800001", "acct-2", "A New Arrival")).await;
+            assert_eq!(again, added, "{name}");
+            let mut all = works.clone();
+            all.push(added.clone());
+            all.push(elsewhere);
+            store.refresh_taste_work_rows(&all).await.unwrap();
+            let before = library.read_tally();
+            let titles = store.taste_titles().await.unwrap();
+            let changed = library.read_tally().since(&before);
+            assert_eq!(titles, store.read_taste_titles().await.unwrap(), "{name}");
+            assert_eq!(titles.len(), 1, "{name}");
+            assert_eq!(titles[0].work_id, added, "{name}");
+            // Every row changed, so every row was read: no fewer than one
+            // each, no more than a new book's cost each.
+            let every = u64::try_from(count + 2).unwrap();
+            assert!(
+                (every - 1..=every * one.rows).contains(&changed.rows),
+                "{name}: {changed:?}"
+            );
+        }
+        assert_eq!(costs[0], costs[1], "{name}: reads grew with the library");
+    }
+}
+
+/// A changed row that fails its checksum is read from the library for
+/// that work alone, and repaired.
+#[tokio::test]
+async fn a_changed_row_failing_its_checksum_is_read_for_that_work_alone() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (library, _) = built_library(profile, 6).await;
+        let store = library.store();
+        assert_eq!(store.taste_titles().await.unwrap().len(), 6, "{name}");
+        let added = scan(store, &book("B810001", "acct-1", "Torn In Transit")).await;
+        store
+            .refresh_taste_work_rows(std::slice::from_ref(&added))
+            .await
+            .unwrap();
+        store
+            .execute_host_batch(batch::request(
+                "test-corrupt-changed-row",
+                vec![batch::exec(
+                    "UPDATE taste_work_rows SET body = ? WHERE work_id = ?",
+                    vec![batch::text("{\"work_id\":\"x\"}"), batch::text(&added)],
+                )],
+            ))
+            .await
+            .unwrap();
+        let right = store.read_taste_titles().await.unwrap();
+        assert_eq!(right.len(), 7, "{name}");
+        assert_eq!(store.taste_titles().await.unwrap(), right, "{name}");
+        let repaired = store.read_taste_rows().await.unwrap();
+        assert!(repaired.wrong.is_empty(), "{name}");
+        assert_eq!(repaired.titles, right, "{name}");
+    }
+}
+
+/// A row is marked with the held counter's value when its held title
+/// changes, and keeps its mark when a refresh derives the same title.
+#[tokio::test]
+async fn a_row_carries_the_counter_of_its_last_change_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = store_under(profile).await;
+        let work = scan(&store, &book("B820001", "acct-1", "Marked")).await;
+        let other = scan(&store, &book("B820002", "acct-1", "Unmarked")).await;
+        let ids = [work.clone(), other.clone()];
+        store.refresh_taste_work_rows(&ids).await.unwrap();
+        let at = held(&store).await;
+        let marks = |rows: Vec<taste_work_rows::Model>| -> Vec<i64> {
+            let mut rows = rows;
+            rows.sort_by_key(|row| row.rev);
+            rows.into_iter().map(|row| row.rev).collect()
+        };
+        // Two works changed in one refresh: one counter value each.
+        assert_eq!(marks(rows(&store).await), [at - 1, at], "{name}");
+        store.refresh_taste_work_rows(&ids).await.unwrap();
+        assert_eq!(marks(rows(&store).await), [at - 1, at], "{name}");
+        assert!(store
+            .read_taste_rows_after(at)
+            .await
+            .unwrap()
+            .titles
+            .is_empty());
+
+        store
+            .remove_account_holdings("audible", "acct-1", HoldingSelection::All)
+            .await
+            .unwrap();
+        store
+            .refresh_taste_work_rows(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        let after = store.read_taste_rows_after(at).await.unwrap();
+        assert_eq!(after.gone, std::slice::from_ref(&work), "{name}");
+        assert!(after.titles.is_empty() && after.wrong.is_empty(), "{name}");
+        assert_eq!(held(&store).await, at + 1, "{name}");
+    }
+}
