@@ -151,8 +151,10 @@ codes can still get back in, from a
 4. Completing sets the chosen password, removes the account's
    authenticator app, passkeys and recovery codes, signs every device
    out and mails a notice. The same write records that the notice is
-   owed, so a notice the library could not queue right away is sent by
-   its next sweep. The patron signs in and sets up a new second factor.
+   owed, so a notice the library could not queue right away (for example
+   while its email notifier is reinstalled) is sent by a later sweep; it
+   is dropped only when account mail is turned off. The patron signs in
+   and sets up a new second factor.
 
 A recovery is cancelled, and the account left as it was, when:
 

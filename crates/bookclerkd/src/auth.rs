@@ -2100,7 +2100,15 @@ pub(crate) async fn caller_portal_identity(
                 }
             };
         }
-        OperatorSessionLookup::Unavailable => return Err(CallerRefusal::SessionCheckUnavailable),
+        // The operator token is still the operator when the cookie beside
+        // it could not be checked, as the access layer admitted it.
+        OperatorSessionLookup::Unavailable => {
+            return if authorize_operator_bearer_only(&auth, headers) {
+                Ok(None)
+            } else {
+                Err(CallerRefusal::SessionCheckUnavailable)
+            };
+        }
         OperatorSessionLookup::Absent => {}
     }
     if authorize_operator_bearer_only(&auth, headers) {

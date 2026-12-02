@@ -417,8 +417,9 @@ async fn completed(state: &AppState, library: &LibraryStore, done: &CompletedRec
 
 /// Queues an owed recovery-completed notice, at least once: the batch that
 /// completed the recovery recorded it as owed, and it stays owed until the
-/// mail queue takes it, so a failed queue is retried by the next sweep
-/// ([`sweep_once`]) without repeating the recovery.
+/// mail queue takes it (or account mail is turned off), so a failed queue
+/// is retried by a later sweep ([`sweep_once`]) once its claim's lease is
+/// over, without repeating the recovery.
 ///
 /// # Arguments
 ///
@@ -442,7 +443,7 @@ async fn send_completed_notice(
             return;
         }
     }
-    let sent = match crate::account_mail::queue_into(
+    let owed = match crate::account_mail::queue_into(
         state,
         library,
         AccountMailKind::RecoveryCompleted,
@@ -452,17 +453,36 @@ async fn send_completed_notice(
     )
     .await
     {
-        Ok(Ok(_)) => true,
+        Ok(Ok(_)) => false,
         // Account mail is off, so no account mail goes out; the notice is
         // not owed later.
-        Ok(Err(_)) => true,
-        Err(_) => {
-            warn!(user_id, "could not queue the recovery-completed notice");
+        Ok(Err(crate::account_mail::NotReady::NotConfigured)) => {
+            warn!(
+                user_id,
+                "account mail is off; the recovery-completed notice was not sent"
+            );
             false
         }
+        // The notifier may be loading or being reinstalled: try again.
+        Ok(Err(
+            why @ (crate::account_mail::NotReady::NotifierMissing
+            | crate::account_mail::NotReady::NoPublicOrigin),
+        )) => {
+            warn!(user_id, reason = ?why, "account mail is not ready; the recovery-completed notice stays owed");
+            true
+        }
+        Err(_) => {
+            warn!(user_id, "could not queue the recovery-completed notice");
+            true
+        }
     };
+    if owed {
+        // The claim is left in place, so the next try waits out its lease
+        // instead of retrying on every sweep.
+        return;
+    }
     match library
-        .finish_recovery_notice(notice, claimed_at, sent)
+        .finish_recovery_notice(notice, claimed_at, true)
         .await
     {
         Ok(true) => {}
@@ -522,8 +542,15 @@ pub(crate) async fn sweep_once(
         }
     }
     // Completed notices a failed queue left owed.
-    for notice in library.owed_recovery_notices(now, batch).await? {
-        send_completed_notice(state, library, &notice).await;
+    // A failed read here must not hold up the pending recoveries' notices
+    // below, which are what let a patron cancel a recovery.
+    match library.owed_recovery_notices(now, batch).await {
+        Ok(owed) => {
+            for notice in owed {
+                send_completed_notice(state, library, &notice).await;
+            }
+        }
+        Err(err) => warn!(error = %err, "could not read the owed recovery-completed notices"),
     }
     for request in library.recoveries_due_a_notice(now, batch).await? {
         send_notices(state, library, &request).await;
