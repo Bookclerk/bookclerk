@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, type WorkSort } from "@/lib/api";
-import { fetchWindowBooks, type WindowBooks, type WindowEntryView } from "@/lib/join";
+import { ApiError, type AuthRole, type WorkSort } from "@/lib/api";
+import {
+  canChangeBranchSharing,
+  fetchWindowBooks,
+  type WindowBooks,
+  type WindowEntryView,
+} from "@/lib/join";
 import type { LibraryPlace } from "@/lib/libraryMerge";
 import { useLiveRefresh } from "@/lib/live";
 
@@ -25,25 +30,27 @@ export interface WindowBooksState {
 /**
  * Reads the books of every library this server is a branch of or holds a
  * library card for (`GET /api/config/join/window`), again whenever the
- * `libraries` live topic changes, and every minute while the live socket
- * is down. Failed reads also retry once a minute while the socket is open.
+ * operator’s `libraries` live topic changes. Owner sessions reconcile every
+ * five minutes because their socket omits this topic. Failed reads and
+ * disconnected sessions retry every minute.
  *
  * A caller who may not read the view (only the operator or an Owner may)
  * gets `view: null`. A refresh that fails for another reason keeps the
  * view it has and sets `stale`.
  *
- * @param enabled - False to read nothing (the caller may not read it).
+ * @param role - The signed-in role that determines access and live updates.
  * @param place - Which linked books are needed for the current view.
  * @param sort - Order in the current Library view.
  * @param visibleIds - Visible local work ids requested for their attachments.
  * @returns The view, whether it is stale, and a reload.
  */
 export function useWindowBooks(
-  enabled: boolean,
+  role: AuthRole | undefined,
   place: LibraryPlace,
   sort: WorkSort,
   visibleIds: string,
 ): WindowBooksState {
+  const enabled = canChangeBranchSharing(role);
   const [loaded, setLoaded] = useState<{
     place: LibraryPlace;
     sort: WorkSort;
@@ -197,15 +204,15 @@ export function useWindowBooks(
         ? reload
         : readAttachments;
   const stale = enabled && (failure !== null || missingAttachments);
-  const socketOpen = live === "open";
+  const pollMs = live !== "open" || stale ? 60_000 : role === "owner" ? 300_000 : 0;
   useEffect(() => {
-    if (!enabled || (socketOpen && !stale)) return;
+    if (!enabled || !pollMs) return;
     // Keep the existing subscription while the retry timer starts and stops.
     const timer = setInterval(() => {
       if (!refreshing.current && !appending.current) void retry();
-    }, 60_000);
+    }, pollMs);
     return () => clearInterval(timer);
-  }, [enabled, stale, socketOpen, retry]);
+  }, [enabled, pollMs, retry]);
   const books = new Map((local ? [] : (view?.books ?? [])).map((entry) => [entry.key, entry]));
   if (visibleAttachments?.view) {
     for (const entry of visibleAttachments.view.books) books.set(entry.key, entry);

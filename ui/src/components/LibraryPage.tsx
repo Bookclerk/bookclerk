@@ -209,7 +209,7 @@ export function LibraryPage({
   // matches; an observer cannot request attachments for rows not yet shown.
   const filterByAttachment = !standalone && place !== "all" && place !== "this";
   const otherLibraries = useWindowBooks(
-    canChangeBranchSharing(role),
+    role,
     standalone ? place : "this",
     debouncedQ ? "title" : sortKey,
     filterByAttachment ? "" : visibleIds,

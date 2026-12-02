@@ -1107,7 +1107,7 @@ for (const p of PAGES) {
   }
 }
 
-test("a failed linked Library read retries on a healthy socket and then goes idle", async ({
+test("an Owner retries a failed linked read and reconciles even on a healthy socket", async ({
   page,
 }) => {
   await serveSamples(page, "owner", "window", (socket) => {
@@ -1115,9 +1115,11 @@ test("a failed linked Library read retries on a healthy socket and then goes idl
   });
   await page.clock.install();
   let pages = 0;
+  let revoked = false;
   await page.route("**/api/config/join/window?**", async (route) => {
     if (new URL(route.request().url()).searchParams.has("work_ids")) return route.fallback();
     if (++pages === 1) return route.fulfill({ status: 503, json: { error: "unavailable" } });
+    if (revoked) return route.fulfill({ status: 403, json: { error: "revoked" } });
     await route.fallback();
   });
   await page.goto(APP_ORIGIN + "/library");
@@ -1126,8 +1128,44 @@ test("a failed linked Library read retries on a healthy socket and then goes idl
   await page.clock.fastForward(61_000);
   await expect(page.getByText("Emma", { exact: true })).toBeVisible();
   await expect(retry).toHaveCount(0);
-  await page.clock.fastForward(180_000);
+  revoked = true;
+  await page.clock.fastForward(240_000);
   expect(pages).toBe(2);
+  // Owner sockets do not receive the libraries topic, including on revocation.
+  await page.clock.fastForward(61_000);
+  await expect(page.getByText("Emma", { exact: true })).toHaveCount(0);
+  expect(pages).toBe(3);
+});
+
+test("an operator refreshes linked books on live changes without idle polling", async ({
+  page,
+}) => {
+  await page.clock.install();
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "operator", "window", (socket) => {
+    live = socket;
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: ["libraries"] }));
+  });
+  let revoked = false;
+  let pages = 0;
+  await page.route("**/api/config/join/window?**", async (route) => {
+    if (new URL(route.request().url()).searchParams.has("work_ids")) return route.fallback();
+    pages++;
+    if (revoked) return route.fulfill({ status: 403, json: { error: "revoked" } });
+    await route.fallback();
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const book = page.getByText("Emma", { exact: true });
+  await expect(book).toBeVisible();
+  await expect.poll(() => Boolean(live)).toBe(true);
+  const initial = pages;
+  revoked = true;
+  await page.clock.fastForward(360_000);
+  await expect(book).toBeVisible();
+  expect(pages).toBe(initial);
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["libraries"] }));
+  await expect(book).toHaveCount(0);
+  expect(pages).toBe(initial + 1);
 });
 
 test("linked Library pagination retains its cursor across a failed replacement", async ({
