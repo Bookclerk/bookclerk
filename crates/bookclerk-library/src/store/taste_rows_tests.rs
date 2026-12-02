@@ -414,3 +414,126 @@ async fn a_rebuild_fills_the_rows_under_every_profile() {
         assert_eq!(store.taste_titles().await.unwrap(), from_model, "{name}");
     }
 }
+
+/// The stored title of `work`, read from the rows.
+async fn stored_title(store: &LibraryStore, work: &str) -> crate::models::TasteTitle {
+    let read = store.read_taste_rows().await.unwrap();
+    assert!(read.wrong.is_empty());
+    read.titles
+        .into_iter()
+        .find(|title| title.work_id == work)
+        .expect("the work has a row")
+}
+
+/// A rescan that only corrects a held listing's categories announces no
+/// library event, so the write itself brings the work's row up to date
+/// and moves the held counter.
+#[tokio::test]
+async fn a_rescan_that_only_recategorises_refreshes_the_row() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let first = book("B00CAT0001", "acct-1", "Recategorised");
+        let work = scan(&store, &first).await;
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_title(&store, &work).await.categories.as_deref(),
+            Some("Science Fiction"),
+            "{profile:?}"
+        );
+        let before = held(&store).await;
+
+        let mut corrected = first.clone();
+        corrected.categories = Some("Fantasy".into());
+        store.upsert_book(&corrected).await.unwrap();
+
+        assert_eq!(
+            stored_title(&store, &work).await.categories.as_deref(),
+            Some("Fantasy"),
+            "{profile:?}"
+        );
+        assert!(held(&store).await > before, "{profile:?}");
+
+        // The same scan again changes nothing a taste reads.
+        let settled = held(&store).await;
+        store.upsert_book(&corrected).await.unwrap();
+        assert_eq!(held(&store).await, settled, "{profile:?}");
+    }
+}
+
+/// Store text filled on a held listing after it was resolved (its
+/// subtitle here) reaches the work's row with the write.
+#[tokio::test]
+async fn store_text_filled_later_refreshes_the_row() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let work = scan(&store, &book("B00TXT0001", "acct-1", "Subtitled")).await;
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        assert_eq!(stored_title(&store, &work).await.subtitle, None);
+        let before = held(&store).await;
+
+        let key = bookclerk_resolve::ListingKey {
+            plugin_key: "audible".into(),
+            marketplace: "us".into(),
+            product_id: "B00TXT0001".into(),
+        };
+        let text = crate::ListingDetail {
+            subtitle: Some("A Later Subtitle".into()),
+            ..crate::ListingDetail::default()
+        };
+        assert_eq!(store.record_store_text(&[(key, text)]).await.unwrap(), 1);
+
+        assert_eq!(
+            stored_title(&store, &work).await.subtitle.as_deref(),
+            Some("A Later Subtitle"),
+            "{profile:?}"
+        );
+        assert!(held(&store).await > before, "{profile:?}");
+    }
+}
+
+/// A cover filled later for a held podcast episode refreshes the row
+/// stored under the episode's own work, not only its show's.
+#[tokio::test]
+async fn a_cover_filled_later_refreshes_an_episodes_own_row() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let mut show = NewBook::minimal("B0SHOW0001", "acct-1", "us", "Show");
+        show.content_kind = "podcast".into();
+        let show_work = scan(&store, &show).await;
+        let mut episode = NewBook::minimal("B0EPIS0001", "acct-1", "us", "Episode 1");
+        episode.content_kind = "episode".into();
+        episode.series_asin = Some("B0SHOW0001".into());
+        let work = scan(&store, &episode).await;
+        assert_ne!(work, show_work, "{profile:?}");
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        assert_eq!(stored_title(&store, &work).await.cover_url, None);
+        let before = held(&store).await;
+
+        let key = bookclerk_resolve::ListingKey {
+            plugin_key: "audible".into(),
+            marketplace: "us".into(),
+            product_id: "B0EPIS0001".into(),
+        };
+        let text = crate::ListingDetail {
+            cover_url: Some("https://covers.example/episode.jpg".into()),
+            ..crate::ListingDetail::default()
+        };
+        assert_eq!(store.record_store_text(&[(key, text)]).await.unwrap(), 1);
+
+        assert_eq!(
+            stored_title(&store, &work).await.cover_url.as_deref(),
+            Some("https://covers.example/episode.jpg"),
+            "{profile:?}"
+        );
+        assert!(held(&store).await > before, "{profile:?}");
+    }
+}

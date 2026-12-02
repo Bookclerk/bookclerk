@@ -45,7 +45,9 @@ use super::taste_inputs::{taste_input_bump, TasteInputKey};
 use super::write_batches::WriteBatches;
 use super::LibraryStore;
 use crate::control_plane::batch;
-use crate::entities::{taste_work_row_parts, taste_work_rows};
+use crate::entities::{
+    editions, expressions, store_listings, taste_work_row_parts, taste_work_rows,
+};
 use crate::error::Result;
 use crate::models::TasteTitle;
 
@@ -105,6 +107,19 @@ struct StoredHead {
     parts: i64,
 }
 
+/// What a write of taste rows does with a work whose title reads as its
+/// stored checksum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowWrite {
+    /// Stamp the row, so an older refresh still loses to this one.
+    Refresh,
+    /// Write the title whole: the stored body is not what the checksum
+    /// names.
+    Rewrite,
+    /// Leave the row alone, stamp included.
+    Confirm,
+}
+
 /// The rows as one read found them.
 #[derive(Debug, Default)]
 pub(crate) struct ReadRows {
@@ -145,7 +160,8 @@ impl LibraryStore {
     /// Returns [`crate::LibraryError::Orm`] or a batch error when a read
     /// or write fails.
     pub async fn refresh_taste_work_rows(&self, work_ids: &[String]) -> Result<u64> {
-        self.write_taste_work_rows(work_ids, false).await
+        self.write_taste_work_rows(work_ids, RowWrite::Refresh)
+            .await
     }
 
     /// [`Self::refresh_taste_work_rows`] for rows a read found wrong: each
@@ -156,13 +172,86 @@ impl LibraryStore {
     ///
     /// As [`Self::refresh_taste_work_rows`].
     pub(crate) async fn rewrite_taste_work_rows(&self, work_ids: &[String]) -> Result<u64> {
-        self.write_taste_work_rows(work_ids, true).await
+        self.write_taste_work_rows(work_ids, RowWrite::Rewrite)
+            .await
     }
 
-    /// Refreshes the rows of `work_ids`; with `rewrite`, a title whose
-    /// checksum is the stored one is written again instead of only
-    /// stamped.
-    async fn write_taste_work_rows(&self, work_ids: &[String], rewrite: bool) -> Result<u64> {
+    /// Brings the taste rows of the works `listing_ids` sell up to date
+    /// after a write to those listings, or to the editions they sell, that
+    /// no library event announces: a rescan that only corrects a listing's
+    /// categories, an identifier or other field a plan attaches without an
+    /// event, or the store text (subtitle, series id, cover) filled after
+    /// the listing was resolved.
+    ///
+    /// Each work is followed under its own id, an episode's too, and only
+    /// when its row says somebody holds it, whichever of its listings was
+    /// written: a catalog answer nobody holds costs four reads and gains
+    /// no row, and a held work that has no row yet gets one from the
+    /// refresh its own event asks for. A work whose title still reads as
+    /// its stored checksum is left alone, stamp included: its row was
+    /// written by a refresh that already saw the rows as they are now.
+    ///
+    /// # Arguments
+    ///
+    /// * `listing_ids` - The listings that were written.
+    ///
+    /// # Returns
+    ///
+    /// How many works' held titles were changed or removed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::refresh_taste_work_rows`].
+    pub(crate) async fn refresh_taste_rows_of_listings(
+        &self,
+        listing_ids: &[String],
+    ) -> Result<u64> {
+        /// The distinct values of `values`, in order.
+        fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
+            values.collect::<BTreeSet<_>>().into_iter().collect()
+        }
+        let ids = distinct(listing_ids.iter().cloned());
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let edition_ids = distinct(
+            find_chunked(self, &ids, |part| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::Id.is_in(part.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|row| row.edition_id),
+        );
+        let expression_ids = distinct(
+            find_chunked(self, &edition_ids, |part| {
+                editions::Entity::find().filter(editions::Column::Id.is_in(part.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|row| row.expression_id),
+        );
+        let work_ids = distinct(
+            find_chunked(self, &expression_ids, |part| {
+                expressions::Entity::find()
+                    .filter(expressions::Column::Id.is_in(part.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|row| row.work_id),
+        );
+        let held: Vec<String> = self
+            .stored_taste_heads(&work_ids)
+            .await?
+            .into_iter()
+            .filter(|(_, head)| head.held)
+            .map(|(work_id, _)| work_id)
+            .collect();
+        self.write_taste_work_rows(&held, RowWrite::Confirm).await
+    }
+
+    /// Refreshes the rows of `work_ids` as `mode` says.
+    async fn write_taste_work_rows(&self, work_ids: &[String], mode: RowWrite) -> Result<u64> {
         let ids: Vec<String> = work_ids
             .iter()
             .cloned()
@@ -195,6 +284,9 @@ impl LibraryStore {
                 (None, Some(head)) => head.held,
                 (None, None) => false,
             };
+            if mode == RowWrite::Confirm && !moves {
+                continue;
+            }
             changed += u64::from(moves);
             // The row's statements, which share a batch, and the later
             // pieces' after them.
@@ -221,7 +313,7 @@ impl LibraryStore {
                 }
                 Some((body, digest)) => {
                     let cut = crate::control_plane::cut_text(body, width);
-                    let same = !rewrite
+                    let same = mode != RowWrite::Rewrite
                         && before.is_some_and(|head| {
                             head.held && head.digest == *digest && head.parts == 1 && cut.len() == 1
                         });

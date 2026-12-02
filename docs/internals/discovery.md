@@ -1152,6 +1152,12 @@ The rows are kept current work by work:
   linked, updated or acquired refresh that book's row, a podcast
   episode's under its own work. A metadata fill refreshes the work it
   filled. Adding one book costs one book's reads.
+- Some writes to a listing announce no event, so each refreshes the rows
+  itself: a rescan that only corrects a listing's categories or attaches
+  an identifier, and store text (subtitle, series id, cover) filled after
+  the listing was resolved. The listing's work is followed under its own
+  id, a podcast episode's too, and only when its row says somebody holds
+  it. A title that still matches its checksum is not written.
 - A refresh derives the title again and compares its checksum with the
   stored one. The same checksum moves nothing. A held title that was
   added, removed or changed is written, and the `*held` revision moves in

@@ -729,6 +729,10 @@ impl LibraryStore {
         if let Some(last) = batches.finish() {
             self.run_catalog_batch(last).await?;
         }
+        // A title somebody holds can be listed here too, and a taste reads
+        // its listing's text; no library event announces these writes.
+        self.refresh_taste_rows_of_listings(&done.into_iter().collect::<Vec<_>>())
+            .await?;
         // A cover can make another edition the better cover edition of a
         // held work whose row was written before the cover was known.
         self.refresh_covered_works(&covered_editions.into_iter().collect::<Vec<_>>())
@@ -849,6 +853,10 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
+        // The edition may be one somebody holds, and a taste reads its
+        // listing's text.
+        self.refresh_taste_rows_of_listings(std::slice::from_ref(&row.id))
+            .await?;
         Ok((batch::rows_affected(&reply, observed) == 1).then_some(row.id))
     }
 
@@ -935,6 +943,12 @@ impl LibraryStore {
             if let Err(err) = self.run_catalog_batch(last).await {
                 first_error.get_or_insert(err);
             }
+        }
+        // A taste reads a held listing's subtitle and series id, and no
+        // library event announces this write.
+        let written: Vec<String> = details.iter().map(|(id, _)| id.clone()).collect();
+        if let Err(err) = self.refresh_taste_rows_of_listings(&written).await {
+            first_error.get_or_insert(err);
         }
         first_error.map_or(Ok(()), Err)
     }

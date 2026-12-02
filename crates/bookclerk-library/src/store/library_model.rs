@@ -1559,6 +1559,15 @@ impl LibraryStore {
             let refresh = stored_row
                 .as_ref()
                 .is_some_and(|row| listing_needs_refresh(row, listing, Utc::now()));
+            // A taste reads a held listing's categories and its edition's
+            // identifiers, and a write that only corrects or attaches them
+            // announces no library event.
+            let recategorised = stored_row.as_ref().is_some_and(|row| {
+                listing
+                    .categories
+                    .as_ref()
+                    .is_some_and(|c| row.categories.as_ref() != Some(c))
+            });
             let mut wrote = false;
             if !plan.is_noop() || !plan.conflicts.is_empty() || refresh {
                 let params = link_params(listing, &plan, &snapshot);
@@ -1566,6 +1575,14 @@ impl LibraryStore {
                     continue;
                 }
                 wrote = true;
+            }
+            // A plan that announces an event has its rows refreshed by the
+            // event's consumer, and a page refreshes its listings' rows
+            // together once it is resolved.
+            let unannounced = plan.events.is_empty() && (recategorised || !plan.is_noop());
+            if wrote && unannounced && page.is_none() {
+                self.refresh_taste_rows_of_listings(std::slice::from_ref(&plan.listing.id))
+                    .await?;
             }
             let credits = announce_credits(credit_batches(&plan), listing, &plan);
             // Recorded before the credits are written: a credit write that
