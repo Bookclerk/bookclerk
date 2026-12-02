@@ -1928,6 +1928,7 @@ async fn stale_row_and_facet_batches_preserve_the_last_committed_browse_change()
 /// # Panics
 ///
 /// Panics if the winner passes the row fence or an obsolete facet remains.
+#[cfg(test)]
 pub(crate) async fn verify_postgres_facet_continuation(old: LibraryStore, winner: LibraryStore) {
     use crate::control_plane::batch;
     use sea_orm::{
