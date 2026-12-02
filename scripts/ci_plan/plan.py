@@ -217,6 +217,7 @@ PLAN_JOB_SCRIPT_FILES = frozenset(
         "scripts/cla_check.py",
         "scripts/maintainer_review.py",
         "scripts/signed_commits.py",
+        "scripts/project_status.py",
         "scripts/cla_branch/README.md",
         "scripts/cla_branch/setup-rulesets.sh",
         "scripts/coverage_gate.py",

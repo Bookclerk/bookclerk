@@ -201,6 +201,7 @@ export const NAV: NavSpec[] = [
       "contributing/ui/README",
       "contributing/ui/visual-testing",
       "contributing/ci",
+      "contributing/tracking-work",
       "contributing/fuzzing",
       "contributing/automation",
       "contributing/packaging",

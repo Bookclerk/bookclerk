@@ -357,7 +357,8 @@ a `.deb` and an AppImage on Linux, an NSIS installer on Windows, and a
 The images workflow calls it, so it runs on the images' schedule (see
 [When it runs](#when-it-runs)):
 
-- nightly, and by hand, when `main` has moved since the last publish;
+- nightly and by hand on `main`, for each platform missing an installer
+  archive for the commit;
 - for a published release, whose packages it attaches to the release.
 
 A pull request runs it only when it changes the workflow or the packaging
@@ -366,7 +367,20 @@ CI's [desktop job](ci.md#desktop-job) covers the window's code on every pull
 request. A change that breaks how the packaged app finds its runtime shows
 up in the next nightly build.
 
-Every build uploads the packages as workflow artifacts, kept for 14 days.
+Every build checks each expected installer format and uploads the packages
+as a workflow artifact named for the operating system and full commit SHA,
+kept for 14 days. Nightly and manual main builds can reuse an unexpired
+archive with a SHA-256 digest from a scheduled or manual image publish on
+that revision. A failed macOS job can therefore be retried independently
+of the Linux and Windows jobs and the container images.
+
+The macOS packaging job uses ThinLTO and 16 codegen units for its Rust
+release builds. In the sampled cold build, the first release build took
+152 minutes and the Tauri build was still compiling Rust when the
+210-minute allowance expired. The job samples processes every minute,
+checks the DMG and uploads the archive for the tested commit.
+[Cold build log](https://github.com/Bookclerk/bookclerk/actions/runs/46623939059/job/142560594717)
+
 For a release, the `publish` job attaches them to the GitHub release with a
 build-provenance attestation each. To check a downloaded package, replace
 `<owner>` with the repository's owner:

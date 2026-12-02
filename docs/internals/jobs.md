@@ -300,6 +300,11 @@ Reserved classes (no worker in this release): `media`, `transcription`,
 
 ## Search index
 
+Keyword search shares a reader for the committed Tantivy generation on this
+node. Each page reads stored work IDs up to the requested page size first.
+When filtering discards candidates, it expands the read up to the existing
+1,000-candidate scan budget. A commit becomes visible to the next request.
+
 Searches read a Tantivy works index on the node's own disk, so each
 daemon keeps its own copy current. `GET /api/library/works?q=` and
 `bookclerk library search` read it, under `search_index_works/`, with one
@@ -401,6 +406,16 @@ library database, so the whole library shares one index:
   The works search rebuild reads its documents the same way. The ignored
   `library_index_timing` test in `bookclerk-library` times a rebuild of
   10,000 works.
+
+The same refresh keeps what Discover reads of each work for a taste
+(`taste_work_rows`, see
+[the held works' titles](discovery.md#the-held-works-titles)): each
+refreshed work's title record is derived again and written only when its
+checksum changed, a podcast episode's under its own work. The rebuild
+fills these rows for a show's episodes too, and a finished rebuild
+records their layout beside the index's, so a library whose taste rows
+have no build of the current layout is walked again like one with no
+index.
 
 Two refreshes of one work can run at once, from two deliveries or a
 delivery and the rebuild. Each stamps its row with the time it started

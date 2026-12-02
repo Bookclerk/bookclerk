@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::listing_reads::{
-    edition_identifier_key, work_identifier_key, ListingPool, SnapshotReader,
+    edition_identifier_key, work_identifier_key, ListingPage, ListingPool, SnapshotReader,
 };
 use super::work_texts::WorkTexts;
 use super::{now_str, parse_dt, LibraryStore, NewBook};
@@ -170,13 +170,32 @@ where
     E: EntityTrait,
     F: Fn(&[String]) -> sea_orm::Select<E>,
 {
+    find_chunked_paged_by(store, ids, key, query).await
+}
+
+/// Pages a one-to-many lookup for keys of any type, using the same bind,
+/// byte and reply limits as [`find_chunked_paged`].
+///
+/// # Errors
+///
+/// Returns the store read error if a single row does not fit or the query fails.
+pub(super) async fn find_chunked_paged_by<K, E, F>(
+    store: &LibraryStore,
+    ids: &[K],
+    key: &[E::Column],
+    query: F,
+) -> Result<Vec<E::Model>>
+where
+    E: EntityTrait,
+    F: Fn(&[K]) -> sea_orm::Select<E>,
+{
     // A later page also binds its keyset condition: leave room for it,
     // valued as long text so a long key still fits.
     let probe_after: Vec<sea_orm::Value> = key
         .iter()
         .map(|_| sea_orm::Value::from(KEYSET_PROBE_VALUE))
         .collect();
-    let fits = |part: &[String]| {
+    let fits = |part: &[K]| {
         let probe = query(part).filter(super::keyset::after_key(key, &probe_after));
         crate::control_plane::sea_exec(&probe)
             .map(|stmt| store.admits_read(&stmt))
@@ -1461,6 +1480,41 @@ impl LibraryStore {
         listing: &resolve::Listing,
         holding: Option<&resolve::HoldingDraft>,
     ) -> Result<Option<resolve::Plan>> {
+        self.try_link_listing_on(listing, holding, None).await
+    }
+
+    /// [`Self::try_link_listing`] for a catalog listing of a page whose
+    /// rows were read ahead.
+    ///
+    /// The first attempt plans from `page`'s rows when nothing the page
+    /// wrote bears on the listing (see [`ListingPage`]); a listing
+    /// something bears on, and every attempt after a write that answered
+    /// `retry`, reads its own snapshot. What is written is recorded on
+    /// `page`.
+    ///
+    /// # Returns
+    ///
+    /// As [`Self::try_link_listing`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_link_listing`].
+    pub(super) async fn try_link_catalog_listing_of_page(
+        &self,
+        listing: &resolve::Listing,
+        page: &mut ListingPage,
+    ) -> Result<Option<resolve::Plan>> {
+        self.try_link_listing_on(listing, None, Some(page)).await
+    }
+
+    /// [`Self::try_link_listing`], reading through `page` when one is
+    /// given.
+    async fn try_link_listing_on(
+        &self,
+        listing: &resolve::Listing,
+        holding: Option<&resolve::HoldingDraft>,
+        mut page: Option<&mut ListingPage>,
+    ) -> Result<Option<resolve::Plan>> {
         // A catalog listing has no holder; a holder no row names finds no
         // stored holding, which a catalog plan ignores anyway.
         let holder = holding.map_or_else(
@@ -1471,8 +1525,31 @@ impl LibraryStore {
             Some(holding) => resolve::resolve(listing, holding, snapshot, ids),
             None => resolve::resolve_catalog(listing, snapshot, ids),
         };
-        for _ in 0..LINK_ATTEMPTS {
-            let (snapshot, stored_row) = self.listing_snapshot_and_row(listing, &holder).await?;
+        for attempt in 0..LINK_ATTEMPTS {
+            // The page's rows serve the first attempt only: a write that
+            // answered `retry` saw rows the page did not.
+            let ahead = page
+                .as_deref()
+                .filter(|page| attempt == 0 && page.keys_unwritten(listing));
+            let paged = match ahead {
+                Some(page) => {
+                    let reads = SnapshotReader {
+                        store: self,
+                        pool: Some(page.pool()),
+                    };
+                    let read = self.listing_snapshot_from(reads, listing, &holder).await?;
+                    // Rows another writer removed since the page was read
+                    // can leave its snapshot open; the listing then reads
+                    // its own.
+                    (page.rows_unwritten(&read.0) && read.0.is_closed().is_none()).then_some(read)
+                }
+                None => None,
+            };
+            let from_page = paged.is_some();
+            let (snapshot, stored_row) = match paged {
+                Some(read) => read,
+                None => self.listing_snapshot_and_row(listing, &holder).await?,
+            };
             if let Some(missing) = snapshot.is_closed() {
                 return Err(LibraryError::Other(anyhow::anyhow!(
                     "library rows for listing {} reference a missing {missing}",
@@ -1481,7 +1558,15 @@ impl LibraryStore {
             }
             let mut plan = plan_for(&snapshot, &mut UuidIds::default());
             if let Some(edition) = &plan.new_edition {
-                if self.edition_exists(&edition.id).await? {
+                let known = page
+                    .as_deref()
+                    .filter(|_| from_page)
+                    .and_then(|page| page.derived_edition_stored(&edition.id));
+                let taken = match known {
+                    Some(taken) => taken,
+                    None => self.edition_exists(&edition.id).await?,
+                };
+                if taken {
                     plan = plan_for(
                         &snapshot,
                         &mut UuidIds {
@@ -1493,13 +1578,40 @@ impl LibraryStore {
             let refresh = stored_row
                 .as_ref()
                 .is_some_and(|row| listing_needs_refresh(row, listing, Utc::now()));
+            // A taste reads a held listing's categories and its edition's
+            // identifiers, and a write that only corrects or attaches them
+            // announces no library event.
+            let recategorised = stored_row.as_ref().is_some_and(|row| {
+                listing
+                    .categories
+                    .as_ref()
+                    .is_some_and(|c| row.categories.as_ref() != Some(c))
+            });
+            let mut wrote = false;
             if !plan.is_noop() || !plan.conflicts.is_empty() || refresh {
                 let params = link_params(listing, &plan, &snapshot);
                 if self.run_link_listing(params).await? != atomic_status::OK {
                     continue;
                 }
+                wrote = true;
             }
-            for batch in announce_credits(credit_batches(&plan), listing, &plan) {
+            // A plan that announces an event has its rows refreshed by the
+            // event's consumer, and a page refreshes its listings' rows
+            // together once it is resolved.
+            let unannounced = plan.events.is_empty() && (recategorised || !plan.is_noop());
+            if wrote && unannounced && page.is_none() {
+                self.refresh_taste_rows_of_listings(std::slice::from_ref(&plan.listing.id))
+                    .await?;
+            }
+            let credits = announce_credits(credit_batches(&plan), listing, &plan);
+            // Recorded before the credits are written: a credit write that
+            // fails part-way has still changed rows.
+            if wrote || !credits.is_empty() {
+                if let Some(page) = page.as_deref_mut() {
+                    page.note_written(listing, &snapshot, &plan);
+                }
+            }
+            for batch in credits {
                 self.run_write_credits(batch).await?;
             }
             return Ok(Some(plan));

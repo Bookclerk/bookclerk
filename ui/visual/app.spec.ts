@@ -105,6 +105,9 @@ const PAGES: AppPage[] = [
   { name: "accounts", viewer: "owner", path: "/accounts" },
   { name: "status", viewer: "owner", path: "/library-status" },
   { name: "settings-account", viewer: "owner", path: "/settings" },
+  // The one page with the elevation banner: the Owner elevated to the
+  // operator, on the tab where they end it.
+  { name: "settings-account-elevated", viewer: "owner", path: "/settings", scenario: "elevated" },
   {
     name: "settings-users",
     viewer: "owner",
@@ -502,6 +505,130 @@ function contrast(checks: { id: string; data?: unknown }[]): string {
   return ` [${data.fgColor} on ${data.bgColor ?? "?"}, ${data.contrastRatio ?? "?"}:1]`;
 }
 
+/**
+ * Checks the page with axe-core against the WCAG rules.
+ *
+ * @param page - The browser page.
+ */
+async function expectNoViolations(page: Page): Promise<void> {
+  const axe = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
+  expect(
+    axe.violations.map(
+      (v) =>
+        `${v.id}: ${v.help} (${v.nodes.map((n) => `${n.target.join(" ")}${contrast(n.any)}`).join(", ")})`,
+    ),
+  ).toEqual([]);
+}
+
+/** Tallest page a full-page screenshot may show, in CSS pixels: Chromium's limit. */
+const MAX_PAGE_HEIGHT = 16_384;
+
+/** Most times the viewport is grown before the page counts as unrolled. */
+const MAX_GROWS = 6;
+
+/** Data attribute that names a scrolling area between measurements. */
+const AREA_ATTR = "data-visual-area";
+
+/** One scrolling area: how tall it shows and how much it hides, in CSS pixels. */
+type Area = {
+  /** Its client height. */
+  shown: number;
+  /** How far its content runs past what it shows. */
+  hidden: number;
+};
+
+/**
+ * Measures every area of the page that scrolls vertically and hides
+ * something, the document included (key "document").
+ *
+ * @param page - The browser page.
+ * @returns Each area by a key that stays the same between measurements.
+ */
+async function scrollAreas(page: Page): Promise<Record<string, Area>> {
+  return page.evaluate((attr) => {
+    const areas: Record<string, Area> = {};
+    const root = document.scrollingElement ?? document.documentElement;
+    areas.document = { shown: root.clientHeight, hidden: root.scrollHeight - root.clientHeight };
+    let next = document.querySelectorAll(`[${attr}]`).length;
+    for (const el of document.querySelectorAll<HTMLElement>("*")) {
+      const { overflowY } = getComputedStyle(el);
+      if (overflowY !== "auto" && overflowY !== "scroll") continue;
+      const hidden = el.scrollHeight - el.clientHeight;
+      if (hidden <= 0 && !el.hasAttribute(attr)) continue;
+      if (!el.hasAttribute(attr)) el.setAttribute(attr, String(next++));
+      areas[el.getAttribute(attr) ?? ""] = { shown: el.clientHeight, hidden };
+    }
+    return areas;
+  }, AREA_ATTR);
+}
+
+/**
+ * The most any of `keys` hides, or any area when `keys` is undefined.
+ *
+ * @param areas - From `scrollAreas`.
+ * @param keys - The areas that count.
+ * @returns The hidden height; 0 when they show everything.
+ */
+function mostHidden(areas: Record<string, Area>, keys?: Set<string>): number {
+  let most = 0;
+  for (const [key, area] of Object.entries(areas)) {
+    if (!keys || keys.has(key)) most = Math.max(most, Math.ceil(area.hidden));
+  }
+  return most;
+}
+
+/**
+ * Grows the viewport until the page's own scrolling shows all of its
+ * content, as a screen tall enough for the whole page would.
+ *
+ * The app scrolls inside its layout rather than the document, so a plain
+ * full-page screenshot is only the screen. A taller viewport lays the page
+ * out at its full length instead (lazy images load, long lists render), and
+ * an element pinned to the bottom of the screen ends up below everything.
+ * Only areas that grow with the screen count, whatever their height: a list
+ * with a fixed height inside the page keeps scrolling, so when nothing else
+ * hides anything the viewport goes back and there is no full page.
+ *
+ * @param page - The browser page.
+ * @param steady - Waits for the page to settle after a resize.
+ * @returns Whether the page was unrolled (and so has a full page).
+ */
+async function unroll(page: Page, steady: () => Promise<void>): Promise<boolean> {
+  const viewport = page.viewportSize();
+  if (!viewport) return false;
+  const before = await scrollAreas(page);
+  let hidden = mostHidden(before);
+  if (hidden === 0) return false;
+  let height = Math.min(MAX_PAGE_HEIGHT, viewport.height + hidden);
+  await page.setViewportSize({ width: viewport.width, height });
+  await steady();
+  let areas = await scrollAreas(page);
+  // The areas the taller screen made taller (or showed more of).
+  const growing = new Set(
+    Object.entries(before)
+      .filter(([key, area]) => {
+        const now = areas[key];
+        return area.hidden > 0 && now !== undefined && (now.shown > area.shown || now.hidden <= 0);
+      })
+      .map(([key]) => key),
+  );
+  if (growing.size === 0) {
+    await page.setViewportSize(viewport);
+    await steady();
+    return false;
+  }
+  hidden = mostHidden(areas, growing);
+  for (let grows = 1; grows < MAX_GROWS && hidden > 0 && height < MAX_PAGE_HEIGHT; grows += 1) {
+    height = Math.min(MAX_PAGE_HEIGHT, height + hidden);
+    await page.setViewportSize({ width: viewport.width, height });
+    await steady();
+    areas = await scrollAreas(page);
+    const left = mostHidden(areas, growing);
+    if (left >= hidden) break;
+    hidden = left;
+  }
+  return true;
+}
 for (const p of PAGES) {
   for (const theme of THEMES) {
     test(`app ${p.name} (${theme})`, async ({ page }, testInfo) => {
@@ -516,32 +643,49 @@ for (const p of PAGES) {
         // A step that found nothing often means a request went unanswered.
         throw new Error(`${String(err)}\nAPI problems so far: ${problems.join("; ") || "none"}`);
       }
-      if (p.idle !== false) {
-        await page.waitForLoadState("networkidle");
-        await settled();
-      }
-      await page.evaluate(async () => {
-        await document.fonts.ready;
-        // Finish entrance animations (a dialog fading in) so axe and the
-        // screenshot see the settled page; endless ones (spinners) stay.
-        for (const animation of document.getAnimations()) {
-          if (animation.effect?.getComputedTiming().endTime !== Infinity) animation.finish();
+      const steady = async (): Promise<void> => {
+        if (p.idle !== false) {
+          await page.waitForLoadState("networkidle");
+          await settled();
         }
-        await Promise.all(
-          [...document.images].map((img) => (img.complete ? null : img.decode().catch(() => null))),
-        );
-      });
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          // Finish entrance animations (a dialog fading in) so axe and the
+          // screenshot see the settled page; endless ones (spinners) stay.
+          for (const animation of document.getAnimations()) {
+            if (animation.effect?.getComputedTiming().endTime !== Infinity) animation.finish();
+          }
+          await Promise.all(
+            [...document.images].map((img) =>
+              img.complete ? null : img.decode().catch(() => null),
+            ),
+          );
+        });
+      };
+      await steady();
       expect(problems, "API requests the samples answer as the OpenAPI document says").toEqual([]);
 
-      const axe = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
-      expect(
-        axe.violations.map(
-          (v) =>
-            `${v.id}: ${v.help} (${v.nodes.map((n) => `${n.target.join(" ")}${contrast(n.any)}`).join(", ")})`,
-        ),
-      ).toEqual([]);
+      await expectNoViolations(page);
 
-      await expect(page).toHaveScreenshot(`app--${p.name}--${theme}.png`, { fullPage: true });
+      if (testInfo.project.name !== "phone") {
+        await expect(page).toHaveScreenshot(`app--${p.name}--${theme}.png`, { fullPage: true });
+      } else {
+        // What the phone's screen shows, then, when the page scrolls, the
+        // whole page as if scrolled through, in its own screenshot that the
+        // review comment links from this one's row.
+        // Soft, so a changed screen still lets the full page be compared:
+        // the baselines bot proposes only screenshots the comparison saw
+        // differ, and a stopped test would hide the full page's change.
+        await expect.soft(page).toHaveScreenshot(`app--${p.name}--${theme}.png`);
+        if (await unroll(page, steady)) {
+          // Recheck the grown page: content scrolled into view must pass too.
+          await expectNoViolations(page);
+          await expect.soft(page).toHaveScreenshot(`app--${p.name}--full--${theme}.png`, {
+            fullPage: true,
+          });
+        }
+      }
+      expect(problems, "API requests the samples answer as the OpenAPI document says").toEqual([]);
       await saveRecording(page, testInfo);
     });
   }

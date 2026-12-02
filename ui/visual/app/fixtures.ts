@@ -1020,7 +1020,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         role: viewer,
         default_view: "library",
         can_acquire: true,
-        elevated: true,
+        // Neither viewer is an elevated Owner, so pages show no elevation
+        // banner; the `elevated` scenario is the one that does.
+        elevated: false,
         administers_nodes: true,
         user: operator ? null : OWNER,
         second_factor: operator
@@ -1130,10 +1132,11 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         ranked_by: TASTE_AXES[0].id,
         axes: TASTE_AXES.map((axis, i) => ({
           id: axis.id,
-          name: axis.name,
+          // The owner's own name for the axis, as My Taste shows it.
+          name: i === 1 ? "Space operas" : axis.name,
           score: axis.score,
-          importance_factor: 1,
-          contribution: axis.score * (0.5 + 0.5 * axis.strength),
+          importance_factor: i === 1 ? 1.5 : 1,
+          contribution: axis.score * (0.5 + 0.5 * axis.strength) * (i === 1 ? 1.5 : 1),
           strength: axis.strength,
           confidence: axis.books / (axis.books + 2),
           books: axis.books,
@@ -1947,6 +1950,25 @@ export const SCENARIOS = {
         ],
         integrations: [{ id: "echo", name: "Echo Books" }],
         require_second_factor: false,
+      },
+    }),
+  },
+  /**
+   * The Owner elevated to the operator: an operator session that names them,
+   * as the daemon answers it, so the app shows the elevation banner.
+   */
+  elevated: {
+    "GET /api/auth/me": () => ({
+      json: {
+        authenticated: true,
+        role: "operator",
+        default_view: "library",
+        can_acquire: true,
+        elevated: true,
+        administers_nodes: true,
+        user: OWNER,
+        second_factor: null,
+        see_prices: true,
       },
     }),
   },

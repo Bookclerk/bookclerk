@@ -91,6 +91,7 @@ test("describe declares what B2 does natively", async () => {
     "storage.translateKeys",
     "storage.checkedWrite",
     "storage.changes",
+    "storage.deleteIfMatch",
   ]) {
     assert.ok(described.rpcFeatures?.includes(feature), feature);
   }
@@ -125,6 +126,19 @@ test("a staged write commits through the storage entrypoint", async () => {
   assert.deepEqual(keys, ["book/a.m4b"]);
 });
 
+test("a conditioned drop-folder move reports that the ingested source was kept above older bytes", async () => {
+  const dest = destinationFrom(env(), b2.fetch);
+  const older = b2.put(`${prefix}drop`, bytes("first"));
+  const listed = b2.put(`${prefix}drop`, bytes("second"));
+  await assert.rejects(
+    dest.move("drop", "_imported/drop", { ifSourceMatch: listed.fileId, noOverwrite: true }),
+    (err: unknown) => err instanceof PluginError && err.code === "conflict",
+  );
+  assert.equal(await new Response((await dest.get("_imported/drop")).body).text(), "second");
+  assert.deepEqual(b2.files.get(`${prefix}drop`), [listed, older]);
+  assert.equal((await dest.head("drop"))?.etag, listed.fileId);
+});
+
 test("the storage entrypoint delegates every call to the destination", async (t) => {
   // The entrypoint sends with the isolate's own `fetch`; point it at the fake.
   t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => b2.fetch(input, init));
@@ -138,6 +152,15 @@ test("the storage entrypoint delegates every call to the destination", async (t)
   const read = await storage.get("k");
   assert.equal(await new Response(read.body).text(), "v");
   assert.equal((await storage.copy("k", "k2")).bytesCopied, 1);
+  const listed = (await storage.list({})).objects.find((object) => object.key === "k2");
+  assert.ok(listed?.etag);
+  await storage.put("k2", stream(bytes("replacement")), {});
+  await storage.deleteIfMatch("k2", listed.etag);
+  assert.equal(await new Response((await storage.get("k2")).body).text(), "replacement");
+  assert.deepEqual(
+    b2.files.get(`${prefix}k2`)?.map((file) => file.fileId),
+    [(await storage.head("k2"))?.etag],
+  );
   await storage.delete("k2");
   assert.equal(await storage.head("k2"), null);
   await storage.put("s", stream(bytes("x")), { commitToken: "t", stageOnly: true });

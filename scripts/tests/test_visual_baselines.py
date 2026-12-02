@@ -906,6 +906,47 @@ class CategoryCommentTests(unittest.TestCase):
             f"they are in the {len(bodies) - 1} comment(s) that follow", bodies[0]
         )
 
+    def test_full_pages_are_links_on_their_screens_row(self) -> None:
+        screen = "phone/app--library--dark.png"
+        full = "phone/app--library--full--dark.png"
+        lone = "phone/app--wishlist--full--light.png"
+        changes = [(screen, "changed"), (full, "changed"), (lone, "added")]
+        approved = {screen: "c" * 40, full: "d" * 40}
+        body = vb.render_comment(
+            "a" * 40, "b" * 40, approved, changes, "https://r", BOT
+        )
+        self.assertIn("2 changed, 1 new", body)
+        self.assertIn(
+            "| `phone/app--library--dark` | ![approved](https://r/"
+            + "c" * 40
+            + f"/{screen})<br>[full page](https://r/"
+            + "d" * 40
+            + f"/{full}) | ![proposed](https://r/"
+            + "b" * 40
+            + f"/{screen})<br>[full page](https://r/"
+            + "b" * 40
+            + f"/{full}) |",
+            body,
+        )
+        # Not a row of its own, and never an inline image.
+        self.assertNotIn("`phone/app--library--full--dark`", body)
+        self.assertNotIn(f"![proposed](https://r/{'b' * 40}/{full})", body)
+        self.assertIn(
+            "| `phone/app--wishlist--full--light` | [full page](https://r/"
+            + "b" * 40
+            + f"/{lone}) |",
+            body,
+        )
+
+    def test_full_page_screen(self) -> None:
+        self.assertEqual(
+            vb.full_page_screen("phone/app--x--full--dark.png"),
+            "phone/app--x--dark.png",
+        )
+        self.assertIsNone(vb.full_page_screen("phone/app--x--dark.png"))
+        self.assertIsNone(vb.full_page_screen("phone/full--dark.png"))
+        self.assertIsNone(vb.full_page_screen("phone/app--x--full.png"))
+
     def test_a_set_that_fits_has_no_continuation(self) -> None:
         bodies = vb.render_comments(
             "a" * 40,

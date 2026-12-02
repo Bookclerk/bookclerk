@@ -65,12 +65,16 @@ use crate::models::AcquireStatus;
 pub const LIBRARY_INDEX_LAYOUT: i64 = 5;
 
 /// RFC 3339 now, with microseconds so stamps order as text.
-fn stamp(at: chrono::DateTime<Utc>) -> String {
+pub(super) fn stamp(at: chrono::DateTime<Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
 }
 
 /// Most works one rebuild page refreshes.
 const REBUILD_PAGE: u64 = 100;
+
+/// Most shows whose episodes one rebuild read looks up, few enough that
+/// the ids and the page's cursor fit any database plugin's binds.
+const EPISODE_LOOKUP_SHOWS: usize = 32;
 
 /// Leading articles a title's sort key drops.
 const ARTICLES: [&str; 3] = ["the ", "a ", "an "];
@@ -1211,6 +1215,10 @@ impl LibraryStore {
         if tops.is_empty() {
             return Ok(0);
         }
+        // What a taste reads of the same works, an episode by its own id.
+        let mut tasted = tops.clone();
+        tasted.extend(work_ids.iter().cloned());
+        self.refresh_taste_work_rows(&tasted).await?;
         // Stamped before anything is read, so a refresh that read the works
         // later always wins.
         let refreshed_at = stamp(Utc::now());
@@ -1394,6 +1402,20 @@ impl LibraryStore {
             return Ok(None);
         };
         self.refresh_library_works(&ids).await?;
+        // A show's episodes are works a taste reads too, and no page of
+        // top-level works names them.
+        for shows in ids.chunks(EPISODE_LOOKUP_SHOWS) {
+            let episodes = super::keyset::read_keyset_column(
+                self,
+                works::Entity::find()
+                    .filter(works::Column::ParentWorkId.is_in(shows.iter().cloned())),
+                works::Column::Id,
+            )
+            .await?;
+            for page in episodes.chunks(usize::try_from(REBUILD_PAGE).unwrap_or(usize::MAX)) {
+                self.refresh_taste_work_rows(page).await?;
+            }
+        }
         Ok(Some(last))
     }
 
@@ -1431,19 +1453,21 @@ impl LibraryStore {
     }
 
     /// True when the page index has a finished build of
-    /// [`LIBRARY_INDEX_LAYOUT`].
+    /// [`LIBRARY_INDEX_LAYOUT`] and the taste rows one of
+    /// [`super::taste_rows::TASTE_ROWS_LAYOUT`].
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the read fails.
     pub async fn library_index_built(&self) -> Result<bool> {
-        Ok(
-            library_index_builds::Entity::find_by_id(LIBRARY_INDEX_LAYOUT)
-                .one(self.db())
-                .await
-                .map_err(LibraryError::Orm)?
-                .is_some(),
-        )
+        let indexed = library_index_builds::Entity::find_by_id(LIBRARY_INDEX_LAYOUT)
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_some();
+        // The same walk fills the taste rows, so a library without a
+        // finished build of theirs is walked again too.
+        Ok(indexed && self.taste_rows_built().await?)
     }
 
     /// Drops the finished build of [`LIBRARY_INDEX_LAYOUT`], so the next
@@ -1467,7 +1491,9 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// Records a finished build of [`LIBRARY_INDEX_LAYOUT`].
+    /// Records a finished build of [`LIBRARY_INDEX_LAYOUT`] and of the
+    /// taste rows ([`super::taste_rows::TASTE_ROWS_LAYOUT`]), which the
+    /// same walk fills.
     ///
     /// # Errors
     ///
@@ -1476,13 +1502,15 @@ impl LibraryStore {
         let operation_id = format!("library-index-build-{}", Uuid::new_v4());
         self.execute_host_batch(batch::request(
             &operation_id,
-            vec![batch::exec(
+            std::iter::once(batch::exec(
                 "INSERT OR IGNORE INTO library_index_builds (layout, finished_at) VALUES (?, ?)",
                 vec![
                     batch::int(LIBRARY_INDEX_LAYOUT),
                     batch::text(&stamp(Utc::now())),
                 ],
-            )],
+            ))
+            .chain(Self::taste_rows_built_statements())
+            .collect(),
         ))
         .await?;
         Ok(())

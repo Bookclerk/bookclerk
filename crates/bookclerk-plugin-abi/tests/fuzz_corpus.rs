@@ -3088,3 +3088,9 @@ fn provision_reply_seeds_mean_what_they_say() {
         Some(false)
     );
 }
+
+#[path = "../../../fuzz/oracles/delete_if_match.rs"]
+mod delete_if_match_oracle;
+
+#[path = "fuzz_corpus/delete_if_match.rs"]
+mod delete_if_match;

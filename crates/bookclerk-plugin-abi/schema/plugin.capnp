@@ -260,6 +260,8 @@ const featureStorageCopy :Text = "storage.copy";
 const featureStorageMove :Text = "storage.move";
 # Guest implements `Destination.moveMany` (`storage.moveMany`).
 const featureStorageMoveMany :Text = "storage.moveMany";
+# Guest enforces object identity in the provider delete operation.
+const featureStorageDeleteIfMatch :Text = "storage.deleteIfMatch";
 # Guest implements `Destination.deleteMany` (`storage.deleteMany`).
 const featureStorageDeleteMany :Text = "storage.deleteMany";
 # Guest implements `Destination.headMany` (`storage.headMany`).
@@ -1460,6 +1462,12 @@ interface Destination {
   translateKeys @13 (
       keys :List(Text)  # Host keys to translate.
   ) -> (result :TranslateKeysReply);
+  # Remove only the named object identity, using a provider-enforced condition
+  # or immutable version id (requires `storage.deleteIfMatch`).
+  deleteIfMatch @14 (
+      key :Text,  # Object key.
+      etag :Text  # Nonempty identity from a previous listing or probe.
+  ) -> (result :EmptyReply);
 }
 
 # Read-only byte source for job inputs (not a storefront).

@@ -1393,6 +1393,15 @@ export interface Destination {
    * @returns {@link TranslateKeysReply}
    */
   translateKeys(keys: string[]): Promise<TranslateKeysReply>;
+  /**
+   * Remove only the named object identity, using a provider-enforced condition
+   * or immutable version id (requires `storage.deleteIfMatch`).
+   *
+   * @param key - Object key.
+   * @param etag - Nonempty identity from a previous listing or probe.
+   * @returns {@link EmptyReply}
+   */
+  deleteIfMatch(key: string, etag: string): Promise<EmptyReply>;
 }
 
 /** Read-only byte source for job inputs (not a storefront). */

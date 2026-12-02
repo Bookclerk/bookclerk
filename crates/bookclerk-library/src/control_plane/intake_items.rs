@@ -37,6 +37,9 @@ pub struct IntakeItemRecord {
     pub item_key: String,
     /// State, signature and quiet time.
     pub tracked: TrackedItem,
+    /// The other unchanged membership if a provider lost the response to a removal.
+    /// Only failed cleanup records carry a second signature.
+    pub alternate_signature: Option<ItemSignature>,
     /// The ingest batch the item was handed to, once queued.
     pub batch_id: Option<String>,
     /// Why the last ingest failed.
@@ -87,6 +90,16 @@ pub enum IntakeFinish {
         reason: String,
         /// The signature of the members still in place.
         remaining: ItemSignature,
+    },
+    /// A provider may have removed a member before its response was lost.
+    /// Both possible remainders belong to the already attempted batch.
+    UnconfirmedRemoval {
+        /// The provider error reported to the operator.
+        reason: String,
+        /// Remaining members if the unacknowledged removal did not commit.
+        with_member: ItemSignature,
+        /// Remaining members if the unacknowledged removal committed.
+        without_member: ItemSignature,
     },
     /// The batch never became one the job runs (it was not written, or
     /// was not queued and has been cancelled): the item settles again from
@@ -229,23 +242,36 @@ pub async fn finish_intake_item(
 ) -> Result<bool> {
     let now = Utc::now().to_rfc3339();
     let hash = intake_item_hash(item_key);
-    let statement = match finish {
-        IntakeFinish::Removed => exec(
-            "DELETE FROM intake_items
-              WHERE plugin_instance_id = ? AND item_hash = ? AND state = 'queued' AND batch_id = ?",
-            vec![text(instance_id), text(&hash), text(batch_id)],
-        ),
-        IntakeFinish::PartlyRemoved { reason, remaining } => exec(
+    let failed_remainder = |reason: &str, signature: String| {
+        exec(
             "UPDATE intake_items SET state = 'failed', signature = ?, error = ?, updated_at = ?
               WHERE plugin_instance_id = ? AND item_hash = ? AND state = 'queued' AND batch_id = ?",
             vec![
-                text(&remaining.to_hex()),
+                text(&signature),
                 text(&bounded(reason)),
                 text(&now),
                 text(instance_id),
                 text(&hash),
                 text(batch_id),
             ],
+        )
+    };
+    let statement = match finish {
+        IntakeFinish::Removed => exec(
+            "DELETE FROM intake_items
+              WHERE plugin_instance_id = ? AND item_hash = ? AND state = 'queued' AND batch_id = ?",
+            vec![text(instance_id), text(&hash), text(batch_id)],
+        ),
+        IntakeFinish::PartlyRemoved { reason, remaining } => {
+            failed_remainder(reason, remaining.to_hex())
+        }
+        IntakeFinish::UnconfirmedRemoval {
+            reason,
+            with_member,
+            without_member,
+        } => failed_remainder(
+            reason,
+            format!("{}:{}", with_member.to_hex(), without_member.to_hex()),
         ),
         IntakeFinish::Retry { quiet_since_ms } => exec(
             "UPDATE intake_items
@@ -377,8 +403,17 @@ fn record_from_row(row: intake_items::Model) -> Result<IntakeItemRecord> {
         ))
     };
     let state = parse_state(&row.state).ok_or_else(|| invalid("unknown state"))?;
-    let signature =
-        ItemSignature::from_hex(&row.signature).ok_or_else(|| invalid("bad signature"))?;
+    let (primary, alternate_signature) = match row.signature.split_once(':') {
+        Some((first, second)) if state == TrackedState::Failed => (
+            first,
+            Some(
+                ItemSignature::from_hex(second)
+                    .ok_or_else(|| invalid("bad alternate signature"))?,
+            ),
+        ),
+        _ => (row.signature.as_str(), None),
+    };
+    let signature = ItemSignature::from_hex(primary).ok_or_else(|| invalid("bad signature"))?;
     let quiet_since_ms = u64::try_from(row.quiet_since_ms).unwrap_or(0);
     Ok(IntakeItemRecord {
         tracked: TrackedItem {
@@ -386,6 +421,7 @@ fn record_from_row(row: intake_items::Model) -> Result<IntakeItemRecord> {
             signature,
             quiet_since_ms,
         },
+        alternate_signature,
         item_key: row.item_key,
         batch_id: row.batch_id,
         error: row.error,
@@ -412,6 +448,24 @@ mod tests {
 
     fn sig(byte: u8) -> ItemSignature {
         ItemSignature::from_hex(&hex::encode([byte; 32])).unwrap()
+    }
+
+    fn queue(key: &str, batch: &str) -> Vec<IntakeWrite> {
+        vec![
+            IntakeWrite::Store {
+                item_key: key.into(),
+                tracked: TrackedItem {
+                    state: TrackedState::Settling,
+                    signature: sig(4),
+                    quiet_since_ms: 0,
+                },
+            },
+            IntakeWrite::Queue {
+                item_key: key.into(),
+                signature: sig(4),
+                batch_id: batch.into(),
+            },
+        ]
     }
 
     #[tokio::test]
@@ -444,6 +498,35 @@ mod tests {
                 load_intake_items(&store, &id).await.unwrap().is_empty(),
                 "{name}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_removal_remembers_both_memberships_under_every_profile() {
+        for profile in Profile::ALL {
+            let store = memory(profile).await.into_store();
+            let id = drop_folder(&store).await;
+            apply_intake_writes(&store, &id, &queue("Book", "batch"))
+                .await
+                .unwrap();
+            let finish = IntakeFinish::UnconfirmedRemoval {
+                reason: "lost deletion response".into(),
+                with_member: sig(4),
+                without_member: sig(2),
+            };
+            assert!(
+                !finish_intake_item(&store, &id, "Book", "stale-batch", &finish)
+                    .await
+                    .unwrap()
+            );
+            assert!(finish_intake_item(&store, &id, "Book", "batch", &finish)
+                .await
+                .unwrap());
+            let record = &load_intake_items(&store, &id).await.unwrap()["Book"];
+            assert_eq!(record.tracked.state, TrackedState::Failed);
+            assert_eq!(record.tracked.signature, sig(4));
+            assert_eq!(record.alternate_signature, Some(sig(2)));
+            assert_eq!(record.error.as_deref(), Some("lost deletion response"));
         }
     }
 
@@ -579,23 +662,6 @@ mod tests {
     async fn a_retry_or_partial_cleanup_rewrites_the_queued_record() {
         let store = crate::control_plane::tests::memory_store().await;
         let id = drop_folder(&store).await;
-        let queue = |key: &str, batch: &str| {
-            vec![
-                IntakeWrite::Store {
-                    item_key: key.into(),
-                    tracked: TrackedItem {
-                        state: TrackedState::Settling,
-                        signature: sig(4),
-                        quiet_since_ms: 0,
-                    },
-                },
-                IntakeWrite::Queue {
-                    item_key: key.into(),
-                    signature: sig(4),
-                    batch_id: batch.into(),
-                },
-            ]
-        };
         apply_intake_writes(&store, &id, &queue("R", "r"))
             .await
             .unwrap();

@@ -550,6 +550,66 @@ pub(crate) struct StagedTaste {
 }
 
 impl LibraryStore {
+    /// Reserves the next slot of a fetch's fixed store allowance before
+    /// making an uncached request. Both the slot and request key are unique.
+    /// A concurrent claim for the same slot, a replay, or a spent allowance
+    /// returns false. A lost reply can leave an unused slot reserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error if the reservation could not be observed.
+    pub async fn reserve_discover_call(
+        &self,
+        fetch_id: &str,
+        store_id: &str,
+        request_key: &str,
+        allowance: usize,
+    ) -> Result<bool> {
+        let statement = batch::exec(
+            "INSERT OR IGNORE INTO discover_call_slots (fetch_id, store_id, slot, request_key) \
+             SELECT ?, ?, slots.used, ? FROM (SELECT COUNT(*) AS used FROM discover_call_slots \
+             WHERE fetch_id = ? AND store_id = ?) AS slots WHERE slots.used < ?",
+            vec![
+                batch::text(fetch_id),
+                batch::text(store_id),
+                batch::text(request_key),
+                batch::text(fetch_id),
+                batch::text(store_id),
+                batch::int(i64::try_from(allowance).unwrap_or(i64::MAX)),
+            ],
+        );
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("discover.reserve:{}", uuid::Uuid::new_v4()),
+                vec![statement],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) == 1)
+    }
+
+    /// Whether a denied reservation can still be followed by a different
+    /// request for this fetch and store. Only a successful reservation
+    /// authorizes a call; a later claimant may take any remaining slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error if the number of reservations cannot be read.
+    pub async fn discover_call_allowance_remaining(
+        &self,
+        fetch_id: &str,
+        store_id: &str,
+        allowance: usize,
+    ) -> Result<bool> {
+        use crate::entities::discover_call_slots::{Column, Entity};
+        use sea_orm::PaginatorTrait as _;
+        let used = Entity::find()
+            .filter(Column::FetchId.eq(fetch_id))
+            .filter(Column::StoreId.eq(store_id))
+            .count(self.db())
+            .await?;
+        Ok(used < u64::try_from(allowance).unwrap_or(u64::MAX))
+    }
+
     /// Replaces every candidate one store returned for one subject.
     ///
     /// Each row is upserted with this call's fetch time, then the store's

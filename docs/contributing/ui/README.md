@@ -264,8 +264,8 @@ Every candidate is a fixed path relative to the executable, never one from
 the environment or the working directory.
 
 The [Desktop packages](../packaging.md#desktop-packages) workflow builds
-all three nightly when `main` has moved, on demand, and for a published
-release, which they are attached to. Nothing is signed yet.
+missing platform archives nightly on `main`, and builds on demand. A published
+release builds all three platforms and attaches the packages. Nothing is signed yet.
 
 ### Advisories the desktop window brings in
 

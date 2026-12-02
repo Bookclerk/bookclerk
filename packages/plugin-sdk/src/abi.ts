@@ -363,6 +363,9 @@ export const FEATURE_STORAGE_MOVE = "storage.move" as const;
 /** Guest implements `Destination.moveMany` (`storage.moveMany`). */
 export const FEATURE_STORAGE_MOVE_MANY = "storage.moveMany" as const;
 
+/** Guest enforces object identity in the provider delete operation. */
+export const FEATURE_STORAGE_DELETE_IF_MATCH = "storage.deleteIfMatch" as const;
+
 /** Guest implements `Destination.deleteMany` (`storage.deleteMany`). */
 export const FEATURE_STORAGE_DELETE_MANY = "storage.deleteMany" as const;
 

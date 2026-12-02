@@ -16,6 +16,8 @@ conventions every change follows are in
   stories, website and collector pages, axe-core checks and screenshot
   baselines in CI.
 - [Continuous integration](ci.md): the planner, the jobs and `CI Gate`.
+- [Tracking work](tracking-work.md): the project board, its statuses and
+  views, and the review teams.
 - [Fuzzing](fuzzing.md): fuzz targets in CI and crash triage.
 - [Repository automation](automation.md): dependency updates, advisories,
   docs publishing and Worker deploys.

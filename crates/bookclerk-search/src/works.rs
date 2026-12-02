@@ -5,6 +5,7 @@
 //! current by the daemon's search consumer.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use bookclerk_library::{LibraryStore, WorkSearchDoc};
 use tantivy::collector::{Count, TopDocs};
@@ -123,6 +124,74 @@ fn works_schema() -> (Schema, [Field; 8]) {
 fn index_error(err: impl std::fmt::Display) -> SearchError {
     SearchError::Index(err.to_string())
 }
+
+/// A page's scored document addresses and the committed generation they refer to.
+#[derive(Clone)]
+pub struct WorkMatchWindow {
+    /// Reader generation used to score the matches.
+    searcher: tantivy::Searcher,
+    /// Field containing the stored work id.
+    field: Field,
+    /// Addresses in descending score order, starting at the requested offset.
+    addresses: Arc<[tantivy::DocAddress]>,
+    /// Stored-document reads made by this window and its blocking-task clones.
+    #[cfg(test)]
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+    /// Number of matches before scoping and pagination.
+    pub total: usize,
+}
+
+impl WorkMatchWindow {
+    /// Decodes only the requested part of this window.
+    ///
+    /// # Errors
+    ///
+    /// Returns an index error if the stored document cannot be read.
+    fn read(&self, skip: usize, take: usize) -> Result<Vec<String>> {
+        self.addresses
+            .iter()
+            .skip(skip)
+            .take(take)
+            .map(|address| {
+                #[cfg(test)]
+                self.reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let document: TantivyDocument = self.searcher.doc(*address).map_err(index_error)?;
+                document
+                    .get_first(self.field)
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+                    .ok_or_else(|| SearchError::Index("missing stored work id".into()))
+            })
+            .collect()
+    }
+
+    /// Decodes a bounded batch of work ids off the async executor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an index error when stored documents cannot be read.
+    pub async fn ids(&self, skip: usize, take: usize) -> Result<Vec<String>> {
+        let window = self.clone();
+        tokio::task::spawn_blocking(move || window.read(skip, take))
+            .await
+            .map_err(index_error)?
+    }
+}
+
+/// A reader for the committed index files named by Tantivy's metadata.
+struct ReadGeneration {
+    /// The bytes of the last atomically published meta.json.
+    metadata: Vec<u8>,
+    /// The open index, including its query parser configuration.
+    works: WorkSearchIndex,
+    /// The generation to share with queries started before the next commit.
+    searcher: tantivy::Searcher,
+}
+
+/// Most recently read works index on this daemon. A change of directory
+/// (including a library switch) or committed metadata replaces the entry.
+static CURRENT_READER: Mutex<Option<Arc<ReadGeneration>>> = Mutex::new(None);
 
 /// On-disk Tantivy index of works.
 pub struct WorkSearchIndex {
@@ -418,19 +487,42 @@ impl WorkSearchIndex {
     /// Returns [`SearchError::Query`] for a query that does not parse, or
     /// [`SearchError::Index`] when the index cannot be read.
     pub fn match_ids(&self, raw_query: &str, offset: usize, limit: usize) -> Result<WorkMatches> {
-        let Some(query) = self.parse(raw_query)? else {
-            return Ok(WorkMatches {
-                ids: Vec::new(),
-                total: 0,
-            });
-        };
-        let searcher = self
-            .index
+        let searcher = self.searcher()?;
+        let window = self.window(searcher, raw_query, offset, limit)?;
+        Ok(WorkMatches {
+            total: window.total,
+            ids: window.read(0, limit.max(1))?,
+        })
+    }
+
+    /// Opens a reader for the current committed state.
+    fn searcher(&self) -> Result<tantivy::Searcher> {
+        self.index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()
             .map(|reader: tantivy::IndexReader| reader.searcher())
-            .map_err(index_error)?;
+            .map_err(index_error)
+    }
+
+    /// Scores the requested range. The returned window decodes stored work ids on demand.
+    fn window(
+        &self,
+        searcher: tantivy::Searcher,
+        raw_query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<WorkMatchWindow> {
+        let Some(query) = self.parse(raw_query)? else {
+            return Ok(WorkMatchWindow {
+                searcher,
+                field: self.work_id,
+                addresses: Arc::from([]),
+                #[cfg(test)]
+                reads: Arc::default(),
+                total: 0,
+            });
+        };
         // A cursor's offset comes from the client; past the indexed
         // documents it can only yield an empty window, so clamp it before
         // it sizes the collector.
@@ -441,14 +533,66 @@ impl WorkSearchIndex {
         let (total, docs) = searcher
             .search(&query, &(Count, window))
             .map_err(index_error)?;
-        let mut ids = Vec::with_capacity(docs.len());
-        for (_, addr) in docs {
-            let doc: TantivyDocument = searcher.doc(addr).map_err(index_error)?;
-            if let Some(id) = doc.get_first(self.work_id).and_then(|v| v.as_str()) {
-                ids.push(id.to_string());
-            }
-        }
-        Ok(WorkMatches { ids, total })
+        Ok(WorkMatchWindow {
+            searcher,
+            field: self.work_id,
+            addresses: docs.into_iter().map(|(_, addr)| addr).collect(),
+            #[cfg(test)]
+            reads: Arc::default(),
+            total,
+        })
+    }
+
+    /// Scores matches against a shared committed reader on a blocking thread.
+    /// Each request pins its generation while reading further filtered hits.
+    ///
+    /// # Errors
+    ///
+    /// Returns a readiness, index or query error.
+    pub async fn cached_window(
+        dir: PathBuf,
+        query: String,
+        offset: usize,
+        limit: usize,
+    ) -> Result<WorkMatchWindow> {
+        tokio::task::spawn_blocking(move || {
+            let generation = {
+                let mut current = CURRENT_READER
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !dir.join(built_marker()).is_file() {
+                    return Err(SearchError::NotReady);
+                }
+                let metadata = std::fs::read(dir.join("meta.json")).map_err(|err| {
+                    if err.kind() == std::io::ErrorKind::NotFound {
+                        SearchError::NotReady
+                    } else {
+                        index_error(err)
+                    }
+                })?;
+                if let Some(held) = current
+                    .as_ref()
+                    .filter(|held| held.works.dir == dir && held.metadata == metadata)
+                {
+                    Arc::clone(held)
+                } else {
+                    let works = Self::open_for_search(&dir)?;
+                    let searcher = works.searcher()?;
+                    let generation = Arc::new(ReadGeneration {
+                        metadata,
+                        works,
+                        searcher,
+                    });
+                    *current = Some(Arc::clone(&generation));
+                    generation
+                }
+            };
+            generation
+                .works
+                .window(generation.searcher.clone(), &query, offset, limit)
+        })
+        .await
+        .map_err(index_error)?
     }
 
     /// The best `limit` matches of `raw_query` with their titles, best
@@ -613,6 +757,71 @@ mod tests {
         index.mark_incomplete().unwrap();
         index.mark_incomplete().unwrap();
         assert!(!WorkSearchIndex::is_complete(dir.path()));
+    }
+
+    #[tokio::test]
+    async fn broad_keyword_pages_decode_forty_stored_documents_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut writer = index
+            .index
+            .writer_with_num_threads(1, REFRESH_WRITER_HEAP)
+            .unwrap();
+        for n in 0..1_040 {
+            let mut document = TantivyDocument::default();
+            document.add_text(index.work_id, format!("work-{n:04}"));
+            document.add_text(index.title, "Tale");
+            writer.add_document(document).unwrap();
+        }
+        writer.commit().unwrap();
+        writer.wait_merging_threads().unwrap();
+        std::fs::write(dir.path().join(built_marker()), b"").unwrap();
+
+        let mut seen = std::collections::BTreeSet::new();
+        for offset in [0, 40] {
+            let page =
+                WorkSearchIndex::cached_window(dir.path().to_owned(), "tale".into(), offset, 1_000)
+                    .await
+                    .unwrap();
+            assert_eq!(page.total, 1_040);
+            assert_eq!(page.reads.load(std::sync::atomic::Ordering::Relaxed), 0);
+            for id in page.ids(0, 40).await.unwrap() {
+                assert!(seen.insert(id));
+            }
+            assert_eq!(page.reads.load(std::sync::atomic::Ordering::Relaxed), 40);
+        }
+        assert_eq!(seen.len(), 80);
+    }
+
+    #[tokio::test]
+    async fn cached_pages_pin_committed_documents_and_use_disjoint_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, _) = library_with(&[
+            ("B0A", "Tale A", "Ann"),
+            ("B0B", "Tale B", "Ann"),
+            ("B0C", "Tale C", "Ann"),
+            ("B0D", "Tale D", "Ann"),
+        ])
+        .await;
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        index.rebuild(&library).await.unwrap();
+        let window = |offset| {
+            WorkSearchIndex::cached_window(dir.path().to_owned(), "tale".into(), offset, 1000)
+        };
+        let first = window(0).await.unwrap();
+        let second = window(2).await.unwrap();
+        let first_pair = first.ids(0, 2).await.unwrap();
+        let second_pair = second.ids(0, 2).await.unwrap();
+        assert_eq!(first_pair.len(), 2);
+        assert_eq!(second_pair.len(), 2);
+        assert!(first_pair.iter().all(|id| !second_pair.contains(id)));
+        library
+            .remove_account_holdings("audible", "acct", bookclerk_library::HoldingSelection::All)
+            .await
+            .unwrap();
+        index.rebuild(&library).await.unwrap();
+        assert_eq!(window(0).await.unwrap().total, 0);
+        assert_eq!(first.ids(2, 2).await.unwrap(), second_pair);
     }
 
     #[tokio::test]

@@ -1985,6 +1985,38 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_library_work_facets_key ON library_work_facets(facet, key, work_id)",
     ),
+    // What Discover reads of each work for a taste (`store::taste_rows`),
+    // kept current work by work by the page index refresh so a taste build
+    // reads these rows instead of every held work's model. `held` is 1
+    // while the library holds the work; such a row carries the work's
+    // taste title as JSON, `digest` its SHA-256 (hex) and `parts` how many
+    // pieces it is cut into, `body` being the first. An unheld work keeps
+    // an empty row (`held` 0) as the refresh fence: a write only replaces a
+    // row whose `refreshed_at` is no later than its own. The `*held`
+    // counter of `discover_input_revisions` moves in the batch that adds,
+    // removes or changes a held row, and not when a refresh finds the same
+    // digest.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS taste_work_rows (
+        work_id TEXT PRIMARY KEY NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        held INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        parts INTEGER NOT NULL,
+        refreshed_at TEXT NOT NULL,
+        body TEXT NOT NULL
+    )",
+    ),
+    // The later pieces of a taste title wider than one piece the database
+    // plugin carries, written after the work's `taste_work_rows` row and
+    // only while that row carries the writing refresh's `refreshed_at`.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS taste_work_row_parts (
+        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (work_id, seq)
+    )",
+    ),
     // Library tags: labels an Administrator sets on a top-level work for
     // everyone (`source = 'admin'`), or read from a sidecar file
     // (`source = 'sidecar'`). `key` is the lower-cased tag a filter or a
@@ -2867,6 +2899,18 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         outcome TEXT NOT NULL CHECK (outcome IN ('partial', 'unmatched')),
         attempted_at TEXT NOT NULL,
         PRIMARY KEY (edition_id, enricher)
+    )",
+    ),
+    // A slot is reserved before a catalog request. Ambiguous replies or a
+    // retried child job cannot spend the slot a second time.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_call_slots (
+        fetch_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        store_id TEXT NOT NULL,
+        slot INTEGER NOT NULL,
+        request_key TEXT NOT NULL,
+        PRIMARY KEY (fetch_id, store_id, slot),
+        UNIQUE (fetch_id, store_id, request_key)
     )",
     ),
 ];

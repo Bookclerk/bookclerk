@@ -31,6 +31,7 @@ uuid.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
+bookclerk-db-testkit.workspace = true
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }

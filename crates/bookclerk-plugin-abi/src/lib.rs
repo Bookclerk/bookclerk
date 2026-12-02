@@ -272,9 +272,9 @@ pub use db_stream::{
 pub use features::{
     negotiate_rpc_features, RpcFeature, FEATURE_SCALAR_LIMITS, FEATURE_STORAGE_CHANGES,
     FEATURE_STORAGE_CHECKED_WRITE, FEATURE_STORAGE_CONDITIONAL_WRITE, FEATURE_STORAGE_COPY,
-    FEATURE_STORAGE_DELETE_MANY, FEATURE_STORAGE_HEAD_MANY, FEATURE_STORAGE_MOVE,
-    FEATURE_STORAGE_MOVE_MANY, FEATURE_STORAGE_TRANSLATE_KEYS, FEATURE_STREAMS,
-    STORAGE_OPERATION_FEATURES,
+    FEATURE_STORAGE_DELETE_IF_MATCH, FEATURE_STORAGE_DELETE_MANY, FEATURE_STORAGE_HEAD_MANY,
+    FEATURE_STORAGE_MOVE, FEATURE_STORAGE_MOVE_MANY, FEATURE_STORAGE_TRANSLATE_KEYS,
+    FEATURE_STREAMS, STORAGE_OPERATION_FEATURES,
 };
 pub use host_values::{
     bound_host_env, bound_host_files, HostValues, MAX_HOST_ENV_ENTRIES, MAX_HOST_ENV_VALUE_BYTES,
@@ -339,17 +339,18 @@ pub use roles::{
 pub use rpc::AdapterSessionHandle;
 pub use rpc::{
     byte_source_from_async_read, connect_plugin, connect_socket_broker, decode_empty_reply_bytes,
-    decode_plugin_error_bytes, pull_byte_source_to_writer, roundtrip_event_read_message,
-    roundtrip_socket_message, roundtrip_webhook_message, serve_plugin, serve_plugin_stdio,
-    serve_socket_broker, AiModelsClient, AiRunnerClient, ContentSourceClient, DatabaseClient,
-    DestinationClient, DestinationServer, EventConsumerClient, EventPublisherClient,
-    EventReadCodec, EventReadMessage, HostBindings, IngressClient, JobRunnerClient,
-    KvNamespaceClient, MediaDownloaderClient, MetadataFilesClient, MetadataProviderClient,
-    NoOrigin, NotificationRaiserClient, NotifierClient, OidcClient, OpenedEntrypoints,
-    OriginClient, PluginCliClient, PluginClient, PluginServer, ProvisioningClient,
-    QueueConsumerClient, QueueProducerClient, RemoteLibraryClient, ScheduledHandlerClient,
-    SocketCodec, SocketHandlerClient, SocketWireMessage, SocketsClient, SourceClient, SourceServer,
-    WebhookCodec, WebhookHandlerClient, WebhookWireMessage, WebhooksClient,
+    decode_plugin_error_bytes, pull_byte_source_to_writer, read_delete_if_match,
+    roundtrip_event_read_message, roundtrip_socket_message, roundtrip_webhook_message,
+    serve_plugin, serve_plugin_stdio, serve_socket_broker, AiModelsClient, AiRunnerClient,
+    ContentSourceClient, DatabaseClient, DestinationClient, DestinationServer, EventConsumerClient,
+    EventPublisherClient, EventReadCodec, EventReadMessage, HostBindings, IngressClient,
+    JobRunnerClient, KvNamespaceClient, MediaDownloaderClient, MetadataFilesClient,
+    MetadataProviderClient, NoOrigin, NotificationRaiserClient, NotifierClient, OidcClient,
+    OpenedEntrypoints, OriginClient, PluginCliClient, PluginClient, PluginServer,
+    ProvisioningClient, QueueConsumerClient, QueueProducerClient, RemoteLibraryClient,
+    ScheduledHandlerClient, SocketCodec, SocketHandlerClient, SocketWireMessage, SocketsClient,
+    SourceClient, SourceServer, WebhookCodec, WebhookHandlerClient, WebhookWireMessage,
+    WebhooksClient,
 };
 pub use rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, HealthOk, JobCheckpoint, JobInvocation,

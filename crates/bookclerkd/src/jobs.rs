@@ -120,8 +120,8 @@ pub(crate) fn requirements_error(err: bookclerk_library::LibraryError) -> anyhow
     }
 }
 
-/// Takes a shared [`AppState::job_runtime`] permit, so a database swap
-/// cannot interleave with admission, waiting at most 15 seconds.
+/// Takes a shared [`AppState::job_runtime`] permit, so admission cannot
+/// interleave with a holder of the write permit, waiting at most 15 seconds.
 pub(crate) async fn admission_permit(
     state: &AppState,
 ) -> anyhow::Result<tokio::sync::RwLockReadGuard<'_, ()>> {
@@ -1141,15 +1141,37 @@ impl TakeRefused {
     }
 }
 
-/// Takes the copy a branch offered of the title `holding_id` into this
+/// One copy a branch offered of a title, as [`take_offered_copy`] takes it.
+pub(crate) struct OfferedCopy {
+    /// The library destination this copy belongs to, or `None` for the
+    /// primary destination's copy, which fills every destination no other
+    /// copy names.
+    pub(crate) destination: Option<String>,
+    /// The copy's files, handed to the acquire as a library copy.
+    pub(crate) copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
+    /// Whether the copy carries the companion PDF; when it does not, the
+    /// destinations it fills fetch none in this take.
+    pub(crate) offered_pdf: bool,
+}
+
+/// Takes the copies a branch offered of the title `holding_id` into this
 /// node's destinations through the library's own acquire
-/// (`docs/adr/copy-sources.md`): the pipeline asks `copies` for the title,
-/// is handed the branch's files, and converts, names, tags, writes and
-/// records them as it would a store download, so the library never takes a
-/// storage key from a branch. The store is never asked ([`NoStoreFetch`]):
-/// a companion PDF the branch did not send is not fetched here
-/// (`offered_pdf` false turns it off for this acquire), and a later acquire
-/// of the library fetches it.
+/// (`docs/adr/copy-sources.md`): the pipeline asks a copy for the title, is
+/// handed the branch's files, and converts, names, tags, writes and records
+/// them as it would a store download, so the library never takes a storage
+/// key from a branch. The store is never asked ([`NoStoreFetch`]): a
+/// companion PDF the branch did not send is not fetched here, and a later
+/// acquire of the library fetches it.
+///
+/// `offered` starts with the primary destination's copy, which the first
+/// acquire takes into every destination no other copy names. Each other
+/// copy then fills its own destination, as a re-fetch of only the
+/// destinations that lack the title
+/// ([`bookclerk_config::MultiDestinationMode::RefetchMissing`]) from that
+/// copy, so a destination that keeps another format makes it from the
+/// branch's copy in that format rather than from the primary's. One whose
+/// fill fails gets its copy from a later run, from the copies the library
+/// stores.
 ///
 /// Runs against `library`, which the caller read under an
 /// [`admission_permit`] it holds through the commit, and under the node's
@@ -1168,8 +1190,7 @@ pub(crate) async fn take_offered_copy(
     upload_id: &str,
     holding_id: &str,
     job_id: &str,
-    copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
-    offered_pdf: bool,
+    offered: Vec<OfferedCopy>,
 ) -> Result<bookclerk_acquire::AcquireResult, TakeRefused> {
     let _guard = state.work_lock.lock().await;
     let cfg = state.config.read().await.clone();
@@ -1210,6 +1231,12 @@ pub(crate) async fn take_offered_copy(
     if !live {
         return Err(TakeRefused::FenceLost);
     }
+    let mut offered = offered.into_iter();
+    let Some(main) = offered.next().filter(|copy| copy.destination.is_none()) else {
+        return Err(TakeRefused::NotTaken);
+    };
+    let others: Vec<OfferedCopy> = offered.collect();
+    let main_pdf = main.offered_pdf;
     // The destinations the upload endpoint writes to, the primary first.
     let owned = crate::node_api::uploads::owner_destinations(state)
         .await
@@ -1245,12 +1272,22 @@ pub(crate) async fn take_offered_copy(
     .await
     .map_err(|err| fail("could not read the destination filters", &err))?;
     destinations.set_filters(&filters);
-    if !offered_pdf {
-        for item in &mut destinations.items {
-            item.options.download_pdf = false;
-        }
+    // The destinations another copy fills; the main copy fills the rest.
+    let named: Vec<String> = others
+        .iter()
+        .filter_map(|copy| copy.destination.clone())
+        .collect();
+    let unnamed = |id: &str| !named.iter().any(|name| name == id);
+    let main_destinations = offer_destinations(
+        &destinations,
+        unnamed,
+        destinations.multi_destination,
+        |_| main_pdf,
+    );
+    if main_destinations.is_empty() {
+        return Err(TakeRefused::NoDestination);
     }
-    let options = destinations.primary_destination().options.clone();
+    let options = main_destinations.primary_destination().options.clone();
     let placement = placement_facts(library, &title)
         .await
         .map_err(|err| fail("could not read the title's placement", &err))?;
@@ -1276,7 +1313,7 @@ pub(crate) async fn take_offered_copy(
         call_number: None,
         parent_call_number: None,
         metadata: crate::covers::acquire_metadata(state).await,
-        library_copies: bookclerk_acquire::LibraryCopySource::new(copies),
+        library_copies: bookclerk_acquire::LibraryCopySource::new(main.copies),
         destination_keys: bookclerk_acquire::DestinationKeys::default(),
     };
     let source = NoStoreFetch {
@@ -1285,14 +1322,14 @@ pub(crate) async fn take_offered_copy(
     // Boxed: the acquire future is large (see `pipeline.rs`).
     let acquired = Box::pin(acquire_book_indexed(
         library,
-        &destinations,
-        req,
+        &main_destinations,
+        req.clone(),
         None,
         &source,
     ))
     .await;
-    match acquired {
-        Ok(result) => Ok(result),
+    let mut result = match acquired {
+        Ok(result) => result,
         Err(err) => {
             // An acquire that failed after it wrote the copy and marked the
             // title acquired took it: the branch must not upload it again.
@@ -1310,11 +1347,130 @@ pub(crate) async fn take_offered_copy(
                     });
             if written {
                 warn!(holding_id, error = %err, "the acquire failed after it took the offered copy");
-                Err(TakeRefused::Failed)
-            } else {
-                Err(fail("the acquire failed", &err))
+                return Err(TakeRefused::Failed);
+            }
+            return Err(fail("the acquire failed", &err));
+        }
+    };
+    let filled_any = !others.is_empty();
+    for copy in others {
+        let Some(filled) = copy.destination.as_deref() else {
+            continue;
+        };
+        // The fill is an acquire of the filled destination alone, its
+        // primary, so nothing it plans (a re-fetch of a destination the main
+        // copy failed to write, or an overwrite) can write another
+        // destination from this copy, and its request takes the filled
+        // destination's options (the companion PDF among them). The title's
+        // state and key are put back below.
+        let mut fill = offer_destinations(
+            &destinations,
+            |id| id == filled,
+            destinations.multi_destination,
+            |_| copy.offered_pdf,
+        );
+        let Some(filled_id) = fill.items.first().map(|dest| dest.id.clone()) else {
+            continue;
+        };
+        fill.primary = filled_id;
+        let mut fill_req = req.clone();
+        fill_req
+            .options
+            .clone_from(&fill.primary_destination().options);
+        fill_req.library_copies = bookclerk_acquire::LibraryCopySource::new(copy.copies);
+        let failed = match Box::pin(acquire_book_indexed(
+            library, &fill, fill_req, None, &source,
+        ))
+        .await
+        {
+            Ok(filled_result) => {
+                let outcomes: Vec<bookclerk_acquire::CopyOutcome> = filled_result
+                    .copies
+                    .into_iter()
+                    .filter(|outcome| outcome.destination.as_str() == filled)
+                    .collect();
+                let failed = outcomes.iter().find_map(|outcome| match &outcome.result {
+                    bookclerk_acquire::CopyResult::Failed { error } => Some(error.clone()),
+                    bookclerk_acquire::CopyResult::Stored { .. } => None,
+                });
+                result.copies.extend(outcomes);
+                failed
+            }
+            Err(err) => Some(err.to_string()),
+        };
+        if let Some(error) = failed {
+            warn!(holding_id, destination = filled, %error, "a destination's offered copy was not taken; a later run fills it from the library's copies");
+        }
+    }
+    // A fill records its own outcome as the title's (its key, or an error
+    // when it failed); the title stays acquired at the primary
+    // destination's key.
+    if filled_any && !result.storage_key.is_empty() {
+        // Retried as a commit is: the copies are written, so a title left
+        // at a fill's key is never answered as a success.
+        let mut restored = Err(None);
+        for attempt in 0..=KEY_RESTORE_RETRIES {
+            if attempt > 0 {
+                tokio::time::sleep(KEY_RESTORE_DELAY).await;
+            }
+            restored = library
+                .set_holding_acquire_status(
+                    &title.holding_id,
+                    bookclerk_library::AcquireStatus::Acquired,
+                    Some(&result.storage_key),
+                    None,
+                )
+                .await
+                .map_err(Some);
+            if restored.is_ok() {
+                break;
             }
         }
+        if let Err(Some(err)) = restored {
+            warn!(holding_id, error = %err, "could not keep the title at its primary destination's key");
+            return Err(TakeRefused::Failed);
+        }
+    }
+    Ok(result)
+}
+
+/// How many more times the title's key is put back after a destination's
+/// fill when the first write fails.
+const KEY_RESTORE_RETRIES: u32 = 3;
+
+/// How long a failed key restore waits before it is tried again.
+const KEY_RESTORE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The destinations of `all` that `keep` names, under `mode`, with the
+/// companion PDF turned off for each one `pdf` answers false for; the
+/// primary stays the primary when it is kept.
+fn offer_destinations(
+    all: &bookclerk_acquire::AcquireDestinations,
+    keep: impl Fn(&str) -> bool,
+    mode: bookclerk_config::MultiDestinationMode,
+    pdf: impl Fn(&str) -> bool,
+) -> bookclerk_acquire::AcquireDestinations {
+    let items: Vec<bookclerk_acquire::AcquireDestination> = all
+        .items
+        .iter()
+        .filter(|dest| keep(dest.id.as_str()))
+        .map(|dest| {
+            let mut options = dest.options.clone();
+            if !pdf(dest.id.as_str()) {
+                options.download_pdf = false;
+            }
+            bookclerk_acquire::AcquireDestination {
+                id: dest.id.clone(),
+                backend: dest.backend.clone_box(),
+                options,
+                filter: dest.filter.clone(),
+            }
+        })
+        .collect();
+    bookclerk_acquire::AcquireDestinations {
+        items,
+        primary: all.primary.clone(),
+        multi_destination: mode,
     }
 }
 

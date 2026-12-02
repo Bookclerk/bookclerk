@@ -4,8 +4,8 @@
 # uploads its packages as a workflow artifact (kept 14 days).
 #
 # A full release build on three runners, so it runs with the images, not on
-# every pull request: `images-publish.yml` calls it nightly when main has
-# moved, by hand, and for a published release, where the `publish` job
+# every pull request: `images-publish.yml` calls it nightly for missing
+# platform archives, by hand, and for a published release, where the `publish` job
 # attaches the packages to the release with build provenance. A pull request
 # runs it only when it changes the packaging itself; CI's `desktop` job
 # covers the window's code on every pull request
@@ -15,6 +15,10 @@ name: Desktop packages
 on:
   workflow_call:
     inputs:
+      runners:
+        description: JSON array of runner labels missing the installer for this SHA.
+        type: string
+        default: '["ubuntu-latest","windows-latest","macos-latest"]'
       release-tag:
         description: >-
           The published release to attach the packages to, already checked
@@ -27,6 +31,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/desktop-packages.yml"
+      - ".github/actions/apt-debs/**"
+      - "scripts/ci/install-debs.sh"
       - "crates/bookclerk-desktop/tauri.packaging.json"
       - "crates/bookclerk-desktop/tauri.packaging.macos.json"
       - "crates/bookclerk-dev/src/package.rs"
@@ -56,9 +62,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.runners || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 210 || 150 }}
     permissions:
       contents: read
     steps:
@@ -87,11 +93,16 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
+      # From main's cached packages when Ubuntu's archive is down
+      # (docs/contributing/ci.md#apt-packages-in-ci).
       - name: Install capnproto and the webview's development files (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev libfuse2
+        uses: ./.github/actions/apt-debs
+        with:
+          # The same set as the desktop job in ci.yml, which shares this
+          # cache: this nightly build on main is what seeds it.
+          name: desktop
+          packages: capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev libfuse2
 
       - name: Install capnproto (macOS)
         if: runner.os == 'macOS'
@@ -132,12 +143,49 @@ jobs:
 
       - name: Build the packages
         shell: bash
-        run: cargo package-desktop
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            # The sidecars and Tauri app both link large Rust binaries. Full
+            # LTO with a single codegen unit dominated cold macOS builds.
+            export CARGO_PROFILE_RELEASE_LTO=thin
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            # Keep evidence even when the runner times out inside the bundler.
+            # Record executable names, elapsed time and CPU, without arguments.
+            (
+              while sleep 60; do
+                date -u
+                ps -axo pid,ppid,etime,time,pcpu,comm | awk 'NR == 1 || /cargo|rustc|clang|hdiutil|codesign|productbuild|create-dmg|osascript/'
+              done
+            ) &
+            sampler=$!
+            trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          fi
+          time cargo package-desktop
+
+      - name: Check each installer format
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd target/release/bundle
+          case "$RUNNER_OS" in
+            Linux)   formats=('deb/*.deb' 'appimage/*.AppImage') ;;
+            Windows) formats=('nsis/*.exe') ;;
+            macOS)   formats=('dmg/*.dmg') ;;
+            *) exit 1 ;;
+          esac
+          for pattern in "${formats[@]}"; do
+            found=false
+            for file in $pattern; do
+              if [[ -f "$file" && -s "$file" ]]; then found=true; fi
+            done
+            "$found" || { echo "::error::Missing installer: $pattern"; exit 1; }
+          done
 
       - name: Upload the packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bookclerk-desktop-${{ runner.os }}
+          name: bookclerk-desktop-${{ runner.os }}-${{ github.sha }}
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage

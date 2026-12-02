@@ -71,6 +71,10 @@ struct EmbedTurn {
     after: String,
     /// Vectors written by the turns before.
     written: usize,
+    /// Space serving at sweep start. An older checkpoint lacks it and causes
+    /// a conservative feed refresh when the walk completes.
+    #[serde(default)]
+    served_before: Option<(String, String)>,
 }
 
 impl EmbedTurn {
@@ -99,39 +103,41 @@ impl EmbedTurn {
     }
 }
 
-/// Parks a `discover_embed` job that has embedded for [`EMBED_TURN`] when
-/// another job waits, keeping where its walk is.
+/// Saves a completed slice under the current claim's fence. After the worker's
+/// turn ends, a waiting job gets the worker and the checkpoint in one commit.
+/// An unclaimed synchronous invocation just continues the walk.
 ///
-/// # Returns
+/// # Errors
 ///
-/// The job's summary when it was parked; `None` when it should go on:
-/// nothing else waits, it was not claimed from the queue, or the park was
-/// refused.
-async fn yield_embed_turn(
+/// Returns a store or encoding error, or an error when the claim lost its fence.
+async fn checkpoint_embed_turn(
     library: &LibraryStore,
     ctx: Option<&JobExecCtx>,
     turn: &EmbedTurn,
-) -> Option<String> {
-    let ctx = ctx?;
-    // This job is one of the active ones.
-    if library.count_active_jobs().await.ok()? <= 1 {
-        return None;
-    }
-    let checkpoint = turn.checkpoint().ok()?;
-    let wake = Utc::now() + EMBED_TURN_PAUSE;
-    match library.suspend_job(&ctx.fence, &checkpoint, wake).await {
-        Ok(true) => Some(format!(
+    turn_expired: bool,
+) -> anyhow::Result<Option<String>> {
+    let Some(ctx) = ctx else { return Ok(None) };
+    let checkpoint = turn.checkpoint()?;
+    if turn_expired && library.count_active_jobs().await? > 1 {
+        let wake = Utc::now() + EMBED_TURN_PAUSE;
+        anyhow::ensure!(
+            library.suspend_job(&ctx.fence, &checkpoint, wake).await?,
+            "embedding job lost its fence"
+        );
+        return Ok(Some(format!(
             "{}{} (embedded {} so far, other jobs take a turn)",
             crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX,
             wake.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             turn.written
-        )),
-        Ok(false) => None,
-        Err(err) => {
-            tracing::warn!(error = %err, "could not park the embedding of the library");
-            None
-        }
+        )));
     }
+    anyhow::ensure!(
+        library
+            .checkpoint_running_job(&ctx.fence, &checkpoint)
+            .await?,
+        "embedding job lost its fence"
+    );
+    Ok(None)
 }
 
 /// Least time between two `discover_embed` jobs a ranking admits for a
@@ -478,6 +484,31 @@ pub(crate) async fn run_discover_embed(
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
+    run_embed_turn(
+        state,
+        payload,
+        ctx,
+        EMBED_SLICE,
+        EMBED_TURN,
+        bookclerk_discover::serving_space,
+    )
+    .await
+}
+
+/// Runs slices with fenced progress until completion or a waiting
+/// job takes the worker.
+///
+/// # Errors
+///
+/// Returns routing, model, store, cancellation or checkpoint errors.
+async fn run_embed_turn(
+    state: &AppState,
+    payload: &JobPayload,
+    ctx: Option<&JobExecCtx>,
+    slice: Duration,
+    turn_duration: Duration,
+    serving_space: impl AsyncFn(&LibraryStore, &VectorSpace) -> Result<VectorSpace, DiscoverError>,
+) -> anyhow::Result<String> {
     let node = this_node(state).await?;
     match payload.node_id.as_deref() {
         Some(pinned) if pinned == node => {}
@@ -492,30 +523,17 @@ pub(crate) async fn run_discover_embed(
         // make the stand-in's vectors themselves.
         return Ok(String::from("no text embedding model on this node"));
     }
-    let served_before = bookclerk_discover::serving_space(&library, &space).await?;
-    // Where the slice before stopped: a slice that started over would
-    // spend itself on the works already embedded. A job parked for other
-    // jobs' sake goes on from its checkpoint.
-    let earlier = EmbedTurn::of(ctx, &space);
-    let mut written = earlier.as_ref().map_or(0, |turn| turn.written);
-    let mut resume: Option<String> = earlier.map(|turn| turn.after);
-    let turn_ends = Instant::now() + EMBED_TURN;
+    let (mut resume, mut written, served_before) = if let Some(earlier) = EmbedTurn::of(ctx, &space)
+    {
+        (Some(earlier.after), earlier.written, earlier.served_before)
+    } else {
+        let previous = serving_space(&library, &space).await?;
+        (None, 0, Some((previous.model, previous.revision)))
+    };
+    let turn_ends = Instant::now() + turn_duration;
     loop {
         if job_cancelled(ctx, &library).await {
             anyhow::bail!("cancelled");
-        }
-        if let Some(after) = resume.clone().filter(|_| Instant::now() >= turn_ends) {
-            let turn = EmbedTurn {
-                model: space.model.clone(),
-                revision: space.revision.clone(),
-                after,
-                written,
-            };
-            if let Some(parked) = yield_embed_turn(&library, ctx, &turn).await {
-                // What was written so far is searchable meanwhile.
-                state.work_vectors.changed().await;
-                return Ok(parked);
-            }
         }
         let pass = {
             let _gate = state
@@ -527,18 +545,31 @@ pub(crate) async fn run_discover_embed(
             bookclerk_discover::embed_dirty_works_from(
                 &library,
                 embedder.as_mut(),
-                Some(Instant::now() + EMBED_SLICE),
+                Some(Instant::now() + slice),
                 resume.as_deref(),
             )
             .await?
         };
-        written += pass.written;
+        written = written.saturating_add(pass.written);
         if pass.finished {
             break;
         }
-        resume = pass.resume;
+        let turn = EmbedTurn {
+            model: space.model.clone(),
+            revision: space.revision.clone(),
+            after: pass.resume.context("embedding slice did not advance")?,
+            written,
+            served_before: served_before.clone(),
+        };
+        if let Some(parked) =
+            checkpoint_embed_turn(&library, ctx, &turn, Instant::now() >= turn_ends).await?
+        {
+            state.work_vectors.changed().await;
+            return Ok(parked);
+        }
+        resume = Some(turn.after);
     }
-    let serving = bookclerk_discover::serving_space(&library, &space).await?;
+    let serving = serving_space(&library, &space).await?;
     // Searches on this node read the new vectors at once.
     state.work_vectors.changed().await;
     warm_work_vectors(state).await;
@@ -550,7 +581,9 @@ pub(crate) async fn run_discover_embed(
         });
     // Rankings read other vectors now: a work's changed, or the model
     // took over from what served before.
-    let reranked = if written > 0 || !serving.same_as(&served_before) {
+    let changed = served_before
+        .is_none_or(|(model, revision)| model != serving.model || revision != serving.revision);
+    let reranked = if written > 0 || changed {
         rerank_every_feed(state, &library).await
     } else {
         0
@@ -925,6 +958,86 @@ pub(crate) mod tests {
         assert_eq!(model.texts.load(Ordering::SeqCst), 40);
     }
 
+    /// A second worker restores a committed checkpoint after the first claim
+    /// released its lease. The new claim retains the first page's write count.
+    #[tokio::test]
+    async fn a_reclaimed_embedding_finishes_the_tail_and_preserves_progress() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let page = usize::try_from(bookclerk_discover::EMBED_PAGE_WORKS).unwrap();
+        let names: Vec<_> = (0..=2 * page).map(|i| format!("Volume {i}")).collect();
+        let titles: Vec<_> = names.iter().map(String::as_str).collect();
+        let (state, library) = daemon(&files, &titles, Some(&model)).await;
+        let AdmitJob::Created(id) = enqueue_discover_embed(&state, JobTrigger::Api)
+            .await
+            .unwrap()
+        else {
+            panic!("expected a fresh embedding job");
+        };
+        crate::discover_jobs::enqueue_discover_feed(
+            &state,
+            &DiscoverSubject::Operator,
+            JobTrigger::Scheduler,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        // The coverage lookup reads count_works and work_vector_spaces. Only
+        // the first and final claims perform it, irrespective of sweep length.
+        let coverage_lookups = AtomicUsize::new(0);
+        for (ordinal, owner) in ["first", "replacement", "last"].into_iter().enumerate() {
+            let pending = library.get_job(&id).await.unwrap().unwrap();
+            assert_eq!(pending.state, JobState::Pending);
+            if let Ok(wait) = (pending.run_after - Utc::now()).to_std() {
+                tokio::time::sleep(wait).await;
+            }
+            let job = library
+                .claim_job_by_id(&id, pending.lease_generation, owner, 300)
+                .await
+                .unwrap()
+                .unwrap();
+            let ctx = JobExecCtx {
+                fence: job.fence().unwrap(),
+                cancel: Arc::default(),
+                attempt_count: job.attempt_count,
+                dedup_key: job.dedup_key,
+                lease_expires_at: job.lease_expires_at,
+                checkpoint: job.payload.checkpoint.clone(),
+                invocation_sequence: job.payload.invocation_sequence.unwrap_or(1),
+                host: None,
+                host_bindings: None,
+            };
+            let detail = run_embed_turn(
+                &state,
+                &job.payload,
+                Some(&ctx),
+                Duration::ZERO,
+                Duration::ZERO,
+                async |library, space| {
+                    coverage_lookups.fetch_add(1, Ordering::SeqCst);
+                    bookclerk_discover::serving_space(library, space).await
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                coverage_lookups.swap(0, Ordering::SeqCst),
+                usize::from(ordinal != 1)
+            );
+            if ordinal < 2 {
+                assert!(detail.starts_with(crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX));
+                assert_eq!(model.texts.load(Ordering::SeqCst), page * (ordinal + 1));
+            } else {
+                assert_eq!(ctx.invocation_sequence, 3);
+                assert!(
+                    detail.contains(&format!("written={}", titles.len())),
+                    "{detail}"
+                );
+                assert_eq!(model.texts.load(Ordering::SeqCst), titles.len());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_new_revision_serves_only_once_every_work_has_its_vector() {
         let files = tempfile::tempdir().unwrap();
@@ -1047,10 +1160,27 @@ pub(crate) mod tests {
             revision: space.revision.clone(),
             after: "work-0128".into(),
             written: 128,
+            served_before: None,
         };
         // Nothing else waits: it goes on.
-        assert_eq!(yield_embed_turn(&library, Some(&ctx), &turn).await, None);
-        assert_eq!(yield_embed_turn(&library, None, &turn).await, None);
+        assert_eq!(
+            checkpoint_embed_turn(&library, Some(&ctx), &turn, true)
+                .await
+                .unwrap(),
+            None
+        );
+        let running = library.get_job(&job.id).await.unwrap().unwrap();
+        assert_eq!(running.state, JobState::Running);
+        assert_eq!(
+            running.payload.checkpoint.unwrap(),
+            turn.checkpoint().unwrap()
+        );
+        assert_eq!(
+            checkpoint_embed_turn(&library, None, &turn, true)
+                .await
+                .unwrap(),
+            None
+        );
 
         // A ranking waits: the embedding parks itself.
         crate::discover_jobs::enqueue_discover_feed(
@@ -1061,12 +1191,17 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        let parked = yield_embed_turn(&library, Some(&ctx), &turn)
+        let parked = checkpoint_embed_turn(&library, Some(&ctx), &turn, true)
             .await
+            .unwrap()
             .expect("parked");
         assert!(parked.starts_with(crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX));
         let row = library.get_job(&job.id).await.unwrap().unwrap();
         assert_eq!(row.state, JobState::Pending);
+        let stale = checkpoint_embed_turn(&library, Some(&ctx), &turn, false)
+            .await
+            .unwrap_err();
+        assert!(stale.to_string().contains("lost its fence"), "{stale}");
         // The worker frees the job's permits, and the waiting job is the
         // one claimed next.
         bookclerk_library::control_plane::release_permits(&library, &permits)

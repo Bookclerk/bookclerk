@@ -393,6 +393,12 @@ assert_eq!(db.refused_begins(), 0);
   as one transaction under its result caps and its reply checked, so a
   test sees the same typed `limit_exceeded` error the adapter answers.
   `batch_sizes()` lists the statement count of every batch sent.
+- **Round trips.** `read_tally()` counts the store's plain reads so far:
+  statements, rows and encoded bytes, leaving out a test's own `uncapped`
+  reads. A test takes one before and one after the code it measures and
+  holds the difference (`ReadTally::since`) to a budget, so a change that
+  reads more of the library fails there; with the length of
+  `batch_sizes()` it is every round trip the store made.
 - **Faults.** `lose_next_replies(n)` applies the next `n` batches but loses
   their replies, so the caller sees `unavailable` and a retry has to be
   idempotent; `lock_next_requests(n)` refuses the next `n` batches with

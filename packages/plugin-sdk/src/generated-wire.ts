@@ -374,6 +374,25 @@ export interface DestinationTranslateKeysResults {
 }
 
 /**
+ * Params envelope of `Destination.deleteIfMatch`.
+ *
+ * @internal
+ */
+export interface DestinationDeleteIfMatchParams {
+  key: string;
+  etag: string;
+}
+
+/**
+ * Results envelope of `Destination.deleteIfMatch`.
+ *
+ * @internal
+ */
+export interface DestinationDeleteIfMatchResults {
+  result: T.EmptyReply;
+}
+
+/**
  * Params envelope of `Source.open`.
  *
  * @internal
@@ -13806,6 +13825,48 @@ export const DestinationTranslateKeysResultsCodec: StructCodec<DestinationTransl
   read(s, caps) {
     return {
       result: TranslateKeysReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Destination.deleteIfMatch` params envelope (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const DestinationDeleteIfMatchParamsCodec: StructCodec<DestinationDeleteIfMatchParams> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.key ?? "");
+    s.setText(1, v.etag ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      key: s.getText(0),
+      etag: s.getText(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Destination.deleteIfMatch` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DestinationDeleteIfMatchResultsCodec: StructCodec<DestinationDeleteIfMatchResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

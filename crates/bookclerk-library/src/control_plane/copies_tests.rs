@@ -910,6 +910,35 @@ async fn a_nodes_stored_copy_is_listed_from_the_main_outputs_key_under_every_pro
                 .is_some(),
             "{name}"
         );
+        // Named by its copy, that destination's own copy lists with the
+        // files of no one copy in its folder, and another copy lists
+        // nothing there.
+        let phone = stored_copy_files_in(&store, owner.id(), "phone", &mp3)
+            .await
+            .unwrap()
+            .expect("the destination holds the MP3 copy");
+        assert_eq!(phone[0].key, other, "{name}");
+        assert_eq!(phone[0].role, FileRole::Audio, "{name}");
+        assert_eq!(phone[0].track, Some(1), "{name}");
+        assert_eq!(
+            stored_copy_files_in(&store, owner.id(), "phone", &m4b)
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
+        let local = stored_copy_files_in(&store, owner.id(), "local", &m4b)
+            .await
+            .unwrap()
+            .expect("the primary destination holds the M4B copy");
+        assert_eq!(local[0].key, PRIMARY, "{name}");
+        assert_eq!(
+            stored_copy_files_in(&store, owner.id(), "nowhere", &m4b)
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
     }
 }
 

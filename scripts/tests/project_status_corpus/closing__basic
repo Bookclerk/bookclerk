@@ -1,0 +1,1 @@
+{"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": [{"number": 4, "repository": {"nameWithOwner": "Bookclerk/bookclerk"}}, {"number": 9, "repository": {"nameWithOwner": "other/repo"}}]}}}}}

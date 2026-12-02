@@ -82,7 +82,8 @@ and a book close to several ranks higher still.
 
 ## My taste
 
-Open **My taste** at the top of Discover to see the groups your rows are
+Open **My taste** at the top of Discover (on a phone, under Discover in
+the menu) to see the groups your rows are
 ranked by, the books behind each one, how much each weighs, and whether
 it is a settled interest or still taking shape. There you can:
 

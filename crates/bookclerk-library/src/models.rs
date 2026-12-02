@@ -628,9 +628,15 @@ pub struct TasteHolder {
 
 /// One work the library holds, as Discover reads it for taste and seeds.
 ///
-/// Bibliographic fields come from the work (credits, series, subjects,
-/// description) and from a representative edition and store listing: one
-/// whose edition has files, else the most recently bought. The person's
+/// Bibliographic fields come from the work (credits, series, subjects) and
+/// from a representative edition and store listing: one whose edition has
+/// files, else the most recently bought. The work's synopsis is not part
+/// of it: a reader that needs one loads the work (a taste does for its
+/// seed works only).
+///
+/// The library stores these per work (`taste_work_rows`) as JSON: a
+/// change to the fields or to how one is derived bumps
+/// `TASTE_ROWS_LAYOUT`. The person's
 /// fields (`is_finished`, ratings, `tags`) start empty and are filled from
 /// `user_title_state` for whichever people the reader asks about.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -671,8 +677,6 @@ pub struct TasteTitle {
     pub categories: Option<String>,
     /// Subject tags of the work (serialized), when enriched.
     pub subjects: Option<String>,
-    /// The work's synopsis (may contain HTML).
-    pub description: Option<String>,
     /// The expression's language, when known.
     pub language: Option<String>,
     /// Cover art URL of the edition, else of the work.
@@ -2005,6 +2009,10 @@ pub struct JobPayload {
     /// made from the edition's recorded files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub convert: Option<bookclerk_config::OutputCopy>,
+    /// For a pinned Discover fetch, the parent job that apportioned the calls
+    /// and this instance's share. Old pins without an allowance spend zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storefront_allowance: Option<StorefrontAllowance>,
     /// For [`JobKind::NotifySend`]: the `notify_deliveries.id` to send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_delivery: Option<String>,
@@ -2018,6 +2026,15 @@ pub struct JobPayload {
     /// whether an account has the address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_reset_request: Option<String>,
+}
+
+/// A pinned storefront's immutable share of its parent subject fetch.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StorefrontAllowance {
+    /// Parent subject fetch job id that owns the durable call receipts.
+    pub fetch_id: String,
+    /// Maximum uncached calls this instance may make across all attempts.
+    pub calls: usize,
 }
 
 /// What a [`JobKind::BranchRequest`] asks its branch for: a work of this
@@ -2107,6 +2124,7 @@ impl Default for JobPayload {
             branch_request: None,
             ingest_batch: None,
             convert: None,
+            storefront_allowance: None,
             notify_delivery: None,
             account_mail: None,
             password_reset_request: None,

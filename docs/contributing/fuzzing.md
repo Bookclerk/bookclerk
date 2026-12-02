@@ -66,6 +66,7 @@ boundary extends it.
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
+| `delete_if_match` | The object key and provider identity in a `Destination.deleteIfMatch` RPC request | `bookclerk-plugin-abi::read_delete_if_match` |
 | `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies and the hinted `list` page, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
 | `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send | `bookclerk-storage::cloudflare_api` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
@@ -640,6 +641,11 @@ only that. The others check:
   survives `write` then `read` unchanged and stays inside the cursor and
   list bounds. The shared oracle is `fuzz/oracles/event_read.rs`, replayed
   from `bookclerk-plugin-abi`.
+- **`delete_if_match`** reads a Cap’n Proto request containing a key and
+  an object identity. The oracle checks both wire fields independently
+  for nonempty UTF-8 and compares their exact values after a round trip.
+  The ABI crate replays the seeds through a local RPC server and counts
+  delegate calls. Empty or invalid UTF-8 fields must cause zero calls.
 - **`storage_reply`**: byte 0 modulo 6 picks a Cap'n Proto `moveMany`
   page (0), `deleteMany` result (1), `headMany` result (2), `changes` page
   (3), hinted `list` page (4) or `translateKeys` result (5). A decoded reply survives encode then
@@ -832,8 +838,12 @@ only that. The others check:
   primary audio, and only the primary audio (track 1) and parts carry a
   track, every one of them numbered 1 to n when the copy has parts. A
   `copy.offer` that passes its validator names a holding id of 1 to 128
-  bytes with no control character and 1 to 512 files under the same name
-  and track rules, each at most 8 GiB with a lowercase hex SHA-256. The
+  bytes with no control character and 1 to 512 files, each at most 8 GiB
+  with a lowercase hex SHA-256. The first file names no destination; a
+  file that names one gives a destination id of 1 to 64 lowercase letters,
+  digits, `-` or `_`. The files of each copy (the primary destination's,
+  and each named destination's) follow the name and track rules on their
+  own, starting with that copy's primary audio. The
   `copy_*` seeds' names say whether the receiver takes
   the frame, and the replay test checks each against its name. An
   `accounts.refresh_wanted` that passes its validator names at most 256
@@ -1401,6 +1411,19 @@ The tests live in `scripts/tests/`, and each corpus beside them.
     three dot-separated ASCII numbers of one to nine digits without
     leading zeros.
 
+### Desktop installers (Python)
+
+- **Desktop installer eligibility** (`trusted_runs` and `has_package` in
+  `scripts/desktop_packages.py`). Scheduled runs and manual runs on `main` use GitHub run and
+  artifact records to select missing installers. Release events build all three
+  platforms.
+  - Test and corpus: `scripts/tests/test_dev_env.py`,
+    `scripts/tests/desktop_packages_corpus/`.
+  - Oracle: an installer can be reused when its exact archive name, positive
+    size, lowercase SHA-256 digest, unexpired state and producing run ID match.
+    A qualifying run was scheduled or manually started on the same repository,
+    revision and main branch. Pages are limited to 100 records and 4 MiB.
+
 ### Demo deploy (Python)
 
 - **Registry and health readers** (`manifest_digest` and `live_version` in
@@ -1697,6 +1720,30 @@ for a copy restored from the workflow's cache as for a download.
     lists exactly the commits the independent reading finds unverified,
     each table row keeps its two cells, and the only link is GitHub's
     signing guide.
+
+### Project status (Python)
+
+- **Project status** (`scripts/project_status.py`). It reads the workflow
+  event (the head a `workflow_run` names, the milestone a `milestone` event
+  closes, the issue an `issues` event names) and the GraphQL answers for
+  the pull request's state, the project's Status field, a milestone's pages
+  of items, the issues a pull request closes and the items it writes or
+  archives, plus the REST issue (state, labels, assignees and milestone due
+  date) and its issue field values.
+  Branch names and logins in the event are chosen by contributors. It
+  shares the CLA checker's JSON readers and the maintainer review check's
+  event reader and pull request lookup.
+  - Test and corpus: `scripts/tests/test_project_status.py`,
+    `scripts/tests/project_status_corpus/` (files named `<kind>__<case>`).
+  - Oracle: an independent field-by-field reading of each document, which
+    refuses unknown pull request states, non-boolean flags, node ids
+    outside GitHub's id characters, a Status field that isn't single
+    select, two options with one name, and malformed page cursors; keeps
+    only items on the one project; and tells a GraphQL error response apart
+    from a malformed one. For issues it refuses pull requests, unknown
+    states, label names longer than GitHub allows, a Priority value that
+    isn't single select, dates that aren't `YYYY-MM-DD`, and closing issues
+    in other repositories.
 
 ### Coverage gate (Python)
 

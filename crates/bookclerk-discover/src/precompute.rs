@@ -969,6 +969,22 @@ pub async fn fetch_subject_candidates(
     subject: &DiscoverSubject,
     opts: &RecommendOptions,
 ) -> Result<FetchReport> {
+    fetch_allocated_subject_candidates(library, registry, subject, opts, None).await
+}
+
+/// Fetches a subject with the caller's durable allowance for each store.
+/// Synchronous callers can omit the plan to divide their in-process limit.
+///
+/// # Errors
+///
+/// Returns a library error when reading taste or saving candidates fails.
+pub async fn fetch_allocated_subject_candidates(
+    library: &LibraryStore,
+    registry: &SourceRegistry,
+    subject: &DiscoverSubject,
+    opts: &RecommendOptions,
+    plan: Option<(Option<&str>, &std::collections::BTreeMap<String, usize>)>,
+) -> Result<FetchReport> {
     let fenced = FencedTaste::load(library, subject, opts).await?;
     // The ranking that follows reads the taste from here instead of the
     // library.
@@ -1002,7 +1018,14 @@ pub async fn fetch_subject_candidates(
     for (index, source) in stores.into_iter().enumerate() {
         // Split the total budget so the stores together never exceed it; a
         // store whose share is zero is not asked and keeps its stored rows.
-        let per_store = base + usize::from(index < extra);
+        let store_id = source
+            .plugin_instance_id()
+            .unwrap_or_else(|| source.plugin_key())
+            .to_string();
+        let per_store = plan.map_or(base + usize::from(index < extra), |(_, plan)| {
+            plan.get(&store_id).copied().unwrap_or(0)
+        });
+        let fetch_id = plan.and_then(|(id, _)| id.map(str::to_string));
         if per_store == 0 {
             continue;
         }
@@ -1014,6 +1037,11 @@ pub async fn fetch_subject_candidates(
         let exclude_sets = opts.exclude_graphicaudio_series_sets;
         tasks.spawn(async move {
             let id = source.id().to_string();
+            let allowance = fetch_id.as_deref().map(|fetch_id| CallAllowance {
+                fetch_id,
+                store_id: &store_id,
+                calls: per_store,
+            });
             let mut fetched = fetch_one_store(
                 &library,
                 source.as_ref(),
@@ -1023,12 +1051,20 @@ pub async fn fetch_subject_candidates(
                     starter_genres: &starter,
                     region: &region,
                     budget: per_store,
+                    allowance,
                     exclude_series_sets: exclude_sets,
                 },
             )
             .await;
             let priced = if fetched.answered {
-                price_candidates(&library, source.as_ref(), &mut fetched.candidates, &region).await
+                price_candidates(
+                    &library,
+                    source.as_ref(),
+                    &mut fetched.candidates,
+                    &region,
+                    allowance,
+                )
+                .await
             } else {
                 0
             };
@@ -1065,10 +1101,8 @@ pub async fn fetch_subject_candidates(
             })
             .collect();
         if !fetched.complete {
-            // Some title could not be placed in the pool this time. Keep
-            // the store's stored rows the new answer does not name, so a
-            // title the store still sells is not dropped until a complete
-            // fetch replaces them.
+            // An incomplete answer can omit titles saved by an earlier
+            // attempt. Keep those rows until a complete fetch replaces them.
             let kept = library
                 .list_discover_candidates(subject)
                 .await?
@@ -1124,6 +1158,7 @@ async fn price_candidates(
     source: &dyn ContentSource,
     candidates: &mut [PooledCandidate],
     region: &str,
+    allowance: Option<CallAllowance<'_>>,
 ) -> usize {
     let id = source.id().to_string();
     let now = Utc::now();
@@ -1146,6 +1181,43 @@ async fn price_candidates(
     if unpriced.is_empty() || crate::purchase::store_breaker_open(&id, std::time::Instant::now()) {
         return priced;
     }
+    // A ContentSource may implement batch pricing as one request per title.
+    // Charge each admitted title so that fallback also obeys the fetch cap.
+    let unpriced = if let Some(allowance) = allowance {
+        let mut admitted = Vec::new();
+        for i in unpriced {
+            if allowance
+                .reserve(library, &format!("price:{}", candidates[i].listing_id))
+                .await
+            {
+                admitted.push(i);
+                continue;
+            }
+            // A lost attempt may have reserved this listing before pricing
+            // started. A fresh listing can still use a different free slot.
+            match library
+                .discover_call_allowance_remaining(
+                    allowance.fetch_id,
+                    allowance.store_id,
+                    allowance.calls,
+                )
+                .await
+            {
+                Ok(true) => continue,
+                Ok(false) => break,
+                Err(err) => {
+                    tracing::warn!(error = %err, store = allowance.store_id, "could not read the remaining price allowance");
+                    break;
+                }
+            }
+        }
+        if admitted.is_empty() {
+            return priced;
+        }
+        admitted
+    } else {
+        unpriced
+    };
     let opts: Vec<PurchaseHintOpts> = unpriced
         .iter()
         .map(|&i| {
@@ -1250,6 +1322,8 @@ struct FetchPlan<'a> {
     region: &'a str,
     /// Most calls the store is asked.
     budget: usize,
+    /// Durable reservation for uncached requests from a scheduled fetch.
+    allowance: Option<CallAllowance<'a>>,
     /// Whether GraphicAudio series sets are dropped.
     exclude_series_sets: bool,
 }
@@ -1279,10 +1353,12 @@ async fn fetch_one_store(
         starter_genres,
         region,
         budget,
+        allowance,
         exclude_series_sets,
     } = *plan;
     let id = source.id().to_string();
     let store = StoreRef {
+        allowance,
         id: &id,
         plugin_key: source.plugin_key(),
         region,
@@ -1416,9 +1492,8 @@ struct StoreFetch {
     /// success, and those must not erase the store's shelves, so a fetch
     /// with no answer keeps the stored rows.
     answered: bool,
-    /// Whether every answer was stored whole. `false` when a title could
-    /// not be placed in the pool this time; the store's stored rows are
-    /// then kept beside the new ones, so the title is not dropped.
+    /// Whether every answer was available in full. An incomplete fetch
+    /// keeps the store's previously saved candidates beside the new ones.
     complete: bool,
 }
 
@@ -1426,13 +1501,36 @@ struct StoreFetch {
 struct StoreAnswer {
     /// The answer's candidates, in its order.
     candidates: Vec<PooledCandidate>,
-    /// `false` when some of its titles could not be placed in the pool this
-    /// time and are missing from `candidates` (the answer was not cached).
+    /// Whether the pool supplied a full answer to this request.
     complete: bool,
+}
+
+/// One store’s fixed share of a durable fetch.
+#[derive(Debug, Clone, Copy)]
+struct CallAllowance<'a> {
+    /// Id of the original, unpinned subject job.
+    fetch_id: &'a str,
+    /// Durable instance identity, or plugin key for a local standalone source.
+    store_id: &'a str,
+    /// Total slots for this store across all attempts.
+    calls: usize,
+}
+
+impl CallAllowance<'_> {
+    /// Reserves before the request so an ambiguous failure cannot overspend.
+    async fn reserve(self, library: &LibraryStore, key: &str) -> bool {
+        library.reserve_discover_call(self.fetch_id, self.store_id, key, self.calls).await
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, store = self.store_id, "could not reserve storefront call");
+                false
+            })
+    }
 }
 
 /// The store a fetch is asking, as the pool needs it.
 struct StoreRef<'a> {
+    /// Durable limit for requests missing from the answer cache.
+    allowance: Option<CallAllowance<'a>>,
     /// Storefront plugin id (`audible`), the candidates' `source`.
     id: &'a str,
     /// Its PluginKey, the listings' `plugin_key`.
@@ -1455,7 +1553,8 @@ struct StoreRef<'a> {
 /// failure is logged, not cached. An empty answer is returned but not cached either, since it may
 /// be a guest failure the adapter softened, so the next subject asks again.
 /// An answer with titles that could not be placed in the pool is returned
-/// without them, marked incomplete, and not cached.
+/// without them, marked incomplete, and not cached. When the durable
+/// allowance prevents repeating an uncached call, the answer is incomplete.
 async fn cached_or_call<F, Fut>(
     library: &LibraryStore,
     store: &StoreRef<'_>,
@@ -1475,6 +1574,17 @@ where
             complete: true,
         };
         return (Some(answer), false);
+    }
+    if let Some(allowance) = store.allowance {
+        if !allowance.reserve(library, key).await {
+            return (
+                Some(StoreAnswer {
+                    candidates: Vec::new(),
+                    complete: false,
+                }),
+                false,
+            );
+        }
     }
     (call_and_pool(library, store, cache, key, call).await, true)
 }
@@ -5517,6 +5627,52 @@ mod tests {
         candidates_from(store, &hits, &cache.listings).unwrap()
     }
 
+    #[tokio::test]
+    async fn replay_skips_an_unanswered_price_reservation_and_spends_only_remaining_slots() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let fetch_id = enqueue_subject_fetch(&library, &DiscoverSubject::Operator).await;
+        let prices = std::sync::Arc::default();
+        let store = FakeStore {
+            id: "price-replay",
+            calls: std::sync::Arc::default(),
+            deals: Some(Vec::new()),
+            price_calls: std::sync::Arc::clone(&prices),
+        };
+        let allowance = CallAllowance {
+            fetch_id: &fetch_id,
+            store_id: store.id,
+            calls: 2,
+        };
+        let mut titles = pooled_titles(&library, store.id, &["a", "b", "c"]).await;
+        // Simulate a crash before the first batch was sent. Its price call
+        // is ambiguous and stays charged even though it produced no offer.
+        assert!(
+            allowance
+                .reserve(&library, &format!("price:{}", titles[0].listing_id))
+                .await
+        );
+        assert_eq!(
+            price_candidates(&library, &store, &mut titles, "us", Some(allowance)).await,
+            1
+        );
+        assert_eq!(prices.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            titles
+                .iter()
+                .map(|p| p.candidate.price_cents.is_some())
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        let mut again = pooled_titles(&library, store.id, &["a", "b", "c"]).await;
+        assert_eq!(
+            price_candidates(&library, &store, &mut again, "us", Some(allowance)).await,
+            1
+        );
+        assert_eq!(prices.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     /// Prices answered once are stored on the listings for every later
     /// fetch, so a refresh only asks the store about titles it has not priced.
     #[tokio::test]
@@ -5534,13 +5690,13 @@ mod tests {
         // Two seeds found "a": one question, both copies priced.
         let mut first = pooled_titles(&library, "memo", &["a", "b", "a"]).await;
         assert_eq!(
-            price_candidates(&library, &store, &mut first, "us").await,
+            price_candidates(&library, &store, &mut first, "us", None).await,
             3
         );
         assert_eq!(price_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         let mut again = pooled_titles(&library, "memo", &["a", "b", "c"]).await;
         assert_eq!(
-            price_candidates(&library, &store, &mut again, "us").await,
+            price_candidates(&library, &store, &mut again, "us", None).await,
             3
         );
         // Only "c" reached the store; "a" and "b" came from their offers.
@@ -5566,7 +5722,7 @@ mod tests {
         for _ in 0..2 {
             let mut batch = pooled_titles(&library, "limited", &["a", "b"]).await;
             assert_eq!(
-                price_candidates(&library, &store, &mut batch, "us").await,
+                price_candidates(&library, &store, &mut batch, "us", None).await,
                 0
             );
             assert!(batch.iter().all(|p| p.candidate.price_cents.is_none()));
@@ -5733,6 +5889,118 @@ mod tests {
         );
     }
 
+    /// Enqueues the parent job whose id owns the storefront call reservations.
+    async fn enqueue_subject_fetch(library: &LibraryStore, subject: &DiscoverSubject) -> String {
+        use bookclerk_library::{EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload};
+
+        let EnqueueOutcome::Created { id: fetch_id } = library
+            .enqueue_job(EnqueueJobSpec {
+                kind: JobKind::DiscoverCandidates,
+                payload: JobPayload {
+                    subject: Some(subject.key()),
+                    ..JobPayload::default()
+                },
+                priority: 0,
+                max_attempts: 3,
+                max_pending: 10,
+                run_after: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected a fresh fetch");
+        };
+        fetch_id
+    }
+
+    #[tokio::test]
+    async fn replaying_cached_deals_preserves_a_previously_saved_uncached_seed() {
+        let (library, _) = two_member_library().await;
+        let subject = DiscoverSubject::Operator;
+        let fetch_id = enqueue_subject_fetch(&library, &subject).await;
+        let plan = std::collections::BTreeMap::from([("one".into(), 2)]);
+        let calls = std::sync::Arc::default();
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FakeStore {
+            id: "one",
+            deals: Some(vec!["d1"]),
+            calls: std::sync::Arc::clone(&calls),
+            price_calls: std::sync::Arc::default(),
+        }));
+
+        for attempt in 1..=2 {
+            if attempt == 2 {
+                // A partially pooled seed answer leaves candidate rows but no
+                // cached answer. Reproduce that state, keeping deals cached.
+                let key = call_key("one", "deals", &[]);
+                let deals = library
+                    .get_discover_store_call(&key, STORE_CALL_MAX_AGE)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let cutoff = Utc::now() + chrono::Duration::hours(1);
+                assert_eq!(library.prune_discover_store_calls(cutoff).await.unwrap(), 2);
+                library
+                    .put_discover_store_call(&key, "one", &deals)
+                    .await
+                    .unwrap();
+            }
+            let report = fetch_allocated_subject_candidates(
+                &library,
+                &registry,
+                &subject,
+                &RecommendOptions::default(),
+                Some((Some(&fetch_id), &plan)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+            assert_eq!(report.stores_saved, 1);
+            let rows = library.list_discover_candidates(&subject).await.unwrap();
+            assert_eq!(rows.len(), 2, "attempt {attempt}");
+            assert!(rows.iter().any(|row| row.listing.product_id == "d1"));
+            assert!(
+                rows.iter()
+                    .any(|row| row.listing.product_id.starts_with("near-")
+                        && row.seed_title.is_some())
+            );
+        }
+    }
+
+    /// A restarted subject or pinned job spends the same durable two slots.
+    #[tokio::test]
+    async fn five_storefronts_share_two_calls_across_retries_including_price_lookups() {
+        let (library, _) = two_member_library().await;
+        let subject = DiscoverSubject::Operator;
+        let fetch_id = enqueue_subject_fetch(&library, &subject).await;
+        let calls = std::sync::Arc::default();
+        let prices = std::sync::Arc::default();
+        // The first two of five stores received one slot from the parent.
+        let plan = std::collections::BTreeMap::from([("a".into(), 1), ("b".into(), 1)]);
+        for _attempt in 0..2 {
+            for id in ["e", "b", "d", "a", "c"] {
+                let mut registry = SourceRegistry::new();
+                registry.register(std::sync::Arc::new(FakeStore {
+                    id,
+                    deals: Some(vec!["d1", "d2", "d3"]),
+                    calls: std::sync::Arc::clone(&calls),
+                    price_calls: std::sync::Arc::clone(&prices),
+                }));
+                fetch_allocated_subject_candidates(
+                    &library,
+                    &registry,
+                    &subject,
+                    &RecommendOptions::default(),
+                    Some((Some(&fetch_id), &plan)),
+                )
+                .await
+                .unwrap();
+            }
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+            assert_eq!(prices.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
+    }
+
     #[tokio::test]
     async fn the_total_call_budget_is_shared_by_the_stores() {
         let subject = DiscoverSubject::Operator;
@@ -5763,5 +6031,317 @@ mod tests {
                 "budget {total}"
             );
         }
+    }
+
+    /// What a job cost the database: its plain reads, and the batches it
+    /// sent (each one round trip).
+    #[derive(Debug, Clone, Copy)]
+    struct Cost {
+        /// The plain reads.
+        reads: bookclerk_db_testkit::ReadTally,
+        /// The batches.
+        batches: usize,
+    }
+
+    impl Cost {
+        /// Every round trip: read statements and batches.
+        fn round_trips(&self) -> u64 {
+            self.reads.statements + u64::try_from(self.batches).unwrap()
+        }
+    }
+
+    /// Runs `job` and returns what it cost `db`.
+    async fn cost_of<F, T>(db: &bookclerk_db_testkit::TestDatabase, job: F) -> (T, Cost)
+    where
+        F: std::future::Future<Output = T>,
+    {
+        let reads = db.read_tally();
+        let batches = db.batch_sizes().len();
+        let out = job.await;
+        let cost = Cost {
+            reads: db.read_tally().since(&reads),
+            batches: db.batch_sizes().len() - batches,
+        };
+        (out, cost)
+    }
+
+    /// A library of `works` held books in ten genres, twenty series and
+    /// forty authors, each with a synopsis, behind a database that counts
+    /// its round trips.
+    async fn counted_library(works: usize) -> bookclerk_db_testkit::TestDatabase {
+        let db =
+            bookclerk_db_testkit::TestDatabase::open(bookclerk_db_testkit::Profile::FirstParty)
+                .await
+                .unwrap();
+        let library = db.store();
+        library
+            .upsert_account("audible", "acct", "us", Some("Main"), true, "audible")
+            .await
+            .unwrap();
+        for at in 0..works {
+            let mut book = bookclerk_library::NewBook::minimal(
+                format!("B1{at:08}"),
+                "acct",
+                "us",
+                format!("Book {at}"),
+            );
+            book.authors = Some(format!("Author {}", at % 40));
+            book.narrators = Some(format!("Narrator {}", at % 15));
+            book.categories = Some(format!("Genre {}", at % 10));
+            book.series = Some(format!("Series {}", at % 20));
+            book.series_index = Some((at / 20 + 1).to_string());
+            let saved = library.upsert_book(&book).await.unwrap();
+            describe(
+                library,
+                &saved.holding_id,
+                &format!("The long blurb of book {at}. ").repeat(40),
+            )
+            .await;
+        }
+        db
+    }
+
+    /// Walks the page index rebuild to its end and records the build, as
+    /// the `library_index_rebuild` job does.
+    async fn build_index(library: &LibraryStore) {
+        let mut after = None;
+        while let Some(last) = library
+            .rebuild_library_index_page(after.as_deref())
+            .await
+            .unwrap()
+        {
+            after = Some(last);
+        }
+        library.finish_library_index_build().await.unwrap();
+    }
+
+    /// The database cost of a subject's pass (the taste a fetch builds,
+    /// the ranking, the wishlist ranking) stays within a budget, the held
+    /// works' titles are read from their stored rows at a fraction of the
+    /// model's cost, and a new book costs one book's reads.
+    #[tokio::test]
+    async fn a_pass_reads_the_library_within_its_budget() {
+        const WORKS: usize = 300;
+        let db = counted_library(WORKS).await;
+        let library = db.store().clone();
+        wish_for(&library, "Wished One", "B0WISH0001").await;
+        let subject = DiscoverSubject::Operator;
+        let registry = SourceRegistry::new();
+        let opts = RecommendOptions::default();
+
+        // Before the rows are built the titles come from the model.
+        let (titles, model) = cost_of(&db, library.taste_titles()).await;
+        let model_titles = titles.unwrap();
+        assert_eq!(model_titles.len(), WORKS);
+        build_index(&library).await;
+        let (titles, rows) = cost_of(&db, library.taste_titles()).await;
+        assert_eq!(
+            titles.unwrap(),
+            model_titles,
+            "the rows hold the same titles"
+        );
+        eprintln!("titles from the model: {model:?}\ntitles from the rows: {rows:?}");
+        assert!(
+            rows.round_trips() * 3 <= model.round_trips(),
+            "rows {rows:?} against the model {model:?}"
+        );
+        assert!(
+            rows.reads.bytes * 3 <= model.reads.bytes,
+            "rows {rows:?} against the model {model:?}"
+        );
+        // One narrow row per held work, in a few pages.
+        assert!(rows.reads.rows <= u64::try_from(WORKS).unwrap());
+        assert!(rows.round_trips() <= 4, "{rows:?}");
+        assert!(
+            rows.reads.bytes <= 2 * 1024 * u64::try_from(WORKS).unwrap(),
+            "{rows:?}"
+        );
+        // Asked again at the same revision, the kept read answers.
+        let (_, kept) = cost_of(&db, library.taste_titles()).await;
+        assert_eq!(kept.reads.statements, 0, "{kept:?}");
+        assert_eq!(kept.batches, 1, "only the revisions are read: {kept:?}");
+
+        // One pass, each job as the daemon runs it.
+        let (built, taste) = cost_of(&db, refresh_subject_taste(&library, &subject, &opts)).await;
+        built.unwrap();
+        let (ranked, ranking) =
+            cost_of(&db, rank_subject_feed(&library, &registry, &subject, &opts)).await;
+        assert!(ranked.unwrap().stored);
+        let (queue, wishlist) = cost_of(
+            &db,
+            crate::recommend::rank_request_queue_taste(&library, &opts),
+        )
+        .await;
+        assert_eq!(queue.unwrap().len(), 1);
+        eprintln!("taste: {taste:?}\nranking: {ranking:?}\nwishlist: {wishlist:?}");
+        for (job, cost, round_trips, rows, bytes) in [
+            (
+                "taste",
+                taste,
+                TASTE_BUDGET.0,
+                TASTE_BUDGET.1,
+                TASTE_BUDGET.2,
+            ),
+            (
+                "ranking",
+                ranking,
+                RANKING_BUDGET.0,
+                RANKING_BUDGET.1,
+                RANKING_BUDGET.2,
+            ),
+            (
+                "wishlist",
+                wishlist,
+                WISHLIST_BUDGET.0,
+                WISHLIST_BUDGET.1,
+                WISHLIST_BUDGET.2,
+            ),
+        ] {
+            assert!(
+                cost.round_trips() <= round_trips,
+                "{job}: {} round trips, budget {round_trips}",
+                cost.round_trips()
+            );
+            assert!(
+                cost.reads.rows <= rows,
+                "{job}: {} rows, budget {rows}",
+                cost.reads.rows
+            );
+            assert!(
+                cost.reads.bytes <= bytes,
+                "{job}: {} bytes, budget {bytes}",
+                cost.reads.bytes
+            );
+        }
+
+        // One more book: its refresh reads that book, not the library,
+        // and moves the held revision once.
+        let before = library.taste_input_fence(&subject).await.unwrap();
+        let mut book =
+            bookclerk_library::NewBook::minimal("B1NEW00001", "acct", "us", "One More Book");
+        book.authors = Some("Author 1".into());
+        let saved = library.upsert_book(&book).await.unwrap();
+        let work = work_of(&library, &saved.holding_id).await;
+        let (refreshed, one_book) = cost_of(&db, library.refresh_library_works(&[work])).await;
+        refreshed.unwrap();
+        eprintln!("one book: {one_book:?}");
+        assert!(
+            one_book.round_trips() <= ONE_BOOK_BUDGET.0 && one_book.reads.rows <= ONE_BOOK_BUDGET.1,
+            "{one_book:?}"
+        );
+        let after = library.taste_input_fence(&subject).await.unwrap();
+        assert_eq!(after.library, before.library + 1);
+        assert_eq!(library.taste_titles().await.unwrap().len(), WORKS + 1);
+    }
+
+    /// Most round trips, rows and bytes the taste build of
+    /// [`a_pass_reads_the_library_within_its_budget`] may cost, about half
+    /// again what it cost when the budget was set. The held works' titles
+    /// are read once before the jobs and held to a budget of their own;
+    /// none of the three reads them again.
+    const TASTE_BUDGET: (u64, u64, u64) = (32, 50, 16 * 1024);
+
+    /// The same for its ranking.
+    const RANKING_BUDGET: (u64, u64, u64) = (36, 50, 64 * 1024);
+
+    /// The same for its wishlist ranking.
+    const WISHLIST_BUDGET: (u64, u64, u64) = (26, 50, 16 * 1024);
+
+    /// Most round trips and rows the refresh of one new book may cost
+    /// there.
+    const ONE_BOOK_BUDGET: (u64, u64) = (50, 40);
+
+    /// With the held works read from their stored rows, a new wish still
+    /// makes the stored taste stale at once and seeds an axis: a wish is
+    /// the person's evidence, counted by its own revision, and a wished
+    /// work nobody holds is read with the seeds, not from the rows.
+    #[tokio::test]
+    async fn a_new_wish_rebuilds_a_taste_read_from_the_rows_and_seeds_an_axis() {
+        let (library, _, _, _) = finished_shelf().await;
+        build_index(&library).await;
+        assert!(library.taste_rows_built().await.unwrap());
+        let space = bookclerk_library::VectorSpace {
+            model: "@embedder/topics".into(),
+            revision: "r1".into(),
+            packs: String::new(),
+        };
+        // The household's taste, which takes the household's wishes.
+        let subject = DiscoverSubject::Operator;
+        let opts = RecommendOptions {
+            vectors: crate::embed::VectorSource::new(space.clone(), None),
+            ..RecommendOptions::default()
+        };
+        crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
+            .await
+            .unwrap();
+        refresh_subject_taste(&library, &subject, &opts)
+            .await
+            .unwrap();
+        let (_, before, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let before = before.profile.unwrap();
+        assert!(
+            before.seeds.wanted >= 4,
+            "the finished shelf: {:?}",
+            before.seeds
+        );
+        let fence = library.taste_input_fence(&subject).await.unwrap();
+        assert!(fence.held_rows_built());
+
+        // The wish, with what its store says it is about.
+        let wish = library
+            .create_title_request(&bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: None,
+                title: "Dragon Rider".into(),
+                authors: None,
+                asin: Some("B0WISH0001".into()),
+                isbn: None,
+                notes: None,
+                status: RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        library
+            .upsert_title_request_sources(
+                wish.id,
+                &[bookclerk_library::NewTitleRequestSource {
+                    source: "audible".into(),
+                    product_id: "B0WISH0001".into(),
+                    categories: Some("Fantasy".into()),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .unwrap();
+        // Nobody holds the wished work: no stored row is its, and the
+        // held revision stands. The evidence revision moved, which is
+        // what makes the stored taste stale, with no event and no wait.
+        let moved = library.taste_input_fence(&subject).await.unwrap();
+        assert_eq!(moved.library, fence.library);
+        assert!(moved.evidence > fence.evidence);
+        assert!(!moved.same_decisions(&fence));
+        assert!(library
+            .taste_titles()
+            .await
+            .unwrap()
+            .iter()
+            .all(|title| title.work_id != wish.work_id));
+
+        crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
+            .await
+            .unwrap();
+        let (_, rebuilt, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
+        let profile = rebuilt.profile.unwrap();
+        assert_eq!(profile.seeds.wanted, before.seeds.wanted + 1);
+        let wished = profile
+            .axes
+            .iter()
+            .flat_map(|axis| &axis.members)
+            .find(|member| member.work_id == wish.work_id)
+            .expect("the wish is a member of an axis");
+        assert_eq!(wished.evidence, [crate::taste_profile::Evidence::Wished]);
+        assert!(rebuilt.scores.seed_work_ids.contains(&wish.work_id));
     }
 }

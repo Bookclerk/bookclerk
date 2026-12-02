@@ -10,7 +10,7 @@
 mod index_dir;
 mod works;
 
-pub use works::{WorkHit, WorkMatches, WorkSearchIndex};
+pub use works::{WorkHit, WorkMatchWindow, WorkMatches, WorkSearchIndex};
 
 use thiserror::Error;
 

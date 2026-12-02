@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { Check, Pencil, RotateCcw, Undo2, X } from "lucide-react";
+import { Check, CircleMinus, Pencil, RotateCcw, Undo2, X } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { Button } from "@/components/ui/button";
@@ -515,11 +515,12 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
               </div>
               <Button
                 variant="ghost"
-                className="h-8 shrink-0 px-2 text-xs"
+                className="h-8 shrink-0 px-2"
                 disabled={busy}
                 onClick={() => onLeaveOut(work)}
                 aria-label={`Leave out ${work.title}`}
               >
+                <CircleMinus className="h-4 w-4" aria-hidden />
                 Leave out
               </Button>
             </li>

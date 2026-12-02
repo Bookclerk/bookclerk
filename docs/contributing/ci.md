@@ -772,30 +772,68 @@ Pinned nightlies (`docs-publish.yml`, ClusterFuzzLite) keep their own pins.
 > digests shared by several Dockerfiles stay with Dependabot's grouped
 > updates; `test_dev_env.py` checks they match.
 
-### capnproto on Linux runners
+### apt packages in CI
 
-Every Linux job that needs only the Cap'n Proto compiler installs it with
-[`.github/actions/install-capnproto`](../../.github/actions/install-capnproto/action.yml)
-instead of calling apt itself. Ubuntu's archive does go down: on 2026-11-29
-the runners' in-region mirror answered 503 for the capnproto packages, the
-fallback hosts timed out, and every such job failed for about an hour. The
-action:
+Ubuntu's archive does go down. On 2026-11-29 the runners' in-region mirror
+answered 503 for the capnproto packages, the fallback hosts timed out, and
+every job that installs capnproto failed for about an hour. On 2026-12-01 a
+second outage failed jobs that had this week's packages cached, because apt
+still preferred the mirrors' copy of each package over the local file. So
+no workflow calls `apt-get install` itself (`test_ci_contract.py` checks):
+[`.github/actions/apt-debs`](../../.github/actions/apt-debs/action.yml)
+handles every package set on the runners, and the ClusterFuzzLite image
+uses several mirrors (below). The action:
 
-1. Restores the capnproto `.deb` files `main` cached this ISO week, or else
-   the newest older week's. The cache key names the distribution, release and
-   architecture, so a new runner image starts a new series.
-2. Installs this week's packages without touching apt when they are there.
-3. Otherwise fetches from apt with retries and installs that. On `main` it
-   saves what it fetched as this week's packages.
-4. When apt fails, installs the older week's packages with a warning, and
-   fails only when `main` has cached none.
+1. Restores the `.deb` files `main` cached for this package set this ISO
+   week, or else the newest older week's. The cache key names the package
+   set and the runner's distribution, release and architecture (or the
+   image), so a new runner or base image starts a new series.
+2. Uses this week's files without reaching a mirror when they are there.
+3. Otherwise fetches from apt with retries and uses those. On `main` it
+   saves what it fetched as this week's files.
+4. When apt fails, uses the older week's files with a warning. It fails
+   when `main` has cached none, or when those files no longer install on
+   the runner.
+
+"Uses" means installing with
+[`scripts/ci/install-debs.sh`](../../scripts/ci/install-debs.sh). It skips
+packages the system already has at the same or a newer version, then runs
+apt with no package sources at all, so apt can only take the local files
+and stops before changing anything when a dependency is missing. The files
+are only what the fetching system lacked, so it also checks that every
+requested package ends up installed; a set cached before a runner image
+dropped one of them falls back to apt instead of passing.
 
 Only `main` saves, so a pull request can't plant packages that another run
-installs. `test_ci_contract.py` fails when a workflow installs capnproto alone
-with apt again. Jobs that install other apt packages too (the desktop jobs'
-WebKitGTK files) still call apt, and the containers that install their own
-packages (the small-VPS envelope's `ubuntu` image, ClusterFuzzLite's builder)
-reach Ubuntu's archive directly.
+installs. The package sets:
+
+| Set | Where | Packages |
+| --- | --- | --- |
+| `capnproto` | Every Linux job that needs only the Cap'n Proto compiler, through [`.github/actions/install-capnproto`](../../.github/actions/install-capnproto/action.yml) | `capnproto` |
+| `desktop` | The [desktop job](#desktop-job) and the desktop packages' Linux leg (whose nightly run on `main` seeds it, since `main`'s build-only push skips the desktop job) | `capnproto`, the WebKitGTK development files and `libfuse2` |
+| `envelope` | The [small-VPS envelope](#small-vps-envelope)'s `ubuntu` container | The list in `scripts/bench/envelope-container.sh` |
+
+The envelope installs inside a container, so the action fetches its set
+for that image instead (`docker run` with apt inside it) and leaves the
+files in a directory that the envelope mounts into its container, whose
+script installs from it. It falls back to apt when there are no files, as
+in a local run.
+
+The ClusterFuzzLite image can't use cached files: the `build_fuzzers`
+action builds it from its own fresh clone of the repository, which no
+earlier step can add files to. Its
+[`.clusterfuzzlite/install-packages.sh`](../../.clusterfuzzlite/install-packages.sh)
+points apt at several independent mirrors through a `mirror+file:` list
+(Ubuntu's archive, Azure's and kernel.org's), and apt moves to the next one
+when a mirror fails or times out. apt checks every download against the
+archive's signed `Release` file, so a mirror can serve stale files but not
+altered ones.
+
+> [!NOTE]
+> The production and Dev Container images (`packaging/docker/Dockerfile`,
+> `.devcontainer/Dockerfile`) are Debian images that install from Debian's
+> archive, not Ubuntu's, and they build the same way outside CI, so they
+> still call apt themselves.
 
 ### Formatting and Markdown lint
 
@@ -1146,8 +1184,8 @@ These run outside `CI Gate`:
   smoke-tests the release image (see below).
 - **Desktop packages** (`.github/workflows/desktop-packages.yml`) builds
   the desktop app's unsigned packages on Linux, Windows and macOS with
-  `cargo package-desktop`. The images workflow calls it nightly when `main`
-  has moved, by hand and for a release (see
+  `cargo package-desktop`. The images workflow retries missing installers for each
+  main SHA nightly and by hand. Releases build every platform (see
   [Desktop packages](packaging.md#desktop-packages)). A pull request runs it
   only when it changes the packaging, and skips drafts.
 - **Dev Container image** (`.github/workflows/devcontainer-image.yml`)

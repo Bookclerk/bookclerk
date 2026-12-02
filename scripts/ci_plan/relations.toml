@@ -136,6 +136,8 @@ paths = [
     "fuzz/oracles/provision_reply.rs",
     "fuzz/corpus/socket_request/**",
     "fuzz/oracles/socket_request.rs",
+    "fuzz/corpus/delete_if_match/**",
+    "fuzz/oracles/delete_if_match.rs",
     "fuzz/corpus/storage_reply/**",
     "fuzz/oracles/storage_reply.rs",
     "fuzz/corpus/webhook_message/**",
@@ -760,6 +762,9 @@ packages = [
 paths = [
     "scripts/bench/small-vps.sh",
     "scripts/bench/envelope-container.sh",
+    # How the envelope container gets its apt packages.
+    "scripts/ci/install-debs.sh",
+    ".github/actions/apt-debs/action.yml",
     "scripts/bench/envelope-inside.sh",
     "scripts/bench/envelope_limits.py",
     "scripts/bench/assert_envelope.py",

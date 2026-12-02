@@ -586,6 +586,12 @@ pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr>
 /// Opens the existing migration source without creating a file, a parent
 /// directory, or changing the source's journal mode. SQLite refuses to open
 /// a path removed after the host planned the guest.
+///
+/// # Errors
+///
+/// Returns an error when the path fails validation, when SQLite cannot open
+/// it read-only (including a source removed after planning), or when
+/// [`proxy_connection`] fails.
 pub(crate) async fn open_preview(path: &Path) -> std::result::Result<DatabaseConnection, DbErr> {
     let path = validated_db_path(path)?;
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -594,6 +600,11 @@ pub(crate) async fn open_preview(path: &Path) -> std::result::Result<DatabaseCon
 }
 
 /// Puts an opened SQLite connection behind the library's SeaORM proxy.
+///
+/// # Errors
+///
+/// Returns an error when the proxy cannot be set up on the connection or the
+/// first ping through it fails.
 async fn proxy_connection(conn: Connection) -> std::result::Result<DatabaseConnection, DbErr> {
     let db = Database::connect_proxy(
         DbBackend::Sqlite,
