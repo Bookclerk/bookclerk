@@ -94,7 +94,12 @@ enabled = true
 /// A `bookclerk` command isolated to `files`, with no inherited
 /// configuration from the environment.
 pub fn bookclerk_command(files: &Path) -> Command {
-    let mut cmd = Command::new(bookclerk_bin());
+    bookclerk_command_at(Path::new(bookclerk_bin()), files)
+}
+
+/// Runs a relocated release executable against the same isolated test environment.
+pub fn bookclerk_command_at(exe: &Path, files: &Path) -> Command {
+    let mut cmd = Command::new(exe);
     cmd.env("BOOKCLERK_FILES_DIR", files)
         .env_remove("BOOKCLERK_PLUGIN_DIRS")
         .env_remove("BOOKCLERK_AUTH_PASSWORD")

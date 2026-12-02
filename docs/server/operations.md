@@ -328,18 +328,17 @@ work.
 
 ## Changing settings without a restart
 
-Reload with `POST /api/config/reload` or SIGHUP. A reload rebuilds
-operator auth, stores, integrations, destinations and (when needed) the
-database plugin in one transactional swap. Auth is published **before**
-any listen rebind, so a public listener never runs ahead of its
-middleware.
+Reload with `POST /api/config/reload` or SIGHUP. The daemon reads the
+shared configuration from the active library. It publishes operator auth
+**before** rebinding any listener so a public listener starts with the
+updated middleware.
 
 | Setting | On reload |
 | --- | --- |
 | `daemon.listen` | Rebinds the listeners, after the auth swap. Free ports are bound first, and a failed rebind rolls back to the last good bind |
 | `daemon.auth.*`, operator token | Rebuilds `OperatorAuthState`. Database sessions stay; the old token works for about 60 seconds after a rotation or reload |
 | `sources.*`, `integrations.*` | Rebuilds the registries; integration watchers stop and start again |
-| `database.plugin` | Reopens the library and destinations |
+| `database.plugin` and its connection settings | Reload refuses a change that would replace the active library connection. To move the library, follow [Switch backends](database.md#switch-backends) |
 | `[media]` | Swaps the media worker pool |
 | `[events]`, `[output]` | Compare-and-swap in the database (`core.events`, `core.output`). A reload overlays the committed revision and never copies TOML back over it. Each committed write wakes every node through its `node.<node_id>` queue, with a 60-second backstop for a missed wakeup |
 

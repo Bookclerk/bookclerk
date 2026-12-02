@@ -253,6 +253,102 @@ pub fn copy_tracks_problem(files: &[CopyFile]) -> Option<&'static str> {
     None
 }
 
+/// One file of a copy a branch offers its library
+/// ([`crate::Body::CopyOffer`]): what the file is, as the branch's own
+/// acquire recorded it, and the digest the library checks the streamed
+/// bytes against.
+///
+/// The branch names no storage key on the library: the library takes the
+/// files through its own acquire, which names, tags and records them as a
+/// store download (see `docs/adr/copy-sources.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfferedFile {
+    /// The file's path below the title's folder on the branch, `/`
+    /// separated ([`crate::is_storage_key`], at most
+    /// [`MAX_COPY_NAME_BYTES`]). Only its extension is read on the
+    /// library; nothing is written to this path.
+    pub name: String,
+    /// What the file is.
+    pub role: CopyRole,
+    /// Exact size in bytes, at most [`crate::MAX_UPLOAD_FILE_BYTES`].
+    pub size: u64,
+    /// Lowercase hex SHA-256 of the content.
+    pub sha256: String,
+    /// The media type the branch's probe found, for a probed audio file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// What the branch's probe found in an audio file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<UploadProbe>,
+    /// Where the file plays in the copy, from 1, under the rules of
+    /// [`CopyFile::track`] ([`copy_tracks_problem`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<u32>,
+}
+
+impl OfferedFile {
+    /// The file as a copy lists it, without its digest, for the rules a
+    /// copy's files share ([`CopyFile::is_well_formed`],
+    /// [`copy_tracks_problem`]).
+    #[must_use]
+    pub fn as_copy_file(&self) -> CopyFile {
+        CopyFile {
+            name: self.name.clone(),
+            role: self.role,
+            size: self.size,
+            content_type: self.content_type.clone(),
+            probe: self.probe.clone(),
+            track: self.track,
+        }
+    }
+
+    /// True when the file is a well-formed copy file
+    /// ([`CopyFile::is_well_formed`]) of at most
+    /// [`crate::MAX_UPLOAD_FILE_BYTES`] whose digest is lowercase hex
+    /// SHA-256.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        let digest_ok = self.sha256.len() == 64
+            && self
+                .sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        digest_ok
+            && self.size <= crate::MAX_UPLOAD_FILE_BYTES
+            && self.as_copy_file().is_well_formed()
+    }
+}
+
+/// Why a [`crate::Body::CopyOffer`] is malformed, or `None`: a non-empty
+/// holding id of at most 128 bytes with no control character, and 1 to
+/// [`crate::MAX_UPLOAD_FILES`] well-formed files ([`OfferedFile::is_well_formed`])
+/// with distinct names, exactly one of them the primary audio
+/// ([`CopyRole::Audio`]), in a well-formed playing order
+/// ([`copy_tracks_problem`]).
+#[must_use]
+pub fn copy_offer_problem(holding_id: &str, files: &[OfferedFile]) -> Option<&'static str> {
+    if holding_id.is_empty() || holding_id.len() > 128 || holding_id.chars().any(char::is_control) {
+        return Some("invalid_holding");
+    }
+    if files.is_empty() || files.len() > crate::MAX_UPLOAD_FILES {
+        return Some("invalid_files");
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let mut primaries = 0usize;
+    for file in files {
+        if !file.is_well_formed() || !names.insert(file.name.as_str()) {
+            return Some("invalid_files");
+        }
+        primaries += usize::from(file.role == CopyRole::Audio);
+    }
+    if primaries != 1 {
+        return Some("invalid_files");
+    }
+    let listed: Vec<CopyFile> = files.iter().map(OfferedFile::as_copy_file).collect();
+    copy_tracks_problem(&listed)
+}
+
 /// What a download's `Range` header asks for ([`parse_copy_range`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyRange {
@@ -530,6 +626,88 @@ pub fn parse_copy_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An offered file named `name` with `role` and `track`.
+    fn offered(name: &str, role: CopyRole, track: Option<u32>) -> OfferedFile {
+        OfferedFile {
+            name: name.into(),
+            role,
+            size: 10,
+            sha256: "a".repeat(64),
+            content_type: None,
+            probe: None,
+            track,
+        }
+    }
+
+    /// An offer needs a holding, one primary audio, distinct well-formed
+    /// names, lowercase digests, sizes within an upload's, and the playing
+    /// order a copy's files keep.
+    #[test]
+    fn a_copy_offer_is_checked_as_a_copy_is() {
+        let audio = offered("T.m4b", CopyRole::Audio, Some(1));
+        let cover = offered("T.jpg", CopyRole::Cover, None);
+        assert_eq!(
+            copy_offer_problem("h", &[audio.clone(), cover.clone()]),
+            None
+        );
+        assert_eq!(
+            copy_offer_problem("", std::slice::from_ref(&audio)),
+            Some("invalid_holding")
+        );
+        assert_eq!(
+            copy_offer_problem("h\n", std::slice::from_ref(&audio)),
+            Some("invalid_holding")
+        );
+        assert_eq!(copy_offer_problem("h", &[]), Some("invalid_files"));
+        assert_eq!(
+            copy_offer_problem("h", std::slice::from_ref(&cover)),
+            Some("invalid_files")
+        );
+        assert_eq!(
+            copy_offer_problem("h", &[audio.clone(), audio.clone()]),
+            Some("invalid_files")
+        );
+        let upper = OfferedFile {
+            sha256: "A".repeat(64),
+            ..audio.clone()
+        };
+        assert_eq!(copy_offer_problem("h", &[upper]), Some("invalid_files"));
+        let huge = OfferedFile {
+            size: crate::MAX_UPLOAD_FILE_BYTES + 1,
+            ..audio.clone()
+        };
+        assert_eq!(copy_offer_problem("h", &[huge]), Some("invalid_files"));
+        let escaping = offered("../T.m4b", CopyRole::Audio, None);
+        assert_eq!(copy_offer_problem("h", &[escaping]), Some("invalid_files"));
+        let part = offered("T - 02.m4b", CopyRole::Part, Some(2));
+        assert_eq!(copy_offer_problem("h", &[audio.clone(), part]), None);
+        let unnumbered = offered("T - 02.m4b", CopyRole::Part, None);
+        assert_eq!(
+            copy_offer_problem("h", &[audio.clone(), unnumbered]),
+            Some("invalid_tracks")
+        );
+        let too_many: Vec<OfferedFile> = std::iter::once(audio)
+            .chain(
+                (0..crate::MAX_UPLOAD_FILES)
+                    .map(|n| offered(&format!("c{n}.jpg"), CopyRole::Cover, None)),
+            )
+            .collect();
+        assert_eq!(copy_offer_problem("h", &too_many), Some("invalid_files"));
+    }
+
+    /// An offered file parses only with the fields it declares.
+    #[test]
+    fn an_offered_file_refuses_unknown_fields() {
+        let json = format!(
+            r#"{{"name":"T.m4b","role":"audio","size":1,"sha256":"{}","track":1}}"#,
+            "a".repeat(64)
+        );
+        let file: OfferedFile = serde_json::from_str(&json).expect("parses");
+        assert_eq!(file.track, Some(1));
+        let extra = json.replace(r#""track":1"#, r#""track":1,"key":"x""#);
+        assert!(serde_json::from_str::<OfferedFile>(&extra).is_err());
+    }
 
     /// A well-formed primary audio file.
     fn audio(name: &str) -> CopyFile {

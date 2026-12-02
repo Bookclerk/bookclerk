@@ -398,6 +398,10 @@ impl LibraryStore {
         am.enrich_updated_at = Set(Some(now.clone()));
         am.updated_at = Set(now);
         am.update(self.db()).await.map_err(LibraryError::Orm)?;
+        // Narrators, series and genres name and shape tastes: one built
+        // before the fill reads as stale.
+        self.bump_taste_inputs(super::taste_inputs::TasteInputKey::Catalog)
+            .await?;
         Ok(())
     }
 

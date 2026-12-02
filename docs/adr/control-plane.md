@@ -17,6 +17,9 @@
   The Host user role is removed (2026-11-18, see
   [Node kinds, ownership, and the Host role](#node-kinds-ownership-and-the-host-role)):
   a Member who owns a node administers it as a Host did.
+  The [scheduler](../server/plugins.md#one-scheduler) now fences deployment
+  changes in the write transaction, superseding the temporary excess replica
+  after a lease takeover described under resource-aware scheduling.
 - **Date:** 2026-09-29 (Phase 2 and the Phase 3 decision: 2026-10-13; the
   library-install decision, the Phase 3 implementation, and the node and
   install/deploy terminology: 2026-10-14)

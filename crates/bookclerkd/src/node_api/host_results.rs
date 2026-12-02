@@ -29,9 +29,9 @@
 //! and upload, so it is never frame text.
 
 use bookclerk_library::control_plane::{
-    accept_scan_pass_end, accept_scan_removed, accept_scan_rows, grant_upload, job_titles,
-    live_remote_job, HandedPassEnd, ScanAccept, ScanSighting, TitleNames, UploadDestination,
-    UploadGrant, UploadGrantRequest,
+    accept_scan_pass_end, accept_scan_removed, accept_scan_rows, grant_copy_offer, grant_upload,
+    job_titles, live_remote_job, HandedPassEnd, ScanAccept, ScanSighting, TitleNames,
+    UploadDestination, UploadGrant, UploadGrantRequest,
 };
 use bookclerk_library::{AcquireTitle, JobKind, LibraryStore};
 use bookclerk_node_proto::{
@@ -522,6 +522,11 @@ pub(super) async fn upload_grant(
     let scoped = if request.holding_id.is_empty() {
         Vec::new()
     } else {
+        // An offered copy of this title is being taken here: the upload
+        // waits for it rather than write the same destinations alongside.
+        if super::offers::offer_taking(request.holding_id) {
+            return Ok(error(id, "unavailable", "copy_offer_taking"));
+        }
         let title = library.acquire_title_of_holding(request.holding_id).await?;
         // Only a title `acquire.plan` would hand out now: one whose audio
         // is already acquired on its edition, or that the plan leaves out
@@ -573,7 +578,23 @@ pub(super) async fn upload_grant(
         &request,
     )
     .await?;
-    Ok(match granted {
+    Ok(granted_frame(library, host, id, job_id, fence, granted, "upload").await)
+}
+
+/// The answer to an `upload.grant` or `copy.offer`: the granted upload with
+/// its token sealed to the host's box key, `lost`, or `refused`. A grant
+/// that supersedes earlier uploads of the title first deletes what they
+/// received here. `what` names the request in the log.
+async fn granted_frame(
+    library: &LibraryStore,
+    host: &HostContext,
+    id: String,
+    job_id: String,
+    fence: i64,
+    granted: UploadGrant,
+    what: &'static str,
+) -> Frame {
+    match granted {
         UploadGrant::Granted {
             upload_id,
             token,
@@ -625,11 +646,85 @@ pub(super) async fn upload_grant(
                 job_id = %job_id,
                 fence,
                 reason,
+                what,
                 "refused a host's upload"
             );
             error(id, "refused", reason)
         }
-    })
+    }
+}
+
+/// `copy.offer`: opens the upload of a copy a host offers for one title of
+/// its acquire job. Only a title `acquire.plan` would hand out now is
+/// granted; the files are kept aside on this node and taken through its
+/// own acquire at the commit ([`super::offers`]).
+///
+/// # Errors
+///
+/// Returns an error when a read or write fails.
+pub(super) async fn copy_offer(
+    library: &LibraryStore,
+    host: &HostContext,
+    id: String,
+    job_id: String,
+    fence: i64,
+    holding_id: &str,
+    files: &[bookclerk_node_proto::OfferedFile],
+) -> bookclerk_library::Result<Frame> {
+    // Nothing about the title is answered before the job and the title's
+    // scope are checked, so a branch learns no other title's state.
+    if let Some(refusal) = bookclerk_library::control_plane::copy_offer_scope(
+        library,
+        &host.node_id,
+        &job_id,
+        fence,
+        holding_id,
+    )
+    .await?
+    {
+        return Ok(granted_frame(library, host, id, job_id, fence, refusal, "copy offer").await);
+    }
+    if let Some(title) = library.acquire_title_of_holding(holding_id).await? {
+        let download_episodes = host.state.config.read().await.library.download_episodes;
+        if !crate::jobs::acquire_job_includes_title(&title, false, download_episodes) {
+            if live_remote_job(library, &host.node_id, &job_id, fence)
+                .await?
+                .is_none()
+            {
+                return Ok(lost(id, job_id, fence));
+            }
+            // Its edition is acquired (another account's title, or a
+            // copy committed since the plan): the host counts it shared.
+            let reason = if title.status == bookclerk_library::AcquireStatus::Acquired {
+                "edition_acquired"
+            } else {
+                "title_not_planned"
+            };
+            return Ok(error(id, "refused", reason));
+        }
+    }
+    // The offered files are staged on this install's disk before its own
+    // acquire copies them into scratch, which holds at most the jobs'
+    // scratch quota: a copy larger than that could never be taken, so it
+    // is refused before a byte is written and the host uploads instead.
+    let quota = host.state.config.read().await.jobs.temp_quota_bytes;
+    let offered = files
+        .iter()
+        .try_fold(0u64, |total, file| total.checked_add(file.size));
+    if offered.is_none_or(|total| total > quota) {
+        return Ok(error(id, "refused", "copy_too_large"));
+    }
+    let granted = grant_copy_offer(
+        library,
+        &host.node_id,
+        &job_id,
+        fence,
+        &host.shared_node_id,
+        holding_id,
+        files,
+    )
+    .await?;
+    Ok(granted_frame(library, host, id, job_id, fence, granted, "copy offer").await)
 }
 
 #[cfg(test)]

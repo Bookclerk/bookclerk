@@ -302,6 +302,11 @@ export async function checkAccess(db: D1Database, input: LookupInput): Promise<A
 export async function markDeleted(db: D1Database, reportId: string, now: number): Promise<void> {
   await db.batch([
     db
+      .prepare(
+        "UPDATE ingest_queue SET done = 1 WHERE done = 0 AND object_key = (SELECT object_key FROM report_access WHERE report_id = ?)",
+      )
+      .bind(reportId),
+    db
       .prepare("UPDATE report_access SET deleted_at = ? WHERE report_id = ? AND deleted_at IS NULL")
       .bind(now, reportId),
     db

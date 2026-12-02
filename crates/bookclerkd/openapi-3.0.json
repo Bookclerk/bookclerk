@@ -13990,7 +13990,7 @@
             }
           },
           "409": {
-            "description": "`output.*` keys were sent with a stale `expected_output_revision`, or another write won; the body's `current_revision` is the revision to retry against (`revision_conflict`).",
+            "description": "A stale or concurrent output update returns `revision_conflict` with the `current_revision` to retry. An update that would change the live database returns `migration_requires_exclusivity`. An eligible plugin enable that needs approval returns `consent_required`. An ambiguous plugin selection also returns a conflict.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14863,6 +14863,10 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DatabaseMigrateRequest"
+              },
+              "example": {
+                "dry_run": true,
+                "to": "postgres"
               }
             }
           },
@@ -14870,7 +14874,7 @@
         },
         "responses": {
           "200": {
-            "description": "Source rows were counted for a dry run.",
+            "description": "The preview counted source rows and resolved the destination adapter id. It did not open or validate the destination database.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14878,14 +14882,14 @@
                 },
                 "example": {
                   "job_id": "",
-                  "message": "dry-run: would copy 1284 row(s) from `sqlite` to `postgres`",
+                  "message": "Counted 1284 source rows in `sqlite`. The preview did not open or validate the destination database for `postgres`.",
                   "ok": true
                 }
               }
             }
           },
           "400": {
-            "description": "The source or target is invalid. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The adapter selection is invalid or the source could not be counted. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29239,6 +29243,1269 @@
           },
           "500": {
             "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/taste/radar": {
+      "post": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Places one book on the caller's taste radar.",
+        "description": "The axes are the caller's taste profile: their books and open wishes,\ngrouped by meaning as the library's embedding model reads them. Each\naxis says how well the book fits it and names the nearest of its\nworks the caller may see. A book scores the same here as on the\ncaller's shelves for one `profile_revision`.\nSend `work_id` for a library work, or what is known of a store title.",
+        "operationId": "taste_radar",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RadarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The radar, or why it has no axes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TasteRadar"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Neither a work nor a title was sent, or the title's fields are too long. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "a radar needs a work_id or a title"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller has no portal identity, or their session ended.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Unauthorized"
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "work 0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b not found"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: work_id: invalid type: integer `1`, expected a string at line 1 column 12"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The embedding model did not answer in time. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "the embedding model did not answer; try again shortly"
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/taste": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Shows the caller's taste: the axes of their taste profile with the\nworks that make each, how much each weighs, and their choices for\nit.",
+        "operationId": "get_my_taste",
+        "responses": {
+          "200": {
+            "description": "The caller's taste, or why there is none to show.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyTaste"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller has no portal identity, or their session ended.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Unauthorized"
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      },
+      "patch": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Sets whether the library's shelves may stand in for the caller's taste\nwhile they have few books of their own. A change builds the taste\nagain.",
+        "operationId": "patch_my_taste",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TasteSettingsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The caller's taste after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyTaste"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller has no portal identity, or their session ended.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Unauthorized"
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: library_prior: unknown variant `maybe`, expected `on` or `off` at line 1 column 25"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/taste/axes/{axis_id}": {
+      "patch": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Renames one axis of the caller's taste or sets how much it should\ncount. The axis must be on the caller's current profile. A name is\nshown at once; how much an axis counts reaches the shelves at their\nnext ranking.",
+        "operationId": "patch_taste_axis",
+        "parameters": [
+          {
+            "name": "axis_id",
+            "in": "path",
+            "description": "The axis's id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "ax_3f9c1d2e4a"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AxisChoiceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The caller's taste after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyTaste"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is empty, too long or holds control characters. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "an axis name has at most 60 characters"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller has no portal identity, or their session ended.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Unauthorized"
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such axis on the caller's taste.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no such axis on your taste"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: importance: unknown variant `lots`, expected one of `less`, `usual`, `more` at line 1 column 21"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/taste/exclusions/{work_id}": {
+      "put": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Leaves one work out of the caller's taste. The work must be on their\ncurrent profile and one they may see. The taste is built again\nwithout it.",
+        "operationId": "put_taste_exclusion",
+        "parameters": [
+          {
+            "name": "work_id",
+            "in": "path",
+            "description": "The work to leave out.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's taste after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyTaste"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The caller already leaves out as many works as a taste may.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "a taste leaves out at most 500 works"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller has no portal identity, or their session ended.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Unauthorized"
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such work on the caller's taste.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no such work on your taste"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      },
+      "delete": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Takes a work the caller left out back into their taste. Taking back a\nwork that was not left out changes nothing.",
+        "operationId": "delete_taste_exclusion",
+        "parameters": [
+          {
+            "name": "work_id",
+            "in": "path",
+            "description": "The work to take back.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's taste after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyTaste"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller has no portal identity, or their session ended.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Unauthorized"
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The id is not a work id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no such work on your taste"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/taste/choices": {
+      "delete": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Forgets every choice the caller made about their taste: names,\nweights, works left out and the library setting. The taste is built\nagain when that changes what it is built from.",
+        "operationId": "reset_taste_choices",
+        "responses": {
+          "200": {
+            "description": "The caller's taste after the reset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyTaste"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller has no portal identity, or their session ended.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Unauthorized"
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -48996,7 +50263,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Totals over the items the patron may see (runtimes over the first 20000).",
+            "description": "Totals over the items the patron may see.",
             "content": {
               "application/json": {
                 "schema": {
@@ -54257,6 +55524,20 @@
               }
             }
           },
+          "202": {
+            "description": "An offered copy is still being taken through this library's own acquire (`taking`): commit again to wait for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadAnswer"
+                },
+                "example": {
+                  "job_completed": false,
+                  "status": "taking"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The upload token is missing or wrong, or names no live upload (`unauthorized`).",
             "content": {
@@ -54327,7 +55608,7 @@
             }
           },
           "422": {
-            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); not every granted file arrived (`files_missing`); the destinations or their configuration changed since the grant (`destinations_changed`); a storage key now belongs to another title or writer, or the title's holding is gone (`key_taken`, `unknown_title`); the title now resolves to another edition than the one its keys were granted under (`edition_changed`); or the closing upload is mismatched: an ordinary upload claims to finish the job (`not_a_closing_upload`), the closing upload does not (`closing_upload_must_finish`), or it arrives while titles are still pending (`titles_remaining`).",
+            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); not every granted file arrived (`files_missing`); the destinations or their configuration changed since the grant (`destinations_changed`); a storage key now belongs to another title or writer, or the title's holding is gone (`key_taken`, `unknown_title`); the title now resolves to another edition than the one its keys were granted under (`edition_changed`); or the closing upload is mismatched: an ordinary upload claims to finish the job (`not_a_closing_upload`), the closing upload does not (`closing_upload_must_finish`), or it arrives while titles are still pending (`titles_remaining`). For an offered copy, an offer commit that carries `finish` is refused `not_a_closing_upload`; the library's own acquire could not take the copy and nothing of it was written, so the branch may upload it instead (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the library took the copy but could not record the commit (`commit_failed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -57544,6 +58825,39 @@
           }
         }
       },
+      "AxisChoiceBody": {
+        "type": "object",
+        "description": "Body of `PATCH /api/discover/taste/axes/{axis_id}`: each field left\nout stays as it is.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The caller's name for the axis, at most 60 characters; `null`\ngives back the profile's name.",
+            "example": "Cosy mysteries",
+            "nullable": true
+          },
+          "importance": {
+            "description": "How much the axis should count.",
+            "type": "string",
+            "enum": [
+              "less",
+              "usual",
+              "more",
+              null
+            ],
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "AxisProvenance": {
+        "type": "string",
+        "description": "Whose works make an axis.",
+        "enum": [
+          "own",
+          "library",
+          "mixed"
+        ]
+      },
       "BadBookAction": {
         "type": "string",
         "description": "How to handle acquire failures (`BadBook` setting).",
@@ -60731,35 +62045,35 @@
       },
       "DatabaseMigrateRequest": {
         "type": "object",
-        "description": "Request a row count or an exclusive backend copy.",
+        "description": "Preview the number of source rows available for migration. Send `dry_run: true`.",
         "required": [
           "to"
         ],
         "properties": {
           "from": {
             "type": "string",
-            "description": "Source plugin id. Defaults to the active `[database].plugin` before reload.",
+            "description": "Source database adapter id. Defaults to the active `[database].plugin`.",
             "example": "sqlite",
             "nullable": true
           },
           "to": {
             "type": "string",
-            "description": "Destination database plugin id to copy into.",
+            "description": "Destination adapter id to resolve. The preview does not open or validate its database.",
             "example": "postgres"
           },
           "dry_run": {
             "type": "boolean",
-            "description": "When true, count rows without writing.",
+            "description": "Set to true to count source rows. A false or omitted value returns HTTP 409.",
             "example": true
           },
           "force": {
             "type": "boolean",
-            "description": "When true, overwrite a destination that is not empty.",
+            "description": "Legacy input. The preview ignores this flag.",
             "example": false
           },
           "apply": {
             "type": "boolean",
-            "description": "Legacy request to switch after copying. A dry run never switches.",
+            "description": "Legacy input. The preview ignores this flag and keeps the active database.",
             "example": false
           }
         }
@@ -62802,6 +64116,18 @@
             "minimum": 0
           }
         }
+      },
+      "Evidence": {
+        "type": "string",
+        "description": "What a work on a taste is evidence of. Kept on every member so a\nreader can tell a book someone finished from one that only sits in the\nhousehold's library.",
+        "enum": [
+          "finished",
+          "rated",
+          "listened",
+          "held",
+          "wished",
+          "household"
+        ]
       },
       "ExplicitContent": {
         "type": "string",
@@ -65337,6 +66663,14 @@
           }
         }
       },
+      "LibraryPrior": {
+        "type": "string",
+        "description": "Whether the library's shelves may stand in for a patron's taste while\nthey have few books of their own.",
+        "enum": [
+          "on",
+          "off"
+        ]
+      },
       "LibraryScanBody": {
         "type": "object",
         "description": "`POST /api/config/libraries/{library_id}/scan` body.",
@@ -66482,6 +67816,172 @@
           "refetch_all"
         ],
         "example": "sync_missing"
+      },
+      "MyTaste": {
+        "type": "object",
+        "description": "Answer of the My Taste routes.",
+        "required": [
+          "state",
+          "up_to_date",
+          "library_prior",
+          "uses_library",
+          "axes",
+          "unplaced",
+          "excluded"
+        ],
+        "properties": {
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RadarState"
+              }
+            ],
+            "description": "`ready` when `axes` holds the caller's taste; otherwise why it is\nempty. Never `embedding` for a work: the page asks about no book."
+          },
+          "profile_revision": {
+            "type": "string",
+            "description": "The revision of the profile shown; absent unless `state` is `ready`.",
+            "example": "9f2c4e6a8b0d1f35",
+            "nullable": true
+          },
+          "built_at": {
+            "type": "string",
+            "description": "When the taste shown was built (RFC 3339); absent with no taste.",
+            "example": "2026-11-29T02:40:00Z",
+            "nullable": true
+          },
+          "up_to_date": {
+            "type": "boolean",
+            "description": "`false` while a change to what the taste is built from (a work\nleft out or taken back, the library setting, a reset) is newer\nthan the taste shown: the next fetch builds it again.",
+            "example": true
+          },
+          "library_prior": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LibraryPrior"
+              }
+            ],
+            "description": "Whether the library's shelves may stand in while the caller has\nfew books of their own."
+          },
+          "uses_library": {
+            "type": "boolean",
+            "description": "Whether any of the taste shown comes from the library's shelves\nrather than the caller's own books and wishes.",
+            "example": false
+          },
+          "axes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyTasteAxis"
+            },
+            "description": "The axes, the one that weighs most first."
+          },
+          "unplaced": {
+            "type": "integer",
+            "description": "How many of the caller's works are on no axis yet: they show no\nleaning so far.",
+            "example": 2,
+            "minimum": 0
+          },
+          "excluded": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TasteWork"
+            },
+            "description": "The works the caller left out, by title."
+          }
+        }
+      },
+      "MyTasteAxis": {
+        "type": "object",
+        "description": "One axis of the caller's taste, with their choices for it.",
+        "required": [
+          "id",
+          "name",
+          "profile_name",
+          "renamed",
+          "importance",
+          "importance_factor",
+          "pull",
+          "strength",
+          "confidence",
+          "books",
+          "provenance",
+          "works"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "What identifies the axis, across revisions of the profile while the\nwork at its middle stays. Choices are kept by this id.",
+            "example": "ax_3f9c1d2e4a"
+          },
+          "name": {
+            "type": "string",
+            "description": "What the axis is called: the caller's name for it when they gave\none, otherwise [`Self::profile_name`].",
+            "example": "Cosy mysteries"
+          },
+          "profile_name": {
+            "type": "string",
+            "description": "What the profile calls the axis. A caller who may not see the work\nit is named after gets a name that does not carry its title.",
+            "example": "Mystery"
+          },
+          "renamed": {
+            "type": "boolean",
+            "description": "Whether [`Self::name`] is the caller's own.",
+            "example": false
+          },
+          "importance": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TasteImportance"
+              }
+            ],
+            "description": "How much the caller wants the axis to count."
+          },
+          "importance_factor": {
+            "type": "number",
+            "format": "float",
+            "description": "[`Self::importance`] as the factor a ranking applies: 0.5 for\nless, 1 for usual, 1.5 for more.",
+            "example": 1.5
+          },
+          "pull": {
+            "type": "number",
+            "format": "float",
+            "description": "What a ranking multiplies a book's fit on this axis by: half, and\nhalf of [`Self::strength`], times [`Self::importance_factor`], so\nfrom above 0.25 to 1.5. A book ranks by the axis where its fit\ntimes this is largest.",
+            "example": 1.35
+          },
+          "strength": {
+            "type": "number",
+            "format": "float",
+            "description": "How much the axis weighs in the caller's taste when shelves are\nranked, 0 to 1: 1 for the axis whose works weigh most. It says how\nstrong the interest is, not how well any book fits it.",
+            "example": 0.82
+          },
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "How far the axis can be trusted as a lasting interest, 0 to below\n1: two equally weighted works give 0.5 and eight give 0.8.",
+            "example": 0.8
+          },
+          "books": {
+            "type": "integer",
+            "description": "How many books and wishes make the axis.",
+            "example": 9,
+            "minimum": 0
+          },
+          "provenance": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AxisProvenance"
+              }
+            ],
+            "description": "Whose works make the axis."
+          },
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TasteWork"
+            },
+            "description": "Up to 24 of its works the caller may see, heaviest first."
+          }
+        }
       },
       "NamedRef": {
         "type": "object",
@@ -75682,6 +77182,166 @@
           }
         }
       },
+      "RadarAxis": {
+        "type": "object",
+        "description": "One axis of a radar, with the book placed on it.",
+        "required": [
+          "id",
+          "name",
+          "score",
+          "importance_factor",
+          "contribution",
+          "strength",
+          "confidence",
+          "books",
+          "provenance",
+          "examples"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "What identifies the axis in the caller's profile, and across\nrevisions of it while the work at its middle stays.",
+            "example": "ax_3f9c1d2e4a"
+          },
+          "name": {
+            "type": "string",
+            "description": "What the axis's works have in common and the caller's other works\nlack: a genre, a series, a phrase their descriptions share, or\n\"Like\" and the title of the work at its middle, or the name the\ncaller gave the axis on their My Taste page. A caller who may not\nsee the work it is named after gets a name that does not carry its\ntitle.",
+            "example": "Science Fiction"
+          },
+          "score": {
+            "type": "number",
+            "format": "float",
+            "description": "How well the book fits the axis, 0 to 1: 0 is no closer than\nbooks that have nothing to do with it, 1 as close as the axis's\nown works sit to each other. A low score says little similarity\nwas found, not that the caller would dislike the book.",
+            "example": 0.72
+          },
+          "importance_factor": {
+            "type": "number",
+            "format": "float",
+            "description": "What the caller asked of the axis, as the factor a ranking applies:\n0.5 for less, 1 for usual, 1.5 for more.",
+            "example": 1.0
+          },
+          "contribution": {
+            "type": "number",
+            "format": "float",
+            "description": "What the axis adds to the book's place on the caller's shelves:\n`score` times the axis's pull (half, and half of its strength)\ntimes `importance_factor`, so from 0 to 1.5. A ranking takes the\nlargest over the axes (`ranked_by`); `score` alone is the raw fit.",
+            "example": 0.61
+          },
+          "strength": {
+            "type": "number",
+            "format": "float",
+            "description": "How much the axis weighs in the caller's taste when shelves are\nranked, 0 to 1: 1 for the axis whose works weigh most. A property\nof the caller's taste, not of the book: a book that fits an axis\nin full need not reach its strength, and the two together are no\nmeasure of a match.",
+            "example": 0.82
+          },
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "How far the axis can be trusted as a lasting interest, 0 to below\n1: two equally weighted works give 0.5 and eight give 0.8. Told to\nthe reader; it does not change the score.",
+            "example": 0.8
+          },
+          "books": {
+            "type": "integer",
+            "description": "How many books and wishes make the axis.",
+            "example": 9,
+            "minimum": 0
+          },
+          "provenance": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AxisProvenance"
+              }
+            ],
+            "description": "Whose works make the axis."
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadarExample"
+            },
+            "description": "The works of the axis nearest the book asked about that the\ncaller may see, nearest first, without that book itself."
+          }
+        }
+      },
+      "RadarExample": {
+        "type": "object",
+        "description": "One of the works on an axis.",
+        "required": [
+          "work_id",
+          "title",
+          "evidence"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work.",
+            "example": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+          },
+          "title": {
+            "type": "string",
+            "description": "Its display title.",
+            "example": "The Dispossessed"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "description": "Why the work is part of the caller's taste. `household` alone\nmarks a work that is the library's and not the caller's own."
+          }
+        }
+      },
+      "RadarRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/discover/taste/radar`: a library work by id, or a\nstore title by what is known of it.",
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The library work to place. When set, the other fields are not read.",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b",
+            "nullable": true
+          },
+          "title": {
+            "type": "string",
+            "description": "Display title of a store title; required without `work_id`.",
+            "example": "The Left Hand of Darkness",
+            "nullable": true
+          },
+          "authors": {
+            "type": "string",
+            "description": "Its authors, as one comma-separated line.",
+            "example": "Ursula K. Le Guin",
+            "nullable": true
+          },
+          "series": {
+            "type": "string",
+            "description": "Its series names, as one comma-separated line.",
+            "example": "Hainish Cycle",
+            "nullable": true
+          },
+          "genres": {
+            "type": "string",
+            "description": "Its genres or categories, as one line.",
+            "example": "Science Fiction, Classics",
+            "nullable": true
+          },
+          "description": {
+            "type": "string",
+            "description": "Its synopsis; only the first 1,200 characters are read.",
+            "example": "An envoy is sent to a planet of perpetual winter.",
+            "nullable": true
+          }
+        }
+      },
+      "RadarState": {
+        "type": "string",
+        "description": "Why a radar has axes or has none.",
+        "enum": [
+          "ready",
+          "no_model",
+          "embedding",
+          "no_taste",
+          "rebuilding"
+        ]
+      },
       "RankedQueueEntry": {
         "type": "object",
         "description": "Global wishlist queue entry ranked by overall/operator recommend taste +\nheavy wish-count weight (shared order; not per-viewer personalized).",
@@ -79019,6 +80679,98 @@
           }
         }
       },
+      "TasteImportance": {
+        "type": "string",
+        "description": "How much a patron wants one axis of their taste to count.",
+        "enum": [
+          "less",
+          "usual",
+          "more"
+        ]
+      },
+      "TasteRadar": {
+        "type": "object",
+        "description": "Answer of `POST /api/discover/taste/radar`.",
+        "required": [
+          "state",
+          "axes"
+        ],
+        "properties": {
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RadarState"
+              }
+            ],
+            "description": "`ready` when `axes` places the book; otherwise why it is empty."
+          },
+          "profile_revision": {
+            "type": "string",
+            "description": "The revision of the caller's taste profile the book was measured\nagainst. A book's scores are the same wherever they are shown\nwhile this stays; absent unless `state` is `ready`.",
+            "example": "9f2c4e6a8b0d1f35",
+            "nullable": true
+          },
+          "axes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadarAxis"
+            },
+            "description": "One to six axes, the one that weighs most in the caller's taste\nfirst. Empty unless `state` is `ready`."
+          },
+          "ranked_by": {
+            "type": "string",
+            "description": "The id of the axis the book ranks by on the caller's shelves: the\none of the largest `contribution`, which need not be the one of\nthe largest `score`. Absent when the book fits no axis.",
+            "example": "ax_3f9c1d2e4a",
+            "nullable": true
+          }
+        }
+      },
+      "TasteSettingsBody": {
+        "type": "object",
+        "description": "Body of `PATCH /api/discover/taste`.",
+        "required": [
+          "library_prior"
+        ],
+        "properties": {
+          "library_prior": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LibraryPrior"
+              }
+            ],
+            "description": "Whether the library's shelves may stand in while the caller has few\nbooks of their own."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TasteWork": {
+        "type": "object",
+        "description": "One work on the page.",
+        "required": [
+          "work_id",
+          "title",
+          "evidence"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work.",
+            "example": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+          },
+          "title": {
+            "type": "string",
+            "description": "Its display title.",
+            "example": "The Dispossessed"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "description": "Why the work is part of the caller's taste. `household` alone\nmarks a work that is the library's and not the caller's own."
+          }
+        }
+      },
       "TcpGrantView": {
         "type": "object",
         "description": "Operator-facing TCP grant (`host` + `ports`).",
@@ -80387,7 +82139,7 @@
         "properties": {
           "status": {
             "type": "string",
-            "description": "Stable outcome: `received`, `partial` (a part that is not the\nfile's last was taken), `committed`, `lost`, `refused`,\n`misdirected`, `unauthorized`, `unavailable`.",
+            "description": "Stable outcome: `received`, `partial` (a part that is not the\nfile's last was taken), `committed`, `taking` (an offered copy's\ncommit is still running on the library: commit again to wait for\nit), `lost`, `refused`, `misdirected`, `unauthorized`,\n`unavailable`.",
             "example": "received"
           },
           "reason": {

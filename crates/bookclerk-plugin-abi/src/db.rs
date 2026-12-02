@@ -22,6 +22,11 @@
 #[cfg(feature = "host")]
 use serde::{Deserialize, Serialize};
 
+/// Host-only path passed to a first-party SQLite guest spawned for migration preview.
+/// This guest gets no writable SQLite path through its environment or bindings.
+#[cfg(feature = "host")]
+pub const SQLITE_PREVIEW_PATH_ENV: &str = "BOOKCLERK_SQLITE_PREVIEW_PATH";
+
 /// Host-private tagged connect params for first-party database guests.
 ///
 /// Travels only inside [`crate::BindingValues::config`] built by the

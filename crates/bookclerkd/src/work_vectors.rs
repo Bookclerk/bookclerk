@@ -49,6 +49,8 @@ pub(crate) struct WorkMatrix {
     dims: usize,
     /// Work id of each row.
     ids: Vec<String>,
+    /// Stamp of each row's vector as it is stored, before it was scaled.
+    stamps: Vec<String>,
     /// Row of each work id.
     rows: HashMap<String, usize>,
     /// `ids.len() * dims` numbers; each row has length 1 (or is all zero).
@@ -90,6 +92,7 @@ impl WorkMatrix {
             space,
             dims: 0,
             ids: Vec::with_capacity(stored.len()),
+            stamps: Vec::with_capacity(stored.len()),
             rows: HashMap::with_capacity(stored.len()),
             data: Vec::new(),
         };
@@ -105,6 +108,11 @@ impl WorkMatrix {
             if vector.len() != matrix.dims {
                 continue;
             }
+            // Stamped as stored: a row is kept at unit length, which is
+            // another vector to a stamp.
+            matrix
+                .stamps
+                .push(bookclerk_discover::vector_stamp(&vector));
             unit(&mut vector);
             matrix.rows.insert(work_id.clone(), matrix.ids.len());
             matrix.ids.push(work_id);
@@ -122,6 +130,15 @@ impl WorkMatrix {
     pub(crate) fn vector_of(&self, work_id: &str) -> Option<&[f32]> {
         let row = *self.rows.get(work_id)?;
         self.data.get(row * self.dims..(row + 1) * self.dims)
+    }
+
+    /// The stamp of `work_id`'s vector as it is stored
+    /// ([`bookclerk_discover::vector_stamp`]), which a taste profile
+    /// records of each of its works; [`Self::vector_of`] gives the vector
+    /// at unit length, which stamps differently.
+    pub(crate) fn stamp_of(&self, work_id: &str) -> Option<&str> {
+        let row = *self.rows.get(work_id)?;
+        self.stamps.get(row).map(String::as_str)
     }
 
     /// Every work's similarity to `query`, best first; ties in work id
@@ -219,10 +236,13 @@ struct HitCache {
 #[derive(Default)]
 pub(crate) struct WorkVectors {
     /// The matrix; the lock is held across a rebuild, so two requests
-    /// that find it stale read the table once.
-    held: Mutex<Held>,
+    /// that find it stale read the table once. Shared with the task a
+    /// rebuild runs in ([`Self::current`]).
+    held: Arc<Mutex<Held>>,
     /// Vectors of store search hits.
     hits: Mutex<HitCache>,
+    /// The taste profiles read for the subjects asked about lately.
+    pub(crate) radars: crate::taste_radar::ProfileCache,
     /// The store searches whose model work is under way.
     pub(crate) search_work: SearchSlots,
 }
@@ -249,6 +269,13 @@ impl WorkVectors {
     /// The matrix of `space`, rebuilt first when the table changed since
     /// it was built or it holds another space.
     ///
+    /// The rebuild runs in a task of its own. Reading every vector of a
+    /// large library takes longer than one request may; a request that
+    /// gives up waiting must not throw the read away, or the next one
+    /// would start it over and no request would ever be answered. The
+    /// task finishes whoever waits, and the next question finds the
+    /// matrix.
+    ///
     /// # Errors
     ///
     /// Returns the library read error.
@@ -257,7 +284,29 @@ impl WorkVectors {
         library: &LibraryStore,
         space: &VectorSpace,
     ) -> bookclerk_library::Result<Arc<WorkMatrix>> {
-        let mut held = self.held.lock().await;
+        let read = Self::read(Arc::clone(&self.held), library.clone(), space.clone());
+        match tokio::spawn(read).await {
+            Ok(matrix) => matrix,
+            Err(stopped) if stopped.is_panic() => std::panic::resume_unwind(stopped.into_panic()),
+            Err(stopped) => Err(bookclerk_library::LibraryError::Io(std::io::Error::other(
+                format!("the work vector index was not read: {stopped}"),
+            ))),
+        }
+    }
+
+    /// [`Self::current`]'s work, on values it owns so it can outlive the
+    /// request that asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library read error.
+    async fn read(
+        held: Arc<Mutex<Held>>,
+        library: LibraryStore,
+        space: VectorSpace,
+    ) -> bookclerk_library::Result<Arc<WorkMatrix>> {
+        let (library, space) = (&library, &space);
+        let mut held = held.lock().await;
         // A matrix read from another store, or of another space, is not
         // this question's, however fresh.
         let fits = |held: &Held| {
@@ -307,6 +356,14 @@ impl WorkVectors {
     /// node just wrote vectors.
     pub(crate) async fn changed(&self) {
         self.held.lock().await.looked = None;
+    }
+
+    /// Clears the matrix, query vectors and taste profiles so tests can exercise
+    /// a fresh daemon cache against the same library.
+    #[cfg(test)]
+    pub(crate) async fn reset(&self) {
+        *self.held.lock().await = Held::default();
+        self.radars.clear().await;
     }
 
     /// The vector an earlier page of the same search made for `text`.
@@ -487,6 +544,58 @@ mod tests {
         // A clone of a store is that store: the matrix is reused.
         let again = index.current(&new.clone(), &m).await.unwrap();
         assert!(Arc::ptr_eq(&again, &index.current(&new, &m).await.unwrap()));
+    }
+
+    /// A request that stops waiting does not stop the read: the matrix is
+    /// there for the next question.
+    #[tokio::test]
+    async fn a_read_nobody_waits_for_still_builds_the_matrix() {
+        use bookclerk_library::{NewVector, VECTOR_KIND_WORK};
+        let files = tempfile::tempdir().unwrap();
+        let (_state, library) = crate::node_api::tests::test_state(&files).await;
+        let m = space("m");
+        let vector = bookclerk_discover::vector_to_bytes(&[1.0, 0.0]);
+        let row = NewVector {
+            target_id: "a-work",
+            vector: &vector,
+            text_hash: "h",
+        };
+        library
+            .put_vectors(VECTOR_KIND_WORK, &m, 2, &[row])
+            .await
+            .unwrap();
+        let index = WorkVectors::default();
+        // Polled once and dropped, as a request that timed out is.
+        {
+            let asked = index.current(&library, &m);
+            tokio::pin!(asked);
+            assert!(futures::poll!(asked.as_mut()).is_pending());
+        }
+        let built = || async {
+            index
+                .held
+                .lock()
+                .await
+                .matrix
+                .as_ref()
+                .map(|(matrix, _, _)| matrix.ids.clone())
+        };
+        let mut waited = 0;
+        while built().await.is_none() {
+            waited += 1;
+            assert!(waited < 500, "the read was dropped with its request");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(built().await.unwrap(), ["a-work"]);
+    }
+
+    #[tokio::test]
+    async fn a_reset_forgets_the_query_vectors() {
+        let index = WorkVectors::default();
+        let m = space("m");
+        index.cache_query(&m, "q", Arc::new(vec![1.0])).await;
+        index.reset().await;
+        assert!(index.cached_query(&m, "q").await.is_none());
     }
 
     #[test]

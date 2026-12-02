@@ -86,6 +86,11 @@ pub struct Config {
     /// a secret file changing mid-run can't change it. Not serialized.
     #[serde(skip)]
     pub env_auth_password: crate::EnvAuthPassword,
+    /// Exact connection selected by the running first-party Postgres adapter.
+    /// Runtime clones (including plugin restarts) keep it. Disk reads and
+    /// serialized settings contain only the operator's configured source.
+    #[serde(skip)]
+    pub connected_postgres_url: Option<crate::ConnectedPostgresUrl>,
 }
 
 /// Auth encryption settings (`[auth]` section).

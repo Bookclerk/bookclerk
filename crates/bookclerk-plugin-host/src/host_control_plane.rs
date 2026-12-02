@@ -87,11 +87,15 @@ pub async fn open_host_control_plane_with_store(
     database_registry: DatabaseRegistry,
     store: LibraryStore,
 ) -> Result<HostControlPlane> {
+    let mut config = config.clone();
+    if let Some(active) = database_registry.active() {
+        active.bind_runtime_config(&mut config);
+    }
     let NodeEnrollment {
         config,
         session,
         enrolled,
-    } = enroll_node(config, &store).await?;
+    } = enroll_node(&config, &store).await?;
     let (present, default_instances) =
         present_deployments(&store, &session.node.node_id, &enrolled).await?;
     Ok(HostControlPlane {
