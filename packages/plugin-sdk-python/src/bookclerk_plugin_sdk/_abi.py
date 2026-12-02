@@ -337,6 +337,9 @@ FEATURE_STORAGE_MOVE: str = "storage.move"
 FEATURE_STORAGE_MOVE_MANY: str = "storage.moveMany"
 """Guest implements `Destination.moveMany` (`storage.moveMany`)."""
 
+FEATURE_STORAGE_DELETE_IF_MATCH: str = "storage.deleteIfMatch"
+"""Guest enforces object identity in the provider delete operation."""
+
 FEATURE_STORAGE_DELETE_MANY: str = "storage.deleteMany"
 """Guest implements `Destination.deleteMany` (`storage.deleteMany`)."""
 
@@ -710,6 +713,7 @@ __all__ = [
     "FEATURE_STORAGE_COPY",
     "FEATURE_STORAGE_MOVE",
     "FEATURE_STORAGE_MOVE_MANY",
+    "FEATURE_STORAGE_DELETE_IF_MATCH",
     "FEATURE_STORAGE_DELETE_MANY",
     "FEATURE_STORAGE_HEAD_MANY",
     "FEATURE_STORAGE_CONDITIONAL_WRITE",

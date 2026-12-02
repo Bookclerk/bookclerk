@@ -38,7 +38,7 @@ pub use adapter::{assert_adapter_conforms, run_adapter_suite, AdapterReport};
 pub use binding::BindingDatabase;
 
 pub use bookclerk_library::test_support::{
-    paging, uncapped, Profile, INTERACTIVE_TRANSACTIONS_REFUSED,
+    paging, uncapped, Profile, ReadTally, INTERACTIVE_TRANSACTIONS_REFUSED,
 };
 
 /// The environment variable `bookclerk-plugin test` sets to the profile of
@@ -171,6 +171,18 @@ impl TestDatabase {
     #[must_use]
     pub fn batch_sizes(&self) -> Vec<usize> {
         self.inner.batch_sizes()
+    }
+
+    /// What the store's plain reads have cost so far: statements, rows
+    /// and encoded bytes, leaving out a test's own [`uncapped`] reads.
+    ///
+    /// Take one before and one after the code under test and hold
+    /// [`ReadTally::since`] to a budget; with the length of
+    /// [`Self::batch_sizes`], which counts the batches, it is every round
+    /// trip the store made.
+    #[must_use]
+    pub fn read_tally(&self) -> ReadTally {
+        self.inner.read_tally()
     }
 
     /// Runs one host-authored batch through the profile; see

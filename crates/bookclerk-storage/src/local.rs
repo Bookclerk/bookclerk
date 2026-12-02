@@ -1,5 +1,8 @@
 //! Local filesystem storage backend.
 
+mod atomic_move;
+mod conditioned_move;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -59,6 +62,7 @@ impl LocalFsBackend {
     pub const CAPABILITIES: StorageCapabilities = StorageCapabilities {
         move_object: true,
         move_many: true,
+        delete_if_match: false,
         delete_many: true,
         head_many: true,
         conditional_write: true,
@@ -609,28 +613,34 @@ impl StorageBackend for LocalFsBackend {
         Ok(None)
     }
 
-    /// Renames the file (and its meta sidecar).
+    /// Renames the file and its metadata. A conditioned move claims and verifies the
+    /// selected files before same-device publication. A conditioned copy retains
+    /// its source. Both run on the blocking pool.
     ///
-    /// - Source and target on different devices (a folder inside the
-    ///   library can be another mount): [`crate::intent::fallback_move`],
-    ///   which copies, syncs, verifies and then deletes.
-    /// - Both on a local disk: with `no_overwrite` the file is hard-linked
-    ///   to the target first, which fails when anything is already there,
-    ///   and then unlinked from the source; the move is atomic. Without
-    ///   hard links it falls back as above.
-    /// - On a network or FUSE file system: no hard links. `no_overwrite`
-    ///   checks the target just before the rename under the backend's
-    ///   check-then-write lock, and the move reports `atomic: false`.
-    ///
-    /// A retried network rename that answers "not found" after it already
-    /// happened counts as done.
+    /// Unconditioned moves retain the native rename, hard-link and copy fallbacks.
+    /// A missing source with an existing target settles an unconditioned retry.
     async fn move_object(&self, from: &str, to: &str, options: &MoveOptions) -> Result<MoveResult> {
+        if let Some(expected) = &options.if_source_match {
+            let (backend, from, to, expected, no_overwrite) = (
+                self.clone(),
+                from.to_owned(),
+                to.to_owned(),
+                expected.clone(),
+                options.no_overwrite,
+            );
+            return tokio::task::spawn_blocking(move || {
+                conditioned_move::run(&backend, &from, &to, &expected, no_overwrite)
+            })
+            .await
+            .map_err(std::io::Error::other)?;
+        }
         let src = self.resolve(from)?;
         let dest = self.resolve(to)?;
         let Some(source) = metadata_if_present(&src).await? else {
             if src != dest && metadata_if_present(&dest).await?.is_some() {
                 return Ok(MoveResult {
-                    atomic: true,
+                    // The original publication may have used the copy fallback.
+                    atomic: false,
                     already_moved: true,
                 });
             }
@@ -638,13 +648,6 @@ impl StorageBackend for LocalFsBackend {
         };
         if !source.is_file() {
             return Err(StorageError::InvalidKey(format!("{from} is not an object")));
-        }
-        if let Some(expected) = &options.if_source_match {
-            if self.signature_at(&src, &source).await.as_deref() != Some(expected.as_str()) {
-                return Err(StorageError::Conflict(format!(
-                    "{from} changed since it was read"
-                )));
-            }
         }
         if src == dest {
             return Ok(MoveResult {
@@ -683,7 +686,7 @@ impl StorageBackend for LocalFsBackend {
                 Err(_) => return crate::intent::fallback_move(self, from, to, options).await,
             }
         } else {
-            let _held = if options.no_overwrite {
+            let held = if options.no_overwrite {
                 let held = self.check_then_write.lock().await;
                 if metadata_if_present(&dest).await?.is_some() {
                     return Err(StorageError::Conflict(format!("{to} already exists")));
@@ -695,6 +698,7 @@ impl StorageBackend for LocalFsBackend {
             match rename_settled(&src, &dest).await {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
+                    drop(held);
                     return crate::intent::fallback_move(self, from, to, options).await;
                 }
                 Err(err) => return Err(io_for(from)(err)),

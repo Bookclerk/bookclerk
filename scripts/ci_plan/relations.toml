@@ -136,6 +136,8 @@ paths = [
     "fuzz/oracles/provision_reply.rs",
     "fuzz/corpus/socket_request/**",
     "fuzz/oracles/socket_request.rs",
+    "fuzz/corpus/delete_if_match/**",
+    "fuzz/oracles/delete_if_match.rs",
     "fuzz/corpus/storage_reply/**",
     "fuzz/oracles/storage_reply.rs",
     "fuzz/corpus/webhook_message/**",

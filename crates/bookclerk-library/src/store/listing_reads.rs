@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter};
 
-use super::library_model::{find_chunked, find_chunked_by, find_chunked_paged};
+use super::library_model::{
+    edition_id_for_listing, find_chunked, find_chunked_by, find_chunked_paged,
+};
 use super::LibraryStore;
 use crate::entities::{
     credits, edition_identifiers, editions, expressions, holdings, resolution_overrides,
@@ -361,6 +363,172 @@ fn split_covered<K: Clone>(keys: &[K], covered: impl Fn(&K) -> bool) -> (Vec<&K>
         }
     }
     (hit, miss)
+}
+
+/// A page of listings resolved against one [`ListingPool`], with what the
+/// page has written since the pool was read.
+///
+/// A listing's snapshot read from the pool equals one read from the
+/// database unless a row written after the pool was read bears on it. A
+/// later listing reaches such a row only by a key the writing listing
+/// carries (its own or its parent's listing key, an identifier, its work
+/// match key) or through a stored work, expression or edition the write
+/// touched, so the page records both and a listing either one bears on is
+/// read from the database instead ([`Self::keys_unwritten`],
+/// [`Self::rows_unwritten`]). Rows other writers change while the page is
+/// resolved are left to the link write's own guards, as between any two
+/// snapshots.
+#[derive(Debug, Default)]
+pub(crate) struct ListingPage {
+    /// The rows read ahead for the page.
+    pool: ListingPool,
+    /// The edition ids the page's listings derive
+    /// ([`edition_id_for_listing`]), with whether an edition was stored
+    /// under each when the page was read.
+    derived_editions: BTreeMap<String, bool>,
+    /// Listing keys the page wrote.
+    written_listings: BTreeSet<ListingKey>,
+    /// Edition identifier keys of the listings the page wrote.
+    written_edition_keys: BTreeSet<EditionIdentifierKey>,
+    /// Work identifier keys of the listings the page wrote.
+    written_work_keys: BTreeSet<WorkIdentifierKey>,
+    /// `(match key, kind)` pairs of the works the page wrote or keyed.
+    written_match_keys: BTreeSet<(String, String)>,
+    /// Ids of the works, expressions and editions that a written listing's
+    /// snapshot held or its plan created.
+    touched: BTreeSet<String>,
+}
+
+impl ListingPage {
+    /// Reads the page's pool ([`ListingPool::load`]) and which of the
+    /// listings' derived edition ids are taken.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`](crate::LibraryError::Orm) when a read
+    /// fails.
+    pub(crate) async fn load(
+        store: &LibraryStore,
+        listings: &[&resolve::Listing],
+        holder: &resolve::Holder,
+    ) -> Result<Self> {
+        let pool = ListingPool::load(store, listings, holder).await?;
+        let ids: Vec<String> = listings
+            .iter()
+            .map(|l| edition_id_for_listing(&l.key))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut derived_editions: BTreeMap<String, bool> =
+            ids.iter().map(|id| (id.clone(), false)).collect();
+        let db = SnapshotReader { store, pool: None };
+        for row in db.editions(&ids).await? {
+            derived_editions.insert(row.id, true);
+        }
+        Ok(Self {
+            pool,
+            derived_editions,
+            ..Self::default()
+        })
+    }
+
+    /// The rows read ahead for the page.
+    pub(crate) fn pool(&self) -> &ListingPool {
+        &self.pool
+    }
+
+    /// True when no listing the page wrote shares a key with `listing`: its
+    /// own or its parent's listing key, an edition or work identifier, or
+    /// its work match key.
+    pub(crate) fn keys_unwritten(&self, listing: &resolve::Listing) -> bool {
+        let match_key = listing.work_match_key();
+        !(self.written_listings.contains(&listing_key(&listing.key))
+            || listing
+                .parent_key()
+                .is_some_and(|parent| self.written_listings.contains(&listing_key(&parent)))
+            || listing.edition_identifiers().any(|key| {
+                self.written_edition_keys
+                    .contains(&edition_identifier_key(key))
+            })
+            || listing
+                .work_identifiers()
+                .any(|key| self.written_work_keys.contains(&work_identifier_key(key)))
+            || (!match_key.is_empty()
+                && self
+                    .written_match_keys
+                    .contains(&(match_key, listing.work_kind.as_str().to_string()))))
+    }
+
+    /// True when `snapshot` holds no work, expression or edition a listing
+    /// the page wrote touched.
+    pub(crate) fn rows_unwritten(&self, snapshot: &resolve::Snapshot) -> bool {
+        !(snapshot.works.iter().any(|w| self.touched.contains(&w.id))
+            || snapshot
+                .expressions
+                .iter()
+                .any(|x| self.touched.contains(&x.id))
+            || snapshot
+                .editions
+                .iter()
+                .any(|e| self.touched.contains(&e.id)))
+    }
+
+    /// Whether an edition is stored under the derived id `edition_id`, when
+    /// the page knows: it read the id, or wrote an edition under it.
+    pub(crate) fn derived_edition_stored(&self, edition_id: &str) -> Option<bool> {
+        if self.touched.contains(edition_id) {
+            return Some(true);
+        }
+        self.derived_editions.get(edition_id).copied()
+    }
+
+    /// Records that `listing` was written as `plan`, made from `snapshot`.
+    pub(crate) fn note_written(
+        &mut self,
+        listing: &resolve::Listing,
+        snapshot: &resolve::Snapshot,
+        plan: &resolve::Plan,
+    ) {
+        self.written_listings.insert(listing_key(&listing.key));
+        self.written_edition_keys.extend(
+            listing
+                .edition_identifiers()
+                .chain(plan.edition_identifiers.iter().map(|row| &row.key))
+                .map(edition_identifier_key),
+        );
+        self.written_work_keys.extend(
+            listing
+                .work_identifiers()
+                .chain(plan.work_identifiers.iter().map(|row| &row.key))
+                .map(work_identifier_key),
+        );
+        let match_key = listing.work_match_key();
+        if !match_key.is_empty() {
+            self.written_match_keys
+                .insert((match_key, listing.work_kind.as_str().to_string()));
+        }
+        if let Some(work) = plan.new_work.as_ref().filter(|w| !w.match_key.is_empty()) {
+            self.written_match_keys
+                .insert((work.match_key.clone(), work.kind.as_str().to_string()));
+        }
+        if let Some(keyed) = &plan.work_match_key {
+            self.written_match_keys
+                .insert((keyed.match_key.clone(), keyed.kind.as_str().to_string()));
+        }
+        self.touched
+            .extend(snapshot.works.iter().map(|w| w.id.clone()));
+        self.touched
+            .extend(snapshot.expressions.iter().map(|x| x.id.clone()));
+        self.touched
+            .extend(snapshot.editions.iter().map(|e| e.id.clone()));
+        self.touched
+            .extend(plan.new_work.iter().map(|w| w.id.clone()));
+        self.touched
+            .extend(plan.new_expression.iter().map(|x| x.id.clone()));
+        self.touched
+            .extend(plan.new_edition.iter().map(|e| e.id.clone()));
+        self.touched.insert(plan.listing.edition_id.clone());
+    }
 }
 
 /// Answers the reads of one listing snapshot: from `pool` where it covers

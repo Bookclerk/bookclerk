@@ -448,6 +448,17 @@ pub trait StorageBackend: Send + Sync {
     /// Delete an object (no-op if missing).
     async fn delete(&self, key: &str) -> Result<()>;
 
+    /// Delete only the listed identity, using an atomic condition or immutable version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the storage cannot enforce the condition.
+    async fn delete_if_match(&self, key: &str, _etag: &str) -> Result<()> {
+        Err(StorageError::Conflict(format!(
+            "storage cannot delete a specific version of {key}"
+        )))
+    }
+
     /// Probe metadata without downloading the body.
     ///
     /// Default maps [`Self::probe`] absence onto `Ok(None)`.

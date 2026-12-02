@@ -1386,6 +1386,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bookclerk-config",
+ "bookclerk-db-testkit",
  "bookclerk-enrich",
  "bookclerk-library",
  "bookclerk-plugin-abi",

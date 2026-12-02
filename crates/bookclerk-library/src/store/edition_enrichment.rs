@@ -452,6 +452,13 @@ impl LibraryStore {
                 edition_id,
             ));
         }
+        // No library event announces a fill, so the work's stored taste
+        // title is refreshed here; it moves the held counter only when
+        // the fill changed something a taste reads.
+        if let Some(expression) = &expression {
+            self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
+                .await?;
+        }
         Ok(())
     }
 

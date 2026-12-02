@@ -310,6 +310,9 @@ class Storage extends StorageEntrypoint {
       objectsMoved: 1,
     };
   }
+  async deleteIfMatch(key, etag) {
+    calls.deleteIfMatch = { key, etag };
+  }
   async deleteMany(keys) {
     return keys.map((key) =>
       key === "bad"
@@ -1292,6 +1295,24 @@ function decodeReply(reply, resultsCodec, caps) {
   );
   assert.equal(tooMany.kind, "err");
   assert.equal(tooMany.value.code, "payload_too_large");
+
+  for (const etag of ["", "v1"]) {
+    const deleted = decodeReply(
+      await invoke("Destination", "deleteIfMatch", W.DestinationDeleteIfMatchParamsCodec, {
+        key: "source",
+        etag,
+      }),
+      W.DestinationDeleteIfMatchResultsCodec,
+    );
+    if (etag === "") {
+      assert.equal(deleted.kind, "err");
+      assert.equal(deleted.value.code, "invalid_params");
+      assert.equal(calls.deleteIfMatch, undefined);
+    } else {
+      assert.equal(deleted.kind, "ok");
+      assert.deepEqual(calls.deleteIfMatch, { key: "source", etag });
+    }
+  }
 
   const del = decodeReply(
     await invoke("Destination", "deleteMany", W.DestinationDeleteManyParamsCodec, {

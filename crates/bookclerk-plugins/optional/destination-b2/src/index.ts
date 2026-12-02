@@ -74,6 +74,10 @@ export class Storage extends StorageEntrypoint<Env> {
     return this.#dest.delete(key);
   }
   /** @inheritDoc */
+  override deleteIfMatch(key: string, etag: string): Promise<void> {
+    return this.#dest.deleteIfMatch(key, etag);
+  }
+  /** @inheritDoc */
   override commit(key: string, commitToken: string): Promise<PutResult> {
     return this.#dest.commit(key, commitToken);
   }

@@ -142,6 +142,8 @@ pub mod series_entries;
 pub mod storage_scan_generations;
 pub mod storage_scan_rows;
 pub mod store_listings;
+pub mod taste_work_row_parts;
+pub mod taste_work_rows;
 pub mod title_request_sources;
 pub mod title_requests;
 pub mod user_invites;

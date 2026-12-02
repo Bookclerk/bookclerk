@@ -157,11 +157,15 @@ impl DestinationSettings {
 
     /// Applies the drop folder policy supported by this deployment.
     ///
-    /// Bucket plugins have no version-conditioned delete in the current ABI.
-    /// Keep their source objects, including unsuccessful imports and old archives.
+    /// Bucket cleanup needs a negotiated provider-enforced delete. Without
+    /// it the source stays in place, including unsuccessful imports and old archives.
     #[must_use]
-    pub fn effective_intake(&self, mut settings: IntakeSettings) -> IntakeSettings {
-        if !self.platform_filesystem {
+    pub fn effective_intake(
+        &self,
+        mut settings: IntakeSettings,
+        capabilities: bookclerk_storage::StorageCapabilities,
+    ) -> IntakeSettings {
+        if !self.platform_filesystem && !capabilities.delete_if_match {
             settings.after_ingest = AfterIngest::Leave;
             settings.prune_imported_days = None;
         }

@@ -31,6 +31,9 @@ pub struct StorageCapabilities {
     /// Batch and prefix moves ([`StorageBackend::move_many`],
     /// [`StorageBackend::move_prefix`]).
     pub move_many: bool,
+    /// A provider-enforced deletion of one listed identity.
+    #[serde(default)]
+    pub delete_if_match: bool,
     /// Batch deletes ([`StorageBackend::delete_many`]).
     pub delete_many: bool,
     /// Batch probes ([`StorageBackend::head_many`]).
@@ -202,7 +205,7 @@ pub async fn fallback_move<B: StorageBackend + ?Sized>(
         return Err(StorageError::NotFound(from.to_string()));
     };
     if let Some(expected) = &options.if_source_match {
-        if source.etag.as_deref() != Some(expected.as_str()) {
+        if expected.is_empty() || source.etag.as_deref() != Some(expected.as_str()) {
             return Err(StorageError::Conflict(format!(
                 "{from} changed since it was read"
             )));
@@ -215,16 +218,37 @@ pub async fn fallback_move<B: StorageBackend + ?Sized>(
         });
     }
     let capabilities = backend.capabilities();
+    let expected = options.if_source_match.as_deref();
+    if expected.is_some() && !capabilities.delete_if_match {
+        return Err(StorageError::Conflict(format!(
+            "storage cannot enforce the source identity of {from}"
+        )));
+    }
+    if expected.is_some()
+        && options.no_overwrite
+        && !(capabilities.conditional_write || capabilities.checked_write)
+    {
+        return Err(StorageError::Conflict(format!(
+            "cannot enforce no-overwrite at {to}"
+        )));
+    }
     if options.no_overwrite && (capabilities.conditional_write || capabilities.checked_write) {
-        copy_streamed(backend, &source, to, Some(&WriteCondition::IfNoneMatch)).await?;
+        copy_streamed(
+            backend,
+            &source,
+            to,
+            Some(&WriteCondition::IfNoneMatch),
+            expected,
+        )
+        .await?;
     } else {
         if options.no_overwrite && backend.head(to).await?.is_some() {
             return Err(StorageError::Conflict(format!("{to} already exists")));
         }
-        if backend.supports_server_copy() {
+        if expected.is_none() && backend.supports_server_copy() {
             backend.copy(from, to).await?;
         } else {
-            copy_streamed(backend, &source, to, None).await?;
+            copy_streamed(backend, &source, to, None, expected).await?;
         }
     }
     // Check the copy landed whole before touching the source: a network
@@ -237,14 +261,18 @@ pub async fn fallback_move<B: StorageBackend + ?Sized>(
             )));
         }
     }
-    match backend.head(from).await? {
-        // Someone else already removed the source; the copy stands.
-        None => {}
-        Some(now) if same_object(&source, &now) => backend.delete(from).await?,
-        Some(_) => {
-            return Err(StorageError::Conflict(format!(
-                "{from} changed while it was copied to {to}; the source was kept"
-            )));
+    if let Some(expected) = expected {
+        backend.delete_if_match(from, expected).await?;
+    } else {
+        match backend.head(from).await? {
+            // Someone else already removed the source; the copy stands.
+            None => {}
+            Some(now) if same_object(&source, &now) => backend.delete(from).await?,
+            Some(_) => {
+                return Err(StorageError::Conflict(format!(
+                    "{from} changed while it was copied to {to}; the source was kept"
+                )));
+            }
         }
     }
     Ok(MoveResult {
@@ -281,8 +309,15 @@ async fn copy_streamed<B: StorageBackend + ?Sized>(
     source: &ObjectProbe,
     to: &str,
     condition: Option<&WriteCondition>,
+    expected: Option<&str>,
 ) -> Result<()> {
     let (opened, body) = backend.get_stream(&source.key, None).await?;
+    if expected.is_some() && opened.etag.as_deref() != expected {
+        return Err(StorageError::Conflict(format!(
+            "{} changed before opening its body",
+            source.key
+        )));
+    }
     let mut meta = opened.meta.clone();
     meta.content_length = Some(opened.size);
     meta.commit_token = None;
@@ -596,36 +631,65 @@ mod tests {
         assert!(require_disjoint_prefixes("a/", "ab/").is_ok());
     }
 
-    /// A local backend where another writer rewrites `a` while it is being
-    /// copied (right after the streamed write lands).
+    #[derive(Clone, Copy, PartialEq)]
+    enum ReplaceAt {
+        Never,
+        BeforeOpen,
+        AfterCopy,
+        BeforeDelete,
+    }
+
+    /// A local backend with a competing writer scheduled at a specific operation.
     #[derive(Clone)]
-    struct RewritesSourceDuringCopy(LocalFsBackend);
+    struct RewritesSourceDuringCopy {
+        local: LocalFsBackend,
+        replace_at: ReplaceAt,
+    }
 
     #[async_trait::async_trait]
     impl StorageBackend for RewritesSourceDuringCopy {
         fn name(&self) -> &'static str {
             "racing"
         }
+        fn capabilities(&self) -> StorageCapabilities {
+            StorageCapabilities {
+                delete_if_match: true,
+                ..StorageCapabilities::default()
+            }
+        }
         fn clone_box(&self) -> Box<dyn StorageBackend> {
             Box::new(self.clone())
         }
         async fn put(&self, key: &str, data: Bytes, meta: crate::ObjectMeta) -> Result<()> {
-            self.0.put(key, data, meta).await
+            self.local.put(key, data, meta).await
         }
         async fn get(&self, key: &str) -> Result<Bytes> {
-            self.0.get(key).await
+            self.local.get(key).await
         }
         async fn exists(&self, key: &str) -> Result<bool> {
-            self.0.exists(key).await
+            self.local.exists(key).await
         }
         async fn probe(&self, key: &str) -> Result<ObjectProbe> {
-            self.0.probe(key).await
+            self.local.probe(key).await
         }
         async fn copy(&self, from: &str, to: &str) -> Result<()> {
-            self.0.copy(from, to).await
+            self.local.copy(from, to).await
         }
         async fn delete(&self, key: &str) -> Result<()> {
-            self.0.delete(key).await
+            // A key-only delete would erase the replacement in the final gap.
+            if self.replace_at == ReplaceAt::BeforeDelete {
+                put(&self.local, key, b"new upload").await;
+            }
+            self.local.delete(key).await
+        }
+        async fn delete_if_match(&self, key: &str, expected: &str) -> Result<()> {
+            if self.replace_at == ReplaceAt::BeforeDelete {
+                put(&self.local, key, b"new upload").await;
+            }
+            if self.local.probe(key).await?.etag.as_deref() != Some(expected) {
+                return Err(StorageError::Conflict("version was replaced".into()));
+            }
+            self.local.delete(key).await
         }
         async fn list_page(
             &self,
@@ -633,7 +697,7 @@ mod tests {
             cursor: Option<&str>,
             limit: u32,
         ) -> Result<ListPage> {
-            self.0.list_page(prefix, cursor, limit).await
+            self.local.list_page(prefix, cursor, limit).await
         }
         async fn get_stream(
             &self,
@@ -643,7 +707,10 @@ mod tests {
             ObjectProbe,
             std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
         )> {
-            self.0.get_stream(key, range).await
+            if self.replace_at == ReplaceAt::BeforeOpen {
+                put(&self.local, key, b"new upload").await;
+            }
+            self.local.get_stream(key, range).await
         }
         async fn put_stream(
             &self,
@@ -651,14 +718,16 @@ mod tests {
             body: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
             meta: crate::ObjectMeta,
         ) -> Result<PutStreamResult> {
-            let put = self.0.put_stream(key, body, meta).await?;
-            self.0
-                .put(
-                    "a",
-                    Bytes::from_static(b"rewritten"),
-                    crate::ObjectMeta::default(),
-                )
-                .await?;
+            let put = self.local.put_stream(key, body, meta).await?;
+            if self.replace_at == ReplaceAt::AfterCopy {
+                self.local
+                    .put(
+                        "a",
+                        Bytes::from_static(b"rewritten"),
+                        crate::ObjectMeta::default(),
+                    )
+                    .await?;
+            }
             Ok(put)
         }
     }
@@ -667,7 +736,10 @@ mod tests {
     async fn fallback_move_keeps_a_source_rewritten_during_the_copy() {
         let (_dir, local) = backend().await;
         put(&local, "a", b"1").await;
-        let b = RewritesSourceDuringCopy(local);
+        let b = RewritesSourceDuringCopy {
+            local,
+            replace_at: ReplaceAt::AfterCopy,
+        };
         assert!(
             !b.supports_server_copy(),
             "the test needs the streamed copy"
@@ -678,6 +750,77 @@ mod tests {
         assert!(matches!(err, StorageError::Conflict(_)), "{err}");
         assert_eq!(b.get("a").await.unwrap(), Bytes::from_static(b"rewritten"));
         assert_eq!(b.get("b").await.unwrap(), Bytes::from_static(b"1"));
+    }
+
+    #[tokio::test]
+    async fn conditioned_move_keeps_an_upload_replaced_at_delete() {
+        let (_dir, local) = backend().await;
+        put(&local, "a", b"original").await;
+        let expected = local.probe("a").await.unwrap().etag.unwrap();
+        let backend = RewritesSourceDuringCopy {
+            local,
+            replace_at: ReplaceAt::BeforeDelete,
+        };
+        let options = MoveOptions {
+            if_source_match: Some(expected),
+            ..MoveOptions::default()
+        };
+        let result = fallback_move(&backend, "a", "b", &options).await;
+        assert!(matches!(result, Err(StorageError::Conflict(_))));
+        assert_eq!(backend.get("a").await.unwrap().as_ref(), b"new upload");
+        assert_eq!(backend.get("b").await.unwrap().as_ref(), b"original");
+    }
+
+    #[tokio::test]
+    async fn conditioned_move_checks_both_capabilities_before_copying() {
+        let (_dir, local) = backend().await;
+        put(&local, "drop", b"original").await;
+        let expected = local.probe("drop").await.unwrap().etag.unwrap();
+        let options = MoveOptions {
+            if_source_match: Some(expected.clone()),
+            no_overwrite: true,
+        };
+        assert!(matches!(
+            local.delete_if_match("drop", &expected).await,
+            Err(StorageError::Conflict(_))
+        ));
+        assert!(matches!(
+            fallback_move(&local, "drop", "out", &options).await,
+            Err(StorageError::Conflict(_))
+        ));
+        let versioned = RewritesSourceDuringCopy {
+            local,
+            replace_at: ReplaceAt::Never,
+        };
+        assert!(matches!(
+            fallback_move(&versioned, "drop", "out", &options).await,
+            Err(StorageError::Conflict(_))
+        ));
+        assert_eq!(versioned.get("drop").await.unwrap().as_ref(), b"original");
+        assert!(!versioned.exists("out").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn conditioned_move_copies_only_the_opened_version() {
+        for replace_at in [ReplaceAt::BeforeOpen, ReplaceAt::Never] {
+            let (_dir, local) = backend().await;
+            put(&local, "drop", b"original").await;
+            let options = MoveOptions {
+                if_source_match: local.probe("drop").await.unwrap().etag,
+                ..Default::default()
+            };
+            let versioned = RewritesSourceDuringCopy { local, replace_at };
+            let moved = fallback_move(&versioned, "drop", "out", &options).await;
+            if replace_at == ReplaceAt::BeforeOpen {
+                assert!(matches!(moved, Err(StorageError::Conflict(_))));
+                assert_eq!(versioned.get("drop").await.unwrap().as_ref(), b"new upload");
+                assert!(!versioned.exists("out").await.unwrap());
+            } else {
+                assert!(moved.is_ok());
+                assert!(!versioned.exists("drop").await.unwrap());
+                assert_eq!(versioned.get("out").await.unwrap().as_ref(), b"original");
+            }
+        }
     }
 
     #[tokio::test]

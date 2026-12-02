@@ -2301,6 +2301,7 @@ instead.
 | --- | --- | --- |
 | `storage.move` | `move(from, to, options)` | Moves one object. |
 | `storage.moveMany` | `moveMany(request)` | Moves explicit pairs, or one page of every object under a prefix. |
+| `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. Return `conflict` and retain the source if deleting it could expose an older object under the same key. An already removed version may succeed. An empty identity is invalid. |
 | `storage.deleteMany` | `deleteMany(keys)` | Removes up to `maxBatchKeys` (256) objects. |
 | `storage.headMany` | `headMany(keys)` | Probes up to `maxBatchKeys` objects. |
 | `storage.translateKeys` | `translateKeys(keys)` | Turns up to `maxBatchKeys` host keys into the keys it stores ([Translating keys](#translating-keys)). |
@@ -2377,14 +2378,14 @@ or an S3 ETag and version id) that stays the same while the object is
 unchanged. The host uses it to skip re-reading files it already knows.
 `modifiedAtMs` and `versionId` ride alongside it.
 
-The host's own `move` fallback copies, probes the source again, and deletes
-it only when the probe shows it is still the object it copied (same etag,
-else same size and modification time); a source rewritten during the copy,
-or one the probe cannot vouch for, is kept and the move fails with
-`conflict`. Without etags the check is a heuristic: a rewrite of the same
-size within the same millisecond passes it. The ABI has no delete
-conditioned on an etag, so a rewrite between that probe and the delete can
-still be lost too. A guest that declares `storage.move` avoids both gaps. With `noOverwrite`,
+The host's `move` fallback with `ifSourceMatch` reads the listed identity,
+verifies the target size, and calls `storage.deleteIfMatch` on the source.
+A backend without conditioned deletion returns `unsupported` before the
+copy. Without `ifSourceMatch`, the fallback probes the source again after
+copying. It compares ETags when available, otherwise size and modification
+time. A mismatch keeps the source and returns `conflict`. A rewrite
+between that final probe and an unconditional delete can still be lost.
+With `noOverwrite`,
 the fallback writes the target with `ifNoneMatch` when the guest declares
 `storage.conditionalWrite` or `storage.checkedWrite`, and otherwise checks
 for the target just before the copy (so `atomic` is false).
@@ -2471,7 +2472,7 @@ The optional `b2` destination is a TypeScript workerd guest on Backblaze
 B2's native API, built on the SDK's storage helpers (`ObjectStoreDestination`
 over its own `ObjectStore`, and `QueueFeed` over its webhook row). It
 declares `storage.translateKeys` (with the `s3` key rules),
-`storage.checkedWrite` and `storage.changes` besides copies: B2 has no
+`storage.checkedWrite`, `storage.deleteIfMatch` and `storage.changes` besides copies: B2 has no
 conditional writes, so the guest writes, reads the name's versions and
 withdraws its write when another got in first, and moves, batch deletes
 and batch probes use the host's fallbacks. Its `changes` feed reads B2's

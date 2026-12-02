@@ -266,6 +266,14 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.delete_if_match]
+crate = "bookclerk-plugin-abi"
+boundary = "The exact object key and provider identity read by the Destination.deleteIfMatch RPC server before calling the storage delegate"
+input_from = "guest"
+# The host serves Destination bindings and output capabilities to guests.
+side = "host"
+artifacts = ["bookclerk", "rust-sdk"]
+
 [targets.storage_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "A storage guest's replies to intent operations: moveMany, deleteMany, headMany and changes pages and the hinted list page, checked against the request that asked for them"

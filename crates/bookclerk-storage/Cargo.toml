@@ -15,6 +15,7 @@ bytes.workspace = true
 fs4.workspace = true
 hex.workspace = true
 same-file.workspace = true
+tempfile.workspace = true
 sha2.workspace = true
 uuid.workspace = true
 bookclerk-config.workspace = true
@@ -44,7 +45,6 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 # The crate's own tests always cover the local watcher.
 bookclerk-storage = { path = ".", features = ["watch"] }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 # The sparse-file test marks its file sparse so NTFS allocates no space.

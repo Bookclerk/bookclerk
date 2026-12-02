@@ -251,6 +251,12 @@ pub trait Destination {
     /// Delete a key (no-op if missing).
     async fn delete(&self, key: &str) -> Result<()>;
 
+    /// Remove only the object identified by this key and nonempty ETag.
+    /// An unsupported guest must fail before issuing any delete.
+    async fn delete_if_match(&self, _key: &str, _etag: &str) -> Result<()> {
+        Err(PluginError::unsupported("deleteIfMatch"))
+    }
+
     /// Finalize a destination-side staged object using `commit_token`.
     async fn commit(&self, _key: &str, _commit_token: &str) -> Result<PutResult> {
         Err(PluginError::unsupported("commit"))

@@ -87,6 +87,7 @@ from ._abi import (  # noqa: E402  (re-export)
     FEATURE_STORAGE_CHECKED_WRITE,
     FEATURE_STORAGE_CONDITIONAL_WRITE,
     FEATURE_STORAGE_COPY,
+    FEATURE_STORAGE_DELETE_IF_MATCH,
     FEATURE_STORAGE_DELETE_MANY,
     FEATURE_STORAGE_HEAD_MANY,
     FEATURE_STORAGE_MOVE,
@@ -118,6 +119,7 @@ __all__ = [
     "FEATURE_STORAGE_CHECKED_WRITE",
     "FEATURE_STORAGE_CONDITIONAL_WRITE",
     "FEATURE_STORAGE_COPY",
+    "FEATURE_STORAGE_DELETE_IF_MATCH",
     "FEATURE_STORAGE_DELETE_MANY",
     "FEATURE_STORAGE_HEAD_MANY",
     "FEATURE_STORAGE_MOVE",
@@ -2925,6 +2927,7 @@ STORAGE_METHODS: tuple[str, ...] = (
     "abortStage",
     "move",
     "moveMany",
+    "deleteIfMatch",
     "deleteMany",
     "headMany",
     "changes",
@@ -2988,6 +2991,10 @@ class StorageEntrypoint(NamedEntrypoint):
         "atomic", "objectsMoved"}``, one result per pair in order.
         """
         raise _unsupported("moveMany")
+
+    async def deleteIfMatch(self, _key: str, _etag: str) -> None:
+        """Delete the exact listed identity using a provider-enforced condition."""
+        raise _unsupported("deleteIfMatch")
 
     async def deleteMany(self, _keys: list[str]):
         """Delete up to ``MAX_BATCH_KEYS`` objects (declare ``storage.deleteMany``).
