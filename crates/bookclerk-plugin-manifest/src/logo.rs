@@ -116,7 +116,63 @@ pub fn validate_logo(raw: &str) -> Result<LogoKind> {
     if let Ok(parsed) = Url::parse(trimmed) {
         return validate_parsed_url(parsed, trimmed);
     }
+    // An http(s) URL that fails to parse is a broken URL, never a path:
+    // `https://?logo.png` has an empty host, which the embedded-path rules
+    // would otherwise accept.
+    if let Some(after) = http_authority(trimmed) {
+        return Err(Error::message(if authority_host_is_empty(&after) {
+            "plugin.toml: `logo` URL is missing a host"
+        } else {
+            "plugin.toml: `logo` URL is not a valid URL"
+        }));
+    }
     validate_embedded_path(trimmed)
+}
+
+/// The text after `http:` or `https:` (scheme matched case-insensitively,
+/// ASCII tab, LF and CR dropped as WHATWG parsing drops them).
+///
+/// # Arguments
+///
+/// * `original` - Trimmed `logo` text.
+///
+/// # Returns
+///
+/// The rest of the text after the scheme's colon, or `None` when the text
+/// does not start with an `http` or `https` scheme.
+fn http_authority(original: &str) -> Option<String> {
+    let text: String = original
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let (scheme, rest) = text.split_once(':')?;
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        .then(|| rest.to_string())
+}
+
+/// Whether the authority after an http(s) scheme names no host: nothing
+/// between `//` and the first `/`, `\`, `?` or `#`, once userinfo and a port
+/// are set aside.
+///
+/// # Arguments
+///
+/// * `after_scheme` - Text after the scheme's colon.
+///
+/// # Returns
+///
+/// `true` when no host was typed.
+fn authority_host_is_empty(after_scheme: &str) -> bool {
+    let Some(rest) = after_scheme.strip_prefix("//") else {
+        return true;
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if host.starts_with('[') {
+        host
+    } else {
+        host.split(':').next().unwrap_or_default()
+    };
+    host.trim().is_empty()
 }
 
 /// Accepts `http`/`https` logo URLs without userinfo; other schemes fail closed.

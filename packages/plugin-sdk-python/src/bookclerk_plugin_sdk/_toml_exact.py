@@ -265,51 +265,134 @@ def swap_datetimes(text: str) -> tuple[str, list[str]]:
     return "".join(out), tokens
 
 
-def _free_form(path: list[str | int]) -> bool:
-    """Whether ``path`` lies in a free-form value the host keeps as written.
+_INTEGER_FIELDS: tuple[tuple[str, ...], ...] = tuple(
+    tuple(pattern.split("."))
+    for pattern in (
+        "api_version",
+        "capabilities.network.tcp.*.ports.*",
+        "kv_namespaces.*.max_value_bytes",
+        "kv_namespaces.*.max_keys",
+        "events.consumers.*.schema_versions.*",
+        "events.consumers.*.max_retries",
+        "events.consumers.*.message_retention_period",
+        "queues.consumers.*.max_batch_size",
+        "queues.consumers.*.max_batch_timeout",
+        "queues.consumers.*.max_retries",
+        "queues.consumers.*.retry_delay",
+        "queues.consumers.*.max_concurrency",
+        "queues.consumers.*.message_retention_period",
+        "workerd.limits.cpu_ms",
+        "workerd.limits.subrequests",
+        "webhooks.*.max_body_bytes",
+        "webhooks.*.rate_per_minute",
+        "webhooks.*.retention_secs",
+        "acquire.downloads_per_day",
+        "acquire.min_gap_seconds",
+        "acquire.cooldown_seconds",
+        "settings.*.default_port",
+        "settings.*.columns.*.default_port",
+    )
+)
+"""Manifest fields the host reads as integers; ``*`` is any index or key.
+
+A float here fails the host's parse. A float anywhere else is free-form data
+the host keeps (``[vars]``, an event ``filter``, a setting ``default``), a key
+the host ignores, or a type error the validator reports.
+"""
+
+_I64_MIN = -(2**63)
+"""Smallest signed 64-bit integer."""
+
+_I64_MAX = 2**63 - 1
+"""Largest signed 64-bit integer."""
+
+_U64_MAX = 2**64 - 1
+"""Largest unsigned 64-bit integer (a JSON value may hold up to this)."""
+
+
+def _free_form_zone(path: list[str | int]) -> str | None:
+    """How the host stores the free-form value at ``path``.
 
     Args:
         path: Keys and array indexes from the root.
 
     Returns:
-        ``True`` inside ``[vars]``, an event consumer's ``filter`` or a
-        setting's ``default``.
+        ``"toml"`` inside ``[vars]`` (signed 64-bit integers), ``"json"``
+        inside an event consumer's ``filter`` or a setting's ``default``
+        (integers from the signed 64-bit minimum to the unsigned 64-bit
+        maximum), otherwise ``None``.
     """
     if path[:1] == ["vars"]:
-        return len(path) > 1
+        return "toml" if len(path) > 1 else None
     if path[:2] == ["events", "consumers"] and len(path) > 3 and path[3] == "filter":
-        return True
-    if path[:1] == ["settings"]:
-        return any(
-            isinstance(path[k], int) and path[k + 1] == "default" for k in range(1, len(path) - 1)
-        )
-    return False
+        return "json"
+    if path[:1] == ["settings"] and any(
+        isinstance(path[k], int) and path[k + 1] == "default" for k in range(1, len(path) - 1)
+    ):
+        return "json"
+    return None
 
 
-def _refuse_floats(value: Any, path: list[str | int]) -> None:
-    """Refuse a float anywhere outside a free-form value.
+def _integer_field(path: list[str | int]) -> bool:
+    """Whether ``path`` is one of :data:`_INTEGER_FIELDS`.
+
+    Args:
+        path: Keys and array indexes from the root.
+
+    Returns:
+        ``True`` for a field the host reads as an integer.
+    """
+    return any(
+        len(pattern) == len(path)
+        and all(part in ("*", str(p)) for part, p in zip(pattern, path, strict=True))
+        for pattern in _INTEGER_FIELDS
+    )
+
+
+def _path_text(path: list[str | int]) -> str:
+    """Write a path the way manifest errors name it (``settings[0].default``).
+
+    Args:
+        path: Keys and array indexes from the root.
+
+    Returns:
+        Dotted text.
+    """
+    return "".join(
+        f"[{p}]" if isinstance(p, int) else (p if k == 0 else f".{p}") for k, p in enumerate(path)
+    )
+
+
+def _refuse_numbers(value: Any, path: list[str | int]) -> None:
+    """Refuse the numbers the host's parse refuses.
 
     Args:
         value: Parsed value.
         path: Path of ``value`` from the root.
 
     Raises:
-        ValueError: Naming the first float outside a free-form value.
+        ValueError: On a float in a field the host reads as an integer, or an
+            integer outside the range its free-form value can hold.
     """
-    if _free_form(path):
-        return
     if isinstance(value, float):
-        at = "".join(
-            f"[{p}]" if isinstance(p, int) else (p if k == 0 else f".{p}")
-            for k, p in enumerate(path)
-        )
-        raise ValueError(f"plugin.toml: `{at}` must be an integer, not a float")
-    if isinstance(value, list):
+        if _integer_field(path):
+            raise ValueError(f"plugin.toml: `{_path_text(path)}` must be an integer, not a float")
+    elif isinstance(value, int) and not isinstance(value, bool):
+        zone = _free_form_zone(path)
+        if zone == "toml" and not _I64_MIN <= value <= _I64_MAX:
+            raise ValueError(
+                f"plugin.toml: `{_path_text(path)}` is outside the signed 64-bit integer range"
+            )
+        if zone == "json" and not _I64_MIN <= value <= _U64_MAX:
+            raise ValueError(
+                f"plugin.toml: `{_path_text(path)}` is outside the 64-bit integer range"
+            )
+    elif isinstance(value, list):
         for k, item in enumerate(value):
-            _refuse_floats(item, [*path, k])
+            _refuse_numbers(item, [*path, k])
     elif isinstance(value, dict):
         for k, item in value.items():
-            _refuse_floats(item, [*path, k])
+            _refuse_numbers(item, [*path, k])
 
 
 def _map_datetimes(value: Any, tokens: list[str]) -> Any:
@@ -335,8 +418,10 @@ def read_manifest_text(text: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """Parse ``plugin.toml`` text the way the host does.
 
     Syntax errors come from parsing the source as written, so their line and
-    column point into it. A float in a field the host reads as an integer is
-    refused next.
+    column point into it. What else the host's parse refuses is refused next:
+    a float in a field the host reads as an integer, and an integer outside
+    the range a free-form value (``[vars]``, an event ``filter``, a setting
+    ``default``) can hold.
 
     Args:
         text: ``plugin.toml`` source.
@@ -348,10 +433,10 @@ def read_manifest_text(text: str) -> tuple[dict[str, Any], dict[str, Any]]:
 
     Raises:
         tomllib.TOMLDecodeError: On a TOML syntax error.
-        ValueError: On a float in an integer field.
+        ValueError: On a float in an integer field or an out-of-range integer.
     """
     tomllib.loads(text)
     swapped, tokens = swap_datetimes(text)
     view = tomllib.loads(swapped)
-    _refuse_floats(view, [])
+    _refuse_numbers(view, [])
     return view, _map_datetimes(view, tokens)

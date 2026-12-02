@@ -170,5 +170,21 @@
   {
     "input": "logo",
     "error": "plugin.toml: embedded `logo` must end with one of .png, .jpg, .jpeg, .gif, .webp, .svg, .ico"
+  },
+  {
+    "input": "https://?logo.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "https://#a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "http://:80/a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
+  },
+  {
+    "input": "https://@/a.png",
+    "error": "plugin.toml: `logo` URL is missing a host"
   }
 ]

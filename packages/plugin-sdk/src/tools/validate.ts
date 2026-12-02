@@ -1545,9 +1545,37 @@ export function validateLogo(
   try {
     parsed = new URL(trimmed);
   } catch {
+    // An http(s) URL that fails to parse is a broken URL, never a path:
+    // `https://?logo.png` has an empty host, which the embedded-path rules
+    // would otherwise accept.
+    const http = /^https?:(.*)$/is.exec(trimmed.replace(/[\t\n\r]/g, ""));
+    if (http) {
+      throw new Error(
+        authorityHostIsEmpty(http[1]!)
+          ? "plugin.toml: `logo` URL is missing a host"
+          : "plugin.toml: `logo` URL is not a valid URL",
+      );
+    }
     return validateEmbeddedPath(trimmed);
   }
   return validateParsedUrl(parsed, trimmed);
+}
+
+/**
+ * Whether the authority after an http(s) scheme names no host: nothing
+ * between `//` and the first `/`, `\`, `?` or `#`, once userinfo and a port
+ * are set aside.
+ *
+ * @param afterScheme - Text after the scheme's colon.
+ * @returns `true` when no host was typed.
+ */
+function authorityHostIsEmpty(afterScheme: string): boolean {
+  if (!afterScheme.startsWith("//")) return true;
+  const authority = afterScheme.slice(2).split(/[/\\?#]/)[0] ?? "";
+  const at = authority.lastIndexOf("@");
+  let host = at === -1 ? authority : authority.slice(at + 1);
+  if (!host.startsWith("[")) host = host.split(":")[0] ?? "";
+  return host.trim() === "";
 }
 
 function validateParsedUrl(parsed: URL, original: string): { kind: "remote"; value: string } {

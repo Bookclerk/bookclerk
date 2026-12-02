@@ -1150,6 +1150,74 @@ console.log("ok materialize rejects disk-only python even with both flags");
   ]) {
     readManifestText(base + tables);
   }
+  // A key the host ignores may hold a float too.
+  readManifestText(`${base}[cli]\nextra = 1.5\n`);
+  // Integers past what the host's free-form value can hold.
+  expectThrow(
+    "vars past i64",
+    `${base}[vars]\nn = 9223372036854775808\n`,
+    "`vars.n` is outside the signed 64-bit integer range",
+  );
+  expectThrow(
+    "vars below i64",
+    `${base}[vars]\nn = -9223372036854775809\n`,
+    "outside the signed 64-bit integer range",
+  );
+  readManifestText(
+    `${base}[[events.consumers]]\ntype = "book_acquired"\nfilter = { n = 18446744073709551615 }\n`,
+  );
+  expectThrow(
+    "filter past u64",
+    `${base}[[events.consumers]]\ntype = "book_acquired"\nfilter = { n = 18446744073709551616 }\n`,
+    "`events.consumers[0].filter.n` is outside the 64-bit integer range",
+  );
+  // Impossible calendar dates and times, which smol-toml rolls forward.
+  for (const [token, field] of [
+    ["2023-02-29", "day"],
+    ["2024-04-31", "day"],
+    ["2000-02-30T07:32:00Z", "day"],
+    // smol-toml refuses these itself.
+    ["2023-13-01", ""],
+    ["2023-01-00", ""],
+    ["24:00:00", ""],
+    ["1979-05-27T07:32:00+24:00", ""],
+  ]) {
+    const needle = field === "" ? "" : `\`${token}\`: ${field}`;
+    expectThrow(`date ${token}`, `${base}[vars]\nd = ${token}\n`, needle);
+  }
+  readManifestText(`${base}[vars]\nd = 2024-02-29\nc = 2000-02-29T00:00:00Z\n`);
+  // A float default never passes as an integer setting's default.
+  const floatDefault = readManifestText(
+    `${base}[vars]\n[[settings]]\nkey = "n"\nlabel = "N"\ntype = "integer"\ndefault = 1.0\n`,
+  );
+  const floatDefaultErrors = (() => {
+    try {
+      validateManifest(floatDefault.view);
+      return "";
+    } catch (err) {
+      return String(err?.message);
+    }
+  })();
+  if (!floatDefaultErrors.includes("must be an integer")) {
+    console.error("FAIL integer setting accepted a float default", floatDefaultErrors);
+    process.exit(1);
+  }
+  // Tables keep smol-toml's null prototype, so one never reads as a string.
+  const tableCommand = readManifestText(base.replace('command = "./x"', "command = {}"));
+  if (Object.getPrototypeOf(tableCommand.view.command) !== null) {
+    console.error("FAIL table lost its null prototype");
+    process.exit(1);
+  }
+  let tableCommandAccepted = true;
+  try {
+    validateManifest(tableCommand.view);
+  } catch {
+    tableCommandAccepted = false;
+  }
+  if (tableCommandAccepted) {
+    console.error("FAIL a table command passed validation");
+    process.exit(1);
+  }
   const big = readManifestText(`${base}[vars]\nbig = 9007199254740993\n`);
   validateManifest(big.view);
   if (big.exact.vars.big !== 9007199254740993n) {
@@ -1285,6 +1353,15 @@ console.log("ok materialize rejects disk-only python even with both flags");
         typeof v === "object" &&
         !(v instanceof TomlDate) &&
         Object.values(v).some(hasFloat));
+  const outOfRange = (v) =>
+    typeof v === "bigint"
+      ? v < -(2n ** 63n) || v >= 2n ** 63n
+      : Array.isArray(v)
+        ? v.some(outOfRange)
+        : Boolean(v) &&
+          typeof v === "object" &&
+          !(v instanceof TomlDate) &&
+          Object.values(v).some(outOfRange);
   const kind = (d) => [d.isDate(), d.isTime(), d.isLocal()].join();
   const fail = (text, where, detail) => {
     console.error(`FAIL toml-exact fuzz at ${where}: ${detail}\n---\n${text}\n---`);
@@ -1349,8 +1426,23 @@ console.log("ok materialize rejects disk-only python even with both flags");
     try {
       reads = readManifestText(text);
     } catch (err) {
-      if (!String(err?.message).includes("must be an integer, not a float") || !hasFloat(oracle)) {
-        fail(text, "", `refused: ${err?.message}`);
+      const message = String(err?.message);
+      if (message.includes("64-bit integer range")) {
+        if (!outOfRange(oracle)) fail(text, "", `refused: ${message}`);
+        return "float";
+      }
+      const date = /invalid date-time `(\d{4})-(\d{2})-(\d{2})/.exec(message);
+      if (date) {
+        // smol-toml rolls an impossible date forward; JavaScript Date shows it.
+        const [y, m, d] = date.slice(1).map(Number);
+        const rolled = new Date(Date.UTC(y, m - 1, d));
+        if (rolled.getUTCMonth() === m - 1 && rolled.getUTCDate() === d) {
+          fail(text, "", `refused a real date: ${message}`);
+        }
+        return "refused";
+      }
+      if (!message.includes("must be an integer, not a float") || !hasFloat(oracle)) {
+        fail(text, "", `refused: ${message}`);
       }
       return "float";
     }

@@ -24,14 +24,12 @@ import pytest
 
 from bookclerk_plugin_sdk._toml_exact import TomlDatetime, read_manifest_text
 
-CORPUS = (
-    Path(__file__).resolve().parents[3]
-    / "crates"
-    / "bookclerk-plugin-abi"
-    / "fixtures"
-    / "tools"
-    / "toml-exact-corpus"
+REPO_ROOT = next(
+    p for p in Path(__file__).resolve().parents if (p / "crates" / "bookclerk-plugin-abi").is_dir()
 )
+"""Repository root, found by a folder it holds (the mutation run moves tests)."""
+
+CORPUS = REPO_ROOT / "crates" / "bookclerk-plugin-abi" / "fixtures" / "tools" / "toml-exact-corpus"
 """Seed documents shared with the TypeScript SDK."""
 
 ITERATIONS = 3000
@@ -159,6 +157,26 @@ def _floats(value: Any, path: tuple[Any, ...] = ()) -> set[tuple[Any, ...]]:
     return out
 
 
+def _out_of_range(value: Any) -> bool:
+    """Whether the oracle's parse holds an integer outside the signed 64-bit range.
+
+    Args:
+        value: Oracle value.
+
+    Returns:
+        ``True`` when some integer is below ``-2**63`` or above ``2**63 - 1``.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return not -(2**63) <= value < 2**63
+    if isinstance(value, dict):
+        return any(_out_of_range(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_out_of_range(v) for v in value)
+    return False
+
+
 def _same(oracle: Any, exact: Any, view: Any, where: str) -> None:
     """Assert the reader's result matches the oracle's at every leaf.
 
@@ -204,6 +222,9 @@ def _check(text: str) -> None:
     try:
         view, exact = read_manifest_text(text)
     except ValueError as err:
+        if "64-bit integer range" in str(err):
+            assert _out_of_range(oracle), (text, err)
+            return
         assert "must be an integer, not a float" in str(err), (text, err)
         assert _floats(oracle), (text, err)
         return

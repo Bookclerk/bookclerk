@@ -2356,6 +2356,40 @@ def test_read_manifest_keeps_free_form_floats(tables: str) -> None:
     read_manifest_text(EXACT_BASE + tables)
 
 
+def test_read_manifest_keeps_floats_in_ignored_keys() -> None:
+    from bookclerk_plugin_sdk._toml_exact import read_manifest_text
+
+    read_manifest_text(EXACT_BASE + "[cli]\nextra = 1.5\n")
+
+
+@pytest.mark.parametrize(
+    ("tables", "message"),
+    [
+        ("[vars]\nn = 9223372036854775808\n", "`vars.n` is outside the signed 64-bit"),
+        ("[vars]\nn = -9223372036854775809\n", "outside the signed 64-bit"),
+        (
+            '[[events.consumers]]\ntype = "book_acquired"\nfilter = { n = 18446744073709551616 }\n',
+            "`events.consumers[0].filter.n` is outside the 64-bit",
+        ),
+    ],
+    ids=["vars-high", "vars-low", "filter-high"],
+)
+def test_read_manifest_refuses_integers_the_host_cannot_hold(tables: str, message: str) -> None:
+    from bookclerk_plugin_sdk._toml_exact import read_manifest_text
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        read_manifest_text(EXACT_BASE + tables)
+
+
+def test_read_manifest_keeps_filter_integers_up_to_u64() -> None:
+    from bookclerk_plugin_sdk._toml_exact import read_manifest_text
+
+    read_manifest_text(
+        EXACT_BASE
+        + '[[events.consumers]]\ntype = "book_acquired"\nfilter = { n = 18446744073709551615 }\n'
+    )
+
+
 def test_swap_datetimes_skips_strings_comments_and_keys() -> None:
     from bookclerk_plugin_sdk._toml_exact import swap_datetimes
 

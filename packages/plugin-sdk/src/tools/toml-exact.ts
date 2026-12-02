@@ -79,6 +79,41 @@ export function canonicalDatetime(token: string): string {
 }
 
 /**
+ * Checks a date-time token's fields the way the host's date parser does.
+ *
+ * `smol-toml` builds dates with JavaScript `Date`, which rolls an
+ * impossible day forward (`2023-02-29` becomes March 1), so the original
+ * token is checked here before it is swapped for a stand-in.
+ *
+ * @param token - A token that matched {@link DATETIME_RE}.
+ * @throws Error naming the token when a field is out of range.
+ */
+function checkDatetimeFields(token: string): void {
+  const m = DATETIME_RE.exec(token);
+  if (!m) return;
+  const bad = (what: string) =>
+    new Error(`plugin.toml: invalid date-time \`${token}\`: ${what} out of range`);
+  if (m[1] !== undefined) {
+    const [y, mo, d] = m[1].split("-").map(Number) as [number, number, number];
+    if (mo < 1 || mo > 12) throw bad("month");
+    const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1]!;
+    if (d < 1 || d > days) throw bad("day");
+  }
+  const hh = m[2] ?? m[7];
+  const mm = m[3] ?? m[8];
+  const ss = m[4] ?? m[9];
+  if (hh !== undefined && Number(hh) > 23) throw bad("hour");
+  if (mm !== undefined && Number(mm) > 59) throw bad("minute");
+  if (ss !== undefined && Number(ss) > 60) throw bad("second");
+  const offset = m[6];
+  if (offset !== undefined && offset.length === 6) {
+    if (Number(offset.slice(1, 3)) > 23) throw bad("offset hour");
+    if (Number(offset.slice(4, 6)) > 59) throw bad("offset minute");
+  }
+}
+
+/**
  * An index-coded stand-in for a date-time token, of the same TOML kind.
  *
  * Dates carry the index in the year (`1000 + index`); a local time carries
@@ -256,6 +291,7 @@ export function swapDatetimes(text: string): { text: string; tokens: string[] } 
         if (tokens.length >= MAX_DATETIMES) {
           throw new Error(`plugin.toml: more than ${MAX_DATETIMES} date-time values`);
         }
+        checkDatetimeFields(token);
         out += standIn(token, tokens.length);
         tokens.push(token);
       } else {
@@ -280,7 +316,12 @@ export function swapDatetimes(text: string): { text: string; tokens: string[] } 
 function mapLeaves(value: unknown, leaf: (v: unknown) => unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => mapLeaves(item, leaf));
   if (value !== null && typeof value === "object" && !(value instanceof Date)) {
-    const out: Record<string, unknown> = {};
+    // smol-toml's tables have no prototype; keep it that way, so a table
+    // where a string belongs never coerces to "[object Object]".
+    const out = (Object.getPrototypeOf(value) === null ? Object.create(null) : {}) as Record<
+      string,
+      unknown
+    >;
     for (const [k, v] of Object.entries(value)) {
       Object.defineProperty(out, k, {
         value: mapLeaves(v, leaf),
@@ -295,53 +336,186 @@ function mapLeaves(value: unknown, leaf: (v: unknown) => unknown): unknown {
 }
 
 /**
- * Whether a dotted path lies in a free-form value the host keeps as written
- * (`[vars]`, an event consumer's `filter`, a setting's `default`).
+ * Manifest fields the host reads as integers, as dotted patterns where `*`
+ * stands for any array index or table key. A float here fails the host's
+ * parse; a float anywhere else is either free-form data the host keeps
+ * (`[vars]`, an event `filter`, a setting `default`), a key the host
+ * ignores, or a type error the validator reports.
+ */
+const INTEGER_FIELDS: ReadonlyArray<ReadonlyArray<string>> = [
+  "api_version",
+  "capabilities.network.tcp.*.ports.*",
+  "kv_namespaces.*.max_value_bytes",
+  "kv_namespaces.*.max_keys",
+  "events.consumers.*.schema_versions.*",
+  "events.consumers.*.max_retries",
+  "events.consumers.*.message_retention_period",
+  "queues.consumers.*.max_batch_size",
+  "queues.consumers.*.max_batch_timeout",
+  "queues.consumers.*.max_retries",
+  "queues.consumers.*.retry_delay",
+  "queues.consumers.*.max_concurrency",
+  "queues.consumers.*.message_retention_period",
+  "workerd.limits.cpu_ms",
+  "workerd.limits.subrequests",
+  "webhooks.*.max_body_bytes",
+  "webhooks.*.rate_per_minute",
+  "webhooks.*.retention_secs",
+  "acquire.downloads_per_day",
+  "acquire.min_gap_seconds",
+  "acquire.cooldown_seconds",
+  "settings.*.default_port",
+  "settings.*.columns.*.default_port",
+].map((pattern) => pattern.split("."));
+
+/** Smallest signed 64-bit integer. */
+const I64_MIN = -(2n ** 63n);
+/** Largest signed 64-bit integer. */
+const I64_MAX = 2n ** 63n - 1n;
+/** Largest unsigned 64-bit integer (a JSON value may hold up to this). */
+const U64_MAX = 2n ** 64n - 1n;
+
+/**
+ * How the host stores the value at a path: `"toml"` inside `[vars]` (a TOML
+ * value, signed 64-bit integers), `"json"` inside an event consumer's
+ * `filter` or a setting's `default` (a JSON value, integers from the signed
+ * 64-bit minimum to the unsigned 64-bit maximum), otherwise `null`.
  *
  * @param path - Keys and array indexes from the root.
- * @returns `true` inside a free-form value.
+ * @returns The free-form zone, or `null` outside one.
  */
-function freeForm(path: Array<string | number>): boolean {
-  if (path[0] === "vars") return path.length > 1;
-  if (path[0] === "events" && path[1] === "consumers" && path[3] === "filter") return true;
+function freeFormZone(path: ReadonlyArray<string | number>): "toml" | "json" | null {
+  if (path[0] === "vars") return path.length > 1 ? "toml" : null;
+  if (path[0] === "events" && path[1] === "consumers" && path[3] === "filter") return "json";
   if (path[0] === "settings") {
     // settings[i].default, settings[i].columns[j].default, ...
     for (let k = 1; k + 1 < path.length; k += 1) {
-      if (typeof path[k] === "number" && path[k + 1] === "default") return true;
+      if (typeof path[k] === "number" && path[k + 1] === "default") return "json";
     }
   }
-  return false;
+  return null;
 }
 
 /**
- * Refuses a float anywhere the host does not keep free-form values: every
- * numeric manifest field is an integer, so the host's parse fails there.
+ * Whether `path` is one of {@link INTEGER_FIELDS}.
+ *
+ * @param path - Keys and array indexes from the root.
+ * @returns `true` for a field the host reads as an integer.
+ */
+function integerField(path: ReadonlyArray<string | number>): boolean {
+  return INTEGER_FIELDS.some(
+    (pattern) =>
+      pattern.length === path.length &&
+      pattern.every((part, k) => part === "*" || part === String(path[k])),
+  );
+}
+
+/**
+ * Writes a path the way manifest errors name it (`settings[0].default`).
+ *
+ * @param path - Keys and array indexes from the root.
+ * @returns Dotted text.
+ */
+function pathText(path: ReadonlyArray<string | number>): string {
+  return path.map((p, k) => (typeof p === "number" ? `[${p}]` : k === 0 ? p : `.${p}`)).join("");
+}
+
+/**
+ * Refuses the numbers the host's parse refuses: a float in a field it reads
+ * as an integer, and an integer outside the range its free-form value can
+ * hold.
  *
  * @param value - Exact parse (integers are `bigint`, floats are `number`).
  * @param path - Path of `value` from the root.
- * @throws Error naming the first float outside a free-form value.
+ * @throws Error naming the first such number.
  */
-function refuseFloats(value: unknown, path: Array<string | number>): void {
-  if (freeForm(path)) return;
+function refuseNumbers(value: unknown, path: Array<string | number>): void {
   if (typeof value === "number") {
-    const at = path
-      .map((p, k) => (typeof p === "number" ? `[${p}]` : k === 0 ? p : `.${p}`))
-      .join("");
-    throw new Error(`plugin.toml: \`${at}\` must be an integer, not a float`);
+    if (integerField(path)) {
+      throw new Error(`plugin.toml: \`${pathText(path)}\` must be an integer, not a float`);
+    }
+    return;
+  }
+  if (typeof value === "bigint") {
+    const zone = freeFormZone(path);
+    if (zone === "toml" && (value < I64_MIN || value > I64_MAX)) {
+      throw new Error(
+        `plugin.toml: \`${pathText(path)}\` is outside the signed 64-bit integer range`,
+      );
+    }
+    if (zone === "json" && (value < I64_MIN || value > U64_MAX)) {
+      throw new Error(`plugin.toml: \`${pathText(path)}\` is outside the 64-bit integer range`);
+    }
+    return;
   }
   if (Array.isArray(value)) {
-    value.forEach((item, k) => refuseFloats(item, [...path, k]));
+    value.forEach((item, k) => refuseNumbers(item, [...path, k]));
   } else if (value !== null && typeof value === "object" && !(value instanceof Date)) {
-    for (const [k, v] of Object.entries(value)) refuseFloats(v, [...path, k]);
+    for (const [k, v] of Object.entries(value)) refuseNumbers(v, [...path, k]);
   }
+}
+
+/**
+ * A float inside a setting's `default`, kept apart from numbers in the
+ * validator's view: `1.0` and `1` read as the same JavaScript number, but
+ * the host refuses a float as an integer setting's default.
+ */
+export class TomlFloat {
+  /**
+   * @param value - The float as parsed.
+   */
+  constructor(readonly value: number) {}
+
+  /**
+   * Serializes as the plain number.
+   *
+   * @returns {@link TomlFloat.value}.
+   */
+  toJSON(): number {
+    return this.value;
+  }
+}
+
+/**
+ * Builds the validator's view: integers become numbers, and floats inside a
+ * setting's `default` become {@link TomlFloat} so no integer rule accepts
+ * them.
+ *
+ * @param value - Exact parse.
+ * @param path - Path of `value` from the root.
+ * @returns The view of `value`.
+ */
+function viewOf(value: unknown, path: Array<string | number>): unknown {
+  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "number") {
+    return path[0] === "settings" && freeFormZone(path) === "json" ? new TomlFloat(value) : value;
+  }
+  if (Array.isArray(value)) return value.map((item, k) => viewOf(item, [...path, k]));
+  if (value !== null && typeof value === "object" && !(value instanceof Date)) {
+    const out = (Object.getPrototypeOf(value) === null ? Object.create(null) : {}) as Record<
+      string,
+      unknown
+    >;
+    for (const [k, v] of Object.entries(value)) {
+      Object.defineProperty(out, k, {
+        value: viewOf(v, [...path, k]),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  }
+  return value;
 }
 
 /** The two reads of one manifest {@link readManifestText} returns. */
 export interface ManifestReads {
   /**
    * What `validateManifest` reads: integers as numbers (64-bit values lose
-   * precision only here) and date-times as `TomlDate` stand-ins of the
-   * right kind.
+   * precision only here), floats inside a setting's `default` as
+   * {@link TomlFloat}, and date-times as `TomlDate` stand-ins of the right
+   * kind.
    */
   view: Manifest;
   /**
@@ -356,12 +530,16 @@ export interface ManifestReads {
  * Parses `plugin.toml` text the way the host does.
  *
  * Syntax errors come from parsing the source as written, so their line and
- * column point into it. A float in a field the host reads as an integer is
- * refused next, as the host's parse refuses it before any manifest rule.
+ * column point into it. What else the host's parse refuses, before any
+ * manifest rule, is refused next: an impossible calendar date or time, a
+ * float in a field the host reads as an integer, and an integer outside
+ * the range a free-form value (`[vars]`, an event `filter`, a setting
+ * `default`) can hold.
  *
  * @param text - `plugin.toml` source.
  * @returns The validator's view and the formatter's exact read.
- * @throws Error on a TOML syntax error or a float in an integer field.
+ * @throws Error on a TOML syntax error, an impossible date-time, a float in
+ *   an integer field or an out-of-range integer.
  *
  * @example
  * ```ts
@@ -374,7 +552,7 @@ export function readManifestText(text: string): ManifestReads {
   parseToml(text, { integersAsBigInt: true });
   const swapped = swapDatetimes(text);
   const raw = parseToml(swapped.text, { integersAsBigInt: true });
-  refuseFloats(raw, []);
+  refuseNumbers(raw, []);
   const exact = mapLeaves(raw, (v) => {
     if (v instanceof TomlDate) {
       const token = swapped.tokens[standInIndex(v)];
@@ -383,6 +561,6 @@ export function readManifestText(text: string): ManifestReads {
     }
     return v;
   }) as Manifest;
-  const view = mapLeaves(raw, (v) => (typeof v === "bigint" ? Number(v) : v)) as Manifest;
+  const view = viewOf(raw, []) as Manifest;
   return { view, exact };
 }
