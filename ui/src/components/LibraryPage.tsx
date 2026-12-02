@@ -189,6 +189,7 @@ export function LibraryPage({
   // Works shown and the cursor after them, kept in step with every write
   // so the next load reads from the right place before React re-renders.
   const worksRef = useRef<WorkSummary[]>([]);
+  const worksQuery = useRef("");
   const revisionRef = useRef<string | undefined>(undefined);
   const livePageRevisionRef = useRef<string | undefined>(undefined);
   const cursorRef = useRef<string | null>(null);
@@ -205,9 +206,10 @@ export function LibraryPage({
     media: mediaFilter,
     facetApplied: appliedFacet !== "all",
   });
-  // A linked-place filter needs to test each local page before rendering its
-  // matches; an observer cannot request attachments for rows not yet shown.
-  const filterByAttachment = !standalone && place !== "all" && place !== "this";
+  // A local search hit may have a linked edition with a different title.
+  // Check candidate ids before hiding rows the visibility observer cannot see.
+  const filterByAttachment =
+    place !== "all" && place !== "this" && (!standalone || Boolean(debouncedQ));
   const otherLibraries = useWindowBooks(
     role,
     standalone ? place : "this",
@@ -252,8 +254,8 @@ export function LibraryPage({
     const timer = window.setTimeout(retryPageAttachments, 60_000);
     return () => window.clearTimeout(timer);
   }, [failure, retryPageAttachments]);
-  // An attachment-only filter must finish checking the local rows before the
-  // sentinel decides whether there are enough visible matches to fill the page.
+  // Finish checking local candidates before the sentinel advances or
+  // standalone search results are shown after them in relevance order.
   const attachmentsReady =
     !attachmentLinks ||
     (pageAttachments?.links === attachmentLinks &&
@@ -401,6 +403,13 @@ export function LibraryPage({
    */
   const loadWorks = useCallback(
     async (kind: LoadKind) => {
+      if (kind === "replace" && worksQuery.current !== debouncedQ) {
+        // A linked search may finish before the local one. Never recheck
+        // the previous search's candidates against the new linked view.
+        worksQuery.current = debouncedQ;
+        clearWorks();
+        setLoaded(false);
+      }
       if (loadingRef.current) {
         if (kind === "replace") {
           ++generationRef.current;
@@ -682,11 +691,7 @@ export function LibraryPage({
     () =>
       mergeLibraryList(
         works,
-        attachmentLinks
-          ? pageAttachments?.scope === attachmentScope
-            ? pageAttachments.entries
-            : []
-          : (otherLibraries.view?.books ?? []),
+        otherLibraries.view?.books ?? [],
         {
           sort: sortKey,
           q: debouncedQ,
@@ -694,14 +699,20 @@ export function LibraryPage({
           media: mediaFilter,
           facetApplied: appliedFacet !== "all",
           place: shownPlace,
-          complete: loaded && nextCursor === null,
+          complete: loaded && nextCursor === null && attachmentsReady,
           remoteThrough: otherLibraries.through,
         },
+        attachmentLinks
+          ? pageAttachments?.scope === attachmentScope
+            ? pageAttachments.entries
+            : []
+          : undefined,
       ),
     [
       works,
       attachmentLinks,
       attachmentScope,
+      attachmentsReady,
       pageAttachments,
       otherLibraries.view,
       otherLibraries.through,

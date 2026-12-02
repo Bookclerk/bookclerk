@@ -395,17 +395,19 @@ export function comparePageEnds(sort: WorkSort, work: WorkSummary, entry: Window
  *   `place` asks (`this` keeps every work).
  *
  * @param works - This library's works, in page order.
- * @param entries - Every book other libraries hold (`fetchWindowBooks`).
+ * @param entries - Ordered linked results for this selection.
  * @param options - The page's search, filters and order.
+ * @param holdings - Linked editions of local candidates looked up by id when their metadata may differ.
  * @returns The rows to show, in order.
  */
 export function mergeLibraryList(
   works: WorkSummary[],
   entries: WindowEntryView[],
   options: LibraryMergeOptions,
+  holdings: WindowEntryView[] = entries,
 ): LibraryListItem[] {
   const byWork = new Map<string, WindowEntryView[]>();
-  for (const entry of entries) {
+  for (const entry of holdings) {
     if (!entry.work_id) continue;
     const list = byWork.get(entry.work_id) ?? [];
     list.push(entry);

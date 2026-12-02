@@ -214,7 +214,13 @@ export function useWindowBooks(
       }
       current.current = {
         ...base,
-        view: { ...page, books: [...base.view.books, ...page.books] },
+        // Membership is unchanged, so keep the link arrays used to scope
+        // local-candidate attachment lookups across this append.
+        view: {
+          ...base.view,
+          next_cursor: page.next_cursor,
+          books: [...base.view.books, ...page.books],
+        },
       };
       setLoaded(current.current);
       setFailure((prev) => (prev === "refresh" ? prev : null));

@@ -638,6 +638,138 @@ test("a linked search skips nonmatches before paging and keeps local relevance o
   ]);
 });
 
+for (const place of ["other", "yours", "host:ana.example.net"]) {
+  test(`linked-place search checks matching local titles by work ID in ${place}`, async ({
+    page,
+  }) => {
+    await serveSamples(page, "owner", "window");
+    const rows = localPageRows(41).map((row, i) => ({
+      ...row,
+      title: i === 0 ? "Zulu home needle" : i === 40 ? "Alpha home needle" : "Home needle " + i,
+    }));
+    let releaseLocal!: () => void;
+    const heldLocal = new Promise<void>((resolve) => {
+      releaseLocal = resolve;
+    });
+    await page.route("**/api/library/works?**", async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const q = params.get("q");
+      const matches =
+        q === "needle" ? rows : q === "solo" ? [{ ...rows[0], title: "Solo home title" }] : [];
+      const start = Number(params.get("cursor"));
+      const limit = Number(params.get("limit"));
+      if (q === "needle" && start === 0) await heldLocal;
+      return route.fulfill({
+        json: {
+          works: matches.slice(start, start + limit),
+          next_cursor: start + limit < matches.length ? String(start + limit) : null,
+        },
+      });
+    });
+    const sample = answer("owner", "GET", "/api/config/join/window", null, "window")!.json as {
+      libraries: { library_id: string; owner_origin: string }[];
+      books: { key: string; work_id: string | null; editions: object[] }[];
+    };
+    const ana = sample.libraries[0]!;
+    const other = { ...ana, owner_origin: "https://other.example.net", library_id: "other" };
+    const libraries = [ana, other];
+    const example = sample.books.find((entry) => !entry.work_id)!;
+    const makeBook = (title: string, id: string | null, library: typeof ana) => ({
+      ...example,
+      key: id ? "work:" + id : title,
+      work_id: id,
+      editions: [{ ...example.editions[0], ...library, title, yours: library === ana }],
+    });
+    const holdings = [
+      makeBook("Different linked title", rows[0]!.id, ana),
+      makeBook("Other host's edition", rows[20]!.id, other),
+      makeBook("Translation", rows[40]!.id, ana),
+    ];
+    const batches: string[][] = [];
+    const catalog: [string | null, string | null][] = [];
+    await page.route("**/api/config/join/window?**", (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const q = params.get("q");
+      const workIds = params.get("work_ids");
+      if (workIds !== null) {
+        const ids = workIds.split(",").filter(Boolean);
+        if (ids.length) batches.push(ids);
+        const books = holdings.filter((book) => ids.includes(book.work_id!) && !q);
+        return route.fulfill({ json: { ...sample, libraries, books } });
+      }
+      const after = params.get("after");
+      catalog.push([q, after]);
+      if (q) {
+        expect(params.get("host")).toBe(place.startsWith("host:") ? "ana.example.net" : null);
+        expect(params.get("yours") === "true").toBe(place === "yours");
+        expect(params.get("limit")).toBe("40");
+      }
+      const books =
+        q === "needle"
+          ? Array.from({ length: after ? 1 : 40 }, (_, i) =>
+              makeBook("Remote needle " + String(after ? 40 : i).padStart(2, "0"), null, ana),
+            )
+          : [];
+      return route.fulfill({
+        json: {
+          ...sample,
+          libraries,
+          books,
+          next_cursor: q === "needle" && !after ? "next" : null,
+        },
+      });
+    });
+    await page.goto(APP_ORIGIN + "/library");
+    const selector = page.getByLabel("Library", { exact: true });
+    await selector.selectOption(place);
+    await expect(selector).toHaveValue(place);
+    await page.waitForLoadState("networkidle");
+    catalog.length = 0;
+    const search = page.getByPlaceholder("Search title", { exact: false });
+    await search.fill("solo");
+    await expect(page.getByText("Solo home title", { exact: true })).toBeVisible();
+    expect(catalog).toEqual([["solo", null]]);
+    expect(batches).toEqual([[rows[0]!.id]]);
+    batches.length = 0;
+    // Let the linked response settle first. Changing the search must not
+    // look up the previous local page while the new local search is pending.
+    const firstLinked = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/config/join/window" && url.searchParams.get("q") === "needle";
+    });
+    await search.fill("needle");
+    try {
+      await (await firstLinked).finished();
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      );
+      expect(batches).toEqual([]);
+    } finally {
+      releaseLocal();
+    }
+    const titles = [
+      "Zulu home needle",
+      ...(place === "other" ? ["Home needle 20"] : []),
+      "Alpha home needle",
+      "Remote needle 00",
+    ];
+    await expect(
+      page.getByText(/^(Zulu home needle|Home needle 20|Alpha home needle|Remote needle 00)$/),
+    ).toHaveText(titles);
+    await page.getByText("Remote needle 39", { exact: true }).scrollIntoViewIfNeeded();
+    await expect(page.getByText("Remote needle 40", { exact: true })).toHaveCount(1);
+    expect(catalog).toEqual([
+      ["solo", null],
+      ["needle", null],
+      ["needle", "next"],
+    ]);
+    expect(batches).toEqual([rows.slice(0, 40).map((row) => row.id), [rows[40]!.id]]);
+  });
+}
+
 test("a background search refresh preserves the loaded range", async ({ page }) => {
   let live: WebSocketRoute | undefined;
   await serveSamples(page, "owner", undefined, (socket) => {

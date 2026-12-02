@@ -258,6 +258,21 @@ describe("mergeLibraryList", () => {
     expect(labels(byLength)).toEqual(["w-1", "@long", "w-2", "@emma"]);
   });
 
+  it("uses candidate holdings to place local hits independently of matching linked results", () => {
+    const first = work("top", "Needle first by relevance");
+    const second = work("next", "Another needle");
+    const a = entry("a", "Translated title", { yours: true }, first.id);
+    const b = entry("b", "Older title", { owner_origin: "https://b.example" }, second.id);
+    const onlyLinked = entry("remote", "A needle", { yours: true });
+    const other = { ...OPTIONS, q: "needle", place: "other" } as const;
+    const merge = (options: LibraryMergeOptions) =>
+      mergeLibraryList([first, second], [onlyLinked], options, [a, b]);
+    expect(labels(merge(other))).toEqual(["top", "next", "@remote"]);
+    expect(labels(merge({ ...other, place: "yours" }))).toEqual(["top", "@remote"]);
+    expect(labels(merge({ ...other, place: "host:b.example" }))).toEqual(["next"]);
+    expect(labels(merge({ ...other, complete: false }))).toEqual(["top", "next"]);
+  });
+
   it("follows this library's matches under a search", () => {
     const q = { ...OPTIONS, q: "author:austen" };
     expect(labels(mergeLibraryList([war], [kim, emma], q))).toEqual(["w-war", "@emma"]);
