@@ -4678,6 +4678,194 @@ type = "string"
         assert_eq!(replayed["replayed"], true);
     }
 
+    /// Both Settings selectors reject a live switch before requesting access to
+    /// the installed target. Resolving an alias to the active adapter can still
+    /// request its missing grant.
+    #[tokio::test]
+    async fn cutover_guard_checks_the_target_before_requesting_plugin_consent() {
+        use axum::http::StatusCode;
+        use bookclerk_plugin_host::{discover_plugins, resolve_plugin_ref, PluginGrantStore};
+        use serde_json::json;
+
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (state, _, _, files) = daemon_state().await;
+        // The router discovers both adapters, but never needs to spawn either one.
+        for id in ["sqlite", "postgres"] {
+            let dir = files.path().join("plugins").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("guest"), b"").unwrap();
+            std::fs::write(
+                dir.join("plugin.toml"),
+                format!(
+                    r#"api_version = 3
+id = "{id}"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+entrypoints = ["databaseAdapter"]
+[capabilities.network]
+mode = "deny"
+"#
+                ),
+            )
+            .unwrap();
+        }
+
+        let config_path = files.path().join("config.toml");
+        let mut active = state.config.read().await.clone();
+        let installed = discover_plugins(&active).unwrap();
+        let sqlite = resolve_plugin_ref(&installed, "sqlite")
+            .unwrap()
+            .plugin_key()
+            .canonical()
+            .to_string();
+        let postgres = resolve_plugin_ref(&installed, "postgres")
+            .unwrap()
+            .plugin_key()
+            .canonical()
+            .to_string();
+        active.database.plugin.clone_from(&sqlite);
+        active.write_toml_file(&config_path).unwrap();
+        state
+            .config
+            .write()
+            .await
+            .database
+            .plugin
+            .clone_from(&sqlite);
+        let before = std::fs::read(&config_path).unwrap();
+        let app = crate::api::router(state.clone(), None);
+        for (key, value) in [
+            ("database.plugin", "postgres"),
+            ("database.plugin", postgres.as_str()),
+            ("database.postgres.enabled", "true"),
+            ("database.sqlite.enabled", "false"),
+        ] {
+            let (status, detail) = send(
+                &app,
+                "PATCH",
+                "/api/settings",
+                json!({"settings":[{"key":key,"value":value}]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{key}={value}: {detail}");
+            assert_eq!(
+                detail["error"], "migration_requires_exclusivity",
+                "{key}={value}: {detail}"
+            );
+        }
+        // Conflicting selectors must never prompt for an adapter that cannot become active.
+        let (status, _) = send(
+            &app,
+            "PATCH",
+            "/api/settings",
+            json!({"settings":[
+                {"key":"database.postgres.enabled","value":"true"},
+                {"key":"database.plugin","value":sqlite}
+            ]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, detail) = send(
+            &app,
+            "PATCH",
+            "/api/settings",
+            json!({"settings":[{"key":"database.plugin","value":"sqlite"}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{detail}");
+        assert_eq!(detail["error"], "consent_required", "{detail}");
+        assert_eq!(detail["plugin_id"], "sqlite", "{detail}");
+        assert!(PluginGrantStore::load(files.path())
+            .unwrap()
+            .grants
+            .is_empty());
+        assert_eq!(std::fs::read(config_path).unwrap(), before);
+        assert_eq!(state.config.read().await.database.plugin, sqlite);
+    }
+
+    #[tokio::test]
+    async fn cutover_guard_refuses_invalid_previews_and_live_config_changes() {
+        use axum::http::StatusCode;
+        use serde_json::json;
+
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (state, _, _, files) = daemon_state().await;
+        let app = crate::api::router(state.clone(), None);
+        let config_path = files.path().join("config.toml");
+        let active = state.config.read().await.database.clone();
+        for preview in [
+            json!({"dry_run": true, "to": " "}),
+            json!({"dry_run": true, "from": " sqlite ", "to": "SQLITE"}),
+            json!({"dry_run": true, "force": true, "to": "uninstalled-target"}),
+        ] {
+            let (status, body) = send(&app, "POST", "/api/database/migrate", preview).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+        // Simulate an operator editing the bootstrap file while the daemon is live.
+        let edited = "[database.sqlite]\npath = 'different.db'\n";
+        std::fs::write(&config_path, edited).unwrap();
+        let (status, detail) = send(
+            &app,
+            "PATCH",
+            "/api/settings",
+            json!({"settings":[{"key":"library.auto_acquire","value":"true"}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{detail}");
+        assert_eq!(detail["error"], "migration_requires_exclusivity");
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), edited);
+        let (status, _) = send(&app, "POST", "/api/config/reload", json!({})).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(state.config.read().await.database, active);
+        assert!(!files.path().join("different.db").exists());
+    }
+
+    #[tokio::test]
+    async fn refused_cutover_preserves_an_acknowledged_concurrent_revision() {
+        use axum::http::StatusCode;
+        use bookclerk_library::entities::configuration_changes::{Column, Entity};
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+        use serde_json::json;
+
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (state, store, _node, files) = daemon_state().await;
+        let app = crate::api::router(state.clone(), None);
+        let config_path = files.path().join("config.toml");
+        let before = std::fs::read(&config_path).unwrap();
+        let actor = operator();
+        let body = events(9);
+        let (migration, write) = tokio::join!(
+            send(
+                &app,
+                "POST",
+                "/api/database/migrate",
+                json!({"to":"postgres", "force":true, "apply":true})
+            ),
+            replace_events(&store, &actor, 1, &body, "migration-concurrent-write")
+        );
+        assert_eq!(migration.0, StatusCode::CONFLICT, "{}", migration.1);
+        assert_eq!(migration.1["error"], "migration_requires_exclusivity");
+        let EventsReplace::Applied(ack) = write.unwrap() else {
+            panic!("concurrent write was refused");
+        };
+        let active_store = state.library_snapshot().await;
+        let live = load_events_publication(&active_store).await.unwrap();
+        assert_eq!(live.document.revision, ack.revision);
+        assert_eq!(live.document.body.retention_days, 9);
+        let latest_notice = Entity::find()
+            .filter(Column::ScopeType.eq(ack.scope_type))
+            .filter(Column::ScopeId.eq(ack.scope_id))
+            .filter(Column::Namespace.eq(ack.namespace))
+            .order_by_desc(Column::Id)
+            .one(active_store.db())
+            .await
+            .unwrap()
+            .expect("latest transactional change notice");
+        assert_eq!(latest_notice.revision, ack.revision);
+        assert_eq!(std::fs::read(&config_path).unwrap(), before);
+    }
+
     #[tokio::test]
     async fn stale_read_cannot_replace_a_newer_publication() {
         let _dek = crate::auth::tests::process_dek_lock().await;

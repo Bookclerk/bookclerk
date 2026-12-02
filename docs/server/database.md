@@ -79,9 +79,8 @@ credential the guided setup stored.
 3. The setup finds the D1 database of that name, or creates it, and mints
    a new token that can use D1 and nothing else. It writes
    `[database.d1].account_id` and `database_id` to `config.toml`.
-4. Move the library onto it with
-   `bookclerk config database migrate --to d1 --apply`, or, on a new
-   install, set `[database].plugin = "d1"`.
+4. On a new installation, set `[database].plugin = "d1"` before starting
+   the daemon. For an existing library, see [Switch backends](#switch-backends).
 
 The token you pasted is used for this run only. The minted token is
 sealed with the library's data-encryption key and kept in the same store
@@ -213,6 +212,11 @@ BOOKCLERK_DATABASE_POSTGRES_URL_FILE=/run/secrets/postgres_url
 > Prefer `url_file` in production, so the password isn't in
 > `config.toml`.
 
+The daemon keeps using the URL it opened, including for plugin bindings.
+Reload refuses a changed or unreadable URL, even when `url_file` still
+names the same file. Restart the daemon to use a rotated credential. To
+move the library to another database, follow [Switch backends](#switch-backends).
+
 ### How the Postgres guest reaches the server
 
 The guest is native-behind-workerd.
@@ -248,68 +252,59 @@ How atomic operations work on D1 is described in
 
 ## Switch backends
 
-Changing `[database].plugin` does **not** copy library data on its own.
-After editing the config (or running `bookclerk plugins deploy <id>`):
+A backend cutover needs exclusive access from the last source write through
+verification and restart on the destination. A live copy can silently drop a
+configuration change, queued job or published event acknowledged during the
+copy. Bookclerk refuses the CLI copy and apply operations because its database
+adapters cannot prove that every writer has stopped. The daemon returns
+HTTP 409 for a copy or apply. Settings and config reload also refuse changes
+that would replace the running database connection.
 
-1. Preview the row counts:
+To preview the source row counts, use the CLI or send
+`{"to":"postgres","dry_run":true}` to `POST /api/database/migrate`. A
+preview does not open the destination. On first use, the CLI installs and
+discovers the bundled adapters. It opens an existing SQLite source read-only.
+If the source file or its parent directory is missing, the preview fails
+without creating either one. Counts can change as writers run.
+
+```sh
+bookclerk config database migrate --from sqlite --to postgres --dry-run
+```
+
+To move an existing library offline with the portable recovery format:
+
+1. Stop every daemon, worker and CLI writer on every node. Use the database
+   or host access controls to keep other processes off both databases until
+   verification and cutover are complete. If you cannot exclude every writer,
+   keep using the source.
+2. Using the source configuration, run
+   `bookclerk db backup create --path ./cutover.tar.gz` and
+   `bookclerk db backup verify --from ./cutover.tar.gz`. Include
+   `--include-plugin-databases` when the installation has plugin databases.
+3. Prepare `./destination.toml` with the destination adapter and its connection
+   settings. Confirm that it points to an empty database distinct from the
+   source. If the archive includes plugin databases, check the location that
+   the destination configuration resolves for each plugin binding. If both
+   sides use SQLite, use separate files directories for `plugin-databases/`.
+   If both use PostgreSQL, use separate clusters because binding database
+   names are derived from the plugin and binding IDs. Every destination
+   must be separate from every source database. Restore replaces the library and
+   each included plugin database at their resolved destination locations.
+   The destination adapter must support atomic unit restore.
 
    ```sh
-   bookclerk config database migrate --from sqlite --to postgres --dry-run
+   bookclerk --config ./destination.toml db restore --from ./cutover.tar.gz
    ```
 
-2. Copy the library rows and update `config.toml`:
+4. Verify the destination library identity, configuration revisions, jobs
+   and data against the stopped source. Keep the source and the archive
+   available. If verification fails, discard the candidate and resume the
+   source using the original config.
+5. Configure every node to use the verified destination before starting any
+   writer. Keep stale nodes disconnected from the source.
 
-   ```sh
-   bookclerk config database migrate --from sqlite --to postgres --apply
-   ```
-
-The copy moves the whole library, not only the catalog. The destination
-opens as the same library, at the same configuration revisions:
-
-- the library identity, every configuration document (`core.output`,
-  `core.events`, `core.cache`, the patron scope default, sign-in policy
-  and plugin settings) with its revision, audit and change rows;
-- plugin versions, stored plugin archives, instances, default instances,
-  deployments and placements;
-- nodes and their credentials, enrollment links, links to other libraries
-  and the books they share;
-- each person's playback progress, listening sessions and bookmarks;
-- queued jobs and events, and the receipts that make retried operations
-  safe.
-
-Nothing is seeded again from `config.toml`. If a host already opened the
-new backend (a reload after editing `[database].plugin` does), the
-identity, node row and configuration documents it wrote there are
-replaced by the source's. Any other row in the destination makes the copy
-refuse unless you pass `--force`.
-
-The copy leaves behind only
-what Bookclerk rebuilds or rewrites on its own: Discover shelves and
-caches, the library page index, in-progress storage scans, maintenance
-leases, node heartbeats, live subscriber registrations and observed
-deployment state.
-
-The copy writes every row in one transaction, so the destination must
-accept one. The first-party SQLite and PostgreSQL adapters do; the D1
-adapter does not, so D1 cannot be a migration destination yet. A
-destination that refuses is checked before anything is written and is
-left untouched.
-
-> [!NOTE]
-> Plugin database bindings are not copied. Each one is a separate
-> database that belongs to the old adapter; the new adapter provisions an
-> empty one when the plugin next runs. Before you switch, list the old
-> ones with `bookclerk plugins db list` and drop any you no longer need
-> with `bookclerk plugins db drop <plugin> [binding]` (leave out `binding`
-> to drop every binding of that plugin).
-
-Daemon operators can instead `POST /api/database/migrate` with JSON
-`{ "from": "sqlite", "to": "postgres", "dry_run": false, "apply": true }`.
-When `apply` is true, the daemon writes `[database].plugin` and **reopens
-the library connection without restarting**.
-
-A config reload (`POST /api/config/reload` or SIGHUP) also switches
-backends live when `[database].plugin` changes.
+See [Recovery points](backups.md#recovery-points) for backup and restore
+commands and adapter limitations.
 
 ## Plugin databases
 

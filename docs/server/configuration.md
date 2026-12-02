@@ -181,11 +181,12 @@ Running processes re-read the document at startup and whenever a
 (`node.<node_id>`). Every committed write sends one to each registered
 node, and a pass every 60 seconds catches a missed one.
 
-- A reload reads the document before it replaces the library connection
-  or operator auth. If the read fails, the previous runtime stays.
-- Plugins bound to an instance keep running across a reload. If the
-  database connection itself changed, every plugin is retired, and the
-  reconciler brings this host's present deployments back.
+- A reload reads the document from the active library before publishing
+  operator auth. If the read fails, the previous runtime stays. Plugins
+  bound to an instance keep running across a reload.
+- Reload refuses a change that would replace the active database connection.
+  Stop every writer before copying the library, verify the destination, and
+  restart the nodes using the [offline cutover procedure](database.md#switch-backends).
 - An older snapshot never replaces a newer revision of the same library.
 - Retention and the in-flight cap apply on the next dispatcher tick. The
   number of local delivery tasks is fixed at process start.

@@ -61,7 +61,8 @@ mod wishlist_merge;
 pub use atomic_ops::{atomic_status, DbAtomicParams, DbAtomicResult};
 pub use atomic_txn::{AtomicTxnBackend, TypedAtomicExec};
 pub use backend_migrate::{
-    migrate_library_backend, BackendMigrateOptions, BackendMigrateSummary, LEFT_BEHIND_TABLES,
+    migrate_library_backend, preview_backend_migration, BackendMigrateOptions,
+    BackendMigrateSummary, LEFT_BEHIND_TABLES, MIGRATION_REQUIRES_EXCLUSIVITY,
 };
 pub use backup::encode::{CanonicalObject, CHUNK_TARGET_UNCOMPRESSED_BYTES};
 pub use backup::repository::BackupRepository;

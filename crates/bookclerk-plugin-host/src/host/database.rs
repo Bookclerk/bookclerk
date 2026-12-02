@@ -151,6 +151,23 @@ impl ProxyCatalog {
     }
 }
 
+/// Resolves an unpinned credential source exactly once for this connection.
+///
+/// # Errors
+///
+/// Returns an error, without the URL, when the configured credential source
+/// cannot be read.
+fn postgres_target(config: &Config) -> PluginResult<bookclerk_config::ConnectedPostgresUrl> {
+    if let Some(url) = &config.connected_postgres_url {
+        return Ok(url.clone());
+    }
+    let url = resolve_postgres_url(config).map_err(|_| {
+        PluginError::message("the configured PostgreSQL connection could not be read")
+    })?;
+    bookclerk_config::register_secret(url.as_str());
+    Ok(bookclerk_config::ConnectedPostgresUrl::new(url))
+}
+
 /// External database backend spawned for `[database].plugin`.
 #[derive(Clone)]
 pub struct ExternalDatabase {
@@ -163,6 +180,8 @@ pub struct ExternalDatabase {
     /// Verified first-party adapter kind, if this guest is a host-controlled
     /// sqlite / postgres / d1 artifact. Alias text never sets this.
     first_party_kind: Option<DatabasePluginKind>,
+    /// The URL used by this PostgreSQL session and all of its database bindings.
+    postgres_url: Option<Arc<std::sync::OnceLock<bookclerk_config::ConnectedPostgresUrl>>>,
     /// Guest HOME / data directory passed in the factory context.
     plugin_data_dir: std::path::PathBuf,
     /// Granted `[database.<id>]` settings delivered to third-party adapters
@@ -195,6 +214,23 @@ impl ExternalDatabase {
         config: &Config,
         services: SessionServices,
     ) -> PluginResult<Self> {
+        Self::spawn_adapter(plugin, config, services, false).await
+    }
+
+    /// Spawns a database guest; with `preview`, a first-party SQLite guest gets
+    /// the source path as a separate read-only preview path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the guest's `api_version` is unsupported, its
+    /// grant or data directory cannot be prepared, or the guest cannot start
+    /// or negotiate.
+    async fn spawn_adapter(
+        plugin: &DiscoveredPlugin,
+        config: &Config,
+        services: SessionServices,
+        preview: bool,
+    ) -> PluginResult<Self> {
         if plugin.manifest.api_version != PRODUCT_API_VERSION {
             return Err(PluginError::message(format!(
                 "plugin `{}` api_version {} is not supported",
@@ -205,6 +241,19 @@ impl ExternalDatabase {
         // from `[database]` in `config.toml`, never from an instance document
         // (the process cannot read a document from the database it is about
         // to open). First-party connect params stay in `connect_bindings`.
+        let first_party_kind = crate::first_party_database_kind(plugin);
+        let mut runtime_config = std::borrow::Cow::Borrowed(config);
+        let postgres_url = (first_party_kind == Some(DatabasePluginKind::Postgres)).then(|| {
+            let pin = std::sync::OnceLock::new();
+            // A describe-only session can be staged without a credential. Its
+            // first real open must resolve and pin one before touching a target.
+            if let Ok(url) = postgres_target(config) {
+                runtime_config.to_mut().connected_postgres_url = Some(url.clone());
+                pin.get_or_init(|| url);
+            }
+            Arc::new(pin)
+        });
+        let config = runtime_config.as_ref();
         let table = crate::settings_table(config, plugin);
         let transitional = toml_to_json(&toml::Value::Table(table));
         let grant = crate::spawn_grant(&config.paths().files_dir, plugin)?;
@@ -217,7 +266,11 @@ impl ExternalDatabase {
                 // (and the nested native jail) where `library.db` lives.
                 let path = config.database.sqlite_path(&config.paths().files_dir);
                 vec![(
-                    "BOOKCLERK_SQLITE_PATH",
+                    if preview {
+                        bookclerk_plugin_abi::SQLITE_PREVIEW_PATH_ENV
+                    } else {
+                        "BOOKCLERK_SQLITE_PATH"
+                    },
                     std::ffi::OsString::from(path.as_os_str()),
                 )]
             }
@@ -238,11 +291,66 @@ impl ExternalDatabase {
             session,
             plugin_id: plugin.manifest.id.clone(),
             adapter_plugin_key: plugin.plugin_key().canonical().to_string(),
-            first_party_kind: crate::first_party_database_kind(plugin),
+            first_party_kind,
+            postgres_url,
             plugin_data_dir,
             settings_json: config_json,
             files_dir: config.paths().files_dir.clone(),
         })
+    }
+
+    /// Carries the same effective connection into a daemon config used by
+    /// runtime reopen, job binding, backup, drop and branch enrollment paths.
+    pub fn bind_runtime_config(&self, config: &mut Config) {
+        config.connected_postgres_url = self
+            .postgres_url
+            .as_ref()
+            .and_then(|pin| pin.get())
+            .cloned();
+    }
+
+    /// Compares a candidate's current credential source with the connection
+    /// already open. Read failure refuses the reload without publishing an error
+    /// containing the URL. Accepted runtime configs inherit the existing pin.
+    pub fn accepts_runtime_config(&self, candidate: &mut Config) -> bool {
+        candidate.connected_postgres_url = None;
+        if let Some(pin) = &self.postgres_url {
+            let Some(active) = pin.get() else {
+                return false;
+            };
+            if !resolve_postgres_url(candidate).is_ok_and(|url| url.as_str() == active.as_str()) {
+                return false;
+            }
+        }
+        self.bind_runtime_config(candidate);
+        true
+    }
+
+    /// A caller may supply a newly loaded config to reopen this adapter. Its
+    /// original connection also governs opens that take place before a reload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a PostgreSQL session has no pinned URL yet and
+    /// its credential source cannot be read.
+    fn connection_config<'a>(
+        &self,
+        config: &'a Config,
+    ) -> PluginResult<std::borrow::Cow<'a, Config>> {
+        let mut config = std::borrow::Cow::Borrowed(config);
+        if let Some(pin) = &self.postgres_url {
+            let active = match pin.get() {
+                Some(active) => active,
+                None => {
+                    let url = postgres_target(&config)?;
+                    pin.get_or_init(|| url)
+                }
+            };
+            if config.connected_postgres_url.as_ref() != Some(active) {
+                config.to_mut().connected_postgres_url = Some(active.clone());
+            }
+        }
+        Ok(config)
     }
 
     /// Open the library connection through the guest (`database.openSession`).
@@ -269,12 +377,28 @@ impl ExternalDatabase {
         config: &Config,
     ) -> Result<(DatabaseConnection, DbCapabilities), DbErr> {
         let ctx = connect_bindings(
-            config,
+            self.connection_config(config)
+                .map_err(|err| DbErr::Custom(err.to_string()))?
+                .as_ref(),
             self.first_party_kind,
             &self.plugin_data_dir,
             &self.session,
             &self.settings_json,
         )?;
+        self.connect_library_session(ctx).await
+    }
+
+    /// Opens and negotiates a library connection with the supplied host bindings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the guest refuses the open, reports capabilities
+    /// below the host minimums or without schema migrations, or fails the
+    /// bootstrap call with anything other than `unsupported`.
+    async fn connect_library_session(
+        &self,
+        ctx: bookclerk_plugin_sdk::BindingValues,
+    ) -> Result<(DatabaseConnection, DbCapabilities), DbErr> {
         self.session.db_open(ctx).await.map_err(map_rpc_err)?;
 
         let caps = self.session.db_capabilities().await.map_err(map_rpc_err)?;
@@ -1515,7 +1639,7 @@ impl ExternalDatabase {
             },
             Some(DatabasePluginKind::Postgres) => DbConnectParams::Postgres {
                 plugin_data_dir: data_dir,
-                url: resolve_postgres_url(config)
+                url: resolve_postgres_url(self.connection_config(config)?.as_ref())
                     .map_err(|err| PluginError::message(err.to_string()))?
                     .to_string(),
                 binding: Some(binding.to_string()),
@@ -1577,7 +1701,11 @@ impl ExternalDatabase {
             .collect();
         let plugin = resolve_drop_adapter(&adapters, adapter_plugin_key)?;
         let ext = Self::spawn(plugin, config).await?;
-        let values = database_connect_bindings(config, plugin, &ext.session)?;
+        let values = database_connect_bindings(
+            ext.connection_config(config)?.as_ref(),
+            plugin,
+            &ext.session,
+        )?;
         ext.session.db_drop_unit(values, unit_ref).await
     }
 
@@ -1624,7 +1752,10 @@ pub async fn open_library_store_for_plugin(
     open_library_store(&cfg, &registry).await
 }
 
-/// Copy library data from one database plugin backend to another.
+/// Preview the source row counts without initializing a destination.
+///
+/// A write requires a writer fence on both backends that survives through
+/// verification and cutover. No current adapter advertises that guarantee.
 ///
 /// # Errors
 ///
@@ -1640,9 +1771,51 @@ pub async fn migrate_database_plugin(
             "source and destination database plugins are both `{from_plugin}`"
         )));
     }
-    let source = open_library_store_for_plugin(config, from_plugin).await?;
-    let dest = open_library_store_for_plugin(config, to_plugin).await?;
-    bookclerk_library::migrate_library_backend(&source, &dest, opts).await
+    if !opts.dry_run {
+        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
+            bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY
+        )));
+    }
+    crate::install_bundled_platform_plugins(&config.paths().files_dir).await;
+    let discovered = crate::discover_plugins(config)
+        .map_err(|err| bookclerk_library::LibraryError::Other(anyhow::anyhow!(err.to_string())))?;
+    let adapters = discovered
+        .into_iter()
+        .filter(|plugin| {
+            plugin
+                .manifest
+                .has_entrypoint(crate::Entrypoint::DatabaseAdapter)
+        })
+        .collect::<Vec<_>>();
+    let resolve = |spec: &str| {
+        crate::resolve_plugin_ref(&adapters, spec)
+            .map_err(|err| bookclerk_library::LibraryError::Other(anyhow::anyhow!(err.to_string())))
+    };
+    let plugin = resolve(from_plugin)?;
+    if plugin.plugin_key() == resolve(to_plugin)?.plugin_key() {
+        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
+            "source and destination resolve to the same database adapter"
+        )));
+    }
+    let mut cfg = config.clone();
+    cfg.database.plugin = from_plugin.trim().to_owned();
+    let source = ExternalDatabase::spawn_adapter(plugin, &cfg, SessionServices::default(), true)
+        .await
+        .map_err(|err| {
+            bookclerk_library::LibraryError::Other(anyhow::anyhow!(
+                "failed to start database plugin `{from_plugin}`: {err}"
+            ))
+        })?;
+    let (db, _) = if source.first_party_kind() == Some(DatabasePluginKind::Sqlite) {
+        // Even an older guest that only knows the writable protocol gets no
+        // library path it could open with CREATE.
+        source
+            .connect_library_session(bookclerk_plugin_sdk::BindingValues::default())
+            .await?
+    } else {
+        source.connect_without_migrate(&cfg).await?
+    };
+    bookclerk_library::preview_backend_migration(&db).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -3062,6 +3235,127 @@ fn toml_to_json(value: &toml::Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    /// A file rotation cannot redirect a binding, a reopened pool, or a
+    /// newly spawned guest from the running daemon's target.
+    /// A PostgreSQL guest can be described before its credential is installed.
+    /// Its first binding resolves the target. A hot reload then compares new
+    /// file bytes with that target even for a candidate cloned from live state.
+    #[tokio::test]
+    async fn a_described_postgres_guest_pins_its_first_available_binding_target() {
+        use super::super::rpc_proxy_like::{
+            approve_guest, guest_config, missing_guest, stage_first_party_guest,
+        };
+
+        let _live = crate::authority::test_live_lock();
+        let Some(staged) = stage_first_party_guest("postgres") else {
+            missing_guest("bookclerk-plugin-database-postgres");
+            return;
+        };
+        let mut cfg = guest_config(&staged, "postgres", None);
+        let file = cfg.paths().files_dir.join("database.url");
+        cfg.database.postgres.url_file = Some(file.clone());
+        approve_guest(&cfg, &staged.plugin);
+        let active = ExternalDatabase::spawn(&staged.plugin, &cfg).await.unwrap();
+        assert!(!active.accepts_runtime_config(&mut cfg.clone()));
+        let binding = || {
+            active.binding_open_values(
+                &cfg,
+                active.first_party_kind(),
+                "example",
+                "cache",
+                "example_cache",
+                false,
+            )
+        };
+        assert_eq!(
+            binding().unwrap_err().to_string(),
+            "the configured PostgreSQL connection could not be read"
+        );
+
+        let original = "postgres://one:first-secret@127.0.0.1:1/library";
+        let replacement = "postgres://two:second-secret@127.0.0.1:2/library";
+        std::fs::write(&file, format!(" {original}\n")).unwrap();
+        let binding_url = || {
+            let values = binding().unwrap();
+            let DbConnectParams::Postgres { url, .. } =
+                bookclerk_plugin_abi::connect_params_from_bindings(&values).unwrap()
+            else {
+                panic!("expected PostgreSQL binding");
+            };
+            url
+        };
+        assert!(binding_url() == original);
+        let mut live = cfg.clone();
+        assert!(active.accepts_runtime_config(&mut live));
+        assert!(live.connected_postgres_url.is_some());
+
+        std::fs::write(&file, replacement).unwrap();
+        assert!(!active.accepts_runtime_config(&mut live.clone()));
+        assert!(binding_url() == original);
+        std::fs::remove_file(&file).unwrap();
+        assert!(!active.accepts_runtime_config(&mut live.clone()));
+        assert!(binding_url() == original);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and bookclerk-plugin-database-postgres"]
+    async fn url_file_rotation_keeps_library_and_bindings_on_the_open_target_through_postgres_guest(
+    ) {
+        use super::super::rpc_proxy_like::{
+            approve_guest, create_disposable_postgres_url, guest_config,
+            postgres_plugin_tests_enabled, stage_first_party_guest,
+        };
+        if !postgres_plugin_tests_enabled() {
+            return;
+        }
+        let _live = crate::authority::test_live_lock();
+        let staged = stage_first_party_guest("postgres").expect("build the postgres guest");
+        let original = create_disposable_postgres_url().await;
+        let mut cfg = guest_config(&staged, "postgres", None);
+        let file = cfg.paths().files_dir.join("postgres-url");
+        std::fs::write(&file, &original).unwrap();
+        cfg.database.postgres.url_file = Some(file.clone());
+        approve_guest(&cfg, &staged.plugin);
+        let active = ExternalDatabase::spawn(&staged.plugin, &cfg).await.unwrap();
+        active
+            .connect_without_migrate(&cfg)
+            .await
+            .expect("first library open");
+        let mut runtime = cfg.clone();
+        active.bind_runtime_config(&mut runtime);
+        let replacement = "postgres://replacement:never-log-this@127.0.0.1:1/other";
+        std::fs::write(&file, replacement).unwrap();
+        assert!(!active.accepts_runtime_config(&mut cfg.clone()));
+        let unit = format!("pin_{}", uuid::Uuid::new_v4().simple());
+        active
+            .open_binding_seaorm(&cfg, "example", "cache", &unit, true)
+            .await
+            .expect("provision a binding on the original server");
+        // The same path is no longer readable. A new library session and a
+        // newly spawned guest from the live config must still open the old DB.
+        std::fs::remove_file(&file).unwrap();
+        assert!(!active.accepts_runtime_config(&mut cfg.clone()));
+        active
+            .connect_without_migrate(&cfg)
+            .await
+            .expect("reopen original library");
+        let reopened = ExternalDatabase::spawn(&staged.plugin, &runtime)
+            .await
+            .unwrap();
+        reopened
+            .connect_without_migrate(&runtime)
+            .await
+            .expect("open restarted guest");
+        assert!(resolve_postgres_url(&runtime).unwrap().as_str() == original);
+        for rendered in [toml::to_string(&runtime).unwrap(), format!("{runtime:?}")] {
+            assert!(!rendered.contains(&original) && !rendered.contains(replacement));
+        }
+        std::fs::write(&file, format!(" {original}\n")).unwrap();
+        assert!(active.accepts_runtime_config(&mut cfg));
+        assert!(cfg.connected_postgres_url.is_some());
+    }
+
     use super::*;
     use bookclerk_config::Paths;
     use bookclerk_plugin_sdk::DbCapabilities;
@@ -3071,6 +3365,143 @@ mod tests {
             paths: Some(Paths::from_files_dir(files.to_path_buf())),
             ..Config::default()
         }
+    }
+
+    /// An installed adapter with no runnable guest. A preview can resolve
+    /// it as a destination, but opening it would fail.
+    fn install_preview_fixture(config: &Config, alias: &str, entrypoint: &str) {
+        let root = config.paths().files_dir.join("plugins").join(alias);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("guest"), b"unrunnable fixture").unwrap();
+        let manifest = format!(
+            r#"
+api_version = 3
+id = "{alias}"
+runtime = "native"
+command = "./guest"
+entrypoints = ["{entrypoint}"]
+
+[capabilities.network]
+mode = "deny"
+"#
+        );
+        std::fs::write(root.join("plugin.toml"), manifest).unwrap();
+    }
+
+    #[tokio::test]
+    async fn migration_refuses_unfenced_writes_and_validates_preview_identities() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_at(dir.path());
+        let copy = bookclerk_library::BackendMigrateOptions {
+            dry_run: false,
+            force: true,
+        };
+        let err = migrate_database_plugin(&config, "preview_source", "preview_target", &copy)
+            .await
+            .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains(bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY));
+        assert!(!dir.path().join("plugins").exists());
+
+        install_preview_fixture(&config, "preview_source", "databaseAdapter");
+        install_preview_fixture(&config, "preview_target", "databaseAdapter");
+        install_preview_fixture(&config, "preview_not_an_adapter", "cli");
+        let discovered = crate::discover_plugins(&config).unwrap();
+        let source = crate::resolve_plugin_ref(&discovered, "preview_source").unwrap();
+        let preview = bookclerk_library::BackendMigrateOptions {
+            dry_run: true,
+            force: false,
+        };
+        let err = migrate_database_plugin(
+            &config,
+            "preview_source",
+            source.plugin_key().canonical(),
+            &preview,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("same database adapter"), "{err}");
+        for target in ["preview_not_an_adapter", "preview_absent"] {
+            let err = migrate_database_plugin(&config, "preview_source", target, &preview)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(target), "{err}");
+            assert!(!err.to_string().contains("failed to start"), "{err}");
+        }
+        let err = migrate_database_plugin(&config, "preview_source", "preview_target", &preview)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("failed to start database plugin `preview_source`"),
+            "{err}"
+        );
+        assert!(!config.paths().library_db.exists());
+    }
+
+    #[tokio::test]
+    async fn migration_preview_counts_the_sqlite_source_without_opening_the_destination() {
+        use crate::host::rpc_proxy_like::{
+            approve_guest, guest_config, missing_guest, stage_first_party_guest,
+        };
+        use sea_orm::ConnectionTrait;
+
+        let _live = crate::authority::test_live_lock();
+        let Some(staged) = stage_first_party_guest("sqlite") else {
+            missing_guest("bookclerk-plugin-database-sqlite");
+            return;
+        };
+        let mut config = guest_config(&staged, "preview_target", None);
+        approve_guest(&config, &staged.plugin);
+        install_preview_fixture(&config, "preview_target", "databaseAdapter");
+        std::fs::rename(
+            &staged.plugin.root,
+            config.paths().files_dir.join("plugins/sqlite"),
+        )
+        .unwrap();
+        // The normal host jail pre-creates the library DB and its sidecars.
+        // A preview of a mistyped path must refuse before preparing any of them.
+        let missing_parent = config.paths().files_dir.join("missing-parent");
+        config.database.sqlite.path = Some(missing_parent.join("source.db"));
+        let opts = bookclerk_library::BackendMigrateOptions {
+            dry_run: true,
+            force: false,
+        };
+        let err = migrate_database_plugin(&config, "sqlite", "preview_target", &opts)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("needs an existing source file"),
+            "{err}"
+        );
+        assert!(!missing_parent.exists());
+        assert!(!config.paths().library_db.exists());
+        config.database.sqlite.path = None;
+        let db = bookclerk_plugin_database_sqlite::open(&config.paths().library_db)
+            .await
+            .unwrap();
+        bookclerk_library::apply_host_schema(&db).await.unwrap();
+        db.execute_raw(sea_orm::Statement::from_string(
+            DbBackend::Sqlite,
+            "INSERT INTO accounts (plugin_key, account_id, marketplace, source, created_at, updated_at) \
+             VALUES ('audible', 'preview', 'us', 'audible', 't', 't')",
+        ))
+        .await
+        .unwrap();
+        drop(db);
+
+        let summary = migrate_database_plugin(
+            &config,
+            staged.plugin.plugin_key().canonical(),
+            "preview_target",
+            &opts,
+        )
+        .await
+        .unwrap();
+        assert!(summary.dry_run);
+        assert_eq!(summary.tables["accounts"], 1);
+        assert_eq!(config.database.plugin, "preview_target");
     }
 
     #[test]

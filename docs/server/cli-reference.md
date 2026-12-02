@@ -1410,14 +1410,14 @@ bookclerk config database [OPTIONS] <COMMAND>
 
 Commands:
 
-- [`bookclerk config database migrate`](#bookclerk-config-database-migrate): Copy library data from one `[database].plugin` backend to another
+- [`bookclerk config database migrate`](#bookclerk-config-database-migrate): Preview the rows in a backend migration with `--dry-run`
 - [`bookclerk config database setup`](#bookclerk-config-database-setup): Guided setup for a hosted database: reads a Cloudflare API token from stdin (never argv), finds or creates the D1 database, mints a token limited to D1, seals it with the library's key in the master key's store (the file, the OS keychain or systemd-creds), and writes `[database.d1]` to config.toml
 
 #### `bookclerk config database migrate`
 
-Copy library data from one `[database].plugin` backend to another.
+Preview the rows in a backend migration with `--dry-run`.
 
-Does not change `config.toml` unless `--apply` is passed after a successful copy.
+Copy and cutover require an adapter that can exclude every writer.
 
 ```text
 bookclerk config database migrate [OPTIONS] --to <TO>
@@ -1428,14 +1428,14 @@ Options:
 - `--from <FROM>`: Source plugin id (`sqlite`, `d1`, `postgres`). Default: current `[database].plugin`
 - `--to <TO>`: Destination plugin id (required)
 - `--dry-run`: Report row counts only; do not write to the destination
-- `--force`: Allow copying into a destination that already has library rows
-- `--apply`: After a successful migrate, set `[database].plugin` to `--to` and write config.toml
+- `--force`: Request a copy into an occupied destination. Requires exclusive access
+- `--apply`: Request a backend switch after copying. Requires exclusive access and has no effect in a dry-run
 
 #### `bookclerk config database setup`
 
 Guided setup for a hosted database: reads a Cloudflare API token from stdin (never argv), finds or creates the D1 database, mints a token limited to D1, seals it with the library's key in the master key's store (the file, the OS keychain or systemd-creds), and writes `[database.d1]` to config.toml.
 
-The pasted token is not stored. `[database].plugin` is not changed: move the library with `config database migrate --to d1 --apply`.
+The pasted token is not stored. `[database].plugin` is not changed: new installations can select D1 before starting the daemon.
 
 ```text
 bookclerk config database setup [OPTIONS] <BACKEND>

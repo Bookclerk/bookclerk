@@ -381,34 +381,65 @@ struct InstanceDefaultRow {
     plugin_instance_id: String,
 }
 
-/// Copy the whole library from `source` into `dest`.
-///
-/// The destination should be empty unless [`BackendMigrateOptions::force`] is set.
-/// Plugin artifacts are written first through the destination's own chunked
-/// writer (they are content-addressed, so a second run rewrites nothing);
-/// every other row is then copied in a single transaction on the
-/// destination.
-///
-/// # Arguments
-///
-/// * `source` - Existing library backend to read from.
-/// * `dest` - Target backend to write into (must already be migrated).
-/// * `opts` - Dry-run / force behavior.
-///
-/// # Returns
-///
-/// Per-table row counts copied (or that would be copied when `dry_run`).
+/// Explains why a data-copy request cannot safely start on today's adapters.
+pub const MIGRATION_REQUIRES_EXCLUSIVITY: &str =
+    "database migration requires exclusive access to every writer through copy, verification and cutover; the configured adapters cannot establish that guarantee";
+
+/// Counts the rows a backend copy would read, without opening the destination.
 ///
 /// # Errors
 ///
-/// Returns [`LibraryError`] when the destination is non-empty without `force`,
-/// or when any read/write fails.
+/// Returns a database error if a source table cannot be counted.
+pub async fn preview_backend_migration(
+    source: &DatabaseConnection,
+) -> Result<BackendMigrateSummary> {
+    Ok(BackendMigrateSummary {
+        dry_run: true,
+        tables: dry_run_counts(source).await?,
+    })
+}
+
+/// Preview a copy between the supplied stores.
+///
+/// # Errors
+///
+/// Returns an error for a write request because opening two stores does not
+/// exclude other writers. A preview can fail while counting the source.
 pub async fn migrate_library_backend(
     source: &LibraryStore,
     dest: &LibraryStore,
     opts: &BackendMigrateOptions,
 ) -> Result<BackendMigrateSummary> {
-    if !opts.force && !opts.dry_run {
+    migrate_with_access(source, dest, opts, WriterAccess::Unfenced).await
+}
+
+/// Writer exclusion held by the caller through the migration and cutover.
+#[derive(PartialEq)]
+enum WriterAccess {
+    /// A pair of open library handles cannot fence other nodes.
+    Unfenced,
+    /// Isolated test databases are never served by another process.
+    #[cfg(test)]
+    IsolatedFixture,
+}
+
+/// Copies artifacts then commits the remaining rows in a destination transaction
+/// once the caller can exclude other writers. A preview only reads the source.
+async fn migrate_with_access(
+    source: &LibraryStore,
+    dest: &LibraryStore,
+    opts: &BackendMigrateOptions,
+    access: WriterAccess,
+) -> Result<BackendMigrateSummary> {
+    if opts.dry_run {
+        return preview_backend_migration(source.db()).await;
+    }
+    if access == WriterAccess::Unfenced {
+        return Err(LibraryError::Other(anyhow::anyhow!(
+            MIGRATION_REQUIRES_EXCLUSIVITY
+        )));
+    }
+    if !opts.force {
         let existing = dest_row_count(dest.db()).await?;
         if existing > 0 {
             return Err(LibraryError::Other(anyhow::anyhow!(
@@ -422,11 +453,6 @@ pub async fn migrate_library_backend(
         dry_run: opts.dry_run,
         ..Default::default()
     };
-
-    if opts.dry_run {
-        summary.tables = dry_run_counts(source.db()).await?;
-        return Ok(summary);
-    }
 
     // An operator tool, run once, that needs every row in one transaction:
     // the first-party sqlite and Postgres adapters accept the host-private
@@ -707,6 +733,29 @@ mod tests {
         )
     }
 
+    /// Runs the row-copy tests with two isolated fixture stores.
+    async fn migrate_fixture(
+        source: &LibraryStore,
+        dest: &LibraryStore,
+        opts: &BackendMigrateOptions,
+    ) -> Result<BackendMigrateSummary> {
+        migrate_with_access(source, dest, opts, WriterAccess::IsolatedFixture).await
+    }
+
+    #[tokio::test]
+    async fn unfenced_library_handles_refuse_writes_even_with_force() {
+        let source = memory_store().await;
+        let dest = memory_store().await;
+        let opts = BackendMigrateOptions {
+            dry_run: false,
+            force: true,
+        };
+        let err = migrate_library_backend(&source, &dest, &opts)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(MIGRATION_REQUIRES_EXCLUSIVITY));
+    }
+
     /// Copy options that write.
     fn apply() -> BackendMigrateOptions {
         BackendMigrateOptions {
@@ -765,9 +814,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let summary = migrate_library_backend(&source, &dest, &apply())
-            .await
-            .unwrap();
+        let summary = migrate_fixture(&source, &dest, &apply()).await.unwrap();
         assert_eq!(summary.tables["account_downloads"], 2);
         let copied = account_downloads::Entity::find()
             .all(dest.db())
@@ -799,9 +846,7 @@ mod tests {
         episode.parent_work_id = Set(Some("w_show".into()));
         episode.update(source.db()).await.unwrap();
 
-        let summary = migrate_library_backend(&source, &dest, &apply())
-            .await
-            .unwrap();
+        let summary = migrate_fixture(&source, &dest, &apply()).await.unwrap();
         assert_eq!(summary.tables["works"], 2);
         let copied = works::Entity::find_by_id("w_episode")
             .one(dest.db())
@@ -810,7 +855,7 @@ mod tests {
             .unwrap();
         assert_eq!(copied.parent_work_id.as_deref(), Some("w_show"));
 
-        let dry = migrate_library_backend(
+        let dry = migrate_fixture(
             &source,
             &dest,
             &BackendMigrateOptions {
@@ -822,9 +867,7 @@ mod tests {
         .unwrap();
         assert!(dry.dry_run);
         assert_eq!(dry.tables["store_listings"], 0);
-        assert!(migrate_library_backend(&source, &dest, &apply())
-            .await
-            .is_err());
+        assert!(migrate_fixture(&source, &dest, &apply()).await.is_err());
     }
 
     /// Configuration documents keep their bodies and revisions, the library
@@ -923,9 +966,7 @@ mod tests {
         bootstrap_control_plane(&dest, files.path(), &scratch, None, &Config::default())
             .await
             .unwrap();
-        let summary = migrate_library_backend(&source, &dest, &apply())
-            .await
-            .unwrap();
+        let summary = migrate_fixture(&source, &dest, &apply()).await.unwrap();
         assert_eq!(summary.tables["plugin_artifacts"], 1);
         assert_eq!(summary.tables["plugin_instance_defaults"], 1);
         assert_eq!(summary.tables["library_identity"], 1);
@@ -990,9 +1031,7 @@ mod tests {
             for to in Profile::ALL {
                 let caps = to.capabilities();
                 let dest = memory_store().await.with_db_capabilities(caps.clone());
-                let summary = migrate_library_backend(&source, &dest, &apply())
-                    .await
-                    .unwrap();
+                let summary = migrate_fixture(&source, &dest, &apply()).await.unwrap();
                 assert_eq!(summary.tables["plugin_artifacts"], 1, "{from:?} -> {to:?}");
                 let header = plugin_artifacts::Entity::find_by_id(sha.clone())
                     .one(dest.db())
@@ -1011,7 +1050,7 @@ mod tests {
                 );
 
                 let gated = sqlite::memory(to).await;
-                let err = migrate_library_backend(&source, gated.store(), &apply())
+                let err = migrate_fixture(&source, gated.store(), &apply())
                     .await
                     .unwrap_err();
                 assert!(

@@ -69,9 +69,9 @@ pub enum ConfigCommand {
 #[derive(Debug, Subcommand)]
 /// Nested `config database` actions for copying rows between backend plugins.
 pub enum DatabaseCommand {
-    /// Copy library data from one `[database].plugin` backend to another.
+    /// Preview the rows in a backend migration with `--dry-run`.
     ///
-    /// Does not change `config.toml` unless `--apply` is passed after a successful copy.
+    /// Copy and cutover require an adapter that can exclude every writer.
     Migrate {
         /// Source plugin id (`sqlite`, `d1`, `postgres`). Default: current `[database].plugin`.
         #[arg(long)]
@@ -82,10 +82,10 @@ pub enum DatabaseCommand {
         /// Report row counts only; do not write to the destination.
         #[arg(long)]
         dry_run: bool,
-        /// Allow copying into a destination that already has library rows.
+        /// Request a copy into an occupied destination. Requires exclusive access.
         #[arg(long)]
         force: bool,
-        /// After a successful migrate, set `[database].plugin` to `--to` and write config.toml.
+        /// Request a backend switch after copying. Requires exclusive access and has no effect in a dry-run.
         #[arg(long)]
         apply: bool,
     },
@@ -96,7 +96,7 @@ pub enum DatabaseCommand {
     /// `[database.d1]` to config.toml.
     ///
     /// The pasted token is not stored. `[database].plugin` is not changed:
-    /// move the library with `config database migrate --to d1 --apply`.
+    /// new installations can select D1 before starting the daemon.
     Setup {
         /// The hosted database to set up.
         #[arg(value_enum)]
@@ -779,40 +779,10 @@ async fn run_database(
             )
             .await?;
 
-            let mut message = if dry_run {
-                format!(
-                    "dry-run: would copy {} row(s) from `{from_plugin}` to `{to_plugin}`",
-                    summary.total_rows()
-                )
-            } else {
-                format!(
-                    "copied {} row(s) from `{from_plugin}` to `{to_plugin}`",
-                    summary.total_rows()
-                )
-            };
-
-            if apply && !dry_run {
-                let plugins = bookclerk_plugin_host::discover_plugins(config)?;
-                let plugin = bookclerk_plugin_host::resolve_plugin_ref(&plugins, &to_plugin)
-                    .map_err(|err| anyhow::anyhow!("{err}"))?;
-                let mut cfg = config.clone();
-                bookclerk_plugin_host::stamp_occupancy_plugin_key(&mut cfg, plugin)
-                    .map_err(|err| anyhow::anyhow!("{err}"))?;
-                let path = cfg.paths().config_file.clone();
-                cfg.write_toml_file(&path)?;
-                message.push_str(&format!(
-                    "; updated [database].plugin and wrote {}",
-                    path.display()
-                ));
-                message.push_str(
-                    " — reload bookclerkd config (SIGHUP or POST /api/config/reload) to switch backends live",
-                );
-            } else if !dry_run {
-                message.push_str(
-                    "; [database].plugin unchanged — pass --apply to update config.toml, \
-                     then reload bookclerkd config or POST /api/database/migrate with apply",
-                );
-            }
+            let message = format!(
+                "dry-run: would copy {} row(s) from `{from_plugin}` to `{to_plugin}`",
+                summary.total_rows()
+            );
 
             let payload = serde_json::json!({
                 "from": from_plugin,

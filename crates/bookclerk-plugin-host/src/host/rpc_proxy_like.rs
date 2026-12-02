@@ -108,6 +108,16 @@ pub(super) fn stage_first_party_guest(id: &str) -> Option<StagedGuest> {
     let binary = find_plugin_binary(id)?;
     let install = TempDir::new().ok()?;
     copy_plugin_toml_and_assets(&src, install.path()).ok()?;
+    if cfg!(windows) {
+        // The manifest names the extensionless Unix binary. Point it at the
+        // `.exe` before the receipt is stamped so a test that rediscovers the
+        // install from disk resolves the same file the staged plugin uses.
+        let manifest_path = install.path().join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest_path).ok()?;
+        let unix = format!("\"./bookclerk-plugin-database-{id}\"");
+        let windows = format!("\"./{}\"", plugin_bin_name(id));
+        std::fs::write(&manifest_path, text.replace(&unix, &windows)).ok()?;
+    }
     let dest_bin = install.path().join(plugin_bin_name(id));
     std::fs::copy(&binary, &dest_bin).ok()?;
     #[cfg(unix)]

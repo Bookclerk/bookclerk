@@ -534,9 +534,9 @@ impl WorkVectors {
         self.held.lock().await.looked = None;
     }
 
-    /// Forgets the matrix, every query vector and the kept taste profiles: the
-    /// daemon reads another
-    /// library store now, whose vectors may carry the same stamp.
+    /// Clears the matrix, query vectors and taste profiles so tests can exercise
+    /// a fresh daemon cache against the same library.
+    #[cfg(test)]
     pub(crate) async fn reset(&self) {
         *self.held.lock().await = Held::default();
         self.radars.clear().await;
@@ -816,7 +816,6 @@ mod tests {
         let ids = |matrix: &WorkMatrix| matrix.ids.clone();
         assert_eq!(ids(&index.current(&old, &m).await.unwrap()), ["in-the-old"]);
         // The daemon swaps stores; no revalidation is due yet.
-        index.reset().await;
         assert_eq!(ids(&index.current(&new, &m).await.unwrap()), ["in-the-new"]);
         // A request that began before the swap still reads the old store,
         // and what it builds is not served to the new store's requests.

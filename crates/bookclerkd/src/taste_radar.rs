@@ -260,6 +260,7 @@ pub(crate) struct ProfileCache {
 
 impl ProfileCache {
     /// Forgets every subject's profile.
+    #[cfg(test)]
     pub(crate) async fn clear(&self) {
         self.kept.lock().await.clear();
     }

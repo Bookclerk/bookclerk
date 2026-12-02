@@ -578,13 +578,40 @@ pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr>
          PRAGMA schema_version;",
     )
     .map_err(rusqlite_db_err)?;
+    let db = proxy_connection(conn).await?;
+    tracing::debug!(path = %path.display(), plugin = "sqlite", "opened library database");
+    Ok(db)
+}
+
+/// Opens the existing migration source without creating a file, a parent
+/// directory, or changing the source's journal mode. SQLite refuses to open
+/// a path removed after the host planned the guest.
+///
+/// # Errors
+///
+/// Returns an error when the path fails validation, when SQLite cannot open
+/// it read-only (including a source removed after planning), or when
+/// [`proxy_connection`] fails.
+pub(crate) async fn open_preview(path: &Path) -> std::result::Result<DatabaseConnection, DbErr> {
+    let path = validated_db_path(path)?;
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(rusqlite_db_err)?;
+    proxy_connection(conn).await
+}
+
+/// Puts an opened SQLite connection behind the library's SeaORM proxy.
+///
+/// # Errors
+///
+/// Returns an error when the proxy cannot be set up on the connection or the
+/// first ping through it fails.
+async fn proxy_connection(conn: Connection) -> std::result::Result<DatabaseConnection, DbErr> {
     let db = Database::connect_proxy(
         DbBackend::Sqlite,
         Arc::new(Box::new(SqliteProxy::new(conn).map_err(rusqlite_db_err)?)),
     )
     .await?;
     db.ping().await?;
-    tracing::debug!(path = %path.display(), plugin = "sqlite", "opened library database");
     Ok(db)
 }
 
@@ -1199,6 +1226,38 @@ fn rusqlite_to_sea(v: rusqlite::types::Value, decl_type: Option<&str>, column: &
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::summarize_sql;
+
+    #[tokio::test]
+    async fn preview_refuses_writes_and_cannot_recreate_a_vanished_source() {
+        use sea_orm::ConnectionTrait;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("source.db");
+        let conn = rusqlite::Connection::open(&path).expect("create source");
+        conn.execute_batch("CREATE TABLE t (id INTEGER)")
+            .expect("seed source");
+        drop(conn);
+        let bytes = std::fs::read(&path).expect("read source");
+        let db = super::open_preview(&path).await.expect("open read-only");
+        let err = db
+            .execute_unprepared("INSERT INTO t VALUES (1)")
+            .await
+            .expect_err("preview must refuse writes");
+        assert!(err.to_string().contains("readonly"), "{err}");
+        drop(db);
+        assert_eq!(std::fs::read(&path).expect("read source"), bytes);
+
+        // Host planning saw this file. If it disappears before openSession,
+        // the guest's SQLite flags must refuse to recreate it.
+        std::fs::remove_file(&path).expect("remove source after planning");
+        assert!(super::open_preview(&path).await.is_err());
+        assert!(!path.exists());
+        let absent = dir.path().join("absent");
+        assert!(super::open_preview(&absent.join("source.db"))
+            .await
+            .is_err());
+        assert!(!absent.exists());
+    }
 
     #[test]
     fn summarize_sql_truncates_ascii() {

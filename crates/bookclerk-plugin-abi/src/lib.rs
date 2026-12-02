@@ -161,7 +161,10 @@ pub mod plugin_host_capnp {
 pub use backup_ops::{AdapterBackupOps, SharedAdapterBackupOps};
 pub use db::{binding_values_from_adapter_config, database_adapter_config_from_bindings};
 #[cfg(feature = "host")]
-pub use db::{binding_values_from_params, connect_params_from_bindings, DbConnectParams};
+pub use db::{
+    binding_values_from_params, connect_params_from_bindings, DbConnectParams,
+    SQLITE_PREVIEW_PATH_ENV,
+};
 #[cfg(feature = "host")]
 pub use db_execute::lowered_statement_preflight_len_proven;
 pub use db_execute::{

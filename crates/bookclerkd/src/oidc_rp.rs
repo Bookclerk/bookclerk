@@ -3353,7 +3353,7 @@ mod http_tests {
     }
 
     #[tokio::test]
-    async fn migrate_apply_and_oidc_put_keep_resolvable_secrets() {
+    async fn refused_cutover_and_oidc_put_keep_resolvable_secrets() {
         let (state, app, library, _dir, _dek) = persist_harness().await;
         let seed = serde_json::json!({
             "enabled": true,
@@ -3371,12 +3371,16 @@ mod http_tests {
         assert_eq!(status, StatusCode::OK, "{json:?}");
 
         let plugin = state.config.read().await.database.plugin.clone();
-        let apply_state = state.clone();
-        let apply_plugin = plugin.clone();
+        let migration = app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/database/migrate")
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .header(axum::http::header::AUTHORIZATION, "Bearer op-token-oidc")
+                .body(Body::from(r#"{"to":"postgres","apply":true,"force":true}"#))
+                .unwrap(),
+        );
         let oidc_app = app;
-        let apply_task = tokio::spawn(async move {
-            crate::api::apply_migrated_database_plugin(&apply_state, apply_plugin).await
-        });
         let oidc_task = tokio::spawn(async move {
             put_oidc_json(
                 oidc_app,
@@ -3395,20 +3399,16 @@ mod http_tests {
             )
             .await
         });
-        let apply_res = apply_task.await.expect("migrate apply");
+        assert_eq!(migration.await.unwrap().status(), StatusCode::CONFLICT);
         let (oidc_status, oidc_json) = oidc_task.await.expect("oidc put");
-        assert!(apply_res.is_ok(), "{apply_res:?}");
+
         assert_eq!(oidc_status, StatusCode::OK, "{oidc_json:?}");
 
         let live_plugin = state.config.read().await.database.plugin.clone();
         assert_eq!(live_plugin, plugin);
         let secret = oidc_live_secret_plaintext(&state, &library, "github").await;
         let put = ["put", "-", "secret"].concat();
-        let seed = ["seed", "-", "secret"].concat();
-        assert!(
-            secret.as_deref() == Some(put.as_str()) || secret.as_deref() == Some(seed.as_str()),
-            "live OIDC generation must still unseal"
-        );
+        assert_eq!(secret.as_deref(), Some(put.as_str()));
     }
 
     #[tokio::test]

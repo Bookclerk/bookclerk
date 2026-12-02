@@ -24,7 +24,7 @@ whenever you want a way back.
 | Migrate to a schema version | `bookclerk db migrate --to 1` |
 
 Schema backups live only on `bookclerk db`. `export native` makes a files
-archive, `config database migrate` switches backends, and `plugins db`
+archive, [Switch backends](database.md#switch-backends) covers offline cutover, and `plugins db`
 lists or drops plugin bindings.
 
 ### What the schema state means
