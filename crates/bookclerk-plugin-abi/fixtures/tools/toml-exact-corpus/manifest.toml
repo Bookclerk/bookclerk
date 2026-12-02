@@ -1,0 +1,19 @@
+api_version = 3
+id = "exact"
+runtime = "native"
+command = "./x"
+entrypoints = ["cli"]
+
+[[events.consumers]]
+type = "book_acquired"
+schema_versions = [1]
+
+[events.consumers.filter]
+since = 2026-01-01T00:00:00Z
+min = 2.5
+
+[[settings]]
+key = "when"
+label = "When"
+kind = "string"
+default = 1979-05-27

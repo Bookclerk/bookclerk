@@ -1416,6 +1416,27 @@ The tests live in `scripts/tests/`, and each corpus beside them.
     the body's own `tag_name` when it is 1–64 characters of
     `[A-Za-z0-9._-]`.
 
+### Plugin SDK manifest readers (TypeScript and Python)
+
+Both SDKs' author tools (`check`, `fmt`, `package`, `types`, `smoke`) read
+`plugin.toml` through an exact reader that lexes the text itself before the
+TOML parser sees it, to keep 64-bit integers and nanosecond date-times as
+the host does and to refuse a float where the host reads an integer.
+
+- Readers: `packages/plugin-sdk/src/tools/toml-exact.ts` and
+  `packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_toml_exact.py`.
+- Tests and corpus: the fuzz block of
+  `packages/plugin-sdk/scripts/test-tools.mjs`,
+  `packages/plugin-sdk-python/tests/test_toml_exact_fuzz.py`, and the shared
+  `crates/bookclerk-plugin-abi/fixtures/tools/toml-exact-corpus/`. Each
+  replays the corpus, then reads seeded mutations of it and of generated
+  documents.
+- Oracle: the language's plain TOML parser (`smol-toml`, `tomllib`) on the
+  same text. A document it refuses is refused. A document it accepts reads
+  to the same shape and values, and each date-time's canonical text parses
+  back to the oracle's value; the only other outcome allowed is the float
+  refusal, and only when the oracle's parse holds a float.
+
 ### Docs publishing (Python)
 
 - **Previous dates reader** (`previous_dates` in

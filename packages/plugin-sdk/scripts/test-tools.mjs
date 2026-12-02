@@ -1182,4 +1182,191 @@ console.log("ok materialize rejects disk-only python even with both flags");
   }
   console.log("ok exact manifest reads keep integers, floats and nanoseconds as the host does");
 }
+// Seeded mutation fuzzing of the exact reader against smol-toml reading the
+// same text (the shared corpus is replayed by the Python SDK too). Every
+// accepted document reads to the same shape and values, with each canonical
+// date-time parsing back to the oracle's value; a refused one is refused only
+// for a float the oracle also sees; a document the oracle refuses is refused.
+{
+  const { readManifestText, TomlDatetime } = await import("../dist/tools/toml-exact.js");
+  const { parse, TomlDate } = await import("smol-toml");
+  const corpusDir = path.join(root, "crates/bookclerk-plugin-abi/fixtures/tools/toml-exact-corpus");
+  const seeds = fs
+    .readdirSync(corpusDir)
+    .filter((name) => name.endsWith(".toml"))
+    .sort()
+    .map((name) => fs.readFileSync(path.join(corpusDir, name), "utf8"));
+  if (seeds.length === 0) {
+    console.error("FAIL toml-exact corpus is empty");
+    process.exit(1);
+  }
+  let state = 0x7011;
+  const rand = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+  const alphabet = [
+    ...`"'#=[]{},.:-+ \n\tTZz0123456789e_`,
+    "1979-05-27",
+    "07:32:00",
+    "T07:32:00.5Z",
+    " 12:00:00",
+    "'''",
+    '"""',
+    "\\",
+    "x = ",
+    "[vars]\n",
+  ];
+  const values = [
+    "1",
+    "-7",
+    "2.5",
+    "true",
+    '"s # = [ 1979-05-27"',
+    "'07:00:00'",
+    '"""\n12:00:00 ""\n"""',
+    "'''it''s 01:02:03'''",
+    "1979-05-27",
+    "07:32:00",
+    "00:00:00.123456789",
+    "1979-05-27T07:32:00Z",
+    "1979-05-27 07:32:00.5-07:00",
+    "1979-05-27t07:32:00z",
+    "1979-05-27T07:32:00",
+  ];
+  const value = (depth) => {
+    const r = rand();
+    if (depth > 0 && r < 0.15) {
+      const items = Array.from({ length: int(0, 3) }, () => value(depth - 1));
+      return `[${items.join(pick([", ", ",\n  ", " , # 1979-05-27\n  "]))}]`;
+    }
+    if (depth > 0 && r < 0.25) {
+      const pairs = Array.from({ length: int(0, 3) }, (_, n) => `k${n} = ${value(depth - 1)}`);
+      return `{ ${pairs.join(", ")} }`;
+    }
+    return pick(values);
+  };
+  const documentText = () => {
+    const lines = ["[vars]"];
+    const count = int(1, 8);
+    for (let n = 0; n < count; n++) {
+      const key = pick([
+        `k${n}`,
+        `"q${n} 12:00:00"`,
+        `'1979-05-${String(n).padStart(2, "0")}'`,
+        `t${n}.d`,
+      ]);
+      lines.push(`${key} = ${value(2)}${pick(["", " # 07:32:00 = [", ""])}`);
+      if (rand() < 0.15) lines.push(`[vars.sub${n}]`);
+      if (rand() < 0.1) lines.push(`[[vars.rows${n}]]`);
+    }
+    return `${lines.join("\n")}\n`;
+  };
+  const mutate = (text) => {
+    const edits = int(1, 4);
+    for (let e = 0; e < edits; e++) {
+      const at = int(0, text.length);
+      const op = rand();
+      if (op < 0.4) text = text.slice(0, at) + pick(alphabet) + text.slice(at);
+      else if (op < 0.7) text = text.slice(0, at) + text.slice(at + int(1, 4));
+      else text = text.slice(0, at) + pick(alphabet) + text.slice(at + 1);
+    }
+    return text;
+  };
+  const hasFloat = (v) =>
+    typeof v === "number" ||
+    (Array.isArray(v)
+      ? v.some(hasFloat)
+      : Boolean(v) &&
+        typeof v === "object" &&
+        !(v instanceof TomlDate) &&
+        Object.values(v).some(hasFloat));
+  const kind = (d) => [d.isDate(), d.isTime(), d.isLocal()].join();
+  const fail = (text, where, detail) => {
+    console.error(`FAIL toml-exact fuzz at ${where}: ${detail}\n---\n${text}\n---`);
+    process.exit(1);
+  };
+  const same = (text, oracle, exact, view, where) => {
+    if (oracle instanceof TomlDate) {
+      if (!(exact instanceof TomlDatetime)) fail(text, where, "date-time not kept");
+      const back = parse(`v = ${exact.text}`).v;
+      if (
+        !(back instanceof TomlDate) ||
+        kind(back) !== kind(oracle) ||
+        // An offset date-time names an instant (`-00:00` is written `+00:00`).
+        (oracle.isLocal()
+          ? back.toISOString() !== oracle.toISOString()
+          : back.getTime() !== oracle.getTime())
+      ) {
+        fail(text, where, `${exact.text} reads back as ${back}, not ${oracle.toISOString()}`);
+      }
+      if (!(view instanceof TomlDate) || kind(view) !== kind(oracle)) {
+        fail(text, where, "view stand-in kind");
+      }
+    } else if (Array.isArray(oracle)) {
+      if (
+        !Array.isArray(exact) ||
+        exact.length !== oracle.length ||
+        view.length !== oracle.length
+      ) {
+        fail(text, where, "array length");
+      }
+      oracle.forEach((item, n) => same(text, item, exact[n], view[n], `${where}[${n}]`));
+    } else if (oracle && typeof oracle === "object") {
+      const keys = Object.keys(oracle).join("\u0000");
+      if (Object.keys(exact).join("\u0000") !== keys || Object.keys(view).join("\u0000") !== keys) {
+        fail(text, where, "keys");
+      }
+      for (const key of Object.keys(oracle)) {
+        same(text, oracle[key], exact[key], view[key], `${where}.${key}`);
+      }
+    } else if (typeof oracle === "number" && Number.isNaN(oracle)) {
+      if (!Number.isNaN(exact)) fail(text, where, "NaN");
+    } else if (
+      exact !== oracle ||
+      view !== (typeof oracle === "bigint" ? Number(oracle) : oracle)
+    ) {
+      fail(text, where, `${String(exact)} vs ${String(oracle)}`);
+    }
+  };
+  const check = (text) => {
+    let oracle;
+    try {
+      oracle = parse(text, { integersAsBigInt: true });
+    } catch {
+      try {
+        readManifestText(text);
+      } catch {
+        return "refused";
+      }
+      fail(text, "", "accepted a document smol-toml refuses");
+    }
+    let reads;
+    try {
+      reads = readManifestText(text);
+    } catch (err) {
+      if (!String(err?.message).includes("must be an integer, not a float") || !hasFloat(oracle)) {
+        fail(text, "", `refused: ${err?.message}`);
+      }
+      return "float";
+    }
+    same(text, oracle, reads.exact, reads.view, "");
+    return "read";
+  };
+  for (const seed of seeds) check(seed);
+  const counts = { read: 0, refused: 0, float: 0 };
+  for (let n = 0; n < 3000; n++) {
+    const base = rand() < 0.5 ? documentText() : pick(seeds);
+    counts[check(rand() < 0.7 ? mutate(base) : base)] += 1;
+  }
+  if (counts.read < 500) {
+    console.error("FAIL toml-exact fuzz read too few documents", counts);
+    process.exit(1);
+  }
+  console.log(`ok toml-exact fuzz against smol-toml (${JSON.stringify(counts)})`);
+}
 console.log("tools conformance passed");
