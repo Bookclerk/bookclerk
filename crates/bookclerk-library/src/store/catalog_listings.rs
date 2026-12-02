@@ -23,6 +23,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use bookclerk_plugin_abi::TypedDbStatement;
 use bookclerk_resolve as resolve;
 
+use super::listing_reads::ListingPage;
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::control_plane::batch;
@@ -624,6 +625,36 @@ impl LibraryStore {
             )])
             .await?;
         }
+        // The rows the titles to resolve will ask for are read once for
+        // the answer; a title whose rows an earlier title of the answer
+        // wrote reads its own (see `ListingPage`).
+        let to_resolve: Vec<&resolve::Listing> = parsed
+            .iter()
+            .flatten()
+            .filter(|l| {
+                let key = (
+                    l.key.plugin_key.clone(),
+                    l.key.marketplace.clone(),
+                    l.key.product_id.clone(),
+                );
+                !stored.get(&key).is_some_and(&is_fresh)
+            })
+            .collect();
+        let mut page = if to_resolve.is_empty() {
+            None
+        } else {
+            let no_holder = resolve::Holder::Account(String::new());
+            match ListingPage::load(self, &to_resolve, &no_holder).await {
+                Ok(page) => Some(page),
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "a catalog answer's rows not read ahead; resolving each title on its own"
+                    );
+                    None
+                }
+            }
+        };
         let mut ids = Vec::with_capacity(listings.len());
         let mut batches = WriteBatches::new(self.db_capabilities(), "catalog listing");
         let mut done: HashSet<String> = HashSet::new();
@@ -651,7 +682,7 @@ impl LibraryStore {
             });
             let (id, resolved) = match known {
                 Some(id) => (id, false),
-                None => match self.try_link_listing(listing, None).await? {
+                None => match self.link_catalog_listing(listing, page.as_mut()).await? {
                     Some(plan) => {
                         if input
                             .detail
@@ -703,6 +734,27 @@ impl LibraryStore {
         self.refresh_covered_works(&covered_editions.into_iter().collect::<Vec<_>>())
             .await?;
         Ok(RecordedListings { ids, unresolved })
+    }
+
+    /// Links one title of a catalog answer, through the answer's rows read
+    /// ahead when there are any.
+    ///
+    /// # Returns
+    ///
+    /// As [`Self::try_link_listing`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_link_listing`].
+    async fn link_catalog_listing(
+        &self,
+        listing: &resolve::Listing,
+        page: Option<&mut ListingPage>,
+    ) -> Result<Option<resolve::Plan>> {
+        match page {
+            Some(page) => self.try_link_catalog_listing_of_page(listing, page).await,
+            None => self.try_link_listing(listing, None).await,
+        }
     }
 
     /// Records `listing` on stored edition `edition_id`, chosen by the
@@ -1254,6 +1306,11 @@ impl LibraryStore {
         }
     }
 }
+
+/// A catalog answer resolved through rows read ahead.
+#[cfg(test)]
+#[path = "catalog_listings_page_tests.rs"]
+mod page_tests;
 
 #[cfg(test)]
 mod tests {
