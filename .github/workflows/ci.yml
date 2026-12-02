@@ -265,6 +265,7 @@ jobs:
           "$PY" scripts/tests/test_cla_check.py
           "$PY" scripts/tests/test_maintainer_review.py
           "$PY" scripts/tests/test_signed_commits.py
+          "$PY" scripts/tests/test_project_status.py
           "$PY" scripts/tests/test_coverage_gate.py
           "$PY" scripts/tests/test_contract_coverage.py
           "$PY" scripts/tests/test_worker_startup.py

@@ -1,0 +1,1 @@
+{"number": 4, "state": "open", "labels": [{"id": 1, "name": "bug"}, {"id": 2, "name": "priority:high"}], "assignees": [], "milestone": {"number": 3, "due_on": "2026-12-31T08:00:00Z"}}

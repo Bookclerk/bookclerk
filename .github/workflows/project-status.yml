@@ -1,0 +1,145 @@
+# Sets a pull request's Status on the organization project, archives a
+# milestone's finished items when the milestone is closed, and sets an
+# issue's Priority from its labels and its Start and Target dates.
+#
+# Policy (scripts/project_status.py): an open pull request in the merge
+# queue is Queued, an open draft is In progress, any other open pull request
+# is In review; closed and merged ones are left to the project's built-in
+# workflows. Closing a milestone archives the project items of its closed
+# issues and closed or merged pull requests. An open issue's labels set the
+# organization's Priority issue field: security or fuzz-crash High, bug with
+# diagnostics at least Medium, priority:high|medium|low that level; the
+# highest wins, and an issue no label covers keeps its Priority. An empty
+# Start date becomes the day an open issue is first assigned or named by an
+# open pull request as an issue it closes; an empty Target date becomes the
+# issue's milestone due date. Dates already set are never changed.
+#
+# Pull request events reach this workflow through `workflow_run`: the
+# unprivileged `Project status trigger` workflow (project-status-trigger.yml)
+# runs on `pull_request`, and its completion starts this one from the
+# default branch, fork pull requests included. This avoids
+# `pull_request_target`. The script takes nothing from the trigger run but
+# the head commit, branch and repository GitHub records for it, checks out
+# the default branch only, and never checks out or runs pull request code.
+#
+# Setup: docs/contributing/tracking-work.md#statuses and
+# docs/contributing/automation.md#automation-app.
+
+name: Project status
+
+on:
+  workflow_run:
+    workflows: ["Project status trigger"]
+    types: [completed]
+  # Only people with write access close milestones; the run uses the
+  # default branch's workflow and script.
+  milestone:
+    types: [closed]
+  # Labels arrive after an issue opens (the review bot labels it a little
+  # later), so label changes trigger a run too. Runs from the default
+  # branch's workflow and script, and reads the issue only through the API.
+  issues:
+    types: [opened, reopened, labeled, unlabeled, assigned, milestoned]
+
+permissions: {}
+
+jobs:
+  status:
+    name: Project status
+    if: >-
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success') ||
+      github.event_name == 'milestone'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Runs for one head branch wait for each other; each reads the pull
+    # request's state when it runs, so the last one sets the current status.
+    concurrency:
+      group: project-status-${{ github.event_name == 'milestone' && format('milestone-{0}', github.event.milestone.number) || format('{0}-{1}', github.event.workflow_run.head_repository.id, github.event.workflow_run.head_branch) }}
+      cancel-in-progress: false
+    env:
+      # Whether the automation App is configured (a fork may not have it).
+      HAS_APP: ${{ secrets.AUTOMATION_APP_CLIENT_ID != '' && secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
+    permissions:
+      # Read the script.
+      contents: read
+      # Find the pull requests on the run's head commit.
+      pull-requests: read
+      # Set the Start date of the issues they close.
+      issues: write
+    steps:
+      # The default branch's script, never the pull request's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_APP == 'true'
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/project_status.py
+            scripts/maintainer_review.py
+            scripts/cla_check.py
+          sparse-checkout-cone-mode: false
+
+      # Reads issues and pull requests and writes project items, narrowed to
+      # those permissions and revoked when the job ends.
+      - name: Mint the App token
+        id: app-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          permission-issues: read
+          permission-pull-requests: read
+          permission-organization-projects: write
+
+      - name: Set the Status or archive the milestone
+        if: env.HAS_APP == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT_APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          PROJECT_OWNER: ${{ github.repository_owner }}
+          PROJECT_NUMBER: "1"
+          # The organization's Start date issue field (see
+          # docs/contributing/tracking-work.md#dates).
+          START_FIELD_ID: "45666091"
+        run: python3 scripts/project_status.py
+
+  priority:
+    name: Issue priority and dates
+    if: github.event_name == 'issues'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Runs for one issue wait for each other; each reads the issue's labels
+    # when it runs, so the last one sets the current Priority.
+    concurrency:
+      group: project-priority-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      # Read the script.
+      contents: read
+      # Read the issue and set its Priority and date issue fields.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/project_status.py
+            scripts/maintainer_review.py
+            scripts/cla_check.py
+          sparse-checkout-cone-mode: false
+
+      - name: Set the Priority and dates
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT_OWNER: ${{ github.repository_owner }}
+          PROJECT_NUMBER: "1"
+          # The organization's Priority, Start date and Target date issue
+          # fields (see docs/contributing/tracking-work.md#priority).
+          PRIORITY_FIELD_ID: "45666090"
+          START_FIELD_ID: "45666091"
+          TARGET_FIELD_ID: "45666092"
+        run: python3 scripts/project_status.py
