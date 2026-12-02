@@ -198,14 +198,16 @@ ASIN gets `409`.
 The job:
 
 1. Asks the metadata providers for the edition's chapters by its ASIN.
-2. Reads a stored copy from the first of the node's destinations that
-   holds every file with a probed running time, into a scratch folder
-   under the download cache that is removed when it ends.
-3. Places the provider's chapters on the copy's timeline. A copy as long
-   as the provider's full runtime keeps the store's brand intro and outro,
-   so the starts stand; any other copy has the intro cut from every start
-   and the outro's chapters dropped, as an acquire from another store
-   does. The destination's chapter title options apply.
+2. Places the provider's chapters on the first local destination copy with
+   known running times. A copy as long as the provider's full runtime keeps
+   the brand intro and outro. Other copies have the intro removed from the
+   starts and the outro's chapters dropped. The destination's chapter title
+   options apply.
+3. Reserves scratch space under the download cache and reads only files
+   containing a chapter start inside the file. A missing layout needs no
+   audio transfer. When the provider supplies a duration, the copy must
+   match its branded or unbranded runtime within the aligner's 2% window
+   or 250 ms measurement tolerance.
 4. Snaps each chapter start to where its title is spoken in the file it
    falls in, and records the provider's list and the aligned list as
    claims. The aligned list plays unless a pin or an edit says otherwise.

@@ -27,6 +27,15 @@ async fn hold(store: &LibraryStore, _user: i64, account: &str, asins: &[String])
     works
 }
 
+/// How many times evidence of taste has changed.
+async fn evidence(store: &LibraryStore) -> i64 {
+    store
+        .taste_input_fence(&crate::DiscoverSubject::Operator)
+        .await
+        .unwrap()
+        .evidence
+}
+
 /// A timeline length of `ms` milliseconds.
 fn ms(ms: u64) -> PlaybackMs {
     PlaybackMs::new(ms).expect("in range")
@@ -140,6 +149,7 @@ async fn a_session_moves_progress_and_finishes_the_work_under_every_profile() {
         assert!(session.closed_at.is_none(), "{name}");
 
         let hour = ms(3_600_000);
+        let heard = evidence(&store).await;
         let change = store
             .sync_playback_session(
                 &session,
@@ -161,6 +171,11 @@ async fn a_session_moves_progress_and_finishes_the_work_under_every_profile() {
             changed_topics(&opened, &live_revisions(&store).await.unwrap()),
             vec![],
             "{name}: a position sync does not move the topic"
+        );
+        assert_eq!(
+            evidence(&store).await,
+            heard,
+            "{name}: nor is it evidence of taste"
         );
         let stored = store.playback_session(&session.id).await.unwrap().unwrap();
         assert_eq!(stored.listened, ms(15_000), "{name}");
@@ -186,6 +201,11 @@ async fn a_session_moves_progress_and_finishes_the_work_under_every_profile() {
         assert!(change.progress.finished_at.is_some(), "{name}");
         let state = store.user_title_state(user, &work).await.unwrap().unwrap();
         assert!(state.is_finished, "{name}: the work is finished too");
+        assert_eq!(
+            evidence(&store).await,
+            heard + 1,
+            "{name}: a finish is evidence of taste"
+        );
         let closed = store.playback_session(&session.id).await.unwrap().unwrap();
         assert!(closed.closed_at.is_some(), "{name}");
         assert_eq!(closed.listened, ms(25_000), "{name}");
@@ -506,6 +526,7 @@ async fn progress_is_set_and_forgotten_outright_under_every_profile() {
             .unwrap();
         assert!(!set.became_finished, "{name}");
         assert_eq!(set.progress.position, ms(120_000), "{name}");
+        let heard = evidence(&store).await;
 
         let marked = store
             .set_playback_progress(
@@ -521,6 +542,11 @@ async fn progress_is_set_and_forgotten_outright_under_every_profile() {
             .await
             .unwrap();
         assert!(marked.became_finished, "{name}");
+        assert_eq!(
+            evidence(&store).await,
+            heard + 1,
+            "{name}: a finish is evidence of taste"
+        );
         assert_eq!(marked.progress.position, ms(120_000), "{name}: kept");
         assert_eq!(marked.progress.duration, Some(hour), "{name}: kept");
         assert!(

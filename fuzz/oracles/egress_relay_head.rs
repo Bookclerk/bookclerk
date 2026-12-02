@@ -12,7 +12,8 @@
 //! - an accepted request is one `httparse` reads as a complete request with
 //!   the same method; a `CONNECT` names a valid authority, every other
 //!   method an absolute `http(s)://` URL whose host and port match the
-//!   tunnel target; a `CONNECT` whose host ends in the STARTTLS suffix
+//!   tunnel target; brackets name an IPv6 address and nothing else; a
+//!   `CONNECT` whose host ends in the STARTTLS suffix
 //!   becomes a framed tunnel to the name before it, and no other does;
 //! - the rewritten request head is itself a complete request to `httparse`,
 //!   in origin form, with exactly one `host` header naming the target, a
@@ -74,12 +75,16 @@ fn check_request(head: &[u8]) {
             assert_eq!(target.host, target.host.to_ascii_lowercase());
             assert!(path.eq_ignore_ascii_case(&target.authority()));
             assert!(!target.host.ends_with(STARTTLS_HOST_SUFFIX));
+            assert_bracketed_is_ipv6(path, &target.host);
         }
         RelayRequest::FramedTunnel(target) => {
             assert_eq!(method, "CONNECT");
             assert!(!target.host.is_empty() && !target.host.ends_with('.'));
             assert_ne!(target.port, 0);
             assert_eq!(target.host, target.host.to_ascii_lowercase());
+            // Only a name can carry the suffix: brackets hold an IPv6
+            // address, which never ends in a DNS label.
+            assert!(!path.starts_with('['), "bracketed framed target {path}");
             let dialed = format!("{}{STARTTLS_HOST_SUFFIX}:{}", target.host, target.port);
             assert!(path.eq_ignore_ascii_case(&dialed), "{path} vs {dialed}");
         }
@@ -111,9 +116,19 @@ fn check_request(head: &[u8]) {
                     || (target.port == default_port && authority == host_in_url(&target.host)),
                 "url authority {authority:?} vs target {target:?}"
             );
+            assert_bracketed_is_ipv6(authority, &target.host);
             check_rewritten(&rewritten, method, &target.authority(), original.headers);
         }
     }
+}
+
+/// An accepted authority in brackets names an IPv6 address (RFC 3986
+/// `IP-literal`), and only an IPv6 address carries a `:` in its host.
+fn assert_bracketed_is_ipv6(authority: &str, host: &str) {
+    let bracketed = authority.starts_with('[');
+    let is_v6 = host.parse::<std::net::Ipv6Addr>().is_ok();
+    assert_eq!(bracketed, is_v6, "{authority} names host {host}");
+    assert_eq!(host.contains(':'), is_v6, "{authority} names host {host}");
 }
 
 /// `host` as it appears in a URL: IPv6 literals in brackets.

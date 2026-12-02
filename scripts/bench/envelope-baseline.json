@@ -1,0 +1,272 @@
+{
+  "revision": "78149a3729a7e99e6ec2c19b02c11ef7fd0c3565",
+  "pairs": 3,
+  "binary_sha256": {
+    "daemon": "82bca293ee9c67ef25d1d2bc6df7a69bc26472ecfa4fe0a128e6991f8a9a385e",
+    "cli": "af713768fefbbb4c138e63900a8730a8f6f0c84fe9b960a24d66081365bdd3ad",
+    "seed": "39f36b9cbd7ce44c90d1832e228013800c7147b362158680f114e41f009d8f6b"
+  },
+  "workload": "10k works, 1 vCPU, 1 GiB, four clients, 60-second page/status/jobs mix",
+  "windows": {
+    "api": {
+      "cold": {
+        "routes": {
+          "works_page": {
+            "p95_ms": {
+              "min": 157.7616939998734,
+              "median": 167.42801899999904,
+              "max": 213.98942799987708,
+              "sample_variance": 903.8267863061916
+            },
+            "samples": {
+              "min": 1368,
+              "median": 1450,
+              "max": 1623,
+              "sample_variance": 16946.333333333332
+            }
+          },
+          "GET /api/status": {
+            "p95_ms": {
+              "min": 219.79396699998688,
+              "median": 253.25701199972173,
+              "max": 393.1017590002739,
+              "sample_variance": 8451.986568719578
+            },
+            "samples": {
+              "min": 261,
+              "median": 279,
+              "max": 316,
+              "sample_variance": 786.3333333333334
+            }
+          },
+          "GET /api/jobs": {
+            "p95_ms": {
+              "min": 55.59180600039326,
+              "median": 59.70400900014283,
+              "max": 72.5643690002471,
+              "sample_variance": 78.3944946045731
+            },
+            "samples": {
+              "min": 198,
+              "median": 216,
+              "max": 237,
+              "sample_variance": 381
+            }
+          }
+        },
+        "requests": {
+          "min": 1827,
+          "median": 1945,
+          "max": 2176,
+          "sample_variance": 31514.333333333332
+        },
+        "daemon_anon_peak_bytes": {
+          "min": 77008896,
+          "median": 83791872,
+          "max": 85782528,
+          "sample_variance": 21158015533056
+        },
+        "cgroup_anon_peak_bytes": {
+          "min": 195698688,
+          "median": 373030912,
+          "max": 377065472,
+          "sample_variance": 10726150946947072
+        }
+      },
+      "warm": {
+        "routes": {
+          "works_page": {
+            "p95_ms": {
+              "min": 157.49804699999004,
+              "median": 170.51460199991197,
+              "max": 208.67728999974133,
+              "sample_variance": 707.522728910984
+            },
+            "samples": {
+              "min": 1398,
+              "median": 1445,
+              "max": 1625,
+              "sample_variance": 14356.333333333334
+            }
+          },
+          "GET /api/status": {
+            "p95_ms": {
+              "min": 227.2911559998647,
+              "median": 261.5395420002642,
+              "max": 334.73914999967747,
+              "sample_variance": 3012.7009949139874
+            },
+            "samples": {
+              "min": 270,
+              "median": 276,
+              "max": 316,
+              "sample_variance": 625.3333333333334
+            }
+          },
+          "GET /api/jobs": {
+            "p95_ms": {
+              "min": 59.22002299985252,
+              "median": 64.46094600005381,
+              "max": 68.16010300008202,
+              "sample_variance": 20.17934446923335
+            },
+            "samples": {
+              "min": 202,
+              "median": 215,
+              "max": 237,
+              "sample_variance": 313
+            }
+          }
+        },
+        "requests": {
+          "min": 1870,
+          "median": 1936,
+          "max": 2178,
+          "sample_variance": 26297.333333333332
+        },
+        "daemon_anon_peak_bytes": {
+          "min": 85954560,
+          "median": 88985600,
+          "max": 94294016,
+          "sample_variance": 17818835047765.332
+        },
+        "cgroup_anon_peak_bytes": {
+          "min": 196386816,
+          "median": 374382592,
+          "max": 378548224,
+          "sample_variance": 1.0813771221390678e16
+        }
+      }
+    },
+    "api_with_rebuild": {
+      "cold": {
+        "routes": {
+          "works_page": {
+            "p95_ms": {
+              "min": 227.42302599999675,
+              "median": 248.3365269999922,
+              "max": 255.01940200001627,
+              "sample_variance": 207.26588511286843
+            },
+            "samples": {
+              "min": 1186,
+              "median": 1186,
+              "max": 1215,
+              "sample_variance": 280.3333333333333
+            }
+          },
+          "GET /api/status": {
+            "p95_ms": {
+              "min": 378.7773130002279,
+              "median": 394.5537049999075,
+              "max": 396.3570679998156,
+              "sample_variance": 93.53240808042052
+            },
+            "samples": {
+              "min": 223,
+              "median": 223,
+              "max": 230,
+              "sample_variance": 16.333333333333332
+            }
+          },
+          "GET /api/jobs": {
+            "p95_ms": {
+              "min": 69.14864600003057,
+              "median": 71.30017500003305,
+              "max": 75.85775400002603,
+              "sample_variance": 11.73545558910532
+            },
+            "samples": {
+              "min": 173,
+              "median": 173,
+              "max": 176,
+              "sample_variance": 3
+            }
+          }
+        },
+        "requests": {
+          "min": 1582,
+          "median": 1582,
+          "max": 1621,
+          "sample_variance": 507
+        },
+        "daemon_anon_peak_bytes": {
+          "min": 79069184,
+          "median": 83456000,
+          "max": 88895488,
+          "sample_variance": 24231405770069.332
+        },
+        "cgroup_anon_peak_bytes": {
+          "min": 262156288,
+          "median": 373469184,
+          "max": 374632448,
+          "sample_variance": 4173800094564352
+        }
+      },
+      "warm": {
+        "routes": {
+          "works_page": {
+            "p95_ms": {
+              "min": 264.95305800017377,
+              "median": 268.8649279998572,
+              "max": 269.5401020000645,
+              "sample_variance": 6.133259913652106
+            },
+            "samples": {
+              "min": 1135,
+              "median": 1140,
+              "max": 1159,
+              "sample_variance": 160.33333333333334
+            }
+          },
+          "GET /api/status": {
+            "p95_ms": {
+              "min": 405.79811999987214,
+              "median": 408.1770319999123,
+              "max": 438.1588470000679,
+              "sample_variance": 325.29751749811516
+            },
+            "samples": {
+              "min": 215,
+              "median": 216,
+              "max": 221,
+              "sample_variance": 10.333333333333334
+            }
+          },
+          "GET /api/jobs": {
+            "p95_ms": {
+              "min": 77.83576900010303,
+              "median": 80.29429399994115,
+              "max": 82.1632470001532,
+              "sample_variance": 4.710732722124828
+            },
+            "samples": {
+              "min": 162,
+              "median": 163,
+              "max": 165,
+              "sample_variance": 2.3333333333333335
+            }
+          }
+        },
+        "requests": {
+          "min": 1512,
+          "median": 1519,
+          "max": 1545,
+          "sample_variance": 302.3333333333333
+        },
+        "daemon_anon_peak_bytes": {
+          "min": 83660800,
+          "median": 89726976,
+          "max": 99700736,
+          "sample_variance": 65592321114112
+        },
+        "cgroup_anon_peak_bytes": {
+          "min": 261513216,
+          "median": 431226880,
+          "max": 442281984,
+          "sample_variance": 1.026704842616559e16
+        }
+      }
+    }
+  }
+}

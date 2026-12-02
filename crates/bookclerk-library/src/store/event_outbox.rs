@@ -1925,7 +1925,43 @@ impl LibraryStore {
             .exec(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
+        tracing::trace!(node_id, catalog_upserts = 1, "registered event subscriber");
         Ok(())
+    }
+
+    /// Extends the liveness of the specified, verified members on one node.
+    /// Returns how many rows still exist, so the caller can repair a missing row.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error if any bounded update fails.
+    pub async fn renew_event_subscribers(&self, node: &str, members: &[String]) -> Result<u64> {
+        let room = usize::try_from(self.max_binds.saturating_sub(2))
+            .unwrap_or(1)
+            .max(1);
+        let now = now_str();
+        let mut count = 0;
+        for chunk in members.chunks(room) {
+            let renewed = event_subscriber_nodes::Entity::update_many()
+                .col_expr(
+                    event_subscriber_nodes::Column::HeartbeatAt,
+                    Expr::value(now.clone()),
+                )
+                .filter(event_subscriber_nodes::Column::NodeId.eq(node))
+                .filter(event_subscriber_nodes::Column::PluginId.is_in(chunk.iter().cloned()))
+                .exec(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?
+                .rows_affected;
+            tracing::trace!(
+                node_id = node,
+                catalog_heartbeat_writes = 1,
+                catalog_rows_renewed = renewed,
+                "renewed event catalog"
+            );
+            count += renewed;
+        }
+        Ok(count)
     }
 
     /// Live catalog collapsed by `plugin_id` using the default heartbeat TTL.

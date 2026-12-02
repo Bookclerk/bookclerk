@@ -976,7 +976,14 @@ building it twice:
 2. A verified image is deployed by digest: `wrangler deploy` builds a
    one-line Dockerfile on it and pushes that to Cloudflare's container
    registry, which can't pull from GHCR itself. This takes a few minutes.
-3. Without one (a push that changes the demo, a fork that publishes no
+3. When an exact image is missing on a push, release or manual deployment,
+   the gate checks recent successful main-branch image publishes. It reuses
+   an ancestor image only after verifying its immutable digest and build
+   attestation against that ancestor and comparing committed runtime and
+   seed inputs. Worker-only changes can reuse the whole image. A changed
+   seed recipe reuses the runtime and rebuilds the seed. The Worker reports
+   the deployment commit while the runtime retains its build identity.
+4. Without one (a push that changes the demo, a fork that publishes no
    images), or when verification fails, the deploy builds the demo image
    from the deployed commit with `packaging/demo/docker-bake.hcl`, the build
    `images-publish.yml` runs, and deploys it the same way. This takes about

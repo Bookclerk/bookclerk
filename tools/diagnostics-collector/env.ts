@@ -36,6 +36,10 @@ export interface Env {
   TRIAGE_MODEL?: string;
   /** `/triage` neuron cap per UTC day, as decimal text. */
   TRIAGE_DAILY_NEURONS?: string;
+  /** New uploads the queue accepts per UTC day. Zero disables new admissions. */
+  INGEST_SUBMIT_DAILY_ROWS?: string;
+  /** Reports recovered from B2 by the queue per UTC day. */
+  INGEST_REPAIR_DAILY_ROWS?: string;
   /** Reports the dashboard indexes per UTC day, as decimal text. */
   DASHBOARD_INDEX_DAILY_ROWS?: string;
   /** Usage check-ins stored per UTC day, as decimal text (checkin.ts). */

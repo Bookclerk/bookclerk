@@ -1,0 +1,102 @@
+"""Regression coverage for component input selection in demo deployments."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from demo_inputs import fingerprints
+
+
+class DemoInputTests(unittest.TestCase):
+    """Each kind of change invalidates precisely its build component."""
+
+    def test_components(self):
+        for path, expected in (
+            (b"tools/demo/src/app.ts", "worker"),
+            (b"tools/demo/README.md", "worker"),
+            (b"crates/bookclerkd/src/main.rs", "runtime"),
+            (b"packaging/demo/bake-seed.sh", "seed"),
+        ):
+            with self.subTest(path=path):
+                old = fingerprints(b"100644 blob old\t" + path + b"\0")
+                new = fingerprints(b"100644 blob new\t" + path + b"\0")
+                self.assertEqual([key for key in old if old[key] != new[key]], [expected])
+
+    def test_manual_seed_refresh_after_worker_only_deploy(self):
+        """Run the deploy gate with a live Worker whose only image is its parent."""
+        root = Path(__file__).resolve().parents[2]
+        workflow = yaml.safe_load((root / ".github/workflows/demo-deploy.yml").read_text())
+        gate = next(step["run"] for step in workflow["jobs"]["deploy"]["steps"] if step.get("id") == "gate")
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+                    cwd=repo, text=True,
+                ).strip()
+
+            git("init", "--quiet")
+            (repo / "scripts").mkdir()
+            for name in ("demo_inputs.py", "demo_image.py"):
+                shutil.copyfile(root / "scripts" / name, repo / "scripts" / name)
+            worker_dir = repo / "tools/demo"
+            worker_dir.mkdir(parents=True)
+            worker = worker_dir / "app.ts"
+            worker.write_text("first")
+            git("add", ".")
+            git("commit", "-qm", "Published image")
+            ancestor = git("rev-parse", "HEAD")
+            worker.write_text("second")
+            git("commit", "-qam", "Worker-only deploy")
+            live = git("rev-parse", "HEAD")
+            # Only the ancestor has a registry manifest. Validate the signer,
+            # source and digest that the gate supplies for that candidate.
+            services = r'''
+curl() { printf '{"configured":true,"version":"%s"}' "$LIVE_SHA"; }
+docker() {
+  if [[ "$*" == *":sha-${ANCESTOR:0:12} "* ]]; then
+    printf '{"digest":"%s"}' "$DIGEST"
+  else
+    echo "manifest unknown" >&2
+    return 1
+  fi
+}
+gh() {
+  case "$*" in
+    *"contents/packaging/demo/bake-seed.sh?ref=$LIVE_SHA"*) return 0 ;;
+    *"/workflows/images-publish.yml/runs?"*) echo "$ANCESTOR" ;;
+    "attestation verify oci://ghcr.io/bookclerk/bookclerk-demo@$DIGEST --repo Bookclerk/bookclerk --signer-workflow Bookclerk/bookclerk/.github/workflows/images-publish.yml --source-digest $ANCESTOR --deny-self-hosted-runners") "$VERIFIED" ;;
+    *) return 1 ;;
+  esac
+}
+'''
+            output = repo / "outputs"
+            digest = "sha256:" + "a" * 64
+            for verified in ("true", "false"):
+                with self.subTest(verified=verified):
+                    output.write_text("")
+                    env = {
+                        **os.environ, "READY": "true", "EVENT": "workflow_dispatch",
+                        "REFRESH": "true", "DOMAIN": "example.org", "DEMO_URL": "",
+                        "SHA": live, "LIVE_SHA": live, "ANCESTOR": ancestor, "DIGEST": digest,
+                        "VERIFIED": verified, "OWNER": "Bookclerk", "GITHUB_REPOSITORY": "Bookclerk/bookclerk",
+                        "RUNNER_TEMP": directory, "GITHUB_OUTPUT": str(output),
+                    }
+                    subprocess.run(["bash", "-c", services + gate], cwd=repo, env=env, capture_output=True, check=True)
+                    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(values, {
+                        "deploy": verified, "sha": live, "refresh": verified,
+                        "image": f"ghcr.io/bookclerk/bookclerk-demo@{digest}" if verified == "true" else "",
+                    })
+
+
+if __name__ == "__main__":
+    unittest.main()

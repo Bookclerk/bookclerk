@@ -1102,6 +1102,222 @@ fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestina
     }
 }
 
+/// Why the library could not take a copy a branch offered
+/// ([`take_offered_copy`]); the stable reason the branch is answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TakeRefused {
+    /// The title's holding is gone.
+    UnknownTitle,
+    /// No output destination is deployed on this node.
+    NoDestination,
+    /// The acquire did not take the copy (it failed its probe, a
+    /// destination refused a file, or the library failed) and nothing of
+    /// it reached a destination: the branch may upload it instead.
+    NotTaken,
+    /// The acquire failed after it wrote the copy and marked the title
+    /// acquired: the branch must not upload it, and its next attempt finds
+    /// the edition acquired.
+    Failed,
+    /// The job's fence was lost while the take waited for the work lock:
+    /// nothing is written, and the offer is answered `lost`.
+    FenceLost,
+    /// The title was acquired before this take could start (by an earlier
+    /// take of a superseded offer, say): nothing is taken again, and the
+    /// branch shares the files the library holds.
+    EditionAcquired,
+}
+
+impl TakeRefused {
+    /// The stable reason the upload endpoint answers.
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::UnknownTitle => "unknown_title",
+            Self::NoDestination => "no_destination",
+            Self::NotTaken => "copy_not_taken",
+            Self::Failed => "take_failed",
+            Self::EditionAcquired => "edition_acquired",
+            Self::FenceLost => "fence_lost",
+        }
+    }
+}
+
+/// Takes the copy a branch offered of the title `holding_id` into this
+/// node's destinations through the library's own acquire
+/// (`docs/adr/copy-sources.md`): the pipeline asks `copies` for the title,
+/// is handed the branch's files, and converts, names, tags, writes and
+/// records them as it would a store download, so the library never takes a
+/// storage key from a branch. The store is never asked ([`NoStoreFetch`]):
+/// a companion PDF the branch did not send is not fetched here
+/// (`offered_pdf` false turns it off for this acquire), and a later acquire
+/// of the library fetches it.
+///
+/// Runs against `library`, which the caller read under an
+/// [`admission_permit`] it holds through the commit, and under the node's
+/// work lock, as [`run_acquire`] does; writes to
+/// this node's destinations ([`crate::node_api::uploads::owner_destinations`],
+/// the ones uploads write to) that take the title by their filters; one
+/// that fails to take its copy gets it from a later run, as after a local
+/// acquire.
+///
+/// # Errors
+///
+/// Returns why the copy was not taken.
+pub(crate) async fn take_offered_copy(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+    upload_id: &str,
+    holding_id: &str,
+    job_id: &str,
+    copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
+    offered_pdf: bool,
+) -> Result<bookclerk_acquire::AcquireResult, TakeRefused> {
+    let _guard = state.work_lock.lock().await;
+    let cfg = state.config.read().await.clone();
+    let paths = cfg.paths();
+    let fail = |what: &str, err: &dyn std::fmt::Display| {
+        warn!(holding_id, error = %err, "{what}; the offered copy was not taken");
+        TakeRefused::NotTaken
+    };
+    paths
+        .ensure_dirs()
+        .map_err(|err| fail("could not make the files folders", &err))?;
+    let Some(title) = library
+        .acquire_title_of_holding(holding_id)
+        .await
+        .map_err(|err| fail("could not read the title", &err))?
+    else {
+        return Err(TakeRefused::UnknownTitle);
+    };
+    // Takes run one at a time under the work lock, so each one re-reads
+    // what the last one left: an offer superseded while it waited writes
+    // nothing, and a take whose title an earlier take already acquired
+    // does not write the copy again.
+    if title.status == bookclerk_library::AcquireStatus::Acquired {
+        return Err(TakeRefused::EditionAcquired);
+    }
+    let Some(session) = bookclerk_library::control_plane::load_upload(library, upload_id)
+        .await
+        .map_err(|err| fail("could not read the offer's upload", &err))?
+        .filter(|session| session.state == "open")
+    else {
+        return Err(TakeRefused::NotTaken);
+    };
+    // The fence checked at the commit may have lapsed while this take
+    // waited: nothing is written under a lost fence.
+    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+        .await
+        .map_err(|err| fail("could not check the offer's fence", &err))?;
+    if !live {
+        return Err(TakeRefused::FenceLost);
+    }
+    // The destinations the upload endpoint writes to, the primary first.
+    let owned = crate::node_api::uploads::owner_destinations(state)
+        .await
+        .map_err(|err| fail("could not open this node's destinations", &err))?;
+    let mut items = Vec::with_capacity(owned.len());
+    for destination in owned {
+        let id = bookclerk_config::DestinationId::new(destination.id.as_str())
+            .map_err(|err| fail("a destination id is invalid", &err))?;
+        items.push(bookclerk_acquire::AcquireDestination {
+            id,
+            backend: destination.backend,
+            options: destination.options,
+            filter: bookclerk_config::DestinationFilter::default(),
+        });
+    }
+    let Some(primary) = items.first().map(|item| item.id.clone()) else {
+        return Err(TakeRefused::NoDestination);
+    };
+    let mut destinations = bookclerk_acquire::AcquireDestinations {
+        items,
+        primary,
+        multi_destination: cfg.output.multi_destination,
+    };
+    let ids: Vec<String> = destinations
+        .items
+        .iter()
+        .map(|dest| dest.id.as_str().to_string())
+        .collect();
+    let filters = bookclerk_library::control_plane::destination_filters(
+        library,
+        ids.iter().map(String::as_str),
+    )
+    .await
+    .map_err(|err| fail("could not read the destination filters", &err))?;
+    destinations.set_filters(&filters);
+    if !offered_pdf {
+        for item in &mut destinations.items {
+            item.options.download_pdf = false;
+        }
+    }
+    let options = destinations.primary_destination().options.clone();
+    let placement = placement_facts(library, &title)
+        .await
+        .map_err(|err| fail("could not read the title's placement", &err))?;
+    let req = AcquireRequest {
+        asin: title.product_id.clone(),
+        holding_id: Some(title.holding_id.clone()),
+        source: title.source.clone(),
+        account_id: title.account_id.clone(),
+        title: title.title.clone(),
+        authors: title.authors.clone(),
+        narrators: title.narrators.clone(),
+        series: title.series.clone(),
+        series_index: title.series_index.clone(),
+        options,
+        files_dir: paths.files_dir.clone(),
+        cache_dir: cfg.download_cache_dir(),
+        force: false,
+        write_destinations: None,
+        placement: Some(placement),
+        job_id: Some(job_id.to_string()),
+        temp_quota_bytes: Some(cfg.jobs.temp_quota_bytes),
+        cancel: None,
+        call_number: None,
+        parent_call_number: None,
+        metadata: crate::covers::acquire_metadata(state).await,
+        library_copies: bookclerk_acquire::LibraryCopySource::new(copies),
+        destination_keys: bookclerk_acquire::DestinationKeys::default(),
+    };
+    let source = NoStoreFetch {
+        plugin_key: title.plugin_key.clone(),
+    };
+    // Boxed: the acquire future is large (see `pipeline.rs`).
+    let acquired = Box::pin(acquire_book_indexed(
+        library,
+        &destinations,
+        req,
+        None,
+        &source,
+    ))
+    .await;
+    match acquired {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            // An acquire that failed after it wrote the copy and marked the
+            // title acquired took it: the branch must not upload it again.
+            // A title that cannot be read back may have been written: that
+            // is never answered as not taken, so the branch does not upload
+            // over it.
+            let written =
+                library
+                    .acquire_title_of_holding(holding_id)
+                    .await
+                    .map_or(true, |after| {
+                        after.is_some_and(|after| {
+                            after.status == bookclerk_library::AcquireStatus::Acquired
+                        })
+                    });
+            if written {
+                warn!(holding_id, error = %err, "the acquire failed after it took the offered copy");
+                Err(TakeRefused::Failed)
+            } else {
+                Err(fail("the acquire failed", &err))
+            }
+        }
+    }
+}
+
 /// Starts a [`AcquireMode::copies_only`] run of the whole library in the
 /// background, unless one is going already.
 ///
@@ -1178,10 +1394,17 @@ pub async fn run_acquire(
         &*state.destinations.read().await,
         &std::collections::BTreeMap::new(),
     )?;
-    // A destination that cannot be listed now sits this run out: the
-    // titles go to the ones that answer, and its missing copies are
-    // written by a later run once it is back.
-    let (mut destinations, unreachable) = deployed.reachable().await?;
+    // Local listing can build an entire inventory even with a page limit
+    // of one. For a named job, probe an exact key instead.
+    let (mut destinations, unreachable) = if let Some(id) = title {
+        let titles = library.acquire_titles_named(account, id).await?;
+        let Some(first) = titles.first() else {
+            return Ok("nothing to acquire".into());
+        };
+        deployed.reachable_for_title(&library, first).await?
+    } else {
+        deployed.reachable().await?
+    };
     for (id, error) in &unreachable {
         tracing::warn!(destination = %id, %error, "run_acquire: destination unreachable, left out of this run");
     }
@@ -1191,7 +1414,6 @@ pub async fn run_acquire(
         .iter()
         .map(|dest| dest.id.as_str().to_string())
         .collect();
-    let storage = destinations.listing_backend()?;
     // The primary destination's options carry its naming overrides and
     // prefix, so match, layout, and acquire agree on keys.
     if mode.copies_only {
@@ -1203,19 +1425,12 @@ pub async fn run_acquire(
     // A checkpoint is bound to the listing it was written for: a run whose
     // reachable destinations differ from the run that wrote it scans
     // afresh.
-    let mut index = bookclerk_acquire::scan_storage(
+    // A named acquire checks recorded and planned keys of its own holdings.
+    // Layout repair needs a full inventory and belongs to unrestricted runs.
+    let mut index = bookclerk_acquire::prepare_acquire_index(
         &library,
-        storage.as_ref(),
-        ctx.map(|c| &c.fence),
-        ctx.and_then(|c| c.checkpoint.as_ref()),
-        true,
-    )
-    .await?;
-    // With a destination left out, a title missing from the listing may
-    // simply be there: nothing is cleared or moved.
-    let _ = bookclerk_acquire::match_storage_using_index(
-        &library,
-        storage.as_ref(),
+        &destinations,
+        title,
         MatchStorageOptions {
             account: account.map(str::to_string),
             clear_missing: !partial,
@@ -1223,7 +1438,8 @@ pub async fn run_acquire(
             download: options.clone(),
             ..Default::default()
         },
-        &index,
+        ctx.map(|c| &c.fence),
+        ctx.and_then(|c| c.checkpoint.as_ref()),
     )
     .await?;
 
@@ -2483,6 +2699,32 @@ pub fn note_job_failure(job_id: &str, err: &anyhow::Error) {
 mod tests {
     use super::*;
     use bookclerk_library::{LibraryStore, NewBook};
+
+    /// Each take refusal answers the branch with its own stable reason,
+    /// the ones `docs/server/branches.md` and the commit's 422 name.
+    #[test]
+    fn each_take_refusal_has_its_own_reason() {
+        let reasons = [
+            TakeRefused::UnknownTitle,
+            TakeRefused::NoDestination,
+            TakeRefused::NotTaken,
+            TakeRefused::Failed,
+            TakeRefused::EditionAcquired,
+            TakeRefused::FenceLost,
+        ]
+        .map(TakeRefused::reason);
+        assert_eq!(
+            reasons,
+            [
+                "unknown_title",
+                "no_destination",
+                "copy_not_taken",
+                "take_failed",
+                "edition_acquired",
+                "fence_lost",
+            ]
+        );
+    }
 
     /// A paced run sorts pending audio first, missing PDFs of acquired
     /// titles next and earlier failures last, keeping each group's order.

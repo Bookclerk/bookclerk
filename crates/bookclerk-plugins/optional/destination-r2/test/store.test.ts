@@ -8,6 +8,10 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
 import { PluginError } from "./sdk.ts";
+import {
+  ObjectStoreDestination,
+  stageKey,
+} from "../node_modules/@bookclerk/plugin-sdk/dist/object-store.js";
 
 import {
   BUCKET,
@@ -351,6 +355,61 @@ test("server-side copies are pinned to the source and keep its integrity", async
   assert.equal(head?.commitToken, "c2");
   assert.ok(r2.objects.has(sidecarKey("library/big2", target.etag)));
   await rejectsWith(s.copy("missing", "x"), "not_found");
+});
+
+test("a commit repairs a failed multipart digest sidecar without copying the payload again", async (t) => {
+  const fetch = r2.fetch;
+  let refuseSidecar = true;
+  let replaceAfterSidecar = false;
+  const data = bytes("0123456789abcdefghij");
+  t.mock.method(r2, "fetch", async (url: string, init: RequestInit) => {
+    if (
+      init.method === "PUT" &&
+      new URL(url).pathname.includes("/library/book.bookclerk-integrity/")
+    ) {
+      if (refuseSidecar) return new Response(null, { status: 503 });
+      if (replaceAfterSidecar) r2.store("library/book", bytes("other writer"));
+    }
+    return fetch(url, init);
+  });
+  const s = store();
+  const dest = new ObjectStoreDestination(s);
+  const staged = stageKey("tok", "book");
+  await dest.put("book", stream(data), { commitToken: "tok", stageOnly: true });
+  await assert.rejects(dest.commit("book", "tok"));
+  const copied = r2.objects.get("library/book");
+  assert.ok(copied);
+  assert.equal((await s.head("book"))?.sha256, undefined);
+  assert.ok(await s.head(staged));
+  const digest = (await s.head(staged))?.sha256;
+  assert.ok(digest);
+
+  // Reusing the token and length on different bytes cannot validate that body.
+  refuseSidecar = false;
+  const original = await s.head("book");
+  assert.ok(original);
+  r2.store("library/book", bytes("xxxxxxxxxxxxxxxxxxxx"), { "commit-token": "tok" });
+  await rejectsWith(s.repairPublishedDigest(original, digest), "conflict");
+  await rejectsWith(dest.commit("book", "tok"), "conflict");
+  assert.ok(await s.head(staged));
+  assert.equal((await s.head("book"))?.sha256, undefined);
+
+  r2.objects.set("library/book", copied);
+  replaceAfterSidecar = true;
+  await rejectsWith(dest.commit("book", "tok"), "conflict");
+  assert.ok(await s.head(staged));
+  assert.equal((await s.head("book"))?.sha256, undefined);
+
+  // With both original bytes and provider available, repair only the sidecar.
+  replaceAfterSidecar = false;
+  r2.objects.set("library/book", copied);
+  r2.objects.delete(sidecarKey("library/book", copied.etag));
+  const result = await dest.commit("book", "tok");
+  assert.equal(tohex(result.sha256), sha256(data));
+  assert.equal(tohex((await s.head("book"))?.sha256), sha256(data));
+  assert.equal(await s.head(staged), null);
+  assert.deepEqual(await dest.commit("book", "tok"), result);
+  assert.equal(r2.s3Requests().filter((request) => request.headers["x-amz-copy-source"]).length, 1);
 });
 
 test("a large copy runs in parts with the source's metadata", async () => {

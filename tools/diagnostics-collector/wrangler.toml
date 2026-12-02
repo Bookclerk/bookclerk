@@ -15,14 +15,18 @@ GITHUB_REPOSITORY = "Bookclerk/bookclerk"
 # free neurons a day across all Workers AI use; this keeps triage to a fifth).
 TRIAGE_MODEL = "@cf/ibm-granite/granite-4.0-h-micro"
 TRIAGE_DAILY_NEURONS = "2000"
-# Dashboard: most reports /submit indexes per UTC day, so an open /submit
-# cannot spend the D1 write allowance (100,000 rows a day on the free plan).
-# Each indexed report writes six rows, and its access code two more (the
-# code and its own daily count, capped at the same number; report-access.ts),
-# so this spends at most 80,000.
-DASHBOARD_INDEX_DAILY_ROWS = "10000"
-# Most usage check-ins /checkin stores per UTC day, for the same reason.
-# Each writes four rows, so this spends at most 20,000.
+# New queue rows allowed per UTC day. The B2 object remains available when
+# /submit returns 429. Give scheduled recovery a separate allowance so it
+# can make progress on a day the public endpoint fills its own quota.
+INGEST_SUBMIT_DAILY_ROWS = "2000"
+INGEST_REPAIR_DAILY_ROWS = "500"
+# Each admission costs at most 7 D1 row writes (row, 4 indexes, SQLite
+# sequence, quota). Acknowledging and pruning each cost at most 4 (row,
+# 2 indexes, quota). Each has a 2,500/day limit: <=37,500 queue writes.
+# Dashboard and access codes: 2,000 * 8 = 16,000 plus 2 first-counter index
+# entries/day. Check-ins: 5,000 * 4 = 20,000. See docs/server/diagnostics.md
+# for maintenance, headroom and the effect of changing any of these limits.
+DASHBOARD_INDEX_DAILY_ROWS = "2000"
 CHECKIN_DAILY_ROWS = "5000"
 
 [ai]

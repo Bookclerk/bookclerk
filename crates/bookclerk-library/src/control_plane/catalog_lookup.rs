@@ -207,6 +207,24 @@ where
     F: FnMut(u64, u64) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<T>>>,
 {
+    read_shrinking_with_tail(page, cap, |offset, _, size| fetch(offset, size)).await
+}
+
+/// Reads bounded pages as in [`read_shrinking`], passing the last returned
+/// row to the next query so grouped or projected reads can seek by key.
+///
+/// # Errors
+///
+/// Returns the first read error that reducing the requested page size cannot fix.
+pub(crate) async fn read_shrinking_with_tail<T, F, Fut>(
+    page: u64,
+    cap: Option<u64>,
+    mut fetch: F,
+) -> Result<Vec<T>>
+where
+    F: FnMut(u64, Option<&T>, u64) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<T>>>,
+{
     let mut page = page.max(1);
     let mut out = Vec::new();
     loop {
@@ -215,7 +233,7 @@ where
         if want == 0 {
             return Ok(out);
         }
-        match fetch(read, want).await {
+        match fetch(read, out.last(), want).await {
             Ok(rows) => {
                 let got = rows.len();
                 out.extend(rows);

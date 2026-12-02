@@ -67,6 +67,15 @@ type Book = {
 };
 
 /** The sample library, in title order. */
+/** The axes of the owner's taste, the one that weighs most first. */
+const TASTE_AXES = [
+  { id: "ax_3f9c1d2e4a", name: "Fantasy", score: 0.82, strength: 1, books: 4 },
+  { id: "ax_9a8b7c6d5e", name: "Science Fiction", score: 0.55, strength: 0.81, books: 3 },
+  { id: "ax_1b2c3d4e5f", name: "Mystery", score: 0.18, strength: 0.62, books: 2 },
+  { id: "ax_6e5d4c3b2a", name: "Like SPQR", score: 0, strength: 0.5, books: 2 },
+  { id: "ax_0f1e2d3c4b", name: "New York Times bestseller", score: 0.34, strength: 0.41, books: 2 },
+];
+
 const BOOKS: Book[] = [
   {
     id: "w-alice",
@@ -1113,6 +1122,59 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "GET /api/library/works/meaning": () => ({
       json: { search: "ready", similar: "ready" },
+    }),
+    "POST /api/discover/taste/radar": () => ({
+      json: {
+        state: "ready",
+        profile_revision: "9f2c4e6a8b0d1f35",
+        ranked_by: TASTE_AXES[0].id,
+        axes: TASTE_AXES.map((axis, i) => ({
+          id: axis.id,
+          name: axis.name,
+          score: axis.score,
+          importance_factor: 1,
+          contribution: axis.score * (0.5 + 0.5 * axis.strength),
+          strength: axis.strength,
+          confidence: axis.books / (axis.books + 2),
+          books: axis.books,
+          provenance: "own",
+          examples: BOOKS.slice(i, i + 2).map((book) => ({
+            work_id: book.id,
+            title: book.title,
+            evidence: ["finished", "held"],
+          })),
+        })),
+      },
+    }),
+    "GET /api/discover/taste": () => ({
+      json: {
+        state: "ready",
+        profile_revision: "9f2c4e6a8b0d1f35",
+        built_at: ago(2 * 60),
+        up_to_date: true,
+        library_prior: "on",
+        uses_library: false,
+        axes: TASTE_AXES.map((axis, i) => ({
+          id: axis.id,
+          name: i === 1 ? "Space operas" : axis.name,
+          profile_name: axis.name,
+          renamed: i === 1,
+          importance: i === 1 ? "more" : "usual",
+          importance_factor: i === 1 ? 1.5 : 1,
+          pull: (0.5 + 0.5 * axis.strength) * (i === 1 ? 1.5 : 1),
+          strength: axis.strength,
+          confidence: axis.books / (axis.books + 2),
+          books: axis.books,
+          provenance: "own",
+          works: BOOKS.slice(i, i + 2).map((book) => ({
+            work_id: book.id,
+            title: book.title,
+            evidence: i === 2 ? ["wished"] : ["finished", "held"],
+          })),
+        })),
+        unplaced: 1,
+        excluded: [{ work_id: BOOKS[5]?.id ?? "w-x", title: BOOKS[5]?.title ?? "", evidence: [] }],
+      },
     }),
     "GET /api/playback/progress": () => ({
       json: {

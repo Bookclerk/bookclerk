@@ -786,13 +786,16 @@ fn parse_connect(request: &str) -> Result<(String, u16)> {
 ///
 /// # Errors
 ///
-/// Returns an error when the target is missing a port or the port is not a
-/// `u16`.
+/// Returns an error when the target is missing a port, the port is not a
+/// `u16`, or brackets hold anything but an IPv6 address.
 pub fn parse_authority(target: &str) -> Result<(String, u16)> {
     if let Some(rest) = target.strip_prefix('[') {
         let (host, port_part) = rest
             .split_once("]:")
             .ok_or_else(|| anyhow::anyhow!("invalid IPv6 CONNECT target `{target}`"))?;
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            bail!("invalid IPv6 CONNECT target `{target}`");
+        }
         let port: u16 = port_part
             .parse()
             .map_err(|_| anyhow::anyhow!("invalid port `{port_part}`"))?;
@@ -1027,6 +1030,8 @@ mod tests {
         let (h, p) = parse_authority("[::1]:443").unwrap();
         assert_eq!(h, "::1");
         assert_eq!(p, 443);
+        assert!(parse_authority("[db.example.com]:443").is_err());
+        assert!(parse_authority("[a:b.example.com]:443").is_err());
     }
 
     #[test]

@@ -1033,6 +1033,52 @@ What is only recorded:
 
 One `cpu.max` core means one media worker.
 
+#### Calibrating latency
+
+Run **Small-VPS calibration** from GitHub Actions, or apply the
+`calibrate-envelope` label to an in-repository PR with an account that can
+write to the repository. The job builds the release platform and seed once
+and uploads three pairs in the `envelope-calibration` artifact.
+
+To run it locally, set up a dedicated seed directory and build the
+release binaries once. The seed replaces the database and objects in that
+directory.
+
+```sh
+export BOOKCLERK_FILES_DIR="$PWD/BookclerkFiles/envelope-calibration"
+cargo install-platform --release
+cargo test --release -p bookclerk-library --test envelope_seed --no-run
+ENVELOPE_CALIBRATION_PAIRS=3 bash scripts/bench/envelope-container.sh
+```
+
+Each repeat starts a fresh daemon for the API-only workload and a second
+fresh daemon for the concurrent rebuild. **Cold** measures the first
+60-second mix after prebuilding the indexes, requesting file-cache
+eviction and checking daemon readiness. **Warm** repeats the same mix
+in that daemon. Both use four clients with fixed per-client request
+streams. Each rebuild window must finish a 10,000-work rebuild.
+Three pairs take at least twelve minutes of timed traffic.
+
+The printed output directory contains the checkout SHA, binary hashes,
+per-run mixes, memory samples, and a `summary.json` with p95 and sample
+variance across repeats. It reports daemon and cgroup anonymous memory
+separately. The checked-in baseline records three pairs measured on
+December 1, 2026 at `78149a37`, with 21,293 requests across twelve windows
+and zero errors. Its source is the [calibration artifact](https://github.com/Bookclerk/bookclerk/actions/runs/46576121411/artifacts/15455298461).
+
+To compare a new three-pair run on equivalent hardware with the same
+workload, use its `summary.json` as the second argument:
+
+```sh
+python3 scripts/bench/calibrate_envelope.py compare \
+  scripts/bench/envelope-baseline.json candidate/summary.json
+```
+
+The comparison flags a route if its fastest candidate p95 exceeds the
+slowest observed baseline p95 in the same scenario. Inspect the raw
+request counts and memory samples alongside the latency change. Ordinary
+PRs keep the single envelope run.
+
 ### Website and collector Workers
 
 The job's checks are selected by path, with no Rust toolchain:
