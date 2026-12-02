@@ -631,6 +631,92 @@ pub async fn open_tunnel_with_early_bytes<O: TunnelOpener>(
     Ok((stream, rest))
 }
 
+/// A tunnel stream that first yields the server bytes read past the host's
+/// answer, then the stream's own bytes; writes go straight to the stream.
+pub struct WithEarlyBytes<S> {
+    /// Server bytes that arrived with the tunnel answer.
+    early: Vec<u8>,
+    /// How many of `early` have been read.
+    read: usize,
+    /// The tunnel stream.
+    inner: S,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for WithEarlyBytes<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = &mut *self;
+        if this.read < this.early.len() {
+            let n = (this.early.len() - this.read).min(buf.remaining());
+            buf.put_slice(&this.early[this.read..this.read + n]);
+            this.read += n;
+            if this.read == this.early.len() {
+                this.early = Vec::new();
+                this.read = 0;
+            }
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for WithEarlyBytes<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Asks the host for a tunnel to `target` and returns a stream that hands on
+/// any server bytes that arrived with the answer before the rest, so a
+/// server that speaks first (an SMTP or IMAP greeting) loses nothing however
+/// the host's reads fall.
+///
+/// # Arguments
+///
+/// * `opener` - Opens streams on the host's proxy link.
+/// * `target` - Where the tunnel should go.
+///
+/// # Returns
+///
+/// The tunnel stream, early bytes first.
+///
+/// # Errors
+///
+/// When the stream cannot be opened, the host refuses (any status but 200),
+/// or the host does not answer within 30 seconds.
+pub async fn open_tunnel_stream<O: TunnelOpener>(
+    opener: &O,
+    target: &TunnelTarget,
+) -> Result<WithEarlyBytes<O::Stream>> {
+    let (inner, early) = open_tunnel_with_early_bytes(opener, target).await?;
+    Ok(WithEarlyBytes {
+        early,
+        read: 0,
+        inner,
+    })
+}
+
 /// Opens the host's proxy link that the host delivered to this process.
 ///
 /// The host passes the link in [`bookclerk_sandbox::WORKERD_EGRESS_ENV`]
@@ -1448,6 +1534,48 @@ mod tests {
             });
             Ok(ours)
         }
+    }
+
+    /// Answers a tunnel with its `200` and a server greeting in one write.
+    struct GreetingHost;
+
+    #[async_trait::async_trait]
+    impl TunnelOpener for GreetingHost {
+        type Stream = tokio::io::DuplexStream;
+
+        async fn open(&self) -> Result<Self::Stream> {
+            let (ours, mut theirs) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                if read_head(&mut theirs, Vec::new()).await.is_err() {
+                    return;
+                }
+                let _ = theirs
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n220 mail ready\r\n")
+                    .await;
+                let mut line = [0u8; 6];
+                if theirs.read_exact(&mut line).await.is_ok() && &line == b"EHLO\r\n" {
+                    let _ = theirs.write_all(b"250 ok\r\n").await;
+                }
+            });
+            Ok(ours)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_stream_hands_on_a_greeting_that_came_with_the_answer() {
+        let target = TunnelTarget {
+            host: "mail.example".into(),
+            port: 25,
+        };
+        assert!(open_tunnel(&GreetingHost, &target).await.is_err());
+        let mut stream = open_tunnel_stream(&GreetingHost, &target).await.unwrap();
+        let mut greeting = [0u8; 16];
+        stream.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(&greeting, b"220 mail ready\r\n");
+        stream.write_all(b"EHLO\r\n").await.unwrap();
+        let mut reply = [0u8; 8];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"250 ok\r\n");
     }
 
     async fn run_relay(host: FakeHost, request: &[u8]) -> Vec<u8> {
