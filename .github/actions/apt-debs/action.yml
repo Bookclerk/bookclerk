@@ -1,0 +1,173 @@
+# Install apt packages on a Linux runner, or fetch them for a container
+# image, surviving an Ubuntu archive outage.
+#
+# The runners' apt mirror list starts with the in-region mirror and falls back
+# to archive.ubuntu.com and security.ubuntu.com. On 2026-11-29 the mirror
+# answered 503 for the capnproto packages while the fallbacks timed out, and
+# every job that installs capnproto failed for about an hour. So:
+#
+# 1. Restore the .deb files main saved for this package set this ISO week,
+#    or else the newest older week's.
+# 2. On an exact hit, use those files and skip apt's mirrors entirely.
+# 3. Otherwise fetch from apt with retries. When apt succeeds, use what it
+#    fetched; on main, save it as this week's files.
+# 4. When apt fails, use the older week's files with a warning. Fail when
+#    there are none, or when they no longer install on this runner.
+#
+# Without `image`, "use" means install on the runner with
+# scripts/ci/install-debs.sh, which never reaches a mirror. With `image`, apt
+# runs inside that image (`docker run`) and the files are only left in
+# `outputs.dir`, for a container or image build made from that image to
+# install with the same script.
+#
+# Only main saves (cache writes from pull requests and merge groups are
+# scoped to their own ref and are not read by other refs), so a pull request
+# can't plant packages another run installs. The key names the package set
+# and the runner's distribution, release and architecture (or the image), so
+# a runner image upgrade or a new base image starts a new series.
+# See docs/contributing/ci.md#apt-packages-in-ci.
+
+name: Install apt packages
+description: Install apt packages on a Linux runner, or fetch them for a container image, from main's cached packages when apt is unavailable.
+
+inputs:
+  name:
+    description: Short name of this package set, used in the cache key.
+    required: true
+  packages:
+    description: Space-separated apt package names.
+    required: true
+  image:
+    description: >-
+      Docker image to fetch the packages for instead of installing them on the
+      runner. Empty installs on the runner.
+    required: false
+    default: ""
+  dir:
+    description: Where the .deb files land. Defaults to a directory under RUNNER_TEMP.
+    required: false
+    default: ""
+
+outputs:
+  dir:
+    description: The directory holding the .deb files.
+    value: ${{ steps.key.outputs.dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Name the package cache
+      id: key
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        PACKAGES: ${{ inputs.packages }}
+        IMAGE: ${{ inputs.image }}
+        DIR: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        read -ra pkgs <<<"$PACKAGES"
+        set_hash="$(printf '%s\n' "${pkgs[@]}" | sort -u | sha256sum | cut -c1-12)"
+        if [ -n "$IMAGE" ]; then
+          target="image-$(printf '%s' "$IMAGE" | sha256sum | cut -c1-12)"
+        else
+          # In a subshell: os-release sets NAME too.
+          target="$(. /etc/os-release && printf '%s-%s' "$ID" "$VERSION_CODENAME")-$(dpkg --print-architecture)"
+        fi
+        prefix="apt-debs-${NAME}-${target}-${set_hash}-"
+        {
+          echo "prefix=${prefix}"
+          echo "key=${prefix}$(date -u +%G-W%V)"
+          echo "dir=${DIR:-${RUNNER_TEMP}/apt-debs-${NAME}}"
+        } >>"$GITHUB_OUTPUT"
+
+    - name: Restore the cached packages
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.dir }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+
+    - name: Install the packages
+      id: install
+      shell: bash
+      env:
+        DEB_DIR: ${{ steps.key.outputs.dir }}
+        EXACT_HIT: ${{ steps.restore.outputs.cache-hit }}
+        PACKAGES: ${{ inputs.packages }}
+        IMAGE: ${{ inputs.image }}
+        INSTALL_DEBS: ${{ github.workspace }}/scripts/ci/install-debs.sh
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        read -ra pkgs <<<"$PACKAGES"
+        mkdir -p "$DEB_DIR"
+        has_debs() {
+          local debs=("$1"/*.deb)
+          [ "${#debs[@]}" -gt 0 ]
+        }
+        # Install a directory of .deb files on the runner without touching
+        # the mirrors. For an image, the image build or container installs
+        # them instead.
+        use() {
+          has_debs "$1" || return 1
+          if [ -z "$IMAGE" ]; then
+            sudo bash "$INSTALL_DEBS" "$1" "${pkgs[@]}"
+          fi
+        }
+        apt_opts=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
+        # Download into a directory of our own: the images' apt hooks may
+        # empty /var/cache/apt/archives after an install.
+        fresh="${DEB_DIR:?}.fresh"
+        # apt (and the container) write root- and _apt-owned files here.
+        clear_fresh() {
+          sudo rm -rf "${fresh:?}"
+        }
+        fetch() {
+          clear_fresh
+          mkdir -p "$fresh/partial"
+          if [ -z "$IMAGE" ]; then
+            sudo apt-get "${apt_opts[@]}" update \
+              && sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends --download-only \
+                -o Dir::Cache::archives="$fresh" "${pkgs[@]}"
+          else
+            docker run --rm --user 0 --entrypoint bash -e DEBIAN_FRONTEND=noninteractive \
+              -v "$fresh:/debs" "$IMAGE" -euc '
+                opts=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
+                apt-get "${opts[@]}" update
+                apt-get "${opts[@]}" install -y --no-install-recommends --download-only \
+                  -o Dir::Cache::archives=/debs "$@"
+              ' bash "${pkgs[@]}"
+          fi
+        }
+        if [ "$EXACT_HIT" = "true" ] && use "$DEB_DIR"; then
+          echo "used this week's cached packages"
+        elif fetch; then
+          rm -rf "${DEB_DIR:?}"
+          mkdir -p "$DEB_DIR"
+          if has_debs "$fresh"; then
+            cp "$fresh"/*.deb "$DEB_DIR"/
+            chmod 644 "$DEB_DIR"/*.deb
+            use "$DEB_DIR"
+            echo "fetched=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "nothing to fetch: every package is already installed"
+          fi
+        elif ! has_debs "$DEB_DIR"; then
+          echo "::error title=apt unavailable::apt could not fetch ${PACKAGES} and main has no cached packages for this set"
+          exit 1
+        elif use "$DEB_DIR"; then
+          echo "::warning title=apt unavailable::apt could not fetch ${PACKAGES}; used the cached packages from an earlier week instead"
+        else
+          echo "::error title=apt unavailable::apt could not fetch ${PACKAGES}, and main's cached packages for this set no longer install on this runner (see install-debs above)"
+          exit 1
+        fi
+        clear_fresh
+
+    - name: Save the packages for this week
+      if: steps.install.outputs.fetched == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.dir }}
+        key: ${{ steps.key.outputs.key }}

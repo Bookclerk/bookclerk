@@ -83,6 +83,12 @@ BASELINE_PATH = re.compile(
     re.ASCII,
 )
 
+#: The end of the id of a full-page screenshot: the whole scrolled page,
+#: beside the one ``<id>--<theme>.png`` cut to the phone's screen
+#: (ui/visual/app.spec.ts). The review comment links it from its screen's row
+#: instead of showing it, so a tall page does not stretch the table.
+FULL_PAGE = "--full"
+
 #: Most files a set may hold.
 MAX_FILES = 5000
 
@@ -489,6 +495,24 @@ def apply_changes(
     return updated
 
 
+def full_page_screen(path: str) -> str | None:
+    """The screen-sized screenshot a full-page screenshot belongs to.
+
+    # Arguments
+    * ``path``: a validated baseline path.
+
+    # Returns
+    ``<viewport>/<id>--<theme>.png`` for
+    ``<viewport>/<id>--full--<theme>.png``, or ``None`` when ``path`` is not
+    a full page.
+    """
+    match = BASELINE_PATH.fullmatch(path)
+    if match is None or not match.group(2).endswith(FULL_PAGE):
+        return None
+    viewport, name, theme = match.groups()
+    return f"{viewport}/{name[: -len(FULL_PAGE)]}--{theme}.png"
+
+
 def render_comment(
     head: str,
     set_commit: str,
@@ -521,7 +545,9 @@ def render_comments(
     The review comment holds every change: a summary line with the count in
     each category, the approval checkbox, then one collapsed section per
     category. Changed screenshots show the approved and proposed image, new
-    ones only the proposed and removed ones only the approved. A set too
+    ones only the proposed and removed ones only the approved. A full-page
+    screenshot (``full_page_screen``) is a "full page" link rather than an
+    image, on its screen's row when that changed the same way. A set too
     large for one GitHub comment lists the rows that no longer fit by name
     alone, says so under the summary, and shows their images in
     continuation comments (each opened by ``MORE_MARKER``), so every image
@@ -572,6 +598,19 @@ def render_comments(
         commit = approved.get(path)
         return f"{raw_base}/{commit}/{path}" if commit else None
 
+    def cell(column: str, path: str, full: str | None) -> str:
+        """``path``'s image in ``column`` (a link for a full page), then a
+        link to the full page ``full`` when the row carries one."""
+        url = image(column, path)
+        if url is None:
+            shown = "none"
+        elif full_page_screen(path) is not None:
+            shown = f"[full page]({url})"
+        else:
+            shown = f"![{column.lower()}]({url})"
+        full_url = image(column, full) if full else None
+        return f"{shown}<br>[full page]({full_url})" if full_url else shown
+
     sections: list[tuple[str, list[str], list[str], list[str], list[str]]] = []
     for kind, title, columns in CATEGORIES:
         paths = by_kind[kind]
@@ -582,12 +621,20 @@ def render_comments(
             "| --- |" + " --- |" * len(columns),
         ]
         top = [f"<details><summary>{title} ({len(paths)})</summary>", "", *header]
+        # A full page whose screen is in the same category rides on its row.
+        present = set(paths)
+        riders = {
+            screen: path
+            for path in paths
+            if (screen := full_page_screen(path)) is not None and screen in present
+        }
+        listed = [p for p in paths if full_page_screen(p) not in present]
         rows = []
-        for path in paths:
-            urls = [(column, image(column, path)) for column in columns]
-            cells = [f"![{c.lower()}]({url})" if url else "none" for c, url in urls]
+        for path in listed:
+            full = riders.get(path)
+            cells = [cell(column, path, full) for column in columns]
             rows.append(f"| `{path[:-4]}` | " + " | ".join(cells) + " |")
-        bare = [f"| `{path[:-4]}` |" + " |" * len(columns) for path in paths]
+        bare = [f"| `{path[:-4]}` |" + " |" * len(columns) for path in listed]
         sections.append((title, header, top, rows, bare))
     tail = ["</details>", ""]
     # Room for the note a set that overflows gets under its summary.
