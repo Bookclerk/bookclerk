@@ -1386,8 +1386,9 @@ The tests live in `scripts/tests/`, and each corpus beside them.
 ### Desktop installers (Python)
 
 - **Desktop installer eligibility** (`trusted_runs` and `has_package` in
-  `scripts/desktop_packages.py`). The release workflow uses GitHub run and
-  artifact records to decide which platform installers it must rebuild.
+  `scripts/desktop_packages.py`). Scheduled runs and manual runs on `main` use GitHub run and
+  artifact records to select missing installers. Release events build all three
+  platforms.
   - Test and corpus: `scripts/tests/test_dev_env.py`,
     `scripts/tests/desktop_packages_corpus/`.
   - Oracle: an installer can be reused when its exact archive name, positive

@@ -201,7 +201,10 @@ jobs:
             release) desktop="$all_desktop"; release_tag="$RELEASE_TAG" ;;
             schedule|workflow_dispatch)
               if [[ "$REF" == refs/heads/main ]]; then
-                desktop=$(python3 scripts/desktop_packages.py)
+                if ! desktop=$(python3 scripts/desktop_packages.py); then
+                  echo "::warning::Installer metadata unavailable. Rebuilding all desktop packages."
+                  desktop="$all_desktop"
+                fi
               else
                 desktop="$all_desktop"
               fi

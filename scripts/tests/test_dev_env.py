@@ -17,6 +17,7 @@ import random
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -516,6 +517,27 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         upload = next(step for step in jobs["publish"]["steps"] if "gh release upload" in step.get("run", ""))
         self.assertNotIn("${{", upload["run"])
         self.assertEqual(upload["env"]["TAG"], "${{ inputs.release-tag }}")
+
+    def test_unavailable_installer_metadata_preserves_the_image_plan(self) -> None:
+        """A failed lookup selects every installer and the image build still has outputs."""
+        step = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
+        # A successful login and missing image tags exercise the normal scheduled plan.
+        stub = 'docker() { [[ "$1" == login ]]; }\n'
+        subset = ["macos-latest"]
+        for status, expected in [(0, subset), (1, list(desktop_packages.RUNNERS.values()))]:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "outputs"
+                planner = f"python3() {{ echo '{json.dumps(subset)}'; return {status}; }}\n"
+                env = dict(os.environ, EVENT="schedule", OWNER="Bookclerk", SHA="a" * 40,
+                           REF="refs/heads/main", GH_TOKEN="fixture", ACTOR="fixture",
+                           GITHUB_OUTPUT=str(output))
+                result = subprocess.run(["bash", "-c", stub + planner + step["run"]], env=env,
+                                        text=True, capture_output=True, check=True)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(json.loads(values["desktop"]), expected)
+                self.assertEqual(values["push"], "true")
+                self.assertIn("bookclerk", values["build"])
+                self.assertEqual("::warning::" in result.stdout, status != 0)
 
     def test_release_tag_goes_through_the_parser(self) -> None:
         """The release tag reaches the registry only through the fuzzed parser."""
