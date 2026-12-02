@@ -131,8 +131,11 @@ The design behind this split is in
 
 - **stderr and the OS facility** (journald, macOS `os_log` under the
   subsystem `app.bookclerk`, Windows Event Log) honor `BOOKCLERK_LOG`,
-  then `RUST_LOG`, then the daemon default `bookclerk=info,warn`. The CLI is quiet by default (`off`). Use `-v`,
-  `-vv` or `-vvv`, or `BOOKCLERK_LOG`.
+  then `RUST_LOG`, then the daemon default `bookclerk=info,warn`. The
+  daemon also always logs the
+  [database statement trace](#database-statement-trace), whichever filter
+  is set. The CLI is quiet by default (`off`). Use `-v`, `-vv` or `-vvv`,
+  or `BOOKCLERK_LOG`.
 - The **diagnostics ring buffer keeps Bookclerk's own events at TRACE and
   above, and every dependency's at INFO and above**, so crash and burst
   reports include deep context even when the console is quiet, without a
@@ -161,15 +164,22 @@ The design behind this split is in
 
 ### Database statement trace
 
-To see what a slow page or job asks of the database, turn on the
-statement trace. It is off by default and costs nothing while it is off.
+The daemon logs every request a host or a plugin sends to the database
+plugin, so the logs show what a slow page or job asked of the database.
+It is on by default and stays on when you set `BOOKCLERK_LOG` or
+`RUST_LOG`, unless that filter names the trace's target itself:
 
 ```sh
-BOOKCLERK_LOG=bookclerk=info,sql_trace=debug bookclerkd
+# Turn the trace off
+BOOKCLERK_LOG=bookclerk=info,warn,sql_trace=off bookclerkd
 ```
 
-Each request a host or a plugin sends to the database plugin then logs
-one `database request` event when it ends on the target `sql_trace`, with:
+The CLI logs it only with `-vv` or `-vvv`, or when `BOOKCLERK_LOG` asks
+for `sql_trace=debug`.
+
+Each request logs one `database request` event at DEBUG when it ends,
+on the target `sql_trace`. In JSON logs the event carries the fields of
+the span it ran in, such as the web request's route. It has:
 
 | Field | Meaning |
 | --- | --- |
@@ -180,7 +190,7 @@ one `database request` event when it ends on the target `sql_trace`, with:
 | `outcome` | `ok` when a reply came back, `failed` when the request failed, `abandoned` when the caller stopped waiting first (a deadline, a cancelled job) |
 | `sql` | The shapes of the request's statements, up to 400 characters |
 
-The trace is safe to leave on while you look into a problem:
+The trace is safe to leave on:
 
 - **It runs no statement.** It only observes a request that was being
   sent anyway, so it adds no reads and no writes.
@@ -190,6 +200,9 @@ The trace is safe to leave on while you look into a problem:
   comments are dropped, so only unquoted table names, column names and
   keywords remain. The request's operation id and an error's message are
   left out too, since either can quote a value.
+- **It is cheap.** Building and writing one event takes about 4 µs in a
+  release build, against a database round trip that usually takes
+  hundreds of microseconds.
 - **It stays on your machine.** `sql_trace` is not one of Bookclerk's own
   targets and logs at DEBUG, so the diagnostics ring buffer never keeps
   it and no report carries it.

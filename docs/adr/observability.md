@@ -76,6 +76,10 @@ In place:
   secret remains.
 - Domain events carry correlation and causation ids from the invocation that
   raised them.
+- The daemon always logs the database statement trace (`sql_trace`, one
+  DEBUG event per database request with statement shapes and counts, no
+  values) on stderr and the OS facility, whatever filter is set, unless
+  the filter names `sql_trace` itself. It stays out of the ring.
 
 Not yet done:
 

@@ -18,17 +18,20 @@
 //! The events carry the target [`TARGET`], which is not one of
 //! Bookclerk's own targets, so the diagnostics ring (which keeps other
 //! targets from INFO up) never holds them and a report never carries
-//! them. With no sink asking for the target at DEBUG, [`StatementTrace::start`]
-//! returns `None` and a request costs one cached check.
+//! them.
 //!
-//! Turn it on with `BOOKCLERK_LOG=bookclerk=info,sql_trace=debug`.
+//! The daemon logs it on stderr and the OS facility whatever filter is
+//! set ([`bookclerk_config::StatementTraceMode::AlwaysOn`]);
+//! `BOOKCLERK_LOG=…,sql_trace=off` turns it off. With no sink asking for
+//! the target at DEBUG (the CLI without `-vv`), [`StatementTrace::start`]
+//! returns `None` and a request costs one cached check.
 
 use std::time::Instant;
 
 use bookclerk_plugin_abi::{DbValue, ExecuteReply, ExecuteRequest};
 
 /// The tracing target of the statement trace.
-pub(crate) const TARGET: &str = "sql_trace";
+pub(crate) const TARGET: &str = bookclerk_config::STATEMENT_TRACE_TARGET;
 
 /// Most characters of a request's statement shapes one event carries.
 const SHAPE_CHARS: usize = 400;
