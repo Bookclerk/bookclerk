@@ -112,15 +112,14 @@ the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
   aside, and the commit runs the library's own acquire on them, answering
   `taking` until it ends. A library that predates offers answers
   `unsupported` and the branch uploads instead.
-- Format requests between a branch and its library are part of the offer:
-  the branch offers the primary destination's main copy, and adds a
-  destination's own copy when it keeps the same copy plus a cover, PDF or
-  catalog record the primary doesn't. No packaged copy stands in for
-  another format, since an M4B of an MP3 download is already transcoded,
-  and the library would package a destination's own copy of another
-  format again, so a title for a destination keeping another format than
-  the primary, or more than one copy, is uploaded. The library takes each
-  destination's copy into that destination only.
+- Format requests between a branch and its library come down to the
+  source: the branch offers the best one it has, its packaged primary
+  copy when packaging kept the store's audio, else the store's audio as
+  delivered (tags fixed up) with the packaged copy's companion files, and
+  the library's acquire makes every destination's format and copy from
+  it. That acquire never encodes audio again when it is already the
+  copy's encoding at or under the copy's bitrate, which also keeps files
+  dropped in an upload folder as they are.
 - `upload.grant` and its key checks are removed in a later change; until
   then a branch still writes every destination's copy into its outbox, so
   it can fall back.

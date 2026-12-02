@@ -850,53 +850,47 @@ node would be trusted to claim.
 
 ## Copy offers
 
-A host acquiring a title for the library offers it the copy it made for
-the library's primary destination, and each other destination's own copy
-where the primary's can't make that destination's files faithfully. The
-library then takes the files through **its own acquire**: it converts
-what its other destinations need, names every file itself, records them
-and marks the title acquired, as it would after a store download. The
-host never names a file on the library.
+A host acquiring a title for the library offers it one copy of the
+title, the best source it has. The library then takes the files through
+**its own acquire**: it converts what each destination needs, names
+every file itself, records them and marks the title acquired, as it
+would after a store download. The host never names a file on the
+library.
 
-Which copies an offer carries:
+Which copy an offer carries:
 
-- **The primary destination's copy.** The primary's main copy is
-  offered. It fills every destination that keeps exactly that copy.
-- **A destination's own copy.** A destination that keeps the same copy
-  as the primary, plus a cover, companion PDF or `.metadata.json` the
-  primary doesn't, gets its own copy in the offer.
-- **Another format.** A destination that keeps another format than the
-  primary is uploaded to instead. No packaged copy is a faithful source
-  for another format (an M4B made from an MP3 download is already
-  transcoded), and the library would package the destination's own copy
-  again (an MP3 encoded once more, or chapter files its acquire can't
-  read back).
+- **The primary destination's packaged copy**, when packaging kept the
+  store's audio (an M4B remuxed from the store's AAC, say).
+- **The store's audio as delivered**, with its tags fixed up and the
+  packaged copy's cover, PDF and sidecars beside it, when packaging
+  encoded the audio again (an M4B made from a store's MP3). The host
+  keeps this copy beside the destinations' own while it acquires.
+
+The library makes every other format and copy from the offered one. Its
+acquire never encodes audio again when it's already the copy's encoding
+at or under the copy's bitrate, so a store's MP3 reaches an MP3
+destination as it was delivered.
 
 1. **Offer.** The host sends `copy.offer` over the node socket with the
    title's holding id from the plan and every file of each copy: its name
    below the copy's folder, its role (`audio`, `part`, `cover`, `pdf`,
    `sidecar` and so on), its size and SHA-256, the probe of the audio, and
    for the primary audio and parts their place in playing order
-   (`track`, the primary 1 and its parts 2 to n). The primary
-   destination's copy comes first and names no destination; each file of
-   another destination's own copy names that destination
-   (`destination`). A copy whose parts can't be numbered that way is
-   uploaded instead, and so is a title the offer would leave something
-   out of: clips and bookmarks a destination keeps (copies never carry
-   them), a nested chapter tree a destination keeps (it comes from the
-   store's chapter provider, not the copy), or a flat chapter list or CUE
-   sheet a destination keeps when any destination doesn't fix up tags
-   (an offered copy may not embed its chapters), a second copy a
-   destination keeps (the library would make it from the one offered),
-   or another format than the primary's. The library answers
+   (`track`, the primary 1 and its parts 2 to n). A copy whose parts
+   can't be numbered that way is uploaded instead, and so is a title the
+   offer would leave something out of: clips and bookmarks a destination
+   keeps (copies never carry them), a nested chapter tree a destination
+   keeps (it comes from the store's chapter provider, not the copy), a
+   flat chapter list or CUE sheet a destination keeps when the primary
+   doesn't fix up tags (the copy may not embed its chapters), or a cover,
+   PDF or `.metadata.json` only a destination other than the primary
+   keeps (the library's acquire stores the ones its primary keeps). The library answers
    `upload.granted`, as for an upload. A title whose edition the library
    already holds is answered `edition_acquired`, and the host counts it as
    acquired. A copy larger in total than the library's
    `jobs.temp_quota_bytes` is answered `copy_too_large` before anything is
    kept aside, since its acquire could never hold it, and the host uploads
-   the title instead. So is an offer naming a destination that isn't one
-   of the library's output destinations other than its primary
-   (`unknown_destination`).
+   the title instead.
 2. **Send.** The host sends each file to the upload endpoint, as for an
    upload, in parts and resumably. The receiving shared node checks the
    size, digest and fence the same way, but keeps the files aside in
@@ -913,13 +907,6 @@ Which copies an offer carries:
    refused `edition_acquired` and the host shares the library's files, as
    it does when the offer itself is refused that way. The files kept aside
    are deleted either way.
-
-The take runs the library's acquire once for the primary destination's
-copy, writing every destination no other copy names, and then once for
-each destination's own copy, writing only that destination and its
-companion PDF. A destination whose own copy can't be taken is filled
-later from the copies the library stores, as after a local acquire; the
-title stays acquired.
 
 The acquire writes to the destinations reachable at the time, with their
 filters. A companion PDF the host didn't offer isn't fetched; a later

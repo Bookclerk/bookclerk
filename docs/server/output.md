@@ -705,10 +705,14 @@ copy may not repeat another or the main output.
 
 Each acquire downloads the book once and makes every copy from that
 download, main output first. When a library keeps more than one copy,
-every MP3 or Opus copy is encoded at its own quality, even when the
-store delivers that format, so each copy holds the audio its name says. A
-library with only the main output keeps storing a store's MP3 or Opus
-file as delivered, rather than encoding lossy audio a second time. A
+every MP3 or Opus copy is encoded at its own quality, so each copy holds
+the audio its name says, unless the file is already that encoding at or
+under the copy's bitrate (with one channel for a `-mono` copy): encoding
+it again would only lose quality, so it's stored as it is. That holds
+for a store's file, a branch's and a file dropped in an upload folder
+alike. A library with only the main output keeps storing a store's MP3
+or Opus file as delivered, rather than encoding lossy audio a second
+time. A
 book matched to Audible is encoded again only when Audible's chapter list
 is laid onto it; when Audible has no chapters for it, the file is kept as
 delivered too. Every destination receives each copy its
