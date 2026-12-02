@@ -1,0 +1,14 @@
+{
+  "workflow_run": {
+    "event": "pull_request",
+    "conclusion": "cancelled",
+    "head_sha": "f79e9354ef80cf8fc21cc6afc9f7c9fa18e92f2d",
+    "head_branch": "x",
+    "head_repository": {
+      "id": 1,
+      "owner": {
+        "login": "a"
+      }
+    }
+  }
+}

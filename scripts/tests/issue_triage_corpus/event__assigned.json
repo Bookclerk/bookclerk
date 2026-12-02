@@ -1,0 +1,9 @@
+{
+  "action": "assigned",
+  "issue": {
+    "number": 1583
+  },
+  "assignee": {
+    "login": "fritz-fritz"
+  }
+}

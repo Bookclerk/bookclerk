@@ -63,3 +63,45 @@ issue_enrichment:
     enabled: true
   labeling:
     auto_apply_labels: true
+    # Exactly one priority:<level> label per issue; the Issue triage workflow
+    # copies it into the organization's Priority field
+    # (docs/contributing/automation.md#issue-triage). The type labels keep
+    # the labeling CodeRabbit did before these instructions existed.
+    labeling_instructions:
+      - label: "priority:urgent"
+        instructions: >-
+          Apply when the issue reports a vulnerability or a break of a
+          security invariant in AGENTS.md (a plugin, database adapter or
+          codec running in-process, a secret on argv, in an environment
+          variable forwarded to a guest or in a log, a guest using a
+          capability it did not declare), a crash found by fuzzing, data
+          loss or corruption in a user's library, or a failure that blocks
+          every pull request or the release. Apply at most one priority
+          label.
+      - label: "priority:high"
+        instructions: >-
+          Apply when the issue reports a user-facing bug or regression with
+          no workaround: a store source, destination or integration that
+          fails, the daemon, CLI or web app misbehaving, or a diagnostics
+          report of a real failure. Apply at most one priority label.
+      - label: "priority:medium"
+        instructions: >-
+          Apply to review follow-ups (the review-followup label), CI and
+          tooling work, refactors, performance work, test gaps and bugs that
+          have a workaround. Apply at most one priority label.
+      - label: "priority:low"
+        instructions: >-
+          Apply to documentation, wording, cosmetic UI issues, ideas and
+          nice-to-have enhancements. Apply at most one priority label.
+      - label: "bug"
+        instructions: Something isn't working as documented or intended.
+      - label: "enhancement"
+        instructions: A new feature or an improvement to existing behavior.
+      - label: "documentation"
+        instructions: Changes or additions to pages under docs/ or other prose.
+      - label: "question"
+        instructions: The issue asks for information rather than a change.
+      - label: "ci"
+        instructions: >-
+          The issue is about GitHub Actions workflows, the CI planner under
+          scripts/, or other build and release automation.

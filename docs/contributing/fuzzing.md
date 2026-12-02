@@ -1711,6 +1711,28 @@ for a copy restored from the workflow's cache as for a download.
     each table row keeps its two cells, and the only link is GitHub's
     signing guide.
 
+### Issue triage (Python)
+
+- **Issue triage** (`scripts/issue_triage.py`). It reads the `issues` and
+  `workflow_run` event payloads and GitHub's GraphQL answers about one
+  issue, or about the pull requests on a head branch and the issues they
+  close, and writes organization issue fields from them. Label names and
+  branch names in them are chosen by contributors. It shares the CLA
+  checker's JSON readers and `workflow_run` reader.
+  - Test and corpus: `scripts/tests/test_issue_triage.py`,
+    `scripts/tests/issue_triage_corpus/` (files named `event__<case>`,
+    `run__<case>`, `issue__<case>` or `pulls__<case>`, the GraphQL ones
+    trimmed from real answers), replayed and mutated both as bytes and as
+    JSON values.
+  - Oracle: an independent field-by-field reading of each document with
+    exact type checks. It refuses label names that aren't 1 to 50
+    printable characters, node ids outside the id alphabet, dates that
+    don't exist, a field with two values, and any GraphQL error but a
+    `NOT_FOUND` at `repository.issue`. A pull request counts only when its
+    head commit and head repository id are the run's. For fuzzed answers,
+    no change clears a field, moves a Start date, sets a closed issue's
+    Priority or rewrites the Priority it already has.
+
 ### Coverage gate (Python)
 
 - **Coverage report and diff readers** (`parse_lcov` and `parse_diff` in

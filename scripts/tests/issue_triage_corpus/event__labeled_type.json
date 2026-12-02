@@ -1,0 +1,9 @@
+{
+  "action": "labeled",
+  "issue": {
+    "number": 1583
+  },
+  "label": {
+    "name": "bug"
+  }
+}

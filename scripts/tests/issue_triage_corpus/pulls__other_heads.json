@@ -1,0 +1,196 @@
+{
+  "data": {
+    "repository": {
+      "issueFields": {
+        "nodes": [
+          {
+            "__typename": "IssueFieldSingleSelect",
+            "id": "IFSS_kgDOArjPLQ",
+            "name": "Effort",
+            "options": [
+              {
+                "id": "IFSSO_kgDOBMOcnQ",
+                "name": "High"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcng",
+                "name": "Medium"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcnw",
+                "name": "Low"
+              }
+            ]
+          },
+          {
+            "__typename": "IssueFieldSingleSelect",
+            "id": "IFSS_kgDOArjPKg",
+            "name": "Priority",
+            "options": [
+              {
+                "id": "IFSSO_kgDOBMOcmQ",
+                "name": "Urgent"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcmg",
+                "name": "High"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcmw",
+                "name": "Medium"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcnA",
+                "name": "Low"
+              }
+            ]
+          },
+          {
+            "__typename": "IssueFieldDate",
+            "id": "IFD_kgDOArjPKw",
+            "name": "Start date"
+          },
+          {
+            "__typename": "IssueFieldDate",
+            "id": "IFD_kgDOArjPLA",
+            "name": "Target date"
+          }
+        ]
+      },
+      "pullRequests": {
+        "nodes": [
+          {
+            "number": 1569,
+            "createdAt": "2026-12-01T11:17:15Z",
+            "headRefOid": "f79e9354ef80cf8fc21cc6afc9f7c9fa18e92f2d",
+            "headRepository": {
+              "databaseId": 1306165442
+            },
+            "closingIssuesReferences": {
+              "nodes": [
+                {
+                  "id": "I_kwDOTdqAws8AAAABkHloHA",
+                  "number": 1568,
+                  "state": "CLOSED",
+                  "labels": {
+                    "nodes": [
+                      {
+                        "name": "bug"
+                      },
+                      {
+                        "name": "review-followup"
+                      },
+                      {
+                        "name": "fuzz-crash"
+                      }
+                    ]
+                  },
+                  "issueFieldValues": {
+                    "nodes": []
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "number": 9999,
+            "createdAt": "2026-11-01T00:00:00Z",
+            "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "headRepository": {
+              "databaseId": 42
+            },
+            "closingIssuesReferences": {
+              "nodes": [
+                {
+                  "id": "I_kwDOTdqAws8AAAABkHloHA",
+                  "number": 1568,
+                  "state": "CLOSED",
+                  "labels": {
+                    "nodes": [
+                      {
+                        "name": "bug"
+                      },
+                      {
+                        "name": "review-followup"
+                      },
+                      {
+                        "name": "fuzz-crash"
+                      }
+                    ]
+                  },
+                  "issueFieldValues": {
+                    "nodes": []
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "number": 9998,
+            "createdAt": "2026-10-01T00:00:00Z",
+            "headRefOid": "f79e9354ef80cf8fc21cc6afc9f7c9fa18e92f2d",
+            "headRepository": null,
+            "closingIssuesReferences": {
+              "nodes": [
+                {
+                  "id": "I_kwDOTdqAws8AAAABkHloHA",
+                  "number": 1568,
+                  "state": "CLOSED",
+                  "labels": {
+                    "nodes": [
+                      {
+                        "name": "bug"
+                      },
+                      {
+                        "name": "review-followup"
+                      },
+                      {
+                        "name": "fuzz-crash"
+                      }
+                    ]
+                  },
+                  "issueFieldValues": {
+                    "nodes": []
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "number": 9997,
+            "createdAt": "2026-11-20T08:00:00Z",
+            "headRefOid": "f79e9354ef80cf8fc21cc6afc9f7c9fa18e92f2d",
+            "headRepository": {
+              "databaseId": 1306165442
+            },
+            "closingIssuesReferences": {
+              "nodes": [
+                {
+                  "id": "I_kwDOTdqAws8AAAABkHloHA",
+                  "number": 1568,
+                  "state": "CLOSED",
+                  "labels": {
+                    "nodes": [
+                      {
+                        "name": "bug"
+                      },
+                      {
+                        "name": "review-followup"
+                      },
+                      {
+                        "name": "fuzz-crash"
+                      }
+                    ]
+                  },
+                  "issueFieldValues": {
+                    "nodes": []
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

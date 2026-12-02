@@ -1,0 +1,82 @@
+# Fills the organization's Priority and Start date issue fields.
+#
+# Policy (scripts/issue_triage.py):
+# - Priority, for open issues: a `priority:<level>` label (CodeRabbit applies
+#   them from the labeling instructions in .coderabbit.yaml) sets that level;
+#   otherwise labels the repository's own automation applies (`security`,
+#   `fuzz-crash`, `diagnostics` + `bug`) fill an empty Priority. Anything
+#   else stays in the project's Triage view for a person.
+# - Start date: filled, when empty, the day an issue is first assigned or
+#   the day the first open or merged pull request that closes it was opened.
+# - Nothing is ever cleared, and a Start date is never moved. Effort and
+#   Target date stay manual.
+# - Pull request events reach this workflow through `workflow_run` after the
+#   unprivileged `Maintainer review trigger` workflow
+#   (maintainer-review-trigger.yml), as for the maintainer review and signed
+#   commits checks. This avoids `pull_request_target`: the job checks out the
+#   default branch's script only, reads pull request metadata through the
+#   API, and never checks out or runs pull request code.
+#
+# Setup: docs/contributing/automation.md#issue-triage
+
+name: Issue triage
+
+on:
+  issues:
+    types: [opened, reopened, labeled, assigned]
+  workflow_run:
+    workflows: ["Maintainer review trigger"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  triage:
+    name: Issue triage
+    # A `workflow_run` counts only for a pull request run that completed; a
+    # review cannot change which issues a pull request closes.
+    if: >-
+      github.event_name == 'issues' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Events for one issue, or one head branch, wait for each other, so two
+    # runs never decide from the same stale read.
+    concurrency:
+      group: issue-triage-${{ github.event.issue.number || github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    env:
+      # Whether the automation App is configured (a fork may not have it).
+      HAS_APP: ${{ secrets.AUTOMATION_APP_CLIENT_ID != '' && secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
+    permissions:
+      # Read the script.
+      contents: read
+    steps:
+      # The default branch's script, never a pull request's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/issue_triage.py
+            scripts/cla_check.py
+          sparse-checkout-cone-mode: false
+
+      # Reads issues and pull requests and writes issue field values,
+      # narrowed to Issues and Pull requests on this repository and revoked
+      # when the job ends.
+      - name: Mint the App token
+        id: app-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: read
+
+      - name: Fill the issue fields
+        env:
+          TRIAGE_APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: python3 scripts/issue_triage.py

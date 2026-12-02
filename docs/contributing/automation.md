@@ -1,8 +1,8 @@
 # Repository automation
 
 This page explains the automation App and the workflows around the main CI
-run: dependency updates, security advisories, docs publishing, the website
-checks and the Cloudflare Worker deploys.
+run: dependency updates, issue triage, security advisories, docs
+publishing, the website checks and the Cloudflare Worker deploys.
 
 The website checks also run on pull requests that change the site. The
 planner, its jobs and `CI Gate` are in [Continuous integration](ci.md).
@@ -168,6 +168,7 @@ GitHub App as [Dependabot auto-merge](#dependabot-auto-merge), not
 | `cla.yml` | Signature commits on the `cla-signatures` branch, the only writer its ruleset allows; the check's pull request comment and `Bookclerk CLA` check run ([CLA check](licensing.md#the-cla-check)) |
 | `maintainer-review.yml` | The `Maintainer review` check run and the `touches-ci-or-build` label ([maintainer review](#maintainer-review)) |
 | `signed-commits.yml` | The `Signed commits` check run and the pull request comment on how to sign ([signed commits](#signed-commits)) |
+| `issue-triage.yml` | The Priority and Start date issue fields ([issue triage](#issue-triage)) |
 | `visual-baselines.yml` | Pending sets and `approved/*` tags on the `bookclerk-visual-baselines` repository; the review comment and the approved lock on a pull request's branch, for CI runs and for visual rechecks of main; reads `visual-reviewers` membership ([visual baselines](ui/visual-testing.md#baselines)) |
 
 The probes share `.github/actions/api-drift-report`:
@@ -204,8 +205,8 @@ signed and attributed to the App.
    - **Commit statuses: read and write**, so `cla.yml` can update a
      `Bookclerk CLA` commit status left on a commit from before the check
      became a check run.
-   - **Issues: read and write**, to file and update drift issues and add
-     labels.
+   - **Issues: read and write**, to file and update drift issues, add
+     labels and set issue fields.
    - **Code scanning alerts: read**, because `osv-remediate.yml` and
      `osv-advisories.yml` read the OSV alerts on `main`.
    - **Dependabot alerts: read**, for `osv-advisories.yml`.
@@ -348,6 +349,66 @@ approve a first-time contributor's workflow runs.
    from the automation App. The ruleset's **Require signed commits** rule
    already blocks the merge, so requiring the check only makes the reason
    show among the failed checks.
+
+## Issue triage
+
+The organization project's **Triage** view lists open issues in
+**Backlog** with no Priority. Priority, Effort, Start date and Target date
+are organization issue fields: they belong to the issue, so they show on it
+and in every project. `issue-triage.yml` fills two of them, so most issues
+leave Triage without anyone opening them:
+
+- **Priority**, for open issues:
+  - A `priority:urgent`, `priority:high`, `priority:medium` or
+    `priority:low` label sets that level, the most urgent one when an issue
+    has several. CodeRabbit applies these from the labeling instructions in
+    `.coderabbit.yaml`, which say when each level fits; anyone with triage
+    access can too. Adding one replaces the issue's Priority; one that was
+    already there only fills an empty Priority.
+  - Without one, labels the repository's own automation applies fill an
+    empty Priority: `security` or `fuzz-crash` is Urgent, `diagnostics`
+    with `bug` is High.
+  - Anything else stays in Triage for a person.
+- **Start date**, when it is empty: the day the issue is first assigned,
+  or the day the first open or merged pull request that closes it was
+  opened (a closing keyword such as `Closes #123` in its description).
+
+Neither rule ever clears a field or moves a Start date. Effort and Target
+date stay manual. A Target date usually follows the milestone an issue is
+planned for.
+
+> [!NOTE]
+> CodeRabbit labels an issue a little while after it opens, so the
+> workflow runs on `labeled` as well as `opened`. A closing keyword added
+> to a pull request's description after it opened counts from the next
+> push.
+
+The workflow runs on `issues` events, and on `workflow_run` after
+`maintainer-review-trigger.yml` ran for a pull request, as the maintainer
+review and signed commits checks do. It checks out the default branch's
+`scripts/issue_triage.py` only, reads issues and pull requests through the
+GraphQL API and writes the fields as the automation App. It never checks
+out or runs pull request code.
+
+### Setup
+
+1. The App's **Issues** and **Pull requests** permissions (see
+   [Automation App](#automation-app)) cover reading pull requests and
+   writing issue fields.
+2. Create the four labels, so CodeRabbit can apply them:
+
+   ```bash
+   for level in urgent high medium low; do
+     gh label create "priority:$level" --repo Bookclerk/bookclerk \
+       --description "Sets the Priority issue field (issue triage)"
+   done
+   ```
+
+3. Keep the organization's Priority options named Urgent, High, Medium and
+   Low, and the date field named Start date. The script finds them by
+   name, and a run fails without writing anything when one is missing. An
+   option it doesn't know counts as set by a person, and is never
+   replaced except by a `priority:` label.
 
 ## OSV remediation
 

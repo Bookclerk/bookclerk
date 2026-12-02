@@ -1,0 +1,105 @@
+{
+  "data": {
+    "repository": {
+      "issueFields": {
+        "nodes": [
+          {
+            "__typename": "IssueFieldSingleSelect",
+            "id": "IFSS_kgDOArjPLQ",
+            "name": "Effort",
+            "options": [
+              {
+                "id": "IFSSO_kgDOBMOcnQ",
+                "name": "High"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcng",
+                "name": "Medium"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcnw",
+                "name": "Low"
+              }
+            ]
+          },
+          {
+            "__typename": "IssueFieldSingleSelect",
+            "id": "IFSS_kgDOArjPKg",
+            "name": "Priority",
+            "options": [
+              {
+                "id": "IFSSO_kgDOBMOcmQ",
+                "name": "Urgent"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcmg",
+                "name": "High"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcmw",
+                "name": "Medium"
+              },
+              {
+                "id": "IFSSO_kgDOBMOcnA",
+                "name": "Low"
+              }
+            ]
+          },
+          {
+            "__typename": "IssueFieldDate",
+            "id": "IFD_kgDOArjPKw",
+            "name": "Start date"
+          },
+          {
+            "__typename": "IssueFieldDate",
+            "id": "IFD_kgDOArjPLA",
+            "name": "Target date"
+          }
+        ]
+      },
+      "issue": {
+        "id": "I_kwDOTdqAws8AAAABkZ3PzA",
+        "number": 1583,
+        "state": "OPEN",
+        "labels": {
+          "nodes": [
+            {
+              "name": "security"
+            },
+            {
+              "name": "priority:low"
+            }
+          ]
+        },
+        "issueFieldValues": {
+          "nodes": [
+            {
+              "__typename": "IssueFieldSingleSelectValue",
+              "optionId": "IFSSO_kgDOBMOcmw",
+              "field": {
+                "id": "IFSS_kgDOArjPKg"
+              }
+            },
+            {
+              "__typename": "IssueFieldDateValue",
+              "value": "2026-11-30",
+              "field": {
+                "id": "IFD_kgDOArjPKw"
+              }
+            },
+            {
+              "__typename": "IssueFieldDateValue",
+              "value": "2027-01-15",
+              "field": {
+                "id": "IFD_kgDOArjPLA"
+              }
+            },
+            {
+              "__typename": "IssueFieldTextValue"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

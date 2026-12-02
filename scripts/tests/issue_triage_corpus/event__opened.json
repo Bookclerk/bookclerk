@@ -1,0 +1,11 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 1583,
+    "title": "Contributor-chosen <b>title</b>",
+    "body": "Closes nothing"
+  },
+  "sender": {
+    "login": "alice"
+  }
+}

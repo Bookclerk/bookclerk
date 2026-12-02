@@ -1,0 +1,12 @@
+{
+  "data": null,
+  "errors": [
+    {
+      "type": "FORBIDDEN",
+      "path": [
+        "repository"
+      ],
+      "message": "Resource not accessible by integration"
+    }
+  ]
+}
