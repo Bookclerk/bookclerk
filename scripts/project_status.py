@@ -37,7 +37,7 @@ project (``milestone`` ``closed``). Open items in the milestone stay.
 
 The ``Project status`` workflow runs this on ``workflow_run`` after the
 unprivileged ``Project status trigger`` workflow ran for a pull request
-(opened, reopened, pushed to, ready for review, converted to draft, entered
+(opened, reopened, edited, pushed to, ready for review, converted to draft, entered
 or left the merge queue; a push re-runs it so a run whose head moved on is
 followed by one for the new head). It takes nothing from the trigger run but the head commit,
 branch and repository GitHub records for it, finds the open pull requests on

@@ -21,7 +21,8 @@ on:
     # The changes the project's built-in workflows cannot see, plus pushes:
     # the status job finds pull requests by their current head commit, so a
     # push that lands before it runs would otherwise leave nothing to update.
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, enqueued, dequeued]
+    # Edits re-run it so a `Closes #123` added later starts that issue.
+    types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft, enqueued, dequeued]
 
 permissions: {}
 

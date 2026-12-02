@@ -76,7 +76,8 @@ The status comes from the pull request's state when the job runs, not from
 the event, so late or out-of-order runs still settle on the right status.
 The trigger also runs on every push: a run looks pull requests up by the
 head commit it started for, so after a push that run finds nothing and the
-push's own run sets the status. Closed and merged pull requests are left to
+push's own run sets the status. It runs on edits too, so a `Closes #123`
+added to the description later still fills that issue's Start date. Closed and merged pull requests are left to
 the built-in workflows.
 
 > [!NOTE]
