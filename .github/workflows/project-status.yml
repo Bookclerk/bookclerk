@@ -1,11 +1,15 @@
-# Sets a pull request's Status on the organization project, and archives a
-# milestone's finished items when the milestone is closed.
+# Sets a pull request's Status on the organization project, archives a
+# milestone's finished items when the milestone is closed, and sets an
+# issue's Priority from its labels.
 #
 # Policy (scripts/project_status.py): an open pull request in the merge
 # queue is Queued, an open draft is In progress, any other open pull request
 # is In review; closed and merged ones are left to the project's built-in
 # workflows. Closing a milestone archives the project items of its closed
-# issues and closed or merged pull requests.
+# issues and closed or merged pull requests. An open issue's labels set the
+# organization's Priority issue field: security or fuzz-crash High, bug with
+# diagnostics at least Medium, priority:high|medium|low that level; the
+# highest wins, and an issue no label covers keeps its Priority.
 #
 # Pull request events reach this workflow through `workflow_run`: the
 # unprivileged `Project status trigger` workflow (project-status-trigger.yml)
@@ -28,6 +32,11 @@ on:
   # default branch's workflow and script.
   milestone:
     types: [closed]
+  # Labels arrive after an issue opens (the review bot labels it a little
+  # later), so label changes trigger a run too. Runs from the default
+  # branch's workflow and script, and reads the issue only through the API.
+  issues:
+    types: [opened, reopened, labeled, unlabeled]
 
 permissions: {}
 
@@ -87,4 +96,40 @@ jobs:
           PROJECT_APP_TOKEN: ${{ steps.app-token.outputs.token }}
           PROJECT_OWNER: ${{ github.repository_owner }}
           PROJECT_NUMBER: "1"
+        run: python3 scripts/project_status.py
+
+  priority:
+    name: Issue priority
+    if: github.event_name == 'issues'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Runs for one issue wait for each other; each reads the issue's labels
+    # when it runs, so the last one sets the current Priority.
+    concurrency:
+      group: project-priority-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      # Read the script.
+      contents: read
+      # Read the issue and set its Priority issue field.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/project_status.py
+            scripts/maintainer_review.py
+            scripts/cla_check.py
+          sparse-checkout-cone-mode: false
+
+      - name: Set the Priority
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT_OWNER: ${{ github.repository_owner }}
+          PROJECT_NUMBER: "1"
+          # The organization's Priority issue field (see
+          # docs/contributing/tracking-work.md#priority).
+          PRIORITY_FIELD_ID: "FIELD_ID_TBD"
         run: python3 scripts/project_status.py

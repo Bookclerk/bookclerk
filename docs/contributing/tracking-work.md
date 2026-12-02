@@ -26,7 +26,8 @@ and on the issue page:
   **Effort** (High, Medium, Low), **Start date** and **Target date**.
 
 Labels are the taxonomy and milestones are releases. The board adds no
-parallel fields for either.
+parallel fields for either. Labels also set Priority (see
+[Priority](#priority)).
 
 ## Statuses
 
@@ -84,6 +85,43 @@ The workflow writes the project with the automation App's token, which
 needs the organization permission **Projects: read and write** (see
 [Repository automation](automation.md#automation-app)).
 
+## Priority
+
+An issue's **Priority** comes from its labels, so a labeled issue leaves the
+**Triage** view without waiting for a person. `project-status.yml` runs when
+an issue is opened, reopened, labeled or unlabeled, and sets the Priority
+issue field from these labels:
+
+| Label | Priority |
+| --- | --- |
+| `security` or `fuzz-crash` | High |
+| `bug` together with `diagnostics` | Medium, or higher if another label says so |
+| `priority:high` | High |
+| `priority:medium` | Medium |
+| `priority:low` | Low |
+
+The highest level any label gives wins. An issue none of them covers keeps
+the Priority it has, so a level set by hand stays until a label sets
+another. **Urgent** is never set by the workflow; set it by hand.
+
+To change an issue's Priority, change its `priority:*` label. Setting the
+field by hand works too, but the next label change resets it to the level
+the labels give.
+
+The review bot labels new issues a little after they open: a type (`bug`,
+`enhancement`, `documentation`, `ci`), `security` when the issue is about
+the security surface, and one `priority:*` label. Its rules are the
+`issue_enrichment.labeling.labeling_instructions` list in the bot's
+configuration file at the repository root. Labels that other automation
+owns, such as `review-followup`, `diagnostics` and `fuzz-crash`, are left
+to that automation.
+
+The job runs with the workflow's own token (`issues: write`) and the REST
+issue field values API; it needs no App permission. `PRIORITY_FIELD_ID` in
+the workflow is the organization field's numeric id. Read it from
+`GET /repos/Bookclerk/bookclerk/issues/<number>/issue-field-values` on an
+issue that has a Priority (`issue_field_id`).
+
 ## Archiving a release
 
 The project keeps finished items so the history of the work stays visible;
@@ -113,7 +151,7 @@ Items with no milestone are never archived automatically.
 | By label | Every item, grouped by label |
 | Awaiting review | Open, non-draft pull requests, grouped by requested reviewer |
 | Follow-ups not started | Open `review-followup` issues still in Backlog, grouped by Priority |
-| Triage | Backlog items with no Priority yet |
+| Triage | Open issues in Backlog with no Priority yet: those no label classifies |
 
 **Follow-ups not started** is where the issues filed for out-of-scope
 review findings (see [`AGENTS.md`](../../AGENTS.md#judge-against-the-declared-scope))

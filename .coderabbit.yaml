@@ -63,3 +63,50 @@ issue_enrichment:
     enabled: true
   labeling:
     auto_apply_labels: true
+    # When this list is set, issues get only these labels. Labels other
+    # automation owns (review-followup, diagnostics, fuzz-crash, api-drift,
+    # mutation-testing) are left to it. A priority:* label sets the issue's
+    # Priority field (.github/workflows/project-status.yml); give each issue
+    # exactly one.
+    labeling_instructions:
+      - label: bug
+        instructions: >-
+          Something that exists does not work as documented or as intended:
+          a crash, wrong output, data loss, a failing check, or a regression.
+      - label: enhancement
+        instructions: >-
+          A new feature, a capability that does not exist yet, or an
+          improvement to working behavior (performance, limits, ergonomics).
+      - label: documentation
+        instructions: >-
+          The work is mainly to pages under docs/, README files, AGENTS.md or
+          doc comments.
+      - label: ci
+        instructions: >-
+          The work is mainly to .github/workflows/, scripts/ci_plan/,
+          scripts/ci-*.py, the merge queue, runners or other CI tooling.
+      - label: security
+        instructions: >-
+          The issue affects the security surface or a blocking invariant in
+          AGENTS.md: plugin, database or codec isolation and the guest jail,
+          declared capabilities and network grants, secrets on argv, in
+          environment variables or in logs, authentication and operator
+          tokens, the master key, or parsing untrusted input. Apply only when
+          that is the substance of the issue, not when it merely mentions a
+          security-related crate.
+      - label: priority:high
+        instructions: >-
+          Fix soon: anything that also gets the security label, a broken
+          AGENTS.md invariant, data loss or corruption, a crash or hang on a
+          normal path, or a bug that blocks releases, the merge queue or the
+          default branch's CI.
+      - label: priority:medium
+        instructions: >-
+          A user-facing bug with a workaround, a diagnostics regression, a
+          correctness gap found in review that users can hit, or work a
+          planned feature depends on.
+      - label: priority:low
+        instructions: >-
+          Everything else: review follow-ups that harden or tidy without a
+          user-visible failure, CI and tooling improvements, docs, refactors,
+          performance work without a reported problem, and nice-to-haves.

@@ -12,6 +12,16 @@ cannot:
 
 Closed and merged pull requests are left to the built-in workflows.
 
+It also sets an open issue's **Priority**, the organization's issue field,
+from its labels, so a labeled issue leaves the Triage view without waiting
+for a person (``issues`` opened, reopened, labeled or unlabeled):
+``security`` or ``fuzz-crash`` make it High, ``bug`` with ``diagnostics``
+makes it at least Medium, and a ``priority:high``, ``priority:medium`` or
+``priority:low`` label sets that level. The highest level any label implies
+wins; an issue none of them covers keeps its Priority, and stays in Triage
+while it has none. This part uses the workflow's own token (issues write)
+and the REST issue field values API, not the App.
+
 It also archives a release's finished work: when a milestone is closed, every
 closed issue and closed or merged pull request in it is archived on the
 project (``milestone`` ``closed``). Open items in the milestone stay.
@@ -37,8 +47,11 @@ Usage (inside the workflow): ``project_status.py`` with ``GITHUB_TOKEN``,
 plus ``PROJECT_APP_TOKEN``, an automation App token that may read issues and
 pull requests and write organization projects, ``PROJECT_OWNER``, the
 organization that owns the project, and ``PROJECT_NUMBER``, its number. It
-exits 0 when every pull request on the head has its status, or every finished
-item of a closed milestone is archived, and 1 otherwise.
+exits 0 when every pull request on the head has its status, every finished
+item of a closed milestone is archived, or the issue has the Priority its
+labels imply, and 1 otherwise. For ``issues`` events it needs
+``PRIORITY_FIELD_ID``, the Priority issue field's numeric id, instead of the
+App token and project.
 """
 
 from __future__ import annotations
@@ -72,6 +85,15 @@ STATUS_FIELD = "Status"
 NODE_ID = re.compile(r"[A-Za-z0-9_=-]{1,100}", re.ASCII)
 
 #: An organization login.
+#: The most labels an issue response may list (GitHub's own cap is lower).
+MAX_LABELS = 100
+
+#: The most field values an issue's field value list may hold.
+MAX_FIELD_VALUES = 100
+
+#: The longest label name GitHub allows.
+MAX_LABEL_CHARS = 50
+
 ORG_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", re.ASCII)
 
 #: Longest single-select option name accepted, in characters.
@@ -184,6 +206,60 @@ class Status(Enum):
     IN_REVIEW = "In review"
     #: An open pull request in the merge queue.
     QUEUED = "Queued"
+
+
+class Priority(Enum):
+    """A Priority option this sets, by its name on the issue field, highest first.
+
+    The field also has Urgent, which only people set.
+    """
+
+    #: Security surface, broken invariants and fuzzing crashes.
+    HIGH = "High"
+    #: User-facing bugs and diagnostics regressions.
+    MEDIUM = "Medium"
+    #: Follow-ups, CI and docs work, and nice-to-haves.
+    LOW = "Low"
+
+    @property
+    def rank(self) -> int:
+        """How urgent the level is; a larger rank wins."""
+        match self:
+            case Priority.HIGH:
+                return 3
+            case Priority.MEDIUM:
+                return 2
+            case Priority.LOW:
+                return 1
+
+
+#: Labels that set a Priority on their own, whoever applied them.
+PRIORITY_LABELS = {
+    "priority:high": Priority.HIGH,
+    "priority:medium": Priority.MEDIUM,
+    "priority:low": Priority.LOW,
+    "security": Priority.HIGH,
+    "fuzz-crash": Priority.HIGH,
+}
+
+
+class IssueState(Enum):
+    """An issue's state, as the REST API spells it."""
+
+    #: Open.
+    OPEN = "open"
+    #: Closed.
+    CLOSED = "closed"
+
+
+@dataclass(frozen=True)
+class IssueSnapshot:
+    """What decides an issue's Priority, read at the time of the run."""
+
+    #: Open or closed.
+    state: IssueState
+    #: Its label names.
+    labels: frozenset[str]
 
 
 class PullState(Enum):
@@ -316,6 +392,63 @@ def parse_project(raw: bytes) -> Project:
     )
 
 
+def parse_issue(raw: bytes) -> IssueSnapshot:
+    """Reads a REST issue (``GET /repos/{owner}/{repo}/issues/{number}``).
+
+    # Errors
+    ``ClaInputError`` when it is a pull request, it lists more than
+    ``MAX_LABELS`` labels, or a field is malformed.
+    """
+    issue = _object(_load_json(raw), "issue")
+    if issue.get("pull_request") is not None:
+        raise ClaInputError("the issue is a pull request")
+    try:
+        state = IssueState(_string(issue.get("state"), "issue state"))
+    except ValueError as err:
+        raise ClaInputError("issue state is unknown") from err
+    entries = issue.get("labels")
+    if not isinstance(entries, list) or len(entries) > MAX_LABELS:
+        raise ClaInputError("issue labels is not a list of labels")
+    labels: set[str] = set()
+    for entry in entries:
+        name = _string(_object(entry, "label").get("name"), "label name")
+        if not 1 <= len(name) <= MAX_LABEL_CHARS or not name.isprintable():
+            raise ClaInputError("label name is malformed")
+        labels.add(name)
+    return IssueSnapshot(state=state, labels=frozenset(labels))
+
+
+def parse_field_value(raw: bytes, field_id: int) -> str | None:
+    """Reads an issue's field values and returns field ``field_id``'s option name.
+
+    Reads the body of ``GET`` or ``POST`` ``…/issues/{number}/issue-field-values``.
+
+    # Returns
+    The selected option's name, or ``None`` when the field has no value.
+
+    # Errors
+    ``ClaInputError`` when the list is too long, the field is not a
+    single-select field, or an entry is malformed.
+    """
+    entries = _load_json(raw)
+    if not isinstance(entries, list) or len(entries) > MAX_FIELD_VALUES:
+        raise ClaInputError("field values is not a list of values")
+    for entry in entries:
+        value = _object(entry, "field value")
+        if _id(value.get("issue_field_id"), "issue field id") != field_id:
+            continue
+        if value.get("data_type") != "single_select":
+            raise ClaInputError("the Priority field is not a single-select field")
+        option = value.get("single_select_option")
+        if option is None:
+            return None
+        name = _string(_object(option, "selected option").get("name"), "selected option name")
+        if not 1 <= len(name) <= MAX_OPTION_CHARS or not name.isprintable():
+            raise ClaInputError("selected option name is malformed")
+        return name
+    return None
+
+
 def parse_added_item(raw: bytes) -> str:
     """Reads the response to ``ADD_ITEM`` and returns the item's node id.
 
@@ -402,6 +535,35 @@ def parse_milestone_event(raw: bytes) -> int | None:
     return number if action == "closed" else None
 
 
+def parse_issue_event(raw: bytes) -> int | None:
+    """Reads an ``issues`` event payload.
+
+    # Returns
+    The issue's number when it was opened, reopened, labeled or unlabeled,
+    ``None`` for other actions.
+
+    # Errors
+    ``ClaInputError`` when the payload is malformed.
+    """
+    payload = _object(_load_json(raw), "event payload")
+    action = _string(payload.get("action"), "issue action")
+    number = _id(_object(payload.get("issue"), "issue").get("number"), "issue number")
+    return number if action in ("opened", "reopened", "labeled", "unlabeled") else None
+
+
+def desired_priority(issue: IssueSnapshot) -> Priority | None:
+    """Returns the Priority ``issue``'s labels imply, or ``None`` to leave it alone.
+
+    The highest level any label implies wins. A closed issue is left alone.
+    """
+    if issue.state is IssueState.CLOSED:
+        return None
+    implied = [PRIORITY_LABELS[label] for label in issue.labels if label in PRIORITY_LABELS]
+    if "bug" in issue.labels and "diagnostics" in issue.labels:
+        implied.append(Priority.MEDIUM)
+    return max(implied, key=lambda level: level.rank, default=None)
+
+
 def desired_status(pull: PullSnapshot) -> Status | None:
     """Returns the status ``pull`` should have, or ``None`` to leave it alone.
 
@@ -464,6 +626,28 @@ class GitHub(ReviewGitHub):
         owner, name = self.repository.split("/", 1)
         return parse_pull(self.query(PULL_QUERY, {"owner": owner, "name": name, "number": number}))
 
+    def issue(self, number: int) -> IssueSnapshot:
+        """Reads issue ``number``'s state and labels."""
+        return parse_issue(self.call(f"issues/{number}"))
+
+    def priority(self, number: int, field_id: int) -> str | None:
+        """Reads issue ``number``'s Priority option name, or ``None`` when unset."""
+        return parse_field_value(self.call(f"issues/{number}/issue-field-values"), field_id)
+
+    def set_priority(self, number: int, field_id: int, priority: Priority) -> None:
+        """Sets issue ``number``'s Priority to ``priority``.
+
+        # Errors
+        ``ApiError`` when GitHub refuses the write; ``ClaInputError`` when
+        the response does not show the new value.
+        """
+        body = {"issue_field_values": [{"field_id": field_id, "value": priority.value}]}
+        status, data = self.send("POST", f"{self.base}/issues/{number}/issue-field-values", body)
+        if status not in (200, 201):
+            raise ApiError(f"POST issue field values: HTTP {status}")
+        if parse_field_value(data, field_id) != priority.value:
+            raise ClaInputError("the response does not show the new Priority")
+
     def project(self, org: str, number: int) -> Project:
         """Reads project ``number`` of ``org`` and its Status field."""
         return parse_project(self.query(PROJECT_QUERY, {"org": org, "number": number}))
@@ -515,6 +699,24 @@ def archive_milestone(api: GitHub, milestone: int, org: str, number: int) -> int
     return archived
 
 
+def triage_issue(api: GitHub, issue_number: int, field_id: int) -> Priority | None:
+    """Sets issue ``issue_number``'s Priority from its labels.
+
+    Writes only when the Priority differs, so a run never adds a no-op
+    entry to the issue's timeline.
+
+    # Returns
+    The Priority its labels imply, or ``None`` when it was left alone.
+
+    # Errors
+    ``ApiError`` or ``ClaInputError`` when a read or write fails.
+    """
+    priority = desired_priority(api.issue(issue_number))
+    if priority is not None and api.priority(issue_number, field_id) != priority.value:
+        api.set_priority(issue_number, field_id, priority)
+    return priority
+
+
 def run(api: GitHub, head: RunHead, org: str, number: int) -> list[tuple[int, Status | None]]:
     """Sets the status of every open pull request on ``head``.
 
@@ -550,6 +752,14 @@ def main(env: dict[str, str]) -> int:
     if REPOSITORY.fullmatch(repository) is None:
         print("project_status: GITHUB_REPOSITORY is not owner/name", file=sys.stderr)
         return 1
+    event_name = env.get("GITHUB_EVENT_NAME", "")
+    field_id = 0
+    if event_name == "issues":
+        try:
+            field_id = _id(int(env.get("PRIORITY_FIELD_ID", "")), "Priority field id")
+        except (ValueError, ClaInputError):
+            print("project_status: PRIORITY_FIELD_ID is not a field id", file=sys.stderr)
+            return 1
     org = env.get("PROJECT_OWNER", "")
     if ORG_LOGIN.fullmatch(org) is None:
         print("project_status: PROJECT_OWNER is not an organization login", file=sys.stderr)
@@ -565,12 +775,13 @@ def main(env: dict[str, str]) -> int:
         repository,
         urllib_transport(env.get("PROJECT_APP_TOKEN", ""), api_url),
     )
-    event_name = env.get("GITHUB_EVENT_NAME", "")
     try:
         with open(env.get("GITHUB_EVENT_PATH", ""), "rb") as handle:
             raw = handle.read(MAX_DOCUMENT_BYTES + 1)
         if event_name == "milestone":
             milestone = parse_milestone_event(raw)
+        elif event_name == "issues":
+            issue = parse_issue_event(raw)
         else:
             head = parse_event(event_name, raw)
     except (OSError, ClaInputError) as err:
@@ -580,6 +791,11 @@ def main(env: dict[str, str]) -> int:
         if event_name == "milestone":
             if milestone is not None:
                 print(f"milestone {milestone}: archived {archive_milestone(api, milestone, org, number)} items")
+            return 0
+        if event_name == "issues":
+            if issue is not None:
+                priority = triage_issue(api, issue, field_id)
+                print(f"issue #{issue}: {priority.value if priority else 'no Priority label, left alone'}")
             return 0
         for pull_number, status in run(api, head, org, number):
             print(f"#{pull_number}: {status.value if status else 'closed, left to the built-in workflows'}")

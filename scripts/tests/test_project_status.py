@@ -9,8 +9,9 @@ be refused with ``ClaInputError``, reported as a GraphQL error, or read
 exactly as the oracle reads it. The oracle checks shapes field by field by
 hand instead of using the module's patterns. The end-to-end tests drive
 ``main`` over a fake GitHub to check which status each pull request state
-gets, that closed pull requests are left alone, and that closing a
-milestone archives exactly its finished items on the project.
+gets, that closed pull requests are left alone, that closing a
+milestone archives exactly its finished items on the project, and that an
+issue's labels set the Priority they imply.
 """
 
 from __future__ import annotations
@@ -141,6 +142,47 @@ def oracle(kind: str, raw: bytes) -> object:
         if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 2**53 - 1:
             raise Refused
         return number if action == "closed" else None
+    if kind == "issueevent":
+        payload = o_obj(doc)
+        action = o_str(payload.get("action"))
+        number = o_obj(payload.get("issue")).get("number")
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 2**53 - 1:
+            raise Refused
+        return number if action in ("opened", "reopened", "labeled", "unlabeled") else None
+    if kind == "issue":
+        issue = o_obj(doc)
+        if issue.get("pull_request") is not None:
+            raise Refused
+        state = o_str(issue.get("state"))
+        if state not in ("open", "closed"):
+            raise Refused
+        entries = issue.get("labels")
+        if not isinstance(entries, list) or len(entries) > 100:
+            raise Refused
+        labels = set()
+        for entry in entries:
+            name = o_str(o_obj(entry).get("name"))
+            if not 1 <= len(name) <= 50 or not name.isprintable():
+                raise Refused
+            labels.add(name)
+        return (state, sorted(labels))
+    if kind == "fields":
+        if not isinstance(doc, list) or len(doc) > 100:
+            raise Refused
+        for entry in doc:
+            value = o_obj(entry)
+            field = value.get("issue_field_id")
+            if isinstance(field, bool) or not isinstance(field, int) or not 1 <= field <= 2**53 - 1:
+                raise Refused
+            if field != 77:
+                continue
+            if value.get("data_type") != "single_select":
+                raise Refused
+            option = value.get("single_select_option")
+            if option is None:
+                return None
+            return o_label(o_obj(option).get("name"))
+        return None
     if kind == "event":
         run = o_obj(o_obj(doc).get("workflow_run"))
         if run.get("event") not in ("pull_request", "pull_request_review"):
@@ -222,6 +264,13 @@ def module(kind: str, raw: bytes) -> object:
     if kind == "pull":
         p = ps.parse_pull(raw)
         return (p.node_id, p.state.value, p.draft, p.queued)
+    if kind == "issue":
+        i = ps.parse_issue(raw)
+        return (i.state.value, sorted(i.labels))
+    if kind == "fields":
+        return ps.parse_field_value(raw, 77)
+    if kind == "issueevent":
+        return ps.parse_issue_event(raw)
     if kind == "project":
         p = ps.parse_project(raw)
         return (p.node_id, p.field_id, p.options)
@@ -288,6 +337,14 @@ class CorpusTests(unittest.TestCase):
             "mlprs__errors": "error",
             "mlevent__closed": "read",
             "mlevent__bad_number": "refused",
+            "issue__open": "read",
+            "issue__long_label": "refused",
+            "issue__unknown_state": "refused",
+            "issueevent__labeled": "read",
+            "issueevent__bad_number": "refused",
+            "issue__pull_request": "refused",
+            "fields__high": "read",
+            "fields__text_type": "refused",
         }
         for name, want in expected.items():
             kind = name.partition("__")[0]
@@ -305,7 +362,7 @@ VALUES: list[object] = [
     None, True, False, 0, 1, -1, 7.0, 2**53, 2**53 - 1, "", "x", SHA_A, SHA_A.upper(), SHA_A[:39],
     "alice", "-alice", "OPEN", "CLOSED", "MERGED", "open", "PR_kwDO", "PR kw", "a=b", "x" * 100, "x" * 101,
     "Queued", "In review", "In progress", "ProjectV2SingleSelectField", "ProjectV2Field", "pull_request",
-    "push", "line\nbreak", "closed", "opened", "PVT_1", "Y3Vyc29y", "bad cursor", [], {}, [1], {"id": 1}, {"message": "boom"}, [{"message": "boom"}],
+    "push", "line\nbreak", "labeled", "security", "bug", "x" * 50, "x" * 51, "closed", "opened", "PVT_1", "Y3Vyc29y", "bad cursor", [], {}, [1], {"id": 1}, {"message": "boom"}, [{"message": "boom"}],
 ]
 
 #: Byte fragments the raw mutator splices in.
@@ -373,6 +430,8 @@ class MutationFuzzTests(unittest.TestCase):
 # --- End to end ----------------------------------------------------------------
 
 STATUS_NAMES = ["Backlog", "Ready", "In progress", "In review", "Queued", "Done"]
+#: The Priority options the workflow sets; the field's Urgent is left to people.
+PRIORITY_NAMES = ["High", "Medium", "Low"]
 
 
 class FakeGitHub:
@@ -388,6 +447,12 @@ class FakeGitHub:
         #: Milestone entries: (kind, state, project item ids on PVT_1).
         self.milestone: list[tuple[str, str, list[str]]] = []
         self.archived: list[str] = []
+        #: Issues by number: (state, labels).
+        self.issues: dict[int, tuple[str, list[str]]] = {}
+        #: Priority by issue number.
+        self.priority: dict[int, str] = {}
+        self.priority_writes = 0
+        self.fail_rest_writes = False
 
     def add_pull(self, number: int, state: str = "OPEN", draft: bool = False, queued: bool = False, sha: str = SHA_A, repo_id: int = 555) -> None:
         self.pulls[number] = {"state": state, "draft": draft, "queued": queued, "sha": sha, "repo_id": repo_id}
@@ -400,11 +465,34 @@ class FakeGitHub:
             "head": {"sha": pull["sha"], "repo": {"id": pull["repo_id"]}},
         }
 
+    def field_values(self, number: int) -> bytes:
+        values = [{"issue_field_id": 12, "data_type": "date", "value": "2026-12-01", "single_select_option": None}]
+        if number in self.priority:
+            name = self.priority[number]
+            values.append({"issue_field_id": 77, "data_type": "single_select", "value": name, "single_select_option": {"id": 1, "name": name, "color": "red"}})
+        return json.dumps(values).encode()
+
     def rest(self, method: str, path: str, body: dict | None) -> tuple[int, bytes]:
         prefix = "repos/bookclerk/bookclerk/"
-        assert method == "GET" and path.startswith(prefix), (method, path)
+        assert path.startswith(prefix), (method, path)
         route = path[len(prefix):].partition("?")[0]
         parts = route.split("/")
+        if parts[0] == "issues" and len(parts) == 3 and parts[2] == "issue-field-values":
+            number = int(parts[1])
+            if method == "POST":
+                if self.fail_rest_writes:
+                    return 403, b'{"message": "Must have push access"}'
+                (entry,) = body["issue_field_values"]
+                assert entry["field_id"] == 77 and entry["value"] in PRIORITY_NAMES
+                self.priority[number] = entry["value"]
+                self.priority_writes += 1
+                return 200, self.field_values(number)
+            assert method == "GET"
+            return 200, self.field_values(number)
+        assert method == "GET", (method, path)
+        if parts[0] == "issues" and len(parts) == 2:
+            state, labels = self.issues[int(parts[1])]
+            return 200, json.dumps({"number": int(parts[1]), "state": state, "labels": [{"name": n} for n in labels]}).encode()
         if parts[0] == "commits" and parts[2] == "pulls":
             refs = [self.ref(n) for n, p in self.pulls.items() if p["sha"] == parts[1] and p["repo_id"] == 555]
             return 200, json.dumps(refs).encode()
@@ -564,6 +652,81 @@ class EndToEndTests(unittest.TestCase):
         gh.milestone = [("issues", "CLOSED", ["PVTI_i1"])]
         event = {"action": "closed", "milestone": {"number": 3}}
         self.assertEqual(run_main(gh, env={"GITHUB_EVENT_NAME": "milestone"}, payload=event), 1)
+
+    def triage(self, gh: FakeGitHub, action: str = "labeled", number: int = 4, env: dict | None = None) -> int:
+        base = {"GITHUB_EVENT_NAME": "issues", "PRIORITY_FIELD_ID": "77"}
+        return run_main(gh, env=base | (env or {}), payload={"action": action, "issue": {"number": number}})
+
+    def test_labels_set_the_priority_they_imply(self) -> None:
+        cases = (
+            (["security"], "High"),
+            (["fuzz-crash", "priority:low"], "High"),
+            (["bug", "diagnostics"], "Medium"),
+            (["bug", "diagnostics", "priority:low"], "Medium"),
+            (["bug", "priority:high"], "High"),
+            (["enhancement", "priority:medium"], "Medium"),
+            (["review-followup", "priority:low"], "Low"),
+            (["bug", "review-followup"], None),
+            ([], None),
+        )
+        for labels, want in cases:
+            with self.subTest(labels=labels):
+                gh = FakeGitHub()
+                gh.issues[4] = ("open", labels)
+                self.assertEqual(self.triage(gh), 0)
+                self.assertEqual(gh.priority.get(4), want)
+                self.assertEqual(gh.graphql_calls, 0)
+
+    def test_a_label_change_moves_the_priority(self) -> None:
+        gh = FakeGitHub()
+        gh.issues[4] = ("open", ["priority:low"])
+        self.assertEqual(self.triage(gh, "opened"), 0)
+        gh.issues[4] = ("open", ["priority:high"])
+        self.assertEqual(self.triage(gh), 0)
+        gh.issues[4] = ("open", ["priority:medium"])
+        self.assertEqual(self.triage(gh, "unlabeled"), 0)
+        self.assertEqual(gh.priority[4], "Medium")
+        self.assertEqual(gh.priority_writes, 3)
+
+    def test_an_unchanged_priority_is_not_written_again(self) -> None:
+        gh = FakeGitHub()
+        gh.issues[4] = ("open", ["security"])
+        self.assertEqual(self.triage(gh), 0)
+        self.assertEqual(self.triage(gh), 0)
+        self.assertEqual(gh.priority_writes, 1)
+
+    def test_a_label_without_a_priority_keeps_a_persons_choice(self) -> None:
+        gh = FakeGitHub()
+        gh.priority[4] = "Urgent"
+        gh.issues[4] = ("open", ["enhancement"])
+        self.assertEqual(self.triage(gh), 0)
+        self.assertEqual(gh.priority[4], "Urgent")
+
+    def test_closed_issues_and_other_actions_are_left_alone(self) -> None:
+        gh = FakeGitHub()
+        gh.issues[4] = ("closed", ["security"])
+        self.assertEqual(self.triage(gh), 0)
+        gh.issues[4] = ("open", ["security"])
+        self.assertEqual(self.triage(gh, "edited"), 0)
+        self.assertEqual(gh.priority, {})
+
+    def test_a_refused_priority_write_fails(self) -> None:
+        gh = FakeGitHub()
+        gh.fail_rest_writes = True
+        gh.issues[4] = ("open", ["security"])
+        self.assertEqual(self.triage(gh), 1)
+
+    def test_a_missing_field_id_fails(self) -> None:
+        for value in ("", "x", "0"):
+            with self.subTest(value=value):
+                gh = FakeGitHub()
+                gh.issues[4] = ("open", ["security"])
+                self.assertEqual(self.triage(gh, env={"PRIORITY_FIELD_ID": value}), 1)
+                self.assertEqual(gh.priority, {})
+
+    def test_priority_names_match_the_field(self) -> None:
+        self.assertEqual([p.value for p in ps.Priority], PRIORITY_NAMES)
+        self.assertEqual(sorted(ps.Priority, key=lambda p: -p.rank), list(ps.Priority))
 
     def test_status_names_match_the_project(self) -> None:
         self.assertTrue({s.value for s in ps.Status} <= set(STATUS_NAMES))
