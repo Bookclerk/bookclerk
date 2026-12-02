@@ -16,6 +16,8 @@ use regex::Regex;
 const SPACE: &str = r"\x09-\x0d\x20\u{00a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
 
 /// The browser expression, with ASCII word characters and ECMAScript whitespace.
+// The pattern is a fixed literal, so compiling it cannot fail.
+#[allow(clippy::expect_used)]
 static TERMS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r#"(?:([A-Za-z0-9_]+):)?(?:"([^"]*)"|([^{SPACE}]+))"#
@@ -24,6 +26,8 @@ static TERMS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// JavaScript trim on either end of a captured term, including a quoted phrase.
+// The pattern is a fixed literal, so compiling it cannot fail.
+#[allow(clippy::expect_used)]
 static TRIM: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"\A[{SPACE}]+|[{SPACE}]+\z")).expect("fixed search whitespace")
 });
@@ -36,6 +40,8 @@ type Term = (Range<usize>, String);
 
 /// Tokenizes a query via the browser's regex grammar. A field outside the
 /// six names leaves the entire token, minus quotation marks, as ordinary text.
+// The grammar's two alternatives guarantee group 2 or group 3 matched.
+#[allow(clippy::expect_used)]
 fn reference_terms(query: &str) -> Vec<Term> {
     TERMS
         .captures_iter(query)
@@ -157,6 +163,8 @@ pub(super) fn check(input: &[u8]) -> u8 {
 }
 
 /// Compares the public search API and page traversal against the model.
+// The oracle feeds its own continuations and numeric fixture keys back in.
+#[allow(clippy::expect_used)]
 fn check_query(query: &str, extra: Option<&str>) -> u8 {
     let works = inventory(extra);
     let terms = reference_terms(query);
