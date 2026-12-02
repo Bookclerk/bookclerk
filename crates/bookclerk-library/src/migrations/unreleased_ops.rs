@@ -2869,6 +2869,18 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (edition_id, enricher)
     )",
     ),
+    // A slot is reserved before a catalog request. Ambiguous replies or a
+    // retried child job cannot spend the slot a second time.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS discover_call_slots (
+        fetch_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        store_id TEXT NOT NULL,
+        slot INTEGER NOT NULL,
+        request_key TEXT NOT NULL,
+        PRIMARY KEY (fetch_id, store_id, slot),
+        UNIQUE (fetch_id, store_id, request_key)
+    )",
+    ),
 ];
 
 #[cfg(test)]

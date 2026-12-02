@@ -2450,6 +2450,54 @@ async fn a_delayed_job_keeps_its_run_after_through_the_named_operation() {
     );
 }
 
+/// A retry shares the original subject job's slots, even if a store moved
+/// nodes. A repeated request consumes no second slot.
+#[tokio::test]
+async fn storefront_slots_survive_replay_and_enforce_each_allowance() {
+    for profile in crate::test_support::Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let EnqueueOutcome::Created { id } = store.enqueue_job(scan_spec(None, 32)).await.unwrap()
+        else {
+            panic!("expected new job");
+        };
+        let has_room =
+            |store_id, allowance| store.discover_call_allowance_remaining(&id, store_id, allowance);
+        assert!(!has_room("x", 0).await.unwrap());
+        assert!(has_room("a", 2).await.unwrap());
+        assert!(!store
+            .reserve_discover_call(&id, "x", "deals", 0)
+            .await
+            .unwrap());
+        assert!(store
+            .reserve_discover_call(&id, "a", "deals", 2)
+            .await
+            .unwrap());
+        assert!(!store
+            .reserve_discover_call(&id, "a", "deals", 2)
+            .await
+            .unwrap());
+        // A duplicate leaves the second slot available to a different request.
+        assert!(has_room("a", 2).await.unwrap());
+        assert!(store
+            .reserve_discover_call(&id, "a", "seed", 2)
+            .await
+            .unwrap());
+        assert!(!store
+            .reserve_discover_call(&id, "a", "prices", 2)
+            .await
+            .unwrap());
+        assert!(!has_room("a", 2).await.unwrap());
+        assert!(has_room("b", 1).await.unwrap());
+        assert!(store
+            .reserve_discover_call(&id, "b", "deals", 1)
+            .await
+            .unwrap());
+        assert!(!has_room("b", 1).await.unwrap());
+    }
+}
+
 #[tokio::test]
 async fn enqueue_dedupes_active_scan_and_acquire() {
     let store = kit_store().await;
