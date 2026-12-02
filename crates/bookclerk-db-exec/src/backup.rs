@@ -29,7 +29,7 @@ pub fn pending_begin_isolation() -> IsolationReq {
 /// Begins a consistent capture transaction.
 ///
 /// Sets [`IsolationReq::ConsistentSnapshot`] for RPC proxies, and applies
-/// `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ` on a native Postgres
+/// `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY` on a native Postgres
 /// connection (the host RPC proxy always reports the canonical sqlite backend).
 ///
 /// # Errors
@@ -62,7 +62,7 @@ where
             if conn.get_database_backend() == DbBackend::Postgres {
                 conn.execute_raw(Statement::from_string(
                     DbBackend::Postgres,
-                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
                 ))
                 .await?;
             }

@@ -471,6 +471,7 @@ impl ExternalDatabase {
             txn_depth: Arc::new(Mutex::new(HashMap::new())),
             caps: caps.clone(),
             binding: None,
+            handle: None,
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy).await?;
         Ok((db, caps))
@@ -489,6 +490,33 @@ impl ExternalDatabase {
         key: impl Into<String>,
     ) -> bookclerk_plugin_abi::SharedAdapterBackupOps {
         crate::rpc_session::RpcBackupOps::binding(self.session.clone(), key).shared()
+    }
+
+    /// Adapter-held read views and staged units for the library unit.
+    #[must_use]
+    pub fn library_unit_handles(
+        &self,
+        caps: DbCapabilities,
+    ) -> bookclerk_library::SharedAdapterUnitHandles {
+        Arc::new(RpcUnitHandles {
+            session: self.session.clone(),
+            binding: None,
+            caps,
+        })
+    }
+
+    /// Adapter-held read views and staged units for one named binding.
+    #[must_use]
+    pub fn binding_unit_handles(
+        &self,
+        key: impl Into<String>,
+        caps: DbCapabilities,
+    ) -> bookclerk_library::SharedAdapterUnitHandles {
+        Arc::new(RpcUnitHandles {
+            session: self.session.clone(),
+            binding: Some(key.into()),
+            caps,
+        })
     }
 
     /// Reads the guest schema version and applies remaining host-authored DDL.
@@ -513,6 +541,7 @@ impl ExternalDatabase {
                 max_atomic_result_bytes: caps.max_atomic_result_bytes,
                 plugin_units: Vec::new(),
                 adapter: Some(self.library_backup_ops()),
+                handles: Some(self.library_unit_handles(caps.clone())),
             }),
         };
         bookclerk_library::apply_host_schema_with_batch_opts(db, opts, move |stmts| {
@@ -677,6 +706,13 @@ pub async fn migrate_library_schema(
         .connect_without_migrate(config)
         .await
         .map_err(|err| PluginError::message(err.to_string()))?;
+    // Library capture runs on this guest's own session: a caller's ops and
+    // handles may belong to another guest that never opened the library.
+    let mut opts = opts;
+    if let Some(backup) = opts.backup.as_mut() {
+        backup.adapter = Some(ext.library_backup_ops());
+        backup.handles = Some(ext.library_unit_handles(caps.clone()));
+    }
     ext.migrate_to(&db, &caps, target, opts)
         .await
         .map_err(|err| PluginError::message(err.to_string()))
@@ -1018,6 +1054,77 @@ async fn exec_binding_request(
     }
 }
 
+/// Where a binding catalog read runs: the binding session (or its open
+/// transaction), or an adapter read view / staged unit of the binding.
+#[derive(Clone, Copy)]
+enum BindingExec<'a> {
+    /// The binding session; `on_txn` routes to its open transaction.
+    Session {
+        /// True while the binding has an open interactive transaction.
+        on_txn: bool,
+    },
+    /// An adapter read view or staged unit of the binding.
+    Handle(&'a str),
+}
+
+impl BindingExec<'_> {
+    /// Isolation the stamped catalog read asks for.
+    fn isolation(self) -> IsolationReq {
+        match self {
+            Self::Session { on_txn } => binding_isolation(on_txn),
+            Self::Handle(_) => IsolationReq::AtomicBatch,
+        }
+    }
+
+    /// Runs one stamped catalog read on this route.
+    async fn exec(
+        self,
+        session: &PluginSession,
+        key: &str,
+        stamped: AdapterExecuteRequest,
+        cancel: &Arc<AtomicBool>,
+    ) -> std::result::Result<ExecuteReply, crate::PluginError> {
+        match self {
+            Self::Session { on_txn } => {
+                exec_binding_request(session, key, stamped, cancel, on_txn).await
+            }
+            Self::Handle(handle) => {
+                session
+                    .db_execute_on_handle(Some(key), handle, stamped)
+                    .await
+            }
+        }
+    }
+}
+
+/// [`load_binding_sql_type_env`] read through an adapter read view or staged
+/// unit when `handle` is set, so statements on the handle type against the
+/// tables it holds rather than the live unit's.
+#[allow(clippy::too_many_arguments)]
+async fn load_binding_sql_type_env_on(
+    session: &PluginSession,
+    key: &str,
+    handle: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+    deadline_unix_ms: u64,
+    max_result_rows: u32,
+    on_txn: bool,
+) -> std::result::Result<SqlTypeEnv, AbiPluginError> {
+    let route = match handle {
+        Some(handle) => BindingExec::Handle(handle),
+        None => BindingExec::Session { on_txn },
+    };
+    load_binding_sql_type_env_via(
+        session,
+        key,
+        cancel,
+        deadline_unix_ms,
+        max_result_rows,
+        route,
+    )
+    .await
+}
+
 /// Reads the durable binding catalog through the host (guest-denied) path.
 async fn load_binding_sql_type_env(
     session: &PluginSession,
@@ -1026,6 +1133,26 @@ async fn load_binding_sql_type_env(
     deadline_unix_ms: u64,
     max_result_rows: u32,
     on_txn: bool,
+) -> std::result::Result<SqlTypeEnv, AbiPluginError> {
+    load_binding_sql_type_env_via(
+        session,
+        key,
+        cancel,
+        deadline_unix_ms,
+        max_result_rows,
+        BindingExec::Session { on_txn },
+    )
+    .await
+}
+
+/// Reads the durable binding catalog on `route`.
+async fn load_binding_sql_type_env_via(
+    session: &PluginSession,
+    key: &str,
+    cancel: &Arc<AtomicBool>,
+    deadline_unix_ms: u64,
+    max_result_rows: u32,
+    route: BindingExec<'_>,
 ) -> std::result::Result<SqlTypeEnv, AbiPluginError> {
     let page = sql_catalog_page_rows(max_result_rows);
     let mut env = SqlTypeEnv::new();
@@ -1056,9 +1183,9 @@ async fn load_binding_sql_type_env(
                 result_selection: DbResultSelection::Rows,
             }],
         };
-        let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), binding_isolation(on_txn))
+        let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), route.isolation())
             .map_err(host_err_to_abi)?;
-        let reply = match exec_binding_request(session, key, stamped, cancel, on_txn).await {
+        let reply = match route.exec(session, key, stamped, cancel).await {
             Ok(reply) => reply,
             Err(err) => {
                 if reserved_catalog_relation_missing(&err.to_string(), SQL_CATALOG_TABLE) {
@@ -1103,7 +1230,7 @@ async fn load_binding_sql_type_env(
         cancel,
         deadline_unix_ms,
         page,
-        on_txn,
+        route,
         &mut env,
     )
     .await?;
@@ -1117,7 +1244,7 @@ async fn load_binding_sql_schema_env(
     cancel: &Arc<AtomicBool>,
     deadline_unix_ms: u64,
     page: u32,
-    on_txn: bool,
+    route: BindingExec<'_>,
     env: &mut SqlTypeEnv,
 ) -> std::result::Result<(), AbiPluginError> {
     let mut cursor = String::new();
@@ -1142,9 +1269,9 @@ async fn load_binding_sql_schema_env(
                 result_selection: DbResultSelection::Rows,
             }],
         };
-        let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), binding_isolation(on_txn))
+        let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), route.isolation())
             .map_err(host_err_to_abi)?;
-        let reply = match exec_binding_request(session, key, stamped, cancel, on_txn).await {
+        let reply = match route.exec(session, key, stamped, cancel).await {
             Ok(reply) => reply,
             Err(err) => {
                 if reserved_catalog_relation_missing(&err.to_string(), SQL_SCHEMA_TABLE) {
@@ -1530,6 +1657,7 @@ impl ExternalDatabase {
             txn_depth: Arc::new(Mutex::new(HashMap::new())),
             caps: binding_caps.clone(),
             binding: Some(key),
+            handle: None,
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy)
             .await
@@ -1978,6 +2106,149 @@ fn task_key() -> TaskKey {
     }
 }
 
+/// Opens adapter-held read views and staged units over the guest session.
+struct RpcUnitHandles {
+    /// Cap'n Proto session shared with [`ExternalDatabase`].
+    session: Arc<PluginSession>,
+    /// Binding key for a plugin database unit; `None` for the library unit.
+    binding: Option<String>,
+    /// Negotiated guest capabilities for the handle connections.
+    caps: DbCapabilities,
+}
+
+impl RpcUnitHandles {
+    /// Wraps an opened handle id in a connection, backup ops and control.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the proxy connection cannot be built; the handle is
+    /// closed first so the adapter releases it.
+    async fn wrap(
+        &self,
+        handle: bookclerk_plugin_abi::DbUnitHandle,
+    ) -> bookclerk_library::Result<bookclerk_library::UnitHandle> {
+        let proxy: Arc<Box<dyn ProxyDatabaseTrait>> = Arc::new(Box::new(RpcDatabaseProxy {
+            session: self.session.clone(),
+            txn_depth: Arc::new(Mutex::new(HashMap::new())),
+            caps: self.caps.clone(),
+            binding: self.binding.clone(),
+            handle: Some(handle.id.clone()),
+        }));
+        let bound = Arc::new(RpcHandleOps {
+            session: self.session.clone(),
+            binding: self.binding.clone(),
+            handle: handle.id.clone(),
+        });
+        let conn = match Database::connect_proxy(canonical_seaorm_backend(), proxy).await {
+            Ok(conn) => conn,
+            Err(err) => {
+                let _ = bookclerk_library::UnitHandleControl::close(bound.as_ref()).await;
+                return Err(bookclerk_library::LibraryError::Schema(err.to_string()));
+            }
+        };
+        Ok(bookclerk_library::UnitHandle {
+            conn,
+            ops: bound.clone(),
+            control: bound,
+            replaces_in_place: handle.replaces_in_place,
+        })
+    }
+}
+
+#[async_trait]
+impl bookclerk_library::AdapterUnitHandles for RpcUnitHandles {
+    async fn open_read_view(&self) -> bookclerk_library::Result<bookclerk_library::UnitHandle> {
+        let handle = self
+            .session
+            .db_open_read_view(self.binding.as_deref())
+            .await
+            .map_err(|err| bookclerk_library::LibraryError::Schema(err.to_string()))?;
+        self.wrap(handle).await
+    }
+
+    async fn open_staged_unit(&self) -> bookclerk_library::Result<bookclerk_library::UnitHandle> {
+        let handle = self
+            .session
+            .db_open_staged_unit(self.binding.as_deref())
+            .await
+            .map_err(|err| bookclerk_library::LibraryError::Schema(err.to_string()))?;
+        self.wrap(handle).await
+    }
+}
+
+/// Backup primitives and commit/release bound to one open handle.
+struct RpcHandleOps {
+    /// Cap'n Proto session shared with [`ExternalDatabase`].
+    session: Arc<PluginSession>,
+    /// Binding key for a plugin database unit; `None` for the library unit.
+    binding: Option<String>,
+    /// Adapter handle id.
+    handle: String,
+}
+
+#[async_trait]
+impl bookclerk_plugin_abi::AdapterBackupOps for RpcHandleOps {
+    async fn export_identity(
+        &self,
+    ) -> bookclerk_plugin_abi::Result<Vec<bookclerk_plugin_abi::DbIdentityHighWater>> {
+        self.session
+            .db_export_handle_identity(self.binding.as_deref(), &self.handle)
+            .await
+            .map_err(crate::rpc_session::host_err_to_abi)
+    }
+
+    async fn import_identity(
+        &self,
+        rows: &[bookclerk_plugin_abi::DbIdentityHighWater],
+    ) -> bookclerk_plugin_abi::Result<()> {
+        self.session
+            .db_import_handle_identity(self.binding.as_deref(), &self.handle, rows.to_vec())
+            .await
+            .map_err(crate::rpc_session::host_err_to_abi)
+    }
+
+    async fn list_user_relations(&self) -> bookclerk_plugin_abi::Result<Vec<String>> {
+        Err(bookclerk_plugin_abi::PluginError::unsupported(
+            "a unit handle starts empty; there are no relations to list",
+        ))
+    }
+
+    async fn prepare_unit_restore(&self) -> bookclerk_plugin_abi::Result<()> {
+        // A staged unit is fresh and its adapter already deferred checks.
+        Ok(())
+    }
+
+    async fn drop_user_relations(&self, _names: &[String]) -> bookclerk_plugin_abi::Result<()> {
+        Err(bookclerk_plugin_abi::PluginError::unsupported(
+            "a staged unit starts empty; there are no relations to drop",
+        ))
+    }
+
+    async fn assert_restore_constraints(&self) -> bookclerk_plugin_abi::Result<()> {
+        self.session
+            .db_assert_handle_constraints(self.binding.as_deref(), &self.handle)
+            .await
+            .map_err(crate::rpc_session::host_err_to_abi)
+    }
+}
+
+#[async_trait]
+impl bookclerk_library::UnitHandleControl for RpcHandleOps {
+    async fn commit(&self) -> bookclerk_library::Result<bookclerk_plugin_abi::StagedUnitCommit> {
+        self.session
+            .db_commit_staged_unit(self.binding.as_deref(), &self.handle)
+            .await
+            .map_err(|err| bookclerk_library::LibraryError::Schema(err.to_string()))
+    }
+
+    async fn close(&self) -> bookclerk_library::Result<()> {
+        self.session
+            .db_close_handle(self.binding.as_deref(), &self.handle)
+            .await
+            .map_err(|err| bookclerk_library::LibraryError::Schema(err.to_string()))
+    }
+}
+
 #[derive(Clone)]
 /// SeaORM [`ProxyDatabaseTrait`] that forwards query/exec/txn RPCs to the guest.
 struct RpcDatabaseProxy {
@@ -1989,6 +2260,8 @@ struct RpcDatabaseProxy {
     caps: DbCapabilities,
     /// Binding key when this proxy is a plugin database unit (`plugin_id/binding`).
     binding: Option<String>,
+    /// Adapter read view or staged unit every statement runs on, if any.
+    handle: Option<String>,
 }
 
 impl std::fmt::Debug for RpcDatabaseProxy {
@@ -2088,9 +2361,10 @@ impl RpcDatabaseProxy {
             return Ok(ProxyCatalog::Host);
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        load_binding_sql_type_env(
+        load_binding_sql_type_env_on(
             &self.session,
             binding,
+            self.handle.as_deref(),
             &cancel,
             0,
             self.caps.max_result_rows,
@@ -2122,6 +2396,17 @@ impl RpcDatabaseProxy {
         bookclerk_library::authorize_typed_request(&mut req, &self.caps)
             .map_err(map_reply_validation_err)?;
         let validate_req = req.clone();
+        if let Some(handle) = self.handle.as_deref() {
+            let stamped =
+                stamp_prepared_adapter_request(req, &catalog.stamp(), IsolationReq::AtomicBatch)?;
+            let reply = self
+                .session
+                .db_execute_on_handle(self.binding.as_deref(), handle, stamped)
+                .await?;
+            bookclerk_library::validate_execute_reply(&validate_req, &reply, &self.caps)
+                .map_err(map_reply_validation_err)?;
+            return Ok(reply);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let on_txn = self.depth() > 0;
         let isolation = binding_isolation(on_txn);
@@ -2296,6 +2581,12 @@ impl ProxyDatabaseTrait for RpcDatabaseProxy {
     async fn begin(&self) {
         if bookclerk_library::consume_begin_injection() {
             bookclerk_library::note_begin_failed("injected begin failure");
+            return;
+        }
+        if self.handle.is_some() {
+            bookclerk_library::note_begin_failed(
+                "a read view or staged unit runs each batch on its own; it has no transactions",
+            );
             return;
         }
         let prev = self.push_depth();

@@ -15,7 +15,7 @@ use bookclerk_db_guest::{
     guest_export_identity, guest_export_identity_on, guest_import_identity,
     guest_import_identity_on, guest_list_user_relations, guest_list_user_relations_on,
     guest_prepare_unit_restore, guest_prepare_unit_restore_on, host_session, host_session_on,
-    set_connection,
+    set_connection, StagedUnit,
 };
 use bookclerk_plugin_abi::db::{connect_params_from_bindings, DbConnectParams};
 use bookclerk_plugin_abi::HostAdapterDatabaseSession;
@@ -26,10 +26,11 @@ use bookclerk_plugin_sdk::{
     PluginDescribe, PluginWorker, ScalarLimits, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_sdk::{
-    AdapterExecuteRequest, DbBootstrap, DbCapabilities, DbIdentityHighWater, ExecuteReply,
-    ExecuteStream, PluginError,
+    AdapterExecuteRequest, DbBootstrap, DbCapabilities, DbIdentityHighWater, DbUnitHandle,
+    ExecuteReply, ExecuteStream, PluginError, StagedUnitCommit,
 };
 use sea_orm::DatabaseConnection;
+use std::path::PathBuf;
 
 use crate::ID;
 
@@ -58,10 +59,14 @@ impl PluginWorker for SqliteRoot {
             let conn = open_binding_connection(&binding).await?;
             Box::new(SqliteDatabase {
                 dedicated: Some(conn),
+                unit_path: Some(PathBuf::from(&binding.sqlite_path)),
             })
         } else {
-            connect_from_bindings(&values).await?;
-            Box::new(SqliteDatabase { dedicated: None })
+            let unit_path = connect_from_bindings(&values).await?;
+            Box::new(SqliteDatabase {
+                dedicated: None,
+                unit_path,
+            })
         };
         Ok(Entrypoints {
             database_adapter: Some(database),
@@ -132,7 +137,12 @@ async fn open_binding_connection(open: &BindingOpen) -> Result<DatabaseConnectio
         .map_err(|e| PluginError::internal(format!("database binding `{}`: {e}", open.binding)))
 }
 
-async fn connect_from_bindings(values: &BindingValues) -> Result<()> {
+/// Opens the shared library connection from the bindings (or the spawn
+/// overrides) and returns the library file it opened.
+///
+/// A migration preview opens its source read-only and answers `None`: a
+/// preview never restores, so it has no unit to stage beside.
+async fn connect_from_bindings(values: &BindingValues) -> Result<Option<PathBuf>> {
     if let Some(path) = std::env::var_os(bookclerk_plugin_abi::SQLITE_PREVIEW_PATH_ENV) {
         let path = std::path::Path::new(&path);
         if !path.is_file() {
@@ -145,7 +155,7 @@ async fn connect_from_bindings(values: &BindingValues) -> Result<()> {
             .await
             .map_err(|e| PluginError::internal(e.to_string()))?;
         set_connection(db).await;
-        return Ok(());
+        return Ok(None);
     }
     let path = std::env::var("BOOKCLERK_SQLITE_PATH")
         .ok()
@@ -170,7 +180,7 @@ async fn connect_from_bindings(values: &BindingValues) -> Result<()> {
         .await
         .map_err(|e| PluginError::internal(e.to_string()))?;
     set_connection(db).await;
-    Ok(())
+    Ok(Some(PathBuf::from(path)))
 }
 
 /// The adapter a plugin database binding gets, on its own connection.
@@ -182,6 +192,17 @@ async fn connect_from_bindings(values: &BindingValues) -> Result<()> {
 pub fn binding_database(conn: DatabaseConnection) -> Box<dyn Database> {
     Box::new(SqliteDatabase {
         dedicated: Some(conn),
+        unit_path: None,
+    })
+}
+
+/// [`binding_database`] for a binding stored in the file at `path`, so the
+/// adapter can also stage and swap in a restore of it.
+#[must_use]
+pub fn binding_database_at(conn: DatabaseConnection, path: PathBuf) -> Box<dyn Database> {
+    Box::new(SqliteDatabase {
+        dedicated: Some(conn),
+        unit_path: Some(path),
     })
 }
 
@@ -190,6 +211,9 @@ pub fn binding_database(conn: DatabaseConnection) -> Box<dyn Database> {
 struct SqliteDatabase {
     /// Dedicated connection for a binding open; `None` = shared library.
     dedicated: Option<DatabaseConnection>,
+    /// File that holds this unit; `None` for a migration preview or an
+    /// in-memory database, which cannot be restored into.
+    unit_path: Option<PathBuf>,
 }
 
 #[async_trait(?Send)]
@@ -197,6 +221,7 @@ impl Database for SqliteDatabase {
     async fn open_session(&self) -> Result<Box<dyn AdapterDatabaseSession>> {
         Ok(Box::new(SqliteSession {
             dedicated: self.dedicated.clone(),
+            unit_path: self.unit_path.clone(),
         }))
     }
 
@@ -215,6 +240,63 @@ impl Database for SqliteDatabase {
 struct SqliteSession {
     /// Dedicated connection for a binding session; `None` = shared library.
     dedicated: Option<DatabaseConnection>,
+    /// File that holds this unit (see [`SqliteDatabase::unit_path`]).
+    unit_path: Option<PathBuf>,
+}
+
+/// A staged restore copy of one SQLite unit, in the guest's scratch
+/// directory, swapped in with SQLite's online backup.
+struct SqliteStagedUnit {
+    /// Connection to the staging file.
+    conn: DatabaseConnection,
+    /// Staging file.
+    staged: PathBuf,
+    /// Live unit file the commit rewrites.
+    live: PathBuf,
+    /// Whether the unit is the host library (see [`StagedUnit::is_library`]).
+    library: bool,
+}
+
+#[async_trait]
+impl StagedUnit for SqliteStagedUnit {
+    fn connection(&self) -> &DatabaseConnection {
+        &self.conn
+    }
+
+    fn is_library(&self) -> bool {
+        self.library
+    }
+
+    async fn assert_constraints(&self) -> Result<()> {
+        crate::sqlite::assert_staged_constraints(&self.conn)
+            .await
+            .map_err(|err| PluginError::conflict(err.to_string()))
+    }
+
+    async fn commit(self: Box<Self>) -> Result<StagedUnitCommit> {
+        let Self {
+            conn, staged, live, ..
+        } = *self;
+        let _ = conn.close().await;
+        let copy_from = staged.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::sqlite::replace_with_staged(&copy_from, &live)
+        })
+        .await
+        .map_err(|err| PluginError::internal(format!("restore swap task failed: {err}")))?;
+        let cleanup = crate::sqlite::remove_staged_unit(&staged);
+        outcome.map_err(plugin_error_from_engine)?;
+        if let Err(err) = cleanup {
+            tracing::warn!(error = %err, "could not remove the staged restore copy");
+        }
+        Ok(StagedUnitCommit::default())
+    }
+
+    async fn discard(self: Box<Self>) -> Result<()> {
+        let Self { conn, staged, .. } = *self;
+        let _ = conn.close().await;
+        crate::sqlite::remove_staged_unit(&staged).map_err(plugin_error_from_engine)
+    }
 }
 
 #[async_trait(?Send)]
@@ -312,6 +394,59 @@ impl AdapterDatabaseSession for SqliteSession {
                 .map_err(plugin_error_from_engine),
         }
     }
+
+    async fn open_read_view(&self) -> Result<DbUnitHandle> {
+        bookclerk_db_guest::guest_open_read_view(self.dedicated.clone()).await
+    }
+
+    async fn open_staged_unit(&self) -> Result<DbUnitHandle> {
+        let live = self.unit_path.clone().ok_or_else(|| {
+            PluginError::unsupported("this SQLite session has no database file to restore into")
+        })?;
+        let staged = crate::sqlite::staged_unit_path();
+        let conn = crate::sqlite::open_staged_unit(&staged)
+            .await
+            .map_err(plugin_error_from_engine)?;
+        let unit = SqliteStagedUnit {
+            conn,
+            staged,
+            live,
+            library: self.dedicated.is_none(),
+        };
+        Ok(bookclerk_db_guest::guest_register_staged_unit(Box::new(unit), true).await)
+    }
+
+    async fn execute_on_handle(
+        &self,
+        handle: &str,
+        request: AdapterExecuteRequest,
+    ) -> Result<ExecuteReply> {
+        bookclerk_db_guest::guest_execute_on_handle(handle, request).await
+    }
+
+    async fn export_handle_identity(&self, handle: &str) -> Result<Vec<DbIdentityHighWater>> {
+        bookclerk_db_guest::guest_export_handle_identity(handle).await
+    }
+
+    async fn import_handle_identity(
+        &self,
+        handle: &str,
+        rows: &[DbIdentityHighWater],
+    ) -> Result<()> {
+        bookclerk_db_guest::guest_import_handle_identity(handle, rows).await
+    }
+
+    async fn assert_handle_constraints(&self, handle: &str) -> Result<()> {
+        bookclerk_db_guest::guest_assert_handle_constraints(handle).await
+    }
+
+    async fn commit_staged_unit(&self, handle: &str) -> Result<StagedUnitCommit> {
+        bookclerk_db_guest::guest_commit_staged_unit(handle).await
+    }
+
+    async fn close_handle(&self, handle: &str) -> Result<()> {
+        bookclerk_db_guest::guest_close_handle(handle).await
+    }
 }
 
 #[cfg(all(test, feature = "host-helpers"))]
@@ -351,6 +486,7 @@ mod tests {
         let conn = crate::sqlite::open_memory().await.expect("memory db");
         let database = SqliteDatabase {
             dedicated: Some(conn),
+            unit_path: None,
         };
         let session = database.open_session().await.expect("session");
         let caps = session.capabilities().await.expect("capabilities");
@@ -374,7 +510,10 @@ mod tests {
     async fn shared_session_streams_through_the_process_connection() {
         let conn = crate::sqlite::open_memory().await.expect("memory db");
         set_connection(conn).await;
-        let database = SqliteDatabase { dedicated: None };
+        let database = SqliteDatabase {
+            dedicated: None,
+            unit_path: None,
+        };
         let session = database.open_session().await.expect("session");
         let caps = session.capabilities().await.expect("capabilities");
         let reply = session

@@ -49,6 +49,7 @@ fn backup_req(files: &Path, state: SchemaState, reason: BackupReason) -> BackupR
         max_atomic_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
         plugin_units: Vec::new(),
         adapter: None,
+        handles: None,
         in_process: false,
     }
 }
@@ -122,6 +123,7 @@ fn prepared_plugin(
         max_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
         max_atomic_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
         adapter: None,
+        handles: None,
     }
 }
 
@@ -659,6 +661,7 @@ async fn uninitialized_skips_even_with_include_plugin_databases() {
             max_atomic_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
             plugin_units: Vec::new(),
             adapter: None,
+            handles: None,
             in_process: false,
         },
     )
@@ -2292,6 +2295,33 @@ async fn missing_host_table_aborts_backup() {
         err.to_string().contains("cannot query") || err.to_string().contains("ignored_titles"),
         "{err}"
     );
+}
+
+#[test]
+fn extract_creates_parents_for_nested_members_without_directory_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("nested.tar.gz");
+    {
+        let file = std::fs::File::create(&archive).unwrap();
+        let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(enc);
+        for (path, body) in [
+            ("manifests/rp.json", b"{}".as_slice()),
+            ("objects/ab/cdef", b"data".as_slice()),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, path, body).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+    let out = dir.path().join("out");
+    extract_backup_archive(&archive, &out).unwrap();
+    assert_eq!(std::fs::read(out.join("objects/ab/cdef")).unwrap(), b"data");
+    assert!(out.join("manifests/rp.json").is_file());
 }
 
 #[test]

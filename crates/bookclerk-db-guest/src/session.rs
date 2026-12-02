@@ -713,6 +713,26 @@ pub async fn guest_execute_atomic_on(
     .await
 }
 
+/// Typed `execute` on an explicit connection that holds a host library unit
+/// (a staged library restore): statements type against the host bookkeeping
+/// schema as on the shared library connection, without the process-wide
+/// writer gate (the staged database is private to the restore).
+///
+/// # Errors
+///
+/// Returns when the engine rejects the work.
+pub async fn guest_execute_atomic_on_library(
+    conn: &DatabaseConnection,
+    envelope: AdapterExecuteRequest,
+) -> std::result::Result<ExecuteReply, bookclerk_plugin_abi::PluginError> {
+    require_session_isolation(envelope.isolation)?;
+    envelope.require_proofs()?;
+    let deadline =
+        (envelope.request.deadline_unix_ms > 0).then_some(envelope.request.deadline_unix_ms);
+    let caps = bookclerk_db_exec::ExecCaps::from_capabilities(&capabilities_for(conn));
+    guest_execute_typed(conn, envelope, library_typed_session(deadline), caps).await
+}
+
 /// First-party adapter execute: proofs required (`require_stamped=true`).
 ///
 /// # Errors
@@ -1003,6 +1023,16 @@ async fn route(txn_id: &str) -> Result<mpsc::Sender<TxnOp>> {
         .get(txn_id)
         .cloned()
         .ok_or_else(|| format!("unknown txn {txn_id}"))
+}
+
+/// The shared library connection [`set_connection`] installed, for adapter
+/// work outside the typed execute path (a staged restore's swap).
+///
+/// # Errors
+///
+/// Returns an error string when no connection is open.
+pub async fn guest_connection() -> Result<DatabaseConnection> {
+    connection().await
 }
 
 /// Clones the opened connection, or errors if [`set_connection`] was never called.

@@ -12,6 +12,7 @@
 
 pub mod capture;
 pub mod encode;
+pub mod handles;
 pub mod repository;
 pub mod restore;
 pub mod schema;
@@ -40,6 +41,10 @@ use self::encode::CHUNK_TARGET_UNCOMPRESSED_BYTES;
 use self::repository::BackupRepository;
 use self::restore::restore_backup_unit;
 use self::verify::verify_recovery_point;
+
+pub use self::handles::{
+    AdapterUnitHandles, SharedAdapterUnitHandles, UnitHandle, UnitHandleControl,
+};
 
 pub use self::capture::plugin_canonical_schema_from_ddl_catalog;
 pub use self::restore::apply_admitted_sql;
@@ -168,6 +173,10 @@ pub struct CanonicalExportOpts {
     pub chunk_target_bytes: usize,
     /// Adapter snapshot/identity hooks. `None` uses the in-process SDK (tests).
     pub adapter: Option<SharedAdapterBackupOps>,
+    /// Adapter read-view / staged-unit handles. Set for every external
+    /// adapter; `None` only for an in-process connection (tests), which
+    /// captures and restores in one host transaction instead.
+    pub handles: Option<SharedAdapterUnitHandles>,
     /// True when leftover SQL is physically lowered on the opened connection.
     pub in_process: bool,
 }
@@ -182,6 +191,7 @@ impl std::fmt::Debug for CanonicalExportOpts {
             .field("max_atomic_result_bytes", &self.max_atomic_result_bytes)
             .field("chunk_target_bytes", &self.chunk_target_bytes)
             .field("adapter", &self.adapter.as_ref().map(|_| "Some"))
+            .field("handles", &self.handles.as_ref().map(|_| "Some"))
             .field("in_process", &self.in_process)
             .finish()
     }
@@ -197,6 +207,7 @@ impl Default for CanonicalExportOpts {
             max_atomic_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
             chunk_target_bytes: CHUNK_TARGET_UNCOMPRESSED_BYTES,
             adapter: None,
+            handles: None,
             in_process: false,
         }
     }
@@ -214,6 +225,7 @@ impl CanonicalExportOpts {
             max_atomic_result_bytes: caps.max_atomic_result_bytes.max(1),
             chunk_target_bytes: CHUNK_TARGET_UNCOMPRESSED_BYTES,
             adapter: None,
+            handles: None,
             in_process: false,
         }
     }
@@ -243,6 +255,10 @@ pub struct CanonicalRestoreOpts {
     pub max_request_bytes: u32,
     /// Adapter restore hooks. `None` uses the in-process SDK (tests).
     pub adapter: Option<SharedAdapterBackupOps>,
+    /// Adapter read-view / staged-unit handles. Set for every external
+    /// adapter; `None` only for an in-process connection (tests), which
+    /// captures and restores in one host transaction instead.
+    pub handles: Option<SharedAdapterUnitHandles>,
     /// True when leftover SQL is physically lowered on the opened connection.
     pub in_process: bool,
 }
@@ -255,6 +271,7 @@ impl std::fmt::Debug for CanonicalRestoreOpts {
             .field("max_payload_bytes", &self.max_payload_bytes)
             .field("max_request_bytes", &self.max_request_bytes)
             .field("adapter", &self.adapter.as_ref().map(|_| "Some"))
+            .field("handles", &self.handles.as_ref().map(|_| "Some"))
             .field("in_process", &self.in_process)
             .finish()
     }
@@ -286,6 +303,7 @@ impl CanonicalRestoreOpts {
             max_payload_bytes: caps.max_payload_bytes.max(1),
             max_request_bytes: caps.max_request_bytes.max(1),
             adapter: None,
+            handles: None,
             in_process: false,
         })
     }
@@ -450,6 +468,10 @@ pub struct PreparedPluginUnit {
     pub max_atomic_result_bytes: u32,
     /// Binding-scoped adapter hooks. `None` uses the in-process SDK (tests).
     pub adapter: Option<SharedAdapterBackupOps>,
+    /// Adapter read-view / staged-unit handles. Set for every external
+    /// adapter; `None` only for an in-process connection (tests), which
+    /// captures and restores in one host transaction instead.
+    pub handles: Option<SharedAdapterUnitHandles>,
 }
 
 impl std::fmt::Debug for PreparedPluginUnit {
@@ -462,6 +484,7 @@ impl std::fmt::Debug for PreparedPluginUnit {
             .field("max_result_bytes", &self.max_result_bytes)
             .field("max_atomic_result_bytes", &self.max_atomic_result_bytes)
             .field("adapter", &self.adapter.as_ref().map(|_| "Some"))
+            .field("handles", &self.handles.as_ref().map(|_| "Some"))
             .finish_non_exhaustive()
     }
 }
@@ -493,6 +516,10 @@ pub struct BackupRequest {
     pub plugin_units: Vec<PreparedPluginUnit>,
     /// Library adapter hooks. `None` uses the in-process SDK (tests).
     pub adapter: Option<SharedAdapterBackupOps>,
+    /// Adapter read-view / staged-unit handles. Set for every external
+    /// adapter; `None` only for an in-process connection (tests), which
+    /// captures and restores in one host transaction instead.
+    pub handles: Option<SharedAdapterUnitHandles>,
     /// True when leftover SQL is physically lowered on the opened connection.
     pub in_process: bool,
 }
@@ -512,6 +539,7 @@ impl std::fmt::Debug for BackupRequest {
             .field("max_atomic_result_bytes", &self.max_atomic_result_bytes)
             .field("plugin_units", &self.plugin_units)
             .field("adapter", &self.adapter.as_ref().map(|_| "Some"))
+            .field("handles", &self.handles.as_ref().map(|_| "Some"))
             .field("in_process", &self.in_process)
             .finish()
     }
@@ -593,6 +621,7 @@ pub async fn backup_library(
         max_atomic_result_bytes: req.max_atomic_result_bytes.max(1),
         chunk_target_bytes: CHUNK_TARGET_UNCOMPRESSED_BYTES,
         adapter: req.adapter.clone(),
+        handles: req.handles.clone(),
         in_process: req.in_process,
     };
     let manifest = {
@@ -616,6 +645,7 @@ pub async fn backup_library(
                 max_atomic_result_bytes: prepared.max_atomic_result_bytes.max(1),
                 chunk_target_bytes: CHUNK_TARGET_UNCOMPRESSED_BYTES,
                 adapter: prepared.adapter.clone().or_else(|| req.adapter.clone()),
+                handles: prepared.handles.clone(),
                 in_process: req.in_process,
             };
             units.push(
@@ -1065,6 +1095,11 @@ fn extract_backup_archive_limited(
                 path.display()
             )));
         }
+        // Archives this module writes carry no directory members, so make
+        // the parent here (inside `dest`, checked above; links are refused).
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         entry.unpack(dest_path).map_err(map_extract_io)?;
     }
     Ok(())
@@ -1091,6 +1126,10 @@ pub struct SchemaBackupOpts {
     pub plugin_units: Vec<PreparedPluginUnit>,
     /// Library adapter hooks. `None` uses the in-process SDK (tests).
     pub adapter: Option<SharedAdapterBackupOps>,
+    /// Adapter read-view / staged-unit handles. Set for every external
+    /// adapter; `None` only for an in-process connection (tests), which
+    /// captures and restores in one host transaction instead.
+    pub handles: Option<SharedAdapterUnitHandles>,
 }
 
 impl std::fmt::Debug for SchemaBackupOpts {
@@ -1105,6 +1144,7 @@ impl std::fmt::Debug for SchemaBackupOpts {
             .field("max_atomic_result_bytes", &self.max_atomic_result_bytes)
             .field("plugin_units", &self.plugin_units)
             .field("adapter", &self.adapter.as_ref().map(|_| "Some"))
+            .field("handles", &self.handles.as_ref().map(|_| "Some"))
             .finish()
     }
 }
@@ -1121,6 +1161,7 @@ impl Default for SchemaBackupOpts {
             max_atomic_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
             plugin_units: Vec::new(),
             adapter: None,
+            handles: None,
         }
     }
 }
