@@ -398,3 +398,15 @@ The author side rebuilds the binding around it: the TypeScript SDK throws a
 `EventPublisher` protocol says). The launcher's granted routes send
 `details` as JSON text next to `code` and `message`, so a detail object the
 host produced reaches the author unchanged.
+
+The same rule holds in the other direction. The adapter never calls an
+author dispatch method (`bookclerkEvent`, `bookclerkJob`, a named
+entrypoint's `bookclerkInvoke`, and the rest) directly. It calls the author
+entrypoint's `bookclerkSettle(method, args)`, which runs the allow-listed
+dispatch method and answers with the same `{ ok }` / `{ err }` shape. The
+adapter returns `ok` unchanged and throws `err` again as a `PluginError`,
+so a store's `unauthorized`, a default `unsupported` answer, or a
+`details.retryAfterMs` reaches the host whatever the plugin's compatibility
+date. The Python SDK's entrypoint bases settle the same way, which also
+keeps the code of a `PluginError` raised in Python, since Pyodide hands
+JavaScript only the message of a Python exception.

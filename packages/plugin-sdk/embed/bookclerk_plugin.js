@@ -14104,6 +14104,19 @@ function webhooksBinding(transport) {
 function unsupported(method) {
   return PluginError.fromWire("unsupported", `${method} not implemented`);
 }
+async function settleAuthorCall(target, allowed, method, args) {
+  const fn = typeof method === "string" && allowed.includes(method) ? target[method] : void 0;
+  if (typeof fn !== "function") {
+    return { err: settledFailure(unsupported(String(method))) };
+  }
+  try {
+    return {
+      ok: await fn.apply(target, Array.isArray(args) ? args : [])
+    };
+  } catch (err) {
+    return { err: settledFailure(err) };
+  }
+}
 function utf8Bytes2(value) {
   return new TextEncoder().encode(String(value ?? "")).byteLength;
 }
@@ -15043,6 +15056,19 @@ var BookclerkEntrypoint = class extends WorkerEntrypoint {
     return new Response(null, { status: 404 });
   }
   /**
+   * Adapter entry for every dispatch method below: runs `method` and settles
+   * its outcome, so a typed failure keeps its code and `details` across the
+   * Workers RPC hop whatever the plugin's compatibility date.
+   *
+   * @param method - One of {@link AUTHOR_DISPATCH_METHODS}.
+   * @param args - That method's arguments.
+   * @returns `{ ok }` with the method's value, or `{ err }`; never throws.
+   * @internal
+   */
+  async bookclerkSettle(method, args) {
+    return await settleAuthorCall(this, AUTHOR_DISPATCH_METHODS, method, args);
+  }
+  /**
    * Adapter dispatch for `describe()`.
    *
    * @returns Author refinement or `null` when not implemented.
@@ -15229,6 +15255,19 @@ var NamedEntrypoint = class extends WorkerEntrypoint {
    */
   async fetch(_request) {
     return new Response(null, { status: 404 });
+  }
+  /**
+   * Adapter entry for {@link NamedEntrypoint.bookclerkInvoke}: runs it and
+   * settles its outcome, so a typed failure keeps its code and `details`
+   * across the Workers RPC hop whatever the plugin's compatibility date.
+   *
+   * @param method - `bookclerkInvoke`.
+   * @param args - Its arguments (granted context, method name, arguments).
+   * @returns `{ ok }` with the method's value, or `{ err }`; never throws.
+   * @internal
+   */
+  async bookclerkSettle(method, args) {
+    return await settleAuthorCall(this, NAMED_DISPATCH_METHODS, method, args);
   }
   /**
    * Adapter dispatch: install granted bindings, then call `method`.
@@ -16175,6 +16214,34 @@ var ENTRYPOINT_CLASSES = Object.freeze({
   ai: "Ai",
   provisioning: "Provisioning"
 });
+var AUTHOR_DISPATCH_METHODS = Object.freeze([
+  "bookclerkDescribe",
+  "bookclerkEvent",
+  "bookclerkQueue",
+  "bookclerkScheduled",
+  "bookclerkSocketMessage",
+  "bookclerkSocketClosed",
+  "bookclerkWebhookDelivered",
+  "bookclerkJob",
+  "bookclerkDatabaseMigrations",
+  "bookclerkShutdown"
+]);
+var NAMED_DISPATCH_METHODS = Object.freeze([
+  "bookclerkInvoke"
+]);
+function settledStub(stub, methods) {
+  const wrapped = {};
+  for (const method of methods) {
+    wrapped[method] = async (...args) => unwrapGrantedReply(await stub.bookclerkSettle(method, args));
+  }
+  return Object.freeze(wrapped);
+}
+function settledAuthor(stub) {
+  return settledStub(stub, AUTHOR_DISPATCH_METHODS);
+}
+function settledNamed(stub) {
+  return settledStub(stub, NAMED_DISPATCH_METHODS);
+}
 function exactLengthBody(body, expected) {
   if (body == null || expected == null || !Number.isFinite(expected)) {
     return body;
@@ -17257,7 +17324,7 @@ function createInvocationAdapter() {
     }
     #author() {
       if (this.env.PLUGIN)
-        return this.env.PLUGIN;
+        return settledAuthor(this.env.PLUGIN);
       throw PluginError.fromWire("unavailable", "PLUGIN binding missing");
     }
     #named(name) {
@@ -17266,7 +17333,7 @@ function createInvocationAdapter() {
       if (!stub) {
         throw PluginError.fromWire("unsupported", `${name} entrypoint not exported`);
       }
-      return stub;
+      return settledNamed(stub);
     }
     /**
      * Turn the bridge context into the author-facing one: the host's events,
@@ -17517,10 +17584,11 @@ function createInvocationAdapter() {
      */
     async invoke(iface, method, contextJson, capsJson, target, body) {
       const host = {
-        author: () => this.env.PLUGIN,
+        author: () => this.env.PLUGIN ? settledAuthor(this.env.PLUGIN) : void 0,
         named: (name) => {
           const binding = ENTRYPOINT_BINDINGS[name];
-          return this.env[binding];
+          const stub = this.env[binding];
+          return stub ? settledNamed(stub) : void 0;
         },
         bindContext: (ctx) => this.#bindContext(ctx),
         importCap: (descriptor, stop) => this.#importCap(descriptor, stop)
