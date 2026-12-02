@@ -11,10 +11,10 @@
 import { isObject, isRecordLike, type JsonObject } from "./json.ts";
 
 /** Largest report body accepted, in bytes (UTF-8, as it arrives). */
-export const MAX_SUBMIT_BYTES = 256 * 1024;
+export const MAX_SUBMIT_BYTES = 1024 * 1024;
 
 /** Most log events one report may carry. */
-export const MAX_SUBMIT_EVENTS = 500;
+export const MAX_SUBMIT_EVENTS = 1000;
 
 /** A client report that passed {@link validateClientPayload}. */
 export type ClientPayload = JsonObject & {

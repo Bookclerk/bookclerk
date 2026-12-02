@@ -54,8 +54,14 @@ pub const SLOW_TARGET: &str = "bookclerk::slow";
 const NOTABLE_CAPACITY: usize = 64;
 
 /// Most events one upload may carry: the collector refuses a report with
-/// more (`validateClientPayload` in `tools/diagnostics-collector/worker.ts`).
-pub const MAX_UPLOAD_EVENTS: usize = 500;
+/// more (`MAX_SUBMIT_EVENTS` in `tools/diagnostics-collector/submit.ts`).
+pub const MAX_UPLOAD_EVENTS: usize = 1000;
+
+/// Most bytes of serialized events one upload carries. The collector
+/// refuses a body over 1 MiB (`MAX_SUBMIT_BYTES` in
+/// `tools/diagnostics-collector/submit.ts`); the rest is room for the
+/// payload's other fields and for redaction markers.
+pub const MAX_UPLOAD_EVENT_BYTES: usize = 896 * 1024;
 
 /// Most span fields copied onto one event, innermost span first.
 const MAX_SPAN_FIELDS: usize = 8;
@@ -580,8 +586,10 @@ impl DiagnosticsHandle {
             guard.snapshot()
         };
         // Extra pass before anything leaves the process (GitHub issue or HTTP).
-        let events: Vec<BufferedEvent> =
-            events.into_iter().map(sanitize_event_for_upload).collect();
+        let events: Vec<BufferedEvent> = within_upload_bytes(
+            events.into_iter().map(sanitize_event_for_upload).collect(),
+            MAX_UPLOAD_EVENT_BYTES,
+        );
 
         let payload = UploadPayload {
             trigger: trigger.to_string(),
@@ -699,6 +707,47 @@ fn sanitize_event_for_upload(mut event: BufferedEvent) -> BufferedEvent {
         })
         .collect();
     event
+}
+
+/// The events that fit in `budget` bytes of JSON, in their order.
+///
+/// The oldest events below WARN give way first, then the oldest of any
+/// level, so the warnings and errors that triggered a report stay in it.
+///
+/// # Arguments
+///
+/// * `events` - The report's events, oldest first.
+/// * `budget` - Most bytes their JSON (with a separator each) may take.
+///
+/// # Returns
+///
+/// The kept events, oldest first.
+fn within_upload_bytes(events: Vec<BufferedEvent>, budget: usize) -> Vec<BufferedEvent> {
+    let sizes: Vec<usize> = events
+        .iter()
+        .map(|event| serde_json::to_string(event).map_or(0, |json| json.len().saturating_add(1)))
+        .collect();
+    let mut total = sizes
+        .iter()
+        .fold(0_usize, |sum, size| sum.saturating_add(*size));
+    let mut keep = vec![true; events.len()];
+    for notable_too in [false, true] {
+        for (index, event) in events.iter().enumerate() {
+            if total <= budget {
+                break;
+            }
+            let notable = matches!(event.level.as_str(), "WARN" | "ERROR");
+            if keep[index] && (notable_too || !notable) {
+                keep[index] = false;
+                total = total.saturating_sub(sizes[index]);
+            }
+        }
+    }
+    events
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(event, kept)| kept.then_some(event))
+        .collect()
 }
 
 /// POSTs the JSON payload; fail-closed if a registered secret is still visible after redaction.
@@ -1383,14 +1432,14 @@ mod tests {
     fn an_upload_snapshot_stays_within_the_collector_limit() {
         let handle = DiagnosticsHandle::new(
             DiagnosticsConfig {
-                ring_buffer_capacity: 600,
+                ring_buffer_capacity: 1200,
                 ..DiagnosticsConfig::default()
             },
             "0.0.0-test",
             ProcessRole::Daemon,
         );
         push_test_event(&handle, "WARN", "early warning");
-        for i in 0..700 {
+        for i in 0..1400 {
             push_test_event(&handle, "INFO", &format!("noise-{i}"));
         }
         let snap = handle.snapshot_events();
@@ -1399,8 +1448,49 @@ mod tests {
             snap[0].message, "early warning",
             "dropped warnings are kept"
         );
-        assert_eq!(snap[1].message, "noise-201");
-        assert_eq!(snap[MAX_UPLOAD_EVENTS - 1].message, "noise-699");
+        assert_eq!(snap[1].message, "noise-401");
+        assert_eq!(snap[MAX_UPLOAD_EVENTS - 1].message, "noise-1399");
+    }
+
+    /// Over the byte budget, the oldest quiet events give way first, then
+    /// the oldest warnings, and the order is kept.
+    #[test]
+    fn an_upload_fits_the_collector_byte_limit() {
+        let event = |level: &str, message: &str| BufferedEvent {
+            ts_unix_ms: 1,
+            level: level.into(),
+            target: "bookclerk::test".into(),
+            message: message.into(),
+            fields: Vec::new(),
+        };
+        let size = |e: &BufferedEvent| serde_json::to_string(e).unwrap().len() + 1;
+        let events = vec![
+            event("WARN", "w1"),
+            event("DEBUG", "d1"),
+            event("DEBUG", "d2"),
+            event("ERROR", "e1"),
+            event("DEBUG", "d3"),
+        ];
+        let all: usize = events.iter().map(size).sum();
+        let messages = |kept: Vec<BufferedEvent>| -> Vec<String> {
+            kept.into_iter().map(|e| e.message).collect()
+        };
+        assert_eq!(
+            messages(within_upload_bytes(events.clone(), all)).len(),
+            5,
+            "everything fits"
+        );
+        let two_less = all - size(&events[1]) - size(&events[2]);
+        assert_eq!(
+            messages(within_upload_bytes(events.clone(), two_less)),
+            ["w1", "e1", "d3"]
+        );
+        let notable_only = size(&events[3]);
+        assert_eq!(
+            messages(within_upload_bytes(events.clone(), notable_only)),
+            ["e1"]
+        );
+        assert!(within_upload_bytes(events, 0).is_empty());
     }
 
     #[test]

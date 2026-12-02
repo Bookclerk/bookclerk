@@ -53,7 +53,7 @@ command failure. These keys tune it:
 | `upload_on_warn_burst` | `true` | Send when WARN events cross `warn_burst_threshold`, and when slow responses do (`slow_burst`) |
 | `warn_burst_threshold` | `20` | WARN events (or slow responses) inside the window that trigger a report |
 | `warn_burst_window_secs` | `60` | Sliding window for the warn burst, in seconds |
-| `ring_buffer_capacity` | `200` | Most recent redacted events kept for a report (see [the ring buffer](#local-verbosity-vs-ring-buffer)) |
+| `ring_buffer_capacity` | `1000` | Most recent redacted events kept for a report (a report carries at most 1000 events and about 900 KiB of them, dropping the oldest events below WARN first) (see [the ring buffer](#local-verbosity-vs-ring-buffer)) |
 
 Slow responses are kept apart from faults. The daemon logs a request that
 takes longer than a second (three seconds for static files and unmatched
@@ -137,7 +137,8 @@ The design behind this split is in
   is set. The CLI is quiet by default (`off`). Use `-v`, `-vv` or `-vvv`,
   or `BOOKCLERK_LOG`.
 - The **diagnostics ring buffer keeps Bookclerk's own events at TRACE and
-  above, and every dependency's at INFO and above**, so crash and burst
+  above, the database statement trace at DEBUG, and every dependency's
+  at INFO and above**, so crash and burst
   reports include deep context even when the console is quiet, without a
   library's protocol frames (HTTP/2, TLS) pushing it all out.
 - **Warnings and errors outlive the ring.** The last 64 of them are kept
@@ -189,23 +190,31 @@ the span it ran in, such as the web request's route. It has:
 | `in_transaction` | Whether the request ran inside an open transaction |
 | `outcome` | `ok` when a reply came back, `failed` when the request failed, `abandoned` when the caller stopped waiting first (a deadline, a cancelled job) |
 | `sql` | The shapes of the request's statements, up to 400 characters |
+| `error` | A failed request's error message, up to 400 characters; empty otherwise |
 
-The trace is safe to leave on:
+The trace is built to stay on:
 
 - **It runs no statement.** It only observes a request that was being
   sent anyway, so it adds no reads and no writes.
-- **It logs no value.** Bound values and returned cells are counted,
-  never written. In a statement's shape every string, number, quoted
-  or bracketed name and placeholder is replaced by `?` (a list of them by `?*3`) and
-  comments are dropped, so only unquoted table names, column names and
-  keywords remain. The request's operation id and an error's message are
-  left out too, since either can quote a value.
+- **It logs no bound value.** Bound values and returned cells are
+  counted, never written. In a statement's shape every string, number,
+  quoted or bracketed name and placeholder is replaced by `?` (a list of
+  them by `?*3`) and comments are dropped, so only unquoted table names,
+  column names and keywords remain. The request's operation id is left
+  out, since its words are free text.
+- **Errors are kept.** A failed request's message is logged in `error`.
+  Like every event, it passes through [redaction](#redaction--privacy),
+  so a registered secret never appears; the message can still quote a
+  value the statement was about, which is what makes it useful.
 - **It is cheap.** Building and writing one event takes about 4 µs in a
   release build, against a database round trip that usually takes
   hundreds of microseconds.
-- **It stays on your machine.** `sql_trace` is not one of Bookclerk's own
-  targets and logs at DEBUG, so the diagnostics ring buffer never keeps
-  it and no report carries it.
+- **Reports carry it.** The diagnostics ring buffer keeps `sql_trace`
+  at DEBUG beside Bookclerk's own events, so a report shows the database
+  requests that led up to it. A report is sent only when you turn
+  sharing on, and uploads add their own redaction (emails masked, home
+  paths removed). The triage model skips requests that did not fail, so
+  routine queries don't crowd out the events that matter.
 
 Spawn stages and forwarded guest stderr are `bookclerk::spawn` tracing
 events, so they follow that filter and stay inside the JSON daemon sink.

@@ -12,13 +12,14 @@
 //!   not printed either.
 //! - The operation id is not recorded. Its words are free text: an id
 //!   built from an account or a person's id would print it.
-//! - An error is recorded as `outcome = "failed"` without its message,
-//!   which can quote a value.
+//! - An error is recorded as `outcome = "failed"` with its message in
+//!   `error`, cut to [`ERROR_CHARS`]. Every sink redacts registered
+//!   secrets from it, as from any other event; a message can still quote a
+//!   value the statement was about, which is the point of keeping it.
 //!
-//! The events carry the target [`TARGET`], which is not one of
-//! Bookclerk's own targets, so the diagnostics ring (which keeps other
-//! targets from INFO up) never holds them and a report never carries
-//! them.
+//! The events carry the target [`TARGET`]. The diagnostics ring keeps
+//! them at DEBUG (see [`bookclerk_config::ring_filter`]), so a report
+//! shows the database requests that led up to a fault.
 //!
 //! The daemon logs it on stderr and the OS facility whatever filter is
 //! set ([`bookclerk_config::StatementTraceMode::AlwaysOn`]);
@@ -32,6 +33,9 @@ use bookclerk_plugin_abi::{DbValue, ExecuteReply, ExecuteRequest};
 
 /// The tracing target of the statement trace.
 pub(crate) const TARGET: &str = bookclerk_config::STATEMENT_TRACE_TARGET;
+
+/// Most characters of a failed request's error message one event carries.
+const ERROR_CHARS: usize = 400;
 
 /// Most characters of a request's statement shapes one event carries.
 const SHAPE_CHARS: usize = 400;
@@ -131,12 +135,15 @@ impl StatementTrace {
     ///
     /// * `trace` - What [`Self::start`] returned for the request.
     /// * `reply` - The request's answer.
-    pub(crate) fn end<E>(
+    pub(crate) fn end<E: std::fmt::Display>(
         trace: Option<Self>,
         reply: Result<ExecuteReply, E>,
     ) -> Result<ExecuteReply, E> {
         if let Some(trace) = trace {
-            trace.finish(reply.as_ref().ok());
+            match &reply {
+                Ok(answer) => trace.finish(Ok(answer)),
+                Err(error) => trace.finish(Err(&cut(&error.to_string(), ERROR_CHARS))),
+            }
         }
         reply
     }
@@ -145,18 +152,23 @@ impl StatementTrace {
     ///
     /// # Arguments
     ///
-    /// * `reply` - The plugin's reply, or `None` when the request failed.
-    fn finish(mut self, reply: Option<&ExecuteReply>) {
-        let outcome = if reply.is_some() {
-            Outcome::Ok
-        } else {
-            Outcome::Failed
-        };
-        self.write(outcome, reply);
+    /// * `reply` - The plugin's reply, or the failed request's error
+    ///   message.
+    fn finish(mut self, reply: Result<&ExecuteReply, &str>) {
+        match reply {
+            Ok(answer) => self.write(Outcome::Ok, Some(answer), ""),
+            Err(error) => self.write(Outcome::Failed, None, error),
+        }
     }
 
     /// Writes the trace's one event.
-    fn write(&mut self, outcome: Outcome, reply: Option<&ExecuteReply>) {
+    ///
+    /// # Arguments
+    ///
+    /// * `outcome` - How the request ended.
+    /// * `reply` - The plugin's reply, when one came.
+    /// * `error` - The error message of a failed request, else empty.
+    fn write(&mut self, outcome: Outcome, reply: Option<&ExecuteReply>, error: &str) {
         self.written = Written::Yes;
         let (rows, rows_affected, bytes) = reply.map_or((0, 0, 0), reply_size);
         tracing::debug!(
@@ -170,6 +182,7 @@ impl StatementTrace {
             in_transaction = self.in_transaction,
             outcome = outcome.as_str(),
             sql = %self.shape,
+            error,
             "database request"
         );
     }
@@ -181,7 +194,7 @@ impl Drop for StatementTrace {
     /// and a slow statement that timed out is the one worth seeing.
     fn drop(&mut self) {
         if self.written == Written::No {
-            self.write(Outcome::Abandoned, None);
+            self.write(Outcome::Abandoned, None, "");
         }
     }
 }
@@ -576,8 +589,8 @@ mod tests {
         };
         assert_eq!(reply_size(&reply), (2, 4, 5 + 8 + 3 + 1 + 8));
         // Finishing is safe with no sink and with a failed request.
-        trace.finish(Some(&reply));
-        StatementTrace::of(&request, false).finish(None);
+        trace.finish(Ok(&reply));
+        StatementTrace::of(&request, false).finish(Err("constraint failed"));
     }
 
     #[test]
@@ -662,7 +675,7 @@ mod tests {
         };
         tracing::subscriber::with_default(subscriber, || {
             let trace = StatementTrace::start(&request, false).expect("the sink asks");
-            let answer = StatementTrace::end::<()>(Some(trace), Ok(reply.clone()));
+            let answer = StatementTrace::end::<u8>(Some(trace), Ok(reply.clone()));
             assert_eq!(answer.as_ref(), Ok(&reply));
             // With no trace begun the answer passes through as it is.
             assert_eq!(StatementTrace::end::<u8>(None, Err(7)), Err(7));
@@ -681,7 +694,10 @@ mod tests {
         .unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 3, "one event per request: {text}");
-        assert!(lines[1].contains("outcome=\"failed\""), "{text}");
+        assert!(
+            lines[1].contains("outcome=\"failed\"") && lines[1].contains("error=\"7\""),
+            "{text}"
+        );
         assert!(
             lines[2].contains("outcome=\"abandoned\"") && lines[2].contains("in_transaction=true"),
             "{text}"

@@ -53,6 +53,30 @@ describe("triage now batch", () => {
     ]);
     assert.equal(triageItem(ID, "f", null).event_count, 0);
   });
+
+  it("leaves out database requests that did not fail", () => {
+    const sql = (outcome: unknown): unknown => ({
+      level: "DEBUG",
+      target: "sql_trace",
+      message: "database request",
+      fields: [["outcome", outcome]],
+    });
+    const events = [
+      ...Array.from({ length: 50 }, () => sql("ok")),
+      sql("failed"),
+      sql("abandoned"),
+      { level: "ERROR", target: "bookclerk_library", message: "boom", fields: [] },
+      { level: "DEBUG", target: "sql_trace", message: "no fields" },
+    ];
+    const item = triageItem(ID, "f", { payload: { events } });
+    assert.equal(item.event_count, 54);
+    const shown = item.events as { message: string; fields: unknown[] }[];
+    assert.deepEqual(
+      shown.map((e) => e.message),
+      ["database request", "boom"],
+    );
+    assert.deepEqual(shown[0]?.fields, [["outcome", "failed"]]);
+  });
 });
 
 describe("triage now reply reader", () => {

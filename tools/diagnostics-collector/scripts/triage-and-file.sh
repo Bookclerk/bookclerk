@@ -76,7 +76,10 @@ jq -c '
       rustc_channel: (.report.payload.rustc_channel // null),
       received_at_unix_ms: (.report.received_at_unix_ms // null),
       event_count: ((.report.payload.events // .report.events // []) | length),
-      events: ((.report.payload.events // .report.events // []) | .[0:40]
+      events: ((.report.payload.events // .report.events // [])
+        | map(select(.target != "sql_trace"
+            or ((.fields | arrays) // [] | any(. == ["outcome", "failed"]))))
+        | .[0:40]
         | map({
             level,
             target,

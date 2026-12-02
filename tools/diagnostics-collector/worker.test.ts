@@ -205,7 +205,7 @@ describe("worker errors", () => {
     assert.equal(res.status, 413);
     assert.deepEqual(await res.json(), { error: "payload too large" });
     assert.ok(cancelled, "the rest of the body is cancelled");
-    assert.ok(pulled <= 6, `read ${pulled} chunks`);
+    assert.ok(pulled <= MAX_SUBMIT_BYTES / chunk.length + 2, `read ${pulled} chunks`);
     assert.ok(!upstream, "nothing reaches B2");
   });
 

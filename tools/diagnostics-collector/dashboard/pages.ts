@@ -32,6 +32,7 @@ import type { DemoStats } from "../demo-runs.ts";
 import type { SignatureMute } from "./triage-state.ts";
 import type { Proposal } from "./triage-now.ts";
 import type { Env } from "../env.ts";
+import { MAX_SUBMIT_EVENTS } from "../submit.ts";
 import type { Member } from "./session.ts";
 import { asObject, type JsonObject } from "../json.ts";
 
@@ -967,7 +968,7 @@ export function eventLog(events: unknown): {
   problem: boolean;
   rows: SafeHtml;
 } {
-  const list: unknown[] = Array.isArray(events) ? events.slice(0, 500) : [];
+  const list: unknown[] = Array.isArray(events) ? events.slice(0, MAX_SUBMIT_EVENTS) : [];
   const counts: Record<Level, number> = { ERROR: 0, WARN: 0, INFO: 0, DEBUG: 0, TRACE: 0 };
   const crateCounts = new Map<string, number>();
   let problem = false;

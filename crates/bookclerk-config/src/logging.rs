@@ -6,7 +6,8 @@
 //! - **OS facility** (when available): journald / macOS os_log / Windows Event Log —
 //!   same configured filter; Bookclerk does not manage log files or rotation
 //! - **diagnostics ring buffer** (always): retains Bookclerk's own events through
-//!   TRACE (other crates' from INFO up, see [`ring_filter`]) so crash / burst
+//!   TRACE and the database statement trace (other crates' from INFO up, see
+//!   [`ring_filter`]) so crash / burst
 //!   uploads include deep context even when stderr is quieter
 //!
 //! Records from the `log` crate reach the same sinks through a bridge that
@@ -55,8 +56,8 @@ pub const RING_TRACE_TARGETS: [&str; 1] = ["bookclerk"];
 /// per request a host or plugin sends to the database plugin, carrying
 /// statement shapes and counts, never a value.
 ///
-/// It is not one of [`RING_TRACE_TARGETS`], so the diagnostics ring keeps
-/// none of its events and no report carries them. On the stderr and OS
+/// The diagnostics ring keeps it at DEBUG ([`ring_filter`]), so a report
+/// shows the database requests that led up to it. On the stderr and OS
 /// facility sinks it follows [`StatementTraceMode`].
 pub const STATEMENT_TRACE_TARGET: &str = "sql_trace";
 
@@ -82,13 +83,17 @@ pub const RING_DEPENDENCY_LEVEL: LevelFilter = LevelFilter::INFO;
 
 /// The diagnostics ring's per-layer filter: TRACE for
 /// [`RING_TRACE_TARGETS`] (matched as prefixes, so `bookclerkd` and
-/// `bookclerk_library` count), [`RING_DEPENDENCY_LEVEL`] for the rest.
+/// `bookclerk_library` count), DEBUG for [`STATEMENT_TRACE_TARGET`],
+/// [`RING_DEPENDENCY_LEVEL`] for the rest.
 #[must_use]
 pub fn ring_filter() -> Targets {
-    RING_TRACE_TARGETS.iter().fold(
-        Targets::new().with_default(RING_DEPENDENCY_LEVEL),
-        |targets, prefix| targets.with_target(*prefix, LevelFilter::TRACE),
-    )
+    RING_TRACE_TARGETS
+        .iter()
+        .fold(
+            Targets::new().with_default(RING_DEPENDENCY_LEVEL),
+            |targets, prefix| targets.with_target(*prefix, LevelFilter::TRACE),
+        )
+        .with_target(STATEMENT_TRACE_TARGET, LevelFilter::DEBUG)
 }
 
 /// True when records of `target` are dropped by the bridge.
