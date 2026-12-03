@@ -336,6 +336,42 @@ fn text_trim(value: Option<&str>) -> bookclerk_plugin_abi::DbValue {
     batch::text_opt(value.map(str::trim).filter(|v| !v.is_empty()))
 }
 
+/// The widest listing text, in bytes, that reads back as one cell under
+/// `max_cell_bytes` (`0` = unbounded).
+fn cell_room(max_cell_bytes: u32) -> usize {
+    match usize::try_from(max_cell_bytes) {
+        Ok(0) | Err(_) => usize::MAX,
+        Ok(cap) => cap,
+    }
+}
+
+/// Trimmed store prose cut to `room` bytes at a character boundary.
+///
+/// Storefront text wider than the session's `maxCellBytes` could be
+/// written but never read back, so every full-listing read would refuse
+/// the row (#1076). Prose (a description, subtitle or names) keeps as much
+/// as fits.
+fn prose_within(value: Option<&str>, room: usize) -> bookclerk_plugin_abi::DbValue {
+    let Some(text) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return text_trim(None);
+    };
+    if text.len() <= room {
+        return batch::text(text);
+    }
+    let mut end = room;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text_trim(Some(&text[..end]))
+}
+
+/// A trimmed store token (a date, language, id or URL), or NULL when it is
+/// wider than `room` bytes: a cut token would be wrong, so the stored value
+/// is kept instead.
+fn token_within(value: Option<&str>, room: usize) -> bookclerk_plugin_abi::DbValue {
+    text_trim(value.map(str::trim).filter(|v| v.len() <= room))
+}
+
 /// Real bind, or NULL when absent or not finite.
 fn real_opt(value: Option<f64>) -> bookclerk_plugin_abi::DbValue {
     match value.filter(|v| v.is_finite()) {
@@ -346,13 +382,22 @@ fn real_opt(value: Option<f64>) -> bookclerk_plugin_abi::DbValue {
 
 /// The statements that write a listing's store text: [`detail_update`],
 /// then, when the text carries a cover, [`edition_cover_fill`].
-fn detail_writes(listing_id: &str, detail: &ListingDetail, now: &str) -> Vec<TypedDbStatement> {
-    let mut writes = vec![detail_update(listing_id, detail, now)];
+///
+/// `max_cell_bytes` is the session's cell cap: text is bounded to it so the
+/// row always reads back.
+fn detail_writes(
+    listing_id: &str,
+    detail: &ListingDetail,
+    now: &str,
+    max_cell_bytes: u32,
+) -> Vec<TypedDbStatement> {
+    let room = cell_room(max_cell_bytes);
+    let mut writes = vec![detail_update(listing_id, detail, now, room)];
     if let Some(cover) = detail
         .cover_url
         .as_deref()
         .map(str::trim)
-        .filter(|c| !c.is_empty())
+        .filter(|c| !c.is_empty() && c.len() <= room)
     {
         writes.push(edition_cover_fill(listing_id, cover, now));
     }
@@ -379,8 +424,14 @@ fn edition_cover_fill(listing_id: &str, cover: &str, now: &str) -> TypedDbStatem
 }
 
 /// The statement that fills a listing's store text, keeping a stored
-/// value the store left out this time.
-fn detail_update(listing_id: &str, detail: &ListingDetail, now: &str) -> TypedDbStatement {
+/// value the store left out this time. Text is bounded to `room` bytes
+/// ([`prose_within`], [`token_within`]).
+fn detail_update(
+    listing_id: &str,
+    detail: &ListingDetail,
+    now: &str,
+    room: usize,
+) -> TypedDbStatement {
     batch::exec(
         "UPDATE store_listings SET \
          subtitle = COALESCE(?, subtitle), authors = COALESCE(?, authors), \
@@ -395,19 +446,19 @@ fn detail_update(listing_id: &str, detail: &ListingDetail, now: &str) -> TypedDb
          observed_at = ?, updated_at = ? \
          WHERE id = ?",
         vec![
-            text_trim(detail.subtitle.as_deref()),
-            text_trim(detail.authors.as_deref()),
-            text_trim(detail.narrators.as_deref()),
-            text_trim(detail.series.as_deref()),
-            text_trim(detail.series_index.as_deref()),
-            text_trim(detail.series_product_id.as_deref()),
-            text_trim(detail.description.as_deref()),
-            text_trim(detail.publisher.as_deref()),
-            text_trim(detail.published_at.as_deref()),
+            prose_within(detail.subtitle.as_deref(), room),
+            prose_within(detail.authors.as_deref(), room),
+            prose_within(detail.narrators.as_deref(), room),
+            prose_within(detail.series.as_deref(), room),
+            token_within(detail.series_index.as_deref(), room),
+            token_within(detail.series_product_id.as_deref(), room),
+            prose_within(detail.description.as_deref(), room),
+            prose_within(detail.publisher.as_deref(), room),
+            token_within(detail.published_at.as_deref(), room),
             batch::int_opt(detail.length_minutes),
-            text_trim(detail.language.as_deref()),
-            text_trim(detail.cover_url.as_deref()),
-            text_trim(detail.url.as_deref()),
+            token_within(detail.language.as_deref(), room),
+            token_within(detail.cover_url.as_deref(), room),
+            token_within(detail.url.as_deref(), room),
             real_opt(detail.rating_overall),
             batch::int_opt(detail.rating_count),
             batch::int_opt(detail.is_abridged.map(i64::from)),
@@ -713,9 +764,12 @@ impl LibraryStore {
             // A title an answer lists twice is written once, with the
             // first copy's text and every copy's offers.
             if resolved && done.insert(id.clone()) {
-                if let Some(full) =
-                    batches.push_group(detail_writes(&id, &input.detail, &now_text))?
-                {
+                if let Some(full) = batches.push_group(detail_writes(
+                    &id,
+                    &input.detail,
+                    &now_text,
+                    self.db_capabilities().max_cell_bytes,
+                ))? {
                     self.run_catalog_batch(full).await?;
                 }
             }
@@ -845,7 +899,12 @@ impl LibraryStore {
             ],
         ));
         let observed = statements.len() - 1;
-        statements.extend(detail_writes(&row.id, &listing.detail, &now_text));
+        statements.extend(detail_writes(
+            &row.id,
+            &listing.detail,
+            &now_text,
+            self.db_capabilities().max_cell_bytes,
+        ));
         for offer in listing.offers.iter().filter(|o| !o.is_empty()) {
             statements.extend(offer_upsert(&row.id, offer));
         }
@@ -909,8 +968,13 @@ impl LibraryStore {
         listing_id: &str,
         detail: &ListingDetail,
     ) -> Result<()> {
-        self.run_catalog_batch(detail_writes(listing_id, detail, &now_str()))
-            .await
+        self.run_catalog_batch(detail_writes(
+            listing_id,
+            detail,
+            &now_str(),
+            self.db_capabilities().max_cell_bytes,
+        ))
+        .await
     }
 
     /// Fills the store text of many stored listings, in batches sized from
@@ -933,7 +997,12 @@ impl LibraryStore {
         let mut batches = WriteBatches::new(self.db_capabilities(), "listing text");
         let mut first_error = None;
         for (listing_id, detail) in details {
-            if let Some(full) = batches.push_group(detail_writes(listing_id, detail, &now))? {
+            if let Some(full) = batches.push_group(detail_writes(
+                listing_id,
+                detail,
+                &now,
+                self.db_capabilities().max_cell_bytes,
+            ))? {
                 if let Err(err) = self.run_catalog_batch(full).await {
                     first_error.get_or_insert(err);
                 }

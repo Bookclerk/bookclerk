@@ -329,3 +329,37 @@ fn a_page_stops_serving_listings_its_writes_bear_on() {
     };
     assert!(!page.rows_unwritten(&reaches_the_edition));
 }
+
+/// Store text wider than the session's cell cap is bounded when it is
+/// written, so the listing still reads back in full (#1076): prose keeps
+/// what fits, cut at a character boundary; a token that would not fit is
+/// left out.
+#[tokio::test]
+async fn wide_listing_text_is_bounded_to_a_cell_when_written() {
+    for profile in Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        // Only a cell cap well under the request limit can be exceeded by
+        // one listing's text; wider caps (or none) leave nothing to bound.
+        let cap = usize::try_from(store.db_capabilities().max_cell_bytes).unwrap();
+        if cap == 0 || cap > 16 * 1024 {
+            continue;
+        }
+        let mut wide = title("store-a", "P-WIDE", "Wide", None);
+        // Two-byte characters, so a byte cut could land inside one.
+        wide.detail.description = Some("é".repeat(cap));
+        wide.detail.language = Some("x".repeat(cap + 1));
+        let recorded = store
+            .record_catalog_listings(std::slice::from_ref(&wide))
+            .await
+            .unwrap();
+        let id = recorded.ids[0].clone().expect("recorded");
+        let read = store.catalog_listings(&[id]).await.unwrap();
+        let description = read[0].detail.description.clone().expect("description");
+        assert!(description.len() <= cap, "{profile:?}");
+        assert!(description.len() + 1 >= cap, "{profile:?}: kept what fits");
+        assert!(description.chars().all(|c| c == 'é'), "{profile:?}");
+        assert_eq!(read[0].detail.language, None, "{profile:?}");
+    }
+}
