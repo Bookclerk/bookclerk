@@ -2033,7 +2033,24 @@ pub(crate) fn shelf_taste(
     weights: &TasteWeights,
     listening: &[ListeningSignal],
 ) -> crate::shelves::ShelfTaste {
+    use crate::shelves::heading_key;
     let mut taste = crate::shelves::ShelfTaste::default();
+    // Heading key -> the works behind it, with what each adds.
+    let mut behind: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    // Headings also named by something that is not a library work.
+    let mut unbacked: HashSet<String> = HashSet::new();
+    let mut back = |key: String, work: Option<&str>, weight: f64| match work {
+        Some(work) => {
+            *behind
+                .entry(key)
+                .or_default()
+                .entry(work.to_owned())
+                .or_insert(0.0) += weight;
+        }
+        None => {
+            unbacked.insert(key);
+        }
+    };
     for book in books {
         if !book.source.trim().is_empty() {
             taste.owned_sources.insert(book.source.to_ascii_lowercase());
@@ -2055,6 +2072,7 @@ pub(crate) fn shelf_taste(
         }
         if let Some(authors) = &book.authors {
             for a in split_tokens_display(authors) {
+                back(heading_key("author", &a), Some(&book.work_id), weight);
                 let key = a.to_lowercase();
                 let entry = taste.authors.entry(key).or_insert((a.clone(), 0.0));
                 entry.0 = a;
@@ -2066,6 +2084,7 @@ pub(crate) fn shelf_taste(
         }
         if let Some(narrators) = &book.narrators {
             for n in split_tokens_display(narrators) {
+                back(heading_key("narrator", &n), Some(&book.work_id), weight);
                 let key = n.to_lowercase();
                 let entry = taste.narrators.entry(key).or_insert((n.clone(), 0.0));
                 entry.0 = n;
@@ -2074,6 +2093,7 @@ pub(crate) fn shelf_taste(
         }
         if let Some(cats) = book.categories.as_ref().or(book.subjects.as_ref()) {
             for c in genre_tokens(cats) {
+                back(heading_key("genre", &c), Some(&book.work_id), weight);
                 let key = c.to_lowercase();
                 let entry = taste.categories.entry(key).or_insert((c.clone(), 0.0));
                 entry.0 = c;
@@ -2088,6 +2108,7 @@ pub(crate) fn shelf_taste(
         }
         if let Some(authors) = &row.authors {
             for a in split_tokens_display(authors) {
+                back(heading_key("author", &a), row.work_id.as_deref(), weight);
                 let key = a.to_lowercase();
                 let entry = taste.authors.entry(key).or_insert((a.clone(), 0.0));
                 entry.0 = a;
@@ -2095,6 +2116,16 @@ pub(crate) fn shelf_taste(
             }
         }
     }
+    taste.heading_works = behind
+        .into_iter()
+        .filter(|(key, _)| !unbacked.contains(key))
+        .map(|(key, works)| {
+            let mut works: Vec<(String, f64)> = works.into_iter().collect();
+            works.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            works.truncate(crate::shelves::HEADING_WORKS_CAP);
+            (key, works.into_iter().map(|(work, _)| work).collect())
+        })
+        .collect();
     taste
 }
 
@@ -3157,6 +3188,17 @@ mod tests {
         let taste = shelf_taste(&[], &weights, &[row("mine"), row("household")]);
         let weight = taste.authors.get("ann author").map(|(_, w)| *w);
         assert_eq!(weight, Some(full * 1.5));
+        // The heading is named from both works, the heavier first.
+        assert_eq!(
+            taste.heading_works.get("author:ann author"),
+            Some(&vec![String::from("mine"), String::from("household")])
+        );
+        // A listen with no work names the author too: no work alone can
+        // take the heading away.
+        let mut loose = row("mine");
+        loose.work_id = None;
+        let taste = shelf_taste(&[], &weights, &[row("mine"), loose]);
+        assert!(taste.heading_works.is_empty(), "{:?}", taste.heading_works);
     }
 
     #[test]

@@ -367,6 +367,9 @@ pub struct SubjectTaste {
     pub wishlist: Vec<SeedTitle>,
     /// Display titles of `wishlist`, newest first.
     pub wish_titles: Vec<String>,
+    /// The work of each of `wish_titles`, in the same order; empty for a
+    /// wish that names no work.
+    pub wish_title_works: Vec<String>,
     /// The works of every open wish that shapes the taste, each once: the
     /// subject's own, or everyone's for the household's taste. They are
     /// seed works beside `books` and count at
@@ -415,6 +418,7 @@ impl SubjectTaste {
             listening: Vec::new(),
             wishlist: Vec::new(),
             wish_titles: Vec::new(),
+            wish_title_works: Vec::new(),
             wish_work_ids: Vec::new(),
             linked_sources: HashSet::new(),
             owned,
@@ -436,6 +440,7 @@ impl SubjectTaste {
             listening,
             wishlist: Vec::new(),
             wish_titles: Vec::new(),
+            wish_title_works: Vec::new(),
             wish_work_ids,
             linked_sources,
             owned,
@@ -857,6 +862,7 @@ pub async fn load_subject_taste(
         .take(WISHLIST_SEED_LIMIT)
         .collect();
     let wish_titles: Vec<String> = wishes.iter().map(|r| r.title.clone()).collect();
+    let wish_title_works: Vec<String> = wishes.iter().map(|r| r.work_id.clone()).collect();
     let wishlist: Vec<SeedTitle> = wishes
         .into_iter()
         .map(|r| SeedTitle::from_wish(&r.title, r.authors, r.asin, r.isbn))
@@ -921,6 +927,7 @@ pub async fn load_subject_taste(
         listening,
         wishlist,
         wish_titles,
+        wish_title_works,
         wish_work_ids,
         linked_sources,
         owned,
@@ -2596,6 +2603,60 @@ pub async fn stored_subject_feed(
     };
     crate::availability::join_branch_availability(library, &mut stored.feed, pool.as_ref()).await?;
     Ok(Some(stored))
+}
+
+/// Drops each shelf of `feed` whose heading is named only from works
+/// `scope` now hides.
+///
+/// A stored feed is withheld when the scope itself changed
+/// ([`FeedStanding::Withheld`]), and its cards are checked against the
+/// scope on every read. A catalog change (a tag, genre or explicit flag on
+/// a work) can still put the works a heading is named from outside a
+/// scope that did not change: "Because you wishlisted {Title}" or "More
+/// from {Author}" would then name what the patron may not see until the
+/// next ranking. Each shelf records those works
+/// ([`crate::shelves::DiscoverShelf::seeds`]), and a shelf goes when the
+/// library holds every one of them and the scope hides them all. A work
+/// the library does not hold (a wish for a book nobody has) has no row
+/// for the scope to judge and keeps its shelf, as it keeps its place in
+/// the taste.
+///
+/// # Arguments
+///
+/// * `library` - Library store.
+/// * `feed` - The feed read for a scoped patron.
+/// * `scope` - What the patron may see.
+///
+/// # Errors
+///
+/// Returns the library read error; the caller then shows no feed.
+pub async fn drop_hidden_seed_shelves(
+    library: &LibraryStore,
+    feed: &mut DiscoverFeed,
+    scope: &bookclerk_library::WorkScope,
+) -> Result<()> {
+    let ids: Vec<String> = feed
+        .shelves
+        .iter()
+        .flat_map(|shelf| shelf.seeds.iter().cloned())
+        .collect::<std::collections::BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let hidden: Vec<String> = library
+        .works_hidden_by(scope, ids)
+        .await?
+        .into_iter()
+        .collect();
+    if hidden.is_empty() {
+        return Ok(());
+    }
+    let gone = library.held_works(&hidden).await?;
+    feed.shelves
+        .retain(|shelf| shelf.seeds.is_empty() || !shelf.seeds.iter().all(|w| gone.contains(w)));
+    Ok(())
 }
 
 /// Reads one subject's stored feed without joining its catalog metadata,
@@ -5531,6 +5592,100 @@ mod tests {
             .unwrap();
         let (_, back, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
         assert_eq!(back.profile.as_ref(), Some(&profile));
+    }
+
+    #[tokio::test]
+    async fn a_tag_on_a_seed_work_drops_its_shelf_under_the_same_scope() {
+        use crate::recommend::Recommendation;
+        use crate::shelves::DiscoverShelf;
+        let (library, alice) = two_member_library().await;
+        let subject = DiscoverSubject::User(alice.user_id.unwrap());
+        let works: Vec<String> = library
+            .taste_titles()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|title| title.work_id)
+            .collect();
+        library.refresh_library_works(&works).await.unwrap();
+        let (seed, other) = (works[0].clone(), works[1].clone());
+        let shelf = |id: &str, seeds: Vec<String>| DiscoverShelf {
+            id: id.into(),
+            title: id.into(),
+            subtitle: None,
+            items: vec![Recommendation {
+                title: format!("{id} card"),
+                ..Recommendation::default()
+            }],
+            seeds,
+        };
+        let mut ranked = DiscoverFeed {
+            shelves: vec![
+                shelf("requests", Vec::new()),
+                shelf("author:ann-author", vec![seed.clone()]),
+                // Named from two works, one of which stays visible.
+                shelf("genre:fantasy", vec![seed.clone(), other.clone()]),
+                // Named from a wish for a book nobody holds.
+                shelf("wish:unheld", vec!["work-nobody-holds".into()]),
+            ],
+            ..DiscoverFeed::default()
+        };
+        let json = encode_stored_feed(
+            &mut ranked,
+            &CandidatePool::default(),
+            None,
+            STORED_FEED_MAX_BYTES,
+        )
+        .unwrap();
+        library
+            .put_discover_feed(&subject, &json, SeedScope::Own, None)
+            .await
+            .unwrap();
+        let scope = bookclerk_library::WorkScope {
+            exclude: vec![(
+                bookclerk_library::WorkFacet::Tag,
+                bookclerk_library::facet_key("hidden"),
+            )],
+            ..bookclerk_library::WorkScope::default()
+        };
+        let read = || async {
+            let mut feed = stored_subject_feed(&library, &subject, &[])
+                .await
+                .unwrap()
+                .unwrap()
+                .feed;
+            drop_hidden_seed_shelves(&library, &mut feed, &scope)
+                .await
+                .unwrap();
+            feed.shelves
+                .into_iter()
+                .map(|shelf| shelf.id)
+                .collect::<Vec<_>>()
+        };
+        let all = [
+            "requests",
+            "author:ann-author",
+            "genre:fantasy",
+            "wish:unheld",
+        ];
+        assert_eq!(read().await, all);
+        // The seed work is tagged; the scope does not change.
+        library
+            .set_work_tags(&seed, &["hidden".to_string()])
+            .await
+            .unwrap();
+        library.refresh_library_works(&works).await.unwrap();
+        assert_eq!(
+            read().await,
+            ["requests", "genre:fantasy", "wish:unheld"],
+            "only the heading named from the hidden work alone goes"
+        );
+        // Unscoped, the page reads the shelf as stored.
+        let unscoped = stored_subject_feed(&library, &subject, &[])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unscoped.feed.shelves.len(), all.len());
     }
 
     #[tokio::test]

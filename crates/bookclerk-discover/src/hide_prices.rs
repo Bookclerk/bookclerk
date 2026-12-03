@@ -154,6 +154,7 @@ mod tests {
             ..Recommendation::default()
         };
         let shelf = |id: &str| DiscoverShelf {
+            seeds: Vec::new(),
             id: id.into(),
             title: id.into(),
             subtitle: None,

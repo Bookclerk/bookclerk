@@ -37,7 +37,7 @@ use crate::shelves::{fit_feed_within, DiscoverFeed};
 ///
 /// A stored feed with another format (or none: the full cards an older
 /// release stored) does not decode, counts as missing and is ranked again.
-pub const STORED_FEED_FORMAT: u32 = 2;
+pub const STORED_FEED_FORMAT: u32 = 3;
 
 /// A stored feed as written: the format tag beside the feed, whose cards
 /// leave out the metadata the pool holds.
@@ -51,6 +51,11 @@ struct StoredFeedEnvelope {
     /// feeds recorded it.
     #[serde(default)]
     scored: Option<ScoringContext>,
+    /// Shelf id -> the works its heading is named from
+    /// ([`crate::shelves::DiscoverShelf::seeds`]); shelves with none are
+    /// left out.
+    #[serde(default)]
+    seeds: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// What a stored feed was scored by: the three things besides the
@@ -393,6 +398,15 @@ fn encode_envelope(
     if let (Some(scored), Some(fields)) = (scored, envelope.as_object_mut()) {
         fields.insert("scored".into(), serde_json::to_value(scored)?);
     }
+    let seeds: std::collections::BTreeMap<&str, &[String]> = feed
+        .shelves
+        .iter()
+        .filter(|shelf| !shelf.seeds.is_empty())
+        .map(|shelf| (shelf.id.as_str(), shelf.seeds.as_slice()))
+        .collect();
+    if let (false, Some(fields)) = (seeds.is_empty(), envelope.as_object_mut()) {
+        fields.insert("seeds".into(), serde_json::to_value(seeds)?);
+    }
     serde_json::to_string(&envelope)
 }
 
@@ -440,8 +454,16 @@ pub fn encode_stored_feed(
 /// `None` when it is not a feed of [`STORED_FEED_FORMAT`].
 #[must_use]
 pub fn decode_stored_feed(json: &str) -> Option<DecodedFeed> {
-    let envelope = serde_json::from_str::<StoredFeedEnvelope>(json).ok()?;
-    (envelope.format == STORED_FEED_FORMAT).then_some(DecodedFeed {
+    let mut envelope = serde_json::from_str::<StoredFeedEnvelope>(json).ok()?;
+    if envelope.format != STORED_FEED_FORMAT {
+        return None;
+    }
+    for shelf in &mut envelope.feed.shelves {
+        if let Some(works) = envelope.seeds.get(&shelf.id) {
+            shelf.seeds.clone_from(works);
+        }
+    }
+    Some(DecodedFeed {
         feed: envelope.feed,
         scored: envelope.scored,
     })
@@ -576,6 +598,7 @@ mod tests {
     fn feed(items: Vec<Recommendation>) -> DiscoverFeed {
         DiscoverFeed {
             shelves: vec![DiscoverShelf {
+                seeds: Vec::new(),
                 id: "author:ada".into(),
                 title: "More from Ada Author".into(),
                 subtitle: None,
@@ -757,6 +780,7 @@ mod tests {
                 items.push(card);
             }
             original.shelves.push(DiscoverShelf {
+                seeds: Vec::new(),
                 id: format!("shelf{n}"),
                 title: format!("Shelf {n}"),
                 subtitle: None,

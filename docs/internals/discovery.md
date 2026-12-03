@@ -265,6 +265,17 @@ operator, a household user, or a portal identity) has a **subject key**
    moved. A feed stored before `inputs` was recorded reads as withheld
    and is ranked again once.
 
+   A catalog change can still hide a work under a scope that did not
+   change: a tag, genre or explicit flag added to it. So each shelf
+   whose heading names a work, an author, a narrator or a genre records
+   the library works the heading comes from (`seeds` in the stored feed,
+   at most 32 per heading, never sent to the page). On a scoped answer,
+   a shelf goes when the library holds every one of those works and the
+   caller's scope hides them all (`drop_hidden_seed_shelves`). A heading
+   also named by something that is not a library work, such as a listen
+   with no work, records none and stays. So does a wish for a book
+   nobody holds, which has no row for the scope to judge.
+
 > [!NOTE]
 > A candidate fetch asks the storefronts deployed on the node that claims
 > it. In a library that splits storefronts across nodes, stores deployed
