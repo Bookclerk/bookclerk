@@ -1200,10 +1200,21 @@ async fn relocate(
                     "{from} has no listed identity"
                 )))
             } else {
-                bookclerk_storage::intent::fallback_move(backend, &from, &to, &options).await
+                match bookclerk_storage::intent::fallback_move(backend, &from, &to, &options).await
+                {
+                    // An earlier attempt may have stopped after its copy
+                    // and before it removed the source: finish that move
+                    // when the target holds exactly the listed bytes.
+                    Err(StorageError::Conflict(conflict)) => {
+                        finish_copied_move(backend, &from, &to, options.if_source_match.as_deref())
+                            .await
+                            .map_err(|()| StorageError::Conflict(conflict))
+                    }
+                    other => other.map(|_| ()),
+                }
             }
         } else {
-            backend.move_object(&from, &to, &options).await
+            backend.move_object(&from, &to, &options).await.map(|_| ())
         };
         if let Err(err) = moved {
             if backend.capabilities().delete_if_match && !matches!(err, StorageError::Conflict(_)) {
@@ -1221,6 +1232,89 @@ async fn relocate(
         }
     }
     Cleanup::Removed
+}
+
+/// Finishes a move whose copy already landed: when `to` holds the same
+/// bytes as the listed version of `from`, removes `from` through its
+/// listed identity.
+///
+/// A move copies, then deletes the source; a stop between the two leaves
+/// both, and the retried move's no-overwrite copy then conflicts with the
+/// earlier copy. Comparing the bytes (not names or ETags, which a copy may
+/// change) tells that copy from an unrelated file, which is never touched.
+///
+/// # Arguments
+///
+/// * `backend` - The drop folder's storage.
+/// * `from` - The source key, under the prefix.
+/// * `to` - The target key, under the prefix.
+/// * `listed` - The source's listed ETag; without one nothing is removed.
+///
+/// # Errors
+///
+/// Returns `Err(())` when the target is not a copy of the listed source,
+/// or when reading or removing fails; the caller keeps its conflict.
+async fn finish_copied_move(
+    backend: &dyn StorageBackend,
+    from: &str,
+    to: &str,
+    listed: Option<&str>,
+) -> Result<(), ()> {
+    let listed = listed.ok_or(())?;
+    let (source, source_body) = backend.get_stream(from, None).await.map_err(|_| ())?;
+    if source.etag.as_deref() != Some(listed) {
+        return Err(());
+    }
+    let (target, target_body) = backend.get_stream(to, None).await.map_err(|_| ())?;
+    if target.size != source.size {
+        return Err(());
+    }
+    if !same_bytes(source_body, target_body).await.map_err(|_| ())? {
+        return Err(());
+    }
+    backend
+        .delete_if_match(from, listed)
+        .await
+        .map_err(|_| ())?;
+    info!(
+        from,
+        to, "finished a drop folder move whose copy had already landed"
+    );
+    Ok(())
+}
+
+/// Whether two readers yield the same bytes to their ends.
+///
+/// # Errors
+///
+/// Returns the first read error from either reader.
+async fn same_bytes(
+    mut left: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    mut right: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+) -> std::io::Result<bool> {
+    use tokio::io::AsyncReadExt;
+    /// Bytes compared per step.
+    const CHUNK: usize = 64 * 1024;
+    let mut a = vec![0_u8; CHUNK];
+    let mut b = vec![0_u8; CHUNK];
+    loop {
+        let read = left.read(&mut a).await?;
+        let Some(chunk) = a.get(..read) else {
+            return Ok(false);
+        };
+        let Some(other) = b.get_mut(..read) else {
+            return Ok(false);
+        };
+        if read == 0 {
+            return Ok(right.read(&mut b).await? == 0);
+        }
+        if right.read_exact(other).await.is_err() {
+            return Ok(false);
+        }
+        if chunk != &other[..] {
+            return Ok(false);
+        }
+    }
 }
 
 /// Deletes every member of `item`, skipping one whose ETag no longer
@@ -1824,6 +1918,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A bucket move that stopped after its copy finishes on the retry when
+    /// the target is a copy of the listed source, and never touches a
+    /// different file already at the target.
+    #[tokio::test]
+    async fn a_bucket_move_that_stopped_after_its_copy_is_finished() {
+        let prefix = "drop/";
+        for (archived, finished) in [(&b"original"[..], true), (&b"someone else"[..], false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let bucket = versioned_bucket(dir.path(), prefix);
+            write(dir.path(), "drop/_imported/2026-11-20/stable.m4b", archived);
+            let settings = IntakeSettings::for_patron(1);
+            let listing = observe(&bucket, prefix, &settings).await.unwrap();
+            let item = listing.item("stable.m4b").unwrap();
+            let result = relocate(
+                &bucket,
+                prefix,
+                &listing,
+                Some(item),
+                "stable.m4b",
+                "_imported/2026-11-20",
+            )
+            .await;
+            let source = dir.path().join("drop/stable.m4b");
+            let archive = dir.path().join("drop/_imported/2026-11-20/stable.m4b");
+            assert_eq!(std::fs::read(&archive).unwrap(), archived);
+            if finished {
+                assert!(matches!(result, Cleanup::Removed), "{result:?}");
+                assert!(!source.exists());
+            } else {
+                assert!(matches!(result, Cleanup::Stopped { .. }), "{result:?}");
+                assert_eq!(std::fs::read(&source).unwrap(), b"original");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn readers_compare_equal_only_with_the_same_bytes() {
+        let reader = |bytes: &'static [u8]| -> Pin<Box<dyn AsyncRead + Send>> {
+            Box::pin(std::io::Cursor::new(bytes))
+        };
+        assert!(same_bytes(reader(b"abc"), reader(b"abc")).await.unwrap());
+        assert!(same_bytes(reader(b""), reader(b"")).await.unwrap());
+        assert!(!same_bytes(reader(b"abc"), reader(b"abd")).await.unwrap());
+        assert!(!same_bytes(reader(b"abc"), reader(b"abcd")).await.unwrap());
+        assert!(!same_bytes(reader(b"abcd"), reader(b"abc")).await.unwrap());
     }
 
     /// A versioned delete can commit before every response is lost. A fresh
