@@ -1,6 +1,9 @@
 # ADR: Schema state, unreleased development packs, and backups
 
-- **Status:** Accepted
+- **Status:** Accepted. The D1 exception in the acceptance list (D1 does
+  not advertise backup flags) is superseded: D1 now advertises both and
+  backs up through an export and restores into a new database, per
+  [Backup and restore through unit handles](sql-database-contract.md#backup-and-restore-through-unit-handles).
 - **Date:** 2026-09-03
 - **Related:** [SQL database contract](sql-database-contract.md),
   [database.md](../server/database.md), [backups.md](../server/backups.md)
