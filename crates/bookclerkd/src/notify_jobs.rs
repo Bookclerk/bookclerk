@@ -52,7 +52,8 @@ const NOTIFY_SWEEP_BATCH: u64 = 100;
 pub const NOTIFY_STALL_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// The delivery-log reason of a send that waited out [`NOTIFY_STALL_AFTER`].
-const STALLED_REASON: &str = "the notifier was not running for an hour";
+const STALLED_REASON: &str =
+    "for an hour, the notifier ran on no node that holds the library database";
 
 /// The backoff before retry number `attempts + 1`: [`RETRY_BASE`] doubled
 /// per attempt made, capped at [`RETRY_MAX`].
