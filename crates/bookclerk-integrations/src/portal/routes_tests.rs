@@ -847,3 +847,215 @@ async fn allow_linking(library: &bookclerk_library::LibraryStore, user_id: i64, 
     .await
     .unwrap();
 }
+
+/// A browser-sign-in store: it hands out the offered path, serves pages
+/// under it, and finishes once the test releases it.
+struct SignInStub {
+    /// Released when the test is done with the pages.
+    finish: Arc<tokio::sync::Notify>,
+    /// Every request the host forwarded, as the store saw it.
+    seen: Arc<std::sync::Mutex<Vec<bookclerk_source::SignInHttpRequest>>>,
+}
+
+#[async_trait::async_trait]
+impl ContentSource for SignInStub {
+    fn id(&self) -> &str {
+        "audible"
+    }
+
+    fn plugin_key(&self) -> &str {
+        "test:source-audible"
+    }
+
+    fn portal_auth_mode(&self) -> PortalAuthMode {
+        PortalAuthMode::Oauth
+    }
+
+    fn portal_brand(&self) -> SourceBrand {
+        BRAND
+    }
+
+    async fn login(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: LoginOptions,
+    ) -> bookclerk_source::Result<SourceAccount> {
+        Err(SourceError::auth("browser sign-in only"))
+    }
+
+    async fn login_with_oauth_progress(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        opts: LoginOptions,
+        on_progress: &(dyn Fn(OAuthProgress) + Send + Sync),
+    ) -> bookclerk_source::Result<SourceAccount> {
+        let route = opts.sign_in.expect("the portal offers a sign-in path");
+        on_progress(OAuthProgress::LoginUrl {
+            url: route.path,
+            qr: None,
+            session_id: Some("stub-session".into()),
+        });
+        self.finish.notified().await;
+        Err(SourceError::auth("the test ended the sign-in"))
+    }
+
+    async fn sign_in_request(
+        &self,
+        session_id: &str,
+        request: bookclerk_source::SignInHttpRequest,
+    ) -> bookclerk_source::Result<bookclerk_source::SignInHttpResponse> {
+        assert_eq!(session_id, "stub-session");
+        let target = request.target.clone();
+        self.seen.lock().unwrap().push(request);
+        let headers = if target.ends_with("/away") {
+            vec![("location".into(), "/api/library/acquire".into())]
+        } else {
+            vec![
+                ("content-type".into(), "text/html".into()),
+                ("set-cookie".into(), "store=1".into()),
+                ("x-store".into(), "1".into()),
+            ]
+        };
+        Ok(bookclerk_source::SignInHttpResponse {
+            status: 200,
+            headers,
+            body: b"<form method=post>".to_vec(),
+        })
+    }
+
+    async fn list_accounts(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+    ) -> bookclerk_source::Result<Vec<SourceAccount>> {
+        Ok(Vec::new())
+    }
+
+    async fn scan(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::ScanOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+        Err(SourceError::api("the sign-in stub does not scan"))
+    }
+
+    async fn fetch_title(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _account_id: &str,
+        _title_id: &str,
+        _opts: &bookclerk_source::FetchOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+        Err(SourceError::api("the sign-in stub does not fetch"))
+    }
+}
+
+/// Sends one sign-in page request the way bookclerkd does (the raw target
+/// kept beside the routed path) and returns the status, headers and body.
+async fn sign_in_page(
+    app: &Router,
+    method: &str,
+    target: &str,
+    cookie: Option<&str>,
+) -> (StatusCode, HeaderMap, String) {
+    let routed = target
+        .strip_prefix("/api/portal")
+        .expect("a sign-in target under the portal");
+    let mut request = Request::builder().method(method).uri(routed);
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    let mut request = request.body(Body::from("email=a")).unwrap();
+    request
+        .extensions_mut()
+        .insert(crate::portal::RawSignInTarget(target.to_string()));
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+/// A browser sign-in is served on the library's own origin: the start hands
+/// out a path under the sign-in mount, its pages reach the store without the
+/// library's cookie, the store's answer loses every field but the safe ones
+/// and gains the sandbox policy, escapes are refused, and the path stops
+/// answering once the sign-in ends.
+#[tokio::test]
+async fn browser_sign_in_pages_are_served_by_token() {
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stub: Arc<dyn ContentSource> = Arc::new(SignInStub {
+        finish: Arc::clone(&finish),
+        seen: Arc::clone(&seen),
+    });
+    let (app, _library, cookie) = harness(vec![stub]).await;
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/sources/audible/oauth/start",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page = body["url"].as_str().unwrap().to_string();
+    let token = page
+        .strip_prefix(&format!("{}/", crate::portal::SIGN_IN_MOUNT))
+        .unwrap();
+    assert_eq!(token.len(), 32, "{page}");
+
+    let (status, headers, body) = sign_in_page(
+        &app,
+        "POST",
+        &format!("{page}/ap/signin?x=1"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "<form method=post>");
+    assert_eq!(headers[header::CONTENT_TYPE], "text/html");
+    assert!(headers.get(header::SET_COOKIE).is_none());
+    assert!(headers.get("x-store").is_none());
+    assert!(headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .starts_with("sandbox "));
+    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].method, "POST");
+        assert_eq!(seen[0].target, format!("{page}/ap/signin?x=1"));
+        assert_eq!(seen[0].body, b"email=a");
+        assert!(seen[0].headers.iter().all(|(name, _)| name != "cookie"));
+    }
+
+    // A store answer that redirects out of the path is not served.
+    let (status, headers, _) = sign_in_page(&app, "GET", &format!("{page}/away"), None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(headers.get(header::LOCATION).is_none());
+    // A target that walks out of the path never reaches the store.
+    let (status, _, _) = sign_in_page(&app, "GET", &format!("{page}/a/%2e%2e/b"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    // Another token is not a sign-in.
+    let other = format!("{}/{}", crate::portal::SIGN_IN_MOUNT, "0".repeat(32));
+    let (status, _, _) = sign_in_page(&app, "GET", &other, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Once the sign-in ends, its path stops answering.
+    finish.notify_one();
+    for _ in 0..200 {
+        let (status, _, _) = sign_in_page(&app, "GET", &page, None).await;
+        if status == StatusCode::NOT_FOUND {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the sign-in path still answers after the sign-in ended");
+}
