@@ -2704,6 +2704,14 @@ The host then:
 3. Applies only the pending suffix, one atomic receipt per registered
    migration (slot lock, operations, journal append).
 
+That receipt is one batch of the migration's operations plus three host
+statements (two for the slot lock, one for the journal), so it is held to
+the adapter's advertised `maxStatements`. A migration with more than
+`maxStatements - 3` operations is refused with a typed `limit_exceeded`
+before any of it runs, and the error names the migration to split. Keep
+each migration within 37 operations (the host minimum of 40, less three)
+and it applies on every adapter.
+
 Ordinary binding `execute` is query and DML only. Durable `CREATE` and
 `DROP` are admitted only while the host applies that registration.
 `ALTER` and `CREATE TABLE AS` stay refused.

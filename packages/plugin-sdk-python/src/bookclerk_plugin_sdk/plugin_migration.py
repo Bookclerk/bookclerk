@@ -19,7 +19,21 @@ from ._abi import (
 if TYPE_CHECKING:
     from .workerd import PluginError
 
-__all__ = ["require_plugin_migration_registration"]
+__all__ = [
+    "HOST_MIN_STATEMENTS",
+    "PLUGIN_MIGRATION_APPLY_OVERHEAD",
+    "require_plugin_migration_apply_fits",
+    "require_plugin_migration_registration",
+]
+
+PLUGIN_MIGRATION_APPLY_OVERHEAD = 3
+"""Statements the host adds around a migration's operations when it applies it.
+
+Two serialization-slot statements before them and the journal insert after.
+"""
+
+HOST_MIN_STATEMENTS = 40
+"""The ``maxStatements`` every adapter advertises at least (the host minimum)."""
 
 
 def _too_large(message: str) -> PluginError:
@@ -110,4 +124,56 @@ def require_plugin_migration_registration(migrations: Any) -> list[Any]:
                     f"plugin migration registration is {total} bytes; exceeds "
                     f"maxPluginMigrationRegistrationBytes ({MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES})",
                 )
+    return migrations
+
+
+def require_plugin_migration_apply_fits(
+    migrations: Any, max_statements: int = HOST_MIN_STATEMENTS
+) -> list[Any]:
+    """Reject a migration whose apply batch does not fit ``max_statements``.
+
+    The host applies each pending migration as one atomic batch of its
+    operations plus :data:`PLUGIN_MIGRATION_APPLY_OVERHEAD` statements and
+    refuses one that does not fit, so a migration may have at most
+    ``max_statements - 3`` operations. Checked against the host minimum by
+    default, which every adapter accepts.
+
+    Args:
+        migrations: Ordered ``databaseMigrations`` list.
+        max_statements: The adapter's advertised ``maxStatements`` (``0`` sets
+            no cap).
+
+    Returns:
+        The same list when every migration fits, or ``[]`` when ``migrations``
+        is not a list.
+
+    Raises:
+        PluginError: With ``code="limit_exceeded"`` for ``maxStatements``,
+            naming the migration to split.
+    """
+    if not isinstance(migrations, list):
+        return []
+    if max_statements == 0:
+        return migrations
+    from .limits import LimitExceeded
+    from .workerd import PluginError
+
+    for migration in migrations:
+        ops = migration.get("operations") if isinstance(migration, dict) else None
+        if not isinstance(ops, list):
+            ops = getattr(migration, "operations", None)
+        operations = len(ops) if isinstance(ops, list) else 0
+        batch = operations + PLUGIN_MIGRATION_APPLY_OVERHEAD
+        if batch > max_statements:
+            ident = (
+                migration.get("id") if isinstance(migration, dict) else getattr(migration, "id", "")
+            )
+            err = PluginError.limit_exceeded(LimitExceeded("maxStatements", max_statements, batch))
+            message = (
+                f"{err}; plugin migration `{ident}` applies {operations} operations plus "
+                f"{PLUGIN_MIGRATION_APPLY_OVERHEAD} host statements in one batch: split it into "
+                f"migrations of at most {max(0, max_statements - PLUGIN_MIGRATION_APPLY_OVERHEAD)} "
+                "operations"
+            )
+            raise PluginError(err.code, message, err.details)
     return migrations

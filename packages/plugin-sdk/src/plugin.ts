@@ -225,7 +225,12 @@ export {
   MAX_STREAM_WINDOW_BYTES,
   PRODUCT_API_VERSION,
 } from "./abi.js";
-export { requirePluginMigrationRegistration } from "./plugin-migrations.js";
+export {
+  requirePluginMigrationRegistration,
+  requirePluginMigrationApplyFits,
+  PLUGIN_MIGRATION_APPLY_OVERHEAD,
+  HOST_MIN_STATEMENTS,
+} from "./plugin-migrations.js";
 
 // Typed method payloads are the generated projections of
 // `schema/plugin.capnp`; re-exported so guests can import them beside the

@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    PluginError, Result, MAX_LIST_PAGE, MAX_PLUGIN_MIGRATION_OPS,
+    LimitExceeded, PluginError, Result, MAX_LIST_PAGE, MAX_PLUGIN_MIGRATION_OPS,
     MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES, MAX_PLUGIN_MIGRATION_TOTAL_OPS, MAX_SCALAR_BYTES,
 };
 
@@ -161,6 +161,55 @@ pub fn require_plugin_migration_registration(migrations: &[PluginMigration]) -> 
     Ok(())
 }
 
+/// Statements the host adds around a plugin migration's operations when it
+/// applies the migration: the two serialization-slot statements before them
+/// and the journal insert after them.
+pub const PLUGIN_MIGRATION_APPLY_OVERHEAD: usize = 3;
+
+/// Rejects a plugin migration whose apply batch does not fit an adapter's
+/// advertised `maxStatements`.
+///
+/// The host applies each pending migration as one atomic batch of its
+/// `operations` plus [`PLUGIN_MIGRATION_APPLY_OVERHEAD`] statements, so a
+/// migration with more than `max_statements - 3` operations cannot run as
+/// one transaction on that adapter. `max_statements` of `0` means the adapter
+/// sets no cap.
+///
+/// # Arguments
+///
+/// * `migration_id` - The migration's registered id, named in the error.
+/// * `operations` - How many operations the migration has.
+/// * `max_statements` - The adapter's advertised `maxStatements`.
+///
+/// # Errors
+///
+/// Returns [`PluginError::limit_exceeded`] for `maxStatements`, whose message
+/// tells the author to split the migration.
+pub fn require_plugin_migration_apply_fits(
+    migration_id: &str,
+    operations: usize,
+    max_statements: u32,
+) -> Result<()> {
+    let batch = operations.saturating_add(PLUGIN_MIGRATION_APPLY_OVERHEAD);
+    let batch = u64::try_from(batch).unwrap_or(u64::MAX);
+    if max_statements == 0 || batch <= u64::from(max_statements) {
+        return Ok(());
+    }
+    let mut err = PluginError::limit_exceeded(LimitExceeded::new(
+        "maxStatements",
+        u64::from(max_statements),
+        batch,
+    ));
+    err.message = format!(
+        "{}; plugin migration `{migration_id}` applies {operations} operations plus          {PLUGIN_MIGRATION_APPLY_OVERHEAD} host statements in one batch: split it into          migrations of at most {} operations",
+        err.message,
+        u64::from(max_statements).saturating_sub(
+            u64::try_from(PLUGIN_MIGRATION_APPLY_OVERHEAD).unwrap_or(u64::MAX)
+        )
+    );
+    Err(err)
+}
+
 /// Rejects JSON `databaseMigrations` list sizes before deserializing operations.
 ///
 /// Walks nested `operations` array lengths only; does not construct
@@ -222,6 +271,27 @@ mod tests {
             id: id.into(),
             operations: vec![PluginMigrationOp::Schema(sql.into())],
         }
+    }
+
+    #[test]
+    fn an_apply_batch_over_max_statements_is_refused_with_advice_to_split() {
+        // 37 operations + 3 host statements is exactly the host minimum.
+        require_plugin_migration_apply_fits("m1", 37, 40).unwrap();
+        require_plugin_migration_apply_fits("m1", 10_000, 0).unwrap();
+        let err = require_plugin_migration_apply_fits("big", 38, 40).unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::LimitExceeded);
+        let limit = err.limit().expect("typed limit");
+        assert_eq!(
+            (limit.limit.as_str(), limit.cap, limit.used),
+            ("maxStatements", 40, 41)
+        );
+        assert!(err.message.contains("`big`"), "{}", err.message);
+        assert!(
+            err.message.contains("at most 37 operations"),
+            "{}",
+            err.message
+        );
+        assert_eq!(LimitExceeded::from_message(&err.message), Some(limit));
     }
 
     fn n_migrations(n: usize) -> Vec<PluginMigration> {

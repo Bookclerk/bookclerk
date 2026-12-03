@@ -1484,10 +1484,16 @@ struct BindingPluginMigrationHost<'a> {
     binding: &'a str,
     /// Proven registration used to stamp `plugin_binding_type_env`.
     registered: &'a PluginMigrationSequence,
+    /// The binding's advertised `maxStatements`.
+    max_statements: u32,
 }
 
 #[async_trait]
 impl super::plugin_migration_apply::PluginMigrationApplyHost for BindingPluginMigrationHost<'_> {
+    fn max_statements(&self) -> u32 {
+        self.max_statements
+    }
+
     async fn load_plugin_migration_history(&self) -> PluginResult<PluginMigrationHistory> {
         let cancel = Arc::new(AtomicBool::new(false));
         let select = plugin_journal_select_request(
@@ -1630,8 +1636,14 @@ impl ExternalDatabase {
                 .map_err(|err| PluginError::message(err.to_string()))?;
             let sequence = prove_plugin_migration_sequence(registered)
                 .map_err(|err| PluginError::message(err.to_string()))?;
-            self.ensure_plugin_migrations(&key, owner_plugin_id, binding, &sequence)
-                .await?;
+            self.ensure_plugin_migrations(
+                &key,
+                owner_plugin_id,
+                binding,
+                &sequence,
+                binding_caps.max_statements,
+            )
+            .await?;
             let expected_history = self
                 .binding_plugin_history(&key, owner_plugin_id, binding)
                 .await?;
@@ -1771,13 +1783,15 @@ impl ExternalDatabase {
     ///
     /// Durable history is the outer progress loop. Each expected migration has
     /// its own bounded retry loop. A matching `(id, checksum)` at the expected
-    /// ordinal after an ambiguous reply is success.
+    /// ordinal after an ambiguous reply is success. A migration whose apply
+    /// batch exceeds the binding's `max_statements` is refused before it runs.
     async fn ensure_plugin_migrations(
         &self,
         key: &str,
         owner: &str,
         binding: &str,
         registered: &bookclerk_library::PluginMigrationSequence,
+        max_statements: u32,
     ) -> PluginResult<()> {
         let host = BindingPluginMigrationHost {
             session: &self.session,
@@ -1785,6 +1799,7 @@ impl ExternalDatabase {
             owner,
             binding,
             registered,
+            max_statements,
         };
         super::plugin_migration_apply::apply_registered_plugin_migrations(
             &host, owner, binding, registered,
