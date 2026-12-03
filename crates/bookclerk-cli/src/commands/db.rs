@@ -420,6 +420,9 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
 /// load, so a restore cannot repoint the library through `config.toml`.
 const D1_DATABASE_ID_ENV: &str = "BOOKCLERK_D1_DATABASE_ID";
 
+/// Environment variable that overrides `[database].plugin` on every load.
+const DATABASE_PLUGIN_ENV: &str = "BOOKCLERK_DATABASE_PLUGIN";
+
 /// Whether the library's resolved database adapter is the verified
 /// first-party D1 guest.
 ///
@@ -466,9 +469,11 @@ struct LibraryRebind {
     config: Config,
     /// Whether the resolved adapter is D1, the only one this host repoints.
     d1: bool,
-    /// `[database].plugin` in `config.toml` when the restore started, if
-    /// the file was readable then; a different value at rebind time means
-    /// the file no longer selects the adapter the restore ran through.
+    /// The `[database].plugin` selector the restore opened its adapter
+    /// with, when it came from `config.toml`; a different value in the file
+    /// at rebind time means the file no longer selects that adapter. `None`
+    /// when [`DATABASE_PLUGIN_ENV`] chose the adapter, since the file does
+    /// not decide it then.
     file_plugin: Option<String>,
     /// The configuration written after a rebind, and the database id it
     /// replaced.
@@ -479,10 +484,11 @@ impl LibraryRebind {
     /// A rebind for the library configured by `config`, whose resolved
     /// adapter is D1 when `d1` is set.
     fn new(config: &Config, d1: bool) -> Self {
-        let file = config.paths().config_file.clone();
-        let file_plugin = Config::from_toml_file(&file)
-            .ok()
-            .map(|on_disk| on_disk.database.plugin);
+        // The baseline is the selector the adapter was opened with, not a
+        // fresh read: the file may already have changed since it was loaded.
+        let file_plugin = std::env::var_os(DATABASE_PLUGIN_ENV)
+            .is_none()
+            .then(|| config.database.plugin.clone());
         Self {
             config: config.clone(),
             d1,
