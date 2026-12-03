@@ -181,17 +181,32 @@ pub async fn ensure_database(
         Err(err) if err.to_string().contains("does not exist") => {}
         Err(err) => return Err(err),
     }
+    create_database(api_base, account_id, api_token, name, None).await
+}
+
+/// Creates a Cloudflare D1 database named `name`, in `jurisdiction` when
+/// given, and returns its UUID. Fails when the name is taken.
+///
+/// # Errors
+///
+/// Returns when the HTTP create fails, is refused, or names no UUID.
+pub async fn create_database(
+    api_base: &str,
+    account_id: &str,
+    api_token: &str,
+    name: &str,
+    jurisdiction: Option<&str>,
+) -> std::result::Result<String, DbErr> {
     let client = d1_management_client()?;
     let create_url = d1_management_url(api_base, &format!("/accounts/{account_id}/d1/database"))?;
-    let (_status, created) = d1_management_json(
-        &client,
-        Method::POST,
-        create_url,
-        api_token,
-        Some(json!({ "name": name })),
-    )
-    .await
-    .map_err(|e| DbErr::Custom(format!("d1 database create `{name}`: {e}")))?;
+    let mut body = json!({ "name": name });
+    if let Some(jurisdiction) = jurisdiction {
+        body["jurisdiction"] = JsonValue::from(jurisdiction);
+    }
+    let (_status, created) =
+        d1_management_json(&client, Method::POST, create_url, api_token, Some(body))
+            .await
+            .map_err(|e| DbErr::Custom(format!("d1 database create `{name}`: {e}")))?;
     if created.get("success").and_then(JsonValue::as_bool) == Some(false) {
         return Err(DbErr::Custom(format!(
             "d1 database create `{name}` rejected (token may lack D1 edit permission): {}",
@@ -208,6 +223,170 @@ pub async fn ensure_database(
                 "d1 database create `{name}` returned no uuid (token may lack D1 edit permission)"
             ))
         })
+}
+
+/// The jurisdiction a D1 database keeps its data in, when it has one.
+///
+/// # Errors
+///
+/// Returns when the HTTP lookup fails or is refused.
+pub async fn database_jurisdiction(
+    api_base: &str,
+    account_id: &str,
+    api_token: &str,
+    database_id: &str,
+) -> std::result::Result<Option<String>, DbErr> {
+    let client = d1_management_client()?;
+    let url = d1_management_url(
+        api_base,
+        &format!("/accounts/{account_id}/d1/database/{database_id}"),
+    )?;
+    let (status, info) = d1_management_json(&client, Method::GET, url, api_token, None)
+        .await
+        .map_err(|e| DbErr::Custom(format!("d1 database info `{database_id}`: {e}")))?;
+    if !status.is_success() || info.get("success").and_then(JsonValue::as_bool) == Some(false) {
+        return Err(DbErr::Custom(format!(
+            "d1 database info `{database_id}` refused (HTTP {status}): {}",
+            info.get("errors").cloned().unwrap_or(JsonValue::Null)
+        )));
+    }
+    Ok(info
+        .get("result")
+        .and_then(|r| r.get("jurisdiction"))
+        .and_then(JsonValue::as_str)
+        .filter(|j| !j.is_empty())
+        .map(str::to_string))
+}
+
+/// Longest a D1 export may run before the backup read gives up.
+const D1_EXPORT_DEADLINE: Duration = Duration::from_secs(15 * 60);
+
+/// Pause between polls of a running D1 export.
+const D1_EXPORT_POLL: Duration = Duration::from_secs(1);
+
+/// Exports database `database_id` and returns the presigned link its SQL
+/// dump can be downloaded from for the next hour.
+///
+/// D1 reads the export at one bookmark and blocks other queries on the
+/// database while it runs, so the dump is one consistent view. The call
+/// polls (`output_format: "polling"`) until the export completes, fails or
+/// passes [`D1_EXPORT_DEADLINE`]. Replies are read by
+/// [`bookclerk_storage::cloudflare_api::parse_d1_export`], which only
+/// accepts an `https` link on the R2 export host.
+///
+/// # Errors
+///
+/// Returns when a request fails, D1 refuses or reports the export failed,
+/// or the deadline passes.
+pub async fn export_database(
+    api_base: &str,
+    account_id: &str,
+    api_token: &str,
+    database_id: &str,
+) -> std::result::Result<String, DbErr> {
+    use bookclerk_storage::cloudflare_api::{parse_d1_export, D1Export};
+    let client = d1_management_client()?;
+    let url = d1_management_url(
+        api_base,
+        &format!("/accounts/{account_id}/d1/database/{database_id}/export"),
+    )?;
+    let started = std::time::Instant::now();
+    let mut bookmark: Option<String> = None;
+    loop {
+        let mut body = json!({ "output_format": "polling" });
+        if let Some(bookmark) = &bookmark {
+            body["current_bookmark"] = JsonValue::from(bookmark.as_str());
+        }
+        let reply = d1_management_send(&client, Method::POST, url.clone(), api_token, Some(body))
+            .await?
+            .bytes()
+            .await
+            .map_err(|e| DbErr::Custom(format!("d1 export `{database_id}`: {e}")))?;
+        match parse_d1_export(&reply)
+            .map_err(|e| DbErr::Custom(format!("d1 export `{database_id}`: {e}")))?
+        {
+            D1Export::Complete { signed_url } => return Ok(signed_url),
+            D1Export::Failed { message } => {
+                return Err(DbErr::Custom(format!(
+                    "d1 export `{database_id}` failed: {message}"
+                )))
+            }
+            D1Export::Active { bookmark: at } => bookmark = Some(at),
+        }
+        if started.elapsed() >= D1_EXPORT_DEADLINE {
+            return Err(DbErr::Custom(format!(
+                "d1 export `{database_id}` did not finish within {} minutes",
+                D1_EXPORT_DEADLINE.as_secs() / 60
+            )));
+        }
+        tokio::time::sleep(D1_EXPORT_POLL).await;
+    }
+}
+
+/// Hosts D1 export links may point at: the R2 hosts this plugin's network
+/// grant names (`plugin.toml`). Cloudflare does not publish them.
+pub const D1_EXPORT_HOSTS: &[&str] = &["1ad59b064bfa3690063414a9906129e4.r2.cloudflarestorage.com"];
+
+/// Largest D1 export dump downloaded, in bytes.
+pub const MAX_D1_EXPORT_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Downloads the SQL dump at `signed_url` (from [`export_database`]).
+///
+/// The link carries its own signature, so no API token is sent.
+///
+/// # Errors
+///
+/// Returns when the download fails, answers an error status, is over
+/// [`MAX_D1_EXPORT_BYTES`] or is not UTF-8.
+pub async fn download_export(signed_url: &str) -> std::result::Result<String, DbErr> {
+    let url = Url::parse(signed_url).map_err(|e| DbErr::Custom(format!("d1 export link: {e}")))?;
+    match url.scheme() {
+        "https" => {
+            let host = url.host_str().unwrap_or_default();
+            if !D1_EXPORT_HOSTS.contains(&host) {
+                return Err(DbErr::Custom(format!(
+                    "D1 served its export from `{host}`, which the d1 plugin's network grant \
+                     does not name; the plugin needs an update that grants it"
+                )));
+            }
+        }
+        "http" if cfg!(test) && host_is_loopback(&url) => {}
+        scheme => {
+            return Err(DbErr::Custom(format!(
+                "d1 export link must be https (got {scheme})"
+            )))
+        }
+    }
+    let client = HttpClient::builder()
+        .connect_timeout(D1_CONNECT_TIMEOUT)
+        .build()
+        .map_err(|e| DbErr::Custom(format!("d1 client: {e}")))?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| DbErr::Custom(format!("d1 export download: {e}")))?;
+    if !response.status().is_success() {
+        return Err(DbErr::Custom(format!(
+            "d1 export download answered HTTP {}",
+            response.status()
+        )));
+    }
+    let mut dump = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| DbErr::Custom(format!("d1 export download: {e}")))?
+    {
+        if dump.len() + chunk.len() > MAX_D1_EXPORT_BYTES {
+            return Err(DbErr::Custom(format!(
+                "d1 export is over {} MiB",
+                MAX_D1_EXPORT_BYTES / (1024 * 1024)
+            )));
+        }
+        dump.extend_from_slice(&chunk);
+    }
+    String::from_utf8(dump).map_err(|_| DbErr::Custom("d1 export is not UTF-8".into()))
 }
 
 /// Deletes a Cloudflare D1 database by name. Missing databases are success.
@@ -472,6 +651,30 @@ impl D1Proxy {
                 fail_after_won_claim: std::sync::atomic::AtomicBool::new(false),
             }),
         }
+    }
+
+    /// Management API base URL (no trailing slash).
+    #[must_use]
+    pub fn api_base(&self) -> &str {
+        &self.inner.api_base
+    }
+
+    /// Cloudflare account id that owns the database.
+    #[must_use]
+    pub fn account_id(&self) -> &str {
+        &self.inner.account_id
+    }
+
+    /// UUID of the database this proxy runs on.
+    #[must_use]
+    pub fn database_id(&self) -> &str {
+        &self.inner.database_id
+    }
+
+    /// API token the proxy authenticates with. Never log it.
+    #[must_use]
+    pub fn api_token(&self) -> &str {
+        &self.inner.api_token
     }
 
     /// Test helper: both racers wait here before the claim INSERT HTTP.
@@ -4866,5 +5069,290 @@ mod tests {
             .await
             .expect("read-only lost reply must be retried transparently");
         assert_eq!(reply.statements[0].rows[0].values[0], DbValue::Int64(7));
+    }
+
+    /// An executing mock bound to one database UUID's query path.
+    async fn mount_executing(
+        server: &MockServer,
+        uuid: &str,
+    ) -> std::sync::Arc<std::sync::Mutex<rusqlite::Connection>> {
+        let conn = std::sync::Arc::new(std::sync::Mutex::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        Mock::given(method("POST"))
+            .and(path_regex(format!(
+                r"^/accounts/acct/d1/database/{uuid}/query$"
+            )))
+            .respond_with(ExecutingD1 {
+                conn: std::sync::Arc::clone(&conn),
+                interrupt_after: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
+                drop_reply_after_commit: std::sync::Arc::default(),
+                oversized_body_status: std::sync::Arc::default(),
+                fail_pragma_table_info: std::sync::Arc::default(),
+            })
+            .mount(server)
+            .await;
+        conn
+    }
+
+    /// Every export host the guest accepts is one its network grant names.
+    #[test]
+    fn export_hosts_match_the_network_grant() {
+        let manifest = include_str!("../plugin.toml");
+        for host in D1_EXPORT_HOSTS {
+            assert!(
+                manifest.contains(&format!("{{ host = \"{host}\", ports = [443] }}")),
+                "plugin.toml does not grant {host}"
+            );
+        }
+    }
+
+    /// An export polls with the bookmark D1 hands back until it completes,
+    /// and only an R2 export link is accepted.
+    #[tokio::test]
+    async fn an_export_polls_until_complete_and_checks_the_link() {
+        use wiremock::matchers::body_partial_json;
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/accounts/acct/d1/database/dbid/export$"))
+            .and(body_partial_json(json!({ "current_bookmark": "bm-1" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "result": { "status": "complete", "result": {
+                    "signed_url": "https://acct1.r2.cloudflarestorage.com/d1-sqlio-outgoing-prod/x.sql?X-Amz-Expires=3600"
+                } }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/accounts/acct/d1/database/dbid/export$"))
+            .and(body_partial_json(json!({ "output_format": "polling" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "result": { "status": "active", "at_bookmark": "bm-1" }
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let link = export_database(&server.uri(), "acct", "token", "dbid")
+            .await
+            .expect("export");
+        assert!(
+            link.starts_with("https://acct1.r2.cloudflarestorage.com/"),
+            "{link}"
+        );
+
+        let refused = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "result": { "status": "complete", "result": {
+                    "signed_url": "https://elsewhere.example/x.sql"
+                } }
+            })))
+            .mount(&refused)
+            .await;
+        let err = export_database(&refused.uri(), "acct", "token", "dbid")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("R2 export host"), "{err}");
+
+        let failed = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "result": { "status": "error", "error": "too large" }
+            })))
+            .mount(&failed)
+            .await;
+        let err = export_database(&failed.uri(), "acct", "token", "dbid")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+    }
+
+    /// The dump downloads without the API token, and an error status or a
+    /// non-UTF-8 body is refused.
+    #[tokio::test]
+    async fn an_export_download_reads_the_dump() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/dump.sql$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("CREATE TABLE t (a);"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/gone.sql$"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/binary.sql$"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0xff, 0xfe]))
+            .mount(&server)
+            .await;
+        let dump = download_export(&format!("{}/dump.sql", server.uri()))
+            .await
+            .expect("download");
+        assert_eq!(dump, "CREATE TABLE t (a);");
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization")));
+        let gone = download_export(&format!("{}/gone.sql", server.uri()))
+            .await
+            .unwrap_err();
+        assert!(gone.to_string().contains("403"), "{gone}");
+        let binary = download_export(&format!("{}/binary.sql", server.uri()))
+            .await
+            .unwrap_err();
+        assert!(binary.to_string().contains("UTF-8"), "{binary}");
+        assert!(download_export("ftp://x/y").await.is_err());
+        let other = download_export("https://other.r2.cloudflarestorage.com/x.sql")
+            .await
+            .unwrap_err();
+        assert!(
+            other
+                .to_string()
+                .contains("`other.r2.cloudflarestorage.com`"),
+            "{other}"
+        );
+    }
+
+    /// A restore stages into a new D1 database in the live one's
+    /// jurisdiction; committing names it for the host to rebind, and
+    /// discarding deletes it. The live database is never written.
+    #[tokio::test]
+    async fn a_staged_unit_is_a_new_database_in_the_same_jurisdiction() {
+        use bookclerk_plugin_abi::{
+            AdapterDatabaseSession, DbPlanStatementKind, DbResultSelection, ExecuteRequest,
+            TypedDbStatement,
+        };
+        use wiremock::matchers::body_partial_json;
+
+        let server = MockServer::start().await;
+        let live = mount_executing(&server, "dbid").await;
+        let staged = mount_executing(&server, "staged-uuid").await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/accounts/acct/d1/database/dbid$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "result": { "uuid": "dbid", "name": "notes_db", "jurisdiction": "eu" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/accounts/acct/d1/database$"))
+            .and(body_partial_json(json!({ "jurisdiction": "eu" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "result": { "uuid": "staged-uuid" }
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/accounts/acct/d1/database$"))
+            .respond_with(|request: &wiremock::Request| {
+                let name = request
+                    .url
+                    .query_pairs()
+                    .find(|(k, _)| k == "name")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "success": true,
+                    "result": [{ "uuid": "staged-uuid", "name": name }]
+                }))
+            })
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path_regex(r"^/accounts/acct/d1/database/staged-uuid$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "success": true })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let proxy = D1Proxy::new(server.uri(), "acct".into(), "dbid".into(), "token".into());
+        let session = crate::adapter::D1Session::for_binding(proxy, "notes_db");
+        let handle = session.open_staged_unit().await.expect("stage");
+        assert!(!handle.replaces_in_place);
+        staged
+            .lock()
+            .unwrap()
+            .execute_batch("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)")
+            .unwrap();
+        let insert = ExecuteRequest {
+            operation_id: "staged-insert".into(),
+            request_hash: String::new(),
+            statements: vec![TypedDbStatement {
+                sql: "INSERT INTO notes (id, body) VALUES (4, 'restored')".into(),
+                parameters: vec![],
+                kind: DbPlanStatementKind::Execute,
+                max_rows: 0,
+                result_selection: DbResultSelection::AffectedRows,
+            }],
+            deadline_unix_ms: 0,
+        };
+        let envelope = bookclerk_db_exec::stamp_adapter_execute(
+            insert,
+            &stamp_catalog(&[
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)",
+            ]),
+        )
+        .expect("stamp");
+        session
+            .execute_on_handle(&handle.id, envelope.clone())
+            .await
+            .expect("write the staged unit");
+        let marks = session
+            .export_handle_identity(&handle.id)
+            .await
+            .expect("staged identity");
+        session
+            .import_handle_identity(&handle.id, &marks)
+            .await
+            .expect("identity import");
+        session
+            .assert_handle_constraints(&handle.id)
+            .await
+            .expect("constraints hold");
+        let commit = session
+            .commit_staged_unit(&handle.id)
+            .await
+            .expect("commit");
+        assert!(
+            commit.unit_ref.starts_with("notes_db-r"),
+            "{}",
+            commit.unit_ref
+        );
+        let rows: i64 = staged
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        let live_tables: i64 = live
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(live_tables, 0, "the live database is never written");
+
+        // A committed handle is gone; an unknown one is `not_found`, and
+        // closing it is success.
+        let gone = session
+            .execute_on_handle(&handle.id, envelope)
+            .await
+            .expect_err("committed");
+        assert_eq!(gone.code, bookclerk_plugin_abi::PluginErrorCode::NotFound);
+        session.close_handle(&handle.id).await.expect("idempotent");
+
+        // A discarded staged unit is deleted.
+        let discarded = session.open_staged_unit().await.expect("stage again");
+        session.close_handle(&discarded.id).await.expect("discard");
     }
 }

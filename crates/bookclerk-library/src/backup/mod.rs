@@ -43,7 +43,8 @@ use self::restore::restore_backup_unit;
 use self::verify::verify_recovery_point;
 
 pub use self::handles::{
-    AdapterUnitHandles, SharedAdapterUnitHandles, UnitHandle, UnitHandleControl,
+    AdapterUnitHandles, SharedAdapterUnitHandles, SharedUnitRebind, UnitHandle, UnitHandleControl,
+    UnitRebind,
 };
 
 pub use self::capture::plugin_canonical_schema_from_ddl_catalog;

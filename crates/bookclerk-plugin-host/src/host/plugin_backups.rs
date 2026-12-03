@@ -118,7 +118,14 @@ pub async fn restore_plugin_backup_units(
         let binding = prepared.binding.as_deref().ok_or_else(|| {
             PluginError::message("plugin backup unit is missing binding".to_string())
         })?;
-        let unit_ref = plugin_binding_unit_ref(config, kind, plugin_id, binding);
+        // A binding an earlier restore rebound lives in the unit its
+        // registry row names; otherwise in the adapter's default unit.
+        let unit_ref = match store.get_plugin_database(plugin_id, binding).await {
+            Ok(Some(record)) if record.adapter_plugin_key == ext.adapter_plugin_key() => {
+                record.unit_ref
+            }
+            _ => plugin_binding_unit_ref(config, kind, plugin_id, binding),
+        };
         let (db, caps) = ext
             .open_binding_seaorm(config, plugin_id, binding, &unit_ref, true)
             .await
@@ -133,9 +140,14 @@ pub async fn restore_plugin_backup_units(
                  adapter does not advertise atomicUnitRestore"
             )));
         }
+        let rebound = std::sync::Arc::new(NewUnit::default());
         let opts = CanonicalRestoreOpts {
             adapter: Some(ext.binding_backup_ops(format!("{plugin_id}/{binding}"))),
-            handles: Some(ext.binding_unit_handles(format!("{plugin_id}/{binding}"), caps.clone())),
+            handles: Some(ext.binding_unit_handles_with_rebind(
+                format!("{plugin_id}/{binding}"),
+                caps.clone(),
+                rebound.clone(),
+            )),
             ..CanonicalRestoreOpts::from_caps(&caps).map_err(|err| {
                 PluginError::message(format!(
                     "plugin restore failed after {restored} unit(s); `{plugin_id}/{binding}` \
@@ -157,16 +169,63 @@ pub async fn restore_plugin_backup_units(
                 "plugin restore failed after {restored} unit(s); replacing `{plugin_id}/{binding}`: {err}"
             ))
         })?;
+        let new_unit = rebound.take();
         store
             .rebind_plugin_database(
                 plugin_id,
                 binding,
                 ext.adapter_plugin_key(),
                 &backend_kind,
-                &unit_ref,
+                new_unit.as_deref().unwrap_or(&unit_ref),
             )
             .await
             .map_err(|err| PluginError::message(err.to_string()))?;
+        if new_unit.is_some() {
+            // The registry names the restored unit now; the one it replaced is
+            // the adapter's to delete. A failed delete leaves an unused unit
+            // behind, never a binding without data.
+            if let Err(err) =
+                ExternalDatabase::drop_provisioned_unit(config, ext.adapter_plugin_key(), &unit_ref)
+                    .await
+            {
+                tracing::warn!(
+                    plugin_id,
+                    binding,
+                    unit_ref = %unit_ref,
+                    error = %err,
+                    "restored binding was rebound; the replaced unit could not be dropped"
+                );
+            }
+        }
     }
     Ok(())
+}
+
+/// Records the new unit a staged restore committed into, so the registry is
+/// repointed once the restore returns.
+#[derive(Default)]
+struct NewUnit {
+    /// Adapter-native identity of the new unit, once committed.
+    unit_ref: std::sync::Mutex<Option<String>>,
+}
+
+impl NewUnit {
+    /// Takes the recorded unit, if a commit named one.
+    fn take(&self) -> Option<String> {
+        self.unit_ref
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+#[async_trait::async_trait]
+impl bookclerk_library::UnitRebind for NewUnit {
+    async fn rebind(&self, unit_ref: &str) -> bookclerk_library::Result<()> {
+        *self
+            .unit_ref
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(unit_ref.to_string());
+        Ok(())
+    }
 }

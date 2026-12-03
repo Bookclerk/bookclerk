@@ -3,12 +3,13 @@
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is what the `r2` and `d1` guests' guided setups read from the
-//! Cloudflare API. Byte 0 modulo 10 picks the reader: the bare envelope (0),
+//! Cloudflare API. Byte 0 modulo 11 picks the reader: the bare envelope (0),
 //! an account list (1), a bucket create reply (2), a permission group list
 //! searched for the bucket item group (3), a token create reply (4), a
 //! bucket name (5), a D1 database list searched for `books` (6), a D1
-//! create reply (7), a D1 database name (8), or a permission group list
-//! searched for the D1 write group (9). The rest is the bytes.
+//! create reply (7), a D1 database name (8), a permission group list
+//! searched for the D1 write group (9), or a D1 export reply (10). The rest
+//! is the bytes.
 //!
 //! The invariants:
 //!
@@ -27,13 +28,20 @@
 //!   23, hex elsewhere), lowercased, and a list search yields the first
 //!   entry named exactly `books`;
 //! - a bucket name and a D1 database name pass exactly when the oracle's
-//!   own reading of the naming rules accepts them.
+//!   own reading of the naming rules accepts them;
+//! - a D1 export reply yields the state its own `status` names: a
+//!   complete export's link is the reply's own `result.signed_url`, an
+//!   `https` link whose host is a plain lowercase name under the R2 export
+//!   host, with no user info or port; an active export's bookmark is the
+//!   reply's own `at_bookmark`; a failure's message is short and
+//!   single-line.
 
 use bookclerk_storage::cloudflare_api::{
     check_bucket_name, check_d1_database_name, find_d1_database, find_permission_group,
-    parse_accounts, parse_bucket_created, parse_d1_created, parse_envelope, parse_minted_token,
-    ApiReplyError, BucketCreated, BUCKET_ALREADY_OWNED, BUCKET_ITEM_WRITE, D1_WRITE,
-    MAX_API_ERRORS, MAX_API_ERROR_MESSAGE_CHARS, MAX_API_REPLY_BYTES, MAX_D1_DATABASE_NAME_CHARS,
+    parse_accounts, parse_bucket_created, parse_d1_created, parse_d1_export, parse_envelope,
+    parse_minted_token, ApiReplyError, BucketCreated, D1Export, BUCKET_ALREADY_OWNED,
+    BUCKET_ITEM_WRITE, D1_WRITE, MAX_API_ERRORS, MAX_API_ERROR_MESSAGE_CHARS, MAX_API_REPLY_BYTES,
+    MAX_D1_DATABASE_NAME_CHARS, MAX_D1_EXPORT_TEXT_CHARS, MAX_D1_EXPORT_URL_BYTES,
     MAX_TOKEN_VALUE_BYTES,
 };
 use serde_json::Value;
@@ -44,7 +52,7 @@ pub fn check(data: &[u8]) {
     let Some((&selector, rest)) = data.split_first() else {
         return;
     };
-    match selector % 10 {
+    match selector % 11 {
         0 => {
             let verdict = parse_envelope(rest);
             assert_eq!(verdict, parse_envelope(rest), "deterministic");
@@ -148,6 +156,35 @@ pub fn check(data: &[u8]) {
                 assert_eq!(id, own.to_ascii_lowercase());
             }
         }
+        10 => {
+            let verdict = parse_d1_export(rest);
+            assert_eq!(verdict, parse_d1_export(rest), "deterministic");
+            common(rest, verdict.as_ref().map(|_| ()));
+            if let Ok(state) = verdict {
+                let value = reply_value(rest).expect("accepted reply is JSON");
+                let result = result_of(&value);
+                let status = result.get("status").and_then(Value::as_str);
+                match state {
+                    D1Export::Complete { signed_url } => {
+                        assert_eq!(status, Some("complete"));
+                        assert_eq!(
+                            result["result"]["signed_url"].as_str(),
+                            Some(signed_url.as_str())
+                        );
+                        assert!(export_url_ok(&signed_url), "{signed_url}");
+                    }
+                    D1Export::Active { bookmark } => {
+                        assert_eq!(status, Some("active"));
+                        assert_eq!(result["at_bookmark"].as_str(), Some(bookmark.as_str()));
+                    }
+                    D1Export::Failed { message } => {
+                        assert_eq!(status, Some("error"));
+                        assert!(message.chars().count() <= MAX_D1_EXPORT_TEXT_CHARS);
+                        assert!(!message.chars().any(char::is_control));
+                    }
+                }
+            }
+        }
         8 => {
             let Ok(name) = std::str::from_utf8(rest) else {
                 return;
@@ -214,6 +251,32 @@ fn d1_name_ok(name: &str) -> bool {
         && chars
             .first()
             .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// An export link, read independently: printable ASCII within the cap,
+/// `https://`, then a host of lowercase letters, digits, dots and hyphens
+/// that ends in `.r2.cloudflarestorage.com` with a non-empty label before
+/// it, then a path of at least one character after `/`.
+fn export_url_ok(url: &str) -> bool {
+    if url.len() > MAX_D1_EXPORT_URL_BYTES || url.chars().any(|c| !c.is_ascii_graphic()) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let Some((host, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some(label) = host.strip_suffix(".r2.cloudflarestorage.com") else {
+        return false;
+    };
+    !label.is_empty()
+        && !path.is_empty()
+        && label
+            .chars()
+            .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-' | '.'))
+        && !label.starts_with(['.', '-'])
+        && !label.contains("..")
 }
 
 /// The reply as a JSON value, when it parses.

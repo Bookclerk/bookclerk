@@ -333,26 +333,40 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
     ensure_restore_target_is_replaceable(&db)
         .await
         .map_err(|err| anyhow::anyhow!("{err}"))?;
+    let rebind = std::sync::Arc::new(LibraryRebind::new(config));
     let opts = CanonicalRestoreOpts {
         adapter: Some(ext.library_backup_ops()),
-        handles: Some(ext.library_unit_handles(caps.clone())),
+        handles: Some(ext.library_unit_handles_with_rebind(caps.clone(), rebind.clone())),
         ..CanonicalRestoreOpts::from_caps(&caps)?
     };
-    let plan = if is_archive {
-        let repo = BackupRepository::open_root(&repo_root)?;
-        let plan = restore_backup_in_repo(&db, &repo, &id, &opts).await?;
-        if !plan.plugin_units.is_empty() {
-            restore_plugins(config, &db, &repo, &plan.plugin_units).await?;
-        }
-        plan
+    let repo = if is_archive {
+        BackupRepository::open_root(&repo_root)?
     } else {
-        let plan = restore_backup(&db, &repo_root, &id, &opts).await?;
-        if !plan.plugin_units.is_empty() {
-            let repo = BackupRepository::open(&repo_root)?;
-            restore_plugins(config, &db, &repo, &plan.plugin_units).await?;
-        }
-        plan
+        BackupRepository::open(&repo_root)?
     };
+    let plan = if is_archive {
+        restore_backup_in_repo(&db, &repo, &id, &opts).await?
+    } else {
+        restore_backup(&db, &repo_root, &id, &opts).await?
+    };
+    let rebound = rebind.rebound();
+    if !plan.plugin_units.is_empty() {
+        match &rebound {
+            // The library now lives in a new unit: plugin units are recorded in
+            // its registry, so reconnect to it first.
+            Some((config, _)) => {
+                let (db, _, _) = open_unmigrated_with_guest(config).await?;
+                restore_plugins(config, &db, &repo, &plan.plugin_units).await?;
+            }
+            None => restore_plugins(config, &db, &repo, &plan.plugin_units).await?,
+        }
+    }
+    let rebound_json = rebound.as_ref().map(|(config, previous)| {
+        json!({
+            "database_id": config.database.d1.database_id,
+            "previous_database_id": previous,
+        })
+    });
     let payload = json!({
         "schema_state": plan.manifest.schema_state,
         "sql_contract_version": plan.manifest.sql_contract_version,
@@ -360,10 +374,82 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
         "from": from,
         "recovery_point": id,
         "partial_bundle_atomicity": "per-unit; not transactional across databases",
+        "rebound_library": rebound_json,
     });
     emit(format, &payload, || {
         println!("restored {} from {from}", plan.manifest.schema_state);
+        if let Some((config, previous)) = &rebound {
+            println!(
+                "the library now lives in D1 database {}; config.toml was updated. The \
+                 previous database {previous} was kept: delete it once you no longer need it.",
+                config.database.d1.database_id
+            );
+        }
     })
+}
+
+/// Repoints the library at the new unit a staged restore committed into.
+///
+/// Only D1 restores into a new unit: the new database id is written to
+/// `[database.d1].database_id` in `config.toml` the moment the adapter
+/// commits, so the library never names a half-restored database. The
+/// previous database is kept for the operator to delete.
+struct LibraryRebind {
+    /// Configuration the restore started from.
+    config: Config,
+    /// The configuration written after a rebind, and the database id it
+    /// replaced.
+    rebound: std::sync::Mutex<Option<(Config, String)>>,
+}
+
+impl LibraryRebind {
+    /// A rebind for the library configured by `config`.
+    fn new(config: &Config) -> Self {
+        Self {
+            config: config.clone(),
+            rebound: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// The configuration after a rebind and the replaced database id, if a
+    /// commit landed in a new unit.
+    fn rebound(&self) -> Option<(Config, String)> {
+        self.rebound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl bookclerk_library::UnitRebind for LibraryRebind {
+    async fn rebind(&self, unit_ref: &str) -> bookclerk_library::Result<()> {
+        let refuse = |why: String| bookclerk_library::LibraryError::Schema(why);
+        if bookclerk_config::DatabasePluginKind::parse(&self.config.database.plugin)
+            != Some(bookclerk_config::DatabasePluginKind::D1)
+        {
+            return Err(refuse(format!(
+                "database plugin `{}` restored the library into a new unit `{unit_ref}`, \
+                 which this host can repoint only for D1",
+                self.config.database.plugin
+            )));
+        }
+        let mut config = self.config.clone();
+        let previous = std::mem::replace(&mut config.database.d1.database_id, unit_ref.into());
+        let file = config.paths().config_file.clone();
+        config.write_toml_file(&file).map_err(|err| {
+            refuse(format!(
+                "the library was restored into D1 database {unit_ref}, but {} could not be \
+                 updated ({err}); set [database.d1].database_id = \"{unit_ref}\" by hand",
+                file.display()
+            ))
+        })?;
+        *self
+            .rebound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((config, previous));
+        Ok(())
+    }
 }
 
 /// Restore plugin units onto the active adapter; reports how many succeeded.

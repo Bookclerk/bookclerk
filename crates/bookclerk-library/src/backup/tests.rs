@@ -2804,10 +2804,10 @@ async fn postgres_sqlite_plugin_restores_to_postgres() {
 }
 
 #[test]
-fn d1_does_not_advertise_backup_capabilities() {
+fn every_first_party_adapter_advertises_backup_and_restore() {
     let d1 = bookclerk_plugin_abi::DbCapabilities::advertised_d1();
-    assert!(!d1.supports_consistent_backup_read());
-    assert!(!d1.supports_atomic_unit_restore());
+    assert!(d1.supports_consistent_backup_read());
+    assert!(d1.supports_atomic_unit_restore());
     let sqlite = bookclerk_plugin_abi::DbCapabilities::advertised_sqlite();
     assert!(sqlite.supports_consistent_backup_read());
     assert!(sqlite.supports_atomic_unit_restore());
@@ -2825,14 +2825,20 @@ struct FakeHandles {
     staged: DatabaseConnection,
     /// Whether a staged unit keeps the live identity.
     replaces_in_place: bool,
-    /// `commit` / `close` calls in order.
+    /// `commit` / `close` / `rebind` calls in order.
     log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+    /// New unit a staged commit names, and whether the host can rebind to it.
+    new_unit: Option<&'static str>,
 }
 
 /// Backup primitives and commit/release for one fake handle.
 struct FakeUnit {
+    /// Connection the handle runs on.
     conn: DatabaseConnection,
+    /// Calls in order, shared with [`FakeHandles`].
     log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+    /// Unit a commit names (empty: replaced in place).
+    commit_ref: &'static str,
 }
 
 fn fake_err(err: LibraryError) -> bookclerk_plugin_abi::PluginError {
@@ -2885,7 +2891,9 @@ impl bookclerk_plugin_abi::AdapterBackupOps for FakeUnit {
 impl super::handles::UnitHandleControl for FakeUnit {
     async fn commit(&self) -> Result<bookclerk_plugin_abi::StagedUnitCommit> {
         self.log.lock().unwrap().push("commit");
-        Ok(bookclerk_plugin_abi::StagedUnitCommit::default())
+        Ok(bookclerk_plugin_abi::StagedUnitCommit {
+            unit_ref: self.commit_ref.to_string(),
+        })
     }
 
     async fn close(&self) -> Result<()> {
@@ -2903,6 +2911,7 @@ impl FakeHandles {
         let unit = std::sync::Arc::new(FakeUnit {
             conn: conn.clone(),
             log: self.log.clone(),
+            commit_ref: self.new_unit.unwrap_or_default(),
         });
         super::handles::UnitHandle {
             conn: conn.clone(),
@@ -2921,6 +2930,16 @@ impl super::handles::AdapterUnitHandles for FakeHandles {
 
     async fn open_staged_unit(&self) -> Result<super::handles::UnitHandle> {
         Ok(self.handle(&self.staged, self.replaces_in_place))
+    }
+
+    fn can_rebind(&self) -> bool {
+        self.new_unit.is_some()
+    }
+
+    async fn rebind(&self, unit_ref: &str) -> Result<()> {
+        assert_eq!(Some(unit_ref), self.new_unit);
+        self.log.lock().unwrap().push("rebind");
+        Ok(())
     }
 }
 
@@ -2952,6 +2971,7 @@ async fn capture_notes_through_a_view(
             staged: src.clone(),
             replaces_in_place: true,
             log: log.clone(),
+            new_unit: None,
         })),
         ..CanonicalExportOpts::default()
     };
@@ -2983,6 +3003,7 @@ async fn staged_restore_loads_a_fresh_unit_then_commits() {
             staged: staged.clone(),
             replaces_in_place: true,
             log: log.clone(),
+            new_unit: None,
         })),
         ..restore_ok()
     };
@@ -3027,13 +3048,15 @@ async fn staged_restore_discards_the_unit_on_failure_or_a_new_identity() {
         .await
         .unwrap();
 
-    // An adapter that would restore into a new unit is refused for now.
+    // An adapter that would restore into a new unit is refused when the host
+    // cannot rebind.
     let opts = CanonicalRestoreOpts {
         handles: Some(std::sync::Arc::new(FakeHandles {
             view: live.clone(),
             staged: live.clone(),
             replaces_in_place: false,
             log: log.clone(),
+            new_unit: None,
         })),
         ..restore_ok()
     };
@@ -3068,6 +3091,7 @@ async fn staged_restore_discards_the_unit_on_failure_or_a_new_identity() {
             staged: dirty,
             replaces_in_place: true,
             log: log.clone(),
+            new_unit: None,
         })),
         ..restore_ok()
     };
@@ -3141,6 +3165,7 @@ async fn staged_library_restore_pages_the_live_registry() {
             view: live.clone(),
             staged: staged.clone(),
             replaces_in_place: true,
+            new_unit: None,
             log: log.clone(),
         })),
         ..restore_ok()
@@ -3165,4 +3190,89 @@ async fn staged_library_restore_pages_the_live_registry() {
             "/tmp/e.db"
         ]
     );
+}
+
+#[tokio::test]
+async fn staged_restore_into_a_new_unit_rebinds_after_the_commit() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = BackupRepository::open(files.path()).unwrap();
+    let log = std::sync::Arc::default();
+    let unit = capture_notes_through_a_view(&repo, &log).await;
+    let live = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+    let restore_with = |replaces_in_place: bool| {
+        let log = std::sync::Arc::clone(&log);
+        async move {
+            let fresh = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+                .await
+                .unwrap();
+            let opts = CanonicalRestoreOpts {
+                handles: Some(std::sync::Arc::new(FakeHandles {
+                    view: fresh.clone(),
+                    staged: fresh.clone(),
+                    replaces_in_place,
+                    log,
+                    new_unit: Some("unit-2"),
+                })),
+                ..restore_ok()
+            };
+            (fresh, opts)
+        }
+    };
+
+    // A new unit is rebound once the adapter committed it.
+    let (fresh, opts) = restore_with(false).await;
+    restore_backup_unit(
+        &live,
+        &repo,
+        &unit,
+        CanonicalRestoreKind::PluginBinding,
+        &opts,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(*log.lock().unwrap(), ["commit", "rebind"]);
+    assert_eq!(
+        count(&fresh, "SELECT COUNT(*) AS count FROM notes").await,
+        1
+    );
+    log.lock().unwrap().clear();
+
+    // An in-place swap that names a new unit is a broken adapter.
+    let (_, opts) = restore_with(true).await;
+    let err = restore_backup_unit(
+        &live,
+        &repo,
+        &unit,
+        CanonicalRestoreKind::PluginBinding,
+        &opts,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("in place"), "{err}");
+    assert_eq!(*log.lock().unwrap(), ["commit"]);
+}
+
+#[tokio::test]
+async fn handles_without_a_rebind_refuse_one() {
+    struct NoRebind;
+    #[async_trait::async_trait]
+    impl super::handles::AdapterUnitHandles for NoRebind {
+        async fn open_read_view(&self) -> Result<super::handles::UnitHandle> {
+            Err(LibraryError::Schema("no view".into()))
+        }
+
+        async fn open_staged_unit(&self) -> Result<super::handles::UnitHandle> {
+            Err(LibraryError::Schema("no unit".into()))
+        }
+    }
+    let handles = NoRebind;
+    assert!(!super::handles::AdapterUnitHandles::can_rebind(&handles));
+    let err = super::handles::AdapterUnitHandles::rebind(&handles, "unit-9")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("unit-9"), "{err}");
 }

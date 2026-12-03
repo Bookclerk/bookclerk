@@ -100,3 +100,7 @@ mode = "outbound"
 [[capabilities.network.tcp]]
 host = "api.cloudflare.com"
 ports = [443]
+
+[[capabilities.network.tcp]]
+host = "1ad59b064bfa3690063414a9906129e4.r2.cloudflarestorage.com"
+ports = [443]

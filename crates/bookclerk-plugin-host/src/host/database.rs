@@ -502,6 +502,23 @@ impl ExternalDatabase {
             session: self.session.clone(),
             binding: None,
             caps,
+            rebind: None,
+        })
+    }
+
+    /// [`ExternalDatabase::library_unit_handles`] that repoint the library
+    /// through `rebind` when a staged restore lands in a new unit.
+    #[must_use]
+    pub fn library_unit_handles_with_rebind(
+        &self,
+        caps: DbCapabilities,
+        rebind: bookclerk_library::SharedUnitRebind,
+    ) -> bookclerk_library::SharedAdapterUnitHandles {
+        Arc::new(RpcUnitHandles {
+            session: self.session.clone(),
+            binding: None,
+            caps,
+            rebind: Some(rebind),
         })
     }
 
@@ -516,6 +533,24 @@ impl ExternalDatabase {
             session: self.session.clone(),
             binding: Some(key.into()),
             caps,
+            rebind: None,
+        })
+    }
+
+    /// [`ExternalDatabase::binding_unit_handles`] that repoint the binding
+    /// through `rebind` when a staged restore lands in a new unit.
+    #[must_use]
+    pub fn binding_unit_handles_with_rebind(
+        &self,
+        key: impl Into<String>,
+        caps: DbCapabilities,
+        rebind: bookclerk_library::SharedUnitRebind,
+    ) -> bookclerk_library::SharedAdapterUnitHandles {
+        Arc::new(RpcUnitHandles {
+            session: self.session.clone(),
+            binding: Some(key.into()),
+            caps,
+            rebind: Some(rebind),
         })
     }
 
@@ -2114,6 +2149,9 @@ struct RpcUnitHandles {
     binding: Option<String>,
     /// Negotiated guest capabilities for the handle connections.
     caps: DbCapabilities,
+    /// Repoints the unit when a staged commit lands in a new one; `None`
+    /// refuses such adapters before anything is written.
+    rebind: Option<bookclerk_library::SharedUnitRebind>,
 }
 
 impl RpcUnitHandles {
@@ -2173,6 +2211,19 @@ impl bookclerk_library::AdapterUnitHandles for RpcUnitHandles {
             .await
             .map_err(|err| bookclerk_library::LibraryError::Schema(err.to_string()))?;
         self.wrap(handle).await
+    }
+
+    fn can_rebind(&self) -> bool {
+        self.rebind.is_some()
+    }
+
+    async fn rebind(&self, unit_ref: &str) -> bookclerk_library::Result<()> {
+        match &self.rebind {
+            Some(rebind) => rebind.rebind(unit_ref).await,
+            None => Err(bookclerk_library::LibraryError::Schema(format!(
+                "this host cannot rebind a database unit (new unit `{unit_ref}` was left behind)"
+            ))),
+        }
     }
 }
 

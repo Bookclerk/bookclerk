@@ -18,6 +18,7 @@ path = "src/main.rs"
 default = []
 
 [dependencies]
+async-trait.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 bookclerk-config.workspace = true
