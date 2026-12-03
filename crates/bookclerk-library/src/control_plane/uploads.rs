@@ -2482,7 +2482,18 @@ async fn commit_upload_checked(
                       WHERE store_listings.id IN (SELECT holdings.listing_id \
                         FROM holdings WHERE holdings.id = ?))) = ?"
     };
-    let mut statements = vec![exec(
+    // A title's commit takes the edition row's lock before anything else,
+    // as every acquire state writer does
+    // (`acquire_state_sql::lock_edition_row`), so the session commit below
+    // checks the job's fence after any wait on that lock and the title
+    // writes decide against the last writer's commit.
+    let mut statements = Vec::new();
+    if let Some(title) = &title {
+        let (lock_sql, lock_binds) = lock_edition_row(&title.edition_id);
+        statements.push(exec(&lock_sql, lock_binds));
+    }
+    let commit_index = statements.len();
+    statements.push(exec(
         &format!(
             "UPDATE node_upload_sessions SET state = 'committed', committed_at = ? \
               WHERE upload_id = ? AND state = 'open' \
@@ -2495,7 +2506,7 @@ async fn commit_upload_checked(
                 AND {keys_sql}"
         ),
         binds,
-    )];
+    ));
     if let Some(title) = &title {
         // The title's store download counts toward its account's pace, in
         // the same batch as the commit so the two never part. Hosts never
@@ -2525,11 +2536,6 @@ async fn commit_upload_checked(
         {
             let edition = title.edition_id.as_str();
             let holding = title.holding_id.as_str();
-            // The edition row's lock first, as every acquire state writer
-            // takes it, so the statements below decide against the last
-            // writer's commit (`acquire_state_sql::lock_edition_row`).
-            let (lock_sql, lock_binds) = lock_edition_row(edition);
-            statements.push(exec(&lock_sql, lock_binds));
             let mut binds = vec![
                 text(edition),
                 text(&session.primary_key),
@@ -2741,7 +2747,7 @@ async fn commit_upload_checked(
         request(&format!("node-upload-commit:{upload_id}:{now}"), statements),
     )
     .await?;
-    if batch::rows_affected(&reply, 0) != 1 {
+    if batch::rows_affected(&reply, commit_index) != 1 {
         // A concurrent identical commit may have landed in between.
         let again = load_upload(store, upload_id).await?;
         return match again {

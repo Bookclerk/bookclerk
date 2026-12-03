@@ -905,6 +905,12 @@ impl LibraryStore {
         else {
             return Ok(false);
         };
+        // The holding's listing may have moved to another edition since it
+        // acquired this one; its title then names that edition, which this
+        // loss says nothing about.
+        if title.edition_id != edition_id {
+            return Ok(false);
+        }
         // The reads above only skip work: the write decides again in its
         // own batch, so a copy an acquire stored since they ran keeps the
         // edition acquired (#1240).

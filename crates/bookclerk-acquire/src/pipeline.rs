@@ -924,7 +924,12 @@ async fn acquire_book_recorded(
                     idx.insert_key(key.clone());
                 }
             }
-            record_acquired(library, &req, stored, &result.storage_key, &result.copies).await?;
+            cleaned_up_on_error(
+                library,
+                &req,
+                record_acquired(library, &req, stored, &result.storage_key, &result.copies).await,
+            )
+            .await?;
             // A stored copy without the companion PDF brings none: it is
             // fetched on its own, as for a title matched in storage.
             // The PDF goes to the filled destinations that keep one, each
@@ -974,18 +979,29 @@ async fn acquire_book_recorded(
             // records none, since the attempt is answered as a failure.
             if !rate_limited {
                 if let Some(edition) = stored.edition() {
-                    record_copies(library, edition, &copies).await?;
+                    cleaned_up_on_error(
+                        library,
+                        &req,
+                        record_copies(library, edition, &copies).await,
+                    )
+                    .await?;
                 }
             }
-            library
-                .set_acquire_status(
-                    status_key(&req),
-                    &req.account_id,
-                    AcquireStatus::Acquired,
-                    Some(&primary_key),
-                    None,
-                )
-                .await?;
+            cleaned_up_on_error(
+                library,
+                &req,
+                library
+                    .set_acquire_status(
+                        status_key(&req),
+                        &req.account_id,
+                        AcquireStatus::Acquired,
+                        Some(&primary_key),
+                        None,
+                    )
+                    .await
+                    .map_err(Into::into),
+            )
+            .await?;
             if rate_limited {
                 return Err(err);
             }
@@ -1018,6 +1034,22 @@ async fn acquire_book_recorded(
         // The title is stored: nothing is left to resume. A failed attempt
         // keeps the folder for the next one.
         remove_resume_dir(&resume_dir_for(&req)).await;
+    }
+    result
+}
+
+/// Passes `result` through, first cleaning up the attempt's scratch folder
+/// ([`cleanup_work_dir`]) when it is an error, so a failed final write
+/// returns through the same cleanup as any other failure. The resume
+/// folder is kept for the next attempt.
+async fn cleaned_up_on_error<T>(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    result: Result<T>,
+) -> Result<T> {
+    if result.is_err() {
+        let work_dir = req.cache_dir.join("acquire").join(status_key(req));
+        cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
     }
     result
 }

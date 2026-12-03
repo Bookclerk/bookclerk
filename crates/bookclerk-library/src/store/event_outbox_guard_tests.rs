@@ -644,42 +644,46 @@ async fn a_delayed_acquire_event_keeps_its_delivery_time() {
     let store = sqlite::store().await;
     let (edition, a, _b) = two_holders(&store).await;
     let title = title_of(&store, &a).await;
-    let mut event = super::acquire_status_event(
-        super::AcquireEventTitle::of_title(&title),
-        &edition,
-        AcquireStatus::Queued,
-        None,
-    )
-    .unwrap();
-    event.delay_seconds = 3600;
-    let id = event.id.clone();
-    let before = chrono::Utc::now();
-    let holding = crate::TitleHolding {
-        edition_id: edition.clone(),
-        holding_id: a.clone(),
-    };
-    assert!(
-        crate::in_process_atomic::InProcessSqliteAtomic::on(store.db().clone())
-            .set_acquire_status(
-                &holding,
-                AcquireStatus::Queued,
-                None,
-                None,
-                event,
-                crate::AcquireWriteGuard::Plain,
-            )
+    // Both the change event and the announcement keep their delay.
+    for status in [AcquireStatus::Queued, AcquireStatus::Acquired] {
+        let key = (status == AcquireStatus::Acquired).then_some("A/a.m4b");
+        let mut event = super::acquire_status_event(
+            super::AcquireEventTitle::of_title(&title),
+            &edition,
+            status,
+            key,
+        )
+        .unwrap();
+        event.delay_seconds = 3600;
+        let id = event.id.clone();
+        let before = chrono::Utc::now();
+        let holding = crate::TitleHolding {
+            edition_id: edition.clone(),
+            holding_id: a.clone(),
+        };
+        assert!(
+            crate::in_process_atomic::InProcessSqliteAtomic::on(store.db().clone())
+                .set_acquire_status(
+                    &holding,
+                    status,
+                    key,
+                    None,
+                    event,
+                    crate::AcquireWriteGuard::Plain,
+                )
+                .await
+                .unwrap()
+        );
+        let row = domain_events::Entity::find_by_id(id)
+            .one(store.db())
             .await
             .unwrap()
-    );
-    let row = domain_events::Entity::find_by_id(id)
-        .one(store.db())
-        .await
-        .unwrap()
-        .unwrap();
-    let due = chrono::DateTime::parse_from_rfc3339(&row.deliver_after).unwrap();
-    assert!(
-        due > before + chrono::Duration::minutes(59),
-        "{}",
-        row.deliver_after
-    );
+            .unwrap();
+        let due = chrono::DateTime::parse_from_rfc3339(&row.deliver_after).unwrap();
+        assert!(
+            due > before + chrono::Duration::minutes(59),
+            "{status:?}: {}",
+            row.deliver_after
+        );
+    }
 }

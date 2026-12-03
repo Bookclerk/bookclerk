@@ -3128,7 +3128,7 @@ impl<'a> AcquireEventTitle<'a> {
 /// The spec's dedup key is only the prefix
 /// `book_acquired:{title id}:{edition id}:`. The batch that inserts the
 /// event appends the edition's announce round to it in SQL, under the
-/// edition row's lock ([`super::acquire_state_sql::announced_key`]), so a
+/// edition row's lock ([`super::acquire_state_sql::ANNOUNCED_KEY`]), so a
 /// write that only repeats an acquire already announced inserts nothing,
 /// while an acquire after a reset, a queue or a failure (each of which
 /// starts a new round) publishes again.

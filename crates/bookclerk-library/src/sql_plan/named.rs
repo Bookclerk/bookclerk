@@ -2581,8 +2581,8 @@ fn plan_set_acquire_status(
     now: &str,
 ) -> AtomicPlan {
     use crate::store::acquire_state_sql::{
-        advance_announce_round, announced_key_binds, holds_binds, lock_edition_row,
-        release_unstored_guard, ANNOUNCED_KEY, HOLDS,
+        advance_announce_round, announced_key_binds, holds_binds, inserted_here_binds,
+        lock_edition_row, release_unstored_guard, ANNOUNCED_KEY, HOLDS, INSERTED_HERE,
     };
     let holds = || holds_binds(holding_id, edition_id);
     let (guard_sql, guard_binds) = match guard {
@@ -2639,11 +2639,11 @@ fn plan_set_acquire_status(
         // The release's event is inserted exactly when its guard held, and
         // its row update applies exactly when the event was inserted.
         AcquireWriteGuard::ReleaseUnstored { .. } => {
-            let mut binds = vec![j_str(event_id)];
+            let mut binds = inserted_here_binds(event_id, now).to_vec();
             binds.extend(holds());
             sql(
                 &format!(
-                    "SELECT CASE WHEN EXISTS (SELECT 1 FROM domain_events WHERE id = ?) THEN 'ok' \
+                    "SELECT CASE WHEN {INSERTED_HERE} THEN 'ok' \
                         WHEN NOT {HOLDS} THEN 'notFound' \
                         ELSE 'empty' END AS status"
                 ),
@@ -2681,17 +2681,19 @@ fn plan_set_acquire_status(
         // statements cannot leave the event without the write.
         AcquireWriteGuard::ReleaseUnstored { .. } => {
             let mut binds = set_binds;
-            binds.push(j_str(event_id));
+            binds.extend(inserted_here_binds(event_id, now));
             sql(
-                "UPDATE edition_acquisitions SET status = ?, storage_key = ?, \
-                    error_message = ?, holding_id = ?, updated_at = ? \
-                 WHERE edition_id = ? AND EXISTS (SELECT 1 FROM domain_events WHERE id = ?)",
+                &format!(
+                    "UPDATE edition_acquisitions SET status = ?, storage_key = ?, \
+                        error_message = ?, holding_id = ?, updated_at = ? \
+                     WHERE edition_id = ? AND {INSERTED_HERE}"
+                ),
                 binds,
             )
         }
     };
     let mut statements = vec![
-        sql(&lock_sql, lock_binds),
+        sql(&lock_sql, lock_binds.clone()),
         // The edition's row: created when missing, then set unless
         // another holding that still exists acquired it (that holding's
         // writes alone change an acquired edition).
@@ -2712,6 +2714,11 @@ fn plan_set_acquire_status(
                 j_str(edition_id),
             ]),
         ),
+        // The row's lock again: when the row did not exist at the first
+        // lock, this batch either created it above or waited on the batch
+        // that did; either way the decisions below run under the lock, so
+        // no other writer commits between the announcement and the update.
+        sql(&lock_sql, lock_binds.clone()),
         // The event, decided against the state before the update below.
         sql(
             &format!(
@@ -2733,7 +2740,7 @@ fn plan_set_acquire_status(
     // Any event other than an announcement starts the edition's next
     // announce round.
     if !announces {
-        let (round_sql, round_binds) = advance_announce_round(edition_id, event_id);
+        let (round_sql, round_binds) = advance_announce_round(edition_id, event_id, now);
         statements.push(sql(&round_sql, round_binds));
     }
     let outcome_index = statements.len();

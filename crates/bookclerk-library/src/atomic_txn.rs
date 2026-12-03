@@ -119,8 +119,12 @@ pub trait AtomicTxnBackend: Send + Sync {
     ///
     /// # Returns
     ///
-    /// False when `guard` kept the write (and its event) from applying,
-    /// else true.
+    /// For [`crate::AcquireWriteGuard::ReleaseUnstored`], true exactly when
+    /// the release applied (its row update and event), false when the guard
+    /// kept it from applying. For [`crate::AcquireWriteGuard::Plain`], true
+    /// only says the holding still held the edition: the event may be
+    /// published while the row keeps another live holding's acquired state,
+    /// so it is not a row-change signal.
     ///
     /// # Errors
     ///

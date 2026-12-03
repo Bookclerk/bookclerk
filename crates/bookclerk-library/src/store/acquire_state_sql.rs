@@ -74,13 +74,31 @@ pub(crate) fn announced_key_binds(prefix: &str, edition_id: &str) -> [DbValue; 2
 /// `edition_acquire_changed` event `event_id` was inserted by this batch:
 /// the round becomes that event's id. Runs after the event's insert, in the
 /// same batch and after the row's lock.
-pub(crate) fn advance_announce_round(edition_id: &str, event_id: &str) -> SqlParts {
+///
+/// [`INSERTED_HERE`] tells this batch's insert from an older row with the
+/// same id (an event resubmitted under another operation).
+pub(crate) fn advance_announce_round(edition_id: &str, event_id: &str, now: &str) -> SqlParts {
+    let mut binds = vec![text(event_id), text(edition_id)];
+    binds.extend(inserted_here_binds(event_id, now));
     (
-        "UPDATE edition_acquisitions SET announce_round = ? \
-         WHERE edition_id = ? AND EXISTS (SELECT 1 FROM domain_events WHERE id = ?)"
-            .into(),
-        vec![text(event_id), text(edition_id), text(event_id)],
+        format!(
+            "UPDATE edition_acquisitions SET announce_round = ? \
+             WHERE edition_id = ? AND {INSERTED_HERE}"
+        ),
+        binds,
     )
+}
+
+/// True when this batch inserted event `id` (binds:
+/// [`inserted_here_binds`]): the row exists with the batch's own
+/// `created_at` stamp, so an older event that happens to share the id
+/// (resubmitted under another operation) does not count.
+pub(crate) const INSERTED_HERE: &str =
+    "EXISTS (SELECT 1 FROM domain_events WHERE id = ? AND created_at = ?)";
+
+/// The binds of [`INSERTED_HERE`] for event `event_id` inserted at `now`.
+pub(crate) fn inserted_here_binds(event_id: &str, now: &str) -> [DbValue; 2] {
+    [text(event_id), text(now)]
 }
 
 /// The ` AND …` condition of a release ([`crate::AcquireWriteGuard::ReleaseUnstored`]):

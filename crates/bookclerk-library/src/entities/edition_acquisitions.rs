@@ -41,7 +41,9 @@ pub struct Model {
     /// The id of the last `edition_acquire_changed` event published for
     /// the edition (empty before the first), set in that event's batch
     /// under the row's lock. Every `book_acquired` dedup key ends with it,
-    /// so an acquire is announced once per round and again after a reset.
+    /// so a holding's acquire is announced once per round (while that
+    /// event is still in the outbox, which prunes delivered events) and
+    /// again after a reset.
     pub announce_round: String,
 }
 
