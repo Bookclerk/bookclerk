@@ -14,12 +14,12 @@ import secrets
 import socket
 import subprocess
 import time
-import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .._toml_exact import read_manifest_text
 from ..path_guard import cli_user_path, resolve_under
 from ..tools import validate_manifest
 from .config import materialize_config
@@ -254,7 +254,7 @@ def run_smoke(plugin_dir: Path) -> str:
     toml_path = resolve_under(root, "plugin.toml")
     if not toml_path.is_file():
         raise FileNotFoundError(f"missing plugin.toml in {root}")
-    manifest = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    manifest, _ = read_manifest_text(toml_path.read_text(encoding="utf-8"))
     validate_manifest(manifest)
     runtime = manifest.get("runtime") or "native"
     if runtime != "workerd":

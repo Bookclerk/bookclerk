@@ -15,6 +15,7 @@
  */
 
 import { TomlDate } from "smol-toml";
+import { TomlDatetime } from "./toml-exact.js";
 
 import type { Manifest } from "./validate.js";
 
@@ -38,7 +39,8 @@ class TomlFloat {
 }
 
 /** Any value {@link emitToml} writes. */
-type TomlValue = string | number | bigint | boolean | TomlFloat | TomlDate | TomlValue[] | Table;
+type TomlValue =
+  string | number | bigint | boolean | TomlFloat | TomlDate | TomlDatetime | TomlValue[] | Table;
 
 /** How {@link formatManifest} reads numbers in the parsed manifest. */
 export interface FormatOptions {
@@ -65,6 +67,7 @@ function isTable(value: unknown): value is Source {
     typeof value === "object" &&
     !Array.isArray(value) &&
     !(value instanceof TomlDate) &&
+    !(value instanceof TomlDatetime) &&
     !(value instanceof Map)
   );
 }
@@ -283,7 +286,7 @@ function anyValue(value: unknown, floats: boolean): TomlValue | undefined {
   if (typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "bigint") return value;
   if (typeof value === "number") return floats ? new TomlFloat(value) : value;
-  if (value instanceof TomlDate) return value;
+  if (value instanceof TomlDate || value instanceof TomlDatetime) return value;
   if (Array.isArray(value)) {
     const out: TomlValue[] = [];
     for (const item of value) {
@@ -830,6 +833,7 @@ function emitInline(value: TomlValue, inline = false): string {
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "bigint") return value.toString();
   if (value instanceof TomlFloat) return float(value.value);
+  if (value instanceof TomlDatetime) return value.text;
   if (value instanceof TomlDate) return value.toISOString();
   if (typeof value === "number") {
     // The parser hands integers and floats over as numbers; the manifest's

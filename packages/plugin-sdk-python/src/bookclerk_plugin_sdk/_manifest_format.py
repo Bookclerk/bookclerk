@@ -20,6 +20,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ._toml_exact import TomlDatetime
+
 Table = dict[str, Any]
 """A TOML table in emit order (insertion order is the key order)."""
 
@@ -946,7 +948,10 @@ def _emit_inline(value: Any, inline: bool = False) -> str:
     if isinstance(value, dict):
         cells = [f"{_emit_key(k)} = {_emit_inline(v, True)}" for k, v in value.items()]
         return "{ " + ", ".join(cells) + " }" if cells else "{}"
-    # Dates and times: TOML's own text form.
+    # Dates and times: the canonical token when read exactly, else TOML's own
+    # text form.
+    if isinstance(value, TomlDatetime):
+        return value.text
     return value.isoformat() if hasattr(value, "isoformat") else str(value)
 
 

@@ -599,7 +599,11 @@ An optional top-level `logo` sets the Settings favicon. It is either:
   [Other images](../server/integrations.md#other-images)); the browser
   never loads it directly, and an `http://` logo isn't shown. A remote
   logo must be a JPEG, PNG or WebP image: an SVG or GIF can't be
-  converted, and Settings shows a fallback icon instead; or
+  converted, and Settings shows a fallback icon instead. The URL must
+  name its host as typed, right after `https://` or `http://`:
+  `https:///logo.png`, `https:/logo.png` and `https:logo.png` are refused
+  as missing a host, although a browser would read `logo.png` as the
+  host; or
 - a relative image path under the plugin install root, which the host
   serves at `GET /api/plugins/{kind}/{id}/logo`.
 

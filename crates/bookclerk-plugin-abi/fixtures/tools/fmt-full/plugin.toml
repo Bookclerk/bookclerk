@@ -40,6 +40,14 @@ source = "audible"
 min_minutes = 30
 abridged = false
 tags = ["a", "b"]
+note = 'Say "hi" \ bye'
+lines = """
+one
+	two"""
+"say \"hi\"" = "\u007F\u0001 é"
+big = 9007199254740993
+low = -9223372036854775808
+whole = 1.0
 
 [[events.producers]]
 type = "fmt_full_synced"
@@ -54,6 +62,12 @@ alpha = 1
 beta = true
 gamma = 2.5
 delta = ["x", "y"]
+at = 12:00:00.123456789
+when = 1979-05-27 07:32:00.5z
+day = 1979-05-27
+local = 1979-05-27t07:32:00
+west = 1979-05-27T00:32:00.000-00:00
+times = [07:00:00, 1979-05-27T07:32:00.0000000001Z, { on = 1979-05-27 }]
 
 [secrets]
 binding = "SEALED"

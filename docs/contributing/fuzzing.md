@@ -1416,6 +1416,36 @@ The tests live in `scripts/tests/`, and each corpus beside them.
     the body's own `tag_name` when it is 1–64 characters of
     `[A-Za-z0-9._-]`.
 
+### Plugin SDK manifest readers (TypeScript and Python)
+
+Both SDKs' author tools (`check`, `fmt`, `package`, `types`, `smoke`) read
+`plugin.toml` through an exact reader that lexes the text itself before the
+TOML parser sees it, to keep 64-bit integers and nanosecond date-times as
+the host does. It refuses what the host's parse refuses: a float in a field
+the host reads as an integer (a fixed list; free-form values and keys the
+host ignores keep their floats), an integer outside that field's Rust type
+(`u16`, `u32` or `i64`), an integer outside the range a free-form
+value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
+`filter` or a setting `default`), and an impossible calendar date, which
+`smol-toml` would roll forward.
+
+- Readers: `packages/plugin-sdk/src/tools/toml-exact.ts` and
+  `packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_toml_exact.py`.
+- Tests and corpus: the fuzz block of
+  `packages/plugin-sdk/scripts/test-tools.mjs`,
+  `packages/plugin-sdk-python/tests/test_toml_exact_fuzz.py`, and the shared
+  `crates/bookclerk-plugin-abi/fixtures/tools/toml-exact-corpus/`. Each
+  replays the corpus, then reads seeded mutations of it and of generated
+  documents.
+- Oracle: the language's plain TOML parser (`smol-toml`, `tomllib`) on the
+  same text. A document it refuses is refused. A document it accepts reads
+  to the same shape and values, and each date-time's canonical text parses
+  back to the oracle's value. The only other outcomes allowed are the float
+  refusal when the oracle's parse holds a float, a typed field's range
+  refusal, the free-form range refusal when the oracle's parse holds an
+  integer outside the signed 64-bit range, and (TypeScript) the
+  date refusal when JavaScript `Date` rolls the refused date forward.
+
 ### Docs publishing (Python)
 
 - **Previous dates reader** (`previous_dates` in
