@@ -342,7 +342,7 @@ async fn the_probe_walk_waits_for_an_acquires_write_to_complete() {
         .unwrap());
     // The acquire's probe failed after the write: its clear completes the row.
     assert!(store
-        .clear_edition_file_probe("local", "D/D.m4b", &owner)
+        .clear_edition_file_probe("local", "D/D.m4b", &owner, &writer)
         .await
         .unwrap());
     let ready = store
@@ -360,8 +360,22 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
     const LATER: &str = "9999-01-01T00:00:00Z";
     let store = kit_store().await;
     let owner = crate::FileOwner::Edition("ed-cleared".into());
+    let writer = crate::AcquireWriter::for_run();
+    store
+        .record_run_edition_file(
+            "local",
+            "C/C.m4b",
+            &owner,
+            crate::FileRole::Audio,
+            None,
+            &writer,
+        )
+        .await
+        .unwrap();
+    // The write finished with no local file to probe: its clear completes
+    // the row for the walk.
     assert!(store
-        .record_edition_file("local", "C/C.m4b", &owner, crate::FileRole::Audio)
+        .clear_edition_file_probe("local", "C/C.m4b", &owner, &writer)
         .await
         .unwrap());
     let destinations = ["local".to_string()];
@@ -381,7 +395,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
         .await
         .unwrap());
     assert!(store
-        .clear_edition_file_probe("local", "C/C.m4b", &owner)
+        .clear_edition_file_probe("local", "C/C.m4b", &owner, &writer)
         .await
         .unwrap());
     assert_eq!(
@@ -395,7 +409,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
     assert_eq!(left.len(), 1);
     // A walk that read the row before a clear stores nothing after it.
     assert!(store
-        .clear_edition_file_probe("local", "C/C.m4b", &owner)
+        .clear_edition_file_probe("local", "C/C.m4b", &owner, &writer)
         .await
         .unwrap());
     assert!(!store
@@ -411,10 +425,50 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
         .clear_edition_file_probe(
             "local",
             "C/C.m4b",
-            &crate::FileOwner::Edition("other".into())
+            &crate::FileOwner::Edition("other".into()),
+            &writer
         )
         .await
         .unwrap());
+    // Once a later write recorded the key, the earlier writer can neither
+    // complete nor describe the row while those bytes are being written.
+    let later = crate::AcquireWriter::for_run();
+    assert_eq!(
+        store
+            .record_run_edition_file(
+                "local",
+                "C/C.m4b",
+                &owner,
+                crate::FileRole::Audio,
+                None,
+                &later,
+            )
+            .await
+            .unwrap(),
+        crate::RecordedFile::TakenOver
+    );
+    assert!(!store
+        .clear_edition_file_probe("local", "C/C.m4b", &owner, &writer)
+        .await
+        .unwrap());
+    assert!(!store
+        .set_written_file_probe("local", "C/C.m4b", &owner, &writer, &probe)
+        .await
+        .unwrap());
+    assert!(store
+        .unprobed_audio_files(&destinations, LATER, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    // The later write's own probe completes it.
+    assert!(store
+        .set_written_file_probe("local", "C/C.m4b", &owner, &later, &probe)
+        .await
+        .unwrap());
+    assert_eq!(
+        store.edition_file_probe("local", "C/C.m4b").await.unwrap(),
+        Some(probe)
+    );
 }
 
 #[tokio::test]

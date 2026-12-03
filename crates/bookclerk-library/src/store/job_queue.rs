@@ -133,17 +133,18 @@ impl LibraryStore {
         let limit = limit.max(1);
         // Read in pages of at most one reply's rows, each starting after
         // the last row of the one before.
-        let page = super::keyset::result_page(self);
+        // A page refused as over a negotiated limit is read again at half
+        // the rows from the same cursor, and later pages keep the smaller
+        // size, so one large row cannot stall the claim.
+        let mut page = super::keyset::result_page(self);
         let mut rows: Vec<jobs::Model> = Vec::new();
         let mut cursor = after.cloned();
         loop {
             let read = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-            let take = page.min(limit.saturating_sub(read));
-            let batch = claim_candidates_query(resource_class, &now_s, cursor.as_ref())
-                .limit(take)
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::from_db_err)?;
+            let mut take = page.min(limit.saturating_sub(read));
+            let query = claim_candidates_query(resource_class, &now_s, cursor.as_ref());
+            let batch = Box::pin(super::keyset::read_result_page(self, query, &mut take)).await?;
+            page = page.min(take);
             let short = u64::try_from(batch.len()).unwrap_or(u64::MAX) < take;
             cursor = batch.last().map(claim_cursor_of);
             rows.extend(batch);
@@ -2026,7 +2027,7 @@ async fn claim_candidate_on<C: ConnectionTrait>(
         )
         .col_expr(
             jobs::Column::StartedAt,
-            sea_orm::sea_query::Expr::value(Some(started)),
+            sea_orm::sea_query::Expr::value(Some(started.clone())),
         )
         .col_expr(
             jobs::Column::UpdatedAt,
@@ -2040,12 +2041,13 @@ async fn claim_candidate_on<C: ConnectionTrait>(
             jobs::Column::ErrorMessage,
             sea_orm::sea_query::Expr::value(Option::<String>::None),
         );
-    if let Some(payload_json) = payload_json {
+    if let Some(payload_json) = &payload_json {
         update = update.col_expr(
             jobs::Column::Payload,
-            sea_orm::sea_query::Expr::value(payload_json),
+            sea_orm::sea_query::Expr::value(payload_json.clone()),
         );
     }
+    let written_payload = payload_json;
     let update = update
         .filter(jobs::Column::Id.eq(&model.id))
         .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
@@ -2054,14 +2056,24 @@ async fn claim_candidate_on<C: ConnectionTrait>(
     if res != 1 {
         return Ok(None);
     }
-    let Some(updated) = jobs::Entity::find_by_id(&model.id)
-        .one(db)
-        .await
-        .map_err(LibraryError::Orm)?
-    else {
-        return Ok(None);
-    };
-    try_map_job(updated)
+    // The record this claim wrote, built from the row it matched and the
+    // columns it set rather than read back: a later read could already see
+    // another writer's change (a cancel, a lease reclaim) and hand this
+    // claimer a record it does not own.
+    let mut claimed = model;
+    claimed.state = JobState::Running.as_str().to_string();
+    claimed.attempt_count = attempt;
+    claimed.lease_owner = Some(owner.to_string());
+    claimed.lease_expires_at = Some(lease_expires.to_string());
+    claimed.lease_generation = generation;
+    claimed.started_at = Some(started);
+    claimed.updated_at = now_s.to_string();
+    claimed.error_kind = None;
+    claimed.error_message = None;
+    if let Some(payload_json) = written_payload {
+        claimed.payload = payload_json;
+    }
+    try_map_job(claimed)
         .map(Some)
         .map_err(|reason| LibraryError::Other(anyhow::anyhow!("claimed unreadable job: {reason}")))
 }

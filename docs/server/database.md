@@ -1057,11 +1057,14 @@ library holds as works, expressions and editions:
   imports from a library it joined). An acquire records each key just
   before writing it, and when the write fails it removes a record it
   had just made, so a later upload of the same title may claim the key.
-  An audio key recorded that way has `write_complete` 0 until the
-  acquire probes the bytes it wrote (or clears the probe when it cannot,
-  or wrote them by stream or copy with no local file to probe);
-  the `file_probe` walk reads and writes only rows with `write_complete`
-  1, so it never stores a probe of bytes the acquire is replacing.
+  An audio key recorded that way, by an acquire or a library upload, has
+  `write_complete` 0 until the write that recorded it probes the bytes it
+  wrote (or clears the probe when it cannot, or wrote them by stream or
+  copy with no local file to probe). Only that write, named by the row's
+  `writer`, can complete it, so an earlier write of the same key never
+  completes a later one's row. The `file_probe` walk reads and writes only
+  rows with `write_complete` 1, so it never stores a probe of bytes a
+  write is replacing.
 - `edition_copies`: each edition's copy on each destination: `stored`
   with the edition's primary audio key there, `pending` with the last
   error and when the next background attempt is due, `failed` after 8

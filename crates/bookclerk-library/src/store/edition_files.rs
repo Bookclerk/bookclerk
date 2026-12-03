@@ -91,6 +91,18 @@ impl std::fmt::Display for CopyHolder {
 /// every acquire run's own writer ([`AcquireWriter`]).
 pub const ACQUIRE_WRITER: &str = "acquire";
 
+/// Whether storing a probe also marks the row write-complete
+/// ([`LibraryStore::set_written_file_probe`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Completes {
+    /// The probe comes from the write that recorded the row, after its
+    /// bytes reached the destination.
+    Yes,
+    /// The probe names only the owner, not the write, so it leaves the
+    /// row's completion as it is.
+    No,
+}
+
 /// The `writer` one acquire run records its keys under:
 /// `acquire:<32 hex>`, unique to the run.
 ///
@@ -1399,17 +1411,21 @@ impl LibraryStore {
     }
 
     /// Clears any probe and stream values on `owner`'s row of `key` on
-    /// `destination` and stamps its `written_at` anew, leaving it for the
-    /// next `file_probe` walk.
+    /// `destination` that `writer` recorded, marks it write-complete and
+    /// stamps its `written_at` anew, leaving it for the next `file_probe`
+    /// walk.
     ///
-    /// An acquire whose own probe of a file it just wrote failed calls this:
-    /// a walk on another node sharing the destination may have stored a
-    /// probe of the bytes the write replaced, and only a probe taken after
-    /// the write may stand.
+    /// An acquire whose own probe of a file it just wrote failed calls this,
+    /// as does a write with no local file to probe: a walk on another node
+    /// sharing the destination may have stored a probe of the bytes the
+    /// write replaced, and only a probe taken after the write may stand.
+    /// Only the write that recorded the row completes it: once a later
+    /// writer recorded the key, an earlier writer's clear changes nothing,
+    /// so it cannot mark a row complete whose bytes are still being written.
     ///
     /// # Returns
     ///
-    /// `true` when the row was `owner`'s.
+    /// `true` when the row was `owner`'s and `writer`'s.
     ///
     /// # Errors
     ///
@@ -1419,6 +1435,7 @@ impl LibraryStore {
         destination: &str,
         key: &str,
         owner: &FileOwner,
+        writer: &AcquireWriter,
     ) -> Result<bool> {
         let updated = edition_files::Entity::update_many()
             .col_expr(edition_files::Column::Lossless, Expr::value(0))
@@ -1448,6 +1465,7 @@ impl LibraryStore {
             .filter(edition_files::Column::StorageKey.eq(key))
             .filter(edition_files::Column::OwnerKind.eq(owner.kind()))
             .filter(edition_files::Column::OwnerId.eq(owner.id()))
+            .filter(edition_files::Column::Writer.eq(writer.as_str()))
             .exec(self.db())
             .await
             .map_err(LibraryError::Orm)?;
@@ -1479,7 +1497,40 @@ impl LibraryStore {
         let held = Condition::all()
             .add(edition_files::Column::OwnerKind.eq(owner.kind()))
             .add(edition_files::Column::OwnerId.eq(owner.id()));
-        self.write_file_probe(destination, key, held, probe).await
+        self.write_file_probe(destination, key, held, probe, Completes::No)
+            .await
+    }
+
+    /// [`Self::set_edition_file_probe`] for the write that recorded the
+    /// row: the row must also name `writer`, and the probe marks it
+    /// write-complete, since it describes the bytes that write just put on
+    /// the destination. Once a later writer recorded the key, this changes
+    /// nothing, so an earlier write never describes or completes a row
+    /// whose bytes are still being written.
+    ///
+    /// # Returns
+    ///
+    /// `true` when the row was `owner`'s and `writer`'s and now carries
+    /// `probe`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `probe` is not well formed
+    /// ([`FileProbe::is_well_formed`]) or the write fails.
+    pub async fn set_written_file_probe(
+        &self,
+        destination: &str,
+        key: &str,
+        owner: &FileOwner,
+        writer: &AcquireWriter,
+        probe: &FileProbe,
+    ) -> Result<bool> {
+        let written = Condition::all()
+            .add(edition_files::Column::OwnerKind.eq(owner.kind()))
+            .add(edition_files::Column::OwnerId.eq(owner.id()))
+            .add(edition_files::Column::Writer.eq(writer.as_str()));
+        self.write_file_probe(destination, key, written, probe, Completes::Yes)
+            .await
     }
 
     /// Describes the file the committed upload `writer` moved onto `key` on
@@ -1537,27 +1588,36 @@ impl LibraryStore {
         probe: &FileProbe,
     ) -> Result<bool> {
         let written = Condition::all().add(edition_files::Column::Writer.eq(writer));
-        self.write_file_probe(destination, key, written, probe)
+        self.write_file_probe(destination, key, written, probe, Completes::Yes)
             .await
     }
 
     /// Writes `probe` on the row of `key` on `destination` when it also
-    /// matches `holder`.
+    /// matches `holder`, and marks the row write-complete when `completes`
+    /// says `holder` names the write that recorded it.
     async fn write_file_probe(
         &self,
         destination: &str,
         key: &str,
         holder: Condition,
         probe: &FileProbe,
+        completes: Completes,
     ) -> Result<bool> {
         if !probe.is_well_formed() {
             return Err(LibraryError::Invalid(
                 "a file probe has a malformed media type, store or bitrate".to_string(),
             ));
         }
-        // A probe is of the bytes just written, so the row is complete.
-        let updated = probe_columns(edition_files::Entity::update_many(), probe)
-            .col_expr(edition_files::Column::WriteComplete, Expr::value(1))
+        let mut update = probe_columns(edition_files::Entity::update_many(), probe);
+        match completes {
+            // A probe by the recording write is of the bytes it just
+            // wrote, so the row is complete.
+            Completes::Yes => {
+                update = update.col_expr(edition_files::Column::WriteComplete, Expr::value(1));
+            }
+            Completes::No => {}
+        }
+        let updated = update
             .filter(edition_files::Column::Destination.eq(destination))
             .filter(edition_files::Column::StorageKey.eq(key))
             .filter(holder)

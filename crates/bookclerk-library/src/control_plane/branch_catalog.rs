@@ -731,6 +731,11 @@ async fn prepare_catalog_batch(
             // read above: the link wrote no holding.
             return Ok(Err(CatalogAccept::Lost));
         };
+        // `batch_problem` refused a reference twice in one batch, so this
+        // reference is new here. It is recorded before the conflict check
+        // below so that a holding it replaces is still retired even when
+        // the reference itself is skipped.
+        linked.insert(reference.clone(), holding.id.clone());
         if let Some((other, _)) = linked
             .iter()
             .find(|(other, id)| **id == holding.id && **other != reference)
@@ -749,9 +754,6 @@ async fn prepare_catalog_batch(
             skipped += 1;
             continue;
         }
-        // `batch_problem` refused a reference twice in one batch, so this
-        // reference is new here.
-        linked.insert(reference.clone(), holding.id.clone());
         let digest = title.manifest_digest();
         let shared = serde_json::to_string(title)
             .map_err(|err| LibraryError::Other(anyhow::anyhow!("catalog title: {err}")))?;

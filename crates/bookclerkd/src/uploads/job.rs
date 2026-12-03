@@ -24,8 +24,8 @@ use bookclerk_library::control_plane::{
     OutcomeUpdate,
 };
 use bookclerk_library::{
-    call_number, copy_source_id, AcquireStatus, AudioStream, ChapterClaimWrite, ChapterSource,
-    FileOwner, FileProbe, JobPayload, JobTrigger, LibraryStore,
+    call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, ChapterClaimWrite,
+    ChapterSource, FileOwner, FileProbe, JobPayload, JobTrigger, LibraryStore, RecordedFile,
 };
 use bookclerk_resolve::{Entitlement, Holder, HoldingDraft, LinkReason, Listing};
 use bookclerk_storage::{ByteRange, ObjectMeta};
@@ -570,15 +570,26 @@ impl Run<'_> {
         };
         let context = naming_context(&evidence, &edition_id);
         let mut primary = None;
+        // The group's files are recorded under a writer of their own, and
+        // audio ahead of its write is recorded incomplete, so the probe walk
+        // waits for the bytes and no other write can complete these rows.
+        let writer = AcquireWriter::for_run();
         for destination in destinations {
             let files = self.plan_files(group, destination, &context);
             for file in &files {
                 let owner = FileOwner::Edition(edition_id.clone());
-                if !self
+                let recorded = self
                     .library
-                    .record_edition_file(destination.id.as_str(), &file.key, &owner, file.role)
-                    .await?
-                {
+                    .record_run_edition_file(
+                        destination.id.as_str(),
+                        &file.key,
+                        &owner,
+                        file.role,
+                        None,
+                        &writer,
+                    )
+                    .await?;
+                if recorded == RecordedFile::Refused {
                     return Ok(all(
                         MemberOutcome::Failed,
                         Some("key_taken"),
@@ -593,8 +604,16 @@ impl Run<'_> {
                         Some(&edition_id),
                     ));
                 }
+                // The bytes are on the destination: the row is complete.
+                if let Err(err) = self
+                    .library
+                    .clear_edition_file_probe(destination.id.as_str(), &file.key, &owner, &writer)
+                    .await
+                {
+                    warn!(batch = %self.batch.id, destination = %destination.id, key = %file.key, error = %err, "could not mark an uploaded file's record complete");
+                }
             }
-            self.describe_copy(&edition_id, destination, &files, &read)
+            self.describe_copy(&edition_id, destination, &files, &read, &writer)
                 .await;
             if primary.is_none() {
                 primary = files.first().map(|file| file.key.clone());
@@ -671,14 +690,17 @@ impl Run<'_> {
     /// Records what the tag reader found in the copy just written to
     /// `destination`: each audio file's probe and stream, then the chapters
     /// the files carry as the copy's [`ChapterSource::File`] claim
-    /// (`docs/adr/edition-chapters.md`). Best effort: the files are stored
-    /// either way, so a failure is logged and the upload goes on.
+    /// (`docs/adr/edition-chapters.md`). A probe is stored only while
+    /// `writer`, the write that recorded the files, still holds the row.
+    /// Best effort: the files are stored either way, so a failure is logged
+    /// and the upload goes on.
     async fn describe_copy(
         &self,
         edition_id: &str,
         destination: &OwnerDestination,
         files: &[PlannedFile],
         read: &[ReadAudio],
+        writer: &AcquireWriter,
     ) {
         let owner = FileOwner::Edition(edition_id.to_string());
         let mut keys = Vec::new();
@@ -705,7 +727,7 @@ impl Run<'_> {
             let id = destination.id.as_str();
             let described = match self
                 .library
-                .set_edition_file_probe(id, &file.key, &owner, &probe)
+                .set_written_file_probe(id, &file.key, &owner, writer, &probe)
                 .await
             {
                 Ok(true) => self
