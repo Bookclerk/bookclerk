@@ -269,6 +269,11 @@ pub enum TrackedState {
     Done,
     /// Ingest failed; tried again only if it changes.
     Failed,
+    /// The ingest ended and moving or deleting the item's files has not
+    /// finished: the host retries it with a backoff while the remaining
+    /// files keep this signature. Files that change are a new version and
+    /// settle as a new item.
+    Cleanup,
 }
 
 /// One item's stored record.
@@ -328,19 +333,26 @@ pub fn step(
         (None, Some(item)) => Step::Store(settling(item.signature)),
         (Some(record), None) => match record.state {
             TrackedState::Queued => Step::Keep,
-            TrackedState::Settling | TrackedState::Done | TrackedState::Failed => Step::Forget,
+            TrackedState::Settling
+            | TrackedState::Done
+            | TrackedState::Failed
+            | TrackedState::Cleanup => Step::Forget,
         },
         (Some(record), Some(item)) => {
             if record.signature != item.signature {
                 return match record.state {
                     TrackedState::Queued => Step::Keep,
-                    TrackedState::Settling | TrackedState::Done | TrackedState::Failed => {
-                        Step::Store(settling(item.signature))
-                    }
+                    TrackedState::Settling
+                    | TrackedState::Done
+                    | TrackedState::Failed
+                    | TrackedState::Cleanup => Step::Store(settling(item.signature)),
                 };
             }
             match record.state {
-                TrackedState::Queued | TrackedState::Done | TrackedState::Failed => Step::Keep,
+                TrackedState::Queued
+                | TrackedState::Done
+                | TrackedState::Failed
+                | TrackedState::Cleanup => Step::Keep,
                 TrackedState::Settling => {
                     let quiet = now_ms.saturating_sub(record.quiet_since_ms) >= settle_ms;
                     if quiet && item.limit.is_none() {
@@ -531,6 +543,28 @@ mod tests {
         assert!(matches!(
             step(Some(&record), Some(&over), 1_000_000, 1),
             Step::Store(_)
+        ));
+    }
+
+    #[test]
+    fn an_item_waiting_for_cleanup_keeps_its_record_until_it_changes_or_goes() {
+        let settings = IntakeSettings::for_patron(1);
+        let item = group(&settings, &[obj("Book/02.mp3", 20, "s2")]).remove(0);
+        let record = TrackedItem {
+            state: TrackedState::Cleanup,
+            signature: item.signature,
+            quiet_since_ms: 0,
+        };
+        assert_eq!(step(Some(&record), Some(&item), u64::MAX, 1), Step::Keep);
+        assert_eq!(step(Some(&record), None, u64::MAX, 1), Step::Forget);
+        let replaced = group(&settings, &[obj("Book/02.mp3", 21, "s3")]).remove(0);
+        assert!(matches!(
+            step(Some(&record), Some(&replaced), 5, 1),
+            Step::Store(TrackedItem {
+                state: TrackedState::Settling,
+                quiet_since_ms: 5,
+                ..
+            })
         ));
     }
 }

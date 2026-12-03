@@ -992,6 +992,64 @@ export function membershipDecision(
   return m.role === "admin" ? "admin" : "member";
 }
 
+/**
+ * The repository role a dashboard member holds, read at request time with
+ * the App's installation token, for the maintainer-only pages
+ * (dashboard/sealed.ts).
+ *
+ * @param cfg - Settings.
+ * @param user - The signed-in member.
+ * @param now - Unix ms.
+ * @returns "admin" or "maintain", or null for any lower role or none.
+ * @throws {Error} When GitHub's answer is neither a 2xx nor a 404.
+ */
+export async function repoRole(
+  cfg: GitHubConfig,
+  user: { id: number; login: string },
+  now: number,
+): Promise<"admin" | "maintain" | null> {
+  const token = await installationToken(cfg, now);
+  const res = await gh(
+    `${API}/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/collaborators/${encodeURIComponent(user.login)}/permission`,
+    { headers: apiHeaders(token) },
+  );
+  const body = res.ok ? await res.text().catch(() => "") : "";
+  return repoRoleDecision(res.status, body, user);
+}
+
+/**
+ * Decides, from GitHub's answer to the repository permission request,
+ * whether a member is a maintainer. Sans-IO, so the fuzzer drives the same
+ * code the sealed-report pages do.
+ *
+ * @param status - HTTP status of
+ *   `GET /repos/{owner}/{repo}/collaborators/{login}/permission`.
+ * @param body - Response body text (read only for a 2xx status).
+ * @param user - The signed-in member.
+ * @returns "admin" or "maintain" exactly when the status is 2xx and the body
+ *   is a JSON object whose `user.id` is the member's positive integer id and
+ *   whose `role_name` is that string; null for a 404 or any other 2xx answer.
+ * @throws {Error} For any other status, so an outage or permission problem
+ *   is not reported as "not a maintainer".
+ */
+export function repoRoleDecision(
+  status: number,
+  body: string,
+  user: { id: number; login: string },
+): "admin" | "maintain" | null {
+  if (status === 404) return null;
+  if (!(status >= 200 && status < 300)) throw new Error(`permission check failed: HTTP ${status}`);
+  let m: unknown;
+  try {
+    m = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!isRecordLike(m) || Array.isArray(m)) return null;
+  if (!isSafeInteger(user?.id) || user.id <= 0 || prop(m.user, "id") !== user.id) return null;
+  return m.role_name === "admin" || m.role_name === "maintain" ? m.role_name : null;
+}
+
 // ---------------------------------------------------------------------------
 // Issues and pull requests
 

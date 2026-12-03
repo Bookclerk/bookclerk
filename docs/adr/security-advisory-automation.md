@@ -1,6 +1,7 @@
 # ADR: Security advisories are drafted only for what Bookclerk ships
 
-- **Status:** Accepted
+- **Status:** Accepted; where the verdict report is kept (decision 4) is
+  superseded by [Sealed CI reports](sealed-ci-reports.md)
 - **Date:** 2026-10-22
 - **Related:** [Untrusted-input fuzzing](untrusted-input-fuzzing.md),
   [Repository automation → OSV advisories](../contributing/automation.md#osv-advisories),

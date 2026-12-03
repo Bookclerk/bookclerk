@@ -250,6 +250,7 @@ export const NAV: NavSpec[] = [
       "adr/genre-vocabulary",
       "adr/plugin-host-values",
       "adr/copy-sources",
+      "adr/sealed-ci-reports",
     ],
   },
 ];

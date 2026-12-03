@@ -330,7 +330,7 @@ export function crossSiteNavigation(request: Request): boolean {
  * @param target - Same-origin address from `safeNext` or `homeWith`.
  * @returns A 200 page with no cookies.
  */
-function sameSiteReload(target: string): Response {
+export function sameSiteReload(target: string): Response {
   return htmlResponse(sameSiteHop("Opening the dashboard", target, "Opening the dashboard."));
 }
 
@@ -340,7 +340,7 @@ function sameSiteReload(target: string): Response {
  * @param next - Page from `safeNext`, or null.
  * @returns `/` or `/?next=<encoded page>`.
  */
-function homeWith(next: string | null): string {
+export function homeWith(next: string | null): string {
   return next ? `/?next=${encodeURIComponent(next)}` : "/";
 }
 

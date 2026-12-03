@@ -320,6 +320,10 @@ desktop/collector--reports--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/collector--reports--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
+desktop/collector--sealed--dark.png d6bb4388af983653d33fc41fe08847450491308a
+
+desktop/collector--sealed--light.png d6bb4388af983653d33fc41fe08847450491308a
+
 desktop/collector--sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/collector--sign-in--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
@@ -1031,6 +1035,10 @@ phone/collector--report--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 phone/collector--reports--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/collector--reports--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+
+phone/collector--sealed--dark.png d6bb4388af983653d33fc41fe08847450491308a
+
+phone/collector--sealed--light.png d6bb4388af983653d33fc41fe08847450491308a
 
 phone/collector--sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 

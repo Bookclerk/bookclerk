@@ -398,6 +398,13 @@ async fn signature_of(path: &Path, meta: &std::fs::Metadata, kind: FsKind) -> Op
         if let Some(index) = index {
             return file_signature(meta, kind).map(|base| format!("{index:x}-{base}"));
         }
+        // Without the id, two same-size writes within one timestamp tick
+        // share a signature; say so, so a conditional write that misses a
+        // rewrite can be traced to it.
+        tracing::debug!(
+            ?kind,
+            "no file id for a local Windows file; its etag is size and modification time only"
+        );
     }
     #[cfg(not(windows))]
     let _ = path;

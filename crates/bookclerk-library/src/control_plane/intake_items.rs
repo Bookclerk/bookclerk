@@ -5,7 +5,10 @@
 //! with `bookclerk_intake::ItemGrouper`, and compares each with its stored
 //! record through `bookclerk_intake::step`. This module loads those records
 //! and writes the result: a new or changed item, an item handed to an
-//! ingest batch, a finished ingest, or an item that is gone.
+//! ingest batch, a finished ingest, an item whose files are being moved or
+//! deleted (`cleanup`, recorded before the first file moves, so a stop
+//! between two files leaves a plan the runner resumes), or an item that is
+//! gone.
 //!
 //! Rows are keyed by the SHA-256 of the item's key, so a long file name
 //! never makes a long primary key. Every write goes through the canonical
@@ -16,6 +19,7 @@ use std::collections::BTreeMap;
 use bookclerk_intake::{ItemSignature, TrackedItem, TrackedState};
 use chrono::Utc;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::batch::{exec, int, rows_affected, text, text_opt};
@@ -42,9 +46,97 @@ pub struct IntakeItemRecord {
     pub alternate_signature: Option<ItemSignature>,
     /// The ingest batch the item was handed to, once queued.
     pub batch_id: Option<String>,
-    /// Why the last ingest failed.
+    /// Why the last ingest, or the last cleanup attempt, failed.
     pub error: Option<String>,
+    /// The cleanup plan of a [`TrackedState::Cleanup`] record.
+    pub cleanup: Option<CleanupPlan>,
 }
+
+/// How an item's ingest ended, kept while its files are moved or deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CleanupOutcome {
+    /// The books were added.
+    Added,
+    /// Nothing was added, for this reason (bounded like `error`).
+    Failed {
+        /// Why the ingest failed.
+        reason: String,
+    },
+}
+
+/// What happens to an ingested item's files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CleanupAction {
+    /// Moved under this folder, relative to the drop folder
+    /// (`_imported/<day>` or `_failed`).
+    Move {
+        /// The target folder.
+        target: String,
+    },
+    /// Deleted.
+    Delete,
+}
+
+/// A cleanup in progress: how the ingest ended, what happens to the files,
+/// and when to try again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupPlan {
+    /// How the ingest ended.
+    pub outcome: CleanupOutcome,
+    /// Where the files go.
+    pub action: CleanupAction,
+    /// True once the failure note was written beside an item moved to
+    /// `_failed/`.
+    pub note_written: bool,
+    /// Attempts that stopped with files left.
+    pub attempts: u32,
+    /// Unix milliseconds before which no new attempt starts; zero for now.
+    pub next_attempt_ms: u64,
+}
+
+impl CleanupPlan {
+    /// A plan nobody has tried yet.
+    #[must_use]
+    pub fn new(outcome: CleanupOutcome, action: CleanupAction) -> Self {
+        Self {
+            outcome: match outcome {
+                CleanupOutcome::Failed { reason } => CleanupOutcome::Failed {
+                    reason: bounded(&reason),
+                },
+                CleanupOutcome::Added => CleanupOutcome::Added,
+            },
+            action,
+            note_written: false,
+            attempts: 0,
+            next_attempt_ms: 0,
+        }
+    }
+
+    /// This plan after an attempt at `now_ms` that left files: the next
+    /// attempt waits a minute, doubling each time, at most
+    /// [`MAX_CLEANUP_BACKOFF_MS`].
+    #[must_use]
+    pub fn after_attempt(&self, now_ms: u64) -> Self {
+        let attempts = self.attempts.saturating_add(1);
+        let backoff = CLEANUP_BACKOFF_MS
+            .saturating_mul(1u64 << attempts.saturating_sub(1).min(16))
+            .min(MAX_CLEANUP_BACKOFF_MS);
+        Self {
+            attempts,
+            next_attempt_ms: now_ms.saturating_add(backoff),
+            ..self.clone()
+        }
+    }
+}
+
+/// Wait before the first retry of a cleanup, in milliseconds.
+pub const CLEANUP_BACKOFF_MS: u64 = 60 * 1_000;
+
+/// Longest wait between two cleanup attempts, in milliseconds.
+pub const MAX_CLEANUP_BACKOFF_MS: u64 = 6 * 60 * 60 * 1_000;
 
 /// One change to a drop folder's records.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,34 +164,49 @@ pub enum IntakeWrite {
     },
 }
 
-/// How an ingest batch ended for one item.
+/// How an ingest batch ended for one item, or how its cleanup went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntakeFinish {
-    /// Ingested and left in place (`after_ingest = leave`).
+    /// Ingested and left in place (`after_ingest = leave`), or the files
+    /// changed meanwhile and were left.
     Done,
-    /// Ingested and moved or deleted: the record is dropped.
-    Removed,
-    /// The ingest failed for this reason.
+    /// The ingest failed for this reason, and the files stay in place.
     Failed(String),
-    /// Some members were moved or deleted and the rest could not be. The
-    /// record is kept `failed` with this reason under the signature of the
-    /// members left, so they are not ingested again on their own; they are
-    /// offered again only when they change.
-    PartlyRemoved {
-        /// What went wrong.
-        reason: String,
-        /// The signature of the members still in place.
+    /// The ingest ended and the item's files are to be moved or deleted:
+    /// the queued record turns `cleanup` with this plan, before any file is
+    /// touched, so a stop between two files is resumed.
+    BeginCleanup(CleanupPlan),
+    /// The cleanup is about to move or delete one more file: the record
+    /// takes the signature of the files left now and, as its alternate, of
+    /// the files left once that file is gone, so a stop before the result
+    /// is stored still recognizes what is left and resumes it.
+    CleanupProgress {
+        /// The signature of the files left before this step.
         remaining: ItemSignature,
+        /// The signature of the files left after this step.
+        next: ItemSignature,
     },
-    /// A provider may have removed a member before its response was lost.
-    /// Both possible remainders belong to the already attempted batch.
-    UnconfirmedRemoval {
-        /// The provider error reported to the operator.
+    /// A cleanup attempt stopped with files left: the record keeps the
+    /// plan (attempts and next attempt updated) under the signature of the
+    /// files left, so they are not ingested again on their own and the
+    /// runner retries them; files that change are a new version.
+    CleanupPending {
+        /// The plan after this attempt.
+        plan: CleanupPlan,
+        /// Why the attempt stopped.
         reason: String,
-        /// Remaining members if the unacknowledged removal did not commit.
-        with_member: ItemSignature,
-        /// Remaining members if the unacknowledged removal committed.
-        without_member: ItemSignature,
+        /// The signature of the files left.
+        remaining: ItemSignature,
+        /// The other possible remainder when the provider may have removed
+        /// one more file before its answer was lost.
+        alternate: Option<ItemSignature>,
+    },
+    /// Every file is moved or deleted. An added item's record is dropped;
+    /// a failed one is kept `failed` with this reason until the folder no
+    /// longer lists it.
+    CleanupFinished {
+        /// The ingest's failure, `None` when the books were added.
+        failure: Option<String>,
     },
     /// The batch never became one the job runs (it was not written, or
     /// was not queued and has been cancelled): the item settles again from
@@ -223,16 +330,17 @@ pub async fn apply_intake_writes(
 }
 
 /// Records how the ingest batch `batch_id` ended for one item, if the item
-/// is still queued on that batch.
+/// is still queued on that batch, or how its cleanup went, if it is still
+/// in cleanup for that batch.
 ///
 /// # Returns
 ///
 /// True when the record was updated; false when the item is no longer
-/// queued on `batch_id` (a later listing replaced it).
+/// queued (or in cleanup) on `batch_id` (a later listing replaced it).
 ///
 /// # Errors
 ///
-/// Returns an error when the write fails.
+/// Returns an error when the plan cannot be encoded or the write fails.
 pub async fn finish_intake_item(
     store: &LibraryStore,
     instance_id: &str,
@@ -242,36 +350,75 @@ pub async fn finish_intake_item(
 ) -> Result<bool> {
     let now = Utc::now().to_rfc3339();
     let hash = intake_item_hash(item_key);
-    let failed_remainder = |reason: &str, signature: String| {
-        exec(
-            "UPDATE intake_items SET state = 'failed', signature = ?, error = ?, updated_at = ?
+    let plan_json = |plan: &CleanupPlan| {
+        serde_json::to_string(plan)
+            .map_err(|err| LibraryError::Other(anyhow::anyhow!("encode cleanup plan: {err}")))
+    };
+    let statement = match finish {
+        IntakeFinish::BeginCleanup(plan) => exec(
+            "UPDATE intake_items SET state = 'cleanup', cleanup = ?, error = NULL, updated_at = ?
               WHERE plugin_instance_id = ? AND item_hash = ? AND state = 'queued' AND batch_id = ?",
             vec![
-                text(&signature),
+                text(&plan_json(plan)?),
+                text(&now),
+                text(instance_id),
+                text(&hash),
+                text(batch_id),
+            ],
+        ),
+        IntakeFinish::CleanupProgress { remaining, next } => exec(
+            "UPDATE intake_items SET signature = ?, updated_at = ?
+              WHERE plugin_instance_id = ? AND item_hash = ? AND state = 'cleanup' AND batch_id = ?",
+            vec![
+                text(&format!("{}:{}", remaining.to_hex(), next.to_hex())),
+                text(&now),
+                text(instance_id),
+                text(&hash),
+                text(batch_id),
+            ],
+        ),
+        IntakeFinish::CleanupPending {
+            plan,
+            reason,
+            remaining,
+            alternate,
+        } => {
+            let signature = match alternate {
+                Some(alternate) => format!("{}:{}", remaining.to_hex(), alternate.to_hex()),
+                None => remaining.to_hex(),
+            };
+            exec(
+                "UPDATE intake_items SET signature = ?, cleanup = ?, error = ?, updated_at = ?
+                  WHERE plugin_instance_id = ? AND item_hash = ? AND state = 'cleanup'
+                    AND batch_id = ?",
+                vec![
+                    text(&signature),
+                    text(&plan_json(plan)?),
+                    text(&bounded(reason)),
+                    text(&now),
+                    text(instance_id),
+                    text(&hash),
+                    text(batch_id),
+                ],
+            )
+        }
+        IntakeFinish::CleanupFinished { failure: None } => exec(
+            "DELETE FROM intake_items
+              WHERE plugin_instance_id = ? AND item_hash = ? AND state = 'cleanup' AND batch_id = ?",
+            vec![text(instance_id), text(&hash), text(batch_id)],
+        ),
+        IntakeFinish::CleanupFinished {
+            failure: Some(reason),
+        } => exec(
+            "UPDATE intake_items SET state = 'failed', cleanup = NULL, error = ?, updated_at = ?
+              WHERE plugin_instance_id = ? AND item_hash = ? AND state = 'cleanup' AND batch_id = ?",
+            vec![
                 text(&bounded(reason)),
                 text(&now),
                 text(instance_id),
                 text(&hash),
                 text(batch_id),
             ],
-        )
-    };
-    let statement = match finish {
-        IntakeFinish::Removed => exec(
-            "DELETE FROM intake_items
-              WHERE plugin_instance_id = ? AND item_hash = ? AND state = 'queued' AND batch_id = ?",
-            vec![text(instance_id), text(&hash), text(batch_id)],
-        ),
-        IntakeFinish::PartlyRemoved { reason, remaining } => {
-            failed_remainder(reason, remaining.to_hex())
-        }
-        IntakeFinish::UnconfirmedRemoval {
-            reason,
-            with_member,
-            without_member,
-        } => failed_remainder(
-            reason,
-            format!("{}:{}", with_member.to_hex(), without_member.to_hex()),
         ),
         IntakeFinish::Retry { quiet_since_ms } => exec(
             "UPDATE intake_items
@@ -329,8 +476,8 @@ fn upsert(
         exec(
             "INSERT OR IGNORE INTO intake_items (
                 plugin_instance_id, item_hash, item_key, state, signature,
-                quiet_since_ms, batch_id, error, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                quiet_since_ms, batch_id, error, cleanup, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)",
             vec![
                 text(instance_id),
                 text(&hash),
@@ -345,7 +492,7 @@ fn upsert(
         exec(
             "UPDATE intake_items
                 SET item_key = ?, state = ?, signature = ?, quiet_since_ms = ?,
-                    batch_id = NULL, error = ?, updated_at = ?
+                    batch_id = NULL, error = ?, cleanup = NULL, updated_at = ?
               WHERE plugin_instance_id = ? AND item_hash = ?",
             vec![
                 text(item_key),
@@ -368,6 +515,7 @@ fn state_text(state: TrackedState) -> &'static str {
         TrackedState::Queued => "queued",
         TrackedState::Done => "done",
         TrackedState::Failed => "failed",
+        TrackedState::Cleanup => "cleanup",
     }
 }
 
@@ -378,6 +526,7 @@ fn parse_state(text: &str) -> Option<TrackedState> {
         "queued" => Some(TrackedState::Queued),
         "done" => Some(TrackedState::Done),
         "failed" => Some(TrackedState::Failed),
+        "cleanup" => Some(TrackedState::Cleanup),
         _ => None,
     }
 }
@@ -404,7 +553,7 @@ fn record_from_row(row: intake_items::Model) -> Result<IntakeItemRecord> {
     };
     let state = parse_state(&row.state).ok_or_else(|| invalid("unknown state"))?;
     let (primary, alternate_signature) = match row.signature.split_once(':') {
-        Some((first, second)) if state == TrackedState::Failed => (
+        Some((first, second)) if matches!(state, TrackedState::Failed | TrackedState::Cleanup) => (
             first,
             Some(
                 ItemSignature::from_hex(second)
@@ -412,6 +561,13 @@ fn record_from_row(row: intake_items::Model) -> Result<IntakeItemRecord> {
             ),
         ),
         _ => (row.signature.as_str(), None),
+    };
+    let cleanup = match (state, row.cleanup.as_deref()) {
+        (TrackedState::Cleanup, Some(plan)) => Some(
+            serde_json::from_str::<CleanupPlan>(plan).map_err(|_| invalid("bad cleanup plan"))?,
+        ),
+        (TrackedState::Cleanup, None) => return Err(invalid("cleanup without a plan")),
+        _ => None,
     };
     let signature = ItemSignature::from_hex(primary).ok_or_else(|| invalid("bad signature"))?;
     let quiet_since_ms = u64::try_from(row.quiet_since_ms).unwrap_or(0);
@@ -425,6 +581,7 @@ fn record_from_row(row: intake_items::Model) -> Result<IntakeItemRecord> {
         item_key: row.item_key,
         batch_id: row.batch_id,
         error: row.error,
+        cleanup,
     })
 }
 
@@ -502,32 +659,103 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unconfirmed_removal_remembers_both_memberships_under_every_profile() {
+    async fn a_cleanup_is_recorded_before_it_starts_and_resumed_under_every_profile() {
         for profile in Profile::ALL {
+            let name = profile.name();
             let store = memory(profile).await.into_store();
             let id = drop_folder(&store).await;
             apply_intake_writes(&store, &id, &queue("Book", "batch"))
                 .await
                 .unwrap();
-            let finish = IntakeFinish::UnconfirmedRemoval {
-                reason: "lost deletion response".into(),
-                with_member: sig(4),
-                without_member: sig(2),
-            };
-            assert!(
-                !finish_intake_item(&store, &id, "Book", "stale-batch", &finish)
-                    .await
-                    .unwrap()
+            let plan = CleanupPlan::new(
+                CleanupOutcome::Added,
+                CleanupAction::Move {
+                    target: "_imported/2026-12-03".into(),
+                },
             );
-            assert!(finish_intake_item(&store, &id, "Book", "batch", &finish)
+            let begin = IntakeFinish::BeginCleanup(plan.clone());
+            assert!(
+                !finish_intake_item(&store, &id, "Book", "stale-batch", &begin)
+                    .await
+                    .unwrap(),
+                "{name}"
+            );
+            assert!(finish_intake_item(&store, &id, "Book", "batch", &begin)
                 .await
                 .unwrap());
             let record = &load_intake_items(&store, &id).await.unwrap()["Book"];
-            assert_eq!(record.tracked.state, TrackedState::Failed);
+            assert_eq!(record.tracked.state, TrackedState::Cleanup, "{name}");
             assert_eq!(record.tracked.signature, sig(4));
+            assert_eq!(record.cleanup.as_ref(), Some(&plan));
+
+            // Before each file the record names what is left now and after.
+            let progress = IntakeFinish::CleanupProgress {
+                remaining: sig(4),
+                next: sig(3),
+            };
+            assert!(finish_intake_item(&store, &id, "Book", "batch", &progress)
+                .await
+                .unwrap());
+            let record = &load_intake_items(&store, &id).await.unwrap()["Book"];
+            assert_eq!(record.tracked.signature, sig(4), "{name}");
+            assert_eq!(record.alternate_signature, Some(sig(3)), "{name}");
+            assert_eq!(record.cleanup.as_ref(), Some(&plan), "{name}");
+
+            // An attempt that may have removed one more file keeps both
+            // possible remainders and waits before the next attempt.
+            let later = plan.after_attempt(1_000);
+            assert_eq!(later.attempts, 1);
+            assert_eq!(later.next_attempt_ms, 1_000 + CLEANUP_BACKOFF_MS);
+            let pending = IntakeFinish::CleanupPending {
+                plan: later.clone(),
+                reason: "lost deletion response".into(),
+                remaining: sig(4),
+                alternate: Some(sig(2)),
+            };
+            assert!(finish_intake_item(&store, &id, "Book", "batch", &pending)
+                .await
+                .unwrap());
+            let record = &load_intake_items(&store, &id).await.unwrap()["Book"];
+            assert_eq!(record.tracked.state, TrackedState::Cleanup, "{name}");
             assert_eq!(record.alternate_signature, Some(sig(2)));
             assert_eq!(record.error.as_deref(), Some("lost deletion response"));
+            assert_eq!(record.cleanup.as_ref(), Some(&later));
+            // A queued-only finish no longer applies to it.
+            assert!(
+                !finish_intake_item(&store, &id, "Book", "batch", &IntakeFinish::Done)
+                    .await
+                    .unwrap()
+            );
+
+            let finished = IntakeFinish::CleanupFinished { failure: None };
+            assert!(finish_intake_item(&store, &id, "Book", "batch", &finished)
+                .await
+                .unwrap());
+            assert!(load_intake_items(&store, &id).await.unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn the_cleanup_backoff_doubles_up_to_its_cap() {
+        let mut plan = CleanupPlan::new(
+            CleanupOutcome::Failed {
+                reason: "é".repeat(400),
+            },
+            CleanupAction::Delete,
+        );
+        let CleanupOutcome::Failed { reason } = &plan.outcome else {
+            panic!("failed outcome");
+        };
+        assert!(reason.len() <= MAX_INTAKE_ERROR_BYTES);
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            plan = plan.after_attempt(0);
+            waits.push(plan.next_attempt_ms);
+        }
+        assert_eq!(waits[0], CLEANUP_BACKOFF_MS);
+        assert_eq!(waits[1], 2 * CLEANUP_BACKOFF_MS);
+        assert_eq!(waits[11], MAX_CLEANUP_BACKOFF_MS);
+        assert_eq!(plan.attempts, 12);
     }
 
     #[tokio::test]
@@ -622,50 +850,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_removed_item_drops_its_record() {
+    async fn a_failed_item_moved_away_stays_failed_until_it_is_gone() {
         let store = crate::control_plane::tests::memory_store().await;
         let id = drop_folder(&store).await;
-        apply_intake_writes(
-            &store,
-            &id,
-            &[IntakeWrite::Store {
-                item_key: "B".into(),
-                tracked: TrackedItem {
-                    state: TrackedState::Settling,
-                    signature: sig(3),
-                    quiet_since_ms: 0,
-                },
-            }],
-        )
-        .await
-        .unwrap();
-        apply_intake_writes(
-            &store,
-            &id,
-            &[IntakeWrite::Queue {
-                item_key: "B".into(),
-                signature: sig(3),
-                batch_id: "b".into(),
-            }],
-        )
-        .await
-        .unwrap();
+        apply_intake_writes(&store, &id, &queue("B", "b"))
+            .await
+            .unwrap();
+        let plan = CleanupPlan::new(
+            CleanupOutcome::Failed {
+                reason: "no audio".into(),
+            },
+            CleanupAction::Move {
+                target: "_failed".into(),
+            },
+        );
         assert!(
-            finish_intake_item(&store, &id, "B", "b", &IntakeFinish::Removed)
+            finish_intake_item(&store, &id, "B", "b", &IntakeFinish::BeginCleanup(plan))
                 .await
                 .unwrap()
         );
-        assert!(load_intake_items(&store, &id).await.unwrap().is_empty());
+        let finished = IntakeFinish::CleanupFinished {
+            failure: Some("no audio".into()),
+        };
+        assert!(finish_intake_item(&store, &id, "B", "b", &finished)
+            .await
+            .unwrap());
+        let record = &load_intake_items(&store, &id).await.unwrap()["B"];
+        assert_eq!(record.tracked.state, TrackedState::Failed);
+        assert_eq!(record.error.as_deref(), Some("no audio"));
+        assert_eq!(record.cleanup, None);
     }
 
     #[tokio::test]
-    async fn a_retry_or_partial_cleanup_rewrites_the_queued_record() {
+    async fn a_retry_rewrites_the_queued_record() {
         let store = crate::control_plane::tests::memory_store().await;
         let id = drop_folder(&store).await;
         apply_intake_writes(&store, &id, &queue("R", "r"))
-            .await
-            .unwrap();
-        apply_intake_writes(&store, &id, &queue("P", "p"))
             .await
             .unwrap();
         let retry = IntakeFinish::Retry {
@@ -675,13 +895,6 @@ mod tests {
             .await
             .unwrap());
         assert!(finish_intake_item(&store, &id, "R", "r", &retry)
-            .await
-            .unwrap());
-        let partly = IntakeFinish::PartlyRemoved {
-            reason: "moving 02.mp3 failed".into(),
-            remaining: sig(5),
-        };
-        assert!(finish_intake_item(&store, &id, "P", "p", &partly)
             .await
             .unwrap());
         let items = load_intake_items(&store, &id).await.unwrap();
@@ -694,8 +907,5 @@ mod tests {
             }
         );
         assert_eq!(items["R"].batch_id, None);
-        assert_eq!(items["P"].tracked.state, TrackedState::Failed);
-        assert_eq!(items["P"].tracked.signature, sig(5));
-        assert_eq!(items["P"].error.as_deref(), Some("moving 02.mp3 failed"));
     }
 }

@@ -144,7 +144,7 @@ pub async fn sync_deployed_destinations(state: &AppState) {
         }
     };
     let missing_files = state.config.read().await.output.missing_files;
-    let destinations = state.destinations.read().await.destinations();
+    let destinations = state.storage_registry().await.destinations();
     let library = state.library_snapshot().await;
     for destination in destinations {
         let id = destination.id.as_str().to_owned();
@@ -216,9 +216,7 @@ pub async fn sync_destination(
     if backend.capabilities().changes {
         read_feed(library, backend, &mut feed, &mut report).await?;
     } else {
-        feed.feed_state = FeedState::Off;
-        feed.feed_cursor = None;
-        feed.feed_error = None;
+        feed_off(&mut feed)?;
     }
     library.save_destination_feed(&mut feed).await?;
     if feed.listing_due(Utc::now()) {
@@ -234,6 +232,24 @@ pub async fn sync_destination(
     }
     check_copies(library, &mut feed, missing_files, &mut report).await?;
     Ok(report)
+}
+
+/// Records that the destination has no change feed (or its feed is off):
+/// it is listed every [`LISTING_INTERVAL`], so a listing scheduled further
+/// out while a feed was healthy is brought forward.
+///
+/// # Errors
+///
+/// Returns an error only when the interval does not fit a time delta.
+fn feed_off(feed: &mut DestinationFeed) -> anyhow::Result<()> {
+    feed.feed_state = FeedState::Off;
+    feed.feed_cursor = None;
+    feed.feed_error = None;
+    let latest = Utc::now() + chrono::Duration::from_std(LISTING_INTERVAL)?;
+    if feed.next_listing_at.is_some_and(|due| due > latest) {
+        feed.next_listing_at = Some(latest);
+    }
+    Ok(())
 }
 
 /// Reads the destination's change feed from its cursor, recording each
@@ -253,9 +269,7 @@ async fn read_feed(
         {
             Ok(Some(page)) => page,
             Ok(None) => {
-                feed.feed_state = FeedState::Off;
-                feed.feed_cursor = None;
-                feed.feed_error = None;
+                feed_off(feed)?;
                 return Ok(());
             }
             Err(err) => {
@@ -311,6 +325,10 @@ async fn read_feed(
 /// is recorded as given; any other change is probed to learn whether the
 /// object is there now.
 ///
+/// A `Removed` change is probed too: queue feeds do not keep delivery
+/// order, so a late delete can arrive after the key was written again, and
+/// only a probe that finds nothing marks the object removed.
+///
 /// # Returns
 ///
 /// How many objects changed.
@@ -337,14 +355,16 @@ async fn apply_feed_page(
         .filter(|(index, change)| last.get(change.key.as_str()) == Some(index))
     {
         match (change.kind, &change.info) {
-            (ObjectChangeKind::Removed, _) => removed.push(change.key.clone()),
             (ObjectChangeKind::Upserted, Some(info)) => seen.push(SeenObject {
                 key: change.key.clone(),
                 size: info.size,
                 signature: info.signature.clone().or_else(|| info.etag.clone()),
                 modified_at_ms: info.modified_at_ms,
             }),
-            (ObjectChangeKind::Upserted | ObjectChangeKind::Changed, _) => {
+            (
+                ObjectChangeKind::Removed | ObjectChangeKind::Upserted | ObjectChangeKind::Changed,
+                _,
+            ) => {
                 probe.push(change.key.clone());
             }
         }

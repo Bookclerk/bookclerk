@@ -1,0 +1,1 @@
+{"status": 200, "body": "{\"permission\": \"write\", \"role_name\": \"security-manager\", \"user\": {\"id\": 7, \"login\": \"octo\"}}", "user": {"id": 7, "login": "octo"}}
