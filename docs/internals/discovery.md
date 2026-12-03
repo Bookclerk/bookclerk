@@ -998,6 +998,15 @@ built again; other works are placed as before. A work the profile left
 unplaced is on no axis and is measured as any book. A profile stored
 before works recorded their stamp cannot tell, and holds the work out.
 
+The ranking does the same for a wished title. A candidate card or a
+wishlist entry whose work is on an axis is measured by that work's
+stored vector, without itself, so it gets the fit the radar shows for
+the work (`TasteSimilarity` in `crates/bookclerk-discover/src/recommend.rs`).
+Any other card is measured by its store text. So is a work on an axis
+that has no stored vector yet. A work embedded again since the build
+has no fit, and gets no similarity boost until the profile is built
+again.
+
 **Evidence.** Each work on a profile records why it is there: the person
 finished it, rated it three stars or more, listened to some of it, holds
 it on an account of theirs, or wished for it. A work blended in from the
