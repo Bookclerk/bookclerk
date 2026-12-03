@@ -9619,6 +9619,33 @@ mod tests {
             ["Streamed/Streamed - 02.m4b", "Streamed/Streamed.m4b"],
             "both writes are complete and wait for the walk"
         );
+
+        // A later run's replacement that fails leaves the earlier file's
+        // record, complete again, so the walk still describes it.
+        let later = crate::record::recording_destinations_probed_by(
+            &store,
+            &destinations,
+            Some(&owner),
+            "audible",
+            &crate::library_copies::StoredFrom::default(),
+            Arc::new(bookclerk_media::MediaPool::in_process()),
+            &crate::record::AcquireRun::new(),
+        );
+        later
+            .primary_destination()
+            .backend
+            .copy("Streamed/missing.m4b", "Streamed/Streamed.m4b")
+            .await
+            .expect_err("the source of the copy does not exist");
+        let left = store
+            .unprobed_audio_files(&destination_ids, LATER, None, 10)
+            .await
+            .unwrap();
+        assert!(
+            left.iter()
+                .any(|row| row.storage_key == "Streamed/Streamed.m4b"),
+            "the failed replacement left the record complete"
+        );
     }
 
     /// What the destination filters see of an Audible book held by user

@@ -344,12 +344,23 @@ impl RecordingBackend {
     /// After a write of `key` failed: releases the record [`Self::record`]
     /// made when it was new, so a later host upload of the same title may
     /// claim the key. A record that was already the edition's stays, since
-    /// its earlier file may still be there. Best effort: a release that
+    /// its earlier file may still be there, and is marked complete again
+    /// with no probe (`role` says whether it is probed). Best effort: a release that
     /// fails is logged, and the write's own error is what the caller sees.
-    async fn release(&self, key: &str, recorded: RecordedFile) {
+    async fn release(&self, key: &str, role: FileRole, recorded: RecordedFile) {
         match recorded {
             RecordedFile::New => {}
-            RecordedFile::TakenOver | RecordedFile::Refused => return,
+            RecordedFile::TakenOver => {
+                // The record stays (the earlier file may still be there), but
+                // it was marked incomplete for this write: complete it again
+                // with no probe so the probe walk describes whatever bytes
+                // the destination kept.
+                if let Err(err) = self.complete_unprobed(key, role).await {
+                    tracing::warn!(key, error = %err, "could not complete a failed write's file record");
+                }
+                return;
+            }
+            RecordedFile::Refused => return,
         }
         if let Err(err) = self
             .library
@@ -376,7 +387,7 @@ impl RecordingBackend {
     {
         let (role, recorded) = self.record(key).await?;
         if let Err(err) = write.await {
-            self.release(key, recorded).await;
+            self.release(key, role, recorded).await;
             return Err(err);
         }
         Ok(role)
@@ -635,7 +646,7 @@ impl StorageBackend for RecordingBackend {
                 Ok(put)
             }
             Err(err) => {
-                self.release(key, recorded).await;
+                self.release(key, role, recorded).await;
                 Err(err)
             }
         }
