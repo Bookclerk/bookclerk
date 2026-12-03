@@ -16,7 +16,10 @@
 pub mod adapter;
 pub mod atomic;
 pub mod d1;
+pub mod dump;
+pub mod export;
 pub mod provision;
+pub mod units;
 
 pub use d1::{
     delete_database, ensure_database, lookup_database, open, set_shared_proxy, shared_proxy,

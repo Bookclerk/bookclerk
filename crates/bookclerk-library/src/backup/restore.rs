@@ -168,11 +168,11 @@ async fn restore_staged(
         None
     };
     let staged = handles.open_staged_unit().await?;
-    if !staged.replaces_in_place {
+    if !staged.replaces_in_place && !handles.can_rebind() {
         let _ = staged.control.close().await;
         return Err(LibraryError::Schema(
             "this database adapter restores into a new unit, which this host \
-             cannot rebind yet; the live database is unchanged"
+             cannot rebind here; the live database is unchanged"
                 .into(),
         ));
     }
@@ -202,8 +202,18 @@ async fn restore_staged(
         let _ = staged.control.close().await;
         return Err(err);
     }
-    staged.control.commit().await?;
-    Ok(())
+    let commit = staged.control.commit().await?;
+    match (staged.replaces_in_place, commit.unit_ref.is_empty()) {
+        (true, true) => Ok(()),
+        (false, false) => handles.rebind(&commit.unit_ref).await,
+        (true, false) => Err(LibraryError::Schema(format!(
+            "the adapter swapped the staged unit in place but named a new unit `{}`",
+            commit.unit_ref
+        ))),
+        (false, true) => Err(LibraryError::Schema(
+            "the adapter committed a staged unit into a new unit but did not name it".into(),
+        )),
+    }
 }
 
 /// Loads `unit` into an empty database on `conn`: DDL, rows in foreign-key

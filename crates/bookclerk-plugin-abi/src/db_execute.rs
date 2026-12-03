@@ -867,8 +867,10 @@ impl DbCapabilities {
             max_schema_columns: D1_MAX_SCHEMA_COLUMNS,
             max_pattern_bytes: D1_PORTABLE_LIKE_PATTERN_BYTES,
             max_lowered_statement_bytes: D1_MAX_SQL_STATEMENT_BYTES,
-            consistent_backup_read: false,
-            atomic_unit_restore: false,
+            // A backup reads a local copy of a D1 export (one bookmark).
+            consistent_backup_read: true,
+            // Restore stages into a new D1 database the host rebinds to.
+            atomic_unit_restore: true,
             max_streamed_result_bytes: D1_MAX_STREAMED_RESULT_BYTES,
             max_streamed_result_rows: D1_MAX_STREAMED_RESULT_ROWS,
             ..Self::advertised_sqlite()
@@ -1166,10 +1168,8 @@ mod tests {
         assert!(DbCapabilities::advertised_sqlite().supports_atomic_unit_restore());
         assert!(DbCapabilities::advertised_postgres().supports_consistent_backup_read());
         assert!(DbCapabilities::advertised_postgres().supports_atomic_unit_restore());
-        assert!(!DbCapabilities::advertised_d1().supports_consistent_backup_read());
-        assert!(!DbCapabilities::advertised_d1().supports_atomic_unit_restore());
-        assert!(!DbCapabilities::advertised_d1().consistent_backup_read);
-        assert!(!DbCapabilities::advertised_d1().atomic_unit_restore);
+        assert!(DbCapabilities::advertised_d1().supports_consistent_backup_read());
+        assert!(DbCapabilities::advertised_d1().supports_atomic_unit_restore());
     }
 
     #[test]

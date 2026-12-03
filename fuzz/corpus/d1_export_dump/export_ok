@@ -1,0 +1,7 @@
+PRAGMA defer_foreign_keys=TRUE;
+CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL);
+INSERT INTO "notes" ("id","body") VALUES(1,'a;b');
+INSERT INTO "notes" ("id","body") VALUES(2,replace('x\ny','\n',char(10)));
+DELETE FROM sqlite_sequence;
+INSERT INTO "sqlite_sequence" VALUES('notes',2);
+CREATE INDEX notes_body ON notes (body);

@@ -26,10 +26,13 @@ base64.workspace = true
 bookclerk-db-exec.workspace = true
 bookclerk-db-guest.workspace = true
 bookclerk-plugin-abi = { workspace = true, features = ["host"] }
+# Read views load a D1 export into a local file opened like a SQLite unit.
+bookclerk-plugin-database-sqlite.workspace = true
 bookclerk-plugin-sdk = { workspace = true, features = ["db", "http"] }
 bookclerk-storage.workspace = true
 chrono.workspace = true
 hex.workspace = true
+rusqlite.workspace = true
 sea-orm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -41,7 +44,7 @@ uuid.workspace = true
 [dev-dependencies]
 bookclerk-db-testkit.workspace = true
 bookclerk-library = { workspace = true, features = ["test-support"] }
-rusqlite.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 wiremock.workspace = true
 
