@@ -1074,6 +1074,7 @@ pub(super) fn source_destination(destinations: &[HostDestination]) -> Option<Hos
     options.copies = Vec::new();
     options.split_files_by_chapter = false;
     options.fixup_metadata = true;
+    options.fixup_passthrough = true;
     options.download_cover = false;
     options.download_pdf = false;
     options.save_metadata_json = false;
@@ -1189,6 +1190,12 @@ pub(super) async fn offered_source(
     if remuxes(&primary.options) && keeps_audio(&packaged_audio.file, &delivered_audio.file) {
         return Ok(packaged);
     }
+    if splits_into_chapters(destinations) && !is_mp4_audio(&delivered, audio) {
+        // The library's take cuts chapters from MP4 audio only and does not
+        // package one file in another container first, so it is offered
+        // the packaged copy.
+        return Ok(packaged);
+    }
     let companions = packaged.iter().filter(|file| {
         matches!(
             file.file.role,
@@ -1204,6 +1211,33 @@ pub(super) async fn offered_source(
         .collect();
     offered.extend(companions.cloned());
     Ok(offered)
+}
+
+/// True when any of `destinations` keeps a copy split by chapter.
+fn splits_into_chapters(destinations: &[HostDestination]) -> bool {
+    destinations.iter().any(|dest| {
+        dest.options.wants_split_by_chapter()
+            || dest
+                .options
+                .copies_to_make()
+                .iter()
+                .any(|copy| copy.format == bookclerk_config::CopyFormat::Mp3Chapters)
+    })
+}
+
+/// True when the audio among `files` (those `audio` picks) is held in
+/// parts, or is one file in an MP4 container: what the library's take
+/// splits by chapter.
+fn is_mp4_audio(files: &[OutboxCopyFile], audio: impl Fn(&&OutboxCopyFile) -> bool) -> bool {
+    let audio: Vec<&OutboxCopyFile> = files.iter().filter(|file| audio(file)).collect();
+    match audio.as_slice() {
+        [one] => one.file.name.rsplit_once('.').is_some_and(|(_, ext)| {
+            ["m4b", "m4a", "mp4"]
+                .iter()
+                .any(|mp4| ext.eq_ignore_ascii_case(mp4))
+        }),
+        _ => true,
+    }
 }
 
 /// True when the primary's main copy at `options` can keep the store's
@@ -2948,6 +2982,56 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_library_that_splits_by_chapter_is_offered_mp4_audio() {
+        let file = |name: &str, role| OutboxCopyFile {
+            outbox: 0,
+            key: name.into(),
+            file: bookclerk_node_proto::CopyFile {
+                name: name.into(),
+                role,
+                ..audio("audio/mpeg", None)
+            },
+        };
+        let is_audio = |file: &&OutboxCopyFile| {
+            matches!(
+                file.file.role,
+                bookclerk_node_proto::CopyRole::Audio | bookclerk_node_proto::CopyRole::Part
+            )
+        };
+        let cover = file("cover.jpg", bookclerk_node_proto::CopyRole::Cover);
+        assert!(!is_mp4_audio(
+            &[
+                file("Book.mp3", bookclerk_node_proto::CopyRole::Audio),
+                cover.clone()
+            ],
+            is_audio
+        ));
+        assert!(is_mp4_audio(
+            &[
+                file("Book.M4B", bookclerk_node_proto::CopyRole::Audio),
+                cover
+            ],
+            is_audio
+        ));
+        assert!(is_mp4_audio(
+            &[
+                file("Book 1.mp3", bookclerk_node_proto::CopyRole::Audio),
+                file("Book 2.mp3", bookclerk_node_proto::CopyRole::Part),
+            ],
+            is_audio
+        ));
+
+        let mut dest = HostDestination {
+            id: DestinationId::new("local").unwrap(),
+            options: bookclerk_source::DownloadOptions::default(),
+        };
+        assert!(!splits_into_chapters(std::slice::from_ref(&dest)));
+        dest.options.copies =
+            vec![bookclerk_config::OutputCopy::parse("mp3_chapters:64k").unwrap()];
+        assert!(splits_into_chapters(&[dest]));
     }
 
     #[test]

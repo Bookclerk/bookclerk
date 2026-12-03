@@ -3551,6 +3551,7 @@ async fn store_plain_fetch(
                     req.asin
                 ))
             })?;
+        let path = fixup_passthrough(library, req, work_dir, path, &plain).await;
         return store_plain_parts(
             library,
             destinations,
@@ -4053,6 +4054,59 @@ async fn store_record_sidecars(
         }
     }
     written
+}
+
+/// The store file at `path` with the title's tags, cover and the store's
+/// chapters (`plain`) embedded, in its own container and without encoding
+/// it, when the request asks for it ([`DownloadOptions::fixup_passthrough`]
+/// with `fixup_metadata`); otherwise, or when the fixup fails, `path` as
+/// it is.
+///
+/// A library reads chapters only from the audio it is offered, so the
+/// store's audio a branch offers carries the chapters the branch's own
+/// packaging would embed. An Audible chapter overlay is left to the
+/// library's acquire, which looks it up itself.
+///
+/// [`DownloadOptions::fixup_passthrough`]: bookclerk_source::DownloadOptions::fixup_passthrough
+async fn fixup_passthrough(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    work_dir: &Path,
+    path: PathBuf,
+    plain: &PlainFetch,
+) -> PathBuf {
+    if !(req.options.fixup_passthrough && req.options.fixup_metadata) {
+        return path;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp3")
+        .to_string();
+    let fixed = work_dir.join(format!("{}.delivered.{ext}", status_key(req)));
+    let request = build_fixup_request(
+        library,
+        req,
+        path.clone(),
+        fixed,
+        plain.cover_path.clone(),
+        plain.chapters.clone(),
+        None,
+        false,
+        &PlainAudibleCatalog::default(),
+    )
+    .await;
+    match fixup_audiobook(request).await {
+        Ok(outcome) => outcome.output,
+        Err(err) => {
+            tracing::warn!(
+                id = %status_key(req),
+                error = %err,
+                "metadata fixup of the store's audio failed; storing it as delivered"
+            );
+            path
+        }
+    }
 }
 
 /// Stores a multi-part plain fetch as separate files and optional cover sidecars.
@@ -6632,6 +6686,53 @@ mod tests {
         assert!(
             reencodes_mp3(&req, &[&path, &missing]).await,
             "a file the reader cannot read is encoded"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_offered_store_audio_carries_the_stores_chapters() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("book.mp3");
+        std::fs::write(&path, bookclerk_tags::fixtures::tagged_mp3()).unwrap();
+        let mut req = dummy_req(tmp.path(), None, None);
+        req.options.format = bookclerk_config::OutputFormat::None;
+        req.options.fixup_metadata = true;
+        let plain = PlainFetch {
+            parts: Vec::new(),
+            m4b_path: None,
+            cover_path: None,
+            chapters: vec![("Opening".into(), 0), ("Middle".into(), 500)],
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+        };
+        // A user's `original` copy keeps the store's bytes.
+        assert_eq!(
+            fixup_passthrough(&store, &req, tmp.path(), path.clone(), &plain).await,
+            path
+        );
+        req.options.fixup_passthrough = true;
+        let fixed = fixup_passthrough(&store, &req, tmp.path(), path.clone(), &plain).await;
+        assert_ne!(fixed, path);
+        assert_eq!(fixed.extension().and_then(|e| e.to_str()), Some("mp3"));
+        let tags = bookclerk_media::pool()
+            .read_tags(
+                std::fs::metadata(&fixed).unwrap().len(),
+                &bookclerk_media::FileRange::new(&fixed),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tags.chapters.first().map(|c| c.title.as_str()),
+            Some("Opening"),
+            "the store's chapter titles are embedded as packaging embeds them"
+        );
+        // A file the fixup cannot read is stored as delivered.
+        let missing = tmp.path().join("missing.mp3");
+        assert_eq!(
+            fixup_passthrough(&store, &req, tmp.path(), missing.clone(), &plain).await,
+            missing
         );
     }
 

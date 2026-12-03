@@ -42,6 +42,14 @@ pub struct DownloadOptions {
     pub create_cue: bool,
     /// When true, embed tags, cover, and chapters after packaging.
     pub fixup_metadata: bool,
+    /// When true with [`Self::fixup_metadata`], a passthrough (`none`)
+    /// output of one store file embeds the title's tags, cover and the
+    /// store's chapters in that file, in its own container and without
+    /// encoding it: the store's audio a branch offers its library, which
+    /// reads chapters only from the audio. A user's `original` copy keeps
+    /// the store's bytes, so no setting turns this on.
+    #[serde(default)]
+    pub fixup_passthrough: bool,
     /// When true, an M4B keeps Opus, FLAC, ALAC, E-AC-3 or AC-4 audio as it
     /// is instead of encoding it to AAC (`output.keep_codec_in_m4b`).
     pub keep_codec_in_m4b: bool,
@@ -118,6 +126,7 @@ impl From<&OutputConfig> for DownloadOptions {
             download_pdf: cfg.download_pdf,
             create_cue: cfg.create_cue,
             fixup_metadata: cfg.fixup_metadata,
+            fixup_passthrough: false,
             keep_codec_in_m4b: cfg.keep_codec_in_m4b,
             chapter_json: cfg.effective_chapter_json(),
             save_metadata_json: cfg.save_metadata_json,

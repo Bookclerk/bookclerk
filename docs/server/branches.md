@@ -866,7 +866,12 @@ Which copy an offer carries:
   packaged copy's cover, PDF and sidecars beside it, in every other case:
   an M4B made from a store's MP3, and any MP3 or Opus copy, which may be
   mixed down or resampled at the store's bitrate. The host writes this
-  copy into an outbox of its own while it acquires.
+  copy into an outbox of its own while it acquires, and embeds the
+  title's tags, cover and the store's chapters in a single file without
+  encoding it, since the library reads chapters only from the audio. A
+  library that splits a copy by chapter cuts MP4 audio only, so when the
+  store delivered one file in another container, it's offered the
+  packaged copy instead.
 
 The library makes every other format and copy from the offered one. Its
 acquire never encodes audio again when it's already the copy's encoding
