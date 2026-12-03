@@ -424,7 +424,8 @@ const D1_DATABASE_ID_ENV: &str = "BOOKCLERK_D1_DATABASE_ID";
 const DATABASE_PLUGIN_ENV: &str = "BOOKCLERK_DATABASE_PLUGIN";
 
 /// Environment variable that overrides `[database.d1].account_id`; any set
-/// value, blank included, replaces the file's (see `apply_env_overrides`).
+/// UTF-8 value, blank included, replaces the file's (see
+/// `apply_env_overrides`).
 const D1_ACCOUNT_ID_ENV: &str = "BOOKCLERK_D1_ACCOUNT_ID";
 
 /// Whether the library's resolved database adapter is the verified
@@ -499,9 +500,7 @@ impl LibraryRebind {
         let overridden =
             std::env::var(DATABASE_PLUGIN_ENV).is_ok_and(|value| !value.trim().is_empty());
         let file_plugin = (!overridden).then(|| config.database.plugin.clone());
-        let file_account = std::env::var_os(D1_ACCOUNT_ID_ENV)
-            .is_none()
-            .then(|| config.database.d1.account_id.clone());
+        let file_account = file_account(config, std::env::var(D1_ACCOUNT_ID_ENV));
         Self {
             config: config.clone(),
             d1,
@@ -519,6 +518,20 @@ impl LibraryRebind {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+}
+
+/// The `[database.d1].account_id` a rebind holds the file to, or `None`
+/// when [`D1_ACCOUNT_ID_ENV`] overrides it.
+///
+/// As in `apply_env_overrides`, only a value that reads as UTF-8 overrides
+/// the file; a non-UTF-8 value is ignored there, so the file still decides.
+///
+/// # Arguments
+///
+/// * `config` - the configuration the restore started from.
+/// * `env` - [`D1_ACCOUNT_ID_ENV`] as `std::env::var` read it.
+fn file_account(config: &Config, env: Result<String, std::env::VarError>) -> Option<String> {
+    env.is_err().then(|| config.database.d1.account_id.clone())
 }
 
 #[async_trait::async_trait]
@@ -782,11 +795,29 @@ mod tests {
         assert!(rebind.rebound().is_none());
     }
 
+    #[test]
+    fn only_a_readable_account_override_frees_the_file_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = d1_library(dir.path());
+        config.database.d1.account_id = "from-file".into();
+        let unset = file_account(&config, Err(std::env::VarError::NotPresent));
+        assert_eq!(unset.as_deref(), Some("from-file"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            let garbled = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+            let ignored = file_account(&config, Err(std::env::VarError::NotUnicode(garbled)));
+            assert_eq!(ignored.as_deref(), Some("from-file"));
+        }
+        assert_eq!(file_account(&config, Ok("acct".into())), None);
+        assert_eq!(file_account(&config, Ok(String::new())), None);
+    }
+
     #[tokio::test]
     async fn a_rebind_refuses_when_config_toml_changed_its_d1_account() {
         use bookclerk_library::UnitRebind as _;
         if std::env::var_os(D1_DATABASE_ID_ENV).is_some()
-            || std::env::var_os(D1_ACCOUNT_ID_ENV).is_some()
+            || std::env::var(D1_ACCOUNT_ID_ENV).is_ok()
             || std::env::var(DATABASE_PLUGIN_ENV).is_ok_and(|v| !v.trim().is_empty())
         {
             return;
