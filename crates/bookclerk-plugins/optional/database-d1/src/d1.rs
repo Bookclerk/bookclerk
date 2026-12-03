@@ -322,7 +322,12 @@ pub async fn export_database(
 const D1_EXPORT_DOWNLOAD_DEADLINE: Duration = Duration::from_secs(15 * 60);
 
 /// Largest D1 export dump downloaded, in bytes.
-pub const MAX_D1_EXPORT_BYTES: usize = 1024 * 1024 * 1024;
+///
+/// The dump is held in memory while it loads, so the cap leaves room inside
+/// the guest's default 512 MiB jail memory ceiling (and its 512 MiB `tmp`
+/// budget, where the loaded copy lives) instead of letting a larger export
+/// end the guest. Streaming the load is tracked as a follow-up.
+pub const MAX_D1_EXPORT_BYTES: usize = 192 * 1024 * 1024;
 
 /// Downloads the SQL dump at `signed_url` (from [`export_database`]).
 ///
@@ -355,6 +360,12 @@ pub async fn download_export(signed_url: &str) -> std::result::Result<String, Db
     // Transport errors name the request URL, whose query is the signature
     // that grants the export: keep them out of the message.
     let failed = || DbErr::Custom("d1 export download failed (connection or read error)".into());
+    let too_large = || {
+        DbErr::Custom(format!(
+            "d1 export is over {} MiB, the most this guest loads within its memory budget",
+            MAX_D1_EXPORT_BYTES / (1024 * 1024)
+        ))
+    };
     let download = async {
         let mut response = client.get(url).send().await.map_err(|_| failed())?;
         if !response.status().is_success() {
@@ -363,13 +374,20 @@ pub async fn download_export(signed_url: &str) -> std::result::Result<String, Db
                 response.status()
             )));
         }
-        let mut dump = Vec::new();
+        // Size the buffer once from the declared length so growth never
+        // doubles it past the cap; a missing or false length still meets
+        // the per-chunk check below.
+        let declared = response
+            .content_length()
+            .and_then(|len| usize::try_from(len).ok())
+            .unwrap_or(0);
+        if declared > MAX_D1_EXPORT_BYTES {
+            return Err(too_large());
+        }
+        let mut dump = Vec::with_capacity(declared);
         while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
             if dump.len() + chunk.len() > MAX_D1_EXPORT_BYTES {
-                return Err(DbErr::Custom(format!(
-                    "d1 export is over {} MiB",
-                    MAX_D1_EXPORT_BYTES / (1024 * 1024)
-                )));
+                return Err(too_large());
             }
             dump.extend_from_slice(&chunk);
         }

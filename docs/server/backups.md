@@ -63,7 +63,9 @@ released v1 schema yet either.
   Cloudflare-owned R2 bucket D1 links to. Cloudflare doesn't publish which
   host serves it, so the plugin's network grant names the whole R2 domain
   (`*.r2.cloudflarestorage.com`), and the guest follows only an `https`
-  link on it that D1's export reply returned.
+  link on it that D1's export reply returned. The guest loads the export
+  in memory, so it refuses one over 192 MiB rather than run out of its
+  memory budget.
 - On Cloudflare D1, a restore writes a new D1 database and points the
   library at it: `config.toml` gets the new `[database.d1].database_id`.
   The previous database is kept, and the restore names it so you can

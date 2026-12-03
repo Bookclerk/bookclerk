@@ -321,11 +321,14 @@ async fn run_backup_prune(config: &Config, format: OutputFormat) -> anyhow::Resu
 
 /// Restores schema and data from a recovery point.
 async fn run_restore(config: &Config, format: OutputFormat, from: String) -> anyhow::Result<()> {
-    refuse_pinned_d1_database(config, std::env::var_os(D1_DATABASE_ID_ENV).is_some())?;
     let files_dir = config.paths().files_dir.clone();
     let (repo_root, id, is_archive, _unpack) = resolve_for_use(&files_dir, &from)?;
 
     let (db, caps, ext) = open_unmigrated_with_guest(config).await?;
+    // The verified adapter decides, not the `[database].plugin` spelling: a
+    // canonical PluginKey selector names D1 as well as the bare `d1` token.
+    let d1 = is_d1(&ext);
+    refuse_pinned_d1_database(d1, std::env::var_os(D1_DATABASE_ID_ENV).is_some())?;
     if !caps.supports_atomic_unit_restore() {
         anyhow::bail!(
             "database adapter does not advertise atomicUnitRestore; restore is unsupported"
@@ -339,10 +342,10 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
     let live_bindings = bookclerk_plugin_host::capture_live_binding_units(ext.as_ref(), &db)
         .await
         .map_err(|err| anyhow::anyhow!("{err}"))?;
-    let rebind = std::sync::Arc::new(LibraryRebind::new(config));
+    let rebind = std::sync::Arc::new(LibraryRebind::new(config, d1));
     // Only D1 restores into a new unit this host can repoint; without a
     // rebind, any other adapter that tries is refused before it writes.
-    let handles = if is_d1(config) {
+    let handles = if d1 {
         ext.library_unit_handles_with_rebind(caps.clone(), rebind.clone())
     } else {
         ext.library_unit_handles(caps.clone())
@@ -417,10 +420,14 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
 /// load, so a restore cannot repoint the library through `config.toml`.
 const D1_DATABASE_ID_ENV: &str = "BOOKCLERK_D1_DATABASE_ID";
 
-/// Whether the library's database plugin is D1.
-fn is_d1(config: &Config) -> bool {
-    bookclerk_config::DatabasePluginKind::parse(&config.database.plugin)
-        == Some(bookclerk_config::DatabasePluginKind::D1)
+/// Whether the library's resolved database adapter is the verified
+/// first-party D1 guest.
+///
+/// # Arguments
+///
+/// * `ext` - the active database adapter the library opened through.
+fn is_d1(ext: &bookclerk_plugin_host::ExternalDatabase) -> bool {
+    ext.first_party_kind() == Some(bookclerk_config::DatabasePluginKind::D1)
 }
 
 /// Refuses a D1 restore while [`D1_DATABASE_ID_ENV`] pins the database.
@@ -431,14 +438,14 @@ fn is_d1(config: &Config) -> bool {
 ///
 /// # Arguments
 ///
-/// * `config` - the library configuration the restore would run against.
+/// * `d1` - whether the library's resolved adapter is D1 (see [`is_d1`]).
 /// * `pinned` - whether [`D1_DATABASE_ID_ENV`] is set in the environment.
 ///
 /// # Errors
 ///
 /// When the library uses D1 and the variable is set.
-fn refuse_pinned_d1_database(config: &Config, pinned: bool) -> anyhow::Result<()> {
-    if is_d1(config) && pinned {
+fn refuse_pinned_d1_database(d1: bool, pinned: bool) -> anyhow::Result<()> {
+    if d1 && pinned {
         anyhow::bail!(
             "{D1_DATABASE_ID_ENV} is set: a D1 restore writes into a new database and records \
              its id in config.toml, which this variable would override. Unset it (keep \
@@ -457,16 +464,20 @@ fn refuse_pinned_d1_database(config: &Config, pinned: bool) -> anyhow::Result<()
 struct LibraryRebind {
     /// Configuration the restore started from.
     config: Config,
+    /// Whether the resolved adapter is D1, the only one this host repoints.
+    d1: bool,
     /// The configuration written after a rebind, and the database id it
     /// replaced.
     rebound: std::sync::Mutex<Option<(Config, String)>>,
 }
 
 impl LibraryRebind {
-    /// A rebind for the library configured by `config`.
-    fn new(config: &Config) -> Self {
+    /// A rebind for the library configured by `config`, whose resolved
+    /// adapter is D1 when `d1` is set.
+    fn new(config: &Config, d1: bool) -> Self {
         Self {
             config: config.clone(),
+            d1,
             rebound: std::sync::Mutex::new(None),
         }
     }
@@ -485,7 +496,7 @@ impl LibraryRebind {
 impl bookclerk_library::UnitRebind for LibraryRebind {
     async fn rebind(&self, unit_ref: &str) -> bookclerk_library::Result<()> {
         let refuse = |why: String| bookclerk_library::LibraryError::Schema(why);
-        if !is_d1(&self.config) {
+        if !self.d1 {
             return Err(refuse(format!(
                 "database plugin `{}` restored the library into a new unit `{unit_ref}`, \
                  which this host can repoint only for D1",
@@ -659,12 +670,9 @@ mod tests {
 
     #[test]
     fn a_pinned_d1_database_id_refuses_restore() {
-        let mut config = Config::default();
-        config.database.plugin = "d1".into();
-        let err = refuse_pinned_d1_database(&config, true).unwrap_err();
+        let err = refuse_pinned_d1_database(true, true).unwrap_err();
         assert!(err.to_string().contains(D1_DATABASE_ID_ENV), "{err}");
-        refuse_pinned_d1_database(&config, false).unwrap();
-        config.database.plugin = "sqlite".into();
-        refuse_pinned_d1_database(&config, true).unwrap();
+        refuse_pinned_d1_database(true, false).unwrap();
+        refuse_pinned_d1_database(false, true).unwrap();
     }
 }

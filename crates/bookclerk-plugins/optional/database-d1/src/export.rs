@@ -90,7 +90,7 @@ pub async fn open_view_from_dump(dump: String) -> Result<DbUnitHandle> {
         uuid::Uuid::new_v4().simple()
     ));
     let opened = async {
-        // Loading parses and inserts up to a 1 GiB dump: keep it off the
+        // Loading parses and inserts up to a `MAX_D1_EXPORT_BYTES` dump: keep it off the
         // thread the guest's RPC tasks run on.
         let file = path.clone();
         tokio::task::spawn_blocking(move || load_file(&file, &dump))
