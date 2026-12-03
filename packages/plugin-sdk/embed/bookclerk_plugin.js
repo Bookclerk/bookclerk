@@ -15060,7 +15060,7 @@ var BookclerkEntrypoint = class extends WorkerEntrypoint {
    * its outcome, so a typed failure keeps its code and `details` across the
    * Workers RPC hop whatever the plugin's compatibility date.
    *
-   * @param method - One of {@link AUTHOR_DISPATCH_METHODS}.
+   * @param method - A `bookclerk*` dispatch method of this class (`bookclerkEvent`, `bookclerkJob`, ...).
    * @param args - That method's arguments.
    * @returns `{ ok }` with the method's value, or `{ err }`; never throws.
    * @internal
