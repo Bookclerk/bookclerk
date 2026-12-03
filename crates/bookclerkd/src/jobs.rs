@@ -1112,7 +1112,8 @@ pub(crate) enum TakeRefused {
     NoDestination,
     /// The acquire did not take the copy (it failed its probe, a
     /// destination refused a file, or the library failed) and nothing of
-    /// it reached a destination: the branch may upload it instead.
+    /// it reached a destination: the title fails on the branch, to be
+    /// retried by a later job.
     NotTaken,
     /// The acquire failed after it wrote the copy and marked the title
     /// acquired: the branch must not upload it, and its next attempt finds

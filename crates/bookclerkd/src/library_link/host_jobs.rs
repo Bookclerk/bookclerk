@@ -68,8 +68,8 @@ use bookclerk_node_client::{
     AcquirePlan, HostJobCtx, LocalFileSource, OfferCommit, OwnerCallError,
 };
 use bookclerk_node_proto::{
-    target_destinations_problem, AcquireTarget, FileCopy, PlanDestination, TargetTitle, UploadFile,
-    UploadProbe, MAX_SCAN_BATCH_ROWS, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES, MAX_UPLOAD_FILES,
+    target_destinations_problem, AcquireTarget, PlanDestination, TargetTitle, UploadProbe,
+    MAX_SCAN_BATCH_ROWS, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES,
 };
 use bookclerk_plugin_host::{HandedScan, RefreshedCredentialSink};
 use bookclerk_source::DownloadOptions;
@@ -1156,6 +1156,73 @@ pub(super) async fn offered_source(
     source: Option<&HostDestination>,
     primary_key: &str,
 ) -> anyhow::Result<Vec<OutboxCopyFile>> {
+    let mut offered = offered_audio(scratch, edition_id, destinations, source, primary_key).await?;
+    if offered.is_empty() {
+        return Ok(offered);
+    }
+    // The library's acquire stores the cover, PDF and catalog record for
+    // every destination that keeps them, so one only another destination
+    // kept here is offered too.
+    for (index, other) in destinations.iter().enumerate().skip(1) {
+        let missing: Vec<Companion> = Companion::ALL
+            .into_iter()
+            .filter(|companion| !offered.iter().any(|file| companion.is(&file.file)))
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        let files = outbox_copy(scratch, edition_id, other.id.as_str(), primary_key, index).await?;
+        for companion in missing {
+            if let Some(file) = files.iter().find(|file| companion.is(&file.file)) {
+                offered.push(file.clone());
+            }
+        }
+    }
+    Ok(offered)
+}
+
+/// A file an offer carries beside the audio, which any destination of the
+/// library may keep ([`offered_source`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Companion {
+    /// The cover image.
+    Cover,
+    /// The companion PDF.
+    Pdf,
+    /// The store's catalog record (`.metadata.json`).
+    CatalogRecord,
+}
+
+impl Companion {
+    /// Every companion, in the order an offer lists them.
+    const ALL: [Self; 3] = [Self::Cover, Self::Pdf, Self::CatalogRecord];
+
+    /// True when `file` is this companion.
+    fn is(self, file: &bookclerk_node_proto::CopyFile) -> bool {
+        match self {
+            Self::Cover => file.role == bookclerk_node_proto::CopyRole::Cover,
+            Self::Pdf => file.role == bookclerk_node_proto::CopyRole::Pdf,
+            Self::CatalogRecord => {
+                file.role == bookclerk_node_proto::CopyRole::Sidecar
+                    && file.name.ends_with(".metadata.json")
+            }
+        }
+    }
+}
+
+/// The audio of edition `edition_id` an offer carries, with the packaged
+/// copy's cover, PDF and sidecars ([`offered_source`]).
+///
+/// # Errors
+///
+/// Returns an error when the scratch library cannot be read.
+async fn offered_audio(
+    scratch: &LibraryStore,
+    edition_id: &str,
+    destinations: &[HostDestination],
+    source: Option<&HostDestination>,
+    primary_key: &str,
+) -> anyhow::Result<Vec<OutboxCopyFile>> {
     let Some(primary) = destinations.first() else {
         return Ok(Vec::new());
     };
@@ -1187,13 +1254,17 @@ pub(super) async fn offered_source(
     else {
         return Ok(packaged);
     };
-    if remuxes(&primary.options) && keeps_audio(&packaged_audio.file, &delivered_audio.file) {
-        return Ok(packaged);
-    }
-    if splits_into_chapters(destinations) && !is_mp4_audio(&delivered, audio) {
-        // The library's take cuts chapters from MP4 audio only and does not
-        // package one file in another container first, so it is offered
-        // the packaged copy.
+    // A copy packaged without its tags fixed up may embed no chapters, and
+    // the library rebuilds a flat chapter list or CUE sheet only from the
+    // audio's chapters: the store's audio, tagged here, carries them.
+    let embeds_chapters = primary.options.fixup_metadata
+        || !destinations.iter().any(|destination| {
+            destination.options.create_cue || destination.options.chapter_json.wants_flat()
+        });
+    if remuxes(&primary.options)
+        && embeds_chapters
+        && keeps_audio(&packaged_audio.file, &delivered_audio.file)
+    {
         return Ok(packaged);
     }
     let companions = packaged.iter().filter(|file| {
@@ -1211,33 +1282,6 @@ pub(super) async fn offered_source(
         .collect();
     offered.extend(companions.cloned());
     Ok(offered)
-}
-
-/// True when any of `destinations` keeps a copy split by chapter.
-fn splits_into_chapters(destinations: &[HostDestination]) -> bool {
-    destinations.iter().any(|dest| {
-        dest.options.wants_split_by_chapter()
-            || dest
-                .options
-                .copies_to_make()
-                .iter()
-                .any(|copy| copy.format == bookclerk_config::CopyFormat::Mp3Chapters)
-    })
-}
-
-/// True when the audio among `files` (those `audio` picks) is held in
-/// parts, or is one file in an MP4 container: what the library's take
-/// splits by chapter.
-fn is_mp4_audio(files: &[OutboxCopyFile], audio: impl Fn(&&OutboxCopyFile) -> bool) -> bool {
-    let audio: Vec<&OutboxCopyFile> = files.iter().filter(|file| audio(file)).collect();
-    match audio.as_slice() {
-        [one] => one.file.name.rsplit_once('.').is_some_and(|(_, ext)| {
-            ["m4b", "m4a", "mp4"]
-                .iter()
-                .any(|mp4| ext.eq_ignore_ascii_case(mp4))
-        }),
-        _ => true,
-    }
 }
 
 /// True when the primary's main copy at `options` can keep the store's
@@ -1909,9 +1953,6 @@ async fn acquire_titles<G: HostGuests>(
     let mut failed = 0u32;
     // Read once per job, so every title of one job follows one setting.
     let keep_copy = keeps_local_copy(host, guests).await;
-    // Titles are offered until the library answers that it does not know
-    // offers; the rest of the job then uploads.
-    let offers = AtomicBool::new(true);
     // The copies are recorded in this install's own library, so a copy
     // never overwrites another title's file and one an earlier run left
     // unfinished is removed now (#314).
@@ -2020,7 +2061,7 @@ async fn acquire_titles<G: HostGuests>(
                         Arc::clone(&ctx.cancel),
                     )
                     .await?;
-                upload_title(
+                deliver_title(
                     guests,
                     host,
                     &title,
@@ -2031,7 +2072,6 @@ async fn acquire_titles<G: HostGuests>(
                         attempt: attempt.as_ref(),
                     }),
                     &commit_unsettled,
-                    &offers,
                 )
                 .await
             })
@@ -2231,139 +2271,6 @@ fn content_type(key: &str) -> Option<String> {
     )
 }
 
-/// The upload manifest of an acquired title: one entry per distinct file
-/// content (size and SHA-256), listing its key on every destination that
-/// has it, with the local path its bytes are read from.
-///
-/// # Errors
-///
-/// Returns an error when a file cannot be read, a key is unusable, a
-/// destination has no files, or there are too many files.
-pub async fn upload_manifest(
-    destinations: &[HostDestination],
-    outbox: &Path,
-    acquired: &AcquiredTitle,
-    source_store: Option<&str>,
-) -> anyhow::Result<Vec<(UploadFile, PathBuf)>> {
-    let media = bookclerk_media::pool();
-    upload_manifest_probed_by(destinations, outbox, acquired, source_store, &media).await
-}
-
-/// What `media`'s probe finds in the audio file at `path`, for the upload
-/// manifest: its media type and its [`UploadProbe`], naming `source_store`
-/// when that is a plain store id.
-///
-/// # Returns
-///
-/// `None` for a file that is not audio or cannot be probed (a format the
-/// tag reader does not know, or no confined worker where one is required);
-/// the file is uploaded either way.
-async fn probe_for_upload(
-    media: &bookclerk_media::MediaPool,
-    key: &str,
-    path: &Path,
-    source_store: Option<&str>,
-) -> Option<(String, UploadProbe)> {
-    if !content_type(key).is_some_and(|kind| kind.starts_with("audio/")) {
-        return None;
-    }
-    match media.probe_file(path).await {
-        Ok(probe) => Some((
-            probe.content_type.to_owned(),
-            UploadProbe {
-                bitrate_kbps: probe
-                    .bitrate_kbps
-                    .map(|kbps| kbps.min(bookclerk_node_proto::MAX_PROBE_BITRATE_KBPS)),
-                lossless: probe.lossless,
-                source_store: source_store
-                    .filter(|store| bookclerk_node_proto::is_store_id(store))
-                    .map(str::to_owned),
-            },
-        )),
-        Err(err) => {
-            tracing::debug!(key, error = %err, "acquired audio file was not probed");
-            None
-        }
-    }
-}
-
-/// [`upload_manifest`] whose audio files are probed through `media`
-/// instead of the process-wide pool.
-///
-/// # Errors
-///
-/// As [`upload_manifest`].
-pub(crate) async fn upload_manifest_probed_by(
-    destinations: &[HostDestination],
-    outbox: &Path,
-    acquired: &AcquiredTitle,
-    source_store: Option<&str>,
-    media: &bookclerk_media::MediaPool,
-) -> anyhow::Result<Vec<(UploadFile, PathBuf)>> {
-    if acquired.keys.len() != destinations.len() {
-        anyhow::bail!("the acquire did not write every destination");
-    }
-    let mut files: Vec<(UploadFile, PathBuf)> = Vec::new();
-    let mut by_content = std::collections::HashMap::new();
-    for (index, (destination, keys)) in destinations.iter().zip(&acquired.keys).enumerate() {
-        if keys.is_empty() {
-            anyhow::bail!("destination {:?} received no file", destination.id);
-        }
-        let dir = destination_outbox(outbox, index);
-        for key in keys {
-            let path = dir.join(key);
-            let (size, sha256) = digest_file(&path).await?;
-            let copy = FileCopy {
-                destination: destination.id.to_string(),
-                key: key.clone(),
-            };
-            // A new manifest entry for this content, probed where it lies.
-            let new_file = |copy: FileCopy, size: u64, sha256: String| {
-                let path = path.clone();
-                async move {
-                    let probed = probe_for_upload(media, &copy.key, &path, source_store).await;
-                    let (content_type, probe) = match probed {
-                        Some((kind, probe)) => (Some(kind), Some(probe)),
-                        None => (content_type(&copy.key), None),
-                    };
-                    UploadFile {
-                        copies: vec![copy],
-                        size,
-                        sha256,
-                        content_type,
-                        probe,
-                    }
-                }
-            };
-            match by_content.get(&(size, sha256.clone())) {
-                Some(&at) => {
-                    let (file, _): &mut (UploadFile, PathBuf) = &mut files[at];
-                    if file.key_on(destination.id.as_str()).is_some() {
-                        // The same bytes twice on one destination: a
-                        // separate entry, since a file has one copy per
-                        // destination.
-                        by_content.insert((size, sha256.clone()), files.len());
-                        files.push((new_file(copy, size, sha256).await, path));
-                    } else {
-                        file.copies.push(copy);
-                    }
-                }
-                None => {
-                    by_content.insert((size, sha256.clone()), files.len());
-                    files.push((new_file(copy, size, sha256).await, path));
-                }
-            }
-        }
-    }
-    if files.is_empty() || files.len() > MAX_UPLOAD_FILES {
-        anyhow::bail!("the title has {} files to upload", files.len());
-    }
-    if files.iter().any(|(file, _)| !file.is_well_formed()) {
-        anyhow::bail!("an acquired file has an unusable storage key");
-    }
-    Ok(files)
-}
-
 /// One file this run wrote to one of this host's own destinations: the
 /// destination handle it was written through and the key. The handle is
 /// kept rather than re-read from [`HostGuests::local_destinations`], so a
@@ -2520,66 +2427,6 @@ struct KeptCopy<'a> {
 /// owner's acquire of it runs.
 const OFFER_POLL: Duration = Duration::from_secs(2);
 
-/// What of the title a copy offer would not carry to the library, so the
-/// title is uploaded instead; `None` when the offer carries everything the
-/// destinations ask for.
-///
-/// A copy never carries the account's clips and bookmarks
-/// (`docs/adr/copy-sources.md`), nor the nested chapter tree, and a copy
-/// packaged without its tags fixed up may not embed the chapters a
-/// sidecar is rebuilt from; and the library's acquire stores the cover,
-/// PDF and catalog record its primary destination keeps, as after a store
-/// download, so one only another destination keeps would be lost. The
-/// upload delivers each as packaged. Every other file the destinations
-/// keep the library makes from the offered copy ([`offered_source`]), as
-/// it would from a store download.
-pub(super) fn offer_falls_short(destinations: &[HostDestination]) -> Option<&'static str> {
-    if destinations
-        .iter()
-        .any(|destination| destination.options.download_clips_bookmarks)
-    {
-        return Some("a destination keeps clips and bookmarks, which copies never carry");
-    }
-    // A nested chapter tree comes from the store's chapter provider, which
-    // the library may not have: the copy's embedded chapters give only the
-    // flat list, so a destination that keeps the tree is uploaded to.
-    if destinations
-        .iter()
-        .any(|destination| destination.options.chapter_json_tree())
-    {
-        return Some("a destination keeps the nested chapter tree, which a copy cannot carry");
-    }
-    let (primary, others) = destinations.split_first()?;
-    // The library rebuilds a flat chapter list or a CUE sheet from the
-    // offered copy's embedded chapters; a copy packaged without its tags
-    // fixed up may carry none, so those sidecars would be lost.
-    if !primary.options.fixup_metadata
-        && destinations.iter().any(|destination| {
-            destination.options.create_cue || destination.options.chapter_json.wants_flat()
-        })
-    {
-        return Some("the copy may not embed the chapters a destination keeps as a sidecar");
-    }
-    // The library's acquire keeps the cover, PDF and catalog record its
-    // primary destination keeps, as after a store download: a store file
-    // only another destination keeps would be lost.
-    let only_others = |keeps: fn(&DownloadOptions) -> bool| {
-        !keeps(&primary.options) && others.iter().any(|destination| keeps(&destination.options))
-    };
-    if only_others(|options| options.download_cover)
-        || only_others(|options| options.download_pdf)
-        || only_others(|options| options.save_metadata_json)
-    {
-        return Some("only another destination keeps a cover, PDF or catalog record, which the library's acquire would not store");
-    }
-    None
-}
-
-/// The refusal a library answers a copy-offer commit with when its own
-/// acquire could not take the copy (`TakeRefused::NotTaken` on the
-/// library): the title is uploaded instead.
-const COPY_NOT_TAKEN: &str = "copy_not_taken";
-
 /// How offering one title's copy ended ([`offer_title`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Offered {
@@ -2588,17 +2435,12 @@ enum Offered {
     /// Another account's title of the same edition reached the library
     /// first: the title shares its files, as for an upload (#689).
     Shared,
-    /// The owner does not know offers: this job uploads from now on.
-    Unsupported,
-    /// The copy could not be offered, or the owner refused the offer: this
-    /// title is uploaded instead.
-    Declined,
 }
 
 /// Offers the copy of `title` the acquire chose ([`offered_source`]) to
 /// the owner (`copy.offer`), streams its files and commits it, waiting while the
 /// owner takes it through its own acquire. `commit_unsettled` follows the
-/// commit as in [`upload_title`].
+/// commit as in [`deliver_title`].
 ///
 /// # Errors
 ///
@@ -2613,11 +2455,7 @@ async fn offer_title(
 ) -> anyhow::Result<Offered> {
     let book_uuid = title.holding_id.as_str();
     if acquired.copy.is_empty() {
-        return Ok(Offered::Declined);
-    }
-    if let Some(why) = offer_falls_short(&title.destinations) {
-        tracing::info!(job_id = %host.job.job.id, book_uuid, why, "the offer would leave something out; uploading the title");
-        return Ok(Offered::Declined);
+        anyhow::bail!("the acquire recorded no copy of the title to offer");
     }
     let mut files = Vec::with_capacity(acquired.copy.len());
     let mut paths = Vec::with_capacity(acquired.copy.len());
@@ -2636,22 +2474,16 @@ async fn offer_title(
         paths.push(path);
     }
     if let Some(problem) = bookclerk_node_proto::copy_offer_problem(book_uuid, &files) {
-        tracing::info!(job_id = %host.job.job.id, book_uuid, problem, "the title's copy cannot be offered; uploading it");
-        return Ok(Offered::Declined);
+        anyhow::bail!("the title's copy cannot be offered: {problem}");
     }
     let upload = match with_retries(|| host.offer_copy(book_uuid, files.clone())).await {
         Ok(upload) => upload,
         Err(OwnerCallError::Refused(reason)) if reason == bookclerk_node_client::UNSUPPORTED => {
-            tracing::info!(job_id = %host.job.job.id, "the library does not take offered copies; uploading this job's titles");
-            return Ok(Offered::Unsupported);
+            anyhow::bail!("the library does not take copy offers; update it to the same version as this branch");
         }
         Err(OwnerCallError::Refused(reason)) if reason == "edition_acquired" => {
             tracing::info!(job_id = %host.job.job.id, book_uuid, "another title of this edition reached the library first; sharing its files");
             return Ok(Offered::Shared);
-        }
-        Err(OwnerCallError::Refused(reason)) => {
-            tracing::warn!(job_id = %host.job.job.id, book_uuid, reason = %reason, "the library refused the title's copy offer; uploading it");
-            return Ok(Offered::Declined);
         }
         Err(err) => return Err(owner_error("the copy offer", &err)),
     };
@@ -2684,15 +2516,6 @@ async fn offer_title(
                 if settled {
                     commit_unsettled.store(false, Ordering::SeqCst);
                 }
-                // The library's acquire could not take this copy (an output
-                // its take cannot make from it, say) and nothing reached its
-                // destinations: the packaged files are uploaded instead.
-                if settled
-                    && matches!(&err, OwnerCallError::Refused(reason) if reason == COPY_NOT_TAKEN)
-                {
-                    tracing::warn!(job_id = %host.job.job.id, book_uuid, "the library could not take the title's offered copy; uploading it");
-                    return Ok(Offered::Declined);
-                }
                 // An earlier take of this title (a superseded offer's)
                 // acquired it while this one waited: its files are shared.
                 if matches!(&err, OwnerCallError::Refused(reason) if reason == "edition_acquired") {
@@ -2714,25 +2537,24 @@ async fn offer_title(
 
 /// Copies one title's files to this host's own destinations (H-2) when
 /// the job keeps them (`kept` is `Some`, [`keeps_local_copy`]), then
-/// offers the title's copies to the owner while `offers` holds
-/// ([`offer_title`]), or streams every destination's files to it, and
-/// commits the title. A title it keeps is
-/// uploaded only once every one of this host's destinations got it. Each
-/// copy is put in `copied` as it is written, so the caller can remove them when
-/// the owner does not commit the title ([`remove_local_copies`]), whether
-/// this fails or is dropped. `commit_unsettled` turns true as the commit is
-/// first sent and back to false only when the owner definitively refuses
-/// it, so a caller seeing an error with it still true cannot tell whether
-/// the owner committed the title and must keep the copies.
+/// offers the title's copy to the owner, which takes it through its own
+/// acquire ([`offer_title`]). A title it keeps is offered only once every
+/// one of this host's destinations got it. Each copy is put in `copied` as
+/// it is written, so the caller can remove them when the owner does not
+/// take the title ([`remove_local_copies`]), whether this fails or is
+/// dropped. `commit_unsettled` turns true as the commit is first sent and
+/// back to false only when the owner definitively refuses it, so a caller
+/// seeing an error with it still true cannot tell whether the owner took
+/// the title and must keep the copies.
 ///
 /// # Errors
 ///
-/// Returns an error when the manifest, a local copy, the grant, a file or
-/// the commit fails.
+/// Returns an error when a local copy, the offer, a file or the commit
+/// fails, or the owner refuses the offer.
 // Each argument is one input of the title's delivery; grouping them would
 // only rename them.
 #[allow(clippy::too_many_arguments)]
-async fn upload_title<G: HostGuests>(
+async fn deliver_title<G: HostGuests>(
     guests: &G,
     host: &HostJobCtx,
     title: &HostTitle,
@@ -2740,7 +2562,6 @@ async fn upload_title<G: HostGuests>(
     acquired: &AcquiredTitle,
     kept: Option<KeptCopy<'_>>,
     commit_unsettled: &AtomicBool,
-    offers: &AtomicBool,
 ) -> anyhow::Result<()> {
     let attempt = kept.and_then(|kept| kept.attempt);
     let book_uuid = title.holding_id.as_str();
@@ -2759,102 +2580,12 @@ async fn upload_title<G: HostGuests>(
         }
         None => Vec::new(),
     };
-    // A library that takes copies is offered the primary destination's
-    // copy, and takes it through its own acquire; one that predates offers,
-    // or refuses this one, gets the upload as before (kept one release, see
-    // `docs/adr/copy-sources.md`).
-    if offers.load(Ordering::SeqCst) {
-        match offer_title(host, title, outbox, acquired, commit_unsettled).await? {
-            Offered::Taken | Offered::Shared => {
-                if let Some(attempt) = attempt {
-                    attempt.keep().await;
-                }
-                if host.job.job.for_node_owner && !placed.is_empty() {
-                    guests
-                        .import_owner_title(OwnerTitleCopy {
-                            holding_id: &title.holding_id,
-                            book: &title.book,
-                            acquired,
-                            files: &placed,
-                        })
-                        .await;
-                }
-                return Ok(());
-            }
-            Offered::Unsupported => offers.store(false, Ordering::SeqCst),
-            Offered::Declined => {}
-        }
-    }
-    // Built only now, so an offered copy is never hashed and probed twice.
-    let manifest = upload_manifest(
-        &title.destinations,
-        outbox,
-        acquired,
-        Some(title.book.source.as_str()),
-    )
-    .await?;
-    let (files, paths): (Vec<UploadFile>, Vec<PathBuf>) = manifest.into_iter().unzip();
-    let upload = match with_retries(|| {
-        host.grant_upload(
-            &title.holding_id,
-            &acquired.primary_key,
-            acquired.pdf_key.as_deref(),
-            files.clone(),
-        )
-    })
-    .await
-    {
-        Ok(upload) => upload,
-        Err(OwnerCallError::Refused(reason)) if reason == "edition_acquired" => {
-            // Another account's title of the same edition was committed
-            // since the plan: the library shares those files with this
-            // title, so it is done, not failed (#689). A copy kept here is
-            // the edition's too.
-            tracing::info!(
-                job_id = %host.job.job.id,
-                book_uuid,
-                "another title of this edition reached the library first; sharing its files"
-            );
-            if let Some(attempt) = attempt {
-                attempt.keep().await;
-            }
-            return Ok(());
-        }
-        Err(err) => return Err(owner_error("the upload", &err)),
-    };
-    for (index, (file, path)) in files.iter().zip(&paths).enumerate() {
-        // Each attempt resumes where the owner stands with the file.
-        let source = LocalFileSource(path.clone());
-        with_retries(|| host.upload_file(&upload, index, file.size, &source))
-            .await
-            .map_err(|err| owner_error("an uploaded file", &err))?;
-    }
-    // An attempt that got no usable answer may still have committed the
-    // title; a refusal after it then only answers the retry, so it does not
-    // settle the outcome either.
-    let ambiguous = AtomicBool::new(false);
-    commit_unsettled.store(true, Ordering::SeqCst);
-    let committed = with_retries(|| async {
-        let out = host.commit_upload(&upload, None).await;
-        if matches!(out, Err(OwnerCallError::Unavailable)) {
-            ambiguous.store(true, Ordering::SeqCst);
-        }
-        out
-    })
-    .await;
-    if matches!(committed, Err(OwnerCallError::Refused(_))) && !ambiguous.load(Ordering::SeqCst) {
-        commit_unsettled.store(false, Ordering::SeqCst);
-    }
-    committed.map_err(|err| owner_error("the title's commit", &err))?;
+    // The library takes the offered copy through its own acquire
+    // (`docs/adr/copy-sources.md`).
+    offer_title(host, title, outbox, acquired, commit_unsettled).await?;
     if let Some(attempt) = attempt {
         attempt.keep().await;
     }
-    tracing::info!(
-        job_id = %host.job.job.id,
-        book_uuid,
-        files = files.len(),
-        "streamed a title to the owner"
-    );
     // The owner's own book joins this install's library too, once the
     // owner holds it; another member's copy stays a plain file.
     if host.job.job.for_node_owner && !placed.is_empty() {
@@ -2982,56 +2713,6 @@ mod tests {
                 ),
             ]
         );
-    }
-
-    #[test]
-    fn a_library_that_splits_by_chapter_is_offered_mp4_audio() {
-        let file = |name: &str, role| OutboxCopyFile {
-            outbox: 0,
-            key: name.into(),
-            file: bookclerk_node_proto::CopyFile {
-                name: name.into(),
-                role,
-                ..audio("audio/mpeg", None)
-            },
-        };
-        let is_audio = |file: &&OutboxCopyFile| {
-            matches!(
-                file.file.role,
-                bookclerk_node_proto::CopyRole::Audio | bookclerk_node_proto::CopyRole::Part
-            )
-        };
-        let cover = file("cover.jpg", bookclerk_node_proto::CopyRole::Cover);
-        assert!(!is_mp4_audio(
-            &[
-                file("Book.mp3", bookclerk_node_proto::CopyRole::Audio),
-                cover.clone()
-            ],
-            is_audio
-        ));
-        assert!(is_mp4_audio(
-            &[
-                file("Book.M4B", bookclerk_node_proto::CopyRole::Audio),
-                cover
-            ],
-            is_audio
-        ));
-        assert!(is_mp4_audio(
-            &[
-                file("Book 1.mp3", bookclerk_node_proto::CopyRole::Audio),
-                file("Book 2.mp3", bookclerk_node_proto::CopyRole::Part),
-            ],
-            is_audio
-        ));
-
-        let mut dest = HostDestination {
-            id: DestinationId::new("local").unwrap(),
-            options: bookclerk_source::DownloadOptions::default(),
-        };
-        assert!(!splits_into_chapters(std::slice::from_ref(&dest)));
-        dest.options.copies =
-            vec![bookclerk_config::OutputCopy::parse("mp3_chapters:64k").unwrap()];
-        assert!(splits_into_chapters(&[dest]));
     }
 
     #[test]
