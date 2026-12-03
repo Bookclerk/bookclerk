@@ -310,6 +310,27 @@ fn export_url_ok(url: &str) -> bool {
     let Some(label) = host.strip_suffix(".r2.cloudflarestorage.com") else {
         return false;
     };
+    // No segment a client would normalize away: `.` or `..`, with any of
+    // their dots percent-encoded.
+    let object = path.split(['?', '#']).next().unwrap_or_default();
+    let dotted = object.split('/').any(|segment| {
+        let mut rest = segment;
+        let mut dots = 0;
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix('.') {
+                rest = after;
+            } else if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("%2e") {
+                rest = &rest[3..];
+            } else {
+                return false;
+            }
+            dots += 1;
+        }
+        (1..=2).contains(&dots)
+    });
+    if dotted {
+        return false;
+    }
     parsed.host_str() == Some(host)
         && !label.is_empty()
         && !path.is_empty()

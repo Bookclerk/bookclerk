@@ -157,7 +157,9 @@ pub async fn is_read_view(id: &str) -> bool {
 /// not one.
 ///
 /// A file that cannot be deleted is reported and stays registered, so a
-/// later close of the same id retries the delete.
+/// later close of the same id retries the delete. The handle is closed only
+/// once, so an error closing it is reported with the first close even when
+/// the delete fails too.
 pub async fn close_read_view(id: &str) -> Option<Result<()>> {
     let mut views = VIEWS.lock().await;
     let view = views.get_mut(id)?;
@@ -166,16 +168,43 @@ pub async fn close_read_view(id: &str) -> Option<Result<()>> {
         closed = bookclerk_db_guest::guest_close_handle(id).await;
         view.closed = true;
     }
-    if let Err(err) = remove_files(&view.path) {
-        return Some(Err(err));
+    if let Err(cleanup) = remove_files(&view.path) {
+        return Some(Err(combine_close_errors(closed, cleanup)));
     }
     views.remove(id);
     Some(closed)
 }
 
+/// The error a close reports when the view file could not be deleted:
+/// `cleanup` alone, or with the handle's close error when that failed too.
+///
+/// # Arguments
+///
+/// * `closed` - the result of closing the handle in this call.
+/// * `cleanup` - why the view file could not be deleted.
+fn combine_close_errors(closed: Result<()>, cleanup: PluginError) -> PluginError {
+    match closed {
+        Ok(()) => cleanup,
+        Err(err) => internal(format!(
+            "{err}; the view file was not deleted either: {cleanup}"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_close_error_is_kept_when_the_delete_also_fails() {
+        let cleanup = || internal("delete refused");
+        let both = combine_close_errors(Err(internal("close refused")), cleanup());
+        assert!(both.to_string().contains("close refused"), "{both}");
+        assert!(both.to_string().contains("delete refused"), "{both}");
+        let alone = combine_close_errors(Ok(()), cleanup());
+        assert!(alone.to_string().contains("delete refused"), "{alone}");
+        assert!(!alone.to_string().contains("close refused"), "{alone}");
+    }
 
     /// The dump of a small binding.
     const DUMP: &str = "PRAGMA defer_foreign_keys=TRUE;\n\

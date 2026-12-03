@@ -423,6 +423,10 @@ const D1_DATABASE_ID_ENV: &str = "BOOKCLERK_D1_DATABASE_ID";
 /// Environment variable that overrides `[database].plugin` on every load.
 const DATABASE_PLUGIN_ENV: &str = "BOOKCLERK_DATABASE_PLUGIN";
 
+/// Environment variable that overrides `[database.d1].account_id`; any set
+/// value, blank included, replaces the file's (see `apply_env_overrides`).
+const D1_ACCOUNT_ID_ENV: &str = "BOOKCLERK_D1_ACCOUNT_ID";
+
 /// Whether the library's resolved database adapter is the verified
 /// first-party D1 guest.
 ///
@@ -475,6 +479,11 @@ struct LibraryRebind {
     /// when [`DATABASE_PLUGIN_ENV`] chose the adapter, since the file does
     /// not decide it then.
     file_plugin: Option<String>,
+    /// The `[database.d1].account_id` the restore wrote the new database
+    /// into, when it came from `config.toml`; a different value in the file
+    /// at rebind time means the new database id would be paired with
+    /// another account. `None` when [`D1_ACCOUNT_ID_ENV`] chose the account.
+    file_account: Option<String>,
     /// The configuration written after a rebind, and the database id it
     /// replaced.
     rebound: std::sync::Mutex<Option<(Config, String)>>,
@@ -490,10 +499,14 @@ impl LibraryRebind {
         let overridden =
             std::env::var(DATABASE_PLUGIN_ENV).is_ok_and(|value| !value.trim().is_empty());
         let file_plugin = (!overridden).then(|| config.database.plugin.clone());
+        let file_account = std::env::var_os(D1_ACCOUNT_ID_ENV)
+            .is_none()
+            .then(|| config.database.d1.account_id.clone());
         Self {
             config: config.clone(),
             d1,
             file_plugin,
+            file_account,
             rebound: std::sync::Mutex::new(None),
         }
     }
@@ -549,6 +562,15 @@ impl bookclerk_library::UnitRebind for LibraryRebind {
                     "its [database].plugin changed from `{started}` to `{}` while the \
                      restore ran",
                     on_disk.database.plugin
+                )));
+            }
+        }
+        if let Some(started) = &self.file_account {
+            if on_disk.database.d1.account_id != *started {
+                return Err(unwritten(format!(
+                    "its [database.d1].account_id changed from `{started}` to `{}` while \
+                     the restore ran",
+                    on_disk.database.d1.account_id
                 )));
             }
         }
@@ -756,6 +778,33 @@ mod tests {
         .unwrap();
         let err = rebind.rebind("new-db").await.unwrap_err();
         assert!(err.to_string().contains("changed from `d1`"), "{err}");
+        assert!(err.to_string().contains("new-db"), "{err}");
+        assert!(rebind.rebound().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_rebind_refuses_when_config_toml_changed_its_d1_account() {
+        use bookclerk_library::UnitRebind as _;
+        if std::env::var_os(D1_DATABASE_ID_ENV).is_some()
+            || std::env::var_os(D1_ACCOUNT_ID_ENV).is_some()
+            || std::env::var(DATABASE_PLUGIN_ENV).is_ok_and(|v| !v.trim().is_empty())
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = d1_library(dir.path());
+        let rebind = LibraryRebind::new(&config, true);
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[database]\nplugin = \"d1\"\n\n[database.d1]\n\
+             account_id = \"fedcba9876543210fedcba9876543210\"\n\
+             database_id = \"old-db\"\n",
+        )
+        .unwrap();
+        let err = rebind.rebind("new-db").await.unwrap_err();
+        assert!(err.to_string().contains("account_id changed"), "{err}");
+        let kept = Config::from_toml_file(&dir.path().join("config.toml")).unwrap();
+        assert_eq!(kept.database.d1.database_id, "old-db");
         assert!(err.to_string().contains("new-db"), "{err}");
         assert!(rebind.rebound().is_none());
     }

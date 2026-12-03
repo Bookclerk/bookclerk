@@ -72,6 +72,9 @@ released v1 schema yet either.
   delete it once you no longer need it. The restore refuses to start while
   `BOOKCLERK_D1_DATABASE_ID` is set, because that variable would override
   the new id on the next start: unset it and keep the id in `config.toml`.
+  If `[database].plugin` or `[database.d1].account_id` in `config.toml`
+  changed while the restore ran, the restore leaves the file alone and
+  names the new database id for you to record by hand.
 
 ### Plugin databases
 

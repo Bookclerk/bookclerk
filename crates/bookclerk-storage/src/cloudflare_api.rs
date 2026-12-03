@@ -585,7 +585,19 @@ pub fn check_d1_export_url(url: &str) -> Result<(), String> {
     if object.len() < 2 {
         return Err("the export link names no object".into());
     }
+    // A client normalizes `.` and `..` segments (`%2e` too) away, so a link
+    // carrying one fetches some other path than the one checked here.
+    if object.split('/').any(is_dot_segment) {
+        return Err("the export link's path has a `.` or `..` segment".into());
+    }
     Ok(())
+}
+
+/// Whether a URL path segment is `.` or `..`, counting `%2e` (either case)
+/// as a dot, as URL parsers do.
+fn is_dot_segment(segment: &str) -> bool {
+    let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
+    decoded == "." || decoded == ".."
 }
 
 /// Checks a D1 database name: 1 to [`MAX_D1_DATABASE_NAME_CHARS`]
@@ -885,6 +897,12 @@ mod tests {
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com:8443/x"}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/?X-Amz-Signature=x"}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/#x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/."}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/%2e"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/%2E%2e"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x/.."}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x/./y"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x/%2e%2E?X-Amz-Signature=x"}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"active"}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"paused"}}"#,
         ] {
