@@ -563,6 +563,69 @@ async fn the_sweep_completes_due_recoveries_and_a_sign_in_cancels_one() {
     let _ = app;
 }
 
+/// A completed recovery whose notice was never queued (the process
+/// stopped, or the queue failed, after the completion committed) still
+/// gets its notice: the completion recorded it as owed, and the sweep
+/// sends it once.
+#[tokio::test]
+async fn the_sweep_sends_a_completed_notice_left_owed() {
+    let (state, _app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let (_instance, _files) = turn_on(&state, &library).await;
+    let user = patron(&library, UserRole::Member, "pat@example.com").await;
+    let token = link(&library, user, "pat@example.com").await;
+    let token = bookclerk_library::notifications::parse_password_reset_link(
+        format!(r#"{{"token":"{token}"}}"#).as_bytes(),
+    )
+    .unwrap();
+    let past = Utc::now() - Duration::minutes(1);
+    let hash = bookclerk_library::hash_password(&recovered_password()).unwrap();
+    assert!(library
+        .start_recovery(&token, user, UserRole::Member, &hash, Some(past), past)
+        .await
+        .unwrap());
+    // Completed outside the sweep and the route, so nothing queued the
+    // notice.
+    let done = library
+        .complete_recovery(
+            user,
+            &bookclerk_library::RecoveryCompletion::Delay,
+            Utc::now(),
+        )
+        .await
+        .unwrap()
+        .expect("completed");
+    assert!(!mailed(&library, user, AccountMailKind::RecoveryCompleted).await);
+    assert_eq!(
+        library.owed_recovery_notices(Utc::now(), 10).await.unwrap(),
+        vec![done.notice]
+    );
+
+    crate::recovery::sweep_once(&state, &library, 100)
+        .await
+        .expect("swept");
+    assert!(mailed(&library, user, AccountMailKind::RecoveryCompleted).await);
+    assert!(library
+        .owed_recovery_notices(Utc::now(), 10)
+        .await
+        .unwrap()
+        .is_empty());
+    let sent = library
+        .last_account_mail_at(user, AccountMailKind::RecoveryCompleted)
+        .await
+        .unwrap();
+    // Sent once: the next sweep finds nothing owed.
+    crate::recovery::sweep_once(&state, &library, 100)
+        .await
+        .expect("swept");
+    assert_eq!(
+        library
+            .last_account_mail_at(user, AccountMailKind::RecoveryCompleted)
+            .await
+            .unwrap(),
+        sent
+    );
+}
+
 #[tokio::test]
 async fn the_sweep_mails_a_notice_a_day() {
     let (state, _app, library) = crate::auth::tests::phase2_harness(TOKEN).await;

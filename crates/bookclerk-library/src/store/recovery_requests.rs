@@ -21,7 +21,9 @@ use super::notifications::fenced;
 use super::recovery_codes::HAS_SECOND_FACTOR;
 use super::LibraryStore;
 use crate::control_plane::batch;
-use crate::entities::{recovery_cancels, recovery_policy, recovery_requests, users};
+use crate::entities::{
+    recovery_cancels, recovery_notices, recovery_policy, recovery_requests, users,
+};
 use crate::error::{LibraryError, Result};
 use crate::models::{JobFence, UserRecord, UserRole, UserStatus};
 use crate::notifications::{
@@ -68,11 +70,40 @@ fn days(value: i64) -> u32 {
     u32::try_from(value).unwrap_or(0)
 }
 
+/// A recovery-completed notice the library still owes a patron: the
+/// batch that completed the recovery recorded it, and it stays until the
+/// mail queue took the notice ([`LibraryStore::finish_recovery_notice`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwedRecoveryNotice {
+    /// The user whose recovery completed.
+    pub user_id: i64,
+    /// The verified address the recovery was started from.
+    pub email: String,
+    /// When the recovery completed; names this notice, so a later
+    /// recovery's notice is not mistaken for it.
+    pub completed_at: DateTime<Utc>,
+}
+
+/// An owed notice from its row; `None` for a row whose time does not
+/// parse, which no completion writes.
+fn owed_notice(row: recovery_notices::Model) -> Option<OwedRecoveryNotice> {
+    let completed_at = DateTime::parse_from_rfc3339(&row.completed_at)
+        .ok()?
+        .with_timezone(&Utc);
+    Some(OwedRecoveryNotice {
+        user_id: row.user_id,
+        email: row.email,
+        completed_at,
+    })
+}
+
 /// What became of completing a recovery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedRecovery {
     /// How many portal sessions were signed out.
     pub revoked_sessions: u64,
+    /// The recovery-completed notice the completion recorded as owed.
+    pub notice: OwedRecoveryNotice,
 }
 
 /// Who completes a recovery, as the audit row records it.
@@ -1189,6 +1220,28 @@ impl LibraryStore {
                 "DELETE FROM recovery_cancels WHERE user_id = ?",
                 vec![batch::int(user_id)],
             ),
+            // The completed notice is owed from here on: a notice an
+            // earlier recovery still owes is replaced by this one.
+            guarded(
+                "DELETE FROM recovery_notices WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            batch::exec(
+                &format!(
+                    "INSERT INTO recovery_notices (user_id, email, completed_at) \
+                     SELECT ?, ?, ? WHERE {}",
+                    claimed().0
+                ),
+                {
+                    let mut params = vec![
+                        batch::int(user_id),
+                        batch::text(&row.email),
+                        batch::text(&now_text),
+                    ];
+                    params.extend(claimed().1);
+                    params
+                },
+            ),
             batch::exec(
                 "DELETE FROM recovery_requests WHERE user_id = ? AND completes_at = ?",
                 vec![batch::int(user_id), batch::text(COMPLETE_CLAIM)],
@@ -1209,6 +1262,134 @@ impl LibraryStore {
         crate::secrets::cache_invalidate_account(&user_id.to_string());
         Ok(Some(CompletedRecovery {
             revoked_sessions: batch::rows_affected(&reply, 3),
+            notice: OwedRecoveryNotice {
+                user_id,
+                email: row.email,
+                completed_at: now,
+            },
         }))
+    }
+
+    /// Recovery-completed notices still owed that no sender holds a fresh
+    /// claim on, by user id.
+    ///
+    /// # Arguments
+    ///
+    /// * `now` - The current time; a claim older than the lease is taken
+    ///   over.
+    /// * `limit` - Most notices to return.
+    ///
+    /// # Errors
+    ///
+    /// An error when the read fails.
+    pub async fn owed_recovery_notices(
+        &self,
+        now: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<Vec<OwedRecoveryNotice>> {
+        let stale = (now - ALERT_CLAIM_LEASE).to_rfc3339();
+        Ok(recovery_notices::Entity::find()
+            .filter(
+                sea_orm::Condition::any()
+                    .add(recovery_notices::Column::ClaimedAt.is_null())
+                    .add(recovery_notices::Column::ClaimedAt.lte(stale)),
+            )
+            .order_by_asc(recovery_notices::Column::UserId)
+            .limit(limit.clamp(1, 1000).min(self.result_row_cap()))
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .into_iter()
+            .filter_map(owed_notice)
+            .collect())
+    }
+
+    /// Claims an owed recovery-completed notice for one sender, only while
+    /// it is still owed and no other sender holds a fresh claim.
+    ///
+    /// # Arguments
+    ///
+    /// * `notice` - The owed notice.
+    /// * `now` - The claim's time, which [`Self::finish_recovery_notice`]
+    ///   is given back.
+    ///
+    /// # Returns
+    ///
+    /// Whether the caller should send it.
+    ///
+    /// # Errors
+    ///
+    /// An error when the batch fails.
+    pub async fn claim_recovery_notice(
+        &self,
+        notice: &OwedRecoveryNotice,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let stale = (now - ALERT_CLAIM_LEASE).to_rfc3339();
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-notice-claim-{}", uuid::Uuid::new_v4()),
+                vec![batch::exec(
+                    "UPDATE recovery_notices SET claimed_at = ? \
+                     WHERE user_id = ? AND completed_at = ? \
+                     AND (claimed_at IS NULL OR claimed_at <= ?)",
+                    vec![
+                        batch::text(&now.to_rfc3339()),
+                        batch::int(notice.user_id),
+                        batch::text(&notice.completed_at.to_rfc3339()),
+                        batch::text(&stale),
+                    ],
+                )],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) == 1)
+    }
+
+    /// Ends a claim on an owed recovery-completed notice: deletes it once
+    /// the mail queue took it (or it is not owed after all), or releases
+    /// the claim so the next sweep tries again.
+    ///
+    /// # Arguments
+    ///
+    /// * `notice` - The owed notice.
+    /// * `claimed_at` - The `now` the caller's
+    ///   [`Self::claim_recovery_notice`] wrote; a claim another sender
+    ///   took over since is left alone.
+    /// * `sent` - Whether the notice is no longer owed.
+    ///
+    /// # Returns
+    ///
+    /// Whether the caller still held the claim.
+    ///
+    /// # Errors
+    ///
+    /// An error when the batch fails.
+    pub async fn finish_recovery_notice(
+        &self,
+        notice: &OwedRecoveryNotice,
+        claimed_at: DateTime<Utc>,
+        sent: bool,
+    ) -> Result<bool> {
+        let sql = if sent {
+            "DELETE FROM recovery_notices \
+             WHERE user_id = ? AND completed_at = ? AND claimed_at = ?"
+        } else {
+            "UPDATE recovery_notices SET claimed_at = NULL \
+             WHERE user_id = ? AND completed_at = ? AND claimed_at = ?"
+        };
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("recovery-notice-done-{}", uuid::Uuid::new_v4()),
+                vec![batch::exec(
+                    sql,
+                    vec![
+                        batch::int(notice.user_id),
+                        batch::text(&notice.completed_at.to_rfc3339()),
+                        batch::text(&claimed_at.to_rfc3339()),
+                    ],
+                )],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) == 1)
     }
 }

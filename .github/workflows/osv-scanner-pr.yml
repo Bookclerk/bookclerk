@@ -1,0 +1,160 @@
+# OSV-Scanner diff scan for pull requests and merge groups, called by
+# osv-scanner.yml. It scans the base and the head and fails on
+# vulnerabilities the head adds.
+#
+# Adapted from google/osv-scanner-action's osv-scanner-reusable-pr.yml
+# (v2.7.1, Apache-2.0), which checks the base out from `$GITHUB_BASE_REF`.
+# GitHub does not set that for `merge_group` events, so upstream's base scan
+# stayed on the merge-group commit and compared the group with itself. The
+# caller names the base instead: the target branch for a pull request, and
+# `merge_group.base_sha` for a merge group. The job keeps upstream's id
+# (`osv-scan`), so the required `PR scan / osv-scan` check keeps its name.
+
+name: OSV-Scanner diff scan
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        description: "Commit-ish the head is compared with (a remote branch such as `origin/main`, or a commit SHA)"
+        type: string
+        required: true
+      scan-args:
+        description: "osv-scanner arguments besides --format and --output"
+        type: string
+        required: true
+      upload-sarif:
+        description: "Whether to upload the SARIF to Security > Code scanning"
+        type: boolean
+        required: true
+      fail-on-vuln:
+        description: "Whether to fail the job when the head adds a vulnerability"
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  osv-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Required to upload SARIF to code scanning
+      # (https://github.com/github/codeql-action/issues/2117).
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, so the base commit is checked out locally.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the base
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          if [ -z "${BASE}" ]; then
+            echo "::error::No base to compare with; refusing to scan the head against itself."
+            exit 1
+          fi
+          base_sha="$(git rev-parse --verify --end-of-options "${BASE}^{commit}")"
+          if [ "${base_sha}" = "$(git rev-parse HEAD)" ]; then
+            echo "::error::The base ${BASE} is the head itself; the comparison would find nothing new."
+            exit 1
+          fi
+          echo "Comparing with ${BASE} (${base_sha})."
+          git checkout --detach "${base_sha}"
+
+      - name: Run scanner on existing code
+        id: scan-old
+        uses: google/osv-scanner-action/osv-scanner-action@0e457b42d0120153c352875e9b758b1e5c58c7e5 # v2.7.1
+        env:
+          GOTOOLCHAIN: auto
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=json
+            --output=old-results.json
+            ${{ inputs.scan-args }}
+
+      - name: Check out the head
+        # -f in case the scanner changed anything (it should not).
+        run: git checkout -f "${GITHUB_SHA}"
+
+      - name: Run scanner on new code
+        id: scan-new
+        uses: google/osv-scanner-action/osv-scanner-action@0e457b42d0120153c352875e9b758b1e5c58c7e5 # v2.7.1
+        env:
+          GOTOOLCHAIN: auto
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=json
+            --output=new-results.json
+            ${{ inputs.scan-args }}
+
+      # osv-scanner exits non-zero both when it finds vulnerabilities and
+      # when the scan itself fails. A failed scan writes no results, and the
+      # reporter reads a missing --new file as "nothing new", so compare
+      # only scans that produced results.
+      - name: Check that both scans completed
+        if: ${{ steps.scan-old.outcome == 'failure' || steps.scan-new.outcome == 'failure' }}
+        env:
+          OLD_OUTCOME: ${{ steps.scan-old.outcome }}
+          NEW_OUTCOME: ${{ steps.scan-new.outcome }}
+        run: |
+          status=0
+          if [ "${OLD_OUTCOME}" = "failure" ] && [ ! -s old-results.json ]; then
+            echo "::error::OSV-Scanner failed on the base without writing old-results.json. See the \"Run scanner on existing code\" step for the cause."
+            status=1
+          fi
+          if [ "${NEW_OUTCOME}" = "failure" ] && [ ! -s new-results.json ]; then
+            echo "::error::OSV-Scanner failed on the head without writing new-results.json. See the \"Run scanner on new code\" step for the cause."
+            status=1
+          fi
+          if [ "${status}" -ne 0 ]; then
+            echo "::error::A scan did not complete, so the two sets of results cannot be compared."
+          fi
+          exit "${status}"
+
+      - name: Run osv-scanner-reporter
+        uses: google/osv-scanner-action/osv-reporter-action@0e457b42d0120153c352875e9b758b1e5c58c7e5 # v2.7.1
+        with:
+          scan-args: |-
+            --output=results.sarif
+            --old=old-results.json
+            --new=new-results.json
+            --gh-annotations=true
+            --fail-on-vuln=${{ inputs.fail-on-vuln }}
+
+      - name: Upload artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OSV Scanner SARIF file
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload old scan json results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: old-json-results
+          path: old-results.json
+          retention-days: 5
+
+      - name: Upload new scan json results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: new-json-results
+          path: new-results.json
+          retention-days: 5
+
+      - name: Upload to code-scanning
+        if: ${{ !cancelled() && inputs.upload-sarif }}
+        uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
+        with:
+          sarif_file: results.sarif

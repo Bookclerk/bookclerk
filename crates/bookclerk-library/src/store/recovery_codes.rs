@@ -183,8 +183,8 @@ impl LibraryStore {
             .map(|row| row.code_hash))
     }
 
-    /// Deletes the recovery codes, pending recovery and its cancel links
-    /// of a user whose row is gone, after [`LibraryStore::delete_user`];
+    /// Deletes the recovery codes, pending recovery, its cancel links and
+    /// any owed recovery-completed notice of a user whose row is gone, after [`LibraryStore::delete_user`];
     /// the user-delete plan has no room left under the smallest adapter's
     /// `maxStatements`. Rows of a user who still exists are left alone.
     ///
@@ -195,18 +195,23 @@ impl LibraryStore {
         let operation_id = format!("recovery-codes-orphans-{user_id}-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(
             &operation_id,
-            ["recovery_codes", "recovery_requests", "recovery_cancels"]
-                .into_iter()
-                .map(|table| {
-                    batch::exec(
-                        &format!(
-                            "DELETE FROM {table} WHERE user_id = ? \
+            [
+                "recovery_codes",
+                "recovery_requests",
+                "recovery_cancels",
+                "recovery_notices",
+            ]
+            .into_iter()
+            .map(|table| {
+                batch::exec(
+                    &format!(
+                        "DELETE FROM {table} WHERE user_id = ? \
                              AND NOT EXISTS (SELECT 1 FROM users WHERE users.id = ?)"
-                        ),
-                        vec![batch::int(user_id), batch::int(user_id)],
-                    )
-                })
-                .collect(),
+                    ),
+                    vec![batch::int(user_id), batch::int(user_id)],
+                )
+            })
+            .collect(),
         ))
         .await?;
         Ok(())

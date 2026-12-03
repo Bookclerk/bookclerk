@@ -131,6 +131,7 @@ pub mod portal_identities;
 pub mod portal_sessions;
 pub mod recovery_cancels;
 pub mod recovery_codes;
+pub mod recovery_notices;
 pub mod recovery_policy;
 pub mod recovery_requests;
 pub mod remote_plugin_consents;

@@ -68,7 +68,7 @@ pub(crate) async fn create_download_request(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<DownloadRequestBody>,
-) -> Result<Json<DownloadRequestQueued>, (StatusCode, String)> {
+) -> Result<Json<DownloadRequestQueued>, crate::auth::TextRefusal> {
     // The same parse the fuzz target drives (`parse_download_request`).
     let ask = body
         .validate()
@@ -81,6 +81,13 @@ pub(crate) async fn create_download_request(
     )
     .await
     .map_err(|(status, Json(body))| (status, body.error))?;
+    // Who to audit the request as, resolved before anything is queued: a
+    // caller the library cannot identify is refused, never recorded as the
+    // operator.
+    let actor = match crate::auth::caller_portal_identity(&state, &headers).await? {
+        Some(identity) => format!("portal:{}", identity.id),
+        None => "operator".to_string(),
+    };
     let work_id = ask.work_id.as_str();
     let library = state.library_snapshot().await;
     let plan = plan_download_request(&library, work_id)
@@ -120,8 +127,9 @@ pub(crate) async fn create_download_request(
         Some(AdmitJob::QueueFull) => {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
-                "the job queue is full".into(),
-            ))
+                String::from("the job queue is full"),
+            )
+                .into())
         }
         // The planner found nothing left to fetch for that title (it was
         // downloaded since the plan read it).
@@ -129,14 +137,11 @@ pub(crate) async fn create_download_request(
             return Err((
                 StatusCode::CONFLICT,
                 format!("this library already has a copy of work {work_id}"),
-            ))
+            )
+                .into())
         }
     };
     if !already_queued {
-        let actor = match crate::auth::caller_portal_identity(&state, &headers).await {
-            Some(identity) => format!("portal:{}", identity.id),
-            None => "operator".to_string(),
-        };
         let detail = json!({
             "job_id": job_id,
             "edition_id": plan.edition_id,

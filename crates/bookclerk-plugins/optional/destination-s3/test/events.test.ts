@@ -78,6 +78,28 @@ test("an EventBridge key with NUL or over the limit is refused", () => {
   );
 });
 
+test("a list in place of a nested object is refused", () => {
+  // A deserializer that maps struct fields in order would read
+  // `["library/a", 3]` as `{key, size}`; the format allows only objects.
+  const record = (s3: unknown) => bytes({ Records: [{ eventName: "ObjectCreated:Put", s3 }] });
+  refuses(() => parseS3Event(record(["books", { key: "a", size: 1 }]), SCOPE), "malformed");
+  refuses(
+    () => parseS3Event(record({ bucket: ["books"], object: { key: "a" } }), SCOPE),
+    "malformed",
+  );
+  refuses(
+    () => parseS3Event(record({ bucket: { name: "books" }, object: ["a", 1] }), SCOPE),
+    "malformed",
+  );
+  const event = (detail: unknown) =>
+    bytes({ "detail-type": "Object Created", source: "aws.s3", detail });
+  refuses(() => parseS3Event(event([{ name: "books" }, { key: "a" }]), SCOPE), "malformed");
+  refuses(
+    () => parseS3Event(event({ bucket: { name: "books" }, object: ["a", 1] }), SCOPE),
+    "malformed",
+  );
+});
+
 test("a record key that is not UTF-8 is refused", () => {
   refuses(() => parseS3Event(records("bad%FFkey"), SCOPE), "bad_key");
 });

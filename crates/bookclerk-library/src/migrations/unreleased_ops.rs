@@ -2705,6 +2705,20 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_recovery_cancels_user ON recovery_cancels(user_id)",
     ),
+    // A recovery-completed notice the library still owes (ADR decision 8),
+    // written by the batch that completes the recovery so the notice is
+    // sent at least once: the sender deletes the row once the mail queue
+    // took the notice, and the recovery sweep sends the rows left over.
+    // `claimed_at` is the sender holding it, so two senders do not both
+    // send it while the claim is fresh.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS recovery_notices (
+        user_id INTEGER PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        completed_at TEXT NOT NULL,
+        claimed_at TEXT
+    )",
+    ),
     // A chapter list, stored once and named by the SHA-256 of its
     // canonical encoding (`store::chapters`). The row is written in the
     // last batch of a list's write, after every entry, so a list with a

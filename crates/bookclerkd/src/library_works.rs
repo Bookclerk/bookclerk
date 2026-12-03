@@ -675,12 +675,37 @@ pub(crate) struct StoreGenresJson {
     labels: Vec<String>,
 }
 
-/// The signed-in caller's user (`users.id`); `None` for an operator token
-/// or a session with no user.
-pub(crate) async fn caller_user_id(state: &AppState, headers: &HeaderMap) -> Option<i64> {
-    crate::auth::caller_portal_identity(state, headers)
-        .await
-        .and_then(|identity| identity.user_id)
+/// The signed-in caller's user (`users.id`); `None` for the operator or a
+/// session with no user.
+///
+/// An operator impersonating someone is that person. A caller the library
+/// cannot identify is refused rather than read as the operator, like
+/// [`caller_scope`] does.
+///
+/// # Errors
+///
+/// A 401 when the session ended since it was admitted, and a 500 when the
+/// caller could not be read.
+pub(crate) async fn caller_user_id(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<i64>, WorksError> {
+    let library = state.library_snapshot().await;
+    match crate::auth::caller_subject(state, &library, headers).await {
+        crate::auth::CallerSubject::Operator => Ok(None),
+        crate::auth::CallerSubject::Person(user_id) => Ok(user_id),
+        crate::auth::CallerSubject::SignedOut => Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorMessage::new("sign in again")),
+        )),
+        crate::auth::CallerSubject::Unavailable => {
+            tracing::error!("the caller's user could not be identified");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the library could not be read")),
+            ))
+        }
+    }
 }
 
 /// The patron scope filter of the caller: `None` for the operator, an
@@ -1163,7 +1188,7 @@ pub(crate) async fn list_works(
     let cursor = query.cursor.as_deref().filter(|c| !c.is_empty());
     let user_id = match query.facet {
         Some(WorkFacetParam::Tag | WorkFacetParam::Progress) => {
-            caller_user_id(&state, &headers).await
+            caller_user_id(&state, &headers).await?
         }
         _ => None,
     };
@@ -1388,7 +1413,7 @@ pub(crate) async fn get_work(
         "GET /api/library/works/{id}",
     )
     .await?;
-    let user_id = caller_user_id(&state, &headers).await;
+    let user_id = caller_user_id(&state, &headers).await?;
     let user_state = match user_id {
         Some(user_id) => library
             .user_title_state(user_id, &detail.id)
@@ -1552,7 +1577,7 @@ pub(crate) async fn put_work_state(
         rating_story: rating_edit("rating_story", body.rating_story)?,
         tags: tags_edit(body.tags)?,
     };
-    let Some(user_id) = caller_user_id(&state, &headers).await else {
+    let Some(user_id) = caller_user_id(&state, &headers).await? else {
         return Err((
             StatusCode::FORBIDDEN,
             Json(ErrorMessage::new("this session has no library user")),
@@ -1716,7 +1741,7 @@ pub(crate) async fn list_facet_values(
         .clamp(1, MAX_FACET_LIMIT);
     let of = match facet.indexed() {
         Some(indexed) => FacetValuesOf::Facet(indexed),
-        None if facet == WorkFacetParam::Tag => match caller_user_id(&state, &headers).await {
+        None if facet == WorkFacetParam::Tag => match caller_user_id(&state, &headers).await? {
             Some(user_id) => FacetValuesOf::Tags(user_id),
             None => {
                 return Ok(Json(FacetValuesJson {

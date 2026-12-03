@@ -66,7 +66,7 @@ pub(crate) async fn create_branch_request(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<BranchRequestBody>,
-) -> Result<Json<BranchRequestQueued>, (StatusCode, String)> {
+) -> Result<Json<BranchRequestQueued>, crate::auth::TextRefusal> {
     // The same parse the fuzz target drives (`parse_branch_request`).
     let ask = body
         .validate()
@@ -79,6 +79,13 @@ pub(crate) async fn create_branch_request(
     )
     .await
     .map_err(|(status, Json(body))| (status, body.error))?;
+    // Who to audit the request as, resolved before anything is queued: a
+    // caller the library cannot identify is refused, never recorded as the
+    // operator.
+    let actor = match crate::auth::caller_portal_identity(&state, &headers).await? {
+        Some(identity) => format!("portal:{}", identity.id),
+        None => "operator".to_string(),
+    };
     let work_id = ask.work_id.as_str();
     let node_id = ask.node_id.as_deref();
     let library = state.library_snapshot().await;
@@ -108,16 +115,13 @@ pub(crate) async fn create_branch_request(
         AdmitJob::QueueFull => {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
-                "the job queue is full".into(),
-            ))
+                String::from("the job queue is full"),
+            )
+                .into())
         }
     };
     if !already_queued {
         notify_requests_queued(&library, &plan.node_id).await;
-        let actor = match crate::auth::caller_portal_identity(&state, &headers).await {
-            Some(identity) => format!("portal:{}", identity.id),
-            None => "operator".to_string(),
-        };
         let detail = json!({
             "job_id": job_id,
             "node_id": plan.node_id,
