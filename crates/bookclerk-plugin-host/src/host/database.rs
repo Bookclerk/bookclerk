@@ -4337,6 +4337,199 @@ mode = "deny"
         assert_eq!(n, DbValue::Int64(1), "{n:?}");
     }
 
+    /// Backup capture and restore run on the real sqlite guest through its
+    /// read view and staged unit: a row written after capture is gone after
+    /// restore, the captured row is back, and misused handles are refused.
+    #[tokio::test]
+    async fn library_backup_and_restore_run_through_sqlite_unit_handles() {
+        use crate::host::rpc_proxy_like::{
+            approve_guest, guest_config, missing_guest, stage_first_party_guest,
+        };
+        use bookclerk_plugin_abi::PluginErrorCode;
+        use sea_orm::ConnectionTrait;
+
+        let _live = crate::authority::test_live_lock();
+        let Some(staged) = stage_first_party_guest("sqlite") else {
+            missing_guest("bookclerk-plugin-database-sqlite");
+            return;
+        };
+        let config = guest_config(&staged, "sqlite", None);
+        approve_guest(&config, &staged.plugin);
+        let ext = ExternalDatabase::spawn(&staged.plugin, &config)
+            .await
+            .unwrap_or_else(|err| panic!("spawn sqlite: {err}"));
+        let (db, caps) = ext
+            .connect(&config)
+            .await
+            .unwrap_or_else(|err| panic!("connect: {err}"));
+        assert!(caps.supports_consistent_backup_read() && caps.supports_atomic_unit_restore());
+
+        let put = |key: &'static str| {
+            bookclerk_db_exec::canonical_statement(
+                "INSERT INTO plugin_kv (plugin_key, namespace, key, value, metadata, expires_at, \
+                 updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    sea_orm::Value::from("pk-test"),
+                    sea_orm::Value::from("ns"),
+                    sea_orm::Value::from(key),
+                    sea_orm::Value::from("dg=="),
+                    sea_orm::Value::from(""),
+                    sea_orm::Value::from(""),
+                    sea_orm::Value::from("2026-12-02T00:00:00Z"),
+                ],
+            )
+        };
+        let keys = |db: DatabaseConnection| async move {
+            let rows = db
+                .query_all_raw(bookclerk_db_exec::canonical_statement(
+                    "SELECT key FROM plugin_kv WHERE plugin_key = ? ORDER BY key",
+                    vec![sea_orm::Value::from("pk-test")],
+                ))
+                .await
+                .unwrap_or_else(|err| panic!("read kv: {err}"));
+            rows.iter()
+                .map(|row| row.try_get::<String>("", "key").expect("key"))
+                .collect::<Vec<_>>()
+        };
+        db.execute_raw(put("kept")).await.expect("seed kept");
+
+        let files_dir = config.paths().files_dir.clone();
+        let handles = ext.library_unit_handles(caps.clone());
+        let state = bookclerk_library::current_schema_state(&db)
+            .await
+            .expect("schema state");
+        let req = bookclerk_library::BackupRequest {
+            files_dir: files_dir.clone(),
+            schema_state: state,
+            reason: bookclerk_library::BackupReason::Manual,
+            to_version: 0,
+            include_plugin_databases: false,
+            consistent_backup_read: true,
+            backend_at_capture: backup_adapter_id("sqlite"),
+            max_result_rows: caps.max_result_rows,
+            max_result_bytes: caps.max_result_bytes,
+            max_atomic_result_bytes: caps.max_atomic_result_bytes,
+            plugin_units: Vec::new(),
+            adapter: Some(ext.library_backup_ops()),
+            handles: Some(handles.clone()),
+            in_process: false,
+        };
+        let outcome = bookclerk_library::backup_library(&db, &req)
+            .await
+            .unwrap_or_else(|err| panic!("capture through a read view: {err}"))
+            .expect("initialized library");
+
+        db.execute_raw(put("later"))
+            .await
+            .expect("write after capture");
+        assert_eq!(keys(db.clone()).await, ["kept", "later"]);
+
+        let opts = bookclerk_library::CanonicalRestoreOpts {
+            adapter: Some(ext.library_backup_ops()),
+            handles: Some(handles.clone()),
+            ..bookclerk_library::CanonicalRestoreOpts::from_caps(&caps).expect("restore opts")
+        };
+        bookclerk_library::restore_backup(&db, &files_dir, &outcome.manifest.id, &opts)
+            .await
+            .unwrap_or_else(|err| panic!("restore through a staged unit: {err}"));
+        assert_eq!(
+            keys(db.clone()).await,
+            ["kept"],
+            "the staged unit replaced the live one"
+        );
+
+        // Misuse of the handle protocol is refused by the guest.
+        let view = ext
+            .session
+            .db_open_read_view(None)
+            .await
+            .expect("open read view");
+        assert!(!view.replaces_in_place);
+        let write = AdapterExecuteRequest::new(
+            ExecuteRequest {
+                operation_id: "on-view".into(),
+                request_hash: String::new(),
+                statements: vec![TypedDbStatement {
+                    sql: "DELETE FROM plugin_kv".into(),
+                    parameters: vec![],
+                    kind: DbPlanStatementKind::Execute,
+                    max_rows: 0,
+                    result_selection: DbResultSelection::Rows,
+                }],
+                deadline_unix_ms: 0,
+            },
+            bookclerk_plugin_abi::GuestReceiptPersist::default(),
+        );
+        let refused = |err: PluginError| crate::rpc_session::host_err_to_abi(err).code;
+        ext.session
+            .db_execute_on_handle(None, &view.id, write)
+            .await
+            .expect_err("a read view takes SELECT only");
+        for err in [
+            ext.session
+                .db_import_handle_identity(None, &view.id, Vec::new())
+                .await
+                .expect_err("no identity import into a read view"),
+            ext.session
+                .db_assert_handle_constraints(None, &view.id)
+                .await
+                .expect_err("no constraint check on a read view"),
+        ] {
+            assert_eq!(refused(err), PluginErrorCode::InvalidParams);
+        }
+        assert_eq!(
+            refused(
+                ext.session
+                    .db_commit_staged_unit(None, &view.id)
+                    .await
+                    .expect_err("a read view cannot be committed")
+            ),
+            PluginErrorCode::InvalidParams
+        );
+        ext.session
+            .db_export_handle_identity(None, &view.id)
+            .await
+            .expect("identity through the view");
+        ext.session
+            .db_close_handle(None, &view.id)
+            .await
+            .expect("close view");
+        ext.session
+            .db_close_handle(None, &view.id)
+            .await
+            .expect("closing twice is success");
+        assert_eq!(
+            refused(
+                ext.session
+                    .db_export_handle_identity(None, &view.id)
+                    .await
+                    .expect_err("closed handle")
+            ),
+            PluginErrorCode::NotFound
+        );
+
+        // A discarded staged unit leaves the live unit as it was.
+        let staged_unit = bookclerk_library::AdapterUnitHandles::open_staged_unit(handles.as_ref())
+            .await
+            .expect("open staged unit");
+        assert!(staged_unit.replaces_in_place);
+        staged_unit
+            .conn
+            .execute_raw(bookclerk_db_exec::canonical_statement(
+                "CREATE TABLE scratch (id INTEGER PRIMARY KEY)",
+                Vec::<sea_orm::Value>::new(),
+            ))
+            .await
+            .expect("ddl on the staged unit");
+        staged_unit
+            .ops
+            .assert_restore_constraints()
+            .await
+            .expect("constraints hold");
+        staged_unit.control.close().await.expect("discard");
+        assert_eq!(keys(db.clone()).await, ["kept"]);
+    }
+
     /// A named plugin database binding on the real sqlite guest answers
     /// reads through the streamed path: the SeaORM proxy opened on the
     /// binding reads as frames, and the binding's `GuestDatabase` answers

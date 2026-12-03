@@ -547,6 +547,32 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             await adapter.bookclerkInvoke({}, "session", session_id, "capabilities")
         self.assertEqual(ctx.exception.code, "invalid_params")
 
+    async def test_unit_handle_methods_default_to_unsupported(self) -> None:
+        """Backup handle methods refuse by default; closing a handle succeeds."""
+
+        class DatabaseAdapter(DatabaseAdapterEntrypoint):
+            async def openSession(self):
+                return AdapterDatabaseSession()
+
+        adapter = DatabaseAdapter()
+        session_id = await adapter.bookclerkInvoke({}, "openSession")
+        calls = {
+            "openReadView": (),
+            "openStagedUnit": (),
+            "executeOnHandle": ("h", {}),
+            "exportHandleIdentity": ("h",),
+            "importHandleIdentity": ("h", []),
+            "assertHandleConstraints": ("h",),
+            "commitStagedUnit": ("h",),
+        }
+        for method, args in calls.items():
+            with self.assertRaises(PluginError) as ctx:
+                await adapter.bookclerkInvoke({}, "session", session_id, method, *args)
+            self.assertEqual(ctx.exception.code, "unsupported", method)
+        self.assertIsNone(
+            await adapter.bookclerkInvoke({}, "session", session_id, "closeHandle", "h")
+        )
+
     async def test_metadata_defaults(self) -> None:
         metadata = MetadataEntrypoint()
         self.assertEqual(await metadata.health(), {"ok": True, "detail": ""})

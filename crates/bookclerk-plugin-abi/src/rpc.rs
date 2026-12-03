@@ -7695,6 +7695,252 @@ mod tests {
         }
     }
 
+    /// Adapter whose session serves the unit-handle methods.
+    struct HandleAdapterPlugin;
+
+    #[async_trait::async_trait(?Send)]
+    impl PluginWorker for HandleAdapterPlugin {
+        async fn describe(&self) -> Result<PluginDescribe> {
+            StreamingAdapterPlugin.describe().await
+        }
+
+        async fn open(&self, _invocation: Invocation, _bindings: Bindings) -> Result<Entrypoints> {
+            Ok(Entrypoints {
+                database_adapter: Some(Box::new(HandleAdapter)),
+                ..Entrypoints::default()
+            })
+        }
+    }
+
+    struct HandleAdapter;
+
+    #[async_trait::async_trait(?Send)]
+    impl crate::Database for HandleAdapter {
+        async fn open_session(&self) -> Result<Box<dyn crate::AdapterDatabaseSession>> {
+            Ok(Box::new(HandleSession))
+        }
+    }
+
+    /// Answers every handle call for the id `h`; any other id is unknown.
+    struct HandleSession;
+
+    impl HandleSession {
+        fn known(handle: &str) -> Result<()> {
+            if handle == "h" {
+                Ok(())
+            } else {
+                Err(PluginError::not_found(format!("unknown handle `{handle}`")))
+            }
+        }
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl crate::AdapterDatabaseSession for HandleSession {
+        async fn capabilities(&self) -> Result<crate::DbCapabilities> {
+            Ok(crate::DbCapabilities::advertised_sqlite())
+        }
+
+        async fn execute(
+            &self,
+            _request: crate::host_envelope::AdapterExecuteRequest,
+        ) -> Result<crate::ExecuteReply> {
+            Err(PluginError::unsupported("execute"))
+        }
+
+        async fn open_read_view(&self) -> Result<crate::DbUnitHandle> {
+            Ok(crate::DbUnitHandle {
+                id: "h".into(),
+                replaces_in_place: false,
+            })
+        }
+
+        async fn open_staged_unit(&self) -> Result<crate::DbUnitHandle> {
+            Ok(crate::DbUnitHandle {
+                id: "h".into(),
+                replaces_in_place: true,
+            })
+        }
+
+        async fn execute_on_handle(
+            &self,
+            handle: &str,
+            request: crate::host_envelope::AdapterExecuteRequest,
+        ) -> Result<crate::ExecuteReply> {
+            Self::known(handle)?;
+            Ok(crate::ExecuteReply {
+                operation_id: request.request.operation_id,
+                statements: Vec::new(),
+                timing: crate::DbTiming::default(),
+            })
+        }
+
+        async fn export_handle_identity(
+            &self,
+            handle: &str,
+        ) -> Result<Vec<crate::DbIdentityHighWater>> {
+            Self::known(handle)?;
+            Ok(vec![crate::DbIdentityHighWater {
+                table: "t".into(),
+                last: 7,
+            }])
+        }
+
+        async fn import_handle_identity(
+            &self,
+            handle: &str,
+            rows: &[crate::DbIdentityHighWater],
+        ) -> Result<()> {
+            Self::known(handle)?;
+            if rows.len() == 1 && rows[0].last == 7 {
+                Ok(())
+            } else {
+                Err(PluginError::invalid_params("unexpected identity rows"))
+            }
+        }
+
+        async fn assert_handle_constraints(&self, handle: &str) -> Result<()> {
+            Self::known(handle)?;
+            Err(PluginError::conflict("child has a dangling parent"))
+        }
+
+        async fn commit_staged_unit(&self, handle: &str) -> Result<crate::StagedUnitCommit> {
+            Self::known(handle)?;
+            Ok(crate::StagedUnitCommit {
+                unit_ref: "unit-2".into(),
+            })
+        }
+
+        async fn close_handle(&self, handle: &str) -> Result<()> {
+            Self::known(handle)
+        }
+    }
+
+    /// Every unit-handle method crosses the vat with its arguments and its
+    /// reply or error; an adapter that keeps the defaults answers
+    /// `unsupported` (and `closeHandle` succeeds); an adapter built before
+    /// the methods existed answers `unsupported` naming the method.
+    #[tokio::test(flavor = "current_thread")]
+    async fn unit_handle_methods_round_trip_over_the_vat() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let session = open_adapter_session(Arc::new(HandleAdapterPlugin)).await;
+                let view = session.open_read_view().await.expect("read view");
+                assert_eq!((view.id.as_str(), view.replaces_in_place), ("h", false));
+                let staged = session.open_staged_unit().await.expect("staged unit");
+                assert!(staged.replaces_in_place);
+                let reply = session
+                    .execute_on_handle("h", adapter_streamed_request("on-handle"))
+                    .await
+                    .expect("execute on handle");
+                assert_eq!(reply.operation_id, "on-handle");
+                let rows = session.export_handle_identity("h").await.expect("identity");
+                assert_eq!(rows.len(), 1);
+                session
+                    .import_handle_identity("h", &rows)
+                    .await
+                    .expect("identity import");
+                let err = session
+                    .assert_handle_constraints("h")
+                    .await
+                    .expect_err("violated constraint");
+                assert_eq!(err.code, PluginErrorCode::Conflict);
+                let commit = session.commit_staged_unit("h").await.expect("commit");
+                assert_eq!(commit.unit_ref, "unit-2");
+                session.close_handle("h").await.expect("close");
+                for err in [
+                    session.close_handle("x").await.expect_err("unknown"),
+                    session
+                        .export_handle_identity("x")
+                        .await
+                        .expect_err("unknown"),
+                    session.commit_staged_unit("x").await.expect_err("unknown"),
+                ] {
+                    assert_eq!(err.code, PluginErrorCode::NotFound);
+                }
+
+                let defaults = open_adapter_session(Arc::new(InlineOnlyAdapterPlugin)).await;
+                assert_eq!(
+                    defaults.open_read_view().await.expect_err("default").code,
+                    PluginErrorCode::Unsupported
+                );
+                assert_eq!(
+                    defaults.open_staged_unit().await.expect_err("default").code,
+                    PluginErrorCode::Unsupported
+                );
+                assert_eq!(
+                    defaults
+                        .execute_on_handle("h", adapter_streamed_request("x"))
+                        .await
+                        .expect_err("default")
+                        .code,
+                    PluginErrorCode::Unsupported
+                );
+                assert_eq!(
+                    defaults
+                        .export_handle_identity("h")
+                        .await
+                        .expect_err("default")
+                        .code,
+                    PluginErrorCode::Unsupported
+                );
+                assert_eq!(
+                    defaults
+                        .import_handle_identity("h", &[])
+                        .await
+                        .expect_err("default")
+                        .code,
+                    PluginErrorCode::Unsupported
+                );
+                assert_eq!(
+                    defaults
+                        .assert_handle_constraints("h")
+                        .await
+                        .expect_err("default")
+                        .code,
+                    PluginErrorCode::Unsupported
+                );
+                assert_eq!(
+                    defaults
+                        .commit_staged_unit("h")
+                        .await
+                        .expect_err("default")
+                        .code,
+                    PluginErrorCode::Unsupported
+                );
+                defaults.close_handle("h").await.expect("default close");
+
+                let bare = AdapterDatabaseSessionClient {
+                    client: capnp_rpc::new_client(BareAdapterSession),
+                };
+                let err = bare.open_read_view().await.expect_err("unimplemented");
+                assert_eq!(err.code, PluginErrorCode::Unsupported);
+                assert!(err.message.contains("openReadView"), "{err}");
+                for err in [
+                    bare.open_staged_unit().await.expect_err("unimplemented"),
+                    bare.execute_on_handle("h", adapter_streamed_request("x"))
+                        .await
+                        .expect_err("unimplemented"),
+                    bare.export_handle_identity("h")
+                        .await
+                        .expect_err("unimplemented"),
+                    bare.import_handle_identity("h", &[])
+                        .await
+                        .expect_err("unimplemented"),
+                    bare.assert_handle_constraints("h")
+                        .await
+                        .expect_err("unimplemented"),
+                    bare.commit_staged_unit("h")
+                        .await
+                        .expect_err("unimplemented"),
+                    bare.close_handle("h").await.expect_err("unimplemented"),
+                ] {
+                    assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+                }
+            })
+            .await;
+    }
+
     /// Opens `plugin` over an in-memory vat and returns its adapter session.
     async fn open_adapter_session(
         plugin: Arc<dyn PluginWorker>,

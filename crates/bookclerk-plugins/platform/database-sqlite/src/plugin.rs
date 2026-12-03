@@ -504,6 +504,104 @@ mod tests {
         assert_eq!(reply.statements[0].rows[0].values[0], DbValue::Int64(7));
     }
 
+    /// A binding session opens a read view and a staged unit, and committing
+    /// the staged unit replaces the live file's contents.
+    #[tokio::test]
+    async fn binding_session_reads_through_a_view_and_swaps_in_a_staged_unit() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        use sea_orm::ConnectionTrait;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("binding.db");
+        let conn = crate::sqlite::open(&path).await.expect("open binding");
+        conn.execute_unprepared("CREATE TABLE old_only (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("seed");
+        let database = SqliteDatabase {
+            dedicated: Some(conn.clone()),
+            unit_path: Some(path.clone()),
+        };
+        let session = database.open_session().await.expect("session");
+
+        let view = session.open_read_view().await.expect("read view");
+        assert!(!view.replaces_in_place);
+        let reply = session
+            .execute_on_handle(&view.id, stamped_select("on-view", "SELECT 7 AS n"))
+            .await
+            .expect("select through the view");
+        assert_eq!(reply.statements[0].rows[0].values[0], DbValue::Int64(7));
+        session
+            .export_handle_identity(&view.id)
+            .await
+            .expect("identity through the view");
+        assert_eq!(
+            session
+                .assert_handle_constraints(&view.id)
+                .await
+                .expect_err("views are not checked")
+                .code,
+            PluginErrorCode::InvalidParams
+        );
+        session.close_handle(&view.id).await.expect("close view");
+        assert_eq!(
+            session
+                .commit_staged_unit(&view.id)
+                .await
+                .expect_err("closed")
+                .code,
+            PluginErrorCode::NotFound
+        );
+
+        let discarded = session.open_staged_unit().await.expect("staged unit");
+        session.close_handle(&discarded.id).await.expect("discard");
+
+        let staged = session.open_staged_unit().await.expect("staged unit");
+        assert!(staged.replaces_in_place);
+        session
+            .execute_on_handle(&staged.id, stamped_select("on-staged", "SELECT 1 AS n"))
+            .await
+            .expect("batch on the staged unit");
+        session
+            .import_handle_identity(&staged.id, &[])
+            .await
+            .expect("identity import");
+        session
+            .assert_handle_constraints(&staged.id)
+            .await
+            .expect("constraints hold");
+        session
+            .commit_staged_unit(&staged.id)
+            .await
+            .expect("swap in");
+        let tables = conn
+            .query_all_raw(sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Sqlite,
+                "SELECT name FROM sqlite_master WHERE name = 'old_only'",
+            ))
+            .await
+            .expect("schema");
+        assert!(
+            tables.is_empty(),
+            "the empty staged unit replaced the live file"
+        );
+
+        let memory = SqliteDatabase {
+            dedicated: Some(crate::sqlite::open_memory().await.expect("memory db")),
+            unit_path: None,
+        };
+        assert_eq!(
+            memory
+                .open_session()
+                .await
+                .expect("session")
+                .open_staged_unit()
+                .await
+                .expect_err("no file to restore into")
+                .code,
+            PluginErrorCode::Unsupported
+        );
+    }
+
     /// The shared library session streams through the process-wide
     /// connection, as the platform guest does for the host library.
     #[tokio::test]
