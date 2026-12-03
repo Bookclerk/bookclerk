@@ -2171,7 +2171,7 @@ pub enum EnqueueOutcome {
         id: String,
     },
     /// An equivalent pending/running job already exists (for a key
-    /// admitted once, [`dedup_admits_once`], a job in any state).
+    /// admitted once, such as a delivery's send job, a job in any state).
     Duplicate {
         /// Existing job id that satisfies the dedup key.
         existing_id: String,
