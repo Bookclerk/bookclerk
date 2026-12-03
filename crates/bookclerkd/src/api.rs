@@ -6961,6 +6961,11 @@ async fn discover_recommendations(
     .map_err(|(status, Json(body))| ErrorResponse::from((status, body.error)))?
     {
         feed.retain_in_scope(&scope);
+        // A heading named from works the scope now hides goes too, though
+        // the scope itself did not change.
+        bookclerk_discover::drop_hidden_seed_shelves(&library, &mut feed, &scope)
+            .await
+            .map_err(internal_err)?;
     }
     let files = crate::profile::files_dir(&state).await;
     for shelf in &mut feed.shelves {

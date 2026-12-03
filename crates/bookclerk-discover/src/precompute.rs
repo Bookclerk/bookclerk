@@ -29,9 +29,9 @@ use std::time::Duration;
 
 use crate::listening::ListeningSignal;
 use bookclerk_library::{
-    CandidateRef, DiscoverSubject, LibraryStore, ListingOffer, OfferAudience, RequestStatus,
-    SeedScope, StoreCallHit, TasteBase, TasteInputDigest, TasteInputFence, TastePublication,
-    TastePublished, TasteRevision, TasteTitle,
+    CandidateRef, CandidateStore, DiscoverSubject, LibraryStore, ListingOffer, OfferAudience,
+    RequestStatus, SeedScope, StoreCallHit, TasteBase, TasteInputDigest, TasteInputFence,
+    TastePublication, TastePublished, TasteRevision, TasteTitle,
 };
 use bookclerk_source::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, ContentSource,
@@ -367,6 +367,9 @@ pub struct SubjectTaste {
     pub wishlist: Vec<SeedTitle>,
     /// Display titles of `wishlist`, newest first.
     pub wish_titles: Vec<String>,
+    /// The work of each of `wish_titles`, in the same order; empty for a
+    /// wish that names no work.
+    pub wish_title_works: Vec<String>,
     /// The works of every open wish that shapes the taste, each once: the
     /// subject's own, or everyone's for the household's taste. They are
     /// seed works beside `books` and count at
@@ -415,6 +418,7 @@ impl SubjectTaste {
             listening: Vec::new(),
             wishlist: Vec::new(),
             wish_titles: Vec::new(),
+            wish_title_works: Vec::new(),
             wish_work_ids: Vec::new(),
             linked_sources: HashSet::new(),
             owned,
@@ -436,6 +440,7 @@ impl SubjectTaste {
             listening,
             wishlist: Vec::new(),
             wish_titles: Vec::new(),
+            wish_title_works: Vec::new(),
             wish_work_ids,
             linked_sources,
             owned,
@@ -857,6 +862,7 @@ pub async fn load_subject_taste(
         .take(WISHLIST_SEED_LIMIT)
         .collect();
     let wish_titles: Vec<String> = wishes.iter().map(|r| r.title.clone()).collect();
+    let wish_title_works: Vec<String> = wishes.iter().map(|r| r.work_id.clone()).collect();
     let wishlist: Vec<SeedTitle> = wishes
         .into_iter()
         .map(|r| SeedTitle::from_wish(&r.title, r.authors, r.asin, r.isbn))
@@ -921,6 +927,7 @@ pub async fn load_subject_taste(
         listening,
         wishlist,
         wish_titles,
+        wish_title_works,
         wish_work_ids,
         linked_sources,
         owned,
@@ -1014,14 +1021,11 @@ pub async fn fetch_allocated_subject_candidates(
     let base = total / stores.len();
     let extra = total % stores.len();
 
-    let mut tasks: JoinSet<(String, StoreFetch, usize)> = JoinSet::new();
+    let mut tasks: JoinSet<(String, String, StoreFetch, usize)> = JoinSet::new();
     for (index, source) in stores.into_iter().enumerate() {
         // Split the total budget so the stores together never exceed it; a
         // store whose share is zero is not asked and keeps its stored rows.
-        let store_id = source
-            .plugin_instance_id()
-            .unwrap_or_else(|| source.plugin_key())
-            .to_string();
+        let store_id = store_key(source.as_ref()).to_string();
         let per_store = plan.map_or(base + usize::from(index < extra), |(_, plan)| {
             plan.get(&store_id).copied().unwrap_or(0)
         });
@@ -1068,11 +1072,11 @@ pub async fn fetch_allocated_subject_candidates(
             } else {
                 0
             };
-            (id, fetched, priced)
+            (id, store_id, fetched, priced)
         });
     }
     while let Some(joined) = tasks.join_next().await {
-        let Ok((store, fetched, priced)) = joined else {
+        let Ok((store, store_id, fetched, priced)) = joined else {
             tracing::warn!("a discover store fetch task stopped before it finished");
             continue;
         };
@@ -1107,7 +1111,7 @@ pub async fn fetch_allocated_subject_candidates(
                 .list_discover_candidates(subject)
                 .await?
                 .into_iter()
-                .filter(|c| c.source == store && seen.insert(c.listing.id.clone()))
+                .filter(|c| c.store_key == store_id && seen.insert(c.listing.id.clone()))
                 .map(|c| CandidateRef {
                     listing_id: c.listing.id,
                     origin: c.origin,
@@ -1117,8 +1121,12 @@ pub async fn fetch_allocated_subject_candidates(
                 });
             rows.extend(kept);
         }
+        let key = CandidateStore {
+            key: &store_id,
+            source: &store,
+        };
         library
-            .replace_discover_candidates(subject, &store, taste.scope, &rows)
+            .replace_discover_candidates(subject, key, taste.scope, &rows)
             .await?;
         report.stores_saved += 1;
         report.candidates += rows.len();
@@ -1357,6 +1365,9 @@ async fn fetch_one_store(
         exclude_series_sets,
     } = *plan;
     let id = source.id().to_string();
+    // Answers are cached per instance: two instances of one storefront can
+    // use other accounts or marketplaces.
+    let key = store_key(source);
     let store = StoreRef {
         allowance,
         id: &id,
@@ -1375,10 +1386,10 @@ async fn fetch_one_store(
             complete,
         };
     }
-    let deal_key = call_key(&id, "deals", &[]);
+    let deal_key = call_key(key, "deals", &[]);
     let seed_key = |s: &bookclerk_source::ExpandSeed| {
         call_key(
-            &id,
+            key,
             "expand",
             &[
                 &s.source,
@@ -1394,7 +1405,7 @@ async fn fetch_one_store(
             ],
         )
     };
-    let starter_key = |genre: &str| call_key(&id, "starter", &[genre, region]);
+    let starter_key = |genre: &str| call_key(key, "starter", &[genre, region]);
     // Every call this fetch may make, in the order they are made: their
     // cached answers are read together up front instead of one by one.
     // Cached answers cost no store call, so every key is read, not only
@@ -1792,7 +1803,20 @@ fn candidates_from(
     Some(out)
 }
 
-/// SHA-256 hex over the store, call kind and query parts (NUL-separated).
+/// The key a storefront's candidates and cached answers are kept under:
+/// its plugin instance id, or its plugin id when it runs no instance.
+///
+/// Two instances of one storefront plugin can use other accounts or
+/// marketplaces, so they never share rows or answers.
+#[must_use]
+pub fn store_key(source: &dyn ContentSource) -> &str {
+    source
+        .plugin_instance_id()
+        .unwrap_or_else(|| source.plugin_key())
+}
+
+/// SHA-256 hex over the store key ([`store_key`]), call kind and query
+/// parts (NUL-separated).
 fn call_key(store: &str, kind: &str, parts: &[&str]) -> String {
     let mut h = Sha256::new();
     h.update(store.as_bytes());
@@ -2581,6 +2605,60 @@ pub async fn stored_subject_feed(
     Ok(Some(stored))
 }
 
+/// Drops each shelf of `feed` whose heading is named only from works
+/// `scope` now hides.
+///
+/// A stored feed is withheld when the scope itself changed
+/// ([`FeedStanding::Withheld`]), and its cards are checked against the
+/// scope on every read. A catalog change (a tag, genre or explicit flag on
+/// a work) can still put the works a heading is named from outside a
+/// scope that did not change: "Because you wishlisted {Title}" or "More
+/// from {Author}" would then name what the patron may not see until the
+/// next ranking. Each shelf records those works
+/// ([`crate::shelves::DiscoverShelf::seeds`]), and a shelf goes when the
+/// library holds every one of them and the scope hides them all. A work
+/// the library does not hold (a wish for a book nobody has) has no row
+/// for the scope to judge and keeps its shelf, as it keeps its place in
+/// the taste.
+///
+/// # Arguments
+///
+/// * `library` - Library store.
+/// * `feed` - The feed read for a scoped patron.
+/// * `scope` - What the patron may see.
+///
+/// # Errors
+///
+/// Returns the library read error; the caller then shows no feed.
+pub async fn drop_hidden_seed_shelves(
+    library: &LibraryStore,
+    feed: &mut DiscoverFeed,
+    scope: &bookclerk_library::WorkScope,
+) -> Result<()> {
+    let ids: Vec<String> = feed
+        .shelves
+        .iter()
+        .flat_map(|shelf| shelf.seeds.iter().cloned())
+        .collect::<std::collections::BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let hidden: Vec<String> = library
+        .works_hidden_by(scope, ids)
+        .await?
+        .into_iter()
+        .collect();
+    if hidden.is_empty() {
+        return Ok(());
+    }
+    let gone = library.held_works(&hidden).await?;
+    feed.shelves
+        .retain(|shelf| shelf.seeds.is_empty() || !shelf.seeds.iter().all(|w| gone.contains(w)));
+    Ok(())
+}
+
 /// Reads one subject's stored feed without joining its catalog metadata,
 /// for callers that need only whether it exists and when it was ranked.
 ///
@@ -2734,6 +2812,8 @@ mod tests {
     struct FakeStore {
         /// Store id.
         id: &'static str,
+        /// Plugin instance id, for a store that runs as an instance.
+        instance: Option<&'static str>,
         /// Product ids `list_deals` returns; `None` makes every call fail.
         deals: Option<Vec<&'static str>>,
         /// Calls made to the store (cached answers do not count).
@@ -2746,6 +2826,10 @@ mod tests {
     impl ContentSource for FakeStore {
         fn id(&self) -> &str {
             self.id
+        }
+
+        fn plugin_instance_id(&self) -> Option<&str> {
+            self.instance
         }
 
         fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
@@ -3945,6 +4029,7 @@ mod tests {
         let mut registry = SourceRegistry::new();
         registry.register(std::sync::Arc::new(FakeStore {
             id: "up",
+            instance: None,
             deals: Some(vec!["d1", "d2", "d3"]),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::default(),
@@ -5254,7 +5339,12 @@ mod tests {
             })
             .collect();
         library
-            .replace_discover_candidates(&subject, "shop", SeedScope::Household, &rows)
+            .replace_discover_candidates(
+                &subject,
+                CandidateStore::standalone("shop"),
+                SeedScope::Household,
+                &rows,
+            )
             .await
             .unwrap();
         rank_subject_feed(&library, &SourceRegistry::new(), &subject, &embedding)
@@ -5268,7 +5358,12 @@ mod tests {
             .unwrap();
         assert_eq!(after, calibrated);
         library
-            .replace_discover_candidates(&subject, "shop", SeedScope::Household, &rows[..3])
+            .replace_discover_candidates(
+                &subject,
+                CandidateStore::standalone("shop"),
+                SeedScope::Household,
+                &rows[..3],
+            )
             .await
             .unwrap();
         rank_subject_feed(&library, &SourceRegistry::new(), &subject, &reading)
@@ -5500,12 +5595,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tag_on_a_seed_work_drops_its_shelf_under_the_same_scope() {
+        use crate::recommend::Recommendation;
+        use crate::shelves::DiscoverShelf;
+        let (library, alice) = two_member_library().await;
+        let subject = DiscoverSubject::User(alice.user_id.unwrap());
+        let works: Vec<String> = library
+            .taste_titles()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|title| title.work_id)
+            .collect();
+        library.refresh_library_works(&works).await.unwrap();
+        let (seed, other) = (works[0].clone(), works[1].clone());
+        let shelf = |id: &str, seeds: Vec<String>| DiscoverShelf {
+            id: id.into(),
+            title: id.into(),
+            subtitle: None,
+            items: vec![Recommendation {
+                title: format!("{id} card"),
+                ..Recommendation::default()
+            }],
+            seeds,
+        };
+        let mut ranked = DiscoverFeed {
+            shelves: vec![
+                shelf("requests", Vec::new()),
+                shelf("author:ann-author", vec![seed.clone()]),
+                // Named from two works, one of which stays visible.
+                shelf("genre:fantasy", vec![seed.clone(), other.clone()]),
+                // Named from a wish for a book nobody holds.
+                shelf("wish:unheld", vec!["work-nobody-holds".into()]),
+            ],
+            ..DiscoverFeed::default()
+        };
+        let json = encode_stored_feed(
+            &mut ranked,
+            &CandidatePool::default(),
+            None,
+            STORED_FEED_MAX_BYTES,
+        )
+        .unwrap();
+        library
+            .put_discover_feed(&subject, &json, SeedScope::Own, None)
+            .await
+            .unwrap();
+        let scope = bookclerk_library::WorkScope {
+            exclude: vec![(
+                bookclerk_library::WorkFacet::Tag,
+                bookclerk_library::facet_key("hidden"),
+            )],
+            ..bookclerk_library::WorkScope::default()
+        };
+        let read = || async {
+            let mut feed = stored_subject_feed(&library, &subject, &[])
+                .await
+                .unwrap()
+                .unwrap()
+                .feed;
+            drop_hidden_seed_shelves(&library, &mut feed, &scope)
+                .await
+                .unwrap();
+            feed.shelves
+                .into_iter()
+                .map(|shelf| shelf.id)
+                .collect::<Vec<_>>()
+        };
+        let all = [
+            "requests",
+            "author:ann-author",
+            "genre:fantasy",
+            "wish:unheld",
+        ];
+        assert_eq!(read().await, all);
+        // The seed work is tagged; the scope does not change.
+        library
+            .set_work_tags(&seed, &["hidden".to_string()])
+            .await
+            .unwrap();
+        library.refresh_library_works(&works).await.unwrap();
+        assert_eq!(
+            read().await,
+            ["requests", "genre:fantasy", "wish:unheld"],
+            "only the heading named from the hidden work alone goes"
+        );
+        // Unscoped, the page reads the shelf as stored.
+        let unscoped = stored_subject_feed(&library, &subject, &[])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unscoped.feed.shelves.len(), all.len());
+    }
+
+    #[tokio::test]
     async fn a_ranking_reads_the_taste_the_fetch_stored() {
         let (library, alice) = two_member_library().await;
         let subject = DiscoverSubject::User(alice.user_id.unwrap());
         let mut registry = SourceRegistry::new();
         registry.register(std::sync::Arc::new(FakeStore {
             id: "up",
+            instance: None,
             deals: Some(vec!["d1", "d2"]),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::default(),
@@ -5636,6 +5826,7 @@ mod tests {
         let prices = std::sync::Arc::default();
         let store = FakeStore {
             id: "price-replay",
+            instance: None,
             calls: std::sync::Arc::default(),
             deals: Some(Vec::new()),
             price_calls: std::sync::Arc::clone(&prices),
@@ -5683,6 +5874,7 @@ mod tests {
         let price_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let store = FakeStore {
             id: "memo",
+            instance: None,
             deals: Some(Vec::new()),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::clone(&price_calls),
@@ -5715,6 +5907,7 @@ mod tests {
         let price_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let store = FakeStore {
             id: "limited",
+            instance: None,
             deals: Some(Vec::new()),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::clone(&price_calls),
@@ -5740,7 +5933,7 @@ mod tests {
         library
             .replace_discover_candidates(
                 &subject,
-                "down",
+                CandidateStore::standalone("down"),
                 SeedScope::Household,
                 &[CandidateRef {
                     listing_id: old[0].listing_id.clone(),
@@ -5757,12 +5950,14 @@ mod tests {
         let mut registry = SourceRegistry::new();
         registry.register(std::sync::Arc::new(FakeStore {
             id: "up",
+            instance: None,
             deals: Some(vec!["a", "b"]),
             calls: std::sync::Arc::clone(&up_calls),
             price_calls: std::sync::Arc::default(),
         }));
         registry.register(std::sync::Arc::new(FakeStore {
             id: "down",
+            instance: None,
             deals: None,
             calls: std::sync::Arc::clone(&down_calls),
             price_calls: std::sync::Arc::default(),
@@ -5804,7 +5999,7 @@ mod tests {
         library
             .replace_discover_candidates(
                 &subject,
-                "quiet",
+                CandidateStore::standalone("quiet"),
                 SeedScope::Household,
                 &[CandidateRef {
                     listing_id: old[0].listing_id.clone(),
@@ -5820,6 +6015,7 @@ mod tests {
         let mut registry = SourceRegistry::new();
         registry.register(std::sync::Arc::new(FakeStore {
             id: "quiet",
+            instance: None,
             deals: Some(Vec::new()),
             calls: std::sync::Arc::clone(&calls),
             price_calls: std::sync::Arc::default(),
@@ -5838,6 +6034,67 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
+    /// Two instances of one storefront plugin (other accounts or
+    /// marketplaces) keep their own candidate rows and their own cached
+    /// answers: neither fetch replaces the other's rows, and the second
+    /// instance asks the store instead of reading the first's answer.
+    #[tokio::test]
+    async fn two_instances_of_one_store_keep_their_own_rows_and_answers() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(1);
+        let fetch = |instance: &'static str, deal: &'static str| {
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut registry = SourceRegistry::new();
+            registry.register(std::sync::Arc::new(FakeStore {
+                id: "shop",
+                instance: Some(instance),
+                deals: Some(vec![deal]),
+                calls: std::sync::Arc::clone(&calls),
+                price_calls: std::sync::Arc::default(),
+            }));
+            (registry, calls)
+        };
+        let opts = RecommendOptions {
+            storefront_max_remote_calls: 1,
+            ..RecommendOptions::default()
+        };
+        let (us, us_calls) = fetch("i-shop-us", "us-deal");
+        let (uk, uk_calls) = fetch("i-shop-uk", "uk-deal");
+        fetch_subject_candidates(&library, &us, &subject, &opts)
+            .await
+            .unwrap();
+        fetch_subject_candidates(&library, &uk, &subject, &opts)
+            .await
+            .unwrap();
+        assert_eq!(us_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            uk_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the second instance asked instead of reading the first's answer"
+        );
+        let mut rows: Vec<(String, String, String)> = library
+            .list_discover_candidates(&subject)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.store_key, c.source, c.listing.product_id))
+            .collect();
+        rows.sort();
+        let row =
+            |key: &str, product: &str| (key.to_string(), String::from("shop"), product.to_string());
+        assert_eq!(
+            rows,
+            [row("i-shop-uk", "uk-deal"), row("i-shop-us", "us-deal")]
+        );
+        // A second fetch of the first instance reads its own cached answer.
+        fetch_subject_candidates(&library, &us, &subject, &opts)
+            .await
+            .unwrap();
+        assert_eq!(us_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     /// A cached answer costs no store call, so it does not use up the
     /// store's budget: with room for one seed call, a second fetch reads
     /// the first seed's answer from the cache and asks about the next seed,
@@ -5849,6 +6106,7 @@ mod tests {
         let mut registry = SourceRegistry::new();
         registry.register(std::sync::Arc::new(FakeStore {
             id: "one",
+            instance: None,
             deals: Some(vec!["d1"]),
             calls: std::sync::Arc::clone(&calls),
             price_calls: std::sync::Arc::default(),
@@ -5923,6 +6181,7 @@ mod tests {
         let mut registry = SourceRegistry::new();
         registry.register(std::sync::Arc::new(FakeStore {
             id: "one",
+            instance: None,
             deals: Some(vec!["d1"]),
             calls: std::sync::Arc::clone(&calls),
             price_calls: std::sync::Arc::default(),
@@ -5982,6 +6241,7 @@ mod tests {
                 let mut registry = SourceRegistry::new();
                 registry.register(std::sync::Arc::new(FakeStore {
                     id,
+                    instance: None,
                     deals: Some(vec!["d1", "d2", "d3"]),
                     calls: std::sync::Arc::clone(&calls),
                     price_calls: std::sync::Arc::clone(&prices),
@@ -6009,6 +6269,7 @@ mod tests {
         for id in ["one", "two", "three"] {
             registry.register(std::sync::Arc::new(FakeStore {
                 id,
+                instance: None,
                 deals: Some(vec!["d1"]),
                 calls: std::sync::Arc::clone(&calls),
                 price_calls: std::sync::Arc::default(),

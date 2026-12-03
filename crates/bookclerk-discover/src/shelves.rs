@@ -19,6 +19,14 @@ pub struct DiscoverShelf {
     pub subtitle: Option<String>,
     /// Ordered collection of child entries for this response.
     pub items: Vec<Recommendation>,
+    /// The library works the heading is named from (a wished work, the
+    /// works that made an author, narrator or genre liked), so a scoped
+    /// read can drop the shelf once every one of them is hidden. Empty
+    /// for a heading that names no work, or one also named by something
+    /// that is not a library work (a listen with no work). Stored beside
+    /// the feed and never sent to the page.
+    #[serde(skip)]
+    pub seeds: Vec<String>,
 }
 
 /// A shelf kind the operator can ignore (all offered by default).
@@ -84,6 +92,69 @@ pub struct ShelfTaste {
     /// Lowercase storefront ids the subject has an account with, compared
     /// at member price when a card is placed on a store shelf.
     pub linked_sources: HashSet<String>,
+    /// The library works behind each heading the taste can name, keyed by
+    /// `heading_key`: at most `HEADING_WORKS_CAP` per heading, the
+    /// heaviest first. A heading also named by something that is not a
+    /// library work has no entry, and is never dropped for its works.
+    #[serde(default)]
+    pub heading_works: HashMap<String, Vec<String>>,
+}
+
+/// Most works recorded behind one shelf heading. A heading drops only
+/// when all of its recorded works are hidden, so a cut list can only drop
+/// a heading too soon, never show one too long.
+pub const HEADING_WORKS_CAP: usize = 32;
+
+/// The [`ShelfTaste::heading_works`] key of a heading of `kind` (`author`,
+/// `narrator`, `genre` or `wish`) named `name`.
+#[must_use]
+pub fn heading_key(kind: &str, name: &str) -> String {
+    format!("{kind}:{}", name.to_lowercase())
+}
+
+/// The names of `names` (display name and weight) that can head a shelf
+/// when at most `shelves` of them do: the heaviest `shelves`, with every
+/// name as heavy as the last of those, since a tie may fall either way.
+fn heading_names(names: &HashMap<String, (String, f64)>, shelves: usize) -> Vec<&str> {
+    let mut sorted: Vec<&(String, f64)> = names.values().collect();
+    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let Some(last) = sorted.get(shelves.saturating_sub(1)).or(sorted.last()) else {
+        return Vec::new();
+    };
+    let floor = last.1;
+    sorted
+        .into_iter()
+        .enumerate()
+        .take_while(|(at, (_, weight))| *at < shelves || *weight >= floor)
+        .map(|(_, (name, _))| name.as_str())
+        .collect()
+}
+
+impl ShelfTaste {
+    /// Keeps [`Self::heading_works`] only for the headings a feed can
+    /// show: the authors, narrator, genres and wishes that would head a
+    /// shelf.
+    pub fn keep_shown_heading_works(&mut self) {
+        let mut shown: HashSet<String> = HashSet::new();
+        for name in heading_names(&self.authors, AUTHOR_SHELVES.max(BECAUSE_SHELVES)) {
+            shown.insert(heading_key("author", name));
+        }
+        for name in heading_names(&self.narrators, 1) {
+            shown.insert(heading_key("narrator", name));
+        }
+        for name in heading_names(&self.categories, GENRE_SHELVES) {
+            shown.insert(heading_key("genre", name));
+        }
+        for title in self.wish_titles.iter().take(WISH_SHELVES) {
+            shown.insert(heading_key("wish", title));
+        }
+        self.heading_works.retain(|key, _| shown.contains(key));
+    }
+
+    /// The works recorded behind the heading `key`; empty when none are.
+    fn works_behind(&self, key: &str) -> Vec<String> {
+        self.heading_works.get(key).cloned().unwrap_or_default()
+    }
 }
 
 /// Maximum items kept on one Discover shelf after score sort and de-dupe.
@@ -213,6 +284,8 @@ pub fn build_discover_feed(
     disabled_shelves: &[String],
 ) -> DiscoverFeed {
     let cap = per_shelf.clamp(4, SHELF_CAP);
+    // Shelf id -> the works its heading is named from.
+    let mut seeds: HashMap<String, Vec<String>> = HashMap::new();
     let mut builder = FeedBuilder {
         recs,
         cap,
@@ -261,6 +334,7 @@ pub fn build_discover_feed(
     // Titles the stores found from the subject's own wishes, newest wish first.
     for wish in taste.wish_titles.iter().take(WISH_SHELVES) {
         let id = format!("wish:{}", slugish(&wish.to_lowercase()));
+        seeds.insert(id.clone(), taste.works_behind(&heading_key("wish", wish)));
         builder.push(
             &id,
             &format!("Because you wishlisted {wish}"),
@@ -276,6 +350,10 @@ pub fn build_discover_feed(
     for (display, _) in authors.into_iter().take(AUTHOR_SHELVES) {
         let key = display.to_lowercase();
         let id = format!("author:{}", slugish(&key));
+        seeds.insert(
+            id.clone(),
+            taste.works_behind(&heading_key("author", &display)),
+        );
         let title = format!("More from {display}");
         builder.push(
             &id,
@@ -291,6 +369,10 @@ pub fn build_discover_feed(
     because_authors.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     for (display, _) in because_authors.into_iter().take(BECAUSE_SHELVES) {
         let id = format!("because:{}", slugish(&display.to_lowercase()));
+        seeds.insert(
+            id.clone(),
+            taste.works_behind(&heading_key("author", &display)),
+        );
         let title = format!("If you like {display}");
         builder.push(
             &id,
@@ -306,6 +388,10 @@ pub fn build_discover_feed(
     narrators.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     if let Some((display, _)) = narrators.into_iter().next() {
         let id = format!("narrator:{}", slugish(&display.to_lowercase()));
+        seeds.insert(
+            id.clone(),
+            taste.works_behind(&heading_key("narrator", &display)),
+        );
         builder.push(
             &id,
             &format!("Narrated by {display}"),
@@ -320,6 +406,10 @@ pub fn build_discover_feed(
     categories.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     for (display, _) in categories.into_iter().take(GENRE_SHELVES) {
         let id = format!("genre:{}", slugish(&display.to_lowercase()));
+        seeds.insert(
+            id.clone(),
+            taste.works_behind(&heading_key("genre", &display)),
+        );
         builder.push(
             &id,
             &format!("Because you like {display}"),
@@ -402,6 +492,11 @@ pub fn build_discover_feed(
     }
 
     let FeedBuilder { mut shelves, .. } = builder;
+    for shelf in &mut shelves {
+        if let Some(works) = seeds.get(&shelf.id) {
+            shelf.seeds.clone_from(works);
+        }
+    }
     // Keep at least a "Top picks" dump if everything is empty but recs exist.
     // Wished titles stay off it: they belong to the wishlist shelf alone,
     // even when that shelf is hidden.
@@ -422,6 +517,7 @@ pub fn build_discover_feed(
             title: String::from("Top picks for you"),
             subtitle: Some(String::from("Best overall matches right now")),
             items: top,
+            seeds: Vec::new(),
         });
     }
 
@@ -536,6 +632,7 @@ impl FeedBuilder<'_> {
             title: title.to_string(),
             subtitle: subtitle.map(str::to_string),
             items,
+            seeds: Vec::new(),
         });
     }
 }
@@ -1070,6 +1167,67 @@ mod tests {
     }
 
     #[test]
+    fn a_shelf_records_the_works_its_heading_is_named_from() {
+        let mut taste = ada_taste();
+        taste
+            .authors
+            .insert("bo pen".into(), ("Bo Pen".into(), 1.0));
+        taste.wish_titles = vec!["Dune".into()];
+        taste
+            .heading_works
+            .insert(heading_key("author", "Ada Author"), vec!["w-ada".into()]);
+        taste
+            .heading_works
+            .insert(heading_key("wish", "Dune"), vec!["w-dune".into()]);
+        let mut wished = rec("Like Dune", 4.0, &["from_store"]);
+        wished.seed_title = Some("Dune".into());
+        let recs = vec![rec("By Ada", 9.0, &["author", "from_store"]), wished];
+        let feed = build_discover_feed(&recs, &taste, 8, &[]);
+        let seeds = |id: &str| {
+            feed.shelves
+                .iter()
+                .find(|shelf| shelf.id == id)
+                .map(|shelf| shelf.seeds.clone())
+        };
+        assert_eq!(seeds("author:ada-author"), Some(vec!["w-ada".into()]));
+        assert_eq!(seeds("wish:dune"), Some(vec!["w-dune".into()]));
+        assert_eq!(seeds("from_audible"), None);
+        // The page never sees them.
+        assert!(!serde_json::to_string(&feed).unwrap().contains("w-ada"));
+
+        // Only headings a feed can show keep their works: the top authors
+        // (all of them here), the wishes that head a shelf.
+        taste.wish_titles = (0..=WISH_SHELVES).map(|n| format!("Wish {n}")).collect();
+        let last = heading_key("wish", &format!("Wish {WISH_SHELVES}"));
+        taste
+            .heading_works
+            .insert(last.clone(), vec!["w-last".into()]);
+        taste
+            .heading_works
+            .insert(heading_key("genre", "Nothing liked"), vec!["w".into()]);
+        taste.keep_shown_heading_works();
+        assert!(taste
+            .heading_works
+            .contains_key(&heading_key("author", "Ada Author")));
+        assert!(!taste.heading_works.contains_key(&last));
+        assert_eq!(taste.heading_works.len(), 1, "{:?}", taste.heading_works);
+    }
+
+    #[test]
+    fn the_names_that_can_head_a_shelf_include_ties() {
+        let names: HashMap<String, (String, f64)> =
+            [("a", 3.0), ("b", 2.0), ("c", 2.0), ("d", 1.0)]
+                .into_iter()
+                .map(|(name, weight)| (name.to_string(), (name.to_string(), weight)))
+                .collect();
+        let mut two = heading_names(&names, 2);
+        two.sort_unstable();
+        assert_eq!(two, ["a", "b", "c"]);
+        assert_eq!(heading_names(&names, 9).len(), 4);
+        assert!(heading_names(&HashMap::new(), 1).is_empty());
+    }
+
+    #[test]
     fn every_title_lands_on_one_shelf() {
         let recs = vec![
             rec("By Ada", 9.0, &["author", "from_store"]),
@@ -1321,6 +1479,7 @@ mod tests {
     /// Builds a shelf of `n` items titled `<id>-<index>`, best first.
     fn shelf(id: &str, n: usize, description: &str) -> DiscoverShelf {
         DiscoverShelf {
+            seeds: Vec::new(),
             id: id.into(),
             title: id.into(),
             subtitle: None,
@@ -1405,6 +1564,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(n, len)| DiscoverShelf {
+                    seeds: Vec::new(),
                     id: format!("shelf{n}"),
                     title: format!("Shelf {n}"),
                     subtitle: None,
@@ -1445,6 +1605,7 @@ mod tests {
         };
         let mut feed = DiscoverFeed {
             shelves: vec![DiscoverShelf {
+                seeds: Vec::new(),
                 id: "a".into(),
                 title: "A".into(),
                 subtitle: None,

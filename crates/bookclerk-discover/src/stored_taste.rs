@@ -34,7 +34,7 @@ use crate::taste_profile::SemanticProfile;
 ///
 /// A stored taste with another format does not decode, counts as missing
 /// and is loaded from the library again.
-pub const STORED_TASTE_FORMAT: u32 = 3;
+pub const STORED_TASTE_FORMAT: u32 = 4;
 
 /// Most bytes a stored taste's JSON may take once escaped as a JSON string.
 ///
@@ -96,6 +96,15 @@ impl StoredTaste {
     pub(crate) fn of(taste: &SubjectTaste) -> Self {
         let mut shelf = shelf_taste(&taste.books, &taste.weights, &taste.listening);
         shelf.wish_titles.clone_from(&taste.wish_titles);
+        for (title, work) in taste.wish_titles.iter().zip(&taste.wish_title_works) {
+            if !work.is_empty() {
+                shelf.heading_works.insert(
+                    crate::shelves::heading_key("wish", title),
+                    vec![work.clone()],
+                );
+            }
+        }
+        shelf.keep_shown_heading_works();
         shelf.linked_sources.clone_from(&taste.linked_sources);
         let mut scores = build_taste_scores(&taste.books, &taste.weights, &taste.listening);
         // A wish is a seed too: the one signal of a person with no books.
@@ -209,6 +218,7 @@ impl StoredTaste {
         keep_top(&mut self.shelf.categories, keep, |(_, w)| *w);
         keep_top(&mut self.shelf.seed_authors_by_title, keep, |_| 0.0);
         self.shelf.wish_titles.truncate(keep);
+        self.shelf.keep_shown_heading_works();
         self.scores.seed_work_ids = std::mem::take(&mut self.scores.seed_work_ids)
             .into_iter()
             .take(keep)

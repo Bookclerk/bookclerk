@@ -91,7 +91,10 @@ operator, a household user, or a portal identity) has a **subject key**
    (see [Shared listing pool](#shared-listing-pool)), and the person's
    `discover_candidates` rows are references to those listings plus what
    is personal to them: the seed that found the title, how the store found
-   it and the starter genre.
+   it and the starter genre. Rows are kept per storefront plugin instance
+   (a source that runs no instance uses its plugin id), so two instances of
+   one storefront, such as two accounts or two marketplaces, keep their own
+   rows instead of replacing each other's.
    A storefront deployed only on other nodes is asked there: the subject's
    job asks the stores this node runs, then queues one `discover_candidates`
    job pinned to each other store's plugin instance, which routing sends to
@@ -262,14 +265,26 @@ operator, a household user, or a portal identity) has a **subject key**
    moved. A feed stored before `inputs` was recorded reads as withheld
    and is ranked again once.
 
+   A catalog change can still hide a work under a scope that did not
+   change: a tag, genre or explicit flag added to it. So each shelf
+   whose heading names a work, an author, a narrator or a genre records
+   the library works the heading comes from (`seeds` in the stored feed,
+   at most 32 per heading, never sent to the page). On a scoped answer,
+   a shelf goes when the library holds every one of those works and the
+   caller's scope hides them all (`drop_hidden_seed_shelves`). A heading
+   also named by something that is not a library work, such as a listen
+   with no work, records none and stays. So does a wish for a book
+   nobody holds, which has no row for the scope to judge.
+
 > [!NOTE]
 > A candidate fetch asks the storefronts deployed on the node that claims
 > it. In a library that splits storefronts across nodes, stores deployed
 > only on other nodes are not asked yet.
 
 Storefront answers are cached for 24 hours in `discover_store_calls`, keyed by
-a hash of the store and the request, so people whose seeds overlap share one
-call. The cache stores the parsed answer, not the store's raw reply: the
+a hash of the storefront plugin instance (or the plugin id of a source that
+runs no instance) and the request, so people whose seeds overlap share one
+call, and two instances of one storefront never share an answer. The cache stores the parsed answer, not the store's raw reply: the
 listings it returned, in order, in `discover_store_call_hits`, each with how
 the store found it and its rank. Failed and empty answers, and answers none of whose titles could be stored,
 are not cached. The fetch time is written after the hits, so an answer cut
@@ -306,9 +321,18 @@ the answer, instead of once per title. A title is resolved from those rows
 unless an earlier title of the same answer wrote something that bears on
 it: the same product, a shared identifier, the same work-level match, or a
 work, expression or edition the earlier write touched. Such a title reads
-its own rows, as every title did before. Each title is still written on its
-own, under the guards that make a write answer `retry` when another writer
-changed its rows first; a title that is retried reads its own rows too.
+its own rows, as every title did before.
+
+The titles' writes share batches too. Each title planned from the answer's
+rows keeps the guarded statements of its own link (the guards that make a
+write answer `retry` when another writer changed its rows first), and the
+statements of many titles go to the database plugin together, in batches
+sized from its limits, followed by their credits; the reply's outcome row
+for each title says whether its link took. Before a title that reads its
+own rows, the links planned so far are written, so that read sees them. A
+title whose guards held its link back is linked again on its own, reading
+its own rows. An answer of 60 new titles costs about 10 write batches,
+where each title once cost two.
 
 The store's own text for the listing is stored on the row as parsed
 columns: subtitle, authors and narrators as the store prints them, series,
@@ -985,6 +1009,15 @@ built again; other works are placed as before. A work the profile left
 unplaced is on no axis and is measured as any book. A profile stored
 before works recorded their stamp cannot tell, and holds the work out.
 
+The ranking does the same for a wished title. A candidate card or a
+wishlist entry whose work is on an axis is measured by that work's
+stored vector, without itself, so it gets the fit the radar shows for
+the work (`TasteSimilarity` in `crates/bookclerk-discover/src/recommend.rs`).
+Any other card is measured by its store text. So is a work on an axis
+that has no stored vector yet. A work embedded again since the build
+has no fit, and gets no similarity boost until the profile is built
+again.
+
 **Evidence.** Each work on a profile records why it is there: the person
 finished it, rated it three stars or more, listened to some of it, holds
 it on an account of theirs, or wished for it. A work blended in from the
@@ -1170,6 +1203,17 @@ The rows are kept current work by work:
   the listing was resolved. The listing's work is followed under its own
   id, a podcast episode's too, and only when its row says somebody holds
   it. A title that still matches its checksum moves no counter.
+- A refresh that fails after such a write (or a metadata fill) committed
+  is done again. The write marks the held work in its own batch
+  (`taste_row_marks`; a metadata fill, whose writes commit one by one,
+  marks it before its first write and again with its last),
+  and a refresh of the work removes the mark in the batch that writes the
+  work's row. Each marking write gives the mark a new token, and the
+  refresh reads the tokens before it reads the work and removes a mark
+  only while it still carries the token it read, so a write that commits
+  while the refresh runs keeps its mark, whatever the clocks say. Each heartbeat refreshes the works marked more than a
+  minute ago, up to 200 at a time, so the row catches up without another
+  write to the work.
 - A refresh derives the title again and writes it with its stamp, unless
   a later refresh already wrote the row. The batch that writes it
   compares the checksum with the row's as that batch finds it: the same
