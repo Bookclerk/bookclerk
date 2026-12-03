@@ -451,30 +451,7 @@ mod replay_finalize {
             })
         };
         // Wait until this attempt's stub waits on the other claim.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            other
-                .execute_unprepared("SELECT pg_stat_clear_snapshot()")
-                .await
-                .expect("clear snapshot");
-            let waiting: i64 = other
-                .query_one_raw(Statement::from_string(
-                    other.get_database_backend(),
-                    "SELECT count(*)::bigint AS waiting FROM pg_stat_activity \
-                     WHERE datname = current_database() AND pid <> pg_backend_pid() \
-                     AND wait_event_type = 'Lock'",
-                ))
-                .await
-                .expect("activity")
-                .expect("row")
-                .try_get("", "waiting")
-                .expect("count");
-            if waiting >= 1 {
-                break;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "no attempt waited");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        crate::store::event_outbox::guard_tests::wait_for_a_lock_waiter(&other).await;
         other.commit().await.expect("commit claim");
         let err = attempt.await.expect("join").unwrap_err();
         assert!(

@@ -749,14 +749,9 @@ async fn prepare_catalog_batch(
             skipped += 1;
             continue;
         }
-        if linked
-            .insert(reference.clone(), holding.id.clone())
-            .is_some()
-        {
-            // The same reference twice in one batch: recorded once.
-            skipped += 1;
-            continue;
-        }
+        // `batch_problem` refused a reference twice in one batch, so this
+        // reference is new here.
+        linked.insert(reference.clone(), holding.id.clone());
         let digest = title.manifest_digest();
         let shared = serde_json::to_string(title)
             .map_err(|err| LibraryError::Other(anyhow::anyhow!("catalog title: {err}")))?;

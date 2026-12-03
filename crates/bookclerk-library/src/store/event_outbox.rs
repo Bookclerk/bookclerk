@@ -4255,4 +4255,4 @@ mod placeholder_tests {
 
 #[cfg(test)]
 #[path = "event_outbox_guard_tests.rs"]
-mod guard_tests;
+pub(crate) mod guard_tests;
