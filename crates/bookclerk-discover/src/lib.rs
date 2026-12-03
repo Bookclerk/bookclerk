@@ -81,7 +81,7 @@ pub use precompute::{
     drop_hidden_seed_shelves, feed_standing, fetch_allocated_subject_candidates,
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,
     refresh_subject_taste, store_key, stored_subject_feed, stored_subject_feed_state, FeedStanding,
-    FetchReport, OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste,
+    FeedWindow, FetchReport, OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste,
     HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES,
     STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
@@ -98,8 +98,9 @@ pub use recommend::{
 };
 pub use request_queue::{read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MAX_AGE};
 pub use shelves::{
-    build_discover_feed, flatten_feed, shelf_is_disabled, shelf_kind_catalog, DiscoverFeed,
-    DiscoverShelf, FeedState, ShelfKindInfo, ShelfTaste, SERIES_CAP,
+    build_discover_feed, build_discover_feed_with, flatten_feed, order_shelf, shelf_is_disabled,
+    shelf_kind_catalog, DiscoverFeed, DiscoverShelf, FeedState, ShelfKindInfo, ShelfLayout,
+    ShelfSort, ShelfTaste, FIRST_SCREEN, MIN_ROW_ITEMS, ROW_LEN, SERIES_CAP, SHELF_DEPTH,
 };
 pub use stored_feed::ScoringContext;
 pub use taste_axes::{

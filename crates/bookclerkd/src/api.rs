@@ -1774,6 +1774,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(discover_status))
         .routes(routes!(discover_refresh))
         .routes(routes!(discover_recommendations))
+        .routes(routes!(discover_shelf))
         .routes(routes!(discover_purchase_hints))
         .routes(routes!(discover_purchase_hints_batch))
         .routes(routes!(discover_catalog_search))
@@ -6868,7 +6869,8 @@ enum CatalogRank {
 /// jobs. This route reads the stored feed, drops the caller's hidden shelves,
 /// and queues a fetch or ranking when the stored data is missing or stale:
 /// `state` is `preparing` (no shelves yet), `refreshing` (stored shelves,
-/// newer ones queued) or `ready`.
+/// newer ones queued) or `ready`. Each shelf carries its first
+/// `ROW_LEN` (20) titles and, in `total`, how many its See all page holds.
 #[utoipa::path(
     get,
     path = "/api/discover/recommendations",
@@ -6882,6 +6884,121 @@ async fn discover_recommendations(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<bookclerk_discover::DiscoverFeed>, ErrorResponse> {
+    let window = bookclerk_discover::FeedWindow::Rows(bookclerk_discover::ROW_LEN);
+    let feed = read_caller_feed(
+        &state,
+        &headers,
+        &window,
+        "GET /api/discover/recommendations",
+    )
+    .await?;
+    Ok(Json(feed))
+}
+
+/// Query of `GET /api/discover/shelves/{shelf_id}`.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct DiscoverShelfQuery {
+    /// Titles to skip (default 0).
+    offset: Option<usize>,
+    /// Most titles to return (default 48, at most 96).
+    limit: Option<usize>,
+    /// How the titles are ordered (default `best`).
+    #[param(inline)]
+    sort: Option<bookclerk_discover::ShelfSort>,
+}
+
+/// One page of a shelf's See all view.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+struct DiscoverShelfPage {
+    /// The shelf, with this page's titles in `items` and how many it holds
+    /// in `total`.
+    shelf: bookclerk_discover::DiscoverShelf,
+    /// The offset to ask for the next page; absent on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = 48)]
+    next_offset: Option<usize>,
+    /// How current the stored feed the shelf comes from is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "ready")]
+    state: Option<bookclerk_discover::FeedState>,
+}
+
+/// Default and largest page of a shelf's See all view.
+const SHELF_PAGE_DEFAULT: usize = 48;
+/// Largest page of a shelf's See all view one request may ask for.
+const SHELF_PAGE_MAX: usize = 96;
+
+/// Returns one page of a stored Discover shelf, for its See all view; never
+/// builds shelves on the request.
+///
+/// The shelf comes from the same stored feed `GET /api/discover/recommendations`
+/// reads, filtered by the caller's scope and hidden shelves the same way,
+/// then ordered by `sort` and cut to `offset..offset + limit`.
+#[utoipa::path(
+    get,
+    path = "/api/discover/shelves/{shelf_id}",
+    params(
+        ("shelf_id" = String, Path, description = "The shelf's id, as the feed gives it.", example = "author:ursula-k-le-guin"),
+        DiscoverShelfQuery,
+    ),
+    responses(
+        (status = 200, description = "One page of the shelf.", body = DiscoverShelfPage),
+        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 404, description = "The caller's stored feed has no such shelf (it was hidden, or a newer ranking replaced it).", body = String, content_type = "text/plain", example = json!("no such shelf")),
+        (status = 500, description = "The lookup failed, or the caller's scope could not be read (no shelf is shown unfiltered).", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
+    ),
+)]
+async fn discover_shelf(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(shelf_id): AxumPath<String>,
+    Query(query): Query<DiscoverShelfQuery>,
+) -> Result<Json<DiscoverShelfPage>, ErrorResponse> {
+    let offset = query.offset.unwrap_or(0);
+    let limit = query
+        .limit
+        .unwrap_or(SHELF_PAGE_DEFAULT)
+        .clamp(1, SHELF_PAGE_MAX);
+    let window = bookclerk_discover::FeedWindow::Shelf {
+        id: shelf_id,
+        sort: query.sort.unwrap_or_default(),
+        offset,
+        limit,
+    };
+    let mut feed = read_caller_feed(&state, &headers, &window, "GET /api/discover/shelves").await?;
+    let Some(shelf) = feed.shelves.pop() else {
+        return Err(ErrorResponse::from((
+            StatusCode::NOT_FOUND,
+            String::from("no such shelf"),
+        )));
+    };
+    let next = offset.saturating_add(shelf.items.len());
+    Ok(Json(DiscoverShelfPage {
+        next_offset: (next < shelf.total && !shelf.items.is_empty()).then_some(next),
+        shelf,
+        state: feed.state,
+    }))
+}
+
+/// Reads the caller's stored Discover feed for `window`, as the
+/// recommendations and shelf routes answer it.
+///
+/// Drops the caller's hidden shelves and anything outside their scope,
+/// queues a fetch or ranking when the stored data is missing or stale, and
+/// decorates cards with wishers, covers and (when the caller may see
+/// them) prices.
+///
+/// # Errors
+///
+/// The caller's refusal (401) or a library read error (500); a scope that
+/// cannot be read is an error, never an unfiltered feed.
+async fn read_caller_feed(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    window: &bookclerk_discover::FeedWindow,
+    route: &str,
+) -> Result<bookclerk_discover::DiscoverFeed, ErrorResponse> {
     let library = state.library_snapshot().await;
 
     // Nothing to recommend from: answer at once, queue nothing.
@@ -6892,15 +7009,15 @@ async fn discover_recommendations(
         .map_err(internal_err)?
         .is_empty();
     if !has_books && !has_open_requests {
-        return Ok(Json(bookclerk_discover::DiscoverFeed {
+        return Ok(bookclerk_discover::DiscoverFeed {
             shelves: Vec::new(),
             shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
             state: Some(bookclerk_discover::FeedState::Ready),
             computed_at: None,
-        }));
+        });
     }
 
-    let (subject_key, identity_id) = auth::prefs_subject_for_caller(&state, &headers)
+    let (subject_key, identity_id) = auth::prefs_subject_for_caller(state, headers)
         .await
         .map_err(prefs_refusal)?;
     let subject = auth::discover_subject(&subject_key).map_err(prefs_refusal)?;
@@ -6909,10 +7026,22 @@ async fn discover_recommendations(
         .await
         .map(|p| p.disabled_shelves)
         .unwrap_or_default();
-
-    let read = bookclerk_discover::stored_subject_feed(&library, &subject, &disabled_shelves)
+    // A patron sees only cards inside their scope; the feed is shared by
+    // everyone with the same taste subject, so it is filtered per answer,
+    // before rows are cut so a row still fills.
+    let scope = crate::library_works::caller_scope(state, &library, headers, route)
         .await
-        .map_err(internal_err)?;
+        .map_err(|(status, Json(body))| ErrorResponse::from((status, body.error)))?;
+
+    let read = bookclerk_discover::stored_subject_feed(
+        &library,
+        &subject,
+        &disabled_shelves,
+        window,
+        scope.as_ref(),
+    )
+    .await
+    .map_err(internal_err)?;
     // A feed that does not decode reads as `None` above and counts as
     // missing, so a ranking replaces it.
     let newest = library
@@ -6932,7 +7061,7 @@ async fn discover_recommendations(
     .await
     .map_err(internal_err)?;
     let read = read.filter(|_| shown);
-    crate::discover_jobs::queue_refresh(&state, &subject, refresh).await;
+    crate::discover_jobs::queue_refresh(state, &subject, refresh).await;
     // A fetch or ranking queued by a taste event or the Refresh button is
     // also a rebuild the page should show.
     let updating = refresh != crate::discover_jobs::FeedRefresh::None
@@ -6960,25 +7089,14 @@ async fn discover_recommendations(
     if feed.shelf_kinds.is_empty() {
         feed.shelf_kinds = bookclerk_discover::shelf_kind_catalog();
     }
-    // A patron sees only cards inside their scope; the feed is shared by
-    // everyone with the same taste subject, so it is filtered per answer.
-    if let Some(scope) = crate::library_works::caller_scope(
-        &state,
-        &library,
-        &headers,
-        "GET /api/discover/recommendations",
-    )
-    .await
-    .map_err(|(status, Json(body))| ErrorResponse::from((status, body.error)))?
-    {
-        feed.retain_in_scope(&scope);
+    if let Some(scope) = &scope {
         // A heading named from works the scope now hides goes too, though
         // the scope itself did not change.
-        bookclerk_discover::drop_hidden_seed_shelves(&library, &mut feed, &scope)
+        bookclerk_discover::drop_hidden_seed_shelves(&library, &mut feed, scope)
             .await
             .map_err(internal_err)?;
     }
-    let files = crate::profile::files_dir(&state).await;
+    let files = crate::profile::files_dir(state).await;
     for shelf in &mut feed.shelves {
         for item in &mut shelf.items {
             hydrate_queue_wishers(&mut item.wishers, files.as_deref(), &state.covers);
@@ -6988,15 +7106,15 @@ async fn discover_recommendations(
         }
     }
     crate::covers::prefetch(
-        &state,
+        state,
         feed.shelves
             .iter()
             .flat_map(|shelf| shelf.items.iter().filter_map(|item| item.cover_url.clone())),
     );
-    if !caller_sees_prices(&state, &headers).await {
+    if !caller_sees_prices(state, headers).await {
         feed.hide_prices_and_links();
     }
-    Ok(Json(feed))
+    Ok(feed)
 }
 
 /// Whether the caller may see prices and store links (the "See prices

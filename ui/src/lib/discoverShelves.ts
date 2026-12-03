@@ -1,0 +1,137 @@
+import type { DiscoverFeed, DiscoverShelf } from "@/lib/api";
+
+/**
+ * Why the Discover page read its stored feed.
+ *
+ * - `load`: the page opened, or the viewer changed which shelves they see.
+ * - `refresh`: the viewer pressed Refresh.
+ * - `live`: a live update or a poll, which the viewer did not ask for.
+ */
+export type FeedRead = "load" | "refresh" | "live";
+
+/** The shelves the Discover page shows, and whether newer ones may replace them. */
+export interface ShownFeed {
+  /** The feed on screen. */
+  feed: DiscoverFeed;
+  /**
+   * True after Refresh while the daemon is still ranking: the next shelves
+   * it stores replace the ones on screen.
+   */
+  awaitingRefresh: boolean;
+  /**
+   * True when newer shelves are stored than the ones on screen, which
+   * Refresh or a reload shows.
+   */
+  newerReady: boolean;
+}
+
+/** What the page shows before its first read answers. */
+export const EMPTY_SHOWN_FEED: ShownFeed = {
+  feed: { shelves: [] },
+  awaitingRefresh: false,
+  newerReady: false,
+};
+
+/**
+ * Whether a feed state means the daemon is still building shelves.
+ *
+ * @param feed - A feed read from the daemon.
+ * @returns True while it is `preparing` or `refreshing`.
+ */
+function unfinished(feed: DiscoverFeed): boolean {
+  return feed.state === "preparing" || feed.state === "refreshing";
+}
+
+/**
+ * Applies a feed read to what the page shows.
+ *
+ * Shelves on screen never change under the viewer: a live update or poll
+ * replaces them only while there are none yet, or after the viewer pressed
+ * Refresh and the ranking it started is still landing. Otherwise the read
+ * only records that newer shelves are stored, and moves the shown feed to
+ * `ready` once the daemon finished, so the page stops polling.
+ *
+ * @param shown - What the page shows now.
+ * @param next - The feed the read returned.
+ * @param read - Why the page read it.
+ * @returns What the page shows next.
+ */
+export function applyFeedRead(shown: ShownFeed, next: DiscoverFeed, read: FeedRead): ShownFeed {
+  switch (read) {
+    case "load":
+      return { feed: next, awaitingRefresh: false, newerReady: false };
+    case "refresh":
+      return { feed: next, awaitingRefresh: unfinished(next), newerReady: false };
+    case "live": {
+      if (shown.feed.shelves.length === 0 || shown.awaitingRefresh) {
+        return {
+          feed: next,
+          awaitingRefresh: shown.awaitingRefresh && unfinished(next),
+          newerReady: false,
+        };
+      }
+      const newer =
+        next.shelves.length > 0 &&
+        next.computed_at !== undefined &&
+        next.computed_at !== shown.feed.computed_at;
+      return {
+        feed: { ...shown.feed, state: next.state === "ready" ? "ready" : shown.feed.state },
+        awaitingRefresh: false,
+        newerReady: shown.newerReady || newer,
+      };
+    }
+  }
+}
+
+/** Query parameter that names the shelf a See all view shows. */
+export const SEE_ALL_PARAM = "shelf";
+
+/**
+ * The shelf id a Discover URL opens in See all, if any.
+ *
+ * @param search - The document's `location.search`.
+ * @returns The shelf id, or `null` for the shelves view.
+ */
+export function seeAllShelfFromSearch(search: string): string | null {
+  const id = new URLSearchParams(search).get(SEE_ALL_PARAM);
+  return id && id.trim() ? id : null;
+}
+
+/**
+ * The query string for a Discover URL with `shelfId` open in See all.
+ *
+ * @param search - The current `location.search`, whose other parameters are kept.
+ * @param shelfId - The shelf to open, or `null` to go back to the shelves.
+ * @returns The new query string, with its leading `?` when not empty.
+ */
+export function searchWithSeeAll(search: string, shelfId: string | null): string {
+  const params = new URLSearchParams(search);
+  if (shelfId) params.set(SEE_ALL_PARAM, shelfId);
+  else params.delete(SEE_ALL_PARAM);
+  const next = params.toString();
+  return next ? `?${next}` : "";
+}
+
+/**
+ * Whether a row shows fewer titles than its shelf holds, so it links to See all.
+ *
+ * @param shelf - A shelf as the feed returned it.
+ * @returns True when the shelf holds more than the row.
+ */
+export function shelfHasMore(shelf: DiscoverShelf): boolean {
+  return (shelf.total ?? shelf.items.length) > shelf.items.length;
+}
+
+/**
+ * Appends a page of a See all view to the titles already shown, dropping
+ * any the earlier pages already showed.
+ *
+ * @param shown - Titles already on screen.
+ * @param page - The next page's titles.
+ * @param key - The identity of a title.
+ * @returns The titles to show.
+ */
+export function appendShelfPage<T>(shown: T[], page: T[], key: (item: T) => string): T[] {
+  const seen = new Set(shown.map(key));
+  return [...shown, ...page.filter((item) => !seen.has(key(item)))];
+}

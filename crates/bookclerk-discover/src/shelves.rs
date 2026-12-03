@@ -17,8 +17,14 @@ pub struct DiscoverShelf {
     /// Optional subtitle when the catalog distinguishes it from the title.
     #[schema(example = "Because you’ve liked their work")]
     pub subtitle: Option<String>,
-    /// Ordered collection of child entries for this response.
+    /// Ordered collection of child entries for this response: the whole
+    /// shelf when stored, the row (or one page of it) when read.
     pub items: Vec<Recommendation>,
+    /// How many titles the whole shelf holds, as its See all page shows
+    /// them; at least `items.len()`.
+    #[serde(default)]
+    #[schema(example = 42)]
+    pub total: usize,
     /// The library works the heading is named from (a wished work, the
     /// works that made an author, narrator or genre liked), so a scoped
     /// read can drop the shelf once every one of them is hidden. Empty
@@ -136,16 +142,19 @@ impl ShelfTaste {
     /// shelf.
     pub fn keep_shown_heading_works(&mut self) {
         let mut shown: HashSet<String> = HashSet::new();
-        for name in heading_names(&self.authors, AUTHOR_SHELVES.max(BECAUSE_SHELVES)) {
+        // A heading the last feed showed may stay while it is among the
+        // first `HEADING_POOL` names ([`sticky_headings`]), so the works of
+        // every name a feed may still show are kept.
+        for name in heading_names(&self.authors, HEADING_POOL) {
             shown.insert(heading_key("author", name));
         }
-        for name in heading_names(&self.narrators, 1) {
+        for name in heading_names(&self.narrators, HEADING_POOL) {
             shown.insert(heading_key("narrator", name));
         }
-        for name in heading_names(&self.categories, GENRE_SHELVES) {
+        for name in heading_names(&self.categories, HEADING_POOL) {
             shown.insert(heading_key("genre", name));
         }
-        for title in self.wish_titles.iter().take(WISH_SHELVES) {
+        for title in self.wish_titles.iter().take(HEADING_POOL) {
             shown.insert(heading_key("wish", title));
         }
         self.heading_works.retain(|key, _| shown.contains(key));
@@ -157,7 +166,24 @@ impl ShelfTaste {
     }
 }
 
-/// Maximum items kept on one Discover shelf after score sort and de-dupe.
+/// Most items a shelf keeps for its See all page, best first.
+pub const SHELF_DEPTH: usize = 200;
+/// Cards a Discover row shows before its See all tile.
+pub const ROW_LEN: usize = 20;
+/// Fewest cards a shelf needs to be shown at all (the wishlist and the two
+/// series shelves are shown with fewer).
+pub const MIN_ROW_ITEMS: usize = 8;
+/// Leading cards of a row that no row above it opens with, so the first
+/// screen of the page never shows one title twice. Past them a row may
+/// repeat titles other rows hold.
+pub const FIRST_SCREEN: usize = 6;
+/// How far down the taste's names a heading the last feed showed may slip
+/// and still keep its shelf.
+const HEADING_POOL: usize = 10;
+/// How much heavier a new heading must be than one the last feed showed
+/// to take its place: 1.25 means 25% heavier.
+const HEADING_MARGIN: f64 = 1.25;
+/// Legacy per-shelf cap: [`build_discover_feed`] clamps its `per_shelf` to it.
 const SHELF_CAP: usize = 48;
 /// How many “more from {Author}” shelves to emit from top taste weights.
 const AUTHOR_SHELVES: usize = 3;
@@ -241,6 +267,68 @@ pub fn shelf_is_disabled(shelf_id: &str, disabled: &[String]) -> bool {
     false
 }
 
+/// How a shelf's See all page orders its titles.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ShelfSort {
+    /// The shelf's own order: best for the subject first.
+    #[default]
+    Best,
+    /// Newest publication date first; titles without a date last.
+    Newest,
+    /// Lowest known price first (the cheapest store on the card); titles
+    /// without a price last.
+    Price,
+    /// Shortest runtime first; titles without a runtime last.
+    Shortest,
+    /// Longest runtime first; titles without a runtime last.
+    Longest,
+}
+
+/// Orders `items` (a shelf, best first) by `sort`. Titles that tie, or
+/// that lack what `sort` compares, keep the shelf's order.
+pub fn order_shelf(items: &mut [Recommendation], sort: ShelfSort) {
+    /// The lowest price any store on the card quotes, in cents.
+    fn lowest_price(r: &Recommendation) -> Option<i64> {
+        r.purchase_hints
+            .iter()
+            .filter_map(|h| h.price_cents.or(h.list_price_cents))
+            .min()
+    }
+    match sort {
+        ShelfSort::Best => {}
+        ShelfSort::Newest => items.sort_by(|a, b| {
+            // Dates are ISO-like strings; missing ones sort last.
+            match (a.published_at.as_deref(), b.published_at.as_deref()) {
+                (Some(x), Some(y)) => y.cmp(x),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        }),
+        ShelfSort::Price => items.sort_by_key(|r| (lowest_price(r).is_none(), lowest_price(r))),
+        ShelfSort::Shortest => {
+            items.sort_by_key(|r| (r.length_minutes.is_none(), r.length_minutes));
+        }
+        ShelfSort::Longest => items.sort_by_key(|r| {
+            (
+                r.length_minutes.is_none(),
+                std::cmp::Reverse(r.length_minutes),
+            )
+        }),
+    }
+}
+
 /// How a shelf treats several titles of one series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SeriesRule {
@@ -254,17 +342,44 @@ enum SeriesRule {
     Interleave,
 }
 
-/// Partitions scored recommendations into Discover shelves.
-///
-/// Every title lands on one shelf. Shelves claim titles in the order they
-/// are built: the wishlist first, then the series shelves, the
-/// subject's wishes, authors, narrators, genres, starter genres, similar
-/// taste, Chirp deals, then one shelf per store for whatever is left, each
-/// title under the store where it costs the subject least (member price on
-/// stores they have an account with, list price elsewhere, its own store
-/// when no price is known). A wished title shows on the wishlist shelf alone.
-/// Shelves other than the series shelves and the wishlist keep at most
-/// [`SERIES_CAP`] titles of one series; those rotate between series instead.
+/// How deep shelves go and how much of each row must be fresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShelfLayout {
+    /// Most items a shelf keeps, best first.
+    pub depth: usize,
+    /// Fewest items a shelf needs to be shown; the wishlist and the two
+    /// series shelves are shown with fewer.
+    pub min_items: usize,
+    /// Leading places of each row that no earlier row opens with. A row
+    /// with fewer fresh titles than this keeps only those, and holds no
+    /// repeats; at `depth` or more no title is ever on two shelves.
+    pub first_screen: usize,
+}
+
+impl ShelfLayout {
+    /// The Discover page's layout: [`SHELF_DEPTH`] deep, at least
+    /// [`MIN_ROW_ITEMS`] to show, the first [`FIRST_SCREEN`] fresh.
+    pub const DISCOVER: Self = Self {
+        depth: SHELF_DEPTH,
+        min_items: MIN_ROW_ITEMS,
+        first_screen: FIRST_SCREEN,
+    };
+
+    /// A layout where every title lands on one shelf of at most `per_shelf`
+    /// items (clamped to 4..=48) and any non-empty shelf is shown.
+    #[must_use]
+    pub fn partitioned(per_shelf: usize) -> Self {
+        let depth = per_shelf.clamp(4, SHELF_CAP);
+        Self {
+            depth,
+            min_items: 1,
+            first_screen: depth,
+        }
+    }
+}
+
+/// Partitions scored recommendations into Discover shelves, every title on
+/// one shelf ([`ShelfLayout::partitioned`]); see [`build_discover_feed_with`].
 ///
 /// # Arguments
 ///
@@ -283,14 +398,70 @@ pub fn build_discover_feed(
     per_shelf: usize,
     disabled_shelves: &[String],
 ) -> DiscoverFeed {
-    let cap = per_shelf.clamp(4, SHELF_CAP);
+    build_discover_feed_with(
+        recs,
+        taste,
+        ShelfLayout::partitioned(per_shelf),
+        &[],
+        disabled_shelves,
+    )
+}
+
+/// Groups scored recommendations into Discover shelves.
+///
+/// Shelves come in a fixed order: the wishlist, the two series shelves,
+/// the subject's wishes, similar taste, authors, narrators, genres, the
+/// genres the stores were browsed by, one shelf per store, and deals. Each
+/// shelf takes, by its own test, the best titles up to `layout.depth`; the
+/// first `layout.first_screen` places of a row skip titles an earlier row
+/// opens with, so the top of the page never repeats a title, while further
+/// places may. A shelf with fewer than `layout.min_items` titles is left
+/// out, except the wishlist and the series shelves. A wished title shows
+/// on the wishlist shelf alone. Shelves other than the series shelves and
+/// the wishlist keep at most [`SERIES_CAP`] titles of one series; those
+/// rotate between series instead. Every title not wished appears on the
+/// shelf of the store where it costs the subject least (member price on
+/// stores they have an account with, list price elsewhere, its own store
+/// when no price is known).
+///
+/// Headings hold still: the authors, narrator, genres and wishes the last
+/// feed showed (`previous`, its shelf ids) keep their shelves while they
+/// stay among the taste's first [`HEADING_POOL`] names (a wish while it is
+/// open), unless a new name is [`HEADING_MARGIN`] times heavier.
+///
+/// # Arguments
+///
+/// * `recs` - Scored recommendations to group into shelves.
+/// * `taste` - Local taste context used to title personalized shelves.
+/// * `layout` - How deep shelves go and how much of each row is fresh.
+/// * `previous` - Shelf ids of the feed this one replaces, in page order.
+/// * `disabled_shelves` - Shelf kind ids the operator has ignored.
+///
+/// # Returns
+///
+/// `DiscoverFeed` result.
+#[must_use]
+pub fn build_discover_feed_with(
+    recs: &[Recommendation],
+    taste: &ShelfTaste,
+    layout: ShelfLayout,
+    previous: &[String],
+    disabled_shelves: &[String],
+) -> DiscoverFeed {
+    let previous: HashSet<&str> = previous.iter().map(String::as_str).collect();
     // Shelf id -> the works its heading is named from.
     let mut seeds: HashMap<String, Vec<String>> = HashMap::new();
+    let wished = |r: &Recommendation| has_category(r, "requests") || r.from_request;
     let mut builder = FeedBuilder {
         recs,
-        cap,
+        layout,
         disabled: disabled_shelves,
-        claimed: HashSet::new(),
+        opened: HashSet::new(),
+        wished: recs
+            .iter()
+            .filter(|r| wished(r))
+            .map(recommendation_map_key)
+            .collect(),
         shelves: Vec::new(),
     };
 
@@ -298,16 +469,8 @@ pub fn build_discover_feed(
     // stores suggest, and a wished title shows there alone. The row is in
     // the viewer's own taste order: the shared wish-count boost orders the
     // Wishlist page's global queue, not this person's Discover. Every wish
-    // shows, however many share a series: the series take turns. Wished
-    // titles past the shelf's size are claimed too, so they never reach
-    // another shelf.
-    let wished = |r: &Recommendation| has_category(r, "requests") || r.from_request;
-    let wishlist = builder.take_by(wished, SeriesRule::Interleave, taste_only_score);
-    builder.claimed.extend(
-        recs.iter()
-            .filter(|r| wished(r))
-            .map(recommendation_map_key),
-    );
+    // shows, however many share a series: the series take turns.
+    let wishlist = builder.take_wished(wished, taste_only_score);
     builder.push_items(
         "requests",
         "On the wishlist",
@@ -331,90 +494,16 @@ pub fn build_discover_feed(
         SeriesRule::Interleave,
     );
 
-    // Titles the stores found from the subject's own wishes, newest wish first.
-    for wish in taste.wish_titles.iter().take(WISH_SHELVES) {
-        let id = format!("wish:{}", slugish(&wish.to_lowercase()));
-        seeds.insert(id.clone(), taste.works_behind(&heading_key("wish", wish)));
+    // Titles the stores found from the subject's own wishes: the wishes the
+    // last feed showed while they are open, then the newest.
+    for wish in sticky_wishes(&taste.wish_titles, &previous) {
+        let id = wish_shelf_id(&wish);
+        seeds.insert(id.clone(), taste.works_behind(&heading_key("wish", &wish)));
         builder.push(
             &id,
             &format!("Because you wishlisted {wish}"),
             Some("Related to a title on your wishlist"),
-            |r| seeded_by_wish(r, wish),
-            SeriesRule::Cap,
-        );
-    }
-
-    // More from top liked authors.
-    let mut authors: Vec<_> = taste.authors.values().cloned().collect();
-    authors.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    for (display, _) in authors.into_iter().take(AUTHOR_SHELVES) {
-        let key = display.to_lowercase();
-        let id = format!("author:{}", slugish(&key));
-        seeds.insert(
-            id.clone(),
-            taste.works_behind(&heading_key("author", &display)),
-        );
-        let title = format!("More from {display}");
-        builder.push(
-            &id,
-            &title,
-            Some("Because you’ve liked their work"),
-            |r| has_category(r, "author") && names_include(r.authors.as_deref(), &display),
-            SeriesRule::Cap,
-        );
-    }
-
-    // “If you like X, try these” — related/similar hits that are not by X.
-    let mut because_authors: Vec<_> = taste.authors.values().cloned().collect();
-    because_authors.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    for (display, _) in because_authors.into_iter().take(BECAUSE_SHELVES) {
-        let id = format!("because:{}", slugish(&display.to_lowercase()));
-        seeds.insert(
-            id.clone(),
-            taste.works_behind(&heading_key("author", &display)),
-        );
-        let title = format!("If you like {display}");
-        builder.push(
-            &id,
-            &title,
-            Some("Related titles and similar tastes — new voices"),
-            |r| because_you_like(r, &display, taste),
-            SeriesRule::Cap,
-        );
-    }
-
-    // Narrators you love.
-    let mut narrators: Vec<_> = taste.narrators.values().cloned().collect();
-    narrators.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    if let Some((display, _)) = narrators.into_iter().next() {
-        let id = format!("narrator:{}", slugish(&display.to_lowercase()));
-        seeds.insert(
-            id.clone(),
-            taste.works_behind(&heading_key("narrator", &display)),
-        );
-        builder.push(
-            &id,
-            &format!("Narrated by {display}"),
-            Some("More from a narrator you enjoy"),
-            |r| has_category(r, "narrator") && names_include(r.narrators.as_deref(), &display),
-            SeriesRule::Cap,
-        );
-    }
-
-    // Genre / subject shelves from local taste categories.
-    let mut categories: Vec<_> = taste.categories.values().cloned().collect();
-    categories.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    for (display, _) in categories.into_iter().take(GENRE_SHELVES) {
-        let id = format!("genre:{}", slugish(&display.to_lowercase()));
-        seeds.insert(
-            id.clone(),
-            taste.works_behind(&heading_key("genre", &display)),
-        );
-        builder.push(
-            &id,
-            &format!("Because you like {display}"),
-            Some("Genre and subject overlap from titles you’ve finished"),
-            |r| category_overlap(r, &display),
+            |r| seeded_by_wish(r, &wish),
             SeriesRule::Cap,
         );
     }
@@ -440,6 +529,70 @@ pub fn build_discover_feed(
         );
     }
 
+    // More from top liked authors.
+    for display in sticky_headings(&taste.authors, AUTHOR_SHELVES, "author", &previous) {
+        let id = format!("author:{}", slugish(&display.to_lowercase()));
+        seeds.insert(
+            id.clone(),
+            taste.works_behind(&heading_key("author", &display)),
+        );
+        builder.push(
+            &id,
+            &format!("More from {display}"),
+            Some("Because you’ve liked their work"),
+            |r| has_category(r, "author") && names_include(r.authors.as_deref(), &display),
+            SeriesRule::Cap,
+        );
+    }
+
+    // “If you like X, try these” — related/similar hits that are not by X.
+    for display in sticky_headings(&taste.authors, BECAUSE_SHELVES, "because", &previous) {
+        let id = format!("because:{}", slugish(&display.to_lowercase()));
+        seeds.insert(
+            id.clone(),
+            taste.works_behind(&heading_key("author", &display)),
+        );
+        builder.push(
+            &id,
+            &format!("If you like {display}"),
+            Some("Related titles and similar tastes — new voices"),
+            |r| because_you_like(r, &display, taste),
+            SeriesRule::Cap,
+        );
+    }
+
+    // Narrators you love.
+    for display in sticky_headings(&taste.narrators, 1, "narrator", &previous) {
+        let id = format!("narrator:{}", slugish(&display.to_lowercase()));
+        seeds.insert(
+            id.clone(),
+            taste.works_behind(&heading_key("narrator", &display)),
+        );
+        builder.push(
+            &id,
+            &format!("Narrated by {display}"),
+            Some("More from a narrator you enjoy"),
+            |r| has_category(r, "narrator") && names_include(r.narrators.as_deref(), &display),
+            SeriesRule::Cap,
+        );
+    }
+
+    // Genre / subject shelves from local taste categories.
+    for display in sticky_headings(&taste.categories, GENRE_SHELVES, "genre", &previous) {
+        let id = format!("genre:{}", slugish(&display.to_lowercase()));
+        seeds.insert(
+            id.clone(),
+            taste.works_behind(&heading_key("genre", &display)),
+        );
+        builder.push(
+            &id,
+            &format!("Because you like {display}"),
+            Some("Genre and subject overlap from titles you’ve finished"),
+            |r| category_overlap(r, &display),
+            SeriesRule::Cap,
+        );
+    }
+
     // Genres the stores were browsed by (the genres the taste leans to,
     // and the starter genres while it is thin): one shelf per genre, best
     // title first.
@@ -458,19 +611,15 @@ pub fn build_discover_feed(
         );
     }
 
-    builder.push(
-        "chirp_deals",
-        "Chirp deals right now",
-        Some("Top and free deals from Chirp"),
-        |r| has_category(r, "chirp_deals"),
-        SeriesRule::Cap,
-    );
-
-    // Whatever is left goes under the store where it costs the subject
-    // least; the stores already in the library come first.
+    // Every title goes under the store where it costs the subject least;
+    // the stores already in the library come first. With a partitioned
+    // layout only what no shelf took is left for them.
     let placed: HashMap<String, String> = recs
         .iter()
-        .filter(|r| !builder.claimed.contains(&recommendation_map_key(r)))
+        .filter(|r| {
+            let key = recommendation_map_key(r);
+            !builder.wished.contains(&key) && !builder.fills_up(&key)
+        })
         .filter_map(|r| {
             best_store_for(r, &taste.linked_sources).map(|s| (recommendation_map_key(r), s))
         })
@@ -490,6 +639,14 @@ pub fn build_discover_feed(
             SeriesRule::Cap,
         );
     }
+
+    builder.push(
+        "chirp_deals",
+        "Chirp deals right now",
+        Some("Top and free deals from Chirp"),
+        |r| has_category(r, "chirp_deals"),
+        SeriesRule::Cap,
+    );
 
     let FeedBuilder { mut shelves, .. } = builder;
     for shelf in &mut shelves {
@@ -511,11 +668,12 @@ pub fn build_discover_feed(
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        top.truncate(cap);
+        top.truncate(layout.depth);
         shelves.push(DiscoverShelf {
             id: String::from("top_picks"),
             title: String::from("Top picks for you"),
             subtitle: Some(String::from("Best overall matches right now")),
+            total: top.len(),
             items: top,
             seeds: Vec::new(),
         });
@@ -529,17 +687,107 @@ pub fn build_discover_feed(
     }
 }
 
-/// Builds the shelves of one feed, claiming each title for the first shelf
-/// that takes it.
+/// The id of the "Because you wishlisted {wish}" shelf.
+fn wish_shelf_id(wish: &str) -> String {
+    format!("wish:{}", slugish(&wish.to_lowercase()))
+}
+
+/// The wishes that head "Because you wishlisted" shelves, at most
+/// [`WISH_SHELVES`]: those of `previous` still among the newest
+/// [`HEADING_POOL`] wishes, in the order the subject made them, then the
+/// newest of the rest.
+///
+/// # Arguments
+///
+/// * `wishes` - The subject's open wish titles, newest first.
+/// * `previous` - Shelf ids of the feed this one replaces.
+fn sticky_wishes(wishes: &[String], previous: &HashSet<&str>) -> Vec<String> {
+    let pool: Vec<&String> = wishes.iter().take(HEADING_POOL).collect();
+    let mut picked: Vec<&String> = pool
+        .iter()
+        .copied()
+        .filter(|w| previous.contains(wish_shelf_id(w).as_str()))
+        .take(WISH_SHELVES)
+        .collect();
+    for wish in &pool {
+        if picked.len() >= WISH_SHELVES {
+            break;
+        }
+        if !picked.contains(wish) {
+            picked.push(wish);
+        }
+    }
+    // Newest first, as before, so the rows keep their order on the page.
+    picked.sort_by_key(|w| pool.iter().position(|p| p == w));
+    picked.into_iter().cloned().collect()
+}
+
+/// The display names that head `shelves` shelves of `kind` (`author`,
+/// `because`, `narrator` or `genre`), heaviest first.
+///
+/// A name the last feed showed (its shelf id is in `previous`) keeps its
+/// shelf while it is among the first [`HEADING_POOL`] names, unless the
+/// name that would take its place is [`HEADING_MARGIN`] times heavier.
+///
+/// # Arguments
+///
+/// * `names` - Lowercase name -> (display name, weight).
+/// * `shelves` - How many shelves of this kind a feed shows.
+/// * `kind` - The shelf id's prefix.
+/// * `previous` - Shelf ids of the feed this one replaces.
+fn sticky_headings(
+    names: &HashMap<String, (String, f64)>,
+    shelves: usize,
+    kind: &str,
+    previous: &HashSet<&str>,
+) -> Vec<String> {
+    let mut ranked: Vec<&(String, f64)> = names.values().collect();
+    // Heaviest first; equal weights by name so the order is the same each run.
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.truncate(HEADING_POOL);
+    let was_shown = |name: &str| {
+        previous.contains(format!("{kind}:{}", slugish(&name.to_lowercase())).as_str())
+    };
+    let mut picked: Vec<&(String, f64)> = ranked.iter().copied().take(shelves).collect();
+    let held: Vec<&(String, f64)> = ranked
+        .iter()
+        .copied()
+        .skip(shelves)
+        .filter(|(name, _)| was_shown(name))
+        .collect();
+    for keep in held {
+        // The lightest pick the last feed did not show gives way, when it
+        // is not clearly heavier than the heading it would replace.
+        let Some(at) = picked
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, (name, _))| !was_shown(name))
+            .map(|(at, _)| at)
+        else {
+            break;
+        };
+        if picked[at].1 <= keep.1 * HEADING_MARGIN {
+            picked[at] = keep;
+        }
+    }
+    picked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    picked.into_iter().map(|(name, _)| name.clone()).collect()
+}
+
+/// Builds the shelves of one feed.
 struct FeedBuilder<'a> {
     /// Every scored recommendation.
     recs: &'a [Recommendation],
-    /// Most items per shelf.
-    cap: usize,
+    /// How deep shelves go and how much of each row is fresh.
+    layout: ShelfLayout,
     /// Shelf ids the subject hides.
     disabled: &'a [String],
-    /// Map keys of the titles a shelf has already taken.
-    claimed: HashSet<String>,
+    /// Map keys of the titles in the first `layout.first_screen` places of
+    /// a shelf already built.
+    opened: HashSet<String>,
+    /// Map keys of the wished titles, which show on the wishlist alone.
+    wished: HashSet<String>,
     /// The shelves built so far, in page order.
     shelves: Vec<DiscoverShelf>,
 }
@@ -553,9 +801,41 @@ fn taste_only_score(r: &Recommendation) -> f64 {
     r.score - f64::from(wishes) * crate::recommend::WISH_COUNT_WEIGHT
 }
 
-impl FeedBuilder<'_> {
-    /// Takes the best unclaimed titles that satisfy `pred`, at most `cap`,
-    /// and claims them.
+/// Shelves shown with fewer than [`ShelfLayout::min_items`] titles: the
+/// wishlist and the series shelves, whose few titles are the point.
+const SHORT_SHELVES: [&str; 3] = ["requests", "finish_series", "keep_listening"];
+
+impl<'a> FeedBuilder<'a> {
+    /// Whether the title `key` may no longer go anywhere: with a
+    /// partitioned layout every place of a row must be fresh, so a title
+    /// one shelf took fills no other.
+    fn fills_up(&self, key: &str) -> bool {
+        self.layout.first_screen >= self.layout.depth && self.opened.contains(key)
+    }
+
+    /// The titles that satisfy `pred`, best first by `key`, de-duplicated
+    /// by product key.
+    fn sorted(
+        &self,
+        pred: impl Fn(&Recommendation) -> bool,
+        key: &impl Fn(&Recommendation) -> f64,
+    ) -> Vec<&'a Recommendation> {
+        let recs: &'a [Recommendation] = self.recs;
+        let mut sorted: Vec<&'a Recommendation> = recs.iter().filter(|r| pred(r)).collect();
+        sorted.sort_by(|a, b| {
+            key(b)
+                .partial_cmp(&key(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        // De-dupe by product key before any series rule, so a merged
+        // duplicate does not use up a series' places.
+        let mut seen = HashSet::new();
+        sorted.retain(|r| seen.insert(recommendation_map_key(r)));
+        sorted
+    }
+
+    /// The best titles that satisfy `pred` and are not wished, at most
+    /// `layout.depth`, the first `layout.first_screen` of them fresh.
     fn take(
         &mut self,
         pred: impl Fn(&Recommendation) -> bool,
@@ -572,35 +852,62 @@ impl FeedBuilder<'_> {
         rule: SeriesRule,
         key: impl Fn(&Recommendation) -> f64,
     ) -> Vec<Recommendation> {
-        let mut sorted: Vec<&Recommendation> = self
-            .recs
-            .iter()
-            .filter(|r| pred(r) && !self.claimed.contains(&recommendation_map_key(r)))
-            .collect();
-        sorted.sort_by(|a, b| {
-            key(b)
-                .partial_cmp(&key(a))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        // De-dupe by product key before any series rule, so a merged
-        // duplicate does not use up a series' places.
-        let mut seen = HashSet::new();
-        sorted.retain(|r| seen.insert(recommendation_map_key(r)));
-        let picked = match rule {
-            SeriesRule::Cap => cap_series(&sorted, self.cap, None),
-            SeriesRule::CapAuthors => {
-                cap_series(&varied(&sorted, self.cap, &key), self.cap, Some(AUTHOR_CAP))
-            }
-            SeriesRule::Interleave => interleave_series(&sorted, self.cap),
+        let sorted = self.sorted(
+            |r| {
+                let k = recommendation_map_key(r);
+                pred(r) && !self.wished.contains(&k) && !self.fills_up(&k)
+            },
+            &key,
+        );
+        let all = sorted.len();
+        let ordered = match rule {
+            SeriesRule::Cap => cap_series(&sorted, all, None),
+            SeriesRule::CapAuthors => cap_series(
+                &varied(&sorted, self.layout.depth.min(ROW_LEN), &key),
+                all,
+                Some(AUTHOR_CAP),
+            ),
+            SeriesRule::Interleave => interleave_series(&sorted, all),
         };
-        for r in &picked {
-            self.claimed.insert(recommendation_map_key(r));
-        }
-        picked
+        self.fresh_first(ordered)
     }
 
-    /// Adds the shelf of the best unclaimed titles that satisfy `pred`,
-    /// unless it is hidden or would be empty.
+    /// The wished titles that satisfy `pred`, ordered by `key`, series
+    /// taking turns. Every wish shows, however many there are.
+    fn take_wished(
+        &mut self,
+        pred: impl Fn(&Recommendation) -> bool,
+        key: impl Fn(&Recommendation) -> f64,
+    ) -> Vec<Recommendation> {
+        let sorted = self.sorted(pred, &key);
+        interleave_series(&sorted, sorted.len())
+    }
+
+    /// `ordered` with its first `layout.first_screen` places given to
+    /// titles no earlier row opens with, the others following in order, at
+    /// most `layout.depth` in all. With fewer fresh titles than that, only
+    /// the fresh ones: a repeat never opens a row.
+    fn fresh_first(&self, ordered: Vec<Recommendation>) -> Vec<Recommendation> {
+        let screen = self.layout.first_screen.min(self.layout.depth);
+        let mut front = Vec::with_capacity(screen);
+        let mut rest = Vec::new();
+        for r in ordered {
+            if front.len() < screen && !self.opened.contains(&recommendation_map_key(&r)) {
+                front.push(r);
+            } else {
+                rest.push(r);
+            }
+        }
+        if front.len() < screen {
+            return front;
+        }
+        front.extend(rest);
+        front.truncate(self.layout.depth);
+        front
+    }
+
+    /// Adds the shelf of the best titles that satisfy `pred`, unless it is
+    /// hidden or too short.
     fn push(
         &mut self,
         id: &str,
@@ -616,7 +923,9 @@ impl FeedBuilder<'_> {
         self.push_items(id, title, subtitle, items);
     }
 
-    /// Adds a shelf of titles already taken, unless it is hidden or empty.
+    /// Adds a shelf of titles already chosen, unless it is hidden, empty,
+    /// or shorter than `layout.min_items` (the wishlist and the series
+    /// shelves need only one), and marks the titles it opens with.
     fn push_items(
         &mut self,
         id: &str,
@@ -624,13 +933,22 @@ impl FeedBuilder<'_> {
         subtitle: Option<&str>,
         items: Vec<Recommendation>,
     ) {
-        if items.is_empty() || shelf_is_disabled(id, self.disabled) {
+        let needed = if SHORT_SHELVES.contains(&id) {
+            1
+        } else {
+            self.layout.min_items.max(1)
+        };
+        if items.len() < needed || shelf_is_disabled(id, self.disabled) {
             return;
         }
+        let screen = self.layout.first_screen.min(self.layout.depth);
+        self.opened
+            .extend(items.iter().take(screen).map(recommendation_map_key));
         self.shelves.push(DiscoverShelf {
             id: id.to_string(),
             title: title.to_string(),
             subtitle: subtitle.map(str::to_string),
+            total: items.len(),
             items,
             seeds: Vec::new(),
         });
@@ -1019,20 +1337,20 @@ const FIT_REASONS: usize = 3;
 /// Encodes `feed` with `encode` so it stays within `budget` bytes once
 /// stored, shrinking it first.
 ///
-/// A stored feed is one database cell, and the database plugins refuse a
-/// cell or result over their `maxResultBytes` (256 KiB for the first-party
-/// adapters). They count a row as JSON, where the feed is itself a JSON
-/// string, so every quote and backslash in it takes two bytes and a control
-/// character six. The budget is checked against that escaped form, which
-/// is never shorter than the feed itself.
+/// The database plugins count a row as JSON, where the feed is itself a
+/// JSON string, so every quote and backslash in it takes two bytes and a
+/// control character six. The budget is checked against that escaped form, which is never
+/// shorter than the feed itself.
 ///
-/// What the page does not show goes first, so shelves keep their cards: the
-/// descriptions are shortened to [`FIT_DESCRIPTION_CHARS`] (they were 42%
-/// of a measured demo feed), then each card keeps [`FIT_REASONS`] reasons
-/// and loses `seed_categories`. Only then is every shelf cut, a round at a
-/// time, to three quarters of the longest shelf, down to
-/// [`FIT_MIN_ITEMS`], and last shelves are dropped from the end. The top of
-/// each shelf is kept, since shelves are sorted best first.
+/// What the page shows least goes first, so rows keep their cards: every
+/// shelf's See all depth is cut, a round at a time, to three quarters of
+/// the deepest shelf, down to [`ROW_LEN`]. Then each card keeps
+/// [`FIT_REASONS`] reasons and loses `seed_categories`, then descriptions
+/// left on cards are shortened to [`FIT_DESCRIPTION_CHARS`] (the title
+/// dialog reads the whole blurb when the stored one ends in `…`). Only
+/// then is every shelf cut further, down to [`FIT_MIN_ITEMS`], and last
+/// shelves are dropped from the end. The top of each shelf is kept, since
+/// shelves are sorted best first.
 ///
 /// # Arguments
 ///
@@ -1061,6 +1379,28 @@ pub(crate) fn fit_feed_within(
         if serde_json::to_string(&json)?.len() <= budget {
             return Ok(json);
         }
+        let longest = feed
+            .shelves
+            .iter()
+            .map(|s| s.items.len())
+            .max()
+            .unwrap_or(0);
+        if longest > ROW_LEN {
+            let cap = (longest * 3 / 4).max(ROW_LEN);
+            for shelf in &mut feed.shelves {
+                shelf.items.truncate(cap);
+                shelf.total = shelf.items.len();
+            }
+            continue;
+        }
+        if !extras_cut {
+            extras_cut = true;
+            for item in feed.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
+                item.reasons.truncate(FIT_REASONS);
+                item.seed_categories = None;
+            }
+            continue;
+        }
         if !descriptions_cut {
             descriptions_cut = true;
             for item in feed.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
@@ -1073,24 +1413,11 @@ pub(crate) fn fit_feed_within(
             }
             continue;
         }
-        if !extras_cut {
-            extras_cut = true;
-            for item in feed.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
-                item.reasons.truncate(FIT_REASONS);
-                item.seed_categories = None;
-            }
-            continue;
-        }
-        let longest = feed
-            .shelves
-            .iter()
-            .map(|s| s.items.len())
-            .max()
-            .unwrap_or(0);
         if longest > FIT_MIN_ITEMS {
             let cap = (longest * 3 / 4).max(FIT_MIN_ITEMS);
             for shelf in &mut feed.shelves {
                 shelf.items.truncate(cap);
+                shelf.total = shelf.items.len();
             }
             continue;
         }
@@ -1196,9 +1523,10 @@ mod tests {
         assert!(!serde_json::to_string(&feed).unwrap().contains("w-ada"));
 
         // Only headings a feed can show keep their works: the top authors
-        // (all of them here), the wishes that head a shelf.
-        taste.wish_titles = (0..=WISH_SHELVES).map(|n| format!("Wish {n}")).collect();
-        let last = heading_key("wish", &format!("Wish {WISH_SHELVES}"));
+        // (all of them here), the wishes that may head a shelf (the newest,
+        // and those the last feed showed while they stay near the top).
+        taste.wish_titles = (0..=HEADING_POOL).map(|n| format!("Wish {n}")).collect();
+        let last = heading_key("wish", &format!("Wish {HEADING_POOL}"));
         taste
             .heading_works
             .insert(last.clone(), vec!["w-last".into()]);
@@ -1479,6 +1807,7 @@ mod tests {
     /// Builds a shelf of `n` items titled `<id>-<index>`, best first.
     fn shelf(id: &str, n: usize, description: &str) -> DiscoverShelf {
         DiscoverShelf {
+            total: 0,
             seeds: Vec::new(),
             id: id.into(),
             title: id.into(),
@@ -1564,6 +1893,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(n, len)| DiscoverShelf {
+                    total: 0,
                     seeds: Vec::new(),
                     id: format!("shelf{n}"),
                     title: format!("Shelf {n}"),
@@ -1585,10 +1915,10 @@ mod tests {
         assert!(serde_json::to_string(&json).unwrap().len() <= budget);
         let lens: Vec<usize> = feed.shelves.iter().map(|s| s.items.len()).collect();
         assert_eq!(lens, [15, 15, 15, 15, 4, 15, 15, 15, 3, 15, 4]);
+        // Reasons and seed categories go before any description is cut.
         for shelf in &feed.shelves {
-            assert_eq!(shelf.items[0].reasons.len(), 5);
-            let text = shelf.items[0].description.as_deref().unwrap();
-            assert_eq!(text.chars().count(), FIT_DESCRIPTION_CHARS + 1);
+            assert_eq!(shelf.items[0].reasons.len(), FIT_REASONS);
+            assert!(shelf.items[0].seed_categories.is_none());
         }
     }
 
@@ -1605,6 +1935,7 @@ mod tests {
         };
         let mut feed = DiscoverFeed {
             shelves: vec![DiscoverShelf {
+                total: 0,
                 seeds: Vec::new(),
                 id: "a".into(),
                 title: "A".into(),
@@ -1663,7 +1994,13 @@ mod tests {
             .seed_authors_by_title
             .insert("seed by ada".into(), vec!["Ada Author".into()]);
 
-        let feed = build_discover_feed(&recs, &taste, 8, &[]);
+        // Repeats allowed: the similar shelf takes OtherBook too.
+        let layout = ShelfLayout {
+            depth: 8,
+            min_items: 1,
+            first_screen: 0,
+        };
+        let feed = build_discover_feed_with(&recs, &taste, layout, &[], &[]);
         assert!(feed.shelves.iter().any(|s| s.id == "finish_series"));
         assert!(feed
             .shelves
@@ -1778,6 +2115,130 @@ mod tests {
         assert!(!feed.shelves.iter().any(|s| s.id.starts_with("genre:")));
         assert!(!feed.shelves.iter().any(|s| s.id.starts_with("from_")));
         assert!(!feed.shelves.iter().any(|s| s.id == "chirp_deals"));
+    }
+
+    /// Titles with no series, so the series rule does not limit them.
+    fn loose(prefix: &str, n: usize, categories: &[&str]) -> Vec<Recommendation> {
+        (0..n)
+            .map(|i| {
+                let mut r = rec(
+                    &format!("{prefix}{i}"),
+                    100.0 - f64::from(u32::try_from(i).unwrap()),
+                    categories,
+                );
+                r.series = None;
+                r.series_index = None;
+                r
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rows_may_repeat_titles_but_their_first_screens_do_not() {
+        let recs = loose("T", 30, &["author", "from_store"]);
+        let feed = build_discover_feed_with(&recs, &ada_taste(), ShelfLayout::DISCOVER, &[], &[]);
+        assert_eq!(ids(&feed), vec!["author:ada-author", "from_audible"]);
+        let author = titles(&feed, "author:ada-author");
+        let store = titles(&feed, "from_audible");
+        assert_eq!(author.len(), 30, "a row keeps the whole shelf for See all");
+        assert_eq!(
+            &store[..FIRST_SCREEN],
+            &author[FIRST_SCREEN..FIRST_SCREEN * 2]
+        );
+        assert!(
+            store.contains(&"T0"),
+            "past the first screen a title may repeat"
+        );
+        for shelf in &feed.shelves {
+            assert_eq!(shelf.total, shelf.items.len());
+        }
+    }
+
+    #[test]
+    fn a_row_with_too_few_titles_is_left_out() {
+        let mut recs = loose("G", MIN_ROW_ITEMS - 1, &["genre"]);
+        for r in &mut recs {
+            r.seed_categories = Some("Mystery".into());
+        }
+        let mut wish = rec("Asked for", 1.0, &["requests"]);
+        wish.series = None;
+        recs.push(wish);
+        let mut taste = ShelfTaste::default();
+        taste
+            .categories
+            .insert("mystery".into(), ("Mystery".into(), 3.0));
+        let feed = build_discover_feed_with(&recs, &taste, ShelfLayout::DISCOVER, &[], &[]);
+        assert!(
+            !feed.shelves.iter().any(|s| s.id.starts_with("genre:")),
+            "{:?}",
+            ids(&feed)
+        );
+        assert_eq!(
+            titles(&feed, "requests"),
+            vec!["Asked for"],
+            "short rows may hold one"
+        );
+    }
+
+    #[test]
+    fn a_shown_heading_keeps_its_row_unless_clearly_outweighed() {
+        let names: HashMap<String, (String, f64)> = [("Ann", 5.0), ("Bea", 4.5), ("Cy", 3.0)]
+            .into_iter()
+            .map(|(name, weight)| (name.to_lowercase(), (name.to_string(), weight)))
+            .collect();
+        let none = HashSet::new();
+        assert_eq!(sticky_headings(&names, 1, "author", &none), ["Ann"]);
+        let shown_bea: HashSet<&str> = ["author:bea"].into_iter().collect();
+        assert_eq!(sticky_headings(&names, 1, "author", &shown_bea), ["Bea"]);
+        let shown_cy: HashSet<&str> = ["author:cy"].into_iter().collect();
+        assert_eq!(
+            sticky_headings(&names, 1, "author", &shown_cy),
+            ["Ann"],
+            "Ann weighs more than 1.25 times Cy"
+        );
+    }
+
+    #[test]
+    fn a_shown_wish_keeps_its_row_while_it_stays_near_the_top() {
+        let wishes: Vec<String> = (0..8).map(|n| format!("Wish {n}")).collect();
+        let none = HashSet::new();
+        assert_eq!(
+            sticky_wishes(&wishes, &none),
+            ["Wish 0", "Wish 1", "Wish 2"]
+        );
+        let shown = wish_shelf_id("Wish 6");
+        let previous: HashSet<&str> = [shown.as_str()].into_iter().collect();
+        assert_eq!(
+            sticky_wishes(&wishes, &previous),
+            ["Wish 0", "Wish 1", "Wish 6"]
+        );
+    }
+
+    #[test]
+    fn a_shelf_can_be_ordered_for_see_all() {
+        let mut items = loose("S", 3, &[]);
+        items[0].length_minutes = Some(300);
+        items[1].length_minutes = Some(90);
+        items[0].published_at = Some("2020-01-01".into());
+        items[2].published_at = Some("2024-05-01".into());
+        items[1].purchase_hints = vec![crate::purchase::PurchaseHint {
+            price_cents: Some(499),
+            ..crate::purchase::PurchaseHint::link("audible", "p", None, None)
+        }];
+        items[2].purchase_hints = vec![crate::purchase::PurchaseHint {
+            list_price_cents: Some(1999),
+            ..crate::purchase::PurchaseHint::link("audible", "p", None, None)
+        }];
+        let order = |sort| {
+            let mut sorted = items.clone();
+            order_shelf(&mut sorted, sort);
+            sorted.into_iter().map(|r| r.title).collect::<Vec<_>>()
+        };
+        assert_eq!(order(ShelfSort::Best), ["S0", "S1", "S2"]);
+        assert_eq!(order(ShelfSort::Newest), ["S2", "S0", "S1"]);
+        assert_eq!(order(ShelfSort::Price), ["S1", "S2", "S0"]);
+        assert_eq!(order(ShelfSort::Shortest), ["S1", "S0", "S2"]);
+        assert_eq!(order(ShelfSort::Longest), ["S0", "S1", "S2"]);
     }
 
     #[test]
