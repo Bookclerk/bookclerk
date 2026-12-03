@@ -1626,8 +1626,21 @@ pub(crate) mod tests {
             ..RadarRequest::default()
         };
         // Its store text alone is measured with the wish still in its axis.
+        // The fake model gives every dragon book one vector, so which three
+        // of the four are named is a tie broken by random work ids.
         let by_text = radar(&state, text()).await.unwrap();
-        assert!(examples(axis(&by_text, "Fantasy")).contains(&"Dragon Rider"));
+        let with_wish = axis(&by_text, "Fantasy");
+        assert_eq!(with_wish.books, 4, "three books and the wish");
+        assert_eq!(examples(with_wish).len(), 3);
+        assert!(examples(with_wish).iter().all(|title| {
+            [
+                "A Dragon Tale",
+                "Dragon Rider",
+                "Dragon Song",
+                "The Dragon Returns",
+            ]
+            .contains(title)
+        }));
         // Sent as its wish's work, it is placed without itself.
         let as_wish = RadarRequest {
             work_id: Some(wish.work_id.clone()),
