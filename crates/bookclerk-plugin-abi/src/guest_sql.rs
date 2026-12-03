@@ -3859,11 +3859,10 @@ fn collect_one_expr_atom(
                 .read_ident()
                 .ok_or_else(|| unresolved("qualified column"))?;
             if scan.peek_byte(b'(') {
-                // As above: the loop walks the argument list as a group.
-                if !sql_keyword(&col) {
-                    refs.functions.push(col);
-                }
-                return Ok(());
+                // SQL has no schema-qualified calls (`o.by()`, `main.abs()`):
+                // SQLite refuses them as a syntax error, so admitting one
+                // would authorize a statement the engine never runs as read.
+                return Err(unresolved("qualified function call"));
             }
             let table = aliases.get(&ident).cloned().unwrap_or(ident);
             refs.columns.push((Some(table), col));
@@ -5423,14 +5422,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("secret"), "{err}");
-        let refs =
-            parse_guest_sql_refs("SELECT b.id FROM books b JOIN books c ON b.lower(c.x, c.y) = 1")
-                .unwrap();
-        assert!(
-            refs.columns.iter().any(|(_, c)| c == "y"),
-            "{:?}",
-            refs.columns
-        );
+        // SQL has no qualified calls; SQLite refuses them, so the host does too
+        // (fuzz/corpus/guest_sql_authz/regression_qualified_function_call).
+        for sql in [
+            "SELECT b.id FROM books b JOIN books c ON b.lower(c.x, c.y) = 1",
+            "SELECT o.by()",
+            "SELECT main.abs(id) FROM books",
+        ] {
+            let err = parse_guest_sql_refs(sql).unwrap_err();
+            assert!(
+                err.to_string().contains("qualified function call"),
+                "{sql}: {err}"
+            );
+        }
     }
 
     #[test]
