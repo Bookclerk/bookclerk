@@ -604,13 +604,6 @@ fn plan_inner(op: &DbAtomicParams, now: &str) -> AtomicPlan {
     }
 }
 
-/// Typed [`ExecuteRequest`] plus domain result-selection indexes.
-///
-/// `expected_hash` is the domain receipt hash: it is already bound into the
-/// receipt SQL and is compared on replay via [`CompiledAtomic::expected_hash`].
-/// The wire `requestHash` stays empty so host authorization stamps the
-/// canonical Cap'n digest; a non-empty one is a guest retry token and must
-/// equal that digest, which a domain hash never does.
 /// The wire statement of a planned one.
 pub(super) fn typed(stmt: SqlStmt) -> TypedDbStatement {
     TypedDbStatement {
@@ -625,6 +618,13 @@ pub(super) fn typed(stmt: SqlStmt) -> TypedDbStatement {
     }
 }
 
+/// Typed [`ExecuteRequest`] plus domain result-selection indexes.
+///
+/// `expected_hash` is the domain receipt hash: it is already bound into the
+/// receipt SQL and is compared on replay via [`CompiledAtomic::expected_hash`].
+/// The wire `requestHash` stays empty so host authorization stamps the
+/// canonical Cap'n digest; a non-empty one is a guest retry token and must
+/// equal that digest, which a domain hash never does.
 fn compiled_from_inner(
     operation_id: &str,
     inner: AtomicPlan,

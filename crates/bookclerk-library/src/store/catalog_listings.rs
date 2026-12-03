@@ -511,7 +511,7 @@ enum Outcome {
     Pending,
     /// Linked: the plan written, or `None` when other writers kept
     /// changing its rows.
-    Linked(Option<resolve::Plan>),
+    Linked(Option<Box<resolve::Plan>>),
     /// A second copy of the title at this index.
     SameAs(usize),
 }
@@ -536,7 +536,7 @@ impl Outcome {
         match self {
             Self::Skip => Settled::Skip,
             Self::Known(id) => Settled::Known(id.clone()),
-            Self::Linked(Some(plan)) => Settled::Linked(plan),
+            Self::Linked(Some(plan)) => Settled::Linked(plan.as_ref()),
             Self::Linked(None) | Self::Pending => Settled::Unresolved,
             Self::SameAs(first) => match all.get(*first).map(|o| o.settled(all)) {
                 Some(Settled::Known(id)) => Settled::Known(id),
@@ -585,7 +585,7 @@ impl PendingLinks {
             .await?;
         for (index, plan) in std::mem::take(&mut self.slots).into_iter().zip(plans) {
             if let Some(slot) = outcome.get_mut(index) {
-                *slot = Outcome::Linked(plan);
+                *slot = Outcome::Linked(plan.map(Box::new));
             }
         }
         Ok(())
@@ -784,7 +784,8 @@ impl LibraryStore {
             }
             first_of.insert(key, index);
             let Some(page) = page.as_mut() else {
-                outcome.push(Outcome::Linked(self.try_link_listing(listing, None).await?));
+                let plan = self.try_link_listing(listing, None).await?;
+                outcome.push(Outcome::Linked(plan.map(Box::new)));
                 continue;
             };
             match self.plan_catalog_listing_of_page(listing, page).await? {
@@ -796,9 +797,8 @@ impl LibraryStore {
                     // The listing reads its own rows, which must show the
                     // links planned before it.
                     pending.write(self, page, &mut outcome).await?;
-                    outcome.push(Outcome::Linked(
-                        self.try_link_catalog_listing_of_page(listing, page).await?,
-                    ));
+                    let plan = self.try_link_catalog_listing_of_page(listing, page).await?;
+                    outcome.push(Outcome::Linked(plan.map(Box::new)));
                 }
             }
         }

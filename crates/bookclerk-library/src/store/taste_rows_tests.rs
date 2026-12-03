@@ -859,7 +859,7 @@ async fn a_refresh_that_fails_after_its_write_is_done_again_under_every_profile(
         );
         kit.aim_faults_at(None);
         assert_eq!(stored_title(store, &work).await.subtitle, None, "{name}");
-        assert_eq!(marked(store).await, [work.clone()], "{name}");
+        assert_eq!(marked(store).await, std::slice::from_ref(&work), "{name}");
         // A pass whose cutoff is older than the mark leaves it to the
         // write's own refresh.
         let early = chrono::Utc::now() - chrono::Duration::minutes(1);
@@ -890,7 +890,7 @@ async fn a_refresh_that_fails_after_its_write_is_done_again_under_every_profile(
             Some("Science Fiction"),
             "{name}"
         );
-        assert_eq!(marked(store).await, [work.clone()], "{name}");
+        assert_eq!(marked(store).await, std::slice::from_ref(&work), "{name}");
         store
             .refresh_marked_taste_rows(after_every_mark())
             .await
