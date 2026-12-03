@@ -621,6 +621,24 @@ pub(crate) async fn spawn_deployed_storage(
     instance_id: Option<&bookclerk_library::control_plane::PluginInstanceId>,
     prepared: crate::instance_bindings::PreparedOpen,
 ) -> PluginResult<SpawnedDestination> {
+    spawn_deployed_storage_with(plugin, config, store, instance_id, prepared, None).await
+}
+
+/// [`spawn_deployed_storage`] with the deployment's socket broker, which
+/// backs the guest's `SOCKETS` binding when its manifest declares
+/// `[sockets]` (a storage plugin in the integration family too).
+///
+/// # Errors
+///
+/// Returns an error when the guest cannot start or `open` fails.
+pub(crate) async fn spawn_deployed_storage_with(
+    plugin: &DiscoveredPlugin,
+    config: &Config,
+    store: Option<&bookclerk_library::LibraryStore>,
+    instance_id: Option<&bookclerk_library::control_plane::PluginInstanceId>,
+    prepared: crate::instance_bindings::PreparedOpen,
+    sockets: Option<crate::SocketBroker>,
+) -> PluginResult<SpawnedDestination> {
     let settings = DestinationSettings {
         config_revision: prepared.config_revision,
         platform_filesystem: crate::is_first_party_local_output(plugin),
@@ -631,7 +649,8 @@ pub(crate) async fn spawn_deployed_storage(
     // guest.
     if settings.platform_filesystem {
         let (storage, session) =
-            super::destination_local::spawn_local_prepared(plugin, config, prepared).await?;
+            super::destination_local::spawn_local_prepared(plugin, config, prepared, sockets)
+                .await?;
         return Ok(SpawnedDestination {
             session,
             backend: Arc::new(storage),
@@ -647,6 +666,7 @@ pub(crate) async fn spawn_deployed_storage(
             &[],
             crate::SessionServices {
                 webhooks: instance_id.cloned(),
+                sockets,
                 ..crate::SessionServices::from_outbox(store)
             },
         )

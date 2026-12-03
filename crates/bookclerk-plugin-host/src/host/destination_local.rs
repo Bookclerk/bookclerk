@@ -25,6 +25,7 @@ pub(crate) async fn spawn_local_prepared(
     plugin: &DiscoveredPlugin,
     config: &Config,
     prepared: crate::instance_bindings::PreparedOpen,
+    sockets: Option<crate::SocketBroker>,
 ) -> PluginResult<(PluginStorage, Arc<PluginSession>)> {
     if plugin.manifest.api_version != PRODUCT_API_VERSION {
         return Err(crate::PluginError::message(format!(
@@ -33,7 +34,10 @@ pub(crate) async fn spawn_local_prepared(
         )));
     }
     let config_json = prepared.spawn_config_table.clone();
-    let mut services = crate::SessionServices::default();
+    let mut services = crate::SessionServices {
+        sockets,
+        ..crate::SessionServices::default()
+    };
     // The guest reads `root` / `prefix` from its `CONFIG`; the host only needs
     // the root for the jail write grant and the transport env.
     let root = instance_local_root(config, &prepared.granted_config)?;

@@ -3130,3 +3130,44 @@ async fn the_cli_spawns_a_storage_plugin_in_one_family_on_its_own() {
     assert_eq!(destinations.destinations().len(), 1);
     assert!(cp.shared.lock().await.is_empty(), "nothing to share");
 }
+
+#[test]
+fn only_a_registry_guest_with_sockets_in_the_integration_family_gets_a_broker() {
+    let files = tempfile::tempdir().unwrap();
+    let paths = bookclerk_config::Paths::from_files_dir(files.path().to_path_buf());
+    let consumer = "\n[[events.consumers]]\ntype = \"book_acquired\"\nschema_versions = [1]\n";
+    for (id, extra) in [
+        ("both", format!("{consumer}\n[sockets]\n")),
+        ("sockets_only", "\n[sockets]\n".to_owned()),
+        ("consumer_only", consumer.to_owned()),
+    ] {
+        let root = paths.files_dir.join("plugins").join(id);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("guest.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(
+            root.join("plugin.toml"),
+            format!(
+                "api_version = 3\nid = \"{id}\"\nentrypoints = [\"storage\"]\n\
+                 runtime = \"native\"\ncommand = \"./guest.sh\"\n\n\
+                 [capabilities.network]\nmode = \"outbound\"\n\
+                 tcp = [{{ host = \"abs.example.com\", ports = [443] }}]\n{extra}"
+            ),
+        )
+        .unwrap();
+    }
+    let config = Config {
+        paths: Some(paths),
+        ..Config::default()
+    };
+    let plugins = discover_plugins(&config).unwrap();
+    let broker = |id: &str| {
+        let plugin = plugins
+            .iter()
+            .find(|p| p.manifest.id == id)
+            .unwrap_or_else(|| panic!("{id} discovered"));
+        crate::deployment::deployment_socket_broker(plugin, &config).is_some()
+    };
+    assert!(broker("both"));
+    assert!(!broker("sockets_only"));
+    assert!(!broker("consumer_only"));
+}

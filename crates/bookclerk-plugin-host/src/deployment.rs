@@ -1587,7 +1587,9 @@ pub(crate) struct ReplacedIntegrations(
 /// One guest serves every family it declares: events, queue messages, jobs
 /// and the other integration entrypoints reach the process that serves the
 /// registry entrypoint. Such a guest stays resident, because the on-demand
-/// predicates require a single family. Whatever the integration registry
+/// predicates require a single family. `broker`, the deployment's socket
+/// broker when the guest was spawned with one, delivers socket events to
+/// the integration side. Whatever the integration registry
 /// held for this instance is stopped and returned, also when the plugin is
 /// no longer an integration.
 ///
@@ -1605,6 +1607,7 @@ async fn register_integration_side(
         bookclerk_plugin_sdk::ExtensibleConfig,
     ),
     allow_credential_login: bool,
+    broker: Option<&crate::SocketBroker>,
 ) -> std::result::Result<ReplacedIntegrations, String> {
     let side = if plugin
         .manifest
@@ -1620,7 +1623,12 @@ async fn register_integration_side(
         );
         side.bind_plugin_instance(&request.plugin_instance_id);
         side.check_health().await.map_err(|err| err.to_string())?;
-        Some(Arc::new(side) as Arc<dyn bookclerk_integrations::Integration>)
+        let side = Arc::new(side);
+        if let Some(broker) = broker {
+            let sink: Arc<dyn crate::SocketSink> = side.clone();
+            broker.set_sink(Arc::downgrade(&sink));
+        }
+        Some(side as Arc<dyn bookclerk_integrations::Integration>)
     } else {
         None
     };
@@ -1692,6 +1700,22 @@ pub(crate) async fn restore_integrations(
     }
 }
 
+/// The socket broker a registry guest's deployment owns: one when the
+/// manifest declares `[sockets]` and the guest is in the integration family
+/// too, whose integration side receives the socket events. A guest in one
+/// family gets none here (an integration or ingress spawn builds its own).
+pub(crate) fn deployment_socket_broker(
+    plugin: &crate::DiscoveredPlugin,
+    config: &Config,
+) -> Option<crate::SocketBroker> {
+    (plugin.manifest.sockets.is_some()
+        && plugin
+            .manifest
+            .families()
+            .contains(&crate::PluginFamily::Integration))
+    .then(|| crate::SocketBroker::new(plugin.clone(), config.clone()))
+}
+
 /// Spawns a storefront session with the deployment's resolved bindings.
 async fn spawn_storefront(
     runtime: &LiveDeploymentRuntime,
@@ -1710,6 +1734,11 @@ async fn spawn_storefront(
     });
     let allow_credential_login =
         crate::host_control_plane::allow_credential_login(&prepared.granted_config);
+    let broker = deployment_socket_broker(plugin, config);
+    let services = crate::SessionServices {
+        sockets: broker.clone().or(services.sockets),
+        ..services
+    };
     let mut source =
         match crate::ExternalSource::spawn_prepared(plugin, config, services, prepared).await {
             Ok(source) => source,
@@ -1733,6 +1762,7 @@ async fn spawn_storefront(
                 &resident_session,
                 (opened_config.clone(), opened_secrets.clone()),
                 allow_credential_login,
+                broker.as_ref(),
             )
             .await
             {
@@ -2005,6 +2035,8 @@ async fn spawn_ingress(
         &session,
         (opened_config.clone(), opened_secrets.clone()),
         allow_credential_login,
+        // The ingress guest is the broker's sink.
+        None,
     )
     .await
     {
@@ -2221,12 +2253,14 @@ async fn spawn_storage(
         prepared: prepared.clone(),
         instance_id: instance_id.clone(),
     });
-    let spawned = match crate::host::spawn_deployed_storage(
+    let broker = deployment_socket_broker(plugin, config);
+    let spawned = match crate::host::spawn_deployed_storage_with(
         plugin,
         config,
         Some(store),
         instance_id.as_ref(),
         prepared,
+        broker.clone(),
     )
     .await
     {
@@ -2282,6 +2316,7 @@ async fn spawn_storage(
         &spawned.session,
         (tracked_config.clone(), tracked_secrets.clone()),
         allow_credential_login,
+        broker.as_ref(),
     )
     .await
     {
