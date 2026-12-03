@@ -3382,6 +3382,21 @@ mod filter_tests {
         let instance = create_plugin_instance(&store, &cli_actor(), "local", "Drop")
             .await
             .unwrap();
+        // Only a storage plugin's instance takes drop folder settings.
+        let schema = bookclerk_plugin_abi::SettingsSchema::default();
+        bookclerk_library::control_plane::pin_plugin_schema(
+            &store,
+            &bookclerk_library::control_plane::SchemaPin {
+                plugin_key: "local",
+                manifest_id: "local",
+                package_version: "0.1.0",
+                schema: &schema,
+                families: &[bookclerk_library::control_plane::PluginFamily::Output],
+                node_id: "node-test",
+            },
+        )
+        .await
+        .unwrap();
         let reader = store
             .create_user(bookclerk_library::UserRole::Member, Some("Reader"), None)
             .await
