@@ -302,6 +302,7 @@ pub fn check_sign_in_response(response: SignInResponse, path: &str) -> Result<Se
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc, clippy::missing_errors_doc)]
 mod tests {
     use super::*;
 
