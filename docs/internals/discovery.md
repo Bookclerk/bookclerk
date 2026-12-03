@@ -1205,7 +1205,8 @@ The rows are kept current work by work:
   it. A title that still matches its checksum moves no counter.
 - A refresh that fails after such a write (or a metadata fill) committed
   is done again. The write marks the held work in its own batch
-  (`taste_row_marks`; a metadata fill marks it before its first write),
+  (`taste_row_marks`; a metadata fill, whose writes commit one by one,
+  marks it before its first write and again with its last),
   and a refresh of the work removes the mark in the batch that writes the
   work's row. Each marking write gives the mark a new token, and the
   refresh reads the tokens before it reads the work and removes a mark

@@ -364,16 +364,11 @@ impl LibraryStore {
             // No library event announces a fill, so the work's taste row is
             // refreshed after the writes below. The mark, written first,
             // has the heartbeat refresh it when that refresh fails: a fill
-            // that closed every gap is not tried again.
-            let mark = super::taste_rows::taste_mark_of_work(
-                &expression.work_id,
-                &super::taste_rows::mark_time(),
-            );
-            self.execute_host_batch(batch::request(
-                &format!("enrich-mark-{}", uuid::Uuid::new_v4()),
-                mark.to_vec(),
-            ))
-            .await?;
+            // that closed every gap is not tried again. The writes below
+            // commit one by one, so the last of them marks the work again
+            // with a new token: a refresh that read the first mark before
+            // they all committed leaves that one.
+            self.mark_taste_row(&expression.work_id).await?;
             // What the work lacks is decided again on every write attempt,
             // so a value another writer stored meanwhile is kept.
             self.update_work_texts(&expression.work_id, |work| {
@@ -429,6 +424,7 @@ impl LibraryStore {
             // A fill of subjects, categories or language alone still
             // changes what a taste reads.
             if let Some(expression) = &expression {
+                self.mark_taste_row(&expression.work_id).await?;
                 self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
                     .await?;
             }
@@ -463,6 +459,12 @@ impl LibraryStore {
             "EXISTS (SELECT 1 FROM editions WHERE id = ? AND enrich_updated_at = ?)",
             vec![batch::text(edition_id), batch::text(&now)],
         ));
+        if let Some(expression) = &expression {
+            statements.extend(super::taste_rows::taste_mark_of_work(
+                &expression.work_id,
+                &super::taste_rows::mark_time(),
+            ));
+        }
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("enrich-edition-{}", uuid::Uuid::new_v4()),
@@ -482,6 +484,22 @@ impl LibraryStore {
             self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Marks `work_id` for a taste row refresh in a batch of its own, with
+    /// a new token ([`super::taste_rows::taste_mark_of_work`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the batch error.
+    async fn mark_taste_row(&self, work_id: &str) -> Result<()> {
+        let mark = super::taste_rows::taste_mark_of_work(work_id, &super::taste_rows::mark_time());
+        self.execute_host_batch(batch::request(
+            &format!("enrich-mark-{}", uuid::Uuid::new_v4()),
+            mark.to_vec(),
+        ))
+        .await?;
         Ok(())
     }
 
