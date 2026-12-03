@@ -868,8 +868,9 @@ Which copy an offer carries:
   an M4B made from a store's MP3, and any MP3 or Opus copy, which may be
   mixed down or resampled at the store's bitrate. The host writes this
   copy into an outbox of its own while it acquires, and embeds the
-  title's tags, cover and the store's chapters in a single file without
-  encoding it, since the library reads chapters only from the audio. The
+  title's tags, cover and the store's chapters without encoding it,
+  since the library reads chapters only from the audio. Audio in several
+  parts carries each part's share of the chapters in its own tags. The
   store's audio is also offered when the primary doesn't fix up tags and
   a destination keeps a flat chapter list or CUE sheet, since a copy
   packaged that way may embed no chapters.
