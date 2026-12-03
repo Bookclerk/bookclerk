@@ -1,0 +1,60 @@
+# One-off: re-encrypt one sealed fuzz triage report to a maintainer's RSA
+# public key, so it can be read without the FUZZ_CRASH_BUNDLE_KEY passphrase.
+# Runs only on pushes to its own branch; the branch is deleted afterwards.
+# The plaintext never leaves the runner's temp directory and is never logged.
+
+name: Re-seal triage report (one-off)
+
+on:
+  push:
+    branches: [claude/project-thread-9b93ju]
+    paths: [.github/workflows/triage-reseal-once.yml, .github/triage-reseal.pub]
+
+permissions: {}
+
+jobs:
+  reseal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the sealed triage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fuzz-triage-address
+          run-id: 45666456547
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed
+
+      - name: Open and re-encrypt to the public key
+        env:
+          BUNDLE_KEY: ${{ secrets.FUZZ_CRASH_BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/work"
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$work/plain" "$out"
+          scripts/osv-remediation-bundle.sh open "$RUNNER_TEMP/sealed/sealed.bin" "$work/plain" >/dev/null
+          (cd "$work/plain" && tar -cf "$work/plain.tar" .)
+          openssl rand -hex 32 > "$work/data.key"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -pass "file:$work/data.key" -in "$work/plain.tar" -out "$out/report.tar.enc"
+          openssl pkeyutl -encrypt -pubin -inkey .github/triage-reseal.pub \
+            -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
+            -in "$work/data.key" -out "$out/data.key.enc"
+          rm -rf "$work"
+          ls -l "$out"
+
+      - name: Upload the re-encrypted report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: triage-resealed
+          path: ${{ runner.temp }}/out
+          retention-days: 1
