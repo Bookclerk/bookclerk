@@ -5948,8 +5948,11 @@ async fn download_and_store_companion_pdf(
 ) -> Result<AcquireResult> {
     // A fill writes only the destinations it fills ([`AcquireRequest::write_destinations`]):
     // one that holds the title, or that refused the copy the fill wrote,
-    // gets no PDF from it either.
-    let targets: Vec<&AcquireDestination> = destinations
+    // gets no PDF from it either. When some target's own options keep the
+    // PDF, only those get it (a secondary that keeps PDFs beside a primary
+    // that does not); an explicit PDF acquire with no destination keeping
+    // PDFs still writes every target.
+    let mut targets: Vec<&AcquireDestination> = destinations
         .items
         .iter()
         .filter(|dest| {
@@ -5959,6 +5962,9 @@ async fn download_and_store_companion_pdf(
                 .is_none_or(|only| only.is_empty() || only.contains(&dest.id))
         })
         .collect();
+    if targets.iter().any(|dest| dest.options.download_pdf) {
+        targets.retain(|dest| dest.options.download_pdf);
+    }
     if targets.is_empty() {
         return Ok(AcquireResult {
             asin: primary_req.asin.clone(),
@@ -9847,6 +9853,83 @@ mod tests {
 
         copies.truncate(1);
         check_copy_folders(&store, &copies, &req).await.unwrap();
+    }
+
+    /// A copy whose primary destination does not keep companion PDFs still
+    /// fetches the PDF for a secondary destination that does, and writes it
+    /// only there; the title records that destination's PDF key.
+    #[tokio::test]
+    async fn a_secondary_that_keeps_pdfs_gets_one_beside_a_primary_that_does_not() {
+        media_in_process();
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00PDFSEC", "user-1", "Twin", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let id = short_id(&store, &uuid).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts.clone());
+        let mut shelf = title_named_destinations(&tmp.path().join("shelf"), puts)
+            .items
+            .remove(0);
+        shelf.id = DestinationId::new("shelf").unwrap();
+        shelf.options.download_pdf = true;
+        destinations.items.push(shelf);
+        let copies: Vec<CopyTarget> = destinations
+            .copy_plan()
+            .into_iter()
+            .map(|(copy, targets)| CopyTarget {
+                destinations: recording_copy_destinations(
+                    &store,
+                    &targets,
+                    Some(&owner),
+                    "audible",
+                    &crate::library_copies::StoredFrom::default(),
+                    &copy,
+                    &crate::record::AcquireRun::new(),
+                ),
+                copy,
+            })
+            .collect();
+        assert_eq!(copies.len(), 1);
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00PDFSEC", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+        let work_dir = cache.join("acquire").join(&uuid);
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        let m4b = work_dir.join("store.m4b");
+        real_m4b(&m4b);
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetch = PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some(m4b),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits.clone()).await),
+            store_records: Default::default(),
+        };
+
+        store_copies(&store, &copies, &req, &work_dir, fetch, None)
+            .await
+            .unwrap();
+        let pdf = format!("Twin [{id}]/Twin.pdf");
+        assert!(
+            !tmp.path().join("local").join(&pdf).exists(),
+            "the primary does not keep PDFs"
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join("shelf").join(&pdf)).unwrap(),
+            b"%PDF-1.4 companion"
+        );
+        let book = store
+            .acquire_title_of_holding(&uuid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(book.pdf_storage_key.as_deref(), Some(pdf.as_str()));
     }
 
     /// With companion PDFs on, a destination that takes only an extra copy

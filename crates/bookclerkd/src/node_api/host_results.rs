@@ -706,7 +706,7 @@ pub(super) async fn copy_offer(
     // The offered files are staged on this install's disk before its own
     // acquire copies them into scratch, which holds at most the jobs'
     // scratch quota: a copy larger than that could never be taken, so it
-    // is refused before a byte is written and the host uploads instead.
+    // is refused before a byte is written and the title fails on the host.
     let quota = host.state.config.read().await.jobs.temp_quota_bytes;
     let offered = files
         .iter()

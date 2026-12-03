@@ -111,11 +111,15 @@ the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
   to the library's upload endpoint, where the receiving node keeps them
   aside, and the commit runs the library's own acquire on them, answering
   `taking` until it ends. A library that predates offers answers
-  `unsupported` and the branch uploads instead.
+  `unsupported`, and the branch's title fails until the library is
+  updated.
 - Format requests between a branch and its library come down to the
   source: the branch offers the best one it has, its packaged primary
-  copy when it is an M4B remuxed from the store's audio, else the store's audio as
-  delivered (tags fixed up) with the packaged copy's companion files, and
+  copy when it is an M4B remuxed from the store's audio (and, when the
+  primary does not fix up tags, no destination keeps a CUE sheet or flat
+  chapter list, which the library rebuilds from the audio's chapters),
+  else the store's audio as delivered (tags fixed up) with the packaged
+  copy's companion files, and
   the library's acquire makes every destination's format and copy from
   it. That acquire never encodes audio again when it is already the
   copy's encoding at or under the copy's bitrate, which also keeps files
