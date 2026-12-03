@@ -436,7 +436,7 @@ async fn postgres_a_write_waiting_on_the_edition_sees_an_owner_created_meanwhile
 ///
 /// Panics when none does within the time, or a read fails.
 #[cfg(test)]
-async fn wait_for_a_lock_waiter(holder: &sea_orm::DatabaseTransaction) {
+pub(crate) async fn wait_for_a_lock_waiter(holder: &sea_orm::DatabaseTransaction) {
     use sea_orm::{ConnectionTrait as _, Statement};
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {

@@ -6206,7 +6206,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-progress",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()
@@ -6400,7 +6399,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-commit",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()
@@ -6449,7 +6447,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-new",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()
@@ -6508,7 +6505,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-commit-barrier",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()
@@ -6566,7 +6562,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-new-barrier",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()

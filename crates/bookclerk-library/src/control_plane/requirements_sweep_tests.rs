@@ -280,7 +280,7 @@ async fn retired_output_is_dropped_after_grace(store_a: LibraryStore, store_b: L
     assert!(rewritten.payload.requires.is_empty());
     assert_eq!(rewritten.state, JobState::Pending);
     let claimed = store_b
-        .claim_next_job(JobResourceClass::Network, "worker-b", 60, "op-retired")
+        .claim_next_job(JobResourceClass::Network, "worker-b", 60)
         .await
         .unwrap()
         .expect("unrouted now");

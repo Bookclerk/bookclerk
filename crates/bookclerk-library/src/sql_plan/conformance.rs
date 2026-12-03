@@ -372,38 +372,6 @@ async fn host_authorize_path_runs_and_replays(
     assert_eq!(retry.status, atomic_status::OK);
     assert_eq!(retry.payload.as_ref().unwrap()["id"], job_id);
 
-    let claim = |owner: &str| DbAtomicParams::ClaimNextJob {
-        resource_class: "network".into(),
-        owner: owner.into(),
-        lease_secs: 60,
-    };
-    let claimed = execute_via_host_authorize(
-        db,
-        compile_named_request("authz-claim", &claim("worker-1"), "2024-06-01T00:00:10Z").unwrap(),
-        caps,
-    )
-    .await;
-    assert_eq!(claimed.status, atomic_status::OK);
-    assert_eq!(claimed.payload.as_ref().unwrap()["id"], job_id);
-    let replayed = execute_via_host_authorize(
-        db,
-        compile_named_request("authz-claim", &claim("worker-1"), "2024-06-01T00:00:12Z").unwrap(),
-        caps,
-    )
-    .await;
-    assert!(
-        replayed.replayed,
-        "claim retry must replay, not claim twice"
-    );
-    assert_eq!(replayed.payload.as_ref().unwrap()["id"], job_id);
-    let conflict = execute_via_host_authorize(
-        db,
-        compile_named_request("authz-claim", &claim("worker-2"), "2024-06-01T00:00:12Z").unwrap(),
-        caps,
-    )
-    .await;
-    assert_eq!(conflict.status, atomic_status::IDEMPOTENCY_CONFLICT);
-
     // Publish an event and dispatch it to a network subscriber: the guarded
     // delivery `INSERT … SELECT … RETURNING` carries a host `maxRows = 1`
     // claim that authorization must prove from the SQL shape.
@@ -788,20 +756,11 @@ async fn postgres_claim_malformed_json_is_quarantined() {
         .await
         .unwrap_or_else(|err| panic!("seed job {id}: {err}"));
     }
-    let now = "2024-06-01T00:00:00Z";
-    let req = named(
-        "pg-claim-poison",
-        DbAtomicParams::ClaimNextJob {
-            resource_class: "network".into(),
-            owner: "worker-1".into(),
-            lease_secs: 60,
-        },
-    );
-    let compiled = compile_named_request(req.id, &req.params, now).unwrap();
-    let result = execute_compiled_on(&db, compiled.clone())
+    let claimed = crate::LibraryStore::from_connection(db.clone())
+        .claim_next_job(crate::JobResourceClass::Network, "worker-1", 60)
         .await
-        .expect("malformed payload must not abort the claim batch");
-    assert_eq!(result.status, atomic_status::OK);
+        .expect("a malformed payload must not abort the claim");
+    assert_eq!(claimed.map(|job| job.id).as_deref(), Some("good"));
     let rows = sea_orm::ConnectionTrait::query_all_raw(
         &db,
         sea_orm::Statement::from_string(

@@ -56,47 +56,48 @@ impl LibraryStore {
         }
     }
 
-    /// Claim the next ready job with a conditional `pending` → `running` mutation.
+    /// Claims the next ready job that carries no routing requirements.
     ///
-    /// `operation_id` is the atomic / local-txn idempotency key: retrying a
-    /// lost response with the same id must not claim a different row.
+    /// This is the routed claim without a node: it pages through
+    /// [`Self::list_job_claim_candidates`] and claims the first job with no
+    /// requirements and no pinned node through [`Self::claim_job_by_id`],
+    /// so a job resumed after a suspension does not spend an attempt and
+    /// its `resume_pending` flag is cleared, exactly as on the daemon's
+    /// routed path (#800). Jobs with requirements are left for the routed
+    /// claim, which checks the node and takes the job's semaphores.
+    ///
+    /// A claim that loses its compare-and-swap to another claimer moves on
+    /// to the next candidate; a lost reply leaves the job `running` under
+    /// `owner` until its lease expires.
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Orm`] when the claim write fails.
+    /// Returns [`LibraryError::Orm`] when a read or the claim write fails.
     pub async fn claim_next_job(
         &self,
         resource_class: JobResourceClass,
         owner: &str,
         lease_secs: u64,
-        operation_id: &str,
     ) -> Result<Option<JobRecord>> {
-        if let Some(atomic) = &self.atomic {
-            return atomic
-                .claim_next_job(resource_class, owner, lease_secs, operation_id)
-                .await;
-        }
-        // In-process fallback for a store opened without an atomic backend
-        // (local tools and tests). Hosts attach the database plugin's named
-        // atomic operation above; an external adapter refuses this `begin()`.
-        #[allow(clippy::disallowed_methods)]
-        let txn = self.db.begin().await.map_err(LibraryError::Orm)?;
-        match claim_next_job_on(
-            &txn,
-            self.leftover_in_process(),
-            resource_class,
-            owner,
-            lease_secs,
-        )
-        .await
-        {
-            Ok(job) => {
-                txn.commit().await.map_err(LibraryError::Orm)?;
-                Ok(job)
+        let mut after: Option<JobClaimCursor> = None;
+        loop {
+            let page = self
+                .list_job_claim_candidates(resource_class, after.as_ref(), UNROUTED_CLAIM_PAGE)
+                .await?;
+            for job in page.jobs {
+                if !job.payload.requires.is_empty() || job.payload.node_id.is_some() {
+                    continue;
+                }
+                if let Some(claimed) = self
+                    .claim_job_by_id(&job.id, job.lease_generation, owner, lease_secs)
+                    .await?
+                {
+                    return Ok(Some(claimed));
+                }
             }
-            Err(err) => {
-                let _ = txn.rollback().await;
-                Err(err)
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return Ok(None),
             }
         }
     }
@@ -132,17 +133,18 @@ impl LibraryStore {
         let limit = limit.max(1);
         // Read in pages of at most one reply's rows, each starting after
         // the last row of the one before.
-        let page = super::keyset::result_page(self);
+        // A page refused as over a negotiated limit is read again at half
+        // the rows from the same cursor, and later pages keep the smaller
+        // size, so one large row cannot stall the claim.
+        let mut page = super::keyset::result_page(self);
         let mut rows: Vec<jobs::Model> = Vec::new();
         let mut cursor = after.cloned();
         loop {
             let read = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-            let take = page.min(limit.saturating_sub(read));
-            let batch = claim_candidates_query(resource_class, &now_s, cursor.as_ref())
-                .limit(take)
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
+            let mut take = page.min(limit.saturating_sub(read));
+            let query = claim_candidates_query(resource_class, &now_s, cursor.as_ref());
+            let batch = Box::pin(super::keyset::read_result_page(self, query, &mut take)).await?;
+            page = page.min(take);
             let short = u64::try_from(batch.len()).unwrap_or(u64::MAX) < take;
             cursor = batch.last().map(claim_cursor_of);
             rows.extend(batch);
@@ -1893,53 +1895,6 @@ where
     }
 }
 
-/// Transactional claim: one conditional `pending` → `running` mutation.
-pub(crate) async fn claim_next_job_on<C>(
-    db: &C,
-    in_process: bool,
-    resource_class: JobResourceClass,
-    owner: &str,
-    lease_secs: u64,
-) -> Result<Option<JobRecord>>
-where
-    C: ConnectionTrait + StreamTrait,
-{
-    lock_job_queue(db, in_process).await?;
-    let now = Utc::now();
-    let now_s = now.to_rfc3339();
-    sanitize_unreadable_pending_on(db, None, &now_s).await?;
-    let lease_expires =
-        (now + Duration::seconds(i64::try_from(lease_secs).unwrap_or(60))).to_rfc3339();
-    // Page past routed rows instead of reading one fixed window: a queue
-    // whose best rows all carry requirements must not hide the runnable
-    // rows behind them.
-    let mut after: Option<JobClaimCursor> = None;
-    loop {
-        let candidates = claim_candidates_query(resource_class, &now_s, after.as_ref())
-            .limit(UNROUTED_CLAIM_PAGE)
-            .all(db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        let full = u64::try_from(candidates.len()).unwrap_or(u64::MAX) >= UNROUTED_CLAIM_PAGE;
-        after = candidates.last().map(claim_cursor_of);
-        for model in candidates {
-            if job_has_requirements(&model) {
-                // Routed jobs are claimed only through the routed claim, which
-                // checks the node and takes the job's library semaphores.
-                continue;
-            }
-            if let Some(job) =
-                claim_candidate_on(db, None, model, owner, &lease_expires, &now_s).await?
-            {
-                return Ok(Some(job));
-            }
-        }
-        if !full {
-            return Ok(None);
-        }
-    }
-}
-
 /// Rows read per page by the unrouted claim.
 const UNROUTED_CLAIM_PAGE: u64 = 8;
 
@@ -1984,14 +1939,6 @@ fn claim_cursor_of(model: &jobs::Model) -> JobClaimCursor {
         created_at: model.created_at.clone(),
         id: model.id.clone(),
     }
-}
-
-/// True when the row's payload names instances the claimer must run, or the
-/// one node that may claim it.
-fn job_has_requirements(model: &jobs::Model) -> bool {
-    serde_json::from_str::<JobPayload>(&model.payload)
-        .map(|payload| !payload.requires.is_empty() || payload.node_id.is_some())
-        .unwrap_or(false)
 }
 
 /// Claims one pending row by compare-and-swap on its lease generation.
@@ -2080,7 +2027,7 @@ async fn claim_candidate_on<C: ConnectionTrait>(
         )
         .col_expr(
             jobs::Column::StartedAt,
-            sea_orm::sea_query::Expr::value(Some(started)),
+            sea_orm::sea_query::Expr::value(Some(started.clone())),
         )
         .col_expr(
             jobs::Column::UpdatedAt,
@@ -2094,12 +2041,13 @@ async fn claim_candidate_on<C: ConnectionTrait>(
             jobs::Column::ErrorMessage,
             sea_orm::sea_query::Expr::value(Option::<String>::None),
         );
-    if let Some(payload_json) = payload_json {
+    if let Some(payload_json) = &payload_json {
         update = update.col_expr(
             jobs::Column::Payload,
-            sea_orm::sea_query::Expr::value(payload_json),
+            sea_orm::sea_query::Expr::value(payload_json.clone()),
         );
     }
+    let written_payload = payload_json;
     let update = update
         .filter(jobs::Column::Id.eq(&model.id))
         .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
@@ -2108,14 +2056,24 @@ async fn claim_candidate_on<C: ConnectionTrait>(
     if res != 1 {
         return Ok(None);
     }
-    let Some(updated) = jobs::Entity::find_by_id(&model.id)
-        .one(db)
-        .await
-        .map_err(LibraryError::Orm)?
-    else {
-        return Ok(None);
-    };
-    try_map_job(updated)
+    // The record this claim wrote, built from the row it matched and the
+    // columns it set rather than read back: a later read could already see
+    // another writer's change (a cancel, a lease reclaim) and hand this
+    // claimer a record it does not own.
+    let mut claimed = model;
+    claimed.state = JobState::Running.as_str().to_string();
+    claimed.attempt_count = attempt;
+    claimed.lease_owner = Some(owner.to_string());
+    claimed.lease_expires_at = Some(lease_expires.to_string());
+    claimed.lease_generation = generation;
+    claimed.started_at = Some(started);
+    claimed.updated_at = now_s.to_string();
+    claimed.error_kind = None;
+    claimed.error_message = None;
+    if let Some(payload_json) = written_payload {
+        claimed.payload = payload_json;
+    }
+    try_map_job(claimed)
         .map(Some)
         .map_err(|reason| LibraryError::Other(anyhow::anyhow!("claimed unreadable job: {reason}")))
 }

@@ -1804,6 +1804,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         duration_ms INTEGER CHECK (duration_ms > 0),
         writer TEXT NOT NULL,
         written_at TEXT NOT NULL,
+        write_complete INTEGER NOT NULL DEFAULT 1 CHECK (write_complete IN (0, 1)),
         PRIMARY KEY (destination, storage_key)
     )",
     ),

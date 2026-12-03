@@ -66,6 +66,10 @@ pub struct Model {
     pub writer: String,
     /// RFC 3339 time of the latest claim.
     pub written_at: String,
+    /// `0` while an acquire that recorded an audio key ahead of its write
+    /// has not yet probed (or cleared) the bytes it wrote; `1` otherwise. The probe backfill walk reads and writes only complete
+    /// rows (#1376).
+    pub write_complete: i64,
 }
 
 /// Declared SeaORM relations (none).

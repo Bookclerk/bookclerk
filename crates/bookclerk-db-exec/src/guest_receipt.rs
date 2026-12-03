@@ -44,8 +44,11 @@ pub fn guest_batch_is_read_only(req: &ExecuteRequest, guest_len: usize) -> bool 
 }
 
 /// Error text when a receipt committed but the caller-visible payload was lost.
-pub const GUEST_RECEIPT_RESULT_LOST: &str =
-    "guest receipt committed without payload; original response lost";
+pub const GUEST_RECEIPT_RESULT_LOST: &str = bookclerk_plugin_abi::GUEST_RECEIPT_RESULT_LOST;
+
+/// Error text when a concurrent attempt claimed the receipt between this
+/// attempt's prior-receipt `SELECT` and its stub `INSERT` (#826).
+pub const GUEST_RECEIPT_CLAIM_LOST: &str = bookclerk_plugin_abi::GUEST_RECEIPT_CLAIM_LOST;
 
 /// In-flight guest-receipt claim (D1 commits the stub INSERT before DDL).
 pub const GUEST_RECEIPT_STATUS_CLAIMED: &str = "claimed";
@@ -86,7 +89,9 @@ pub const GUEST_RECEIPT_STUB_SUFFIX: usize = 1;
 #[must_use]
 pub fn is_guest_receipt_stub_insert(sql: &str) -> bool {
     let t = sql.to_ascii_lowercase();
-    t.contains("insert into bookclerk_receipts") && t.contains("where not exists")
+    (t.contains("insert into bookclerk_receipts")
+        || t.contains("insert or ignore into bookclerk_receipts"))
+        && t.contains("where not exists")
 }
 
 /// Removes the **host-appended** [`GUEST_RECEIPT_WRITE_GATE`] predicate.
@@ -222,7 +227,9 @@ pub fn pad_skipped_guest_results(results: &mut Vec<StatementResult>, total: usiz
 /// # Errors
 ///
 /// Returns [`DbErr`] when the envelope is malformed or the payload exceeds
-/// [`GUEST_TYPED_REPLAY_PAYLOAD_MAX_BYTES`].
+/// [`GUEST_TYPED_REPLAY_PAYLOAD_MAX_BYTES`], and [`GUEST_RECEIPT_CLAIM_LOST`]
+/// when no prior receipt was read and the stub inserted none (a concurrent
+/// attempt claimed the receipt in between).
 pub fn guest_receipt_finalize_stmts(
     partial: &ExecuteReply,
     guest_len: usize,
@@ -263,6 +270,13 @@ pub fn guest_receipt_finalize_stmts(
                 &partial.operation_id,
             )]);
         }
+    }
+    if stub_rows_affected(partial) == 0 {
+        // No receipt when this attempt read, and none inserted by it either:
+        // a concurrent attempt committed its claim in between (read-committed
+        // snapshots), so the gated guest statements did nothing. Fail the
+        // batch so it rolls back; the retry reads and replays the winner.
+        return Err(DbErr::Custom(GUEST_RECEIPT_CLAIM_LOST.into()));
     }
     let payload = replay_payload(partial, guest_len, guest_read_only)?;
     Ok(vec![finalize_claimed_payload(
@@ -693,6 +707,28 @@ mod tests {
         assert!(stmts.is_empty());
     }
 
+    /// No receipt when the attempt read and none inserted by its stub: a
+    /// concurrent attempt claimed it in between (#826), so the batch fails
+    /// instead of finalizing gated zeros as this attempt's result.
+    #[test]
+    fn finalize_fails_when_a_concurrent_attempt_claimed_the_receipt() {
+        let mut partial = wrapped_partial(0, 0);
+        partial.statements[1] = StatementResult::from_affected(0);
+        for read_only in [false, true] {
+            let err =
+                guest_receipt_finalize_stmts(&partial, 1, &"a".repeat(64), read_only).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                DbErr::Custom(GUEST_RECEIPT_CLAIM_LOST.into()).to_string()
+            );
+        }
+        // The first claim (stub inserted) still finalizes.
+        partial.statements[3] = StatementResult::from_affected(1);
+        let stmts =
+            guest_receipt_finalize_stmts(&partial, 1, &"a".repeat(64), false).expect("first");
+        assert_eq!(stmts.len(), 1);
+    }
+
     #[test]
     fn skip_remaining_guest_work_only_after_completed_prior() {
         let hash = "a".repeat(64);
@@ -739,6 +775,10 @@ mod tests {
                 operation_id, operation_kind, request_hash, status, payload, created_at, expires_at\
              ) SELECT ?, ?, ?, 'claimed', '', ?, ? \
                WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)"
+        ));
+        assert!(is_guest_receipt_stub_insert(
+            "INSERT OR IGNORE INTO bookclerk_receipts (operation_id) \
+             SELECT ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)"
         ));
         assert!(!is_guest_receipt_stub_insert(
             "UPDATE bookclerk_receipts SET payload = ? WHERE operation_id = ?"

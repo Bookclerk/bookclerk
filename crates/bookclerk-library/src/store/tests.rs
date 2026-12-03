@@ -285,6 +285,74 @@ async fn the_probe_backfill_writes_only_the_row_it_read() {
     );
 }
 
+/// An audio key an acquire recorded ahead of its write is left out of the
+/// probe walk, and refused a walk's probe, until the acquire's own probe
+/// or clear runs after the write (#1376).
+#[tokio::test]
+async fn the_probe_walk_waits_for_an_acquires_write_to_complete() {
+    const LATER: &str = "9999-01-01T00:00:00Z";
+    let store = kit_store().await;
+    let owner = crate::FileOwner::Edition("ed-pending".into());
+    let writer = crate::AcquireWriter::for_run();
+    assert_eq!(
+        store
+            .record_run_edition_file(
+                "local",
+                "D/D.m4b",
+                &owner,
+                crate::FileRole::Audio,
+                None,
+                &writer,
+            )
+            .await
+            .unwrap(),
+        crate::RecordedFile::New
+    );
+    let destinations = ["local".to_string()];
+    assert!(store
+        .unprobed_audio_files(&destinations, LATER, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    // A walk that read the row before (as a node on an older build might)
+    // stores nothing on it either.
+    let early = crate::UnprobedFile {
+        owner: owner.clone(),
+        destination: "local".into(),
+        storage_key: "D/D.m4b".into(),
+        written_at: crate::entities::edition_files::Entity::find_by_id((
+            "local".to_string(),
+            "D/D.m4b".to_string(),
+        ))
+        .one(store.db())
+        .await
+        .unwrap()
+        .expect("recorded")
+        .written_at,
+    };
+    let probe = crate::FileProbe {
+        content_type: "audio/mp4".into(),
+        bitrate_kbps: Some(64),
+        lossless: false,
+        source_store: None,
+    };
+    assert!(!store
+        .set_backfilled_file_probe(&early, &probe, &crate::AudioStream::default())
+        .await
+        .unwrap());
+    // The acquire's probe failed after the write: its clear completes the row.
+    assert!(store
+        .clear_edition_file_probe("local", "D/D.m4b", &owner, &writer)
+        .await
+        .unwrap());
+    let ready = store
+        .unprobed_audio_files(&destinations, LATER, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].storage_key, "D/D.m4b");
+}
+
 /// A probe a walk stored while a write was still under way is cleared
 /// when the writer's own probe fails, and the row goes back to the walk.
 #[tokio::test]
@@ -292,8 +360,22 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
     const LATER: &str = "9999-01-01T00:00:00Z";
     let store = kit_store().await;
     let owner = crate::FileOwner::Edition("ed-cleared".into());
+    let writer = crate::AcquireWriter::for_run();
+    store
+        .record_run_edition_file(
+            "local",
+            "C/C.m4b",
+            &owner,
+            crate::FileRole::Audio,
+            None,
+            &writer,
+        )
+        .await
+        .unwrap();
+    // The write finished with no local file to probe: its clear completes
+    // the row for the walk.
     assert!(store
-        .record_edition_file("local", "C/C.m4b", &owner, crate::FileRole::Audio)
+        .clear_edition_file_probe("local", "C/C.m4b", &owner, &writer)
         .await
         .unwrap());
     let destinations = ["local".to_string()];
@@ -313,7 +395,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
         .await
         .unwrap());
     assert!(store
-        .clear_edition_file_probe("local", "C/C.m4b", &owner)
+        .clear_edition_file_probe("local", "C/C.m4b", &owner, &writer)
         .await
         .unwrap());
     assert_eq!(
@@ -327,7 +409,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
     assert_eq!(left.len(), 1);
     // A walk that read the row before a clear stores nothing after it.
     assert!(store
-        .clear_edition_file_probe("local", "C/C.m4b", &owner)
+        .clear_edition_file_probe("local", "C/C.m4b", &owner, &writer)
         .await
         .unwrap());
     assert!(!store
@@ -343,10 +425,50 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
         .clear_edition_file_probe(
             "local",
             "C/C.m4b",
-            &crate::FileOwner::Edition("other".into())
+            &crate::FileOwner::Edition("other".into()),
+            &writer
         )
         .await
         .unwrap());
+    // Once a later write recorded the key, the earlier writer can neither
+    // complete nor describe the row while those bytes are being written.
+    let later = crate::AcquireWriter::for_run();
+    assert_eq!(
+        store
+            .record_run_edition_file(
+                "local",
+                "C/C.m4b",
+                &owner,
+                crate::FileRole::Audio,
+                None,
+                &later,
+            )
+            .await
+            .unwrap(),
+        crate::RecordedFile::TakenOver
+    );
+    assert!(!store
+        .clear_edition_file_probe("local", "C/C.m4b", &owner, &writer)
+        .await
+        .unwrap());
+    assert!(!store
+        .set_written_file_probe("local", "C/C.m4b", &owner, &writer, &probe)
+        .await
+        .unwrap());
+    assert!(store
+        .unprobed_audio_files(&destinations, LATER, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    // The later write's own probe completes it.
+    assert!(store
+        .set_written_file_probe("local", "C/C.m4b", &owner, &later, &probe)
+        .await
+        .unwrap());
+    assert_eq!(
+        store.edition_file_probe("local", "C/C.m4b").await.unwrap(),
+        Some(probe)
+    );
 }
 
 #[tokio::test]
@@ -2381,12 +2503,7 @@ fn scan_spec(account: Option<&str>, max_pending: i64) -> EnqueueJobSpec {
 
 async fn claim_job(store: &LibraryStore, owner: &str) -> JobRecord {
     store
-        .claim_next_job(
-            JobResourceClass::Network,
-            owner,
-            60,
-            &uuid::Uuid::new_v4().to_string(),
-        )
+        .claim_next_job(JobResourceClass::Network, owner, 60)
         .await
         .unwrap()
         .expect("claim")
@@ -2662,12 +2779,7 @@ async fn claim_heartbeat_and_expired_lease_reclaim() {
 
     // Exhaust attempts then reclaim → failed (no permanent running).
     let claimed2 = store
-        .claim_next_job(
-            JobResourceClass::Network,
-            "worker-b",
-            1,
-            &uuid::Uuid::new_v4().to_string(),
-        )
+        .claim_next_job(JobResourceClass::Network, "worker-b", 1)
         .await
         .unwrap()
         .expect("second claim");
@@ -2689,12 +2801,7 @@ async fn claim_heartbeat_and_expired_lease_reclaim() {
     am.update(store.db()).await.unwrap();
 
     let claimed3 = store
-        .claim_next_job(
-            JobResourceClass::Network,
-            "worker-c",
-            1,
-            &uuid::Uuid::new_v4().to_string(),
-        )
+        .claim_next_job(JobResourceClass::Network, "worker-c", 1)
         .await
         .unwrap()
         .expect("third claim");
@@ -2706,12 +2813,7 @@ async fn claim_heartbeat_and_expired_lease_reclaim() {
     let failed = store.get_job(&id).await.unwrap().unwrap();
     assert_eq!(failed.state, JobState::Failed);
     assert!(store
-        .claim_next_job(
-            JobResourceClass::Network,
-            "worker-d",
-            60,
-            &uuid::Uuid::new_v4().to_string(),
-        )
+        .claim_next_job(JobResourceClass::Network, "worker-d", 60,)
         .await
         .unwrap()
         .is_none());
@@ -2948,12 +3050,7 @@ async fn concurrent_claims_have_one_winner() {
         let store = store.clone();
         handles.push(tokio::spawn(async move {
             store
-                .claim_next_job(
-                    JobResourceClass::Network,
-                    &format!("w-{i}"),
-                    60,
-                    &uuid::Uuid::new_v4().to_string(),
-                )
+                .claim_next_job(JobResourceClass::Network, &format!("w-{i}"), 60)
                 .await
                 .unwrap()
         }));
@@ -3045,12 +3142,7 @@ async fn suspend_job_commits_checkpoint_and_stale_fence_cannot() {
     assert_eq!(parked.payload.invocation_sequence, Some(2));
 
     assert!(store
-        .claim_next_job(
-            JobResourceClass::Network,
-            "worker-early",
-            60,
-            &uuid::Uuid::new_v4().to_string(),
-        )
+        .claim_next_job(JobResourceClass::Network, "worker-early", 60,)
         .await
         .unwrap()
         .is_none());
@@ -3103,12 +3195,7 @@ async fn defer_job_parks_without_an_attempt_or_checkpoint() {
     assert!(parked.payload.resume_pending);
     assert!(parked.payload.paced);
     assert!(store
-        .claim_next_job(
-            JobResourceClass::Network,
-            "worker-early",
-            60,
-            &uuid::Uuid::new_v4().to_string(),
-        )
+        .claim_next_job(JobResourceClass::Network, "worker-early", 60,)
         .await
         .unwrap()
         .is_none());
@@ -3352,6 +3439,124 @@ async fn suspend_resume_then_retryable_failures_still_reach_max_attempts() {
     assert_eq!(terminal.attempt_count, 2);
 }
 
+/// The unrouted claim and the routed claim agree on a job that suspends,
+/// resumes and fails, under every database profile (#800): neither spends
+/// an attempt on the resume, both clear `resume_pending`, and both reach
+/// `max_attempts` on the same failure.
+#[tokio::test]
+async fn unrouted_and_routed_claims_agree_across_suspend_resume_and_failure() {
+    use bookclerk_plugin_abi::JobCheckpoint;
+
+    /// `(attempt_count, resume_pending, state)` after each step.
+    type Trace = Vec<(i64, bool, JobState)>;
+
+    async fn run(store: &LibraryStore, routed: bool) -> Trace {
+        let claim = |owner: &'static str| async move {
+            if routed {
+                claim_job_routed(store, owner).await
+            } else {
+                claim_job(store, owner).await
+            }
+        };
+        let created = store
+            .enqueue_job(EnqueueJobSpec {
+                kind: JobKind::PluginCopy,
+                payload: JobPayload {
+                    plugin_id: Some("local".into()),
+                    source_key: Some("from".into()),
+                    dest_key: Some("to".into()),
+                    trigger: JobTrigger::Api,
+                    ..Default::default()
+                },
+                priority: 0,
+                max_attempts: 2,
+                max_pending: 8,
+                run_after: None,
+            })
+            .await
+            .unwrap();
+        let EnqueueOutcome::Created { id } = created else {
+            panic!("expected created: {created:?}");
+        };
+        let mut trace = Trace::new();
+        let mut note = |job: &JobRecord| {
+            trace.push((job.attempt_count, job.payload.resume_pending, job.state));
+        };
+        let first = claim("worker-1").await;
+        note(&first);
+        let checkpoint = JobCheckpoint {
+            schema_version: 1,
+            json: r#"{"offset":1}"#.into(),
+        };
+        assert!(store
+            .suspend_job(
+                &fence_of(&first),
+                &checkpoint,
+                chrono::Utc::now() - chrono::Duration::seconds(1),
+            )
+            .await
+            .unwrap());
+        note(&store.get_job(&id).await.unwrap().unwrap());
+        let resumed = claim("worker-2").await;
+        note(&resumed);
+        assert!(store
+            .fail_job(&fence_of(&resumed), "handler", "transient")
+            .await
+            .unwrap());
+        let retry = store.get_job(&id).await.unwrap().unwrap();
+        note(&retry);
+        if retry.state == JobState::Pending {
+            let model = crate::entities::jobs::Entity::find_by_id(&id)
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut am: crate::entities::jobs::ActiveModel = model.into();
+            am.run_after = sea_orm::ActiveValue::Set(chrono::Utc::now().to_rfc3339());
+            am.update(store.db()).await.unwrap();
+            let last = claim("worker-3").await;
+            note(&last);
+            assert!(store
+                .fail_job(&fence_of(&last), "handler", "transient")
+                .await
+                .unwrap());
+            note(&store.get_job(&id).await.unwrap().unwrap());
+        }
+        trace
+    }
+
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let unrouted = run(
+            &crate::test_support::sqlite::memory(profile)
+                .await
+                .into_store(),
+            false,
+        )
+        .await;
+        let routed = run(
+            &crate::test_support::sqlite::memory(profile)
+                .await
+                .into_store(),
+            true,
+        )
+        .await;
+        assert_eq!(unrouted, routed, "{name}");
+        assert_eq!(
+            unrouted,
+            vec![
+                (1, false, JobState::Running),
+                (1, true, JobState::Pending),
+                (1, false, JobState::Running),
+                (1, false, JobState::Pending),
+                (2, false, JobState::Running),
+                (2, false, JobState::Failed),
+            ],
+            "{name}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn set_job_progress_writes_row_and_rejects_stale_generation() {
     let store = kit_store().await;
@@ -3423,12 +3628,7 @@ async fn malformed_payload_is_marked_invalid_and_not_claimed() {
     .unwrap();
 
     assert!(store
-        .claim_next_job(
-            JobResourceClass::Network,
-            "worker",
-            60,
-            &uuid::Uuid::new_v4().to_string(),
-        )
+        .claim_next_job(JobResourceClass::Network, "worker", 60,)
         .await
         .unwrap()
         .is_none());
@@ -3470,12 +3670,7 @@ async fn unknown_kind_is_marked_invalid() {
     .unwrap();
 
     assert!(store
-        .claim_next_job(
-            JobResourceClass::Network,
-            "worker",
-            60,
-            &uuid::Uuid::new_v4().to_string(),
-        )
+        .claim_next_job(JobResourceClass::Network, "worker", 60,)
         .await
         .unwrap()
         .is_none());
@@ -3646,12 +3841,7 @@ async fn cancel_versus_claim_always_cancels_or_flags_running() {
             let store = store.clone();
             tokio::spawn(async move {
                 store
-                    .claim_next_job(
-                        JobResourceClass::Network,
-                        "worker-race",
-                        60,
-                        &uuid::Uuid::new_v4().to_string(),
-                    )
+                    .claim_next_job(JobResourceClass::Network, "worker-race", 60)
                     .await
             })
         };
@@ -7323,7 +7513,7 @@ fn postgres_tests_enabled() -> bool {
 ///
 /// Requires `BOOKCLERK_TEST_POSTGRES_URL`. Setup failures are fatal so a
 /// required CI job cannot pass without exercising the serialization slot.
-pub(super) async fn postgres_test_store() -> LibraryStore {
+pub(crate) async fn postgres_test_store() -> LibraryStore {
     let url = std::env::var("BOOKCLERK_TEST_POSTGRES_URL").unwrap_or_else(|_| {
         panic!(
             "BOOKCLERK_TEST_POSTGRES_URL is required to run postgres job-queue tests \
@@ -8193,7 +8383,7 @@ mod every_profile {
         spec.payload.title = Some("t".repeat(1200));
         store.enqueue_job(spec).await.unwrap();
         let err = store
-            .claim_next_job(JobResourceClass::Network, "worker", 60, "claim-wide")
+            .claim_next_job(JobResourceClass::Network, "worker", 60)
             .await
             .unwrap_err();
         match err {

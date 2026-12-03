@@ -22,7 +22,8 @@ use super::listing_reads::{
 };
 use super::work_texts::WorkTexts;
 use super::{now_str, parse_dt, LibraryStore, NewBook};
-use crate::atomic_ops::{atomic_status, DbAtomicParams};
+use crate::atomic_ops::atomic_status;
+use crate::atomic_txn::AtomicTxnBackend as _;
 use crate::entities::{
     credits, edition_identifiers, editions, expressions, series_entries, store_listings,
     work_identifiers, works,
@@ -2021,34 +2022,28 @@ impl LibraryStore {
     }
 
     /// Runs one link batch and returns its status (`ok` or `retry`).
+    ///
+    /// A store with no database plugin attached runs it through the
+    /// in-process backend, which checks the plan and its result budgets
+    /// against the SQLite advertisement as the adapter would (#822).
     async fn run_link_listing(&self, params: ListingLinkParams) -> Result<String> {
         if let Some(atomic) = &self.atomic {
             return atomic.link_listing(params).await;
         }
-        let op = DbAtomicParams::LinkListing(Box::new(params));
-        let result =
-            crate::db_atomic::execute_named_atomic(&self.db, &Uuid::new_v4().to_string(), &op)
-                .await?;
-        Ok(result.status)
+        crate::in_process_atomic::InProcessSqliteAtomic::on(self.db.clone())
+            .link_listing(params)
+            .await
     }
 
-    /// Runs one credit batch.
+    /// Runs one credit batch, through the in-process backend when no
+    /// database plugin is attached (as [`Self::run_link_listing`] does).
     async fn run_write_credits(&self, params: CreditBatchParams) -> Result<()> {
         if let Some(atomic) = &self.atomic {
             return atomic.write_credits(params).await;
         }
-        let op = DbAtomicParams::WriteCredits(Box::new(params));
-        let result =
-            crate::db_atomic::execute_named_atomic(&self.db, &Uuid::new_v4().to_string(), &op)
-                .await?;
-        if result.status == atomic_status::OK {
-            Ok(())
-        } else {
-            Err(LibraryError::Other(anyhow::anyhow!(
-                "credit batch answered `{}`",
-                result.status
-            )))
-        }
+        crate::in_process_atomic::InProcessSqliteAtomic::on(self.db.clone())
+            .write_credits(params)
+            .await
     }
 
     /// Reads the stored rows that bear on `listing`, as the resolver's
