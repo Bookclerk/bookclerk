@@ -18,6 +18,11 @@ pub struct Model {
     /// RFC 3339 time (microseconds, UTC) of the latest write that marked
     /// the work.
     pub marked_at: String,
+    /// A value new with every write that marks the work. A refresh
+    /// removes the mark only while it still carries the token the
+    /// refresh read before it read the work, so a write that commits
+    /// while the refresh runs keeps its mark whatever the clocks say.
+    pub token: String,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).

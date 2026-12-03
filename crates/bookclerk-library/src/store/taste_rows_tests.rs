@@ -932,6 +932,39 @@ async fn a_refresh_that_fails_after_its_write_is_done_again_under_every_profile(
         store.upsert_book(&first).await.unwrap();
         store.enrich_edition(&edition, &fill).await.unwrap();
         assert!(marked(store).await.is_empty(), "{name}");
+
+        // A write that commits while a refresh runs, after the refresh
+        // read the marks and the work, keeps its mark though its time is
+        // older than the refresh's stamp.
+        let mut renamed = first.clone();
+        renamed.categories = Some("Horror".into());
+        fail_refresh();
+        assert!(store.upsert_book(&renamed).await.is_err(), "{name}");
+        let seen = store
+            .taste_row_mark_tokens(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        renamed.categories = Some("Mystery".into());
+        fail_refresh();
+        assert!(store.upsert_book(&renamed).await.is_err(), "{name}");
+        kit.aim_faults_at(None);
+        // The refresh that read the first mark, finishing after the
+        // second write.
+        store
+            .refresh_taste_work_rows_seeing(std::slice::from_ref(&work), &seen)
+            .await
+            .unwrap();
+        assert_eq!(marked(store).await, std::slice::from_ref(&work), "{name}");
+        store
+            .refresh_marked_taste_rows(after_every_mark())
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_title(store, &work).await.categories.as_deref(),
+            Some("Mystery"),
+            "{name}"
+        );
+        assert!(marked(store).await.is_empty(), "{name}");
     }
 }
 

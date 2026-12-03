@@ -1207,8 +1207,10 @@ The rows are kept current work by work:
   is done again. The write marks the held work in its own batch
   (`taste_row_marks`; a metadata fill marks it before its first write),
   and a refresh of the work removes the mark in the batch that writes the
-  work's row, unless a later write marked it again after the refresh
-  started reading. Each heartbeat refreshes the works marked more than a
+  work's row. Each marking write gives the mark a new token, and the
+  refresh reads the tokens before it reads the work and removes a mark
+  only while it still carries the token it read, so a write that commits
+  while the refresh runs keeps its mark, whatever the clocks say. Each heartbeat refreshes the works marked more than a
   minute ago, up to 200 at a time, so the row catches up without another
   write to the work.
 - A refresh derives the title again and writes it with its stamp, unless

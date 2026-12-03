@@ -2036,7 +2036,8 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS taste_row_marks (
         work_id TEXT PRIMARY KEY NOT NULL REFERENCES works(id) ON DELETE CASCADE,
-        marked_at TEXT NOT NULL
+        marked_at TEXT NOT NULL,
+        token TEXT NOT NULL
     )",
     ),
     MigrationOp::Schema(

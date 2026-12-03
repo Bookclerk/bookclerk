@@ -104,8 +104,9 @@ const HELD_WORK: &str = "FROM taste_work_rows x WHERE x.work_id = ? AND x.held =
 /// listing, its edition or its store text that no library event
 /// announces. A listing whose work nobody holds marks nothing.
 ///
-/// The mark is an upsert pair: an existing mark takes the later time, so
-/// a refresh that started reading before this write keeps it.
+/// The mark is an upsert pair, and each write gives the mark a new token:
+/// a refresh that read the mark before this write committed holds an
+/// older token, so it leaves this mark for a later refresh.
 pub(crate) fn taste_mark_of_listing(
     listing_id: &str,
     marked_at: &str,
@@ -130,24 +131,29 @@ fn mark_statements(
     key: &str,
     marked_at: &str,
 ) -> [bookclerk_plugin_abi::TypedDbStatement; 2] {
+    let token = Uuid::new_v4().simple().to_string();
     [
         batch::exec(
             &format!(
-                "UPDATE taste_row_marks SET marked_at = ? \
-                 WHERE marked_at < ? AND work_id IN (SELECT x.work_id {tail})"
+                "UPDATE taste_row_marks SET marked_at = ?, token = ? \
+                 WHERE work_id IN (SELECT x.work_id {tail})"
             ),
             vec![
                 batch::text(marked_at),
-                batch::text(marked_at),
+                batch::text(&token),
                 batch::text(key),
             ],
         ),
         batch::exec(
             &format!(
-                "INSERT OR IGNORE INTO taste_row_marks (work_id, marked_at) \
-                 SELECT x.work_id, ? {tail}"
+                "INSERT OR IGNORE INTO taste_row_marks (work_id, marked_at, token) \
+                 SELECT x.work_id, ?, ? {tail}"
             ),
-            vec![batch::text(marked_at), batch::text(key)],
+            vec![
+                batch::text(marked_at),
+                batch::text(&token),
+                batch::text(key),
+            ],
         ),
     ]
 }
@@ -321,12 +327,38 @@ impl LibraryStore {
         if ids.is_empty() {
             return Ok(0);
         }
+        // Read before the works: a mark this refresh removes is one whose
+        // write committed before the works were read.
+        let marks = self.taste_row_mark_tokens(&ids).await?;
+        self.refresh_taste_work_rows_seeing(&ids, &marks).await
+    }
+
+    /// The tokens of the marks on `work_ids`, by work id.
+    async fn taste_row_mark_tokens(&self, work_ids: &[String]) -> Result<BTreeMap<String, String>> {
+        Ok(find_chunked(self, work_ids, |part| {
+            taste_row_marks::Entity::find()
+                .filter(taste_row_marks::Column::WorkId.is_in(part.iter().cloned()))
+        })
+        .await?
+        .into_iter()
+        .map(|mark| (mark.work_id, mark.token))
+        .collect())
+    }
+
+    /// [`Self::refresh_taste_work_rows`] of the distinct, non-empty `ids`,
+    /// removing only the marks that still carry the tokens in `marks`,
+    /// which were read before the works.
+    async fn refresh_taste_work_rows_seeing(
+        &self,
+        ids: &[String],
+        marks: &BTreeMap<String, String>,
+    ) -> Result<u64> {
         // Stamped before anything is read, so a refresh that read the
         // works later always wins.
         let refreshed_at = super::library_index::stamp(Utc::now());
-        let stored = self.stored_taste_heads(&ids).await?;
+        let stored = self.stored_taste_heads(ids).await?;
         let mut titles: BTreeMap<String, TasteTitle> = self
-            .taste_titles_of(&ids)
+            .taste_titles_of(ids)
             .await?
             .into_iter()
             .map(|title| (title.work_id.clone(), title))
@@ -335,7 +367,7 @@ impl LibraryStore {
         let mut plan = WriteBatches::new(self.db_capabilities(), "taste row");
         let mut batches = Vec::new();
         let mut changed = 0_u64;
-        for work_id in &ids {
+        for work_id in ids {
             let write = titles.remove(work_id).as_ref().map(encode).transpose()?;
             let before = stored.get(work_id);
             let moves = match (&write, before) {
@@ -359,13 +391,15 @@ impl LibraryStore {
                     "UPDATE taste_work_rows SET parts = parts WHERE work_id = ?",
                     vec![batch::text(work_id)],
                 ),
-                // This refresh reads the work after every write that
-                // marked it no later than its stamp.
-                batch::exec(
-                    "DELETE FROM taste_row_marks WHERE work_id = ? AND marked_at <= ?",
-                    vec![batch::text(work_id), batch::text(&refreshed_at)],
-                ),
             ];
+            // This refresh read the work after the write that left the
+            // mark it read; a later write has given the mark a new token.
+            if let Some(token) = marks.get(work_id) {
+                group.push(batch::exec(
+                    "DELETE FROM taste_row_marks WHERE work_id = ? AND token = ?",
+                    vec![batch::text(work_id), batch::text(token)],
+                ));
+            }
             let mut pieces = Vec::new();
             match &write {
                 None => {

@@ -636,26 +636,28 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
     }
     if let Some(marked_at) = &p.taste_mark {
         // An upsert pair, as `store::taste_rows` marks a listing's work:
-        // an existing mark takes the later time.
+        // the mark takes a new token, so a refresh that read it before
+        // this write leaves it.
+        let token = uuid::Uuid::new_v4().simple().to_string();
         let held = "SELECT x.work_id FROM editions e \
              JOIN expressions x ON x.id = e.expression_id \
              JOIN taste_work_rows t ON t.work_id = x.work_id \
              WHERE e.id = ? AND t.held = 1";
-        let mut binds = vec![j_str(marked_at), j_str(marked_at), j_str(&p.edition_id)];
+        let mut binds = vec![j_str(marked_at), j_str(&token), j_str(&p.edition_id)];
         binds.extend(linked_binds.clone());
         out.push(sql(
             &format!(
-                "UPDATE taste_row_marks SET marked_at = ? \
-                 WHERE marked_at < ? AND work_id IN ({held}) AND {is_linked}"
+                "UPDATE taste_row_marks SET marked_at = ?, token = ? \
+                 WHERE work_id IN ({held}) AND {is_linked}"
             ),
             binds,
         ));
-        let mut binds = vec![j_str(marked_at), j_str(&p.edition_id)];
+        let mut binds = vec![j_str(marked_at), j_str(&token), j_str(&p.edition_id)];
         binds.extend(linked_binds.clone());
         out.push(sql(
             &format!(
-                "INSERT OR IGNORE INTO taste_row_marks (work_id, marked_at) \
-                 SELECT x.work_id, ? FROM editions e \
+                "INSERT OR IGNORE INTO taste_row_marks (work_id, marked_at, token) \
+                 SELECT x.work_id, ?, ? FROM editions e \
                  JOIN expressions x ON x.id = e.expression_id \
                  JOIN taste_work_rows t ON t.work_id = x.work_id \
                  WHERE e.id = ? AND t.held = 1 AND {is_linked}"
