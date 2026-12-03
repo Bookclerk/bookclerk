@@ -3,12 +3,13 @@
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is what the `r2` and `d1` guests' guided setups read from the
-//! Cloudflare API. Byte 0 modulo 11 picks the reader: the bare envelope (0),
+//! Cloudflare API. Byte 0 modulo 12 picks the reader: the bare envelope (0),
 //! an account list (1), a bucket create reply (2), a permission group list
 //! searched for the bucket item group (3), a token create reply (4), a
 //! bucket name (5), a D1 database list searched for `books` (6), a D1
 //! create reply (7), a D1 database name (8), a permission group list
-//! searched for the D1 write group (9), or a D1 export reply (10). The rest
+//! searched for the D1 write group (9), a D1 export reply (10), or a D1
+//! database info reply read for its jurisdiction (11). The rest
 //! is the bytes.
 //!
 //! The invariants:
@@ -34,15 +35,18 @@
 //!   `https` link whose host is a plain lowercase name under the R2 export
 //!   host, with no user info or port; an active export's bookmark is the
 //!   reply's own `at_bookmark`; a failure's message is short and
-//!   single-line.
+//!   single-line;
+//! - a D1 jurisdiction is the reply's own `result.jurisdiction`, 1 to 16
+//!   lowercase ASCII letters, and none exactly when that field is missing,
+//!   `null` or empty.
 
 use bookclerk_storage::cloudflare_api::{
     check_bucket_name, check_d1_database_name, find_d1_database, find_permission_group,
-    parse_accounts, parse_bucket_created, parse_d1_created, parse_d1_export, parse_envelope,
-    parse_minted_token, ApiReplyError, BucketCreated, D1Export, BUCKET_ALREADY_OWNED,
-    BUCKET_ITEM_WRITE, D1_WRITE, MAX_API_ERRORS, MAX_API_ERROR_MESSAGE_CHARS, MAX_API_REPLY_BYTES,
-    MAX_D1_DATABASE_NAME_CHARS, MAX_D1_EXPORT_TEXT_CHARS, MAX_D1_EXPORT_URL_BYTES,
-    MAX_TOKEN_VALUE_BYTES,
+    parse_accounts, parse_bucket_created, parse_d1_created, parse_d1_export, parse_d1_jurisdiction,
+    parse_envelope, parse_minted_token, ApiReplyError, BucketCreated, D1Export,
+    BUCKET_ALREADY_OWNED, BUCKET_ITEM_WRITE, D1_WRITE, MAX_API_ERRORS, MAX_API_ERROR_MESSAGE_CHARS,
+    MAX_API_REPLY_BYTES, MAX_D1_DATABASE_NAME_CHARS, MAX_D1_EXPORT_TEXT_CHARS,
+    MAX_D1_EXPORT_URL_BYTES, MAX_TOKEN_VALUE_BYTES,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -52,7 +56,7 @@ pub fn check(data: &[u8]) {
     let Some((&selector, rest)) = data.split_first() else {
         return;
     };
-    match selector % 11 {
+    match selector % 12 {
         0 => {
             let verdict = parse_envelope(rest);
             assert_eq!(verdict, parse_envelope(rest), "deterministic");
@@ -182,6 +186,24 @@ pub fn check(data: &[u8]) {
                         assert!(message.chars().count() <= MAX_D1_EXPORT_TEXT_CHARS);
                         assert!(!message.chars().any(char::is_control));
                     }
+                }
+            }
+        }
+        11 => {
+            let verdict = parse_d1_jurisdiction(rest);
+            assert_eq!(verdict, parse_d1_jurisdiction(rest), "deterministic");
+            common(rest, verdict.as_ref().map(|_| ()));
+            if let Ok(found) = verdict {
+                let value = reply_value(rest).expect("accepted reply is JSON");
+                match result_of(&value).get("jurisdiction") {
+                    None | Some(Value::Null) => assert_eq!(found, None),
+                    Some(Value::String(own)) if own.is_empty() => assert_eq!(found, None),
+                    Some(Value::String(own)) => {
+                        assert!((1..=16).contains(&own.len()), "{own:?}");
+                        assert!(own.bytes().all(|b| b.is_ascii_lowercase()), "{own:?}");
+                        assert_eq!(found.as_deref(), Some(own.as_str()));
+                    }
+                    Some(other) => panic!("accepted a jurisdiction {other:?}"),
                 }
             }
         }

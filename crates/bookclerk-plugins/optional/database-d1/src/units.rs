@@ -98,6 +98,7 @@ pub async fn open_staged_unit(live: &D1Proxy, binding_name: Option<&str>) -> Res
         uuid,
         live.api_token().to_string(),
     );
+    proxy.defer_foreign_keys_across_batches();
     let conn =
         match Database::connect_proxy(DbBackend::Sqlite, Arc::new(Box::new(proxy.clone()))).await {
             Ok(conn) => conn,

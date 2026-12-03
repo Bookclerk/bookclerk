@@ -70,7 +70,7 @@ boundary extends it.
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `delete_if_match` | The object key and provider identity in a `Destination.deleteIfMatch` RPC request | `bookclerk-plugin-abi::read_delete_if_match` |
 | `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies and the hinted `list` page, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
-| `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send, and the D1 export replies the guest reads for a backup (state, bookmark, download link) | `bookclerk-storage::cloudflare_api` |
+| `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send, the D1 export replies the guest reads for a backup (state, bookmark, download link), and the live database's jurisdiction it reads to stage a restore beside it | `bookclerk-storage::cloudflare_api` |
 | `d1_export_dump` | The SQL dump of a D1 export, which the `d1` guest loads into a local SQLite file for a consistent backup read | `bookclerk-plugin-database-d1::dump::load_dump` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
 | `origin_request` | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports | `bookclerk-plugin-abi::origin` |
@@ -688,13 +688,14 @@ only that. The others check:
   per-key error whose code is unreadable decodes as an `unknown` failure,
   never as success. The shared oracle is `fuzz/oracles/storage_reply.rs`,
   replayed from `bookclerk-plugin-abi`.
-- **`cloudflare_api`**: byte 0 modulo 11 picks the reader: the bare
+- **`cloudflare_api`**: byte 0 modulo 12 picks the reader: the bare
   envelope (0), an account list (1), a bucket create reply (2), a
   permission group list searched for the bucket item group (3), a token
   create reply (4), a bucket name (5), a D1 database list searched for
   `books` (6), a D1 create reply (7), a D1 database name (8), a
-  permission group list searched for the D1 write group (9) or a D1
-  export reply (10). Reading never panics and answers
+  permission group list searched for the D1 write group (9), a D1
+  export reply (10) or a D1 database info reply read for its
+  jurisdiction (11). Reading never panics and answers
   the same twice; a reply over 1 MiB is refused as too large. A refusal
   keeps at most 4 errors, each message within 160 characters without
   control characters, and only for a reply whose `success` is not `true`.
@@ -711,8 +712,10 @@ only that. The others check:
   `result.signed_url`, an `https` link on a plain lowercase host under
   `.r2.cloudflarestorage.com` with no user info or port; an active
   export's bookmark is the reply's own `at_bookmark`; a failure's message
-  is short and single-line. The shared oracle is
-  `fuzz/oracles/cloudflare_api.rs`, replayed from `bookclerk-storage`.
+  is short and single-line. A D1 jurisdiction is the reply's own
+  `result.jurisdiction`, 1 to 16 lowercase ASCII letters, and none
+  exactly when that field is missing, `null` or empty. The shared oracle
+  is `fuzz/oracles/cloudflare_api.rs`, replayed from `bookclerk-storage`.
 - **`d1_export_dump`**: the input is a D1 export script, loaded into an
   empty in-memory SQLite database by the `d1` guest's loader. Loading
   never panics, and a refusal names the refused action. Whatever the

@@ -25,7 +25,9 @@
 //! messages; nothing else from a failed reply reaches the operator.
 //!
 //! The `d1` guest also reads D1's export replies here when it takes a
-//! consistent backup read ([`parse_d1_export`]).
+//! consistent backup read ([`parse_d1_export`]), and the live database's
+//! jurisdiction when it stages a restore beside it
+//! ([`parse_d1_jurisdiction`]).
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -422,6 +424,36 @@ fn d1_uuid(entry: &serde_json::Value) -> Result<String, ApiReplyError> {
         .ok_or_else(|| ApiReplyError::Malformed("a D1 database uuid is not a UUID".into()))
 }
 
+/// Longest D1 jurisdiction name accepted, in characters.
+pub const MAX_D1_JURISDICTION_CHARS: usize = 16;
+
+/// Reads a `GET /accounts/{id}/d1/database/{uuid}` reply and returns the
+/// database's jurisdiction (such as `eu`), or `None` when it has none.
+///
+/// A jurisdiction is 1 to [`MAX_D1_JURISDICTION_CHARS`] lowercase ASCII
+/// letters; a missing, `null` or empty one means none.
+///
+/// # Errors
+///
+/// As [`parse_envelope`], and [`ApiReplyError::Malformed`] when the
+/// jurisdiction is not a string of that shape.
+pub fn parse_d1_jurisdiction(reply: &[u8]) -> Result<Option<String>, ApiReplyError> {
+    let result = parse_envelope(reply)?;
+    match result.get("jurisdiction") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(j)) if j.is_empty() => Ok(None),
+        Some(serde_json::Value::String(j))
+            if j.len() <= MAX_D1_JURISDICTION_CHARS
+                && j.bytes().all(|b| b.is_ascii_lowercase()) =>
+        {
+            Ok(Some(j.clone()))
+        }
+        Some(_) => Err(ApiReplyError::Malformed(
+            "the D1 database jurisdiction is not a short lowercase name".into(),
+        )),
+    }
+}
+
 /// Longest export download link accepted, in bytes.
 pub const MAX_D1_EXPORT_URL_BYTES: usize = 4096;
 
@@ -752,6 +784,34 @@ mod tests {
         let body = token_request("Bookclerk books", ID, &resource);
         assert_eq!(body["policies"][0]["resources"][&resource], "*");
         assert_eq!(body["policies"][0]["permission_groups"][0]["id"], ID);
+    }
+
+    #[test]
+    fn d1_jurisdictions_are_short_lowercase_names() {
+        let read = |r: &str| parse_d1_jurisdiction(r.as_bytes());
+        assert_eq!(
+            read(r#"{"success":true,"result":{"jurisdiction":"eu"}}"#).unwrap(),
+            Some("eu".into())
+        );
+        for none in [
+            r#"{"success":true,"result":{}}"#,
+            r#"{"success":true,"result":{"jurisdiction":null}}"#,
+            r#"{"success":true,"result":{"jurisdiction":""}}"#,
+        ] {
+            assert_eq!(read(none).unwrap(), None, "{none}");
+        }
+        for bad in [
+            r#"{"success":true,"result":{"jurisdiction":"EU"}}"#,
+            r#"{"success":true,"result":{"jurisdiction":"e\"u"}}"#,
+            r#"{"success":true,"result":{"jurisdiction":7}}"#,
+            r#"{"success":true,"result":{"jurisdiction":"abcdefghijklmnopq"}}"#,
+        ] {
+            assert!(
+                matches!(read(bad), Err(ApiReplyError::Malformed(_))),
+                "{bad}"
+            );
+        }
+        assert!(read(r#"{"success":false,"errors":[{"code":7404,"message":"no"}]}"#).is_err());
     }
 
     #[test]

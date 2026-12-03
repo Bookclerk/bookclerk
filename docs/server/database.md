@@ -893,7 +893,7 @@ any step discards the staging unit and leaves the live unit as it was.
 | --- | --- | --- |
 | SQLite | A new file in the guest's temporary directory. | SQLite's online backup copies it over `library.db` in one journaled write. |
 | PostgreSQL | A `bookclerk_restore_*` schema in the same database. | One transaction renames the live schema away, renames the staging schema into its place and drops the old one. |
-| D1 | A new D1 database in the live database's jurisdiction. | The host points the library (`[database.d1].database_id` in `config.toml`) or the binding (its `plugin_databases` row) at the new database. |
+| D1 | A new D1 database in the live database's jurisdiction. Each batch written to it defers its foreign-key checks, so a row may name a parent a later batch restores; the whole-unit constraint check catches what is left. | The host points the library (`[database.d1].database_id` in `config.toml`) or the binding (its `plugin_databases` row) at the new database. |
 
 > [!NOTE]
 > A PostgreSQL restore needs a role with `CREATE` on the database that

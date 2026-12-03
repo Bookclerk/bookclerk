@@ -227,6 +227,9 @@ pub async fn create_database(
 
 /// The jurisdiction a D1 database keeps its data in, when it has one.
 ///
+/// The reply is read by
+/// [`bookclerk_storage::cloudflare_api::parse_d1_jurisdiction`].
+///
 /// # Errors
 ///
 /// Returns when the HTTP lookup fails or is refused.
@@ -241,21 +244,13 @@ pub async fn database_jurisdiction(
         api_base,
         &format!("/accounts/{account_id}/d1/database/{database_id}"),
     )?;
-    let (status, info) = d1_management_json(&client, Method::GET, url, api_token, None)
+    let reply = d1_management_send(&client, Method::GET, url, api_token, None)
+        .await?
+        .bytes()
         .await
         .map_err(|e| DbErr::Custom(format!("d1 database info `{database_id}`: {e}")))?;
-    if !status.is_success() || info.get("success").and_then(JsonValue::as_bool) == Some(false) {
-        return Err(DbErr::Custom(format!(
-            "d1 database info `{database_id}` refused (HTTP {status}): {}",
-            info.get("errors").cloned().unwrap_or(JsonValue::Null)
-        )));
-    }
-    Ok(info
-        .get("result")
-        .and_then(|r| r.get("jurisdiction"))
-        .and_then(JsonValue::as_str)
-        .filter(|j| !j.is_empty())
-        .map(str::to_string))
+    bookclerk_storage::cloudflare_api::parse_d1_jurisdiction(&reply)
+        .map_err(|e| DbErr::Custom(format!("d1 database info `{database_id}`: {e}")))
 }
 
 /// Longest a D1 export may run before the backup read gives up.
@@ -488,6 +483,9 @@ struct D1Inner {
     /// Declared column types per table (`pragma_table_info`), lowercased
     /// keys. Used for universal result normalization; cleared on DDL.
     table_types: std::sync::Mutex<HashMap<String, HashMap<String, DbType>>>,
+    /// Whether each batch defers and then waives its foreign-key checks
+    /// (only on a staged restore unit, which is checked whole before commit).
+    staged_restore: std::sync::atomic::AtomicBool,
     /// Test-only: wait here before sending a guest-receipt claim INSERT.
     #[cfg(test)]
     claim_pause: std::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>,
@@ -509,6 +507,27 @@ impl std::fmt::Debug for D1Proxy {
             .field("account_id", &self.inner.account_id)
             .field("database_id", &self.inner.database_id)
             .finish_non_exhaustive()
+    }
+}
+
+/// Opens a staged restore batch: foreign keys are checked at its end.
+const DEFER_FOREIGN_KEYS_ON: &str = "PRAGMA defer_foreign_keys = on";
+
+/// Closes a staged restore batch: its outstanding foreign-key violations
+/// are waived, to be checked over the whole unit before commit.
+const DEFER_FOREIGN_KEYS_OFF: &str = "PRAGMA defer_foreign_keys = off";
+
+/// Drops the results of the two deferral pragmas around a staged batch of
+/// `statements` statements, so the reply lines up with the caller's batch
+/// (a failed batch stops early and has no closing pragma result).
+fn strip_deferral_results(reply: &mut JsonValue, statements: usize) {
+    if let Some(results) = reply.get_mut("result").and_then(JsonValue::as_array_mut) {
+        if !results.is_empty() {
+            results.remove(0);
+        }
+        if results.len() == statements.saturating_add(1) {
+            results.pop();
+        }
     }
 }
 
@@ -634,12 +653,26 @@ impl D1Proxy {
                 client,
                 http: AsyncMutex::new(()),
                 table_types: std::sync::Mutex::new(HashMap::new()),
+                staged_restore: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 claim_pause: std::sync::Mutex::new(None),
                 #[cfg(test)]
                 fail_after_won_claim: std::sync::atomic::AtomicBool::new(false),
             }),
         }
+    }
+
+    /// Marks this proxy as a staged restore unit's: every batch then runs
+    /// between `PRAGMA defer_foreign_keys = on` and `= off`, so a row may
+    /// name a parent a later batch restores (a self-referencing table
+    /// captured in key order). Turning deferral off waives the batch's
+    /// outstanding violations, so the unit must pass a whole
+    /// `foreign_key_check` before it is committed, as
+    /// [`crate::units::assert_staged_constraints`] does.
+    pub(crate) fn defer_foreign_keys_across_batches(&self) {
+        self.inner
+            .staged_restore
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Management API base URL (no trailing slash).
@@ -879,14 +912,30 @@ impl D1Proxy {
                 message: "D1 batch requires at least one statement".into(),
             });
         }
-        let body = json!({
-            "batch": statements
-                .iter()
-                .map(|(sql, params)| json!({ "sql": sql, "params": params }))
-                .collect::<Vec<_>>(),
-        });
-        self.post_json_capped(&self.query_url(), body, timeout, body_cap)
-            .await
+        let staged = self
+            .inner
+            .staged_restore
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut batch: Vec<JsonValue> = statements
+            .iter()
+            .map(|(sql, params)| json!({ "sql": sql, "params": params }))
+            .collect();
+        if staged {
+            batch.insert(0, json!({ "sql": DEFER_FOREIGN_KEYS_ON, "params": [] }));
+            batch.push(json!({ "sql": DEFER_FOREIGN_KEYS_OFF, "params": [] }));
+        }
+        let mut reply = self
+            .post_json_capped(
+                &self.query_url(),
+                json!({ "batch": batch }),
+                timeout,
+                body_cap,
+            )
+            .await?;
+        if staged {
+            strip_deferral_results(&mut reply, statements.len());
+        }
+        Ok(reply)
     }
 
     /// Runs one autocommit `{ sql, params }` statement (not an interactive transaction).
@@ -5082,6 +5131,68 @@ mod tests {
             .mount(server)
             .await;
         conn
+    }
+
+    /// A staged restore unit defers foreign keys across batches: a child
+    /// may arrive before its parent, the reply lines up with the caller's
+    /// statements, and a dangling reference is left for the whole-unit
+    /// check to find. A live database keeps checking each batch.
+    #[tokio::test]
+    async fn a_staged_unit_takes_a_child_before_its_parent() {
+        let server = MockServer::start().await;
+        let conn = mount_executing(&server, "staged-uuid").await;
+        conn.lock()
+            .unwrap()
+            .execute_batch(
+                "PRAGMA foreign_keys = ON; \
+                 CREATE TABLE works (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES works(id));",
+            )
+            .unwrap();
+        let insert = |sql: &str| vec![(sql.to_string(), Vec::<JsonValue>::new())];
+        let live = D1Proxy::new(
+            server.uri(),
+            "acct".into(),
+            "staged-uuid".into(),
+            "token".into(),
+        );
+        let refused = live
+            .run_batch(&insert("INSERT INTO works VALUES (1, 2)"))
+            .await
+            .expect("reply");
+        assert!(d1_last_statement_error(&refused).is_some(), "{refused}");
+
+        let staged = D1Proxy::new(
+            server.uri(),
+            "acct".into(),
+            "staged-uuid".into(),
+            "token".into(),
+        );
+        staged.defer_foreign_keys_across_batches();
+        let child = staged
+            .run_batch(&insert("INSERT INTO works VALUES (1, 2)"))
+            .await
+            .expect("child first");
+        assert_eq!(child["result"].as_array().map(Vec::len), Some(1), "{child}");
+        assert!(d1_last_statement_error(&child).is_none(), "{child}");
+        staged
+            .run_batch(&insert("INSERT INTO works VALUES (2, NULL)"))
+            .await
+            .expect("parent second");
+        staged
+            .run_batch(&insert("INSERT INTO works VALUES (3, 9)"))
+            .await
+            .expect("dangling child");
+        let conn = conn.lock().unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM works", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 3);
+        let dangling: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(dangling, 1, "only row 3 names a missing parent");
     }
 
     /// The network grant covers every link the export reply reader accepts.

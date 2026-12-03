@@ -283,7 +283,7 @@ artifacts = ["bookclerk"]
 
 [targets.cloudflare_api]
 crate = "bookclerk-storage"
-boundary = "Cloudflare API replies (accounts, D1 database lists and create, permission groups, token create and delete) read by the d1 guest's guided setup, and the D1 export replies it reads for a backup"
+boundary = "Cloudflare API replies (accounts, D1 database lists and create, permission groups, token create and delete) read by the d1 guest's guided setup, the D1 export replies it reads for a backup, and the database info reply it reads for a staged restore's jurisdiction"
 input_from = "storage"
 side = "guest"
 artifacts = ["bookclerk"]
