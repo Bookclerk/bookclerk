@@ -692,7 +692,9 @@ async fn dial_tcp(shared: &Shared, target: &SocketTarget) -> Result<Box<dyn Brok
                 host: target.host.to_ascii_lowercase(),
                 port: target.port,
             };
-            let stream = crate::egress_relay::open_tunnel(tunnels.as_ref(), &tunnel_target)
+            // Server bytes that arrive with the host's answer go to the
+            // guest first rather than failing the dial.
+            let stream = crate::egress_relay::open_tunnel_stream(tunnels.as_ref(), &tunnel_target)
                 .await
                 .map_err(|err| PluginError::unavailable(format!("could not connect: {err}")))?;
             return Ok(Box::new(stream) as Box<dyn BrokerIo>);

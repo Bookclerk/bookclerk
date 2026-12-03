@@ -740,7 +740,44 @@ async fn workerd_author_event_vectors() {
 /// settles failures into values instead of throwing them across the hop.
 #[tokio::test(flavor = "current_thread")]
 async fn workerd_author_binding_errors_keep_codes_on_an_old_compatibility_date() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/events");
+    let copy = old_compatibility_date_copy("events");
+    run_events_fixture(copy.path(), false).await;
+}
+
+/// Author errors keep their wire codes on a compatibility date before
+/// Workers RPC's enhanced error serialization: every dispatch method goes
+/// through the author's `bookclerkSettle`, so a thrown `PluginError` crosses
+/// the adapter → author hop as a value.
+#[tokio::test(flavor = "current_thread")]
+async fn workerd_author_storefront_vectors_on_an_old_compatibility_date() {
+    let workerd = require_workerd();
+    let copy = old_compatibility_date_copy("storefront");
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (mut child, client) =
+                spawn_author(&workerd, copy.path(), tmp.path(), "storefront_fixture").await;
+            storefront_vectors(&client, false).await;
+            let _ = child.kill().await;
+        })
+        .await;
+}
+
+/// Copies a workerd fixture with its compatibility date moved back to
+/// 2025-01-01, before Workers RPC kept an error's own properties.
+///
+/// # Arguments
+///
+/// * `name` - Fixture directory under `tests/fixtures`.
+///
+/// # Returns
+///
+/// The temporary plugin root holding `plugin.toml` and `modules/`.
+fn old_compatibility_date_copy(name: &str) -> tempfile::TempDir {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
     let copy = tempfile::tempdir().expect("fixture copy");
     let manifest = std::fs::read_to_string(source.join("plugin.toml")).expect("plugin.toml");
     let old = manifest.replace(
@@ -755,7 +792,7 @@ async fn workerd_author_binding_errors_keep_codes_on_an_old_compatibility_date()
         let entry = entry.expect("module entry");
         std::fs::copy(entry.path(), modules.join(entry.file_name())).expect("copy module");
     }
-    run_events_fixture(copy.path(), false).await;
+    copy
 }
 
 /// Spawns the events fixture at `fixture` behind `bookclerk-workerd` and

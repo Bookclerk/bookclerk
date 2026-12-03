@@ -25,6 +25,7 @@ import {
   releaseFetchStream,
   releaseFetchStreams,
   settleOpenFetchStream,
+  settledFailure,
   type SettledOpen,
   type StreamedFetch,
 } from "./fetch-stream.js";
@@ -292,6 +293,42 @@ export type {
 
 function unsupported(method: string): PluginError {
   return PluginError.fromWire("unsupported", `${method} not implemented`);
+}
+
+/**
+ * Runs one adapter dispatch method on an author entrypoint and settles the
+ * outcome for the adapter → author Workers RPC hop. Below the compatibility
+ * date that turned on enhanced error serialization, a thrown error loses its
+ * own properties (`wireCode`, `code`, `details`) on that hop, so the failure
+ * travels as a value and the adapter rebuilds the {@link PluginError}.
+ *
+ * @param target - Author entrypoint instance.
+ * @param allowed - Dispatch methods the adapter may run on it.
+ * @param method - Dispatch method name.
+ * @param args - Its arguments.
+ * @returns `{ ok }` with the method's value (unchanged), or `{ err }`; never
+ *   throws.
+ */
+async function settleAuthorCall(
+  target: object,
+  allowed: readonly string[],
+  method: unknown,
+  args: unknown,
+): Promise<GrantedReply> {
+  const fn =
+    typeof method === "string" && allowed.includes(method)
+      ? (target as Record<string, unknown>)[method]
+      : undefined;
+  if (typeof fn !== "function") {
+    return { err: settledFailure(unsupported(String(method))) };
+  }
+  try {
+    return {
+      ok: await (fn as (...a: unknown[]) => unknown).apply(target, Array.isArray(args) ? args : []),
+    };
+  } catch (err) {
+    return { err: settledFailure(err) };
+  }
 }
 
 function utf8Bytes(value: unknown): number {
@@ -2319,6 +2356,20 @@ export class BookclerkEntrypoint<
   shutdown?(): Promise<void> | void;
 
   /**
+   * Adapter entry for every dispatch method below: runs `method` and settles
+   * its outcome, so a typed failure keeps its code and `details` across the
+   * Workers RPC hop whatever the plugin's compatibility date.
+   *
+   * @param method - A `bookclerk*` dispatch method of this class (`bookclerkEvent`, `bookclerkJob`, ...).
+   * @param args - That method's arguments.
+   * @returns `{ ok }` with the method's value, or `{ err }`; never throws.
+   * @internal
+   */
+  async bookclerkSettle(method: string, args: unknown[]): Promise<GrantedReply> {
+    return await settleAuthorCall(this, AUTHOR_DISPATCH_METHODS, method, args);
+  }
+
+  /**
    * Adapter dispatch for `describe()`.
    *
    * @returns Author refinement or `null` when not implemented.
@@ -2549,6 +2600,20 @@ export class NamedEntrypoint<
    */
   async fetch(_request?: Request): Promise<Response> {
     return new Response(null, { status: 404 });
+  }
+
+  /**
+   * Adapter entry for {@link NamedEntrypoint.bookclerkInvoke}: runs it and
+   * settles its outcome, so a typed failure keeps its code and `details`
+   * across the Workers RPC hop whatever the plugin's compatibility date.
+   *
+   * @param method - `bookclerkInvoke`.
+   * @param args - Its arguments (granted context, method name, arguments).
+   * @returns `{ ok }` with the method's value, or `{ err }`; never throws.
+   * @internal
+   */
+  async bookclerkSettle(method: string, args: unknown[]): Promise<GrantedReply> {
+    return await settleAuthorCall(this, NAMED_DISPATCH_METHODS, method, args);
   }
 
   /**
@@ -3783,6 +3848,72 @@ export type AuthorStub = Pick<
 
 /** Named author entrypoint as seen through a `PLUGIN_<ENTRYPOINT>` binding. */
 export type NamedStub = Pick<NamedEntrypoint, "bookclerkInvoke">;
+
+/** Dispatch methods of the default author entrypoint the adapter runs. */
+const AUTHOR_DISPATCH_METHODS = Object.freeze([
+  "bookclerkDescribe",
+  "bookclerkEvent",
+  "bookclerkQueue",
+  "bookclerkScheduled",
+  "bookclerkSocketMessage",
+  "bookclerkSocketClosed",
+  "bookclerkWebhookDelivered",
+  "bookclerkJob",
+  "bookclerkDatabaseMigrations",
+  "bookclerkShutdown",
+] as const satisfies readonly (keyof AuthorStub)[]);
+
+/** Dispatch methods of a named author entrypoint the adapter runs. */
+const NAMED_DISPATCH_METHODS = Object.freeze([
+  "bookclerkInvoke",
+] as const satisfies readonly (keyof NamedStub)[]);
+
+/** An author entrypoint as the adapter reaches it across the RPC hop. */
+interface SettleStub {
+  /** {@link BookclerkEntrypoint.bookclerkSettle} / {@link NamedEntrypoint.bookclerkSettle}. */
+  bookclerkSettle(method: string, args: unknown[]): Promise<GrantedReply>;
+}
+
+/**
+ * Wraps an author entrypoint stub so each dispatch method goes through its
+ * `bookclerkSettle` and a settled failure is thrown again as the
+ * {@link PluginError} it was, with its code and `details`.
+ *
+ * @param stub - `PLUGIN` or `PLUGIN_<ENTRYPOINT>` binding.
+ * @param methods - Dispatch methods to expose.
+ * @returns The stub's dispatch surface; successful values pass through
+ *   unchanged.
+ */
+function settledStub<T>(stub: SettleStub, methods: readonly string[]): T {
+  const wrapped: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
+  for (const method of methods) {
+    // Always `stub.bookclerkSettle(...)`: a detached property of a Workers
+    // RPC stub is itself a stub.
+    wrapped[method] = async (...args: unknown[]) =>
+      unwrapGrantedReply(await stub.bookclerkSettle(method, args));
+  }
+  return Object.freeze(wrapped) as T;
+}
+
+/**
+ * The default author entrypoint with settled dispatch.
+ *
+ * @param stub - The `PLUGIN` binding.
+ * @returns Its dispatch surface.
+ */
+function settledAuthor(stub: AuthorStub): AuthorStub {
+  return settledStub(stub as unknown as SettleStub, AUTHOR_DISPATCH_METHODS);
+}
+
+/**
+ * A named author entrypoint with settled dispatch.
+ *
+ * @param stub - A `PLUGIN_<ENTRYPOINT>` binding.
+ * @returns Its dispatch surface.
+ */
+function settledNamed(stub: NamedStub): NamedStub {
+  return settledStub(stub as unknown as SettleStub, NAMED_DISPATCH_METHODS);
+}
 
 /**
  * Trusted adapter env. Authors never see this type on their class.
@@ -5335,7 +5466,7 @@ function createInvocationAdapter() {
     }
 
     #author(): AuthorStub {
-      if (this.env.PLUGIN) return this.env.PLUGIN;
+      if (this.env.PLUGIN) return settledAuthor(this.env.PLUGIN);
       throw PluginError.fromWire("unavailable", "PLUGIN binding missing");
     }
 
@@ -5345,7 +5476,7 @@ function createInvocationAdapter() {
       if (!stub) {
         throw PluginError.fromWire("unsupported", `${name} entrypoint not exported`);
       }
-      return stub as NamedStub;
+      return settledNamed(stub as NamedStub);
     }
 
     /**
@@ -5645,10 +5776,11 @@ function createInvocationAdapter() {
       body: Uint8Array,
     ): Promise<InvokeOutcome> {
       const host: InvokeHost = {
-        author: () => this.env.PLUGIN,
+        author: () => (this.env.PLUGIN ? settledAuthor(this.env.PLUGIN) : undefined),
         named: (name) => {
           const binding = ENTRYPOINT_BINDINGS[name];
-          return (this.env as Record<string, unknown>)[binding] as NamedStub | undefined;
+          const stub = (this.env as Record<string, unknown>)[binding] as NamedStub | undefined;
+          return stub ? settledNamed(stub) : undefined;
         },
         bindContext: (ctx) => this.#bindContext(ctx),
         importCap: (descriptor, stop) => this.#importCap(descriptor, stop),
