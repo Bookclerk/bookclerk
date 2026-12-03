@@ -3306,6 +3306,28 @@ async fn a_cancelled_remote_job_never_succeeds() {
     );
 }
 
+/// The completion `complete` writes re-checks the cancel in its own
+/// statement: a cancel requested after the owner read the job leaves it
+/// running, so `finish_remote_job` ends it cancelled instead.
+#[tokio::test]
+async fn a_completion_racing_a_cancel_never_succeeds() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let job_id = enqueue(&w.store, JobKind::Scan, "riley-acct").await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    w.store.request_job_cancel(&job_id).await.unwrap();
+    let lease = remote_job_fence(HOST, &job_id, fence);
+    assert!(!w
+        .store
+        .complete_job_unless_cancelled(&lease, Some("done"))
+        .await
+        .unwrap());
+    assert_eq!(
+        w.store.get_job(&job_id).await.unwrap().unwrap().state,
+        crate::models::JobState::Running
+    );
+}
+
 /// A secret created for the account after the handoff cannot be written back.
 #[tokio::test]
 async fn write_back_accepts_only_the_secrets_handed_under_that_fence() {

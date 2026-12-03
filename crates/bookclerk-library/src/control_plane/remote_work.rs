@@ -790,14 +790,21 @@ pub async fn finish_remote_job(
             {
                 return Ok(RemoteFinish::Refused("titles_remaining"));
             }
-            if job.cancel_requested {
-                // A cancelled job never succeeds, whatever the Host
-                // reports; it ends cancelled.
+            // A cancelled job never succeeds, whatever the Host reports; it
+            // ends cancelled. The completion re-checks the cancel in its own
+            // statement, so one requested while the titles were read ends
+            // the job cancelled too.
+            if !job.cancel_requested && store.complete_job_unless_cancelled(&fence, detail).await? {
+                true
+            } else if fenced_job(store, &fence)
+                .await?
+                .is_some_and(|job| job.cancel_requested)
+            {
                 store
                     .fail_job(&fence, "cancelled", "cancelled by operator")
                     .await?
             } else {
-                store.complete_job(&fence, detail).await?
+                false
             }
         }
         RemoteOutcome::Fail { kind, message } => store.fail_job(&fence, kind, message).await?,
