@@ -5,9 +5,10 @@ use sea_orm::entity::prelude::*;
 /// One storefront title fetched for one Discover subject: a reference to
 /// the shared listing plus what is personal to the subject (`DeriveEntityModel`).
 ///
-/// Rows for a `(subject_key, source)` pair are replaced together when that
-/// store's fetch for the subject finishes, so one slow store never erases
-/// another store's results.
+/// Rows for a `(subject_key, store_key)` pair are replaced together when
+/// that store's fetch for the subject finishes, so one slow store never
+/// erases another store's results, and two instances of one storefront
+/// plugin (other accounts or marketplaces) keep their own rows.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "discover_candidates")]
 pub struct Model {
@@ -16,6 +17,9 @@ pub struct Model {
     pub id: i64,
     /// Discover subject the candidate was fetched for (`operator`, `user:<id>`, `portal:<id>`).
     pub subject_key: String,
+    /// Plugin instance id of the storefront that answered, or its plugin id
+    /// for a source that runs no instance.
+    pub store_key: String,
     /// Storefront plugin id that returned the title (`audible`, `chirp`, …).
     pub source: String,
     /// The `store_listings` row the candidate is (shared by every subject).

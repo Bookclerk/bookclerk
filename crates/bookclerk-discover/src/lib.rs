@@ -78,12 +78,12 @@ pub use metadata_enrich::{
     METADATA_ENRICH_SOURCE_PREFIX,
 };
 pub use precompute::{
-    feed_standing, fetch_allocated_subject_candidates, fetch_subject_candidates,
-    household_blend_weight, load_subject_taste, rank_subject_feed, refresh_subject_taste,
-    stored_subject_feed, stored_subject_feed_state, FeedStanding, FetchReport, OwnedIdentities,
-    RankReport, StoredSubjectFeed, SubjectTaste, HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD,
-    RANKING_POLICY_VERSION, STARTER_GENRES, STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE,
-    STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
+    drop_hidden_seed_shelves, feed_standing, fetch_allocated_subject_candidates,
+    fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,
+    refresh_subject_taste, store_key, stored_subject_feed, stored_subject_feed_state, FeedStanding,
+    FetchReport, OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste,
+    HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES,
+    STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
 pub use purchase::{
     best_purchase_hint, best_purchase_hint_preferring, format_money_label,

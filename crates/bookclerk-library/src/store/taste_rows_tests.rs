@@ -793,3 +793,208 @@ async fn a_row_carries_the_counter_of_its_last_change_under_every_profile() {
         assert_eq!(held(&store).await, at + 1, "{name}");
     }
 }
+
+/// The works marked for a taste row refresh, in work id order.
+async fn marked(store: &LibraryStore) -> Vec<String> {
+    let mut works: Vec<String> =
+        uncapped(crate::entities::taste_row_marks::Entity::find().all(store.db()))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.work_id)
+            .collect();
+    works.sort();
+    works
+}
+
+/// A minute from now: every mark written so far is older.
+fn after_every_mark() -> chrono::DateTime<chrono::Utc> {
+    chrono::Utc::now() + chrono::Duration::minutes(1)
+}
+
+/// A refresh that fails after its write committed is done again by the
+/// heartbeat's pass over the marks, with no other write to the work:
+/// store text filled later, a rescan that only corrects the categories
+/// (the link batch) and a metadata fill. A refresh that succeeds leaves
+/// no mark.
+#[tokio::test]
+async fn a_refresh_that_fails_after_its_write_is_done_again_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        for account in ["acct-1", "acct-2"] {
+            store
+                .upsert_account("audible", account, "us", None, true, "audible")
+                .await
+                .unwrap();
+        }
+        let first = book("B00MRK0001", "acct-1", "Marked");
+        let work = scan(store, &first).await;
+        store
+            .refresh_library_works(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        assert!(marked(store).await.is_empty(), "{name}");
+        // Every refresh batch writes the work's row first.
+        let fail_refresh = || {
+            kit.aim_faults_at(Some("INSERT OR IGNORE INTO taste_work_rows"));
+            kit.lock_next_requests(1);
+        };
+
+        // Store text filled later.
+        let key = bookclerk_resolve::ListingKey {
+            plugin_key: "audible".into(),
+            marketplace: "us".into(),
+            product_id: "B00MRK0001".into(),
+        };
+        let text = crate::ListingDetail {
+            subtitle: Some("A Later Subtitle".into()),
+            ..crate::ListingDetail::default()
+        };
+        fail_refresh();
+        assert!(
+            store.record_store_text(&[(key, text)]).await.is_err(),
+            "{name}"
+        );
+        kit.aim_faults_at(None);
+        assert_eq!(stored_title(store, &work).await.subtitle, None, "{name}");
+        assert_eq!(marked(store).await, std::slice::from_ref(&work), "{name}");
+        // A pass whose cutoff is older than the mark leaves it to the
+        // write's own refresh.
+        let early = chrono::Utc::now() - chrono::Duration::minutes(1);
+        assert_eq!(store.refresh_marked_taste_rows(early).await.unwrap(), 0);
+        assert_eq!(
+            store
+                .refresh_marked_taste_rows(after_every_mark())
+                .await
+                .unwrap(),
+            1,
+            "{name}"
+        );
+        assert_eq!(
+            stored_title(store, &work).await.subtitle.as_deref(),
+            Some("A Later Subtitle"),
+            "{name}"
+        );
+        assert!(marked(store).await.is_empty(), "{name}");
+
+        // A rescan that only corrects the categories.
+        let mut corrected = first.clone();
+        corrected.categories = Some("Fantasy".into());
+        fail_refresh();
+        assert!(store.upsert_book(&corrected).await.is_err(), "{name}");
+        kit.aim_faults_at(None);
+        assert_eq!(
+            stored_title(store, &work).await.categories.as_deref(),
+            Some("Science Fiction"),
+            "{name}"
+        );
+        assert_eq!(marked(store).await, std::slice::from_ref(&work), "{name}");
+        store
+            .refresh_marked_taste_rows(after_every_mark())
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_title(store, &work).await.categories.as_deref(),
+            Some("Fantasy"),
+            "{name}"
+        );
+        assert!(marked(store).await.is_empty(), "{name}");
+
+        // A metadata fill, which the next metadata run would skip.
+        let edition = stored_title(store, &work).await.edition_id;
+        let fill = crate::store::EditionEnrichment {
+            subjects: Some("Space Opera".into()),
+            source: "test".into(),
+            confidence: 1.0,
+            ..Default::default()
+        };
+        fail_refresh();
+        assert!(
+            store.enrich_edition(&edition, &fill).await.is_err(),
+            "{name}"
+        );
+        kit.aim_faults_at(None);
+        assert_eq!(stored_title(store, &work).await.subjects, None, "{name}");
+        store
+            .refresh_marked_taste_rows(after_every_mark())
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_title(store, &work).await.subjects.as_deref(),
+            Some("Space Opera"),
+            "{name}"
+        );
+        assert!(marked(store).await.is_empty(), "{name}");
+
+        // Writes whose refresh succeeds leave no mark.
+        store.upsert_book(&first).await.unwrap();
+        store.enrich_edition(&edition, &fill).await.unwrap();
+        assert!(marked(store).await.is_empty(), "{name}");
+
+        // A write that commits while a refresh runs, after the refresh
+        // read the marks and the work, keeps its mark though its time is
+        // older than the refresh's stamp.
+        let mut renamed = first.clone();
+        renamed.categories = Some("Horror".into());
+        fail_refresh();
+        assert!(store.upsert_book(&renamed).await.is_err(), "{name}");
+        let seen = store
+            .taste_row_mark_tokens(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        renamed.categories = Some("Mystery".into());
+        fail_refresh();
+        assert!(store.upsert_book(&renamed).await.is_err(), "{name}");
+        kit.aim_faults_at(None);
+        // The refresh that read the first mark, finishing after the
+        // second write.
+        store
+            .refresh_taste_work_rows_seeing(std::slice::from_ref(&work), &seen)
+            .await
+            .unwrap();
+        assert_eq!(marked(store).await, std::slice::from_ref(&work), "{name}");
+        store
+            .refresh_marked_taste_rows(after_every_mark())
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_title(store, &work).await.categories.as_deref(),
+            Some("Mystery"),
+            "{name}"
+        );
+        assert!(marked(store).await.is_empty(), "{name}");
+    }
+}
+
+/// A catalog title nobody holds marks nothing: there is no row to keep.
+#[tokio::test]
+async fn a_catalog_title_nobody_holds_marks_nothing_under_every_profile() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let listing = crate::CatalogListing {
+            draft: bookclerk_resolve::ListingDraft {
+                plugin_key: "audible".into(),
+                marketplace: Some("us".into()),
+                product_id: "B00CAT0001".into(),
+                title: "Unheld".into(),
+                work_kind: Some(bookclerk_resolve::WorkKind::Book),
+                expression_kind: Some(bookclerk_resolve::ExpressionKind::Narration),
+                media_kind: Some(bookclerk_resolve::MediaKind::Audio),
+                ..bookclerk_resolve::ListingDraft::default()
+            },
+            detail: crate::ListingDetail {
+                subtitle: Some("Sold, not held".into()),
+                ..crate::ListingDetail::default()
+            },
+            offers: Vec::new(),
+        };
+        let recorded = store
+            .record_catalog_listings(std::slice::from_ref(&listing))
+            .await
+            .unwrap();
+        assert!(recorded.ids[0].is_some(), "{profile:?}");
+        assert!(marked(&store).await.is_empty(), "{profile:?}");
+    }
+}

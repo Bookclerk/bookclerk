@@ -459,6 +459,52 @@ class NamedEntrypointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
 
 
+class SettledDispatchTests(unittest.IsolatedAsyncioTestCase):
+    """The adapter runs every dispatch method through ``bookclerkSettle``."""
+
+    async def test_named_failures_settle_with_code_and_details(self) -> None:
+        class Store(StorefrontEntrypoint):
+            async def login(self, params):
+                raise PluginError("rate_limited", "busy", {"retryAfterMs": 5000})
+
+            async def health(self, params):
+                raise RuntimeError("boom")
+
+        store = Store()
+        settled = await store.bookclerkSettle("bookclerkInvoke", [{}, "login", {}])
+        self.assertEqual(
+            settled,
+            {
+                "err": {
+                    "code": "rate_limited",
+                    "message": "busy",
+                    "details": '{"retryAfterMs":5000}',
+                }
+            },
+        )
+        crashed = await store.bookclerkSettle("bookclerkInvoke", [{}, "health", {}])
+        self.assertEqual(crashed["err"]["code"], "internal")
+        self.assertEqual(crashed["err"]["message"], "boom")
+        refused = await store.bookclerkSettle("fetch", [])
+        self.assertEqual(refused["err"]["code"], "unsupported")
+
+    async def test_values_pass_through_unchanged(self) -> None:
+        class Plugin(BookclerkEntrypoint):
+            async def describe(self):
+                return {"displayName": "Settled"}
+
+        plugin = Plugin()
+        self.assertEqual(
+            await plugin.bookclerkSettle("bookclerkDescribe", []),
+            {"ok": {"displayName": "Settled"}},
+        )
+        missing = await plugin.bookclerkSettle("bookclerkEvent", [{}, {"events": []}])
+        self.assertEqual(missing["err"]["code"], "unsupported")
+        self.assertEqual(
+            (await plugin.bookclerkSettle("bookclerkInvoke", []))["err"]["code"], "unsupported"
+        )
+
+
 class StorageOperationTests(unittest.IsolatedAsyncioTestCase):
     async def test_intent_operations_dispatch_and_default_to_unsupported(self) -> None:
         """A storage guest answers only the intent operations it overrides."""

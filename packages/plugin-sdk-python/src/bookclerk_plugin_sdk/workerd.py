@@ -1065,6 +1065,56 @@ def _err_arm(err: PluginError) -> dict[str, Any]:
     return {"err": {"code": err.wire_code, "message": str(err), "details": err.details_text}}
 
 
+_AUTHOR_DISPATCH_METHODS = (
+    "bookclerkDescribe",
+    "bookclerkEvent",
+    "bookclerkQueue",
+    "bookclerkScheduled",
+    "bookclerkSocketMessage",
+    "bookclerkSocketClosed",
+    "bookclerkWebhookDelivered",
+    "bookclerkJob",
+    "bookclerkDatabaseMigrations",
+    "bookclerkShutdown",
+)
+"""Dispatch methods of the default entrypoint the adapter runs through ``bookclerkSettle``."""
+
+_NAMED_DISPATCH_METHODS = ("bookclerkInvoke",)
+"""Dispatch methods of a named entrypoint the adapter runs through ``bookclerkSettle``."""
+
+
+async def _settle_author_call(target: Any, allowed: tuple[str, ...], method: Any, args: Any) -> Any:
+    """Run one adapter dispatch method and settle its outcome for the RPC hop.
+
+    A thrown error reaches the adapter without its code or details (Pyodide
+    hands JavaScript only the message, and older compatibility dates drop an
+    error's own properties), so the failure travels as a value and the
+    adapter rebuilds the typed error.
+
+    Args:
+        target: Author entrypoint instance.
+        allowed: Dispatch methods the adapter may run on it.
+        method: Dispatch method name.
+        args: Its arguments, as one list.
+
+    Returns:
+        ``{"ok": value}`` with the method's (already converted) value, or the
+        ``err`` arm; never raises.
+    """
+    name = str(method)
+    handler = getattr(target, name, None) if name in allowed else None
+    if not callable(handler):
+        return js(_err_arm(_unsupported(name)))
+    try:
+        value = await handler(*list(args or []))
+    except PluginError as err:
+        return js(_err_arm(err))
+    except Exception as err:  # noqa: BLE001 - every failure settles as a value
+        return js(_err_arm(PluginError.from_wire("internal", str(err))))
+    # `value` is already a JS value; `to_js` keeps it as it is inside the arm.
+    return js({"ok": value})
+
+
 class EventsBinding:
     """``EVENTS`` binding, present when ``plugin.toml`` declares ``[[events.producers]]``.
 
@@ -2461,6 +2511,18 @@ class BookclerkEntrypoint(WorkerEntrypoint):
         """
         return Response.new(None, {"status": 404})
 
+    async def bookclerkSettle(self, method: Any = "", args: Any = None) -> Any:
+        """Adapter entry for every dispatch method: run it and settle the outcome.
+
+        Args:
+            method: One of the ``bookclerk*`` dispatch methods below.
+            args: That method's arguments, as one list.
+
+        Returns:
+            ``{"ok": value}`` or ``{"err": {"code", "message", "details"}}``.
+        """
+        return await _settle_author_call(self, _AUTHOR_DISPATCH_METHODS, method, args)
+
     async def bookclerkDescribe(self):
         """Adapter dispatch: the author's optional ``describe()`` (or ``None``)."""
         describe = getattr(self, "describe", None)
@@ -2670,6 +2732,18 @@ class NamedEntrypoint(WorkerEntrypoint):
             A 404 ``Response``.
         """
         return Response.new(None, {"status": 404})
+
+    async def bookclerkSettle(self, method: Any = "", args: Any = None) -> Any:
+        """Adapter entry for :meth:`bookclerkInvoke`: run it and settle the outcome.
+
+        Args:
+            method: ``bookclerkInvoke``.
+            args: Its arguments (granted context, method name, arguments).
+
+        Returns:
+            ``{"ok": value}`` or ``{"err": {"code", "message", "details"}}``.
+        """
+        return await _settle_author_call(self, _NAMED_DISPATCH_METHODS, method, args)
 
     async def bookclerkInvoke(self, context=None, method="", *args):
         """Adapter dispatch: call ``method`` with the granted bindings installed.

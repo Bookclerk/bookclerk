@@ -1178,6 +1178,12 @@ library holds as works, expressions and editions:
   the rows changed since its last read. Derived data, written by
   the page index refresh and rebuilt with it; see
   [the held works' titles](../internals/discovery.md#the-held-works-titles).
+- `taste_row_marks`: held works whose taste row a write asked to refresh,
+  one row per work with the time and a fresh token of the latest marking
+  write. The write adds the mark in its own batch and the refresh removes
+  it, if it still carries the token the refresh read first, in the batch
+  that writes the row, so a mark left behind means that refresh failed;
+  the heartbeat refreshes those works. Derived data.
 - `user_title_state`: one user's finished flag, ratings and tags for a
   work, keyed `(user_id, work_id)`. Fields imported for an account reach
   every user linked to that account, and each user edits their own with

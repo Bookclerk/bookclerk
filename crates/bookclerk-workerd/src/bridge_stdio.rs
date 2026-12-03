@@ -19,6 +19,7 @@
 #![allow(clippy::missing_docs_in_private_items)]
 #![allow(clippy::arc_with_non_send_sync)]
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -528,7 +529,9 @@ impl WorkerdRoot {
         }
         if !self.capabilities.crons.is_empty() {
             exported.scheduled_handler = Some(Box::new(InvokeScheduledHandler {
-                typed: ScheduledHandlerClient::new(invoke.typed()),
+                http: self.http.clone(),
+                ctx: ctx.clone(),
+                grants: Rc::clone(&grants),
                 table: Rc::clone(&self.table),
             }));
         }
@@ -1044,11 +1047,125 @@ impl JobRunner for InvokeJobRunner {
 /// `scheduled$Params` capability table as a [`GrantCap`] descriptor; the
 /// isolate long-polls the granted `GET /cancel` route and aborts the
 /// controller's signal when it answers.
+///
+/// The fire also runs on its own copies of the open's binding grants
+/// (`EVENTS`, databases, queues, KV, sockets, webhooks, `NOTIFY`, `ORIGIN`,
+/// `AI`). They are revoked when the fire returns or is dropped, and as soon
+/// as the cancellation probe reports the fire cancelled (or fails), so a
+/// handler that keeps running after the host stopped awaiting it has no
+/// granted side effects left.
 struct InvokeScheduledHandler {
-    /// Typed client over `/invoke`.
-    typed: ScheduledHandlerClient,
-    /// Granted-channel table the cancel grant lives in.
+    /// Bridge HTTP client for the fire's `/invoke` call.
+    http: BridgeHttp,
+    /// The open's bridge context, whose grant tokens each fire copies.
+    ctx: BridgeContext,
+    /// The open's grants, kept alive for the fire's call.
+    grants: Rc<OpenGrants>,
+    /// Granted-channel table the fire's grants live in.
     table: GrantedTable,
+}
+
+impl InvokeScheduledHandler {
+    /// Copies the open's binding grants for one fire.
+    ///
+    /// # Returns
+    ///
+    /// The fire's bridge context (the open's, with each grant token replaced
+    /// by the fire's copy) and the copies' tokens. A token whose grant is
+    /// already gone gets a fresh token with no grant, so the binding stays
+    /// refused.
+    fn fire_grants(&self) -> (BridgeContext, Vec<String>) {
+        let expires = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+        let mut minted = Vec::new();
+        let mut copy = |token: &mut String| {
+            let fresh = format!("{:032x}", rand::random::<u128>());
+            let slot = self
+                .table
+                .borrow()
+                .get(token.as_str())
+                .and_then(|slot| slot.invocation_copy(expires));
+            if let Some(slot) = slot {
+                self.table.borrow_mut().insert(fresh.clone(), slot);
+            }
+            minted.push(fresh.clone());
+            *token = fresh;
+        };
+        let mut ctx = self.ctx.clone();
+        let singles = [
+            &mut ctx.events_token,
+            &mut ctx.webhooks_token,
+            &mut ctx.notify_token,
+            &mut ctx.origin_token,
+            &mut ctx.ai_token,
+        ];
+        for token in singles.into_iter().flatten() {
+            copy(token);
+        }
+        for map in [
+            &mut ctx.databases,
+            &mut ctx.queues,
+            &mut ctx.kv,
+            &mut ctx.sockets,
+        ] {
+            map.values_mut().for_each(&mut copy);
+        }
+        (ctx, minted)
+    }
+}
+
+/// Revokes a set of grants at most once: when the holder drops, or earlier
+/// through [`FireGrants::revoke`].
+struct FireGrants {
+    /// Table the grants live in.
+    table: GrantedTable,
+    /// Tokens still to revoke; emptied by the first revoke.
+    tokens: RefCell<Vec<String>>,
+}
+
+impl FireGrants {
+    /// Removes every grant still listed.
+    fn revoke(&self) {
+        let tokens = std::mem::take(&mut *self.tokens.borrow_mut());
+        // Collected first, dropped after the table borrow ends.
+        let removed: Vec<_> = {
+            let mut table = self.table.borrow_mut();
+            tokens
+                .iter()
+                .filter_map(|token| table.remove(token))
+                .collect()
+        };
+        drop(removed);
+    }
+}
+
+impl Drop for FireGrants {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+/// The host's cancellation probe for one fire, which revokes the fire's
+/// binding grants once a poll reports the fire cancelled or fails (a failed
+/// poll is treated as cancelled, as every caller of the probe must).
+struct RevokeOnCancel {
+    /// The host's probe.
+    inner: Box<dyn Cancellation>,
+    /// The fire's binding grants. Weak, so the probe's slot never owns them:
+    /// they drop with the fire, never inside a table borrow.
+    grants: std::rc::Weak<FireGrants>,
+}
+
+#[async_trait(?Send)]
+impl Cancellation for RevokeOnCancel {
+    async fn poll(&self) -> AbiResult<bool> {
+        let out = self.inner.poll().await;
+        if !matches!(out, Ok(false)) {
+            if let Some(grants) = self.grants.upgrade() {
+                grants.revoke();
+            }
+        }
+        out
+    }
 }
 
 #[async_trait(?Send)]
@@ -1058,11 +1175,19 @@ impl ScheduledHandler for InvokeScheduledHandler {
         controller: ScheduledController,
         cancel: Box<dyn Cancellation>,
     ) -> AbiResult<()> {
+        let (ctx, minted) = self.fire_grants();
+        let fire_grants = Rc::new(FireGrants {
+            table: Rc::clone(&self.table),
+            tokens: RefCell::new(minted),
+        });
         let grant = format!("{:032x}", rand::random::<u128>());
         self.table.borrow_mut().insert(
             grant.clone(),
             GrantedSlot::cancel_only(
-                cancel,
+                Box::new(RevokeOnCancel {
+                    inner: cancel,
+                    grants: Rc::downgrade(&fire_grants),
+                }),
                 std::time::Instant::now() + std::time::Duration::from_secs(3600),
             ),
         );
@@ -1070,12 +1195,20 @@ impl ScheduledHandler for InvokeScheduledHandler {
             table: Rc::clone(&self.table),
             grant: grant.clone(),
         };
-        self.typed
+        let keepalive: Option<Rc<dyn std::any::Any>> =
+            Some(Rc::clone(&self.grants) as Rc<dyn std::any::Any>);
+        let typed = ScheduledHandlerClient::new(
+            InvokeClient::with_keepalive(self.http.clone(), Some(context_header(&ctx)?), keepalive)
+                .typed(),
+        );
+        let out = typed
             .scheduled_with_cancel(
                 &controller,
                 GrantCap::client(CapDescriptor::Cancellation { token: grant }),
             )
-            .await
+            .await;
+        drop(fire_grants);
+        out
     }
 }
 
@@ -1140,7 +1273,10 @@ struct RevokeGrant {
 
 impl Drop for RevokeGrant {
     fn drop(&mut self) {
-        self.table.borrow_mut().remove(&self.grant);
+        // The slot drops after the table borrow ends: dropping it may run
+        // code that reaches the table again.
+        let removed = self.table.borrow_mut().remove(&self.grant);
+        drop(removed);
     }
 }
 
@@ -1182,6 +1318,161 @@ mod tests {
             granted_database_budget(Some(&BudgetSession)),
             (true, MAX_SCALAR_BYTES)
         );
+    }
+
+    /// A probe that answers its polls in order, then `true`.
+    struct ScriptedCancel(RefCell<Vec<AbiResult<bool>>>);
+
+    #[async_trait(?Send)]
+    impl Cancellation for ScriptedCancel {
+        async fn poll(&self) -> AbiResult<bool> {
+            let mut left = self.0.borrow_mut();
+            if left.is_empty() {
+                Ok(true)
+            } else {
+                left.remove(0)
+            }
+        }
+    }
+
+    /// A scheduled handler over an open whose `eventsToken` and `DB` grants
+    /// exist and whose `webhooksToken` was already revoked.
+    fn fire_handler(table: &GrantedTable) -> InvokeScheduledHandler {
+        let expires = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        for token in ["ev", "tok"] {
+            table.borrow_mut().insert(
+                token.to_string(),
+                GrantedSlot::database_only(Rc::new(BudgetSession), expires),
+            );
+        }
+        InvokeScheduledHandler {
+            http: BridgeHttp {
+                addr: crate::bridge_addr::BridgeAddr::Tcp(1),
+                token: "t".into(),
+            },
+            ctx: BridgeContext {
+                invocation: Invocation::default(),
+                config: ExtensibleConfig::default(),
+                secrets: ExtensibleConfig::default(),
+                events_token: Some("ev".into()),
+                databases: BTreeMap::from([("DB".to_string(), "tok".to_string())]),
+                queues: BTreeMap::new(),
+                kv: BTreeMap::new(),
+                sockets: BTreeMap::new(),
+                webhooks_token: Some("wtok".into()),
+                network: bookclerk_plugin_abi::NetworkGrant::default(),
+                notify_token: None,
+                origin_token: None,
+                ai_token: None,
+                host_env: BTreeMap::new(),
+                host_files: BTreeMap::new(),
+            },
+            grants: Rc::new(OpenGrants {
+                _events: None,
+                _databases: Vec::new(),
+                _queues: Vec::new(),
+                _kv: Vec::new(),
+                _sockets: None,
+                _webhooks: None,
+                _notify: None,
+                _origin: None,
+                _ai: None,
+            }),
+            table: Rc::clone(table),
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_cancelled_fire_loses_its_granted_bindings() {
+        let table: GrantedTable = Rc::default();
+        let handler = fire_handler(&table);
+        let (ctx, minted) = handler.fire_grants();
+        let events = ctx.events_token.clone().expect("events copy");
+        let db = ctx.databases["DB"].clone();
+        let webhooks = ctx.webhooks_token.clone().expect("webhooks copy");
+        assert_eq!(minted.len(), 3);
+        assert!(![events.as_str(), db.as_str()].contains(&"ev"));
+        assert!(
+            table.borrow().contains_key(&events),
+            "the fire's EVENTS copy"
+        );
+        assert!(table.borrow().contains_key(&db), "the fire's DB copy");
+        assert!(
+            !table.borrow().contains_key(&webhooks),
+            "a revoked open grant stays refused for the fire"
+        );
+
+        let grants = Rc::new(FireGrants {
+            table: Rc::clone(&table),
+            tokens: RefCell::new(minted),
+        });
+        let probe = RevokeOnCancel {
+            inner: Box::new(ScriptedCancel(RefCell::new(vec![Ok(false)]))),
+            grants: Rc::downgrade(&grants),
+        };
+        assert!(!probe.poll().await.expect("poll"));
+        assert!(table.borrow().contains_key(&db), "still running: kept");
+        assert!(
+            probe.poll().await.expect("poll"),
+            "the host cancelled the fire"
+        );
+        assert!(!table.borrow().contains_key(&events));
+        assert!(!table.borrow().contains_key(&db));
+        assert!(
+            table.borrow().contains_key("ev") && table.borrow().contains_key("tok"),
+            "the open's own grants outlive the fire"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_probe_or_a_finished_fire_revokes_its_bindings() {
+        let table: GrantedTable = Rc::default();
+        let handler = fire_handler(&table);
+        let (ctx, minted) = handler.fire_grants();
+        let db = ctx.databases["DB"].clone();
+        let grants = Rc::new(FireGrants {
+            table: Rc::clone(&table),
+            tokens: RefCell::new(minted),
+        });
+        let probe = RevokeOnCancel {
+            inner: Box::new(ScriptedCancel(RefCell::new(vec![Err(
+                PluginError::unavailable("host gone"),
+            )]))),
+            grants: Rc::downgrade(&grants),
+        };
+        assert!(probe.poll().await.is_err());
+        assert!(
+            !table.borrow().contains_key(&db),
+            "a failed poll fails closed"
+        );
+
+        let (ctx, minted) = handler.fire_grants();
+        let db = ctx.databases["DB"].clone();
+        let grants = FireGrants {
+            table: Rc::clone(&table),
+            tokens: RefCell::new(minted),
+        };
+        assert!(table.borrow().contains_key(&db));
+        drop(grants);
+        assert!(
+            !table.borrow().contains_key(&db),
+            "the fire's end revokes them"
+        );
+        assert!(table.borrow().contains_key("tok"));
+    }
+
+    #[test]
+    fn invocation_copies_never_share_per_call_capabilities() {
+        let expires = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let cancel =
+            GrantedSlot::cancel_only(Box::new(ScriptedCancel(RefCell::new(Vec::new()))), expires);
+        assert!(cancel.invocation_copy(expires).is_none());
+        let later = expires + std::time::Duration::from_secs(600);
+        let db = GrantedSlot::database_only(Rc::new(BudgetSession), expires)
+            .invocation_copy(later)
+            .expect("binding-only grants copy");
+        assert_eq!(db.expires, expires, "a copy never outlives the original");
+        assert!(db.database.is_some());
     }
 
     #[test]

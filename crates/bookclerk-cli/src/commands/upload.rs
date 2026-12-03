@@ -366,7 +366,7 @@ fn send_file(
         std::thread::sleep(backoff(attempt));
         let mut handle = std::fs::File::open(&file.local)?;
         handle.seek(SeekFrom::Start(offset))?;
-        let mut request = ureq::patch(&url)
+        let mut request = crate::cli_trace::traced(ureq::patch(&url))
             .config()
             .http_status_as_error(false)
             .build()
@@ -429,7 +429,7 @@ fn received_of(base: &str, token: Option<&str>, id: &str, member_no: usize) -> a
 /// POSTs a JSON body and reads the JSON answer, turning an error status
 /// into an error with the daemon's message.
 fn post_json(url: &str, token: Option<&str>, body: &Value) -> anyhow::Result<Value> {
-    let mut request = ureq::post(url)
+    let mut request = crate::cli_trace::traced(ureq::post(url))
         .config()
         .http_status_as_error(false)
         .build()
@@ -452,7 +452,10 @@ fn post_json(url: &str, token: Option<&str>, body: &Value) -> anyhow::Result<Val
 
 /// Reads a JSON answer, turning an error status into an error.
 fn get_json(url: &str, token: Option<&str>) -> anyhow::Result<Value> {
-    let mut request = ureq::get(url).config().http_status_as_error(false).build();
+    let mut request = crate::cli_trace::traced(ureq::get(url))
+        .config()
+        .http_status_as_error(false)
+        .build();
     if let Some(token) = token {
         request = request.header("Authorization", format!("Bearer {token}"));
     }

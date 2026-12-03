@@ -76,6 +76,12 @@ In place:
   secret remains.
 - Domain events carry correlation and causation ids from the invocation that
   raised them.
+- Every span has a W3C trace id and span id from OpenTelemetry's SDK (no
+  exporter linked). Stderr lines, the OS facility and report events carry
+  them. Web requests and CLI commands start traces the same way; the CLI
+  sends `traceparent` to the daemon, the daemon names each response's
+  trace in `traceparent`, and continues a caller's trace only for a
+  request that carries credentials.
 - The daemon always logs the database statement trace (`sql_trace`, one
   DEBUG event per database request with statement shapes, counts and a
   failed request's error, no bound values) on stderr and the OS
@@ -85,8 +91,8 @@ In place:
 
 Not yet done:
 
-- Trace or span ids on log events, and spans beyond the daemon's request
-  span. Today the code has almost no spans.
+- Spans beyond the daemon's request span and the CLI's command span.
+  Today the code has almost no others.
 - Syslog-style lines and a JSON log format switch for the CLI.
 - Changing the level of a running process.
 - An OTLP exporter.

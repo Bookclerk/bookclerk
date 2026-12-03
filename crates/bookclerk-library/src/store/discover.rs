@@ -62,13 +62,13 @@ const STORE_CALL_MAX_HITS: u64 = 500;
 /// pair is idempotent in either order across batches.
 fn candidate_upsert(
     subject_key: &str,
-    source: &str,
+    store: CandidateStore<'_>,
     scope: SeedScope,
     row: &CandidateRef,
     fetched_at: &str,
 ) -> [TypedDbStatement; 2] {
     let context = [
-        batch::text(source),
+        batch::text(store.source),
         batch::text(scope.as_str()),
         batch::text(&row.origin),
         batch::text_opt(row.seed_title.as_deref()),
@@ -77,22 +77,30 @@ fn candidate_upsert(
         batch::text(fetched_at),
     ];
     let mut update = context.to_vec();
-    update.extend([batch::text(subject_key), batch::text(&row.listing_id)]);
-    let mut insert = vec![batch::text(subject_key), batch::text(&row.listing_id)];
+    update.extend([
+        batch::text(subject_key),
+        batch::text(store.key),
+        batch::text(&row.listing_id),
+    ]);
+    let mut insert = vec![
+        batch::text(subject_key),
+        batch::text(store.key),
+        batch::text(&row.listing_id),
+    ];
     insert.extend(context);
     [
         batch::exec(
             "UPDATE discover_candidates \
              SET source = ?, seed_scope = ?, origin = ?, seed_title = ?, seed_categories = ?, \
              starter_genre = ?, fetched_at = ? \
-             WHERE subject_key = ? AND listing_id = ?",
+             WHERE subject_key = ? AND store_key = ? AND listing_id = ?",
             update,
         ),
         batch::exec(
             "INSERT OR IGNORE INTO discover_candidates \
-             (subject_key, listing_id, source, seed_scope, origin, seed_title, seed_categories, \
-              starter_genre, fetched_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (subject_key, store_key, listing_id, source, seed_scope, origin, seed_title, \
+              seed_categories, starter_genre, fetched_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             insert,
         ),
     ]
@@ -288,10 +296,38 @@ impl SeedScope {
     }
 }
 
+/// The storefront a set of a subject's candidates came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CandidateStore<'a> {
+    /// Plugin instance id of the storefront that answered, or its plugin id
+    /// for a source that runs no instance. A subject's rows of one key are
+    /// replaced together, so two instances of one storefront plugin keep
+    /// their own rows.
+    pub key: &'a str,
+    /// Storefront plugin id that returned the titles (`audible`), the
+    /// candidates' `source`.
+    pub source: &'a str,
+}
+
+impl<'a> CandidateStore<'a> {
+    /// A source that runs no plugin instance: its plugin id is its key.
+    #[must_use]
+    pub const fn standalone(source: &'a str) -> Self {
+        Self {
+            key: source,
+            source,
+        }
+    }
+}
+
 /// One stored storefront candidate of a subject: the shared listing joined
 /// with what is personal to the subject.
 #[derive(Debug, Clone)]
 pub struct StoredCandidate {
+    /// Plugin instance id of the storefront that returned the title, or
+    /// its plugin id for a source that runs no instance
+    /// ([`CandidateStore::key`]).
+    pub store_key: String,
     /// Storefront plugin id that returned the title (`audible`).
     pub source: String,
     /// The listing, read from the shared pool.
@@ -629,7 +665,8 @@ impl LibraryStore {
     /// # Arguments
     ///
     /// * `subject` - Whose candidates these are.
-    /// * `source` - Storefront plugin id that returned them.
+    /// * `store` - The storefront instance that returned them; only its
+    ///   rows are replaced.
     /// * `scope` - Seeds that produced them.
     /// * `rows` - The candidates, as listing references; a listing named
     ///   twice keeps the last.
@@ -642,7 +679,7 @@ impl LibraryStore {
     pub async fn replace_discover_candidates(
         &self,
         subject: &DiscoverSubject,
-        source: &str,
+        store: CandidateStore<'_>,
         scope: SeedScope,
         rows: &[CandidateRef],
     ) -> Result<()> {
@@ -660,17 +697,17 @@ impl LibraryStore {
         }
         let mut batches = WriteBatches::new(self.db_capabilities(), "discover candidate");
         for row in unique {
-            let pair = candidate_upsert(&subject_key, source, scope, row, &now);
+            let pair = candidate_upsert(&subject_key, store, scope, row, &now);
             if let Some(full) = batches.push_group(pair.to_vec())? {
                 self.run_candidate_batch(full).await?;
             }
         }
         let stale = batch::exec(
             "DELETE FROM discover_candidates \
-             WHERE subject_key = ? AND source = ? AND fetched_at <> ?",
+             WHERE subject_key = ? AND store_key = ? AND fetched_at <> ?",
             vec![
                 batch::text(&subject_key),
-                batch::text(source),
+                batch::text(store.key),
                 batch::text(&now),
             ],
         );
@@ -722,7 +759,7 @@ impl LibraryStore {
         )
         .await?;
         let ids: Vec<String> = rows.iter().map(|m| m.listing_id.clone()).collect();
-        let mut listings: std::collections::HashMap<String, CatalogListingRecord> = self
+        let listings: std::collections::HashMap<String, CatalogListingRecord> = self
             .catalog_listings(&ids)
             .await?
             .into_iter()
@@ -732,10 +769,11 @@ impl LibraryStore {
             .into_iter()
             .filter_map(|m| {
                 let seed_scope = SeedScope::parse(&m.seed_scope)?;
-                // Two rows never share a listing within one subject, so the
-                // listing moves into its row.
-                let listing = listings.remove(&m.listing_id)?;
+                // Two instances of one storefront can both return a
+                // listing, so each row takes its own copy.
+                let listing = listings.get(&m.listing_id)?.clone();
                 Some(StoredCandidate {
+                    store_key: m.store_key,
                     source: m.source,
                     listing,
                     seed_scope,
@@ -2291,7 +2329,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &alice,
-                "libro",
+                CandidateStore::standalone("libro"),
                 SeedScope::Own,
                 &refs(&store, &["a", "b"]).await,
             )
@@ -2300,7 +2338,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &alice,
-                "chirp",
+                CandidateStore::standalone("chirp"),
                 SeedScope::Own,
                 &refs(&store, &["c"]).await,
             )
@@ -2309,7 +2347,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &bob,
-                "libro",
+                CandidateStore::standalone("libro"),
                 SeedScope::Household,
                 &refs(&store, &["z"]).await,
             )
@@ -2319,7 +2357,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &alice,
-                "libro",
+                CandidateStore::standalone("libro"),
                 SeedScope::Own,
                 &refs(&store, &["d"]).await,
             )
@@ -2381,7 +2419,12 @@ mod tests {
         let alice = DiscoverSubject::User(1);
         let pool = refs(&store, &["a", "b", "c"]).await;
         store
-            .replace_discover_candidates(&alice, "libro", SeedScope::Own, &pool[..2])
+            .replace_discover_candidates(
+                &alice,
+                CandidateStore::standalone("libro"),
+                SeedScope::Own,
+                &pool[..2],
+            )
             .await
             .unwrap();
         let mut again = vec![pool[1].clone(), pool[2].clone(), pool[2].clone()];
@@ -2390,7 +2433,12 @@ mod tests {
         sizes.lock().unwrap().clear();
         crate::inject_begin_failures(1);
         let replaced = store
-            .replace_discover_candidates(&alice, "libro", SeedScope::Household, &again)
+            .replace_discover_candidates(
+                &alice,
+                CandidateStore::standalone("libro"),
+                SeedScope::Household,
+                &again,
+            )
             .await;
         let unused_injection = crate::consume_begin_injection();
         replaced.unwrap();
@@ -2425,7 +2473,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &alice,
-                "libro",
+                CandidateStore::standalone("libro"),
                 SeedScope::Own,
                 &refs(&store, &["old", "kept"]).await,
             )
@@ -2434,7 +2482,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &alice,
-                "chirp",
+                CandidateStore::standalone("chirp"),
                 SeedScope::Own,
                 &refs(&store, &["other"]).await,
             )
@@ -2446,7 +2494,12 @@ mod tests {
         fresh.extend(refs(&store, &name_refs).await);
         sizes.lock().unwrap().clear();
         store
-            .replace_discover_candidates(&alice, "libro", SeedScope::Household, &fresh)
+            .replace_discover_candidates(
+                &alice,
+                CandidateStore::standalone("libro"),
+                SeedScope::Household,
+                &fresh,
+            )
             .await
             .unwrap();
 
@@ -2623,7 +2676,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &alice,
-                "libro",
+                CandidateStore::standalone("libro"),
                 SeedScope::Own,
                 &refs(&store, &["a"]).await,
             )
@@ -2632,7 +2685,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &alice,
-                "chirp",
+                CandidateStore::standalone("chirp"),
                 SeedScope::Own,
                 &refs(&store, &["b"]).await,
             )
@@ -2641,7 +2694,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &alice,
-                "libro",
+                CandidateStore::standalone("libro"),
                 SeedScope::Own,
                 &refs(&store, &["a"]).await,
             )
@@ -2862,7 +2915,7 @@ mod tests {
             store
                 .replace_discover_candidates(
                     subject,
-                    "libro",
+                    CandidateStore::standalone("libro"),
                     SeedScope::Own,
                     &refs(&store, &["k"]).await,
                 )
@@ -2906,7 +2959,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &alice,
-                "libro",
+                CandidateStore::standalone("libro"),
                 SeedScope::Own,
                 &refs(&store, &key_refs).await,
             )
