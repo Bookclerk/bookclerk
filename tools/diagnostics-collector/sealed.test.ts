@@ -569,7 +569,10 @@ describe("maintainers' pages", () => {
     const body = (await list?.text()) ?? "";
     assert.match(body, /Fuzz crashes \(inputs and batch log\)/);
     assert.ok(body.includes(`href="/sealed/${a.id}"`));
-    assert.ok(body.includes("https://github.com/Bookclerk/bookclerk/actions/runs/4242/attempts/1"));
+    assert.match(
+      body,
+      /href="https:\/\/github\.com\/Bookclerk\/bookclerk\/actions\/runs\/4242\/attempts\/1"/,
+    );
 
     const dl = await page(env, `/sealed/${a.id}`, store, { headers: { Cookie: cookie } });
     assert.equal(dl?.status, 200);
