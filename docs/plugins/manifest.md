@@ -163,6 +163,12 @@ supports_suspend = true
 - There is **no** `protocol` or `kind` key. `api_version` must be `3`.
 - The handler family shown in the UI is derived from `entrypoints`,
   `[[events.consumers]]` and `[triggers]`.
+- A plugin can belong to more than one family, such as a storefront or
+  storage plugin that also declares `[[events.consumers]]` or
+  `[[queues.consumers]]`. It still runs as one guest: the host spawns it
+  for its `storefront`, `storage` or `ingress` entrypoint and delivers its
+  events and queue messages to that same process. Such a guest stays
+  running rather than sleeping when idle.
 - Unknown capability keys are parse errors, not silent defaults. A typo in
   a security-relevant field must not read as "whatever we would have
   picked".

@@ -2603,3 +2603,226 @@ async fn artifacts_that_disagree_on_credentials_are_refused() {
         .expect("artifacts differing only in command are accepted");
     assert_eq!(added.version.artifacts.len(), 2);
 }
+
+#[tokio::test]
+async fn a_storefront_that_consumes_events_serves_both_registries_from_one_guest() {
+    let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path();
+    let install = stage_audible_tree(files);
+    // The same storefront, now also in the integration family.
+    let toml = install.join("plugin.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[[events.consumers]]\ntype = \"book_acquired\"\nschema_versions = [1]\n");
+    std::fs::write(&toml, text).unwrap();
+    std::fs::write(files.join("config.toml"), "").unwrap();
+    let mut config =
+        Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
+    config.plugins.isolation = Isolation::Off;
+    let store = file_store(&files.join("library.db")).await;
+    let scratch = files.join("cache");
+    let session = bookclerk_library::control_plane::bootstrap_control_plane(
+        &store,
+        files,
+        &scratch,
+        None,
+        &bookclerk_config::Config::default(),
+    )
+    .await
+    .unwrap();
+    let plugin = discover_plugins(&config)
+        .unwrap()
+        .into_iter()
+        .find(|plugin| plugin.manifest.id == "audible")
+        .expect("staged audible");
+    assert_eq!(
+        plugin.manifest.families(),
+        [
+            crate::PluginFamily::Source,
+            crate::PluginFamily::Integration
+        ]
+    );
+    save_manifest_grant(files, &plugin).await;
+    let actor = ConfigActor::Bootstrap;
+    let instance = create_plugin_instance(&store, &actor, plugin.plugin_key().canonical(), "")
+        .await
+        .unwrap();
+    import_instance_config_if_absent(
+        &store,
+        &actor,
+        &instance.id,
+        &plugin.manifest.settings_schema(),
+        &audible_settings(None),
+        "import-two-families",
+    )
+    .await
+    .unwrap();
+    let deployment = ensure_plugin_deployment(
+        &store,
+        &actor,
+        &instance.id,
+        &session.node.node_id,
+        DesiredState::Present,
+    )
+    .await
+    .unwrap();
+    let runtime = live_runtime(&store, &config);
+    reconcile_local_deployments(
+        &store,
+        &config,
+        &session.node.node_id,
+        &AuthorizedLocalPackages::default(),
+        &runtime,
+    )
+    .await
+    .unwrap();
+    let obs = load_observation(&store, &deployment.deployment_id, &session.node.node_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(obs.status, DeploymentStatus::Healthy, "{}", obs.detail);
+    assert!(
+        runtime.on_demand(instance.id.as_str()).is_none(),
+        "a guest in two families stays resident"
+    );
+    let source = runtime
+        .sources
+        .read()
+        .await
+        .get(instance.id.as_str())
+        .expect("the storefront is registered");
+    let integration = runtime
+        .integrations
+        .read()
+        .await
+        .get(instance.id.as_str())
+        .expect("its event consumer is registered too");
+    assert_eq!(
+        integration
+            .event_subscriptions()
+            .into_iter()
+            .map(|s| s.event_type)
+            .collect::<Vec<_>>(),
+        ["book_acquired"]
+    );
+    // One guest: the source's process is the one the deployment tracks.
+    assert_eq!(
+        source.guest_pid(),
+        runtime.tracked_guest_pid(instance.id.as_str())
+    );
+
+    // Retiring the instance takes it out of both registries.
+    runtime.retire_plugin_instance(instance.id.as_str()).await;
+    assert!(runtime
+        .sources
+        .read()
+        .await
+        .get(instance.id.as_str())
+        .is_none());
+    assert!(runtime
+        .integrations
+        .read()
+        .await
+        .get(instance.id.as_str())
+        .is_none());
+}
+
+/// A refresh sink that records the accounts a guest refused as kept
+/// elsewhere.
+#[derive(Default)]
+struct RecordingSink {
+    /// Accounts reported to [`crate::RefreshedCredentialSink::kept_elsewhere_refused`].
+    refused: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl crate::RefreshedCredentialSink for RecordingSink {
+    async fn refreshed(&self, _account_id: &str, _credentials: Vec<u8>) {}
+
+    fn latest(&self, _account_id: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn kept_elsewhere_refused(&self, account_id: &str) {
+        self.refused.lock().unwrap().push(account_id.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn a_handed_sign_in_kept_elsewhere_is_not_refreshed_and_the_refusal_reaches_the_sink() {
+    use base64::Engine as _;
+    let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path();
+    stage_audible_tree(files);
+    std::fs::write(files.join("config.toml"), "").unwrap();
+    let mut config =
+        Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
+    config.plugins.isolation = Isolation::Off;
+    let plugin = discover_plugins(&config)
+        .unwrap()
+        .into_iter()
+        .find(|plugin| plugin.manifest.id == "audible")
+        .expect("staged audible");
+    save_manifest_grant(files, &plugin).await;
+    // An Audible sign-in whose access token expired long ago.
+    let authfile = serde_json::json!({
+        "country_code": "us",
+        "identity": {"customer_id": "amzn1.account.TEST"},
+        "bearer": {
+            "access_token": "Atna|expired",
+            "refresh_token": "Atnr|synthetic",
+            "expires": 1.0
+        }
+    });
+    let credentials = serde_json::to_vec(&serde_json::json!({
+        "authfile_b64": base64::engine::general_purpose::STANDARD.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "format": "audible-rs-auth",
+                "version": 1,
+                "data": authfile,
+            }))
+            .unwrap()
+        ),
+    }))
+    .unwrap();
+    let prepared = crate::instance_bindings::prepared_open_from_resolved(
+        bookclerk_plugin_sdk::ExtensibleConfig::json(&serde_json::json!({})),
+        bookclerk_plugin_sdk::ExtensibleConfig::default(),
+        1,
+    );
+    let sink = Arc::new(RecordingSink::default());
+    let source = crate::ExternalSource::spawn_prepared(
+        &plugin,
+        &config,
+        crate::SessionServices::default(),
+        prepared,
+    )
+    .await
+    .expect("the storefront starts")
+    .with_handed_credentials(vec![bookclerk_plugin_sdk::AccountCredential {
+        account_id: "kept@example.com".into(),
+        credentials,
+        refresh_kept_elsewhere: true,
+    }])
+    .with_refresh_sink(Arc::clone(&sink) as Arc<dyn crate::RefreshedCredentialSink>);
+    let err = source
+        .scan_handed(
+            bookclerk_source::ScanOptions {
+                accounts: Vec::new(),
+                account_match: bookclerk_source::AccountMatch::IdOrLabel,
+                page_size: 50,
+                import_episodes: false,
+                import_plus_titles: false,
+                cancel: None,
+            },
+            &std::collections::HashMap::new(),
+        )
+        .await
+        .expect_err("an expired sign-in a branch keeps is refused, not refreshed");
+    assert!(
+        matches!(err, bookclerk_source::SourceError::Auth(_)),
+        "{err}"
+    );
+    assert_eq!(*sink.refused.lock().unwrap(), ["kept@example.com"]);
+}

@@ -1,0 +1,1 @@
+{"v":1,"id":"c3","type":"work","item":"job","job":{"id":"scan-2","kind":"scan","payload":{"account":"me@example.com"},"attempt":1,"scan_import":{"import_episodes":true,"import_plus_titles":false},"refresh_kept_elsewhere":["me@example.com"]},"fence":5,"lease_secs":120,"plugin_keys":["bookclerk:source-audible"],"source_plugin_key":"bookclerk:source-audible"}

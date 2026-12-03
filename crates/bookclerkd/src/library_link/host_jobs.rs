@@ -1486,6 +1486,25 @@ pub struct OwnerWriteBack {
     pending: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// This install's own copies of the accounts it keeps for the library.
     local: Option<Arc<dyn LocalKeeper>>,
+    /// A guest refused an expired sign-in the owner said a branch keeps
+    /// ([`RefreshedCredentialSink::kept_elsewhere_refused`]).
+    refused_kept_elsewhere: std::sync::atomic::AtomicBool,
+}
+
+/// A handed job failed because its guest refused an expired sign-in the
+/// owner said a branch keeps (`refreshKeptElsewhere`). The job's runner
+/// reports it as [`bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE`], and the
+/// owner asks that branch to refresh.
+#[derive(Debug)]
+pub struct KeptElsewhereRefused;
+
+impl std::fmt::Display for KeptElsewhereRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "a store sign-in a branch keeps for the library has expired; \
+             the library asks that branch to refresh it",
+        )
+    }
 }
 
 /// What became of a job's refresh of an account this install keeps
@@ -1538,7 +1557,19 @@ impl OwnerWriteBack {
             saved: std::sync::Mutex::default(),
             pending: std::sync::Mutex::default(),
             local,
+            refused_kept_elsewhere: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// `err` as the job's error, marked [`KeptElsewhereRefused`] when a
+    /// guest of this job refused a sign-in a branch keeps.
+    #[must_use]
+    pub fn job_error(&self, err: anyhow::Error) -> anyhow::Error {
+        if self.refused_kept_elsewhere.load(Ordering::SeqCst) {
+            err.context(KeptElsewhereRefused)
+        } else {
+            err
+        }
     }
 
     /// Saves, when the job ends, each refresh this install keeps whose save
@@ -1615,6 +1646,15 @@ impl RefreshedCredentialSink for OwnerWriteBack {
 
     async fn refreshed(&self, account_id: &str, credentials: Vec<u8>) {
         self.refresh(account_id, credentials).await;
+    }
+
+    fn kept_elsewhere_refused(&self, account_id: &str) {
+        tracing::info!(
+            job_id = %self.host.job.job.id,
+            account_id,
+            "the guest refused an expired sign-in a branch keeps; the job fails so the library asks that branch"
+        );
+        self.refused_kept_elsewhere.store(true, Ordering::SeqCst);
     }
 }
 
@@ -1768,7 +1808,7 @@ async fn host_scan<G: HostGuests>(
     .await;
     // The guest is done refreshing, whether or not the scan finished.
     refreshed.flush().await;
-    let HandedScan { rows, passes } = rows?;
+    let HandedScan { rows, passes } = rows.map_err(|err| refreshed.job_error(err))?;
     let mut batch = Vec::new();
     let mut batch_bytes = 0usize;
     let mut written = 0u64;
@@ -1870,10 +1910,10 @@ async fn host_acquire<G: HostGuests>(
     // The guests are done refreshing, whether or not every title came.
     writer.flush().await;
     let _ = tokio::fs::remove_dir_all(&job_dir).await;
-    let (acquired, failed) = result?;
+    let (acquired, failed) = result.map_err(|err| writer.job_error(err))?;
     let detail = format!("acquired={acquired} failed={failed} (on a host)");
     if failed > 0 {
-        anyhow::bail!("{detail}");
+        return Err(writer.job_error(anyhow::anyhow!("{detail}")));
     }
     if ctx.is_cancelled() {
         anyhow::bail!("cancelled");

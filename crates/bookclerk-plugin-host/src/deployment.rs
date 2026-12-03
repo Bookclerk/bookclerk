@@ -1486,6 +1486,15 @@ impl DeploymentRuntime for LiveDeploymentRuntime {
         {
             return spawn_storefront(self, &plugin, &config, services, request, prepared).await;
         }
+        // A registry entrypoint's spawn also registers the guest's
+        // integration side on the same session, so a plugin in several
+        // families runs as one guest.
+        if plugin.manifest.has_entrypoint(crate::Entrypoint::Ingress) {
+            return spawn_ingress(self, &plugin, &config, services, request, prepared).await;
+        }
+        if plugin.manifest.has_entrypoint(crate::Entrypoint::Storage) {
+            return spawn_storage(self, &plugin, &config, &store, request, prepared).await;
+        }
         if plugin
             .manifest
             .has_entrypoint(crate::Entrypoint::RemoteLibrary)
@@ -1495,12 +1504,6 @@ impl DeploymentRuntime for LiveDeploymentRuntime {
                 .contains(&crate::PluginFamily::Integration)
         {
             return spawn_integration(self, &plugin, &config, services, request, prepared).await;
-        }
-        if plugin.manifest.has_entrypoint(crate::Entrypoint::Ingress) {
-            return spawn_ingress(self, &plugin, &config, services, request, prepared).await;
-        }
-        if plugin.manifest.has_entrypoint(crate::Entrypoint::Storage) {
-            return spawn_storage(self, &plugin, &config, &store, request, prepared).await;
         }
         if plugin
             .manifest
@@ -1569,6 +1572,127 @@ fn open_installed_plugin(
     .map_err(|err| err.to_string())
 }
 
+/// What [`register_integration_side`] replaced, so a failure later in the
+/// spawn can put it back.
+struct ReplacedIntegrations(Vec<Arc<dyn bookclerk_integrations::Integration>>);
+
+/// Gives a guest spawned for a registry entrypoint (`storefront`, `storage`
+/// or `ingress`) its place in the integration registry too, on the same
+/// session, when its manifest also puts it in the integration family (for
+/// example a storefront with `[[events.consumers]]`).
+///
+/// One guest serves every family it declares: events, queue messages, jobs
+/// and the other integration entrypoints reach the process that serves the
+/// registry entrypoint. Such a guest stays resident, because the on-demand
+/// predicates require a single family. Whatever the integration registry
+/// held for this instance is stopped and returned, also when the plugin is
+/// no longer an integration.
+///
+/// # Errors
+///
+/// The health or `start` failure; the previous integrations are restarted
+/// and registered again, and nothing new is registered.
+async fn register_integration_side(
+    runtime: &LiveDeploymentRuntime,
+    plugin: &crate::DiscoveredPlugin,
+    request: &DeploymentSpawn,
+    session: &Arc<crate::PluginSession>,
+    opened: (
+        bookclerk_plugin_sdk::ExtensibleConfig,
+        bookclerk_plugin_sdk::ExtensibleConfig,
+    ),
+    allow_credential_login: bool,
+) -> std::result::Result<ReplacedIntegrations, String> {
+    let side = if plugin
+        .manifest
+        .families()
+        .contains(&crate::PluginFamily::Integration)
+    {
+        let mut side = crate::ExternalIntegration::on_session(
+            plugin,
+            Arc::clone(session),
+            opened.0,
+            opened.1,
+            allow_credential_login,
+        );
+        side.bind_plugin_instance(&request.plugin_instance_id);
+        side.check_health().await.map_err(|err| err.to_string())?;
+        Some(Arc::new(side) as Arc<dyn bookclerk_integrations::Integration>)
+    } else {
+        None
+    };
+    let replaced = runtime
+        .integrations
+        .write()
+        .await
+        .take_instance(&request.plugin_instance_id);
+    for previous in &replaced {
+        if let Err(err) = bookclerk_integrations::Integration::stop(previous.as_ref()).await {
+            tracing::warn!(
+                plugin_instance_id = %request.plugin_instance_id,
+                error = %err,
+                "retired integration stop failed"
+            );
+        }
+    }
+    let replaced = ReplacedIntegrations(replaced);
+    let Some(side) = side else {
+        return Ok(replaced);
+    };
+    if let Err(err) = side.start(runtime.integration_context()).await {
+        restore_integrations(runtime, request, replaced).await;
+        return Err(err.to_string());
+    }
+    runtime.integrations.write().await.register(side);
+    Ok(replaced)
+}
+
+/// Undoes [`register_integration_side`] after a later step of the spawn
+/// failed: stops and drops the new registration and restarts the ones it
+/// replaced.
+async fn undo_integration_side(
+    runtime: &LiveDeploymentRuntime,
+    request: &DeploymentSpawn,
+    replaced: ReplacedIntegrations,
+) {
+    let added = runtime
+        .integrations
+        .write()
+        .await
+        .take_instance(&request.plugin_instance_id);
+    for side in added {
+        if let Err(err) = bookclerk_integrations::Integration::stop(side.as_ref()).await {
+            tracing::warn!(
+                plugin_instance_id = %request.plugin_instance_id,
+                error = %err,
+                "integration stop failed"
+            );
+        }
+    }
+    restore_integrations(runtime, request, replaced).await;
+}
+
+/// Restarts and registers integrations a failed spawn had stopped.
+async fn restore_integrations(
+    runtime: &LiveDeploymentRuntime,
+    request: &DeploymentSpawn,
+    replaced: ReplacedIntegrations,
+) {
+    let context = runtime.integration_context();
+    for previous in replaced.0 {
+        if let Err(err) =
+            bookclerk_integrations::Integration::start(previous.as_ref(), context.clone()).await
+        {
+            tracing::warn!(
+                plugin_instance_id = %request.plugin_instance_id,
+                error = %err,
+                "could not restart the previous integration"
+            );
+        }
+        runtime.integrations.write().await.register(previous);
+    }
+}
+
 /// Spawns a storefront session with the deployment's resolved bindings.
 async fn spawn_storefront(
     runtime: &LiveDeploymentRuntime,
@@ -1585,6 +1709,8 @@ async fn spawn_storefront(
         prepared: prepared.clone(),
         plugin_instance_id: request.plugin_instance_id.clone(),
     });
+    let allow_credential_login =
+        crate::host_control_plane::allow_credential_login(&prepared.granted_config);
     let mut source =
         match crate::ExternalSource::spawn_prepared(plugin, config, services, prepared).await {
             Ok(source) => source,
@@ -1601,6 +1727,18 @@ async fn spawn_storefront(
     let resident_session = Arc::clone(source.session());
     match source.check_health().await {
         Ok(()) => {
+            if let Err(detail) = register_integration_side(
+                runtime,
+                plugin,
+                request,
+                &resident_session,
+                (opened_config.clone(), opened_secrets.clone()),
+                allow_credential_login,
+            )
+            .await
+            {
+                return SpawnHealth::HealthFailed { detail };
+            }
             // A storefront that may sleep is registered behind a proxy that
             // keeps its place in the registry while the guest is stopped.
             let (registered, process): (Arc<dyn bookclerk_source::ContentSource>, GuestProcess) =
@@ -1829,6 +1967,8 @@ async fn spawn_ingress(
     let broker = services.sockets.clone();
     let opened_config = prepared.bindings.config.clone();
     let opened_secrets = prepared.bindings.secrets.clone();
+    let allow_credential_login =
+        crate::host_control_plane::allow_credential_login(&prepared.granted_config);
     let session = match crate::PluginSession::spawn_with(
         plugin,
         config,
@@ -1859,7 +1999,21 @@ async fn spawn_ingress(
         let sink: Arc<dyn crate::SocketSink> = guest.clone();
         broker.set_sink(Arc::downgrade(&sink));
     }
+    let replaced = match register_integration_side(
+        runtime,
+        plugin,
+        request,
+        &session,
+        (opened_config.clone(), opened_secrets.clone()),
+        allow_credential_login,
+    )
+    .await
+    {
+        Ok(replaced) => replaced,
+        Err(detail) => return SpawnHealth::HealthFailed { detail },
+    };
     if let Err(health) = serve_ingress(runtime, &host, guest, instance).await {
+        undo_integration_side(runtime, request, replaced).await;
         return health;
     }
     runtime
@@ -2056,6 +2210,8 @@ async fn spawn_storage(
     };
     let tracked_config = prepared.bindings.config.clone();
     let tracked_secrets = prepared.bindings.secrets.clone();
+    let allow_credential_login =
+        crate::host_control_plane::allow_credential_login(&prepared.granted_config);
     let instance_id =
         bookclerk_library::control_plane::PluginInstanceId::parse(&request.plugin_instance_id).ok();
     let starter = crate::storage_activates_on_demand(&plugin.manifest).then(|| StorageStarter {
@@ -2119,11 +2275,29 @@ async fn spawn_storage(
             .await;
         return SpawnHealth::Healthy;
     }
-    let session = {
-        let mut registry = runtime.destinations.write().await;
-        match registry.publish_spawned(&request.plugin_instance_id, spawned, role) {
-            Ok(session) => session,
-            Err(detail) => return SpawnHealth::SpawnFailed { detail },
+    let replaced = match register_integration_side(
+        runtime,
+        plugin,
+        request,
+        &spawned.session,
+        (tracked_config.clone(), tracked_secrets.clone()),
+        allow_credential_login,
+    )
+    .await
+    {
+        Ok(replaced) => replaced,
+        Err(detail) => return SpawnHealth::HealthFailed { detail },
+    };
+    let published = runtime.destinations.write().await.publish_spawned(
+        &request.plugin_instance_id,
+        spawned,
+        role,
+    );
+    let session = match published {
+        Ok(session) => session,
+        Err(detail) => {
+            undo_integration_side(runtime, request, replaced).await;
+            return SpawnHealth::SpawnFailed { detail };
         }
     };
     runtime

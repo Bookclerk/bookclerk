@@ -1251,6 +1251,24 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
         "{answer:?}"
     );
     assert_eq!(stored().await, b"second");
+
+    // A job handed to another host is told the kept sign-in is not its to
+    // refresh; the keeper itself refreshes it, and the library's own
+    // account is no branch's.
+    let job_ref = |account: &str| bookclerk_library::control_plane::JobSecretRef {
+        kind: secret_kind::SOURCE_AUTH.into(),
+        provider: plugin_key.clone(),
+        account_id: account.into(),
+        name: format!("{account}.libro"),
+    };
+    let handed = [job_ref(kept), job_ref("here@example.com")];
+    let flagged = super::super::work::kept_elsewhere(&store, &state, "other-node", &handed).await;
+    assert_eq!(flagged, [job_ref(kept)]);
+    assert!(
+        super::super::work::kept_elsewhere(&store, &state, &node_id, &handed)
+            .await
+            .is_empty()
+    );
 }
 
 /// A keeper branch's first push from the copy it was sent is answered with

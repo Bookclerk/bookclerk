@@ -18,6 +18,7 @@ use crate::rpc_session::{PluginSession, PluginStorage};
 use crate::Result as PluginResult;
 
 /// A storage guest that has been spawned and not yet published.
+#[derive(Clone)]
 pub(crate) struct SpawnedDestination {
     /// Guest session.
     pub session: Arc<PluginSession>,

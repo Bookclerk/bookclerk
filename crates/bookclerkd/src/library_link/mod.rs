@@ -151,6 +151,11 @@ impl<T: JobTransport + 'static> HostJobRunner for TransportRunner<T> {
         self.transport.execute(command, exec).await.map_err(|err| {
             let kind = if cancel.load(std::sync::atomic::Ordering::SeqCst) {
                 "cancelled"
+            } else if err
+                .downcast_ref::<host_jobs::KeptElsewhereRefused>()
+                .is_some()
+            {
+                bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE
             } else {
                 "handler"
             };

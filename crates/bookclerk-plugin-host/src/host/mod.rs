@@ -20,7 +20,7 @@ pub use database::{
     migrate_library_schema, open_library_store, open_library_store_for_plugin, DatabaseRegistry,
     ExternalDatabase, MigrationPreviewError,
 };
-pub(crate) use destination::spawn_deployed_storage;
+pub(crate) use destination::{spawn_deployed_storage, SpawnedDestination};
 pub use destination::{
     storage_role, DeployedDestination, DeployedIntake, DestinationRegistry, DestinationSession,
     DestinationSettings, StorageRole,
