@@ -1819,7 +1819,10 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // holding's queued, downloading or failed attempt. An edition with no
     // row is not acquired. The `pdf_*` columns hold the edition's companion
     // PDF the same way, with `pdf_holding_id` the holding whose write set
-    // them.
+    // them. `announce_round` is the id of the last `edition_acquire_changed`
+    // event published for the edition, set under the row's lock; a
+    // `book_acquired` dedup key ends with it, so an acquire announces once
+    // per round.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_acquisitions (
         edition_id TEXT PRIMARY KEY NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
@@ -1830,7 +1833,8 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         updated_at TEXT NOT NULL,
         pdf_status TEXT NOT NULL DEFAULT 'not_acquired' CHECK (pdf_status IN ('not_acquired', 'queued', 'downloading', 'acquired', 'error')),
         pdf_storage_key TEXT,
-        pdf_holding_id TEXT
+        pdf_holding_id TEXT,
+        announce_round TEXT NOT NULL DEFAULT ''
     )",
     ),
     // Each edition's copy at each destination (docs/adr/storage-destinations.md,

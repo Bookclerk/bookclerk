@@ -1088,15 +1088,23 @@ library holds as works, expressions and editions:
   holds it (reconcile included) may change it. The companion PDF's state
   (`pdf_status`, `pdf_storage_key`) and the holding that set it
   (`pdf_holding_id`) follow the same rule. Every write of this row
-  (a title's status, its PDF, a branch's upload) is one batch that
-  first takes the row's lock, so it decides against what the previous
-  writer committed on every engine, PostgreSQL included; the
-  `book_acquired` it publishes is left out when it only repeats an
-  acquire already announced, decided in the same batch. When
-  `mark_missing` releases an edition whose copies are gone, the batch
-  writes not acquired only while no destination still holds a stored
-  copy, so an acquire's copy recorded meanwhile keeps the edition
-  acquired.
+  (a title's status, its PDF, a branch's upload, an imported file) is
+  one batch that first takes the row's lock, so it decides against what
+  the previous writer committed on every engine, PostgreSQL included.
+  The one exception, marking a crashed acquire failed after its holding
+  is gone, is a single update fenced on the row as it was read, so it
+  changes nothing once another writer has taken the edition.
+  `announce_round` is the id of the edition's last
+  `edition_acquire_changed` event, set by the batch that publishes it. A
+  `book_acquired` dedup key ends with the round, so an acquire that only
+  repeats one already announced publishes nothing, while the next
+  acquire after a reset, a queue or a failure publishes again, in the
+  order the batches took the lock. When `mark_missing` releases an
+  edition whose copies are gone, the batch writes not acquired only
+  while no destination holds a stored copy other than the lost copy as
+  it was read, and the row, the event and the outcome all follow the one
+  decision the event's insert makes. So an acquire's copy recorded
+  meanwhile keeps the edition acquired.
 - `library_work_rows`: the page index, one row per top-level work that
   has ever been held (title and author sort keys, first series, cover
   edition, media kinds, furthest acquire state, edition and holding

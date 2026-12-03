@@ -53,9 +53,9 @@ use crate::entities::{edition_acquisitions, node_upload_sessions};
 use crate::error::{LibraryError, Result};
 use crate::models::{is_downloadable, AcquireStatus, JobRecord};
 use crate::models::{JobKind, JobState};
-use crate::store::acquire_state_sql::lock_edition_row;
+use crate::store::acquire_state_sql::{announced_key_binds, lock_edition_row, ANNOUNCED_KEY};
 use crate::store::event_outbox::{
-    book_acquired_spec, drop_repeated_acquire, prepare_publish_domain_event, AcquireEventTitle,
+    book_acquired_spec, prepare_publish_domain_event, AcquireEventTitle,
 };
 use crate::store::{AcquireTitle, EditionFile, FileOwner, FileProbe, FileRole, LibraryStore};
 
@@ -2654,15 +2654,10 @@ async fn commit_upload_checked(
                 Some(&title.edition_id),
             );
             let event = prepare_publish_domain_event(spec)?;
-            // An upload that only repeats an acquire already announced
-            // publishes nothing: the event is taken back after its insert.
-            let (repeat_sql, repeat_binds) = drop_repeated_acquire(
-                &event.id,
-                &event.ordering_key,
-                &event.account_id,
-                &event.source,
-                &title.edition_id,
-            );
+            // An upload that only repeats an acquire already announced in
+            // the edition's current round finds its key taken and publishes
+            // nothing (`acquire_state_sql::ANNOUNCED_KEY`).
+            let key = announced_key_binds(&event.dedup_key, &title.edition_id);
             let mut binds = vec![
                 text(&event.id),
                 text(&event.event_type),
@@ -2672,15 +2667,17 @@ async fn commit_upload_checked(
                 text(&event.source),
                 text(&event.correlation_id),
                 text(&event.causation_id),
-                text(&event.dedup_key),
+            ];
+            binds.extend(key.iter().cloned());
+            binds.extend([
                 text(&event.payload),
                 text(&event.ordering_key),
                 text(&now),
                 text(&event.account_id),
                 text(&event.source),
                 text(&event.event_type),
-                text(&event.dedup_key),
-            ];
+            ]);
+            binds.extend(key.iter().cloned());
             binds.extend(gate());
             statements.push(exec(
                 &format!(
@@ -2688,16 +2685,15 @@ async fn commit_upload_checked(
                         id, event_type, schema_version, occurred_at, account_id, source, \
                         correlation_id, causation_id, dedup_key, payload, ordering_key, \
                         dispatch_state, created_at, wake_pending\
-                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1 \
+                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {ANNOUNCED_KEY}, ?, ?, 'pending', ?, 1 \
                      WHERE NOT EXISTS (\
                         SELECT 1 FROM domain_events \
                         WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
-                          AND event_type = ? AND dedup_key = ?\
+                          AND event_type = ? AND dedup_key = {ANNOUNCED_KEY}\
                      ) AND {gate_sql}"
                 ),
                 binds,
             ));
-            statements.push(exec(&repeat_sql, repeat_binds));
         }
     }
     let job_index = finish.map(|finish| {

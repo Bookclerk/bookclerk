@@ -1531,11 +1531,38 @@ impl LibraryStore {
             {
                 Ok(()) => {}
                 Err(LibraryError::NotFound(_)) => {
-                    let mut row: edition_acquisitions::ActiveModel = orphan.into();
-                    row.status = Set(AcquireStatus::Error.as_str().to_string());
-                    row.error_message = Set(Some(REASON.to_string()));
-                    row.updated_at = Set(now_str());
-                    row.update(&self.db).await.map_err(LibraryError::Orm)?;
+                    // One statement fenced on the row as it was read: it
+                    // applies only while the row still names the gone
+                    // holding in the orphaned state, so an acquire that
+                    // took the edition since (through another holding,
+                    // under the row's lock) keeps its state. The fence is
+                    // on the row's own columns, which PostgreSQL re-checks
+                    // against the latest committed row before updating.
+                    let applied = edition_acquisitions::Entity::update_many()
+                        .col_expr(
+                            edition_acquisitions::Column::Status,
+                            Expr::value(AcquireStatus::Error.as_str()),
+                        )
+                        .col_expr(
+                            edition_acquisitions::Column::ErrorMessage,
+                            Expr::value(REASON),
+                        )
+                        .col_expr(
+                            edition_acquisitions::Column::UpdatedAt,
+                            Expr::value(now_str()),
+                        )
+                        .filter(edition_acquisitions::Column::EditionId.eq(&orphan.edition_id))
+                        .filter(edition_acquisitions::Column::HoldingId.eq(&orphan.holding_id))
+                        .filter(edition_acquisitions::Column::Status.eq(&orphan.status))
+                        .filter(edition_acquisitions::Column::UpdatedAt.eq(&orphan.updated_at))
+                        .exec(&self.db)
+                        .await
+                        .map_err(LibraryError::Orm)?
+                        .rows_affected
+                        > 0;
+                    if !applied {
+                        continue;
+                    }
                     bump_on(&self.db, LiveTopic::Library).await?;
                 }
                 Err(err) => return Err(err),

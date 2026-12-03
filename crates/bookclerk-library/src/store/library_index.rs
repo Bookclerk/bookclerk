@@ -3091,6 +3091,7 @@ mod tests {
             pdf_status: AcquireStatus::NotAcquired.as_str().into(),
             pdf_storage_key: None,
             pdf_holding_id: None,
+            announce_round: String::new(),
         }
     }
 

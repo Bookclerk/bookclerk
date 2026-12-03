@@ -1,6 +1,6 @@
 //! Every edition acquire state write decides in its own batch: the holding
 //! guards (#1055), the edition row's lock (#1305), the `book_acquired`
-//! repeat check (#1407) and the release guard (#1240).
+//! announce round (#1407) and the release guard (#1240).
 
 use crate::entities::{domain_events, edition_acquisitions, holdings};
 use crate::models::AcquireStatus;
@@ -309,10 +309,37 @@ async fn a_release_keeps_an_edition_a_copy_was_stored_for_since() {
         );
         let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(row.status, AcquireStatus::Acquired, "{name}");
-        // The losing destination's own copy does not count.
+        let copy = crate::entities::edition_copies::Entity::find_by_id((
+            edition.clone(),
+            "local".to_owned(),
+        ))
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+        // A losing copy read at another version (stored again since) still
+        // counts as stored.
+        let stale = crate::LosingCopy {
+            destination: "local".into(),
+            updated_at: "2000-01-01T00:00:00Z".into(),
+        };
+        assert!(
+            !store
+                .release_unstored_title(&title_a, Some(stale))
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
+        assert_eq!(row.status, AcquireStatus::Acquired, "{name}");
+        // The losing destination's own copy, as it was read, does not count.
+        let read = crate::LosingCopy {
+            destination: "local".into(),
+            updated_at: copy.updated_at,
+        };
         assert!(
             store
-                .release_unstored_title(&title_a, Some("local"))
+                .release_unstored_title(&title_a, Some(read))
                 .await
                 .unwrap(),
             "{name}"
@@ -467,11 +494,13 @@ async fn postgres_an_acquire_waiting_on_a_reset_announces_again() {
         })
     };
     wait_for_a_lock_waiter(&resetter).await;
-    // The reset: the edition queued again, announced as a change.
+    // The reset: the edition queued again, announced as a change that
+    // starts the edition's next announce round.
     let changed = format!("{}:{edition}:reset", crate::EDITION_ACQUIRE_CHANGED);
     resetter
         .execute_unprepared(&format!(
-            "UPDATE edition_acquisitions SET status = 'queued' WHERE edition_id = '{edition}'; \
+            "UPDATE edition_acquisitions SET status = 'queued', announce_round = 'reset-evt' \
+               WHERE edition_id = '{edition}'; \
              INSERT INTO domain_events (id, event_type, schema_version, occurred_at, account_id, \
                source, correlation_id, causation_id, dedup_key, payload, ordering_key, \
                dispatch_state, created_at, wake_pending) \
@@ -488,6 +517,113 @@ async fn postgres_an_acquire_waiting_on_a_reset_announces_again() {
         2,
         "the acquire after the reset is announced"
     );
+    // An immediate repeat of that acquire announces nothing more.
+    store
+        .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+        .await
+        .unwrap();
+    assert_eq!(acquired_events(&store, &a).await, 2, "a repeat");
+}
+
+/// Commits `status` for holding `holding` with the event `event` that was
+/// prepared earlier, as a writer whose batch reached the lock late does.
+async fn commit_prepared(
+    store: &LibraryStore,
+    edition: &str,
+    holding: &str,
+    status: AcquireStatus,
+    event: crate::models::PublishDomainEventSpec,
+) {
+    use crate::atomic_txn::AtomicTxnBackend as _;
+    let holding = crate::TitleHolding {
+        edition_id: edition.to_owned(),
+        holding_id: holding.to_owned(),
+    };
+    let key = (status == AcquireStatus::Acquired).then_some("A/a.m4b");
+    assert!(
+        crate::in_process_atomic::InProcessSqliteAtomic::on(store.db().clone())
+            .set_acquire_status(
+                &holding,
+                status,
+                key,
+                None,
+                event,
+                crate::AcquireWriteGuard::Plain,
+            )
+            .await
+            .unwrap()
+    );
+}
+
+/// The event of `status` for holding `holding_id`, prepared now and
+/// committed later.
+async fn prepare(
+    store: &LibraryStore,
+    edition: &str,
+    holding_id: &str,
+    status: AcquireStatus,
+) -> crate::models::PublishDomainEventSpec {
+    let title = title_of(store, holding_id).await;
+    let key = (status == AcquireStatus::Acquired).then_some("A/a.m4b");
+    super::acquire_status_event(
+        super::AcquireEventTitle::of_title(&title),
+        edition,
+        status,
+        key,
+    )
+    .unwrap()
+}
+
+/// Whether an acquire repeats an announced one follows the order the
+/// batches commit in, not the order their events were prepared in (#1407):
+/// a reset prepared before an acquire but committed after it still lets
+/// the next acquire publish, and an acquire prepared before a reset but
+/// committed after it is announced once, with no extra announcement on
+/// its retry.
+#[tokio::test]
+async fn announcements_follow_commit_order_not_preparation_order() {
+    // Committed through the in-process runner directly, as the delayed
+    // event test does, so on the plain store.
+    {
+        let name = "sqlite";
+        let store = sqlite::store().await;
+        let (edition, a, _b) = two_holders(&store).await;
+        store
+            .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .unwrap();
+        assert_eq!(acquired_events(&store, &a).await, 1, "{name}");
+        // A reset prepared first, a repeated acquire prepared after it; the
+        // acquire commits first (a repeat), then the reset.
+        let reset = prepare(&store, &edition, &a, AcquireStatus::Queued).await;
+        let repeat = prepare(&store, &edition, &a, AcquireStatus::Acquired).await;
+        commit_prepared(&store, &edition, &a, AcquireStatus::Acquired, repeat).await;
+        assert_eq!(acquired_events(&store, &a).await, 1, "a repeat ({name})");
+        commit_prepared(&store, &edition, &a, AcquireStatus::Queued, reset).await;
+        store
+            .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            acquired_events(&store, &a).await,
+            2,
+            "the acquire after the late reset ({name})"
+        );
+        // An acquire prepared before a reset but committed after it is the
+        // round's one announcement; its retry adds none.
+        let late = prepare(&store, &edition, &a, AcquireStatus::Acquired).await;
+        store
+            .set_holding_acquire_status(&a, AcquireStatus::Queued, None, None)
+            .await
+            .unwrap();
+        commit_prepared(&store, &edition, &a, AcquireStatus::Acquired, late).await;
+        assert_eq!(acquired_events(&store, &a).await, 3, "{name}");
+        store
+            .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .unwrap();
+        assert_eq!(acquired_events(&store, &a).await, 3, "a retry ({name})");
+    }
 }
 
 /// An acquire state event published with a delay keeps it: the named

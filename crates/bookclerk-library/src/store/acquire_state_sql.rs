@@ -2,8 +2,9 @@
 //!
 //! An edition's `edition_acquisitions` row is written by the named atomic
 //! operation `setAcquireStatus` (`sql_plan::named`), by a branch upload's
-//! commit batch (`control_plane::uploads`) and by the companion PDF batch
-//! ([`pdf_status_statements`]). Each takes the row's lock with
+//! commit batch (`control_plane::uploads`), by an imported file's batch
+//! (`control_plane::ingest::record_ingest_acquired`) and by the companion
+//! PDF batch ([`pdf_status_statements`]). Each takes the row's lock with
 //! [`lock_edition_row`] before it decides anything, so on an engine whose
 //! batches run at PostgreSQL `READ COMMITTED` every later statement of the
 //! batch sees what the previous writer of the edition committed (#1305).
@@ -49,21 +50,60 @@ pub(crate) fn lock_edition_row(edition_id: &str) -> SqlParts {
     )
 }
 
+/// The dedup key of a `book_acquired` whose spec carries the key prefix
+/// (binds: [`announced_key_binds`]): the prefix followed by edition
+/// `edition_id`'s announce round (`edition_acquisitions.announce_round`).
+///
+/// Read after the edition row's lock, so it names the round the last
+/// writer of the edition committed. A write that repeats an acquire the
+/// title already announced in this round finds its key taken and inserts
+/// no event; each `edition_acquire_changed` starts a new round
+/// ([`advance_announce_round`]), so the next acquire publishes again. The
+/// order is the order the batches took the lock in, never a timestamp
+/// chosen before it (#1407).
+pub(crate) const ANNOUNCED_KEY: &str = "(? || COALESCE((SELECT announce_round \
+     FROM edition_acquisitions WHERE edition_id = ?), ''))";
+
+/// The binds of [`ANNOUNCED_KEY`] for key prefix `prefix` and edition
+/// `edition_id`.
+pub(crate) fn announced_key_binds(prefix: &str, edition_id: &str) -> [DbValue; 2] {
+    [text(prefix), text(edition_id)]
+}
+
+/// Starts edition `edition_id`'s next announce round when the
+/// `edition_acquire_changed` event `event_id` was inserted by this batch:
+/// the round becomes that event's id. Runs after the event's insert, in the
+/// same batch and after the row's lock.
+pub(crate) fn advance_announce_round(edition_id: &str, event_id: &str) -> SqlParts {
+    (
+        "UPDATE edition_acquisitions SET announce_round = ? \
+         WHERE edition_id = ? AND EXISTS (SELECT 1 FROM domain_events WHERE id = ?)"
+            .into(),
+        vec![text(event_id), text(edition_id), text(event_id)],
+    )
+}
+
 /// The ` AND …` condition of a release ([`crate::AcquireWriteGuard::ReleaseUnstored`]):
 /// edition `edition_id` is acquired by holding `holding_id`, and no
-/// destination other than `losing` holds a stored copy of it.
+/// destination holds a stored copy of it other than the `losing` copy as
+/// it was read.
 ///
 /// Read by each statement of the release batch after the edition row's
 /// lock, so a copy an acquire stored before the release's batch started is
 /// seen, and an acquire whose status write follows its copies (as the
-/// acquire pipeline's does) wins over the release.
+/// acquire pipeline's does) wins over the release. The losing copy is set
+/// aside only at the version that was read (its `updated_at`): a copy at
+/// that destination stored again since counts as stored.
 pub(crate) fn release_unstored_guard(
     holding_id: &str,
     edition_id: &str,
-    losing: Option<&str>,
+    losing: Option<&crate::LosingCopy>,
 ) -> SqlParts {
     let (losing_sql, losing_binds) = match losing {
-        Some(losing) => (" AND destination != ?", vec![text(losing)]),
+        Some(losing) => (
+            " AND NOT (destination = ? AND updated_at = ?)",
+            vec![text(&losing.destination), text(&losing.updated_at)],
+        ),
         None => ("", Vec::new()),
     };
     let mut binds = vec![text(edition_id), text(holding_id), text(edition_id)];

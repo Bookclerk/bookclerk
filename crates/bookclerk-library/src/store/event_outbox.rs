@@ -3125,11 +3125,13 @@ impl<'a> AcquireEventTitle<'a> {
 /// `edition_id` is the title's edition (`editionId` in the payload, `null`
 /// when the title has no edition yet).
 ///
-/// The spec's dedup key is new for every call
-/// (`book_acquired:{title id}:{edition id}:{stamp}`), so a title acquired again after a
-/// reset or a failure publishes again. A write that only repeats an acquire
-/// already announced is taken back in the same batch
-/// ([`drop_repeated_acquire`]).
+/// The spec's dedup key is only the prefix
+/// `book_acquired:{title id}:{edition id}:`. The batch that inserts the
+/// event appends the edition's announce round to it in SQL, under the
+/// edition row's lock ([`super::acquire_state_sql::announced_key`]), so a
+/// write that only repeats an acquire already announced inserts nothing,
+/// while an acquire after a reset, a queue or a failure (each of which
+/// starts a new round) publishes again.
 pub(crate) fn book_acquired_spec(
     title: AcquireEventTitle<'_>,
     storage_key: Option<&str>,
@@ -3158,12 +3160,7 @@ pub(crate) fn book_acquired_spec(
         source: title.source.to_string(),
         correlation_id: title.title_id.to_string(),
         causation_id: String::new(),
-        dedup_key: format!(
-            "{}{}-{}",
-            book_acquired_key_prefix(title.title_id, edition_id.unwrap_or_default()),
-            now_str(),
-            Uuid::new_v4().simple()
-        ),
+        dedup_key: book_acquired_key_prefix(title.title_id, edition_id.unwrap_or_default()),
         payload: serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()),
         ordering_key: title.title_id.to_string(),
         ..PublishDomainEventSpec::default()
@@ -3174,76 +3171,6 @@ pub(crate) fn book_acquired_spec(
 /// edition `edition_id` shares.
 fn book_acquired_key_prefix(title_id: &str, edition_id: &str) -> String {
     format!("book_acquired:{title_id}:{edition_id}:")
-}
-
-/// The statement that takes back the `book_acquired` just inserted as
-/// `event_id` when it only announces again an acquire already announced,
-/// with its binds: the event of title `title_id` (its holding, which is
-/// also the event's ordering key) under `account_id` / `source` naming
-/// edition `edition_id`. It runs in the same batch, right after the
-/// insert, so nothing outside the batch ever sees the event it removes.
-///
-/// A write is a repeat of an acquire already announced when the title has
-/// another `book_acquired` of this edition still in the outbox that no
-/// `edition_acquire_changed` of the edition (published through any of its
-/// holdings) is newer than: nothing reset, queued or failed the edition in
-/// between. An acquire of an edition the title never announced is new. A
-/// repeat is removed, so a retried acquire announces nothing while an
-/// acquire after a reset publishes again.
-///
-/// The decision is part of the batch, after the edition row's lock
-/// ([`super::acquire_state_sql::lock_edition_row`]); a check made before
-/// the batch let two writers both publish, or a reset between the check
-/// and the write swallow the next acquire (#1407). It is a statement of
-/// its own rather than a condition on the insert so the insert, which
-/// carries the event's payload, stays within one statement's payload
-/// limit. Both reads are key-prefix range reads: the `book_acquired` one
-/// through the outbox's unique key (`queue_name, account_id, source,
-/// event_type, dedup_key`), the `edition_acquire_changed` one, which spans
-/// every holding's account and source, through `idx_domain_events_type_key`.
-pub(crate) fn drop_repeated_acquire(
-    event_id: &str,
-    title_id: &str,
-    account_id: &str,
-    source: &str,
-    edition_id: &str,
-) -> (String, Vec<bookclerk_plugin_abi::DbValue>) {
-    use bookclerk_plugin_abi::DbValue;
-    // A prefix's range: every key that starts with it sorts at or after
-    // it and before the prefix with its last byte (`:`) raised.
-    let range = |prefix: String| {
-        let mut end = prefix.clone();
-        end.pop();
-        end.push(';');
-        [DbValue::Text(prefix), DbValue::Text(end)]
-    };
-    let mut binds = vec![
-        DbValue::Text(event_id.to_owned()),
-        DbValue::Text(event_id.to_owned()),
-        DbValue::Text(account_id.to_owned()),
-        DbValue::Text(source.to_owned()),
-        DbValue::Text(title_id.to_owned()),
-    ];
-    binds.extend(range(book_acquired_key_prefix(title_id, edition_id)));
-    binds.push(DbValue::Text(crate::EDITION_ACQUIRE_CHANGED.to_owned()));
-    binds.extend(range(format!(
-        "{}:{edition_id}:",
-        crate::EDITION_ACQUIRE_CHANGED
-    )));
-    (
-        "DELETE FROM domain_events WHERE id = ? AND event_type = 'book_acquired' \
-           AND EXISTS (SELECT 1 FROM domain_events a WHERE a.id != ? \
-           AND a.queue_name = 'core.events' AND a.event_type = 'book_acquired' \
-           AND a.account_id = ? AND a.source = ? AND a.ordering_key = ? \
-           AND a.dedup_key >= ? AND a.dedup_key < ? \
-           AND NOT EXISTS (SELECT 1 FROM domain_events c \
-             WHERE c.queue_name = 'core.events' AND c.event_type = ? \
-             AND c.dedup_key >= ? AND c.dedup_key < ? \
-             AND (c.created_at > a.created_at \
-               OR (c.created_at = a.created_at AND c.id > a.id))))"
-            .to_owned(),
-        binds,
-    )
 }
 
 /// Build the `edition_acquire_changed` outbox spec for a title's edition.

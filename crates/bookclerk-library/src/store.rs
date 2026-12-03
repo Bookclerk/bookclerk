@@ -4970,7 +4970,8 @@ impl LibraryStore {
 
     /// Releases edition `title`'s acquired state (writes not acquired
     /// through holding `title`) only while that holding acquired it and no
-    /// destination other than `losing` holds a stored copy, decided in the
+    /// destination holds a stored copy other than the `losing` copy as it
+    /// was read, decided in the
     /// write's batch ([`crate::AcquireWriteGuard::ReleaseUnstored`]).
     ///
     /// # Returns
@@ -4984,16 +4985,14 @@ impl LibraryStore {
     pub(crate) async fn release_unstored_title(
         &self,
         title: &AcquireTitle,
-        losing: Option<&str>,
+        losing: Option<crate::LosingCopy>,
     ) -> Result<bool> {
         self.write_title_acquire_status_guarded(
             title,
             AcquireStatus::NotAcquired,
             None,
             None,
-            crate::AcquireWriteGuard::ReleaseUnstored {
-                losing: losing.map(str::to_owned),
-            },
+            crate::AcquireWriteGuard::ReleaseUnstored { losing },
         )
         .await
     }

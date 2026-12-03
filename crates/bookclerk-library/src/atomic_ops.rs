@@ -51,11 +51,26 @@ pub enum AcquireWriteGuard {
     /// an edition that reads not acquired.
     #[serde(rename_all = "camelCase")]
     ReleaseUnstored {
-        /// The destination whose copy is being lost, which does not count
-        /// as stored; `None` when every stored copy counts.
+        /// The copy being lost, which does not count as stored while it is
+        /// still the version that was read; `None` when every stored copy
+        /// counts.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        losing: Option<String>,
+        losing: Option<LosingCopy>,
     },
+}
+
+/// The stored copy a release sets aside: the copy at `destination` as it
+/// was read, identified by its `updated_at`.
+///
+/// A copy at that destination written since (an acquire stored it again)
+/// has another `updated_at` and counts as stored.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LosingCopy {
+    /// The destination whose copy is being lost.
+    pub destination: String,
+    /// The copy's `edition_copies.updated_at` when it was read.
+    pub updated_at: String,
 }
 
 /// Named atomic library operation compiled by the host into a generic plan.

@@ -2547,14 +2547,18 @@ fn plan_publish_domain_event(row: &PublishRow<'_>, now: &str) -> AtomicPlan {
 ///    writer acquired through (the owner-liveness subquery of the update
 ///    would otherwise read a snapshot taken before that holding existed).
 ///    A missing row is serialized by the insert that creates it.
-/// 2. A `book_acquired` that only repeats an acquire already announced
-///    (nothing reset the edition since) is taken back right after its
-///    insert ([`crate::store::event_outbox::drop_repeated_acquire`]),
-///    decided in the batch rather than by a read before it.
-/// 3. A [`AcquireWriteGuard::ReleaseUnstored`] write applies (and
-///    publishes) only while the edition is acquired by the holding and no
-///    other destination holds a stored copy; when it does not apply, the
-///    outcome is `empty`.
+/// 2. A `book_acquired` dedup key ends with the edition's announce round
+///    ([`crate::store::acquire_state_sql::ANNOUNCED_KEY`]), so one that
+///    only repeats an acquire already announced in this round inserts
+///    nothing. Any other event starts the next round
+///    ([`crate::store::acquire_state_sql::advance_announce_round`]). Both
+///    are decided after the lock, in lock order.
+/// 3. A [`AcquireWriteGuard::ReleaseUnstored`] write decides once, in its
+///    event's insert: the edition is acquired by the holding and no
+///    destination holds a stored copy other than the losing copy as it was
+///    read. The row update then applies exactly when that event was
+///    inserted, so the outcome (`ok`, else `empty`), the event and the row
+///    always agree, whatever commits between the statements.
 #[allow(clippy::too_many_arguments)]
 fn plan_set_acquire_status(
     holding_id: &str,
@@ -2577,32 +2581,34 @@ fn plan_set_acquire_status(
     now: &str,
 ) -> AtomicPlan {
     use crate::store::acquire_state_sql::{
-        holds_binds, lock_edition_row, release_unstored_guard, HOLDS,
+        advance_announce_round, announced_key_binds, holds_binds, lock_edition_row,
+        release_unstored_guard, ANNOUNCED_KEY, HOLDS,
     };
     let holds = || holds_binds(holding_id, edition_id);
     let (guard_sql, guard_binds) = match guard {
         AcquireWriteGuard::Plain => (String::new(), Vec::new()),
         AcquireWriteGuard::ReleaseUnstored { losing } => {
-            release_unstored_guard(holding_id, edition_id, losing.as_deref())
+            release_unstored_guard(holding_id, edition_id, losing.as_ref())
         }
     };
-    let repeat = (event_type == "book_acquired").then(|| {
-        let (text, binds) = crate::store::event_outbox::drop_repeated_acquire(
-            event_id,
-            ordering_key,
-            event_account_id,
-            source,
-            edition_id,
-        );
-        sql(&text, binds)
-    });
+    // A `book_acquired` key ends with the edition's announce round; any
+    // other event's key is its own and starts the next round.
+    let announces = event_type == "book_acquired";
+    let (key_sql, key_binds) = if announces {
+        (
+            ANNOUNCED_KEY,
+            announced_key_binds(dedup_key, edition_id).to_vec(),
+        )
+    } else {
+        ("?", vec![j_str(dedup_key)])
+    };
     let gated = |mut binds: Vec<DbValue>| {
         binds.extend(holds());
         binds.extend(guard_binds.iter().cloned());
         binds
     };
     let (lock_sql, lock_binds) = lock_edition_row(edition_id);
-    let event_binds = gated(vec![
+    let mut event_binds = vec![
         j_str(event_id),
         j_str(event_type),
         j_i64(schema_version.max(1)),
@@ -2611,7 +2617,9 @@ fn plan_set_acquire_status(
         j_str(source),
         j_str(correlation_id),
         j_str(causation_id),
-        j_str(dedup_key),
+    ];
+    event_binds.extend(key_binds.iter().cloned());
+    event_binds.extend([
         j_str(payload),
         j_str(ordering_key),
         j_str(now),
@@ -2620,23 +2628,64 @@ fn plan_set_acquire_status(
         j_str(event_account_id),
         j_str(source),
         j_str(event_type),
-        j_str(dedup_key),
     ]);
+    event_binds.extend(key_binds.iter().cloned());
+    let event_binds = gated(event_binds);
     let status_stmt = match guard {
         AcquireWriteGuard::Plain => sql(
             &format!("SELECT CASE WHEN {HOLDS} THEN 'ok' ELSE 'notFound' END AS status"),
             holds().to_vec(),
         ),
-        // The release's event is inserted exactly when its guard held.
+        // The release's event is inserted exactly when its guard held, and
+        // its row update applies exactly when the event was inserted.
         AcquireWriteGuard::ReleaseUnstored { .. } => {
-            let mut binds = holds().to_vec();
-            binds.push(j_str(event_id));
+            let mut binds = vec![j_str(event_id)];
+            binds.extend(holds());
             sql(
                 &format!(
-                    "SELECT CASE WHEN NOT {HOLDS} THEN 'notFound' \
-                        WHEN EXISTS (SELECT 1 FROM domain_events WHERE id = ?) THEN 'ok' \
+                    "SELECT CASE WHEN EXISTS (SELECT 1 FROM domain_events WHERE id = ?) THEN 'ok' \
+                        WHEN NOT {HOLDS} THEN 'notFound' \
                         ELSE 'empty' END AS status"
                 ),
+                binds,
+            )
+        }
+    };
+    let set_binds = vec![
+        j_str(status),
+        j_opt_str(storage_key),
+        j_opt_str(error_message),
+        j_str(holding_id),
+        j_str(now),
+        j_str(edition_id),
+    ];
+    let status_update = match guard {
+        AcquireWriteGuard::Plain => {
+            let mut binds = set_binds;
+            binds.push(j_str(holding_id));
+            sql(
+                &format!(
+                    "UPDATE edition_acquisitions SET status = ?, storage_key = ?, \
+                        error_message = ?, holding_id = ?, updated_at = ? \
+                     WHERE edition_id = ? \
+                       AND (status != 'acquired' OR holding_id = ? \
+                            OR NOT EXISTS (SELECT 1 FROM holdings \
+                              WHERE id = edition_acquisitions.holding_id)) \
+                       AND {HOLDS}"
+                ),
+                gated(binds),
+            )
+        }
+        // A release applies exactly when its event was inserted above: the
+        // guard is not evaluated again, so a copy stored between the two
+        // statements cannot leave the event without the write.
+        AcquireWriteGuard::ReleaseUnstored { .. } => {
+            let mut binds = set_binds;
+            binds.push(j_str(event_id));
+            sql(
+                "UPDATE edition_acquisitions SET status = ?, storage_key = ?, \
+                    error_message = ?, holding_id = ?, updated_at = ? \
+                 WHERE edition_id = ? AND EXISTS (SELECT 1 FROM domain_events WHERE id = ?)",
                 binds,
             )
         }
@@ -2670,38 +2719,23 @@ fn plan_set_acquire_status(
                         id, event_type, schema_version, occurred_at, account_id, source, \
                         correlation_id, causation_id, dedup_key, payload, ordering_key, \
                         dispatch_state, created_at, wake_pending, deliver_after\
-                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ? \
+                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {key_sql}, ?, ?, 'pending', ?, 1, ? \
                      WHERE ? != '' AND NOT EXISTS (\
                         SELECT 1 FROM domain_events \
                         WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
-                          AND event_type = ? AND dedup_key = ?\
+                          AND event_type = ? AND dedup_key = {key_sql}\
                      ) AND {HOLDS}{guard_sql}"
             ),
             event_binds,
         ),
-        sql(
-            &format!(
-                "UPDATE edition_acquisitions SET status = ?, storage_key = ?, \
-                        error_message = ?, holding_id = ?, updated_at = ? \
-                     WHERE edition_id = ? \
-                       AND (status != 'acquired' OR holding_id = ? \
-                            OR NOT EXISTS (SELECT 1 FROM holdings \
-                              WHERE id = edition_acquisitions.holding_id)) \
-                       AND {HOLDS}{guard_sql}"
-            ),
-            gated(vec![
-                j_str(status),
-                j_opt_str(storage_key),
-                j_opt_str(error_message),
-                j_str(holding_id),
-                j_str(now),
-                j_str(edition_id),
-                j_str(holding_id),
-            ]),
-        ),
+        status_update,
     ];
-    // A repeated `book_acquired` is taken back right after its insert.
-    statements.extend(repeat);
+    // Any event other than an announcement starts the edition's next
+    // announce round.
+    if !announces {
+        let (round_sql, round_binds) = advance_announce_round(edition_id, event_id);
+        statements.push(sql(&round_sql, round_binds));
+    }
     let outcome_index = statements.len();
     statements.push(status_stmt);
     AtomicPlan {
