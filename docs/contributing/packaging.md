@@ -235,6 +235,12 @@ pushed, then the architectures are joined into one index:
 - The production image boots twice through `packaging/docker/smoke.sh`.
 - The Dev Container's tools run as the dev user.
 
+The production and demo builds first give the runner 16 GiB of swap
+(`.github/actions/image-build`). The fat-LTO links of the release binaries
+run several at once and outgrow an arm64 runner's memory, which has no swap
+of its own. Without it the runner is stopped mid-link, the nightly publish
+is cancelled, and the demo keeps running an older commit.
+
 ### Tags
 
 - **`sha-<12 hex>`**: built from that `main` commit, and never moved. The
