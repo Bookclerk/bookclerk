@@ -171,7 +171,8 @@ supports_suspend = true
   running rather than sleeping when idle. A storage plugin in the
   integration family runs under the host's shared isolation key rather
   than the operator's, because a guest that receives integration
-  deliveries never runs as the operator.
+  deliveries never runs as the operator. Its `[sockets]`, when declared,
+  are that guest's too.
 - Unknown capability keys are parse errors, not silent defaults. A typo in
   a security-relevant field must not read as "whatever we would have
   picked".
