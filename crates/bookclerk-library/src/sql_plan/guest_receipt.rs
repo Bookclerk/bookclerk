@@ -71,8 +71,13 @@ pub(crate) fn wrap_guest_typed_request(
     statements.push(select);
     statements.extend(gated);
     let expires = (now + Duration::hours(24)).to_rfc3339();
+    // `OR IGNORE` as well as `NOT EXISTS`: under statement snapshots a
+    // concurrent attempt's uncommitted claim is invisible to `NOT EXISTS`,
+    // and the primary-key conflict would otherwise abort this batch as a
+    // terminal conflict once that claim commits. Ignored, the stub inserts
+    // nothing and the finalize reports the claim lost (#826).
     statements.push(typed_exec(
-        "INSERT INTO bookclerk_receipts (\
+        "INSERT OR IGNORE INTO bookclerk_receipts (\
             operation_id, operation_kind, request_hash, status, payload, created_at, expires_at\
          ) SELECT ?, ?, ?, 'claimed', '', ?, ? \
            WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)",
@@ -121,8 +126,9 @@ fn receipt_wrap_type_env() -> SqlTypeEnv {
 ///
 /// Returns [`PluginError::conflict`] when a prior receipt exists with a
 /// different hash, [`PluginError::unavailable`] when a stored payload fails
-/// guest reply validation, or [`PluginError::internal`] when the envelope is
-/// malformed.
+/// guest reply validation or when no prior receipt was read and the stub
+/// inserted none (a concurrent attempt claimed the receipt), or
+/// [`PluginError::internal`] when the envelope is malformed.
 pub(crate) fn unwrap_guest_typed_reply(
     mut reply: ExecuteReply,
     guest_req: &ExecuteRequest,
@@ -165,6 +171,20 @@ pub(crate) fn unwrap_guest_typed_reply(
                 ));
             }
         }
+    }
+    let prior_found = reply
+        .statements
+        .get(1)
+        .is_some_and(bookclerk_db_exec::prior_receipt_exists);
+    let stub_claimed = reply.statements.last().is_some_and(|s| s.rows_affected > 0);
+    if !prior_found && !stub_claimed {
+        // No receipt when this attempt read it and none inserted by it: a
+        // concurrent attempt claimed the operation id in between, so the
+        // gated guest statements did nothing (#826). The retry replays the
+        // winner's receipt.
+        return Err(PluginError::unavailable(
+            bookclerk_db_exec::GUEST_RECEIPT_CLAIM_LOST,
+        ));
     }
     reply.statements = reply
         .statements
@@ -282,7 +302,9 @@ mod replay_finalize {
         TypedDbStatement,
     };
 
-    fn slots_env() -> SqlTypeEnv {
+    /// The canonical type environment of the `bookclerk_slots` table the
+    /// replay tests write.
+    pub(super) fn slots_env() -> SqlTypeEnv {
         sql_type_env_from_canonical_ddl(
             "CREATE TABLE bookclerk_slots (slot_key TEXT NOT NULL, bump INTEGER NOT NULL)",
         )
@@ -535,6 +557,10 @@ mod replay_finalize {
         assert_eq!(replayed.statements[0].rows_affected, 1);
     }
 }
+
+#[cfg(test)]
+#[path = "guest_receipt_postgres_tests.rs"]
+mod postgres_tests;
 
 #[cfg(test)]
 mod tests {
@@ -986,6 +1012,33 @@ mod tests {
         };
         let err = unwrap_guest_typed_reply(reply, &guest_insert(), &sqlite_caps()).unwrap_err();
         assert_eq!(err.code, bookclerk_plugin_abi::PluginErrorCode::Unavailable);
+    }
+
+    /// No prior receipt read and no stub inserted: another attempt claimed
+    /// the operation id in between (#826), so the gated zeros are not this
+    /// attempt's result.
+    #[test]
+    fn unwrap_unavailable_when_a_concurrent_attempt_claimed_the_receipt() {
+        let reply = |stub| ExecuteReply {
+            operation_id: "guest-op".into(),
+            statements: vec![
+                bookclerk_plugin_abi::StatementResult::from_affected(0),
+                bookclerk_plugin_abi::StatementResult::from_affected(0),
+                bookclerk_plugin_abi::StatementResult::from_affected(0),
+                bookclerk_plugin_abi::StatementResult::from_affected(stub),
+            ],
+            timing: bookclerk_plugin_abi::DbTiming::default(),
+        };
+        let err = unwrap_guest_typed_reply(reply(0), &guest_insert(), &sqlite_caps()).unwrap_err();
+        assert_eq!(err.code, bookclerk_plugin_abi::PluginErrorCode::Unavailable);
+        assert!(
+            err.message
+                .contains(bookclerk_db_exec::GUEST_RECEIPT_CLAIM_LOST),
+            "{err}"
+        );
+        let ok = unwrap_guest_typed_reply(reply(1), &guest_insert(), &sqlite_caps())
+            .expect("this attempt's own claim");
+        assert_eq!(ok.statements.len(), 1);
     }
 }
 

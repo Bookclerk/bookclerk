@@ -2802,3 +2802,44 @@ async fn a_split_catalog_batch_moves_no_cursor_when_its_gate_fails() {
     );
     assert_eq!(open(store, true, true).await.cursor, "");
 }
+
+/// Two references in one batch whose listings collapse onto one holding
+/// (two store ids filed under one plugin) record the first and skip the
+/// second, rather than letting the second overwrite the first's share
+/// state (#1373). The same reference twice is recorded once.
+#[tokio::test]
+async fn two_references_to_one_holding_in_a_batch_keep_the_first() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    for (account, source) in [("a1", "audible"), ("a2", "audible-alias")] {
+        store
+            .upsert_account(PLUGIN, account, "us", None, false, source)
+            .await
+            .unwrap();
+    }
+    let alias = CatalogTitle {
+        store: "audible-alias".into(),
+        ..title("p1", 10)
+    };
+    let session = open(&store, true, true).await;
+    let (upserted, skipped, wanted) = accepted(
+        &store,
+        session.fence,
+        "c1",
+        false,
+        &[title("p1", 10), alias],
+    )
+    .await;
+    assert_eq!((upserted, skipped), (1, 1));
+    assert_eq!(wanted, vec![reference("p1")]);
+    let shared: Vec<Option<String>> = crate::entities::holdings::Entity::find()
+        .filter(crate::entities::holdings::Column::NodeId.eq(BRANCH))
+        .all(store.db())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|holding| holding.share_ref)
+        .collect();
+    assert_eq!(shared, vec![Some("audible@us:p1".to_string())]);
+}

@@ -22,6 +22,29 @@
 #[cfg(feature = "host")]
 use serde::{Deserialize, Serialize};
 
+/// Error text when a guest-receipt batch committed but its replay payload
+/// was lost, so the original response cannot be returned.
+///
+/// Adapters report it as `unavailable`: a retry under the same operation id
+/// finds the receipt and fails the same way until the receipt expires, but
+/// never applies the batch twice. The TypeScript and Python SDKs carry the
+/// same text.
+pub const GUEST_RECEIPT_RESULT_LOST: &str =
+    "guest receipt committed without payload; original response lost";
+
+/// Error text when a concurrent attempt for the same operation id claimed the
+/// guest receipt after this attempt read it (#826).
+///
+/// On an engine with statement-level snapshots (PostgreSQL read committed),
+/// the prior-receipt `SELECT` can find no row while the receipt stub
+/// `INSERT … WHERE NOT EXISTS` inserts nothing, because the other attempt
+/// committed in between. This attempt's gated guest statements then did
+/// nothing, so adapters roll the batch back and report `unavailable`; the
+/// retry reads the winning receipt and replays it. The TypeScript and Python
+/// SDKs carry the same text.
+pub const GUEST_RECEIPT_CLAIM_LOST: &str =
+    "guest receipt claimed by a concurrent attempt; retry to replay it";
+
 /// Host-only path passed to a first-party SQLite guest spawned for migration preview.
 /// This guest gets no writable SQLite path through its environment or bindings.
 #[cfg(feature = "host")]

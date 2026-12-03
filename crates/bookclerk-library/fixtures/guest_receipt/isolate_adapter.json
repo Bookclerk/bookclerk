@@ -234,7 +234,7 @@
             }
           ],
           "resultSelection": "affectedRows",
-          "sql": "INSERT INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)"
+          "sql": "INSERT OR IGNORE INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)"
         }
       ]
     }
@@ -248,8 +248,8 @@
   "sqlite": {
     "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)": "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
     "DELETE FROM bookclerk_receipts WHERE expires_at <= ? AND operation_id != ?": "DELETE FROM bookclerk_receipts WHERE expires_at <= ? AND operation_id != ?",
-    "INSERT INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)": "INSERT INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)",
     "INSERT INTO notes (id, body) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?) RETURNING id, body": "INSERT INTO notes (id, body) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?) RETURNING id, body",
+    "INSERT OR IGNORE INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)": "INSERT INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT * FROM (SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)) AS bookclerk_src WHERE true  ON CONFLICT DO NOTHING",
     "SELECT id, body FROM notes ORDER BY id": "SELECT id, body FROM notes ORDER BY id",
     "SELECT operation_id, request_hash, status, payload, created_at FROM bookclerk_receipts WHERE operation_id = ?": "SELECT operation_id, request_hash, status, payload, created_at FROM bookclerk_receipts WHERE operation_id = ?",
     "UPDATE bookclerk_receipts SET payload = ?, status = 'ok' WHERE operation_id = ? AND status IN ('claimed', 'applied')": "UPDATE bookclerk_receipts SET payload = ?, status = 'ok' WHERE operation_id = ? AND status IN ('claimed', 'applied')"
@@ -378,7 +378,7 @@
             }
           ],
           "resultSelection": "affectedRows",
-          "sql": "INSERT INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)"
+          "sql": "INSERT OR IGNORE INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)"
         }
       ]
     }

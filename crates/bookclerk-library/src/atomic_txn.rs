@@ -12,9 +12,8 @@ use chrono::{DateTime, Utc};
 
 use crate::error::Result;
 use crate::models::{
-    EnqueueJobSpec, EnqueueOutcome, EventDeliveryRecord, EventSubscriber, JobRecord,
-    JobResourceClass, PortalIdentity, PublishDomainEventOutcome, PublishDomainEventSpec,
-    UserRecord, UserRole, UserStatus,
+    EnqueueJobSpec, EnqueueOutcome, EventDeliveryRecord, EventSubscriber, PortalIdentity,
+    PublishDomainEventOutcome, PublishDomainEventSpec, UserRecord, UserRole, UserStatus,
 };
 use crate::secrets::EncryptedSecretRecord;
 use crate::SessionClientInfo;
@@ -75,15 +74,6 @@ pub trait AtomicTxnBackend: Send + Sync {
 
     /// Admit a durable job in one atomic transaction.
     async fn enqueue_job(&self, spec: EnqueueJobSpec) -> Result<EnqueueOutcome>;
-
-    /// Claim the next ready job; `operation_id` makes a lost response replay-safe.
-    async fn claim_next_job(
-        &self,
-        resource_class: JobResourceClass,
-        owner: &str,
-        lease_secs: u64,
-        operation_id: &str,
-    ) -> Result<Option<JobRecord>>;
 
     /// Reserve scratch-quota bytes for `path` on `job_id`.
     async fn reserve_job_temp_path(

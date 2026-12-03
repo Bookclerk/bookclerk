@@ -198,7 +198,7 @@ async fn incompatible_node_does_not_claim_a_routed_job(
         .unwrap();
     assert!(none.is_none(), "node B cannot run the local output");
     let unrouted = store_b
-        .claim_next_job(JobResourceClass::Network, "worker-b", 60, "op-b")
+        .claim_next_job(JobResourceClass::Network, "worker-b", 60)
         .await
         .unwrap();
     assert!(
@@ -527,7 +527,7 @@ async fn blocked_rows_do_not_hide_runnable_jobs(store_a: LibraryStore, store_b: 
         .expect("node B pages past the jobs it cannot run");
     assert_eq!(routed.job.id, first_free);
     let unrouted = store_b
-        .claim_next_job(JobResourceClass::Network, "worker-b", 60, "op-b")
+        .claim_next_job(JobResourceClass::Network, "worker-b", 60)
         .await
         .unwrap()
         .expect("the unrouted claim pages past routed rows");
@@ -688,7 +688,7 @@ async fn a_job_pinned_to_a_node_is_claimed_by_that_node_only() {
     .await;
     // The unrouted claim never takes it, and another node skips it.
     assert!(b
-        .claim_next_job(JobResourceClass::Network, "worker-b", 60, "op-b")
+        .claim_next_job(JobResourceClass::Network, "worker-b", 60)
         .await
         .unwrap()
         .is_none());
