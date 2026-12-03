@@ -1208,7 +1208,7 @@ async fn relocate(
                     Err(StorageError::Conflict(conflict)) => {
                         finish_copied_move(backend, &from, &to, options.if_source_match.as_deref())
                             .await
-                            .map_err(|()| StorageError::Conflict(conflict))
+                            .map_err(|removal| removal.unwrap_or(StorageError::Conflict(conflict)))
                     }
                     other => other.map(|_| ()),
                 }
@@ -1252,30 +1252,33 @@ async fn relocate(
 ///
 /// # Errors
 ///
-/// Returns `Err(())` when the target is not a copy of the listed source,
-/// or when reading or removing fails; the caller keeps its conflict.
+/// Returns `Err(None)` when the target is not a copy of the listed source
+/// or reading either fails, so the caller keeps its conflict. Returns
+/// `Err(Some(err))` with the removal's own error when the source matched
+/// but removing it failed: a lost reply may hide a removal that landed, so
+/// the caller must treat it as unconfirmed, not as a conflict.
 async fn finish_copied_move(
     backend: &dyn StorageBackend,
     from: &str,
     to: &str,
     listed: Option<&str>,
-) -> Result<(), ()> {
-    let listed = listed.ok_or(())?;
-    let (source, source_body) = backend.get_stream(from, None).await.map_err(|_| ())?;
+) -> Result<(), Option<StorageError>> {
+    let listed = listed.ok_or(None)?;
+    let (source, source_body) = backend.get_stream(from, None).await.map_err(|_| None)?;
     if source.etag.as_deref() != Some(listed) {
-        return Err(());
+        return Err(None);
     }
-    let (target, target_body) = backend.get_stream(to, None).await.map_err(|_| ())?;
+    let (target, target_body) = backend.get_stream(to, None).await.map_err(|_| None)?;
     if target.size != source.size {
-        return Err(());
+        return Err(None);
     }
-    if !same_bytes(source_body, target_body).await.map_err(|_| ())? {
-        return Err(());
-    }
-    backend
-        .delete_if_match(from, listed)
+    if !same_bytes(source_body, target_body)
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| None)?
+    {
+        return Err(None);
+    }
+    backend.delete_if_match(from, listed).await.map_err(Some)?;
     info!(
         from,
         to, "finished a drop folder move whose copy had already landed"
@@ -1953,6 +1956,37 @@ mod tests {
                 assert_eq!(std::fs::read(&source).unwrap(), b"original");
             }
         }
+    }
+
+    /// Finishing a copied move whose removal lands but loses its reply
+    /// stays unconfirmed, so the later members keep both remainders.
+    #[tokio::test]
+    async fn a_finished_copied_move_with_a_lost_removal_reply_stays_unconfirmed() {
+        let prefix = "drop/";
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = VersionedBucket(LocalFsBackend::new(dir.path().to_owned()).unwrap());
+        write(dir.path(), "drop/Book/01-lost-reply.mp3", b"first");
+        write(dir.path(), "drop/Book/02.mp3", b"second");
+        write(
+            dir.path(),
+            "drop/_imported/2026-11-20/Book/01-lost-reply.mp3",
+            b"first",
+        );
+        let settings = IntakeSettings::for_patron(1);
+        let listing = observe(&bucket, prefix, &settings).await.unwrap();
+        let item = listing.item("Book").unwrap();
+        let result = relocate(
+            &bucket,
+            prefix,
+            &listing,
+            Some(item),
+            "Book",
+            "_imported/2026-11-20",
+        )
+        .await;
+        assert!(matches!(result, Cleanup::Unconfirmed { .. }), "{result:?}");
+        assert!(!dir.path().join("drop/Book/01-lost-reply.mp3").exists());
+        assert!(dir.path().join("drop/Book/02.mp3").exists());
     }
 
     #[tokio::test]
