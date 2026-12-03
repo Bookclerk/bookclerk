@@ -903,8 +903,12 @@ any step discards the staging unit and leaves the live unit as it was.
 > [!NOTE]
 > A D1 library restore leaves the previous D1 database in place and says
 > which one it was. Delete it in the Cloudflare dashboard once you no
-> longer need it. A plugin binding's previous D1 database is deleted for
-> you.
+> longer need it. For a plugin binding, the host tries to delete the
+> previous D1 database once the registry names the restored one, but only
+> when this install's registry named it before the restore: a database
+> named by the backup or by default may belong to another install on the
+> same account, so it is kept. A kept or undeletable database stays in
+> place, and the host logs a warning that names it.
 
 Only D1 restores into a new unit that the host repoints. A third-party
 adapter whose staging unit is a new unit is refused before the restore

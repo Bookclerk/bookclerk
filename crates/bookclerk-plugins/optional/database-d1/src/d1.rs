@@ -244,13 +244,73 @@ pub async fn database_jurisdiction(
         api_base,
         &format!("/accounts/{account_id}/d1/database/{database_id}"),
     )?;
-    let reply = d1_management_send(&client, Method::GET, url, api_token, None)
-        .await?
-        .bytes()
-        .await
-        .map_err(|e| DbErr::Custom(format!("d1 database info `{database_id}`: {e}")))?;
-    bookclerk_storage::cloudflare_api::parse_d1_jurisdiction(&reply)
-        .map_err(|e| DbErr::Custom(format!("d1 database info `{database_id}`: {e}")))
+    let what = format!("d1 database info `{database_id}`");
+    let reply = d1_management_reply(&client, Method::GET, url, api_token, None, &what).await?;
+    let parsed = bookclerk_storage::cloudflare_api::parse_d1_jurisdiction(&reply.body)
+        .map_err(|e| DbErr::Custom(format!("{what}: {e}")))?;
+    reply.require_success(&what)?;
+    Ok(parsed)
+}
+
+/// A D1 management reply read under [`MAX_API_REPLY_BYTES`], with its status.
+///
+/// [`MAX_API_REPLY_BYTES`]: bookclerk_storage::cloudflare_api::MAX_API_REPLY_BYTES
+struct ManagementReply {
+    /// HTTP status the API answered with.
+    status: StatusCode,
+    /// Body bytes, at most `MAX_API_REPLY_BYTES`.
+    body: Vec<u8>,
+}
+
+impl ManagementReply {
+    /// Refuses a reply whose status is not a success.
+    ///
+    /// Callers parse the body first so an envelope refusal (which names
+    /// why) wins; a non-success status with a success-shaped body is still
+    /// never taken as an answer.
+    ///
+    /// # Errors
+    ///
+    /// When the status is not 2xx; the message names `what` and the status.
+    fn require_success(&self, what: &str) -> std::result::Result<(), DbErr> {
+        if self.status.is_success() {
+            Ok(())
+        } else {
+            Err(DbErr::Custom(format!(
+                "{what} answered HTTP {}",
+                self.status
+            )))
+        }
+    }
+}
+
+/// Sends a D1 management request and reads its reply under the API reply
+/// cap, so an oversized body never fills the guest's memory.
+///
+/// # Arguments
+///
+/// * `what` - names the request in errors.
+///
+/// # Errors
+///
+/// When the request fails or the body is over the cap.
+async fn d1_management_reply(
+    client: &HttpClient,
+    method: Method,
+    url: Url,
+    token: &str,
+    body: Option<JsonValue>,
+    what: &str,
+) -> std::result::Result<ManagementReply, DbErr> {
+    let response = d1_management_send(client, method, url, token, body).await?;
+    let status = response.status();
+    let body = read_body_capped(
+        response,
+        bookclerk_storage::cloudflare_api::MAX_API_REPLY_BYTES,
+    )
+    .await
+    .map_err(|e| DbErr::Custom(format!("{what}: {}", DbErr::from(e))))?;
+    Ok(ManagementReply { status, body })
 }
 
 /// Longest a D1 export may run before the backup read gives up.
@@ -285,37 +345,46 @@ pub async fn export_database(
         api_base,
         &format!("/accounts/{account_id}/d1/database/{database_id}/export"),
     )?;
-    let started = std::time::Instant::now();
-    let mut bookmark: Option<String> = None;
-    loop {
-        let mut body = json!({ "output_format": "polling" });
-        if let Some(bookmark) = &bookmark {
-            body["current_bookmark"] = JsonValue::from(bookmark.as_str());
-        }
-        let reply = d1_management_send(&client, Method::POST, url.clone(), api_token, Some(body))
-            .await?
-            .bytes()
-            .await
-            .map_err(|e| DbErr::Custom(format!("d1 export `{database_id}`: {e}")))?;
-        match parse_d1_export(&reply)
-            .map_err(|e| DbErr::Custom(format!("d1 export `{database_id}`: {e}")))?
-        {
-            D1Export::Complete { signed_url } => return Ok(signed_url),
-            D1Export::Failed { message } => {
-                return Err(DbErr::Custom(format!(
-                    "d1 export `{database_id}` failed: {message}"
-                )))
+    let what = format!("d1 export `{database_id}`");
+    // One deadline covers every request, body read and pause, so neither a
+    // stalled reply nor a completion after the deadline outlives it.
+    let poll = async {
+        let mut bookmark: Option<String> = None;
+        loop {
+            let mut body = json!({ "output_format": "polling" });
+            if let Some(bookmark) = &bookmark {
+                body["current_bookmark"] = JsonValue::from(bookmark.as_str());
             }
-            D1Export::Active { bookmark: at } => bookmark = Some(at),
+            let reply = d1_management_reply(
+                &client,
+                Method::POST,
+                url.clone(),
+                api_token,
+                Some(body),
+                &what,
+            )
+            .await?;
+            let parsed =
+                parse_d1_export(&reply.body).map_err(|e| DbErr::Custom(format!("{what}: {e}")))?;
+            reply.require_success(&what)?;
+            match parsed {
+                D1Export::Complete { signed_url } => return Ok(signed_url),
+                D1Export::Failed { message } => {
+                    return Err(DbErr::Custom(format!("{what} failed: {message}")))
+                }
+                D1Export::Active { bookmark: at } => bookmark = Some(at),
+            }
+            tokio::time::sleep(D1_EXPORT_POLL).await;
         }
-        if started.elapsed() >= D1_EXPORT_DEADLINE {
-            return Err(DbErr::Custom(format!(
-                "d1 export `{database_id}` did not finish within {} minutes",
+    };
+    tokio::time::timeout(D1_EXPORT_DEADLINE, poll)
+        .await
+        .map_err(|_| {
+            DbErr::Custom(format!(
+                "{what} did not finish within {} minutes",
                 D1_EXPORT_DEADLINE.as_secs() / 60
-            )));
-        }
-        tokio::time::sleep(D1_EXPORT_POLL).await;
-    }
+            ))
+        })?
 }
 
 /// Longest the export dump download may take, start to last byte.
@@ -429,6 +498,27 @@ pub async fn delete_database(
     let Some(uuid) = d1_database_uuid_by_name(&listed, name) else {
         return Ok(());
     };
+    delete_database_by_id(api_base, account_id, api_token, &uuid, name).await
+}
+
+/// Deletes the D1 database `uuid`; one already gone (HTTP 404) is success.
+///
+/// # Arguments
+///
+/// * `name` - names the database in errors.
+///
+/// # Errors
+///
+/// Returns when the delete fails or is refused, or the token lacks D1 edit
+/// permission.
+pub async fn delete_database_by_id(
+    api_base: &str,
+    account_id: &str,
+    api_token: &str,
+    uuid: &str,
+    name: &str,
+) -> std::result::Result<(), DbErr> {
+    let client = d1_management_client()?;
     let delete_url = d1_management_url(
         api_base,
         &format!("/accounts/{account_id}/d1/database/{uuid}"),

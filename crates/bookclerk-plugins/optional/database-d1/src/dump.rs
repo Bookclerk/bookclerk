@@ -113,7 +113,9 @@ fn admit(ctx: &AuthContext<'_>) -> Result<(), String> {
 /// # Errors
 ///
 /// [`DumpError::Refused`] when the script asks for an action a D1 export
-/// does not take, [`DumpError::Sql`] when SQLite cannot run it.
+/// does not take, [`DumpError::Sql`] when SQLite cannot run it or it ends
+/// with a transaction still open (closing the file would roll that back,
+/// leaving a view without the rows the script wrote).
 pub fn load_dump(conn: &mut Connection, script: &str) -> Result<(), DumpError> {
     let refused: Arc<Mutex<Option<String>>> = Arc::default();
     let seen = Arc::clone(&refused);
@@ -133,7 +135,16 @@ pub fn load_dump(conn: &mut Connection, script: &str) -> Result<(), DumpError> {
     match (result, refused) {
         (_, Some(what)) => Err(DumpError::Refused(what)),
         (Err(err), None) => Err(DumpError::Sql(err.to_string())),
-        (Ok(()), None) => unhook.map_err(|err| DumpError::Sql(err.to_string())),
+        (Ok(()), None) => {
+            unhook.map_err(|err| DumpError::Sql(err.to_string()))?;
+            if conn.is_autocommit() {
+                Ok(())
+            } else {
+                Err(DumpError::Sql(
+                    "the dump ends with a transaction still open".into(),
+                ))
+            }
+        }
     }
 }
 

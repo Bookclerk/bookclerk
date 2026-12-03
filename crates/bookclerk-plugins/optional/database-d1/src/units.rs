@@ -123,12 +123,14 @@ pub async fn open_staged_unit(live: &D1Proxy, binding_name: Option<&str>) -> Res
     })
 }
 
-/// Deletes the staged database `name`.
+/// Deletes the staged database behind `proxy` by its id, so a failed
+/// lookup can never read as already deleted; `name` labels errors.
 async fn drop_database(proxy: &D1Proxy, name: &str) -> Result<()> {
-    crate::d1::delete_database(
+    crate::d1::delete_database_by_id(
         proxy.api_base(),
         proxy.account_id(),
         proxy.api_token(),
+        proxy.database_id(),
         name,
     )
     .await

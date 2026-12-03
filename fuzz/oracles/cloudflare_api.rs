@@ -283,8 +283,21 @@ fn d1_name_ok(name: &str) -> bool {
 /// An export link, read independently: printable ASCII within the cap,
 /// `https://`, then a host of lowercase letters, digits, dots and hyphens
 /// that ends in `.r2.cloudflarestorage.com` with a non-empty label before
-/// it, then a path of at least one character after `/`.
+/// it, then a path of at least one character after `/`. The URL parser
+/// then confirms the same host and an object path of its own, apart from
+/// the query and fragment.
 fn export_url_ok(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path().len() < 2
+    {
+        return false;
+    }
     if url.len() > MAX_D1_EXPORT_URL_BYTES || url.chars().any(|c| !c.is_ascii_graphic()) {
         return false;
     }
@@ -297,7 +310,8 @@ fn export_url_ok(url: &str) -> bool {
     let Some(label) = host.strip_suffix(".r2.cloudflarestorage.com") else {
         return false;
     };
-    !label.is_empty()
+    parsed.host_str() == Some(host)
+        && !label.is_empty()
         && !path.is_empty()
         && label
             .chars()

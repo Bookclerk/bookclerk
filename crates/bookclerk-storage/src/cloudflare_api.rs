@@ -580,8 +580,10 @@ pub fn check_d1_export_url(url: &str) -> Result<(), String> {
     {
         return Err("the export link's host is not a plain R2 host name".into());
     }
-    if path.len() < 2 {
-        return Err("the export link has no path".into());
+    // The object is named before any query (the signature) or fragment.
+    let object = path.split(['?', '#']).next().unwrap_or_default();
+    if object.len() < 2 {
+        return Err("the export link names no object".into());
     }
     Ok(())
 }
@@ -881,6 +883,8 @@ mod tests {
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"http://a.r2.cloudflarestorage.com/x"}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://u@a.r2.cloudflarestorage.com/x"}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com:8443/x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/?X-Amz-Signature=x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/#x"}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"active"}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"paused"}}"#,
         ] {

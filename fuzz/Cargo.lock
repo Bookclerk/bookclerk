@@ -679,6 +679,7 @@ dependencies = [
  "bookclerk-naming",
  "bookclerk-node-proto",
  "bookclerk-plugin-abi",
+ "bookclerk-plugin-manifest",
  "bookclerk-resolve",
  "bookclerk-sandbox",
  "bookclerk-storefront",

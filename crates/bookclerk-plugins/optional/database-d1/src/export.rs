@@ -28,22 +28,35 @@ use crate::D1Proxy;
 /// Result of a read-view call, with a typed plugin error.
 type Result<T> = std::result::Result<T, PluginError>;
 
-/// Local files behind the open read views of this guest process, by handle
-/// id.
-static VIEWS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A read view's local file and whether its handle is closed yet.
+struct View {
+    /// The SQLite file the view reads.
+    path: PathBuf,
+    /// Set once the guest handle is closed; the entry stays until the file
+    /// is deleted, so a failed delete is reported and can be retried.
+    closed: bool,
+}
+
+/// Read views of this guest process, by handle id, until their files are
+/// deleted.
+static VIEWS: LazyLock<Mutex<HashMap<String, View>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Turns a D1 or SQLite error into a typed plugin error.
 fn internal(err: impl std::fmt::Display) -> PluginError {
     PluginError::internal(err.to_string())
 }
 
-/// Deletes a view's local file and its SQLite sidecars, ignoring a file
-/// that is already gone.
-fn remove_files(path: &Path) {
-    if let Some(path) = path.to_str() {
-        let _ = bookclerk_plugin_database_sqlite::drop_unit_files(path);
-    }
+/// Deletes a view's local file and its SQLite sidecars; a file that is
+/// already gone is not an error.
+///
+/// # Errors
+///
+/// When a file exists and cannot be deleted, or the path is not UTF-8.
+fn remove_files(path: &Path) -> Result<()> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| internal(format!("view path {} is not UTF-8", path.display())))?;
+    bookclerk_plugin_database_sqlite::drop_unit_files(path).map_err(internal)
 }
 
 /// Loads `dump` into a new SQLite file at `path`.
@@ -56,6 +69,14 @@ fn load_file(path: &Path, dump: &str) -> Result<()> {
     let mut conn = rusqlite::Connection::open(path).map_err(internal)?;
     crate::dump::load_dump(&mut conn, dump).map_err(internal)?;
     conn.close().map_err(|(_, err)| internal(err))
+}
+
+/// A new, unused path for a view file in `dir`.
+fn view_path(dir: &Path) -> PathBuf {
+    dir.join(format!(
+        "bookclerk-d1-view-{}.db",
+        uuid::Uuid::new_v4().simple()
+    ))
 }
 
 /// Exports the live database behind `live`, loads it locally and registers
@@ -85,10 +106,15 @@ pub async fn open_read_view(live: &D1Proxy) -> Result<DbUnitHandle> {
 /// Returns when the dump is refused or does not load; nothing is left
 /// behind.
 pub async fn open_view_from_dump(dump: String) -> Result<DbUnitHandle> {
-    let path = std::env::temp_dir().join(format!(
-        "bookclerk-d1-view-{}.db",
-        uuid::Uuid::new_v4().simple()
-    ));
+    open_view_at(view_path(&std::env::temp_dir()), dump).await
+}
+
+/// [`open_view_from_dump`] into the file at `path`.
+///
+/// # Errors
+///
+/// As [`open_view_from_dump`]; a failed cleanup is named beside the error.
+async fn open_view_at(path: PathBuf, dump: String) -> Result<DbUnitHandle> {
     let opened = async {
         // Loading parses and inserts up to a `MAX_D1_EXPORT_BYTES` dump: keep it off the
         // thread the guest's RPC tasks run on.
@@ -104,13 +130,21 @@ pub async fn open_view_from_dump(dump: String) -> Result<DbUnitHandle> {
     .await;
     match opened {
         Ok(handle) => {
-            VIEWS.lock().await.insert(handle.id.clone(), path);
+            VIEWS.lock().await.insert(
+                handle.id.clone(),
+                View {
+                    path,
+                    closed: false,
+                },
+            );
             Ok(handle)
         }
-        Err(err) => {
-            remove_files(&path);
-            Err(err)
-        }
+        Err(err) => match remove_files(&path) {
+            Ok(()) => Err(err),
+            Err(cleanup) => Err(internal(format!(
+                "{err}; the partial view file was not deleted: {cleanup}"
+            ))),
+        },
     }
 }
 
@@ -121,10 +155,21 @@ pub async fn is_read_view(id: &str) -> bool {
 
 /// Closes the read view `id` and deletes its file, or `None` when `id` is
 /// not one.
+///
+/// A file that cannot be deleted is reported and stays registered, so a
+/// later close of the same id retries the delete.
 pub async fn close_read_view(id: &str) -> Option<Result<()>> {
-    let path = VIEWS.lock().await.remove(id)?;
-    let closed = bookclerk_db_guest::guest_close_handle(id).await;
-    remove_files(&path);
+    let mut views = VIEWS.lock().await;
+    let view = views.get_mut(id)?;
+    let mut closed = Ok(());
+    if !view.closed {
+        closed = bookclerk_db_guest::guest_close_handle(id).await;
+        view.closed = true;
+    }
+    if let Err(err) = remove_files(&view.path) {
+        return Some(Err(err));
+    }
+    views.remove(id);
     Some(closed)
 }
 
@@ -143,7 +188,7 @@ mod tests {
         let handle = open_view_from_dump(DUMP.into()).await.unwrap();
         assert!(!handle.replaces_in_place);
         assert!(is_read_view(&handle.id).await);
-        let path = VIEWS.lock().await.get(&handle.id).cloned().unwrap();
+        let path = VIEWS.lock().await.get(&handle.id).unwrap().path.clone();
         assert!(path.exists());
         let identity = bookclerk_db_guest::guest_export_handle_identity(&handle.id)
             .await
@@ -162,22 +207,29 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_dump_leaves_no_view_or_file() {
-        let views = || {
-            std::fs::read_dir(std::env::temp_dir())
-                .unwrap()
-                .filter_map(std::result::Result::ok)
-                .filter(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .starts_with("bookclerk-d1-view-")
-                })
-                .count()
-        };
-        let before = views();
-        let err = open_view_from_dump("ATTACH DATABASE 'x.db' AS x;".into())
+        let dir = tempfile::tempdir().unwrap();
+        let path = view_path(dir.path());
+        let err = open_view_at(path.clone(), "ATTACH DATABASE 'x.db' AS x;".into())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("refused"), "{err}");
-        assert!(views() <= before, "the refused dump's file was deleted");
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let file = format!("{}{suffix}", path.display());
+            assert!(!Path::new(&file).exists(), "{file} was left behind");
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_dump_that_leaves_a_transaction_open_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = open_view_at(
+            view_path(dir.path()),
+            "BEGIN TRANSACTION;\nCREATE TABLE t (a);\nINSERT INTO t VALUES (1);\n".into(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("transaction"), "{err}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

@@ -466,6 +466,10 @@ struct LibraryRebind {
     config: Config,
     /// Whether the resolved adapter is D1, the only one this host repoints.
     d1: bool,
+    /// `[database].plugin` in `config.toml` when the restore started, if
+    /// the file was readable then; a different value at rebind time means
+    /// the file no longer selects the adapter the restore ran through.
+    file_plugin: Option<String>,
     /// The configuration written after a rebind, and the database id it
     /// replaced.
     rebound: std::sync::Mutex<Option<(Config, String)>>,
@@ -475,9 +479,14 @@ impl LibraryRebind {
     /// A rebind for the library configured by `config`, whose resolved
     /// adapter is D1 when `d1` is set.
     fn new(config: &Config, d1: bool) -> Self {
+        let file = config.paths().config_file.clone();
+        let file_plugin = Config::from_toml_file(&file)
+            .ok()
+            .map(|on_disk| on_disk.database.plugin);
         Self {
             config: config.clone(),
             d1,
+            file_plugin,
             rebound: std::sync::Mutex::new(None),
         }
     }
@@ -527,6 +536,15 @@ impl bookclerk_library::UnitRebind for LibraryRebind {
         } else {
             config.clone()
         };
+        if let Some(started) = &self.file_plugin {
+            if on_disk.database.plugin != *started {
+                return Err(unwritten(format!(
+                    "its [database].plugin changed from `{started}` to `{}` while the \
+                     restore ran",
+                    on_disk.database.plugin
+                )));
+            }
+        }
         on_disk.database.d1.database_id = unit_ref.into();
         on_disk
             .write_toml_file(&file)

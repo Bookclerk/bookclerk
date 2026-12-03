@@ -178,13 +178,19 @@ pub async fn restore_plugin_backup_units(
         // A binding an earlier restore rebound lives in the unit the live
         // registry named before the library restore; otherwise in the unit
         // the restored registry names, or the adapter's default unit.
-        let unit_ref = match live.get(plugin_id, binding) {
-            Some(unit_ref) => unit_ref.to_string(),
+        // Only a unit this install's registry named before the restore is
+        // known to be its own; a name from the restored registry or the
+        // default may be a unit another install on the same account uses.
+        let (unit_ref, owned) = match live.get(plugin_id, binding) {
+            Some(unit_ref) => (unit_ref.to_string(), true),
             None => match store.get_plugin_database(plugin_id, binding).await {
                 Ok(Some(record)) if record.adapter_plugin_key == ext.adapter_plugin_key() => {
-                    record.unit_ref
+                    (record.unit_ref, false)
                 }
-                _ => plugin_binding_unit_ref(config, kind, plugin_id, binding),
+                _ => (
+                    plugin_binding_unit_ref(config, kind, plugin_id, binding),
+                    false,
+                ),
             },
         };
         let (db, caps) = ext
@@ -259,7 +265,15 @@ pub async fn restore_plugin_backup_units(
                 )),
                 None => PluginError::message(err.to_string()),
             })?;
-        if new_unit.is_some() {
+        if new_unit.is_some() && !owned {
+            tracing::warn!(
+                plugin_id,
+                binding,
+                unit_ref = %unit_ref,
+                "restored binding was rebound; the replaced unit was not this install's \
+                 before the restore, so it was kept"
+            );
+        } else if new_unit.is_some() {
             // The registry names the restored unit now; the one it replaced is
             // the adapter's to delete. A failed delete leaves an unused unit
             // behind, never a binding without data.

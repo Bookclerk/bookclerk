@@ -44,6 +44,12 @@ pub fn check(data: &[u8]) {
     if let Err(DumpError::Refused(what)) = &verdict {
         assert!(!what.is_empty(), "a refusal names the action");
     }
+    if verdict.is_ok() {
+        assert!(
+            conn.is_autocommit(),
+            "an accepted dump left a transaction open"
+        );
+    }
     let objects = schema(&conn);
     for (kind, name, _) in &objects {
         assert!(
@@ -54,23 +60,20 @@ pub fn check(data: &[u8]) {
     }
     // SQLite's own table list says which tables are virtual (or a virtual
     // table's shadow tables); the schema text could name `VIRTUAL` in a
-    // literal of an ordinary table.
-    let virtual_tables: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_list WHERE type IN ('virtual', 'shadow')",
-            [],
-            |r| r.get(0),
-        )
-        .expect("table list");
-    assert_eq!(virtual_tables, 0, "a virtual table was created");
-    let attached: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_database_list WHERE name <> 'temp'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("database list");
-    assert_eq!(attached, 1, "only `main` is attached");
+    // literal of an ordinary table. The pragmas run as statements, not as
+    // `pragma_*` table-valued functions, so a dump table of that name
+    // cannot shadow them.
+    let kinds = pragma_column(&conn, "PRAGMA table_list", "type");
+    assert!(
+        !kinds.iter().any(|k| k == "virtual" || k == "shadow"),
+        "a virtual table was created: {kinds:?}"
+    );
+    let databases = pragma_column(&conn, "PRAGMA database_list", "name");
+    assert_eq!(
+        databases.iter().filter(|n| *n != "temp").count(),
+        1,
+        "only `main` is attached: {databases:?}"
+    );
     let temp: i64 = conn
         .query_row("SELECT COUNT(*) FROM temp.sqlite_master", [], |r| r.get(0))
         .expect("temp schema");
@@ -82,4 +85,15 @@ pub fn check(data: &[u8]) {
         "deterministic verdict"
     );
     assert_eq!(objects, schema(&again), "deterministic schema");
+}
+
+/// The text values of column `column` in the rows a `PRAGMA` statement
+/// returns.
+fn pragma_column(conn: &Connection, pragma: &str, column: &str) -> Vec<String> {
+    let mut stmt = conn.prepare(pragma).expect("pragma");
+    let index = stmt.column_index(column).expect("pragma column");
+    stmt.query_map([], |row| row.get::<_, String>(index))
+        .expect("pragma rows")
+        .collect::<Result<_, _>>()
+        .expect("pragma values")
 }
