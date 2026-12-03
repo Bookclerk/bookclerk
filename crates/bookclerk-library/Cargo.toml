@@ -31,6 +31,7 @@ bookclerk-db-exec.workspace = true
 bookclerk-genres.workspace = true
 bookclerk-node-proto.workspace = true
 bookclerk-plugin-abi = { workspace = true, features = ["host"] }
+bookclerk-plugin-manifest.workspace = true
 bookclerk-resolve.workspace = true
 bookclerk-storefront.workspace = true
 bookclerk-tags.workspace = true

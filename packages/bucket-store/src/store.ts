@@ -1203,7 +1203,9 @@ export class BucketStore implements ObjectStore {
       await discard(body);
       throw fail("conflict", `${key} changed since it was read`);
     }
-    return this.#write(key, body, write, null);
+    // The service ignores conditions: the probe above kept it, so the
+    // write is reported as not atomic.
+    return { ...(await this.#write(key, body, write, null)), conditionCheckedFirst: true };
   }
 
   /**

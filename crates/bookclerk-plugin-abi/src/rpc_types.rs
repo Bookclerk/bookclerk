@@ -765,6 +765,12 @@ pub struct PutResult {
     /// own write in a later listing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+    /// True when a conditional write's condition was checked by a probe
+    /// before an unconditional write instead of being enforced by the
+    /// service, so the write was not atomic (a writer in between can be
+    /// overwritten). False for plain writes and enforced conditions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub condition_checked_first: bool,
 }
 
 /// Result of a server-side copy.

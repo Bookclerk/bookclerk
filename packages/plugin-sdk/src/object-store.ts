@@ -72,6 +72,12 @@ export interface WrittenObject {
   etag?: string;
   /** SHA-256 of the stored body. */
   sha256?: Uint8Array;
+  /**
+   * True when a conditional write kept its condition with a probe before an
+   * unconditional write (the service ignores write conditions), so it was
+   * not atomic.
+   */
+  conditionCheckedFirst?: boolean;
 }
 
 /** A write's precondition. */
@@ -473,16 +479,31 @@ export function clampPageLimit(limit: number | undefined): number {
   return Math.min(Math.max(Math.trunc(requested), 1), MAX_LIST_PAGE);
 }
 
+/** Marks a stage key whose final key was replaced by its digest. */
+const STAGE_DIGEST_MARK = "~sha256-";
+
 /**
- * The key a staged write waits under: `.bookclerk-stage/<token>/<key>`.
+ * The key a staged write waits under: `.bookclerk-stage/<token>/<key>`, or
+ * `.bookclerk-stage/<token>/~sha256-<hex>` (the SHA-256 of the key) when
+ * that would not fit {@link MAX_OBJECT_KEY_BYTES} after the backend's own
+ * prefix. The same token and key always give the same stage key, so `put`,
+ * `commit` and `abortStage` agree. A prefix so long that even the digest
+ * form does not fit (more than about 900 bytes) leaves no room to stage,
+ * and the write fails before anything is sent.
  *
  * @param token - The commit token.
  * @param key - The object key.
+ * @param prefixBytes - UTF-8 bytes of the backend's own key prefix.
  * @returns The stage key.
  * @throws {PluginError} `invalid_params` for an empty token, one holding a
- *   path separator, `..` or NUL, or an empty key.
+ *   path separator, `..` or NUL, an empty key, or a prefix that leaves no
+ *   room for the stage key.
  */
-export function stageKey(token: string | undefined, key: string): string {
+export async function stageKey(
+  token: string | undefined,
+  key: string,
+  prefixBytes = 0,
+): Promise<string> {
   const t = token ?? "";
   if (t === "" || t.includes("/") || t.includes("\\") || t.includes("..") || t.includes("\0")) {
     throw PluginError.fromWire(
@@ -491,7 +512,18 @@ export function stageKey(token: string | undefined, key: string): string {
     );
   }
   if (key === "") throw PluginError.fromWire("invalid_params", "object key required");
-  return `${STAGE_FOLDER}/${t}/${key}`;
+  const plain = `${STAGE_FOLDER}/${t}/${key}`;
+  if (utf8Length(plain) + prefixBytes <= MAX_OBJECT_KEY_BYTES) return plain;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", ENCODER.encode(key)));
+  const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const bounded = `${STAGE_FOLDER}/${t}/${STAGE_DIGEST_MARK}${hex}`;
+  if (utf8Length(bounded) + prefixBytes > MAX_OBJECT_KEY_BYTES) {
+    throw PluginError.fromWire(
+      "invalid_params",
+      `the store's key prefix (${prefixBytes} bytes) leaves no room for a staging key`,
+    );
+  }
+  return bounded;
 }
 
 /**
@@ -732,7 +764,10 @@ export class ObjectStoreDestination {
     let target: string;
     try {
       condition = writeCondition(options);
-      target = options.stageOnly === true ? stageKey(options.commitToken, key) : key;
+      target =
+        options.stageOnly === true
+          ? await stageKey(options.commitToken, key, this.store.prefixBytes)
+          : key;
       if (
         options.sha256 !== undefined &&
         options.sha256.length !== 0 &&
@@ -761,6 +796,7 @@ export class ObjectStoreDestination {
     const etag = options.commitToken ?? written.etag;
     if (etag !== undefined) out.etag = etag;
     if (written.sha256 !== undefined) out.sha256 = written.sha256;
+    if (written.conditionCheckedFirst === true) out.conditionCheckedFirst = true;
     return out;
   }
 
@@ -791,7 +827,7 @@ export class ObjectStoreDestination {
       await body.cancel();
       throw PluginError.fromWire("conflict", `${key} changed since it was read`);
     }
-    return this.store.put(key, body, write);
+    return { ...(await this.store.put(key, body, write)), conditionCheckedFirst: true };
   }
 
   /**
@@ -838,7 +874,7 @@ export class ObjectStoreDestination {
    * @returns The published object.
    */
   async commit(key: string, commitToken: string): Promise<PutResult> {
-    const staged = stageKey(commitToken, key);
+    const staged = await stageKey(commitToken, key, this.store.prefixBytes);
     const stage = await this.store.head(staged);
     let current = await this.store.head(key);
     let published: StoredObject;
@@ -890,7 +926,7 @@ export class ObjectStoreDestination {
    * @returns Resolves once it is gone.
    */
   async abortStage(key: string, commitToken: string): Promise<void> {
-    const staged = stageKey(commitToken, key);
+    const staged = await stageKey(commitToken, key, this.store.prefixBytes);
     try {
       await this.store.delete(staged);
     } catch (err) {
@@ -1096,8 +1132,8 @@ export class ObjectStoreDestination {
   }
 
   /**
-   * One page of the change feed, or the "no feed" page when there is none
-   * or it is off.
+   * One page of the change feed, or the "no feed" page (`feedOff`, so the
+   * host lists on its schedule) when there is none or it is off.
    *
    * @param request - Cursor and limit.
    * @returns The page.
@@ -1107,6 +1143,8 @@ export class ObjectStoreDestination {
     // feed it is a new start.
     const cursor = request.cursor === NO_FEED_CURSOR ? undefined : request.cursor;
     const page = this.feed === null ? null : await this.feed.changes(cursor, request.limit ?? 0);
-    return page ?? { changes: [], cursor: NO_FEED_CURSOR, more: false, complete: false };
+    return (
+      page ?? { changes: [], cursor: NO_FEED_CURSOR, more: false, complete: false, feedOff: true }
+    );
   }
 }

@@ -19,6 +19,9 @@ pub struct Model {
     pub schema_version: i64,
     /// JSON `SettingsSchema` body.
     pub settings_json: String,
+    /// JSON array of the families the pinned version provides, by wire
+    /// name (`["output"]` for a storage plugin), derived from its manifest.
+    pub families_json: String,
     /// RFC 3339 timestamp of the last pin.
     pub recorded_at: String,
     /// Host that recorded the last pin.

@@ -959,6 +959,12 @@ pub(crate) struct PluginInstanceView {
     /// Declared settings from the pinned schema.
     #[schema(value_type = Vec<crate::openapi::SettingSpecDoc>)]
     pub schema: Vec<bookclerk_plugin_abi::SettingSpec>,
+    /// Families the pinned plugin version provides (`output` for storage,
+    /// `source` for a storefront, and so on); empty until a node pins the
+    /// plugin. Only an instance of an `output` plugin can be a drop folder
+    /// or take a destination filter.
+    #[schema(example = json!(["output"]))]
+    pub families: Vec<String>,
     /// Current document, when the instance has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<InstanceConfigView>,
@@ -1142,6 +1148,15 @@ pub(crate) async fn list_plugin_instance_views(
             created_at: instance.created_at.clone(),
             schema: pinned
                 .map(|schema| schema.schema.settings.clone())
+                .unwrap_or_default(),
+            families: pinned
+                .map(|schema| {
+                    schema
+                        .families
+                        .iter()
+                        .map(|family| family.as_str().to_string())
+                        .collect()
+                })
                 .unwrap_or_default(),
             config,
             deployments,
@@ -3587,7 +3602,28 @@ pub(crate) fn control_plane_test_state(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    /// Pins an empty schema for `plugin_key` that declares the `output`
+    /// family, so its instances count as storage instances: drop folder
+    /// settings and destination filters require one.
+    pub(crate) async fn pin_storage_plugin(store: &LibraryStore, plugin_key: &str) {
+        use bookclerk_library::control_plane::{pin_plugin_schema, PluginFamily, SchemaPin};
+        let schema = bookclerk_plugin_abi::SettingsSchema::default();
+        pin_plugin_schema(
+            store,
+            &SchemaPin {
+                plugin_key,
+                manifest_id: plugin_key,
+                package_version: "0.1.0",
+                schema: &schema,
+                families: &[PluginFamily::Output],
+                node_id: "node-test",
+            },
+        )
+        .await
+        .expect("pin storage plugin schema");
+    }
+
     use super::{
         control_plane_test_state, finish_reload_events, load_events_publication, publish_loaded,
         reconcile_events, EventsPublish, LoadedEvents,
@@ -3859,6 +3895,7 @@ mod tests {
         )
         .await
         .unwrap();
+        pin_storage_plugin(&store, "local").await;
         let app = axum::Router::new()
             .route(
                 "/api/config/plugin-instances/{id}/intake",
@@ -3971,6 +4008,7 @@ mod tests {
                 manifest_id: "guided",
                 package_version: "0.1.0",
                 schema: &schema,
+                families: &[],
                 node_id: &node,
             },
         )
@@ -4217,6 +4255,7 @@ type = "string"
                 manifest_id: "guided",
                 package_version: "0.1.0",
                 schema: &schema,
+                families: &[],
                 node_id: &node,
             },
         )
@@ -4325,6 +4364,7 @@ type = "string"
                 manifest_id: "typed",
                 package_version: "0.1.0",
                 schema: &schema,
+                families: &[],
                 node_id: &node,
             },
         )

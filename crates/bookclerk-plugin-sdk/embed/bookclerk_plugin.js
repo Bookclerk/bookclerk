@@ -1968,7 +1968,7 @@ var ListPageCodec = {
   }
 };
 var PutResultCodec = {
-  dataWords: 2,
+  dataWords: 3,
   pointerCount: 5,
   write(s, v, caps) {
     void caps;
@@ -1979,6 +1979,7 @@ var PutResultCodec = {
     s.setUint64(1, BigInt(v.modifiedAtMs ?? 0));
     s.setText(3, v.versionId ?? "");
     s.setText(4, v.signature ?? "");
+    s.setBool(128, v.conditionCheckedFirst ?? false);
   },
   read(s, caps) {
     void caps;
@@ -1989,7 +1990,8 @@ var PutResultCodec = {
       sha256: s.getData(2),
       modifiedAtMs: Number(s.getUint64(1)),
       versionId: s.getText(3),
-      signature: s.getText(4)
+      signature: s.getText(4),
+      conditionCheckedFirst: s.getBool(128)
     };
   }
 };
@@ -2253,6 +2255,7 @@ var ChangesPageCodec = {
     s.setBool(0, v.more ?? false);
     s.setBool(1, v.complete ?? false);
     s.setBool(2, v.liveWatch ?? false);
+    s.setBool(3, v.feedOff ?? false);
   },
   read(s, caps) {
     return {
@@ -2260,7 +2263,8 @@ var ChangesPageCodec = {
       cursor: s.getText(1),
       more: s.getBool(0),
       complete: s.getBool(1),
-      liveWatch: s.getBool(2)
+      liveWatch: s.getBool(2),
+      feedOff: s.getBool(3)
     };
   }
 };
@@ -2900,7 +2904,7 @@ var PutReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          PutResultCodec.write(s.initStruct(0, 2, 5), v.value, caps);
+          PutResultCodec.write(s.initStruct(0, 3, 5), v.value, caps);
         }
         break;
       case "err":
@@ -2917,7 +2921,7 @@ var PutReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: PutResultCodec.read(s.getStruct(0, 2, 5), caps) };
+        return { kind: "ok", value: PutResultCodec.read(s.getStruct(0, 3, 5), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -19801,14 +19805,24 @@ function clampPageLimit(limit) {
   const requested = limit === void 0 || limit === 0 ? MAX_LIST_PAGE : limit;
   return Math.min(Math.max(Math.trunc(requested), 1), MAX_LIST_PAGE);
 }
-function stageKey(token, key) {
+var STAGE_DIGEST_MARK = "~sha256-";
+async function stageKey(token, key, prefixBytes = 0) {
   const t = token ?? "";
   if (t === "" || t.includes("/") || t.includes("\\") || t.includes("..") || t.includes("\0")) {
     throw PluginError.fromWire("invalid_params", "commit_token must be a non-empty identifier without path separators");
   }
   if (key === "")
     throw PluginError.fromWire("invalid_params", "object key required");
-  return `${STAGE_FOLDER}/${t}/${key}`;
+  const plain = `${STAGE_FOLDER}/${t}/${key}`;
+  if (utf8Length(plain) + prefixBytes <= MAX_OBJECT_KEY_BYTES)
+    return plain;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", ENCODER.encode(key)));
+  const hex2 = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const bounded = `${STAGE_FOLDER}/${t}/${STAGE_DIGEST_MARK}${hex2}`;
+  if (utf8Length(bounded) + prefixBytes > MAX_OBJECT_KEY_BYTES) {
+    throw PluginError.fromWire("invalid_params", `the store's key prefix (${prefixBytes} bytes) leaves no room for a staging key`);
+  }
+  return bounded;
 }
 function writeCondition(options) {
   if (options.ifMatch !== void 0 && options.ifNoneMatch === true) {
@@ -19941,7 +19955,7 @@ var ObjectStoreDestination = class {
     let target;
     try {
       condition = writeCondition(options);
-      target = options.stageOnly === true ? stageKey(options.commitToken, key) : key;
+      target = options.stageOnly === true ? await stageKey(options.commitToken, key, this.store.prefixBytes) : key;
       if (options.sha256 !== void 0 && options.sha256.length !== 0 && options.sha256.length !== 32) {
         throw PluginError.fromWire("internal", `integrity: sha256 must be 32 bytes, got ${options.sha256.length}`);
       }
@@ -19965,6 +19979,8 @@ var ObjectStoreDestination = class {
       out.etag = etag;
     if (written.sha256 !== void 0)
       out.sha256 = written.sha256;
+    if (written.conditionCheckedFirst === true)
+      out.conditionCheckedFirst = true;
     return out;
   }
   /**
@@ -19989,7 +20005,7 @@ var ObjectStoreDestination = class {
       await body.cancel();
       throw PluginError.fromWire("conflict", `${key} changed since it was read`);
     }
-    return this.store.put(key, body, write);
+    return { ...await this.store.put(key, body, write), conditionCheckedFirst: true };
   }
   /**
    * Copy within the destination.
@@ -20033,7 +20049,7 @@ var ObjectStoreDestination = class {
    * @returns The published object.
    */
   async commit(key, commitToken) {
-    const staged = stageKey(commitToken, key);
+    const staged = await stageKey(commitToken, key, this.store.prefixBytes);
     const stage = await this.store.head(staged);
     let current = await this.store.head(key);
     let published;
@@ -20074,7 +20090,7 @@ var ObjectStoreDestination = class {
    * @returns Resolves once it is gone.
    */
   async abortStage(key, commitToken) {
-    const staged = stageKey(commitToken, key);
+    const staged = await stageKey(commitToken, key, this.store.prefixBytes);
     try {
       await this.store.delete(staged);
     } catch (err) {
@@ -20260,8 +20276,8 @@ var ObjectStoreDestination = class {
     }
   }
   /**
-   * One page of the change feed, or the "no feed" page when there is none
-   * or it is off.
+   * One page of the change feed, or the "no feed" page (`feedOff`, so the
+   * host lists on its schedule) when there is none or it is off.
    *
    * @param request - Cursor and limit.
    * @returns The page.
@@ -20269,7 +20285,7 @@ var ObjectStoreDestination = class {
   async changes(request) {
     const cursor = request.cursor === NO_FEED_CURSOR ? void 0 : request.cursor;
     const page = this.feed === null ? null : await this.feed.changes(cursor, request.limit ?? 0);
-    return page ?? { changes: [], cursor: NO_FEED_CURSOR, more: false, complete: false };
+    return page ?? { changes: [], cursor: NO_FEED_CURSOR, more: false, complete: false, feedOff: true };
   }
 };
 

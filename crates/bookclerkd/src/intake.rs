@@ -31,8 +31,9 @@ use bookclerk_intake::{
 };
 use bookclerk_library::control_plane::{
     apply_intake_writes, batch_members, cancel_batch, finish_intake_item, intake_settings,
-    load_batch, load_intake_items, IngestBatchId, IngestMember, IngestState, IntakeFinish,
-    IntakeItemRecord, IntakeRef, IntakeWrite, MemberOutcome, MemberSpec,
+    load_batch, load_intake_items, CleanupAction, CleanupOutcome, CleanupPlan, IngestBatchId,
+    IngestMember, IngestState, IntakeFinish, IntakeItemRecord, IntakeRef, IntakeWrite,
+    MemberOutcome, MemberSpec,
 };
 use bookclerk_library::LibraryStore;
 use bookclerk_storage::{
@@ -449,6 +450,7 @@ pub(crate) async fn run_pass(
                     item.signature,
                     &IngestOutcome::Failed(reason),
                     &day,
+                    now_ms,
                 )
                 .await;
                 match finished {
@@ -616,23 +618,39 @@ async fn batch_stand(store: &LibraryStore, batch_id: &str) -> anyhow::Result<Bat
 /// Returns a database or listing error that stopped the whole pass, or
 /// the first error among the items; every other item is still attempted.
 pub(crate) async fn finish_ended(folder: Folder<'_>, now_ms: u64) -> anyhow::Result<usize> {
-    let queued: Vec<IntakeItemRecord> = load_intake_items(folder.store, folder.instance_id)
+    let pending: Vec<IntakeItemRecord> = load_intake_items(folder.store, folder.instance_id)
         .await?
         .into_values()
         .filter(|record| {
-            record.tracked.state == bookclerk_intake::TrackedState::Queued
-                && record.batch_id.is_some()
+            record.batch_id.is_some()
+                && match record.tracked.state {
+                    bookclerk_intake::TrackedState::Queued => true,
+                    bookclerk_intake::TrackedState::Cleanup => record
+                        .cleanup
+                        .as_ref()
+                        .is_some_and(|plan| plan.next_attempt_ms <= now_ms),
+                    bookclerk_intake::TrackedState::Settling
+                    | bookclerk_intake::TrackedState::Done
+                    | bookclerk_intake::TrackedState::Failed => false,
+                }
         })
         .collect();
     let day = day_of(now_ms);
     let mut listing = ListingCache::NotYet;
     let mut finished = 0;
     let mut first_error = None;
-    for record in queued {
+    for record in pending {
         let Some(batch_id) = record.batch_id.as_deref() else {
             continue;
         };
-        let result = finish_queued(folder, &record, batch_id, &mut listing, now_ms, &day).await;
+        let result = match &record.cleanup {
+            Some(plan) if record.tracked.state == bookclerk_intake::TrackedState::Cleanup => {
+                retry_cleanup(folder, &record, batch_id, plan, &mut listing, now_ms).await
+            }
+            Some(_) | None => {
+                finish_queued(folder, &record, batch_id, &mut listing, now_ms, &day).await
+            }
+        };
         match result {
             Ok(true) => finished += 1,
             Ok(false) => {}
@@ -699,21 +717,11 @@ async fn finish_queued(
             Ok(true)
         }
         BatchStand::Ended(outcome) => {
-            if matches!(listing, ListingCache::NotYet)
-                && folder.settings.after_ingest != AfterIngest::Leave
-            {
-                *listing = match observe(folder.backend, folder.prefix, folder.settings).await {
-                    Ok(listed) => ListingCache::Listed(listed),
-                    Err(err) => ListingCache::Failed(format!("{err:#}")),
-                };
-            }
             let empty = Listing::default();
-            let listed = match listing {
-                ListingCache::Listed(listed) => listed,
-                ListingCache::NotYet => &empty,
-                ListingCache::Failed(reason) => {
-                    anyhow::bail!("the drop folder could not be listed: {reason}")
-                }
+            let listed = if folder.settings.after_ingest == AfterIngest::Leave {
+                &empty
+            } else {
+                listing.get(folder).await?
             };
             finish_one(
                 folder,
@@ -723,11 +731,242 @@ async fn finish_queued(
                 record.tracked.signature,
                 &outcome,
                 day,
+                now_ms,
             )
             .await?;
             Ok(true)
         }
     }
+}
+
+impl ListingCache {
+    /// The folder's listing for this call, listing it the first time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the listing error, the same one for every caller of this
+    /// call.
+    async fn get(&mut self, folder: Folder<'_>) -> anyhow::Result<&Listing> {
+        if matches!(self, Self::NotYet) {
+            *self = match observe(folder.backend, folder.prefix, folder.settings).await {
+                Ok(listed) => Self::Listed(listed),
+                Err(err) => Self::Failed(format!("{err:#}")),
+            };
+        }
+        match self {
+            Self::Listed(listed) => Ok(listed),
+            Self::Failed(reason) => anyhow::bail!("the drop folder could not be listed: {reason}"),
+            Self::NotYet => anyhow::bail!("the drop folder was not listed"),
+        }
+    }
+}
+
+/// Retries the cleanup of one item whose earlier attempt left files (or
+/// stopped before it recorded the result), once its backoff has passed.
+///
+/// Only the files the record names are touched: the item as listed must
+/// still have the signature of the files left (or the other possible
+/// remainder after an unconfirmed removal). An item that changed is a new
+/// version, which the next pass settles anew; an item that is gone is
+/// forgotten by the next pass.
+///
+/// # Returns
+///
+/// Whether the cleanup finished.
+///
+/// # Errors
+///
+/// Returns a database or listing error.
+async fn retry_cleanup(
+    folder: Folder<'_>,
+    record: &IntakeItemRecord,
+    batch_id: &str,
+    plan: &CleanupPlan,
+    listing: &mut ListingCache,
+    now_ms: u64,
+) -> anyhow::Result<bool> {
+    let listed = listing.get(folder).await?;
+    let Some(current) = listed.item(&record.item_key) else {
+        // Every file left the item's place: the cleanup is complete.
+        return finish_cleanup(
+            folder,
+            &record.item_key,
+            batch_id,
+            plan,
+            now_ms,
+            Cleanup::Removed,
+        )
+        .await;
+    };
+    if current.signature != record.tracked.signature
+        && Some(current.signature) != record.alternate_signature
+    {
+        return Ok(false);
+    }
+    let cleanup = clean(folder, listed, current, &record.item_key, batch_id, plan).await;
+    finish_cleanup(folder, &record.item_key, batch_id, plan, now_ms, cleanup).await
+}
+
+/// Moves or deletes the files of `item` as `plan` says, one file at a
+/// time, recording progress before each one.
+///
+/// Before file `i` is touched the record names the files from `i` on and,
+/// as the other possible remainder, the files after it. A stop between two
+/// files (a crash, a restart) then leaves a listing that matches one of
+/// them, so the remainder is resumed rather than settling as a new item.
+async fn clean(
+    folder: Folder<'_>,
+    listing: &Listing,
+    item: &ObservedItem,
+    item_key: &str,
+    batch_id: &str,
+    plan: &CleanupPlan,
+) -> Cleanup {
+    let members = &item.members;
+    for index in 0..members.len() {
+        let rest = members.get(index..).unwrap_or_default();
+        let after = members.get(index + 1..).unwrap_or_default();
+        let progress = IntakeFinish::CleanupProgress {
+            remaining: signature_of(rest, None),
+            next: signature_of(after, None),
+        };
+        match finish_intake_item(
+            folder.store,
+            folder.instance_id,
+            item_key,
+            batch_id,
+            &progress,
+        )
+        .await
+        {
+            Ok(true) => {}
+            // The record moved on (a newer version replaced it): stop.
+            Ok(false) => {
+                return Cleanup::Stopped {
+                    reason: "the item changed while it was cleaned up".to_string(),
+                    remaining: rest.to_vec(),
+                    moved_any: index > 0,
+                }
+            }
+            Err(err) => {
+                return Cleanup::Stopped {
+                    reason: format!("recording cleanup progress failed: {err}"),
+                    remaining: rest.to_vec(),
+                    moved_any: index > 0,
+                }
+            }
+        }
+        let one = ObservedItem {
+            members: members.get(index..=index).unwrap_or_default().to_vec(),
+            ..item.clone()
+        };
+        let done = match &plan.action {
+            CleanupAction::Move { target } => {
+                relocate(
+                    folder.backend,
+                    folder.prefix,
+                    listing,
+                    Some(&one),
+                    item_key,
+                    target,
+                )
+                .await
+            }
+            CleanupAction::Delete => {
+                remove(folder.backend, folder.prefix, listing, Some(&one)).await
+            }
+        };
+        match done {
+            Cleanup::Removed => {}
+            Cleanup::Stopped { reason, .. } => {
+                return Cleanup::Stopped {
+                    reason,
+                    remaining: rest.to_vec(),
+                    moved_any: index > 0,
+                }
+            }
+            Cleanup::Unconfirmed { reason, .. } => {
+                return Cleanup::unconfirmed(reason, rest, index > 0);
+            }
+        }
+    }
+    Cleanup::Removed
+}
+
+/// Records how a cleanup attempt went: finished, or still pending with the
+/// files left and the next attempt after a backoff. Writes the failure
+/// note beside a failed item the first time one of its files reaches
+/// `_failed/`.
+///
+/// # Returns
+///
+/// Whether the cleanup finished.
+///
+/// # Errors
+///
+/// Returns the database error.
+async fn finish_cleanup(
+    folder: Folder<'_>,
+    item_key: &str,
+    batch_id: &str,
+    plan: &CleanupPlan,
+    now_ms: u64,
+    cleanup: Cleanup,
+) -> anyhow::Result<bool> {
+    let mut plan = plan.clone();
+    let failure = match &plan.outcome {
+        CleanupOutcome::Failed { reason } => Some(reason.clone()),
+        CleanupOutcome::Added => None,
+    };
+    if let Some(reason) = &failure {
+        if cleanup.moved_any() && !plan.note_written {
+            write_note(folder.backend, folder.prefix, item_key, reason).await;
+            plan.note_written = true;
+        }
+    }
+    let lead = match &failure {
+        Some(reason) => format!("{reason}\n"),
+        None => "added, but ".to_string(),
+    };
+    let done = matches!(cleanup, Cleanup::Removed);
+    let finish = match cleanup {
+        Cleanup::Removed => IntakeFinish::CleanupFinished { failure },
+        Cleanup::Unconfirmed {
+            reason,
+            with_member,
+            without_member,
+            ..
+        } => IntakeFinish::CleanupPending {
+            plan: plan.after_attempt(now_ms),
+            reason: format!("{lead}{reason}"),
+            remaining: with_member,
+            alternate: Some(without_member),
+        },
+        Cleanup::Stopped {
+            reason, remaining, ..
+        } => IntakeFinish::CleanupPending {
+            plan: plan.after_attempt(now_ms),
+            reason: format!("{lead}{reason}"),
+            remaining: signature_of(&remaining, None),
+            alternate: None,
+        },
+    };
+    let recorded = finish_intake_item(
+        folder.store,
+        folder.instance_id,
+        item_key,
+        batch_id,
+        &finish,
+    )
+    .await?;
+    info!(
+        plugin_instance_id = folder.instance_id,
+        item = item_key,
+        ?finish,
+        recorded,
+        "drop folder cleanup attempt"
+    );
+    Ok(done && recorded)
 }
 
 /// How an ingest batch ended for one drop folder item.
@@ -757,11 +996,15 @@ pub(crate) enum IngestOutcome {
 /// * `ingested` - The signature that was handed to the batch.
 /// * `outcome` - How the batch went.
 /// * `day` - The `_imported/` day folder name.
+/// * `now_ms` - The clock, unix milliseconds; a cleanup that stops is tried
+///   again after a backoff from it.
 ///
 /// # Errors
 ///
 /// Returns the database error. A move or delete that fails is recorded on
-/// the item with the reason, so it is not ingested again until it changes.
+/// the item as a pending cleanup with the reason: the files left are not
+/// ingested again on their own, and the runner retries them.
+#[allow(clippy::too_many_arguments)] // One item's whole context, as the runner holds it.
 async fn finish_one(
     folder: Folder<'_>,
     listing: &Listing,
@@ -770,48 +1013,73 @@ async fn finish_one(
     ingested: bookclerk_intake::ItemSignature,
     outcome: &IngestOutcome,
     day: &str,
+    now_ms: u64,
 ) -> anyhow::Result<()> {
     let current = listing.item(item_key);
-    let unchanged = current.is_some_and(|item| item.signature == ingested);
-    let backend = folder.backend;
-    let prefix = folder.prefix;
-    let finish = match (outcome, folder.settings.after_ingest, unchanged) {
-        (IngestOutcome::Added, AfterIngest::Leave, _) | (IngestOutcome::Added, _, false) => {
-            IntakeFinish::Done
+    let unchanged = current.filter(|item| item.signature == ingested);
+    let (plan_outcome, action) = match (outcome, folder.settings.after_ingest, unchanged) {
+        (IngestOutcome::Added, AfterIngest::Leave, _) | (IngestOutcome::Added, _, None) => {
+            return record_finish(folder, item_key, batch_id, &IntakeFinish::Done).await;
         }
         (IngestOutcome::Failed(reason), AfterIngest::Leave, _)
-        | (IngestOutcome::Failed(reason), _, false) => IntakeFinish::Failed(reason.clone()),
-        (IngestOutcome::Added, AfterIngest::Move, true) => {
-            let target = format!("{IMPORTED_FOLDER}/{day}");
-            cleanup_finish(
-                relocate(backend, prefix, listing, current, item_key, &target).await,
-                "added, but ",
-            )
+        | (IngestOutcome::Failed(reason), _, None) => {
+            let finish = IntakeFinish::Failed(reason.clone());
+            return record_finish(folder, item_key, batch_id, &finish).await;
         }
-        (IngestOutcome::Added, AfterIngest::Delete, true) => cleanup_finish(
-            remove(backend, prefix, listing, current).await,
-            "added, but ",
+        (IngestOutcome::Added, AfterIngest::Move, Some(_)) => (
+            CleanupOutcome::Added,
+            CleanupAction::Move {
+                target: format!("{IMPORTED_FOLDER}/{day}"),
+            },
         ),
-        (IngestOutcome::Failed(reason), AfterIngest::Move | AfterIngest::Delete, true) => {
-            let cleanup =
-                relocate(backend, prefix, listing, current, item_key, FAILED_FOLDER).await;
-            if cleanup.moved_any() {
-                write_note(backend, prefix, item_key, reason).await;
-            }
-            match cleanup_finish(cleanup, &format!("{reason}\n")) {
-                IntakeFinish::Removed => IntakeFinish::Failed(reason.clone()),
-                other => other,
-            }
+        (IngestOutcome::Added, AfterIngest::Delete, Some(_)) => {
+            (CleanupOutcome::Added, CleanupAction::Delete)
         }
+        (IngestOutcome::Failed(reason), AfterIngest::Move | AfterIngest::Delete, Some(_)) => (
+            CleanupOutcome::Failed {
+                reason: reason.clone(),
+            },
+            CleanupAction::Move {
+                target: FAILED_FOLDER.to_string(),
+            },
+        ),
     };
-    let recorded = finish_intake_item(
+    let Some(item) = unchanged else {
+        return Ok(());
+    };
+    // The plan is stored before the first file moves, so a stop between
+    // two files leaves a cleanup the runner resumes rather than a
+    // remainder that settles as a new item.
+    let plan = CleanupPlan::new(plan_outcome, action);
+    let begun = finish_intake_item(
         folder.store,
         folder.instance_id,
         item_key,
         batch_id,
-        &finish,
+        &IntakeFinish::BeginCleanup(plan.clone()),
     )
     .await?;
+    if !begun {
+        return Ok(());
+    }
+    let cleanup = clean(folder, listing, item, item_key, batch_id, &plan).await;
+    finish_cleanup(folder, item_key, batch_id, &plan, now_ms, cleanup).await?;
+    Ok(())
+}
+
+/// Records `finish` for an item that is not cleaned up.
+///
+/// # Errors
+///
+/// Returns the database error.
+async fn record_finish(
+    folder: Folder<'_>,
+    item_key: &str,
+    batch_id: &str,
+    finish: &IntakeFinish,
+) -> anyhow::Result<()> {
+    let recorded =
+        finish_intake_item(folder.store, folder.instance_id, item_key, batch_id, finish).await?;
     info!(
         plugin_instance_id = folder.instance_id,
         item = item_key,
@@ -847,6 +1115,7 @@ pub(crate) async fn finish_item(
         record.tracked.signature,
         outcome,
         day,
+        now_ms(),
     )
     .await
 }
@@ -899,40 +1168,6 @@ impl Cleanup {
     }
 }
 
-/// The record for a cleanup, its reason led by `lead`. A cleanup that
-/// stopped after moving some members keeps the rest under their own
-/// signature, so they are not ingested again on their own.
-fn cleanup_finish(cleanup: Cleanup, lead: &str) -> IntakeFinish {
-    match cleanup {
-        Cleanup::Removed => IntakeFinish::Removed,
-        Cleanup::Unconfirmed {
-            reason,
-            with_member,
-            without_member,
-            ..
-        } => IntakeFinish::UnconfirmedRemoval {
-            reason: format!("{lead}{reason}"),
-            with_member,
-            without_member,
-        },
-        Cleanup::Stopped {
-            reason,
-            remaining,
-            moved_any,
-        } => {
-            let reason = format!("{lead}{reason}");
-            if moved_any {
-                IntakeFinish::PartlyRemoved {
-                    reason,
-                    remaining: signature_of(&remaining, None),
-                }
-            } else {
-                IntakeFinish::Failed(reason)
-            }
-        }
-    }
-}
-
 /// Moves every member of `item` from `item_key` to `<target>/<item_key>`,
 /// never replacing a file already there, and only the version the listing
 /// saw where it gave an ETag.
@@ -965,10 +1200,21 @@ async fn relocate(
                     "{from} has no listed identity"
                 )))
             } else {
-                bookclerk_storage::intent::fallback_move(backend, &from, &to, &options).await
+                match bookclerk_storage::intent::fallback_move(backend, &from, &to, &options).await
+                {
+                    // An earlier attempt may have stopped after its copy
+                    // and before it removed the source: finish that move
+                    // when the target holds exactly the listed bytes.
+                    Err(StorageError::Conflict(conflict)) => {
+                        finish_copied_move(backend, &from, &to, options.if_source_match.as_deref())
+                            .await
+                            .map_err(|removal| removal.unwrap_or(StorageError::Conflict(conflict)))
+                    }
+                    other => other.map(|_| ()),
+                }
             }
         } else {
-            backend.move_object(&from, &to, &options).await
+            backend.move_object(&from, &to, &options).await.map(|_| ())
         };
         if let Err(err) = moved {
             if backend.capabilities().delete_if_match && !matches!(err, StorageError::Conflict(_)) {
@@ -986,6 +1232,92 @@ async fn relocate(
         }
     }
     Cleanup::Removed
+}
+
+/// Finishes a move whose copy already landed: when `to` holds the same
+/// bytes as the listed version of `from`, removes `from` through its
+/// listed identity.
+///
+/// A move copies, then deletes the source; a stop between the two leaves
+/// both, and the retried move's no-overwrite copy then conflicts with the
+/// earlier copy. Comparing the bytes (not names or ETags, which a copy may
+/// change) tells that copy from an unrelated file, which is never touched.
+///
+/// # Arguments
+///
+/// * `backend` - The drop folder's storage.
+/// * `from` - The source key, under the prefix.
+/// * `to` - The target key, under the prefix.
+/// * `listed` - The source's listed ETag; without one nothing is removed.
+///
+/// # Errors
+///
+/// Returns `Err(None)` when the target is not a copy of the listed source
+/// or reading either fails, so the caller keeps its conflict. Returns
+/// `Err(Some(err))` with the removal's own error when the source matched
+/// but removing it failed: a lost reply may hide a removal that landed, so
+/// the caller must treat it as unconfirmed, not as a conflict.
+async fn finish_copied_move(
+    backend: &dyn StorageBackend,
+    from: &str,
+    to: &str,
+    listed: Option<&str>,
+) -> Result<(), Option<StorageError>> {
+    let listed = listed.ok_or(None)?;
+    let (source, source_body) = backend.get_stream(from, None).await.map_err(|_| None)?;
+    if source.etag.as_deref() != Some(listed) {
+        return Err(None);
+    }
+    let (target, target_body) = backend.get_stream(to, None).await.map_err(|_| None)?;
+    if target.size != source.size {
+        return Err(None);
+    }
+    if !same_bytes(source_body, target_body)
+        .await
+        .map_err(|_| None)?
+    {
+        return Err(None);
+    }
+    backend.delete_if_match(from, listed).await.map_err(Some)?;
+    info!(
+        from,
+        to, "finished a drop folder move whose copy had already landed"
+    );
+    Ok(())
+}
+
+/// Whether two readers yield the same bytes to their ends.
+///
+/// # Errors
+///
+/// Returns the first read error from either reader.
+async fn same_bytes(
+    mut left: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    mut right: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+) -> std::io::Result<bool> {
+    use tokio::io::AsyncReadExt;
+    /// Bytes compared per step.
+    const CHUNK: usize = 64 * 1024;
+    let mut a = vec![0_u8; CHUNK];
+    let mut b = vec![0_u8; CHUNK];
+    loop {
+        let read = left.read(&mut a).await?;
+        let Some(chunk) = a.get(..read) else {
+            return Ok(false);
+        };
+        let Some(other) = b.get_mut(..read) else {
+            return Ok(false);
+        };
+        if read == 0 {
+            return Ok(right.read(&mut b).await? == 0);
+        }
+        if right.read_exact(other).await.is_err() {
+            return Ok(false);
+        }
+        if chunk != &other[..] {
+            return Ok(false);
+        }
+    }
 }
 
 /// Deletes every member of `item`, skipping one whose ETag no longer
@@ -1187,7 +1519,7 @@ pub(crate) fn spawn_intake_runner(state: Arc<AppState>) {
         let mut clocks: BTreeMap<String, FolderClock> = BTreeMap::new();
         loop {
             tokio::time::sleep(TICK).await;
-            let intakes = state.destinations.read().await.intakes();
+            let intakes = state.storage_registry().await.intakes();
             clocks.retain(|id, _| intakes.iter().any(|intake| intake.id.as_str() == id));
             let library = state.library_snapshot().await;
             for intake in intakes {
@@ -1591,6 +1923,84 @@ mod tests {
         }
     }
 
+    /// A bucket move that stopped after its copy finishes on the retry when
+    /// the target is a copy of the listed source, and never touches a
+    /// different file already at the target.
+    #[tokio::test]
+    async fn a_bucket_move_that_stopped_after_its_copy_is_finished() {
+        let prefix = "drop/";
+        for (archived, finished) in [(&b"original"[..], true), (&b"someone else"[..], false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let bucket = versioned_bucket(dir.path(), prefix);
+            write(dir.path(), "drop/_imported/2026-11-20/stable.m4b", archived);
+            let settings = IntakeSettings::for_patron(1);
+            let listing = observe(&bucket, prefix, &settings).await.unwrap();
+            let item = listing.item("stable.m4b").unwrap();
+            let result = relocate(
+                &bucket,
+                prefix,
+                &listing,
+                Some(item),
+                "stable.m4b",
+                "_imported/2026-11-20",
+            )
+            .await;
+            let source = dir.path().join("drop/stable.m4b");
+            let archive = dir.path().join("drop/_imported/2026-11-20/stable.m4b");
+            assert_eq!(std::fs::read(&archive).unwrap(), archived);
+            if finished {
+                assert!(matches!(result, Cleanup::Removed), "{result:?}");
+                assert!(!source.exists());
+            } else {
+                assert!(matches!(result, Cleanup::Stopped { .. }), "{result:?}");
+                assert_eq!(std::fs::read(&source).unwrap(), b"original");
+            }
+        }
+    }
+
+    /// Finishing a copied move whose removal lands but loses its reply
+    /// stays unconfirmed, so the later members keep both remainders.
+    #[tokio::test]
+    async fn a_finished_copied_move_with_a_lost_removal_reply_stays_unconfirmed() {
+        let prefix = "drop/";
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = VersionedBucket(LocalFsBackend::new(dir.path().to_owned()).unwrap());
+        write(dir.path(), "drop/Book/01-lost-reply.mp3", b"first");
+        write(dir.path(), "drop/Book/02.mp3", b"second");
+        write(
+            dir.path(),
+            "drop/_imported/2026-11-20/Book/01-lost-reply.mp3",
+            b"first",
+        );
+        let settings = IntakeSettings::for_patron(1);
+        let listing = observe(&bucket, prefix, &settings).await.unwrap();
+        let item = listing.item("Book").unwrap();
+        let result = relocate(
+            &bucket,
+            prefix,
+            &listing,
+            Some(item),
+            "Book",
+            "_imported/2026-11-20",
+        )
+        .await;
+        assert!(matches!(result, Cleanup::Unconfirmed { .. }), "{result:?}");
+        assert!(!dir.path().join("drop/Book/01-lost-reply.mp3").exists());
+        assert!(dir.path().join("drop/Book/02.mp3").exists());
+    }
+
+    #[tokio::test]
+    async fn readers_compare_equal_only_with_the_same_bytes() {
+        let reader = |bytes: &'static [u8]| -> Pin<Box<dyn AsyncRead + Send>> {
+            Box::pin(std::io::Cursor::new(bytes))
+        };
+        assert!(same_bytes(reader(b"abc"), reader(b"abc")).await.unwrap());
+        assert!(same_bytes(reader(b""), reader(b"")).await.unwrap());
+        assert!(!same_bytes(reader(b"abc"), reader(b"abd")).await.unwrap());
+        assert!(!same_bytes(reader(b"abc"), reader(b"abcd")).await.unwrap());
+        assert!(!same_bytes(reader(b"abcd"), reader(b"abc")).await.unwrap());
+    }
+
     /// A versioned delete can commit before every response is lost. A fresh
     /// poll must suppress either unchanged remainder, including after restart.
     #[tokio::test]
@@ -1628,7 +2038,7 @@ mod tests {
                     .unwrap()
                     .remove("Book")
                     .unwrap();
-                assert_eq!(record.tracked.state, TrackedState::Failed);
+                assert_eq!(record.tracked.state, TrackedState::Cleanup);
                 assert!(record.alternate_signature.is_some());
                 assert!(record.error.unwrap().contains("no delete response"));
 
@@ -1734,6 +2144,7 @@ mod tests {
                 signature,
                 &outcome,
                 "2026-11-20",
+                0,
             )
             .await
             .unwrap();
@@ -2298,12 +2709,88 @@ mod tests {
             b"theirs"
         );
         let record = load_intake_items(&store, &id).await.unwrap()["Book"].clone();
-        assert_eq!(record.tracked.state, TrackedState::Failed);
+        assert_eq!(record.tracked.state, TrackedState::Cleanup);
         assert!(record.error.unwrap().contains("Book/02.mp3"));
+        let plan = record.cleanup.unwrap();
+        assert_eq!(plan.attempts, 1);
         // The track left behind is not handed off on its own.
         let later = run_pass(drop, &|| 900_000, Some(&recorder)).await.unwrap();
         assert!(later.queued.is_empty());
         assert_eq!(recorder.0.lock().unwrap().len(), 1);
+
+        // Before its backoff ends nothing is tried; once it ends, and the
+        // way is clear, the rest is moved and the record dropped.
+        std::fs::remove_file(dir.path().join("_imported/2026-11-20/Book/02.mp3")).unwrap();
+        assert_eq!(
+            finish_ended(drop, plan.next_attempt_ms - 1).await.unwrap(),
+            0
+        );
+        assert!(dir.path().join("Book/02.mp3").is_file());
+        assert_eq!(finish_ended(drop, plan.next_attempt_ms).await.unwrap(), 1);
+        assert_eq!(
+            std::fs::read(dir.path().join("_imported/2026-11-20/Book/02.mp3")).unwrap(),
+            b"two"
+        );
+        assert!(!dir.path().join("Book").exists() || !dir.path().join("Book/02.mp3").exists());
+        assert!(load_intake_items(&store, &id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cleanup_that_stopped_before_its_result_was_stored_is_resumed() {
+        let (store, id) = store_and_folder().await;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Book/01.mp3", b"one");
+        write(dir.path(), "Book/02.mp3", b"two");
+        let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
+        let settings = IntakeSettings::for_patron(5);
+        let drop = folder(&store, &id, &backend, &settings);
+        let recorder = Recorder::default();
+        run_pass(drop, &|| 0, Some(&recorder)).await.unwrap();
+        run_pass(drop, &|| 60_000, Some(&recorder)).await.unwrap();
+        let batch = recorder.batch_of("Book");
+        // The plan was stored, then the runner stopped after moving track 01.
+        let plan = CleanupPlan::new(
+            CleanupOutcome::Added,
+            CleanupAction::Move {
+                target: "_imported/2026-11-20".into(),
+            },
+        );
+        assert!(finish_intake_item(
+            &store,
+            &id,
+            "Book",
+            &batch,
+            &IntakeFinish::BeginCleanup(plan)
+        )
+        .await
+        .unwrap());
+        // As the runner does, it recorded what is left before and after
+        // track 01, then stopped once that move was done.
+        let mut listing = ListingCache::NotYet;
+        let listed = listing.get(drop).await.unwrap();
+        let members = &listed.item("Book").unwrap().members;
+        let progress = IntakeFinish::CleanupProgress {
+            remaining: signature_of(members, None),
+            next: signature_of(members.get(1..).unwrap(), None),
+        };
+        assert!(finish_intake_item(&store, &id, "Book", &batch, &progress)
+            .await
+            .unwrap());
+        write(dir.path(), "_imported/2026-11-20/Book/01.mp3", b"one");
+        std::fs::remove_file(dir.path().join("Book/01.mp3")).unwrap();
+        // Track 02 alone does not settle as a new item…
+        for now in [900_000, 1_000_000] {
+            let later = run_pass(drop, &|| now, Some(&recorder)).await.unwrap();
+            assert!(later.queued.is_empty());
+        }
+        assert_eq!(recorder.0.lock().unwrap().len(), 1);
+        // …and the next finishing pass moves it after the rest.
+        assert_eq!(finish_ended(drop, 1_100_000).await.unwrap(), 1);
+        assert_eq!(
+            std::fs::read(dir.path().join("_imported/2026-11-20/Book/02.mp3")).unwrap(),
+            b"two"
+        );
+        assert!(load_intake_items(&store, &id).await.unwrap().is_empty());
     }
 
     #[tokio::test]

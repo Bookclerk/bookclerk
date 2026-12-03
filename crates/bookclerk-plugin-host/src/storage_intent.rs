@@ -211,9 +211,14 @@ pub(crate) fn object_info(o: bookclerk_plugin_sdk::ObjectInfo) -> ObjectInfo {
     }
 }
 
-/// Converts a guest change-feed page into a storage page.
-pub(crate) fn change_feed_page(page: ChangesPage) -> ChangeFeedPage {
-    ChangeFeedPage {
+/// Converts a guest change-feed page into a storage page; `None` when the
+/// guest says it has no feed or its feed is off (`feedOff`), so the host
+/// lists on schedule instead of treating the page as a gap.
+pub(crate) fn change_feed_page(page: ChangesPage) -> Option<ChangeFeedPage> {
+    if page.feed_off {
+        return None;
+    }
+    Some(ChangeFeedPage {
         changes: page
             .changes
             .into_iter()
@@ -227,7 +232,7 @@ pub(crate) fn change_feed_page(page: ChangesPage) -> ChangeFeedPage {
         more: page.more,
         complete: page.complete,
         live_watch: page.live_watch,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -377,6 +382,7 @@ mod tests {
                 more: false,
                 complete: true,
                 live_watch: false,
+                feed_off: false,
             })
         }
     }
@@ -474,12 +480,27 @@ mod tests {
         else {
             panic!("changes reply");
         };
-        let feed = change_feed_page(feed);
+        let feed = change_feed_page(feed).expect("a feed page");
         assert_eq!(feed.cursor, "c2");
         assert!(feed.complete && !feed.more);
         let info = feed.changes[0].info.as_ref().expect("info");
         assert_eq!(info.etag.as_deref(), Some("e"));
         assert_eq!(info.size, 4);
+    }
+
+    #[test]
+    fn a_page_from_a_feed_that_is_off_reads_as_no_feed() {
+        let off = ChangesPage {
+            cursor: "none".into(),
+            feed_off: true,
+            ..ChangesPage::default()
+        };
+        assert!(change_feed_page(off).is_none());
+        let gap = ChangesPage {
+            cursor: "c1".into(),
+            ..ChangesPage::default()
+        };
+        assert!(change_feed_page(gap).is_some_and(|page| !page.complete));
     }
 
     #[test]
