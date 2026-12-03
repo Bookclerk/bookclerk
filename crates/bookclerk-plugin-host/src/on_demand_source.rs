@@ -21,8 +21,8 @@ use bookclerk_library::SourceScope;
 use bookclerk_source::{
     CatalogHit, CatalogSearchOpts, ContentSource, ExpandSeed, FetchOptions,
     ImportCredentialsOptions, LoginOptions, OAuthProgress, PortalAuthMode, PricedAnswer,
-    PurchaseHintOpts, ScanOptions, ScanSummary, SourceAccount, SourceBrand, SourceConfigOption,
-    SourceError, SourceFetch, SourcePurchaseHint,
+    PurchaseHintOpts, ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse,
+    SourceAccount, SourceBrand, SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint,
 };
 
 use crate::activation::{Activation, Busy, Guest, GuestStarter, OnDemandStatus, WakeError};
@@ -260,6 +260,17 @@ impl ContentSource for OnDemandSource {
         guest
             .login_with_oauth_progress(scope, opts, on_progress)
             .await
+    }
+
+    async fn sign_in_request(
+        &self,
+        session_id: &str,
+        request: SignInHttpRequest,
+    ) -> bookclerk_source::Result<SignInHttpResponse> {
+        // The login that started this sign-in holds the guest awake, so this
+        // reaches the process that keeps the session.
+        let (guest, _busy) = self.awake().await?;
+        guest.sign_in_request(session_id, request).await
     }
 
     async fn import_credentials(

@@ -72,12 +72,10 @@ fuzz_target!(|data: &[u8]| {
                 check_limit_parsers(&err);
             }
         }
-        trailing if trailing == total => {
-            match decode_unit_handle_reply_bytes(bytes) {
-                Ok(handle) => assert!(!handle.id.is_empty(), "a decoded handle has an id"),
-                Err(err) => check_limit_parsers(&err),
-            }
-        }
+        trailing if trailing == total => match decode_unit_handle_reply_bytes(bytes) {
+            Ok(handle) => assert!(!handle.id.is_empty(), "a decoded handle has an id"),
+            Err(err) => check_limit_parsers(&err),
+        },
         trailing if trailing > total => {
             if let Err(err) = decode_staged_commit_reply_bytes(bytes) {
                 check_limit_parsers(&err);

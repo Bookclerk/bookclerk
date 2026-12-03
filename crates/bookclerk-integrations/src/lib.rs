@@ -29,7 +29,8 @@ pub use factory::{from_config, register_builtins};
 pub use listening::upsert_listening_snapshots;
 pub use portal::{
     mint_for_external_user, portal_identity_from_headers, portal_spa_router, portal_spa_routes,
-    redeem_lose_next_responses, ImageSrc, PortalState,
+    redeem_lose_next_responses, ImageSrc, PortalState, RawSignInTarget, SignInRoutes,
+    SIGN_IN_MOUNT,
 };
 pub use registry::{IntegrationRegistry, MAX_REGISTERED_INTEGRATIONS};
 pub use tickets::{

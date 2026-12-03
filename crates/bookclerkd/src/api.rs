@@ -1975,6 +1975,7 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             let covers = Arc::clone(&state.covers);
             Arc::new(move |url: &str| covers.thumb_src(url))
         },
+        sign_ins: bookclerk_integrations::SignInRoutes::default(),
     };
 
     // The document is built from the same route groups the router serves.
@@ -2105,6 +2106,8 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     #[cfg(test)]
     let app = app.layer(middleware::from_fn(crate::openapi_contract::check));
     app.layer(NormalizePathLayer::trim_trailing_slash())
+        // Outside the trim: a sign-in page sees the path the browser sent.
+        .layer(middleware::from_fn(keep_sign_in_target))
         .layer(middleware::from_fn(log_request_outcome))
         .layer(middleware::from_fn(trace_response_header))
         .layer(
@@ -2419,6 +2422,30 @@ async fn spa_document_csp(req: Request, next: Next) -> Response {
     res
 }
 
+/// Keeps the request target of a browser sign-in page as the browser sent
+/// it ([`bookclerk_integrations::RawSignInTarget`]), before
+/// [`NormalizePathLayer`] trims a trailing slash the store's pages rely on.
+async fn keep_sign_in_target(mut req: Request, next: Next) -> Response {
+    if req
+        .uri()
+        .path()
+        .starts_with(bookclerk_integrations::SIGN_IN_MOUNT)
+    {
+        let target = req
+            .uri()
+            .path_and_query()
+            .map_or_else(|| req.uri().path().to_string(), ToString::to_string);
+        req.extensions_mut()
+            .insert(bookclerk_integrations::RawSignInTarget(target));
+    }
+    next.run(req).await
+}
+
+/// How long one browser sign-in page may take: the store's own page is
+/// fetched through the plugin, and a slow store page should load rather than
+/// be cut off.
+const SIGN_IN_PAGE_BUDGET: Duration = Duration::from_secs(30);
+
 /// The `text/plain` body of the 504 [`api_timeout_middleware`] returns.
 pub(crate) const API_TIMEOUT_MESSAGE: &str = "request timed out";
 
@@ -2513,6 +2540,9 @@ fn api_timeout_for_path(path: &str) -> Duration {
         // delivered message (`deliverabilityCheckDeadlineMs`).
         check if crate::notifications_api::is_deliverability_path(check) => {
             crate::notifications_api::DELIVERABILITY_ROUTE_BUDGET
+        }
+        sign_in if sign_in.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) => {
+            SIGN_IN_PAGE_BUDGET
         }
         _ => Duration::from_secs(8),
     }

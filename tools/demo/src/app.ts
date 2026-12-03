@@ -9,11 +9,13 @@ import { CACHE_CONTROL } from "./cache-control.ts";
 import { classify } from "./routes.ts";
 import {
   admit,
+  claimSignInPage,
   countSignin,
   finish,
   limitsFrom,
   overdue,
   prune,
+  signInPageSession,
   startupEstimate,
   utcDay,
 } from "./limits.ts";
@@ -459,14 +461,67 @@ export function withNoTransform(value: string | null): string {
   return /(^|,)\s*no-transform\s*(,|$)/i.test(v) ? v : `${v}, no-transform`;
 }
 
+/** Where bookclerkd serves a store's browser sign-in pages. */
+const SIGN_IN_PAGES = "/api/portal/sign-in/";
+
+/** A sign-in page's path: bookclerkd's 32-hex-digit token, then anything. */
+const SIGN_IN_PAGE_PATH = /^\/api\/portal\/sign-in\/([0-9a-f]{32})(?:\/|$)/;
+
+/**
+ * Hex SHA-256 of a sign-in page's token, the key it is routed by.
+ *
+ * @param token - The token from the path.
+ * @returns 64 lowercase hex digits.
+ */
+async function signInTokenHash(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * The session a request is routed to. A store's sign-in page runs in a
+ * sandbox with no origin, so the browser sends its requests without the
+ * demo's cookies (they are `SameSite=Lax`); the first request, a top-level
+ * navigation from the visitor's tab, carries the cookie and records which
+ * session opened the page, and later ones without a cookie are routed by
+ * the page's token. bookclerkd admits sign-in pages by that token alone.
+ *
+ * @param env - Worker env.
+ * @param path - The request's path.
+ * @param id - The session from the cookie, if any.
+ * @param now - Current Unix seconds.
+ * @returns The session id, or null when there is none.
+ */
+async function routedSession(
+  env: ConfiguredEnv,
+  path: string,
+  id: string | null,
+  now: number,
+): Promise<string | null> {
+  const token = SIGN_IN_PAGE_PATH.exec(path)?.[1];
+  if (token === undefined) return id;
+  const tokenHash = await signInTokenHash(token);
+  if (id) {
+    await claimSignInPage(env.DB, { tokenHash, id, now });
+    return id;
+  }
+  return signInPageSession(env.DB, tokenHash, now);
+}
+
 /**
  * Turns the container's answer into the visitor's response: rewritten
  * cookies, security headers, and the banner on HTML documents.
  *
+ * A store's sign-in page keeps the sandbox bookclerkd put on it and gets no
+ * banner; it loads the store's own scripts and images, so it is not held
+ * to `Cross-Origin-Embedder-Policy`, and it sends no referrer (its path
+ * carries the sign-in's token).
+ *
  * @param upstream - The container's response.
+ * @param signInPage - Whether the request was for a sign-in page.
  * @returns The response for the browser.
  */
-async function forwardResponse(upstream: Response): Promise<Response> {
+async function forwardResponse(upstream: Response, signInPage: boolean): Promise<Response> {
   if (upstream.webSocket) return upstream;
   const headers = new Headers(upstream.headers);
   headers.delete("Set-Cookie");
@@ -476,6 +531,11 @@ async function forwardResponse(upstream: Response): Promise<Response> {
   }
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) headers.set(k, v);
   const init = { status: upstream.status, statusText: upstream.statusText, headers };
+  if (signInPage) {
+    headers.delete("Cross-Origin-Embedder-Policy");
+    headers.set("Referrer-Policy", "no-referrer");
+    return new Response(upstream.body, init);
+  }
   const type = headers.get("Content-Type") ?? "";
   if (!type.startsWith("text/html") || !upstream.body) return new Response(upstream.body, init);
   // Keeps Cloudflare from adding the Web Analytics beacon to the visitor's
@@ -522,11 +582,19 @@ async function proxy(
   deps: Deps,
   id: string,
 ): Promise<Response> {
-  const { verdict } = classify(request.method, url.pathname);
+  const { verdict, template } = classify(request.method, url.pathname);
   if (verdict === "deny") {
     return json({ error: "This is not available in the Bookclerk demo." }, 403);
   }
-  if (request.method !== "GET" && request.method !== "HEAD" && !sameOrigin(request, url)) {
+  // A sign-in page posts its forms from a sandbox with no origin
+  // (`Origin: null`); its token admits it, not the visitor's session.
+  const signInPage = template?.startsWith(SIGN_IN_PAGES) ?? false;
+  if (
+    request.method !== "GET" &&
+    request.method !== "HEAD" &&
+    !signInPage &&
+    !sameOrigin(request, url)
+  ) {
     return json({ error: "Cross-origin request refused." }, 403);
   }
   if (verdict === "signin") {
@@ -561,7 +629,10 @@ async function proxy(
   // browser dropped) gets it back instead of bookclerkd's sign-in page,
   // which the demo refuses. The demo's cookie already lets that browser
   // read it from /_demo/enter, so this gives nobody more than they have.
-  const restored = hasPortalCookie(cookies) ? null : await sessionStub(env, id).portalSession();
+  // A sign-in page needs no portal session: bookclerkd admits it by its
+  // token and never passes cookies on to the store.
+  const restored =
+    signInPage || hasPortalCookie(cookies) ? null : await sessionStub(env, id).portalSession();
   if (restored)
     cookies = cookies
       ? `${cookies}; ${PORTAL_COOKIE}=${restored.value}`
@@ -575,7 +646,7 @@ async function proxy(
     if (timing !== null) answer.headers.set("Server-Timing", timing);
     return answer;
   }
-  const answer = await forwardResponse(upstream);
+  const answer = await forwardResponse(upstream, signInPage);
   // A cookie bookclerkd set on this answer (impersonation) wins.
   if (
     restored &&
@@ -696,7 +767,7 @@ export async function handle(
     return request.method === "POST" ? start(request, url, env, deps) : redirect("/");
   }
   const token = configured(env) ? readSessionToken(request.headers.get("Cookie")) : null;
-  const id = token && configured(env) ? await sessionId(env, token) : null;
+  let id = token && configured(env) ? await sessionId(env, token) : null;
 
   if (path === "/_demo/wait") {
     return id
@@ -728,6 +799,9 @@ export async function handle(
   }
 
   // An id implies a configured env; the second test only tells tsc so.
+  if (configured(env)) {
+    id = await routedSession(env, path, id, Math.floor(deps.now() / 1000));
+  }
   if (!id || !configured(env)) {
     if (path === "/" && request.method === "GET") {
       return htmlResponse(await launch(env, deps), 200);

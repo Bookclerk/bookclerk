@@ -104,7 +104,8 @@ struct ProxyState {
 
 /// A login proxy. Build with [`LoginServer::bind`] (guest TCP) or
 /// [`LoginServer::prepare`] + [`LoginServer::run_with_accept`] (host-forwarded
-/// streams / callback tunnel).
+/// streams), or [`LoginServer::prepare_at`] + [`LoginServer::into_handler`]
+/// (the host hands over one buffered request at a time).
 pub struct LoginServer {
     listener: Option<TcpListener>,
     local_port: u16,
@@ -117,7 +118,15 @@ impl LoginServer {
     pub fn prepare(defaults: LoginDefaults) -> Self {
         let mut token = [0u8; 16];
         OsRng.fill_bytes(&mut token);
-        let proxy_prefix = format!("/{}", hex::encode(token));
+        Self::prepare_at(defaults, &format!("/{}", hex::encode(token)))
+    }
+
+    /// Prepare proxy state served under `proxy_prefix`, a path the caller
+    /// chose (for example a host route such as `/api/portal/sign-in/<token>`).
+    /// It must start with `/`, carry an unguessable token, and have no
+    /// trailing slash; every page, form and redirect stays under it.
+    pub fn prepare_at(defaults: LoginDefaults, proxy_prefix: &str) -> Self {
+        let proxy_prefix = proxy_prefix.trim_end_matches('/').to_owned();
         let (code_tx, code_rx) = mpsc::channel(1);
         let state = Arc::new(ProxyState {
             proxy_prefix,
@@ -153,6 +162,19 @@ impl LoginServer {
         format!("{}/", self.state.proxy_prefix)
     }
 
+    /// Splits the server into a per-request handler and a waiter, for a host
+    /// that hands each browser request over itself (a Workers-style `fetch`
+    /// handler) instead of giving the server a socket or stream.
+    pub fn into_handler(self) -> (LoginHandler, LoginWaiter) {
+        let LoginServer { state, code_rx, .. } = self;
+        (
+            LoginHandler {
+                state: Arc::clone(&state),
+            },
+            LoginWaiter { state, code_rx },
+        )
+    }
+
     /// Serves until login completes or `timeout`, accepting from `accept`.
     ///
     /// `accept` should yield the next duplex stream (TCP or tunnel). It is
@@ -167,9 +189,7 @@ impl LoginServer {
         Fut: std::future::Future<Output = std::io::Result<S>> + Send,
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let LoginServer {
-            state, mut code_rx, ..
-        } = self;
+        let LoginServer { state, code_rx, .. } = self;
 
         let accept_state = Arc::clone(&state);
         let accept_loop = tokio::spawn(async move {
@@ -192,35 +212,9 @@ impl LoginServer {
             }
         });
 
-        let captured = tokio::select! {
-            captured = code_rx.recv() => {
-                tokio::time::sleep(FLUSH_GRACE).await;
-                captured.ok_or(LoginError::Cancelled)
-            }
-            _ = tokio::time::sleep(timeout) => Err(LoginError::LoginFailed(
-                "no sign-in completed within the time limit".to_owned(),
-            )),
-        };
+        let login = LoginWaiter { state, code_rx }.wait(timeout).await;
         accept_loop.abort();
-
-        let code = captured?;
-        let session = state
-            .session
-            .lock()
-            .await
-            .take()
-            .ok_or_else(|| LoginError::LoginFailed("internal: no active session".to_owned()))?;
-        Ok(ServerLogin {
-            code,
-            locale: session.locale,
-            device: session.device,
-            pkce: session.pkce,
-            with_username: session.with_username,
-            name: session.name,
-            marketplaces: session.marketplaces,
-            default_marketplaces: session.default_marketplaces,
-            plain: session.plain,
-        })
+        login
     }
 
     /// Serves the bound TCP listener until login completes or `timeout`.
@@ -253,6 +247,121 @@ impl LoginServer {
                 }
             })
             .await
+    }
+}
+
+/// Answers browser requests one at a time for a host that serves the sign-in
+/// itself ([`LoginServer::into_handler`]). Cheap to clone.
+#[derive(Clone)]
+pub struct LoginHandler {
+    state: Arc<ProxyState>,
+}
+
+impl LoginHandler {
+    /// The path to open in the browser — the config page.
+    pub fn landing_path(&self) -> String {
+        format!("{}/", self.state.proxy_prefix)
+    }
+
+    /// Answers one buffered browser request. `target` is the path and query
+    /// in origin form; `headers` are name/value pairs. Upstream failures
+    /// become a `502` page, as on a socket.
+    ///
+    /// # Errors
+    ///
+    /// [`LoginError::LoginFailed`] when the method, target or a header is not
+    /// valid HTTP.
+    pub async fn answer<'h>(
+        &self,
+        method: &str,
+        target: &str,
+        headers: impl IntoIterator<Item = (&'h str, &'h str)>,
+        body: Vec<u8>,
+    ) -> Result<BufferedResponse, LoginError> {
+        let mut builder = Request::builder().method(method).uri(target);
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let request = builder
+            .body(())
+            .map_err(|error| LoginError::LoginFailed(format!("sign-in request: {error}")))?;
+        let (parts, ()) = request.into_parts();
+        let response = route(parts, Bytes::from(body), &self.state)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(%error, "login proxy error");
+                html_response(StatusCode::BAD_GATEWAY, BAD_GATEWAY_PAGE)
+            });
+        let (parts, body) = response.into_parts();
+        // `Full` holds one chunk and never fails.
+        let body = body
+            .collect()
+            .await
+            .map(|collected| collected.to_bytes().to_vec())
+            .unwrap_or_default();
+        let headers = parts
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+            })
+            .collect();
+        Ok(BufferedResponse {
+            status: parts.status.as_u16(),
+            headers,
+            body,
+        })
+    }
+}
+
+/// One answer of [`LoginHandler::answer`], fully buffered.
+pub struct BufferedResponse {
+    /// HTTP status code.
+    pub status: u16,
+    /// Header name/value pairs, names lowercase.
+    pub headers: Vec<(String, String)>,
+    /// Response body.
+    pub body: Vec<u8>,
+}
+
+/// Waits for the sign-in a [`LoginHandler`] serves to capture its code.
+pub struct LoginWaiter {
+    state: Arc<ProxyState>,
+    code_rx: mpsc::Receiver<String>,
+}
+
+impl LoginWaiter {
+    /// Waits until the browser sign-in yields the authorization code, or
+    /// `timeout`, and returns the login choice with it.
+    pub async fn wait(mut self, timeout: Duration) -> Result<ServerLogin, LoginError> {
+        let captured = tokio::select! {
+            captured = self.code_rx.recv() => {
+                tokio::time::sleep(FLUSH_GRACE).await;
+                captured.ok_or(LoginError::Cancelled)
+            }
+            _ = tokio::time::sleep(timeout) => Err(LoginError::LoginFailed(
+                "no sign-in completed within the time limit".to_owned(),
+            )),
+        };
+        let code = captured?;
+        let session = self
+            .state
+            .session
+            .lock()
+            .await
+            .take()
+            .ok_or_else(|| LoginError::LoginFailed("internal: no active session".to_owned()))?;
+        Ok(ServerLogin {
+            code,
+            locale: session.locale,
+            device: session.device,
+            pkce: session.pkce,
+            with_username: session.with_username,
+            name: session.name,
+            marketplaces: session.marketplaces,
+            default_marketplaces: session.default_marketplaces,
+            plain: session.plain,
+        })
     }
 }
 
@@ -302,18 +411,24 @@ async fn handle(
     req: Request<Incoming>,
     state: Arc<ProxyState>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    Ok(route(req, &state).await.unwrap_or_else(|error| {
+    let (parts, body) = req.into_parts();
+    let routed = match body.collect().await {
+        Ok(body) => route(parts, body.to_bytes(), &state).await,
+        Err(error) => Err(LoginError::LoginFailed(format!(
+            "reading the browser request: {error}"
+        ))),
+    };
+    Ok(routed.unwrap_or_else(|error| {
         tracing::debug!(%error, "login proxy error");
         html_response(StatusCode::BAD_GATEWAY, BAD_GATEWAY_PAGE)
     }))
 }
 
 async fn route(
-    req: Request<Incoming>,
+    parts: hyper::http::request::Parts,
+    body: Bytes,
     state: &ProxyState,
 ) -> Result<Response<Full<Bytes>>, LoginError> {
-    let (parts, body) = req.into_parts();
-
     // Only serve under the unguessable session prefix.
     let Some(rest) = parts.uri.path().strip_prefix(&state.proxy_prefix) else {
         return Ok(html_response(StatusCode::NOT_FOUND, NOT_FOUND_PAGE));
@@ -349,15 +464,9 @@ async fn route(
 /// Handles the config-form submit: build the device/PKCE/authorize URL for the
 /// chosen marketplace, store the session, and redirect into the proxied login.
 async fn start_session(
-    body: Incoming,
+    bytes: Bytes,
     state: &ProxyState,
 ) -> Result<Response<Full<Bytes>>, LoginError> {
-    let bytes = body
-        .collect()
-        .await
-        .map_err(|error| LoginError::LoginFailed(format!("reading the form: {error}")))?
-        .to_bytes();
-
     let mut marketplace = state.defaults.country_code.clone().unwrap_or_default();
     let mut device = state.defaults.device;
     let mut name = state.defaults.name.clone();
@@ -464,7 +573,7 @@ async fn start_session(
 /// Proxies one browser request to Amazon, capturing the code or rewriting HTML.
 async fn proxy(
     parts: hyper::http::request::Parts,
-    body: Incoming,
+    body: Bytes,
     state: &ProxyState,
     upstream: &crate::HttpClient,
     amazon_base: &str,
@@ -489,11 +598,6 @@ async fn proxy(
     }
 
     let headers = forward_headers(&parts.headers);
-    let body = body
-        .collect()
-        .await
-        .map_err(|error| LoginError::LoginFailed(format!("reading the browser request: {error}")))?
-        .to_bytes();
 
     let method = bookclerk_plugin_sdk::http::Method::from_bytes(parts.method.as_str().as_bytes())
         .unwrap_or(bookclerk_plugin_sdk::http::Method::GET);
