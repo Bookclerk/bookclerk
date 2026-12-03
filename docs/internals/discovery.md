@@ -1174,6 +1174,14 @@ The rows are kept current work by work:
   the listing was resolved. The listing's work is followed under its own
   id, a podcast episode's too, and only when its row says somebody holds
   it. A title that still matches its checksum moves no counter.
+- A refresh that fails after such a write (or a metadata fill) committed
+  is done again. The write marks the held work in its own batch
+  (`taste_row_marks`; a metadata fill marks it before its first write),
+  and a refresh of the work removes the mark in the batch that writes the
+  work's row, unless a later write marked it again after the refresh
+  started reading. Each heartbeat refreshes the works marked more than a
+  minute ago, up to 200 at a time, so the row catches up without another
+  write to the work.
 - A refresh derives the title again and writes it with its stamp, unless
   a later refresh already wrote the row. The batch that writes it
   compares the checksum with the row's as that batch finds it: the same

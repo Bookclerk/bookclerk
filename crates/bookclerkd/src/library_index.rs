@@ -382,6 +382,29 @@ pub(crate) async fn enqueue_rebuild(state: &AppState) -> anyhow::Result<AdmitJob
     .await
 }
 
+/// How old a taste row mark is before the heartbeat refreshes its work:
+/// the marking write's own refresh removes it within moments, so a mark
+/// this old was left by a refresh that failed.
+const TASTE_MARK_GRACE: chrono::Duration = chrono::Duration::minutes(1);
+
+/// Refreshes the taste rows of works whose refresh failed after the write
+/// that changed them committed (the marks `taste_row_marks` holds). The
+/// heartbeat calls it once its beat is recorded; a failure is logged and
+/// the marks stay for the next beat.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+pub(crate) async fn refresh_marked_taste_rows(state: &AppState) {
+    let library = state.library_snapshot().await;
+    if let Err(err) = library
+        .refresh_marked_taste_rows(Utc::now() - TASTE_MARK_GRACE)
+        .await
+    {
+        warn!(error = %err, "could not refresh the marked taste rows");
+    }
+}
+
 /// Queues the rebuild when the library has no finished build of the
 /// current layout and none was admitted in the last [`REBUILD_BACKOFF`].
 /// The heartbeat calls it once its beat is recorded.

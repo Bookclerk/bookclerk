@@ -1435,7 +1435,7 @@ mod tests {
         .await
         .unwrap();
         let subject = DiscoverSubject::Operator;
-        store_candidate(&library, &subject, "retired", "gone").await;
+        store_candidate(&library, &subject, "retired", "retired", "gone").await;
 
         let keys: std::collections::BTreeSet<String> = [STORE_KEY.to_string()].into();
         let deployed = deployed_instances_of(&library, &keys).await.unwrap();

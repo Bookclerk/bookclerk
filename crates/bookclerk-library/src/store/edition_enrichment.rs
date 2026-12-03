@@ -361,6 +361,19 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)?;
         if let Some(expression) = &expression {
+            // No library event announces a fill, so the work's taste row is
+            // refreshed after the writes below. The mark, written first,
+            // has the heartbeat refresh it when that refresh fails: a fill
+            // that closed every gap is not tried again.
+            let mark = super::taste_rows::taste_mark_of_work(
+                &expression.work_id,
+                &super::taste_rows::mark_time(),
+            );
+            self.execute_host_batch(batch::request(
+                &format!("enrich-mark-{}", uuid::Uuid::new_v4()),
+                mark.to_vec(),
+            ))
+            .await?;
             // What the work lacks is decided again on every write attempt,
             // so a value another writer stored meanwhile is kept.
             self.update_work_texts(&expression.work_id, |work| {
