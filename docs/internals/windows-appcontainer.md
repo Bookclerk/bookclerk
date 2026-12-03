@@ -99,10 +99,11 @@ Bookclerk’s unpackaged `CreateAppContainerProfile` guests, even an active
 There is no AppContainer capability SID for “talk to localhost.” Product code
 must **not** call CheckNetIsolation or ship a LoopbackExempt dependency.
 
-For Bookclerk: the host owns the browser TCP listener and proxies bytes to the
-guest over IPC (`callback_proxy` + `callback_ipc` on `login.start`). The Windows
-named pipe is ACLed to that guest’s Package SID (`GRGW`) with a Low mandatory
-label (`S:(ML;;NW;;;LW)`). See [plugins.md](../plugins/README.md) (Interactive listeners).
+For Bookclerk: a guest never listens. A browser sign-in is served by the host
+on the library's own origin, and each request reaches the guest as a
+`ContentSource.loginRequest` call over its existing RPC link, so no loopback
+connection into the AppContainer is needed. See
+[Browser sign-in](guest-jail.md#browser-sign-in-oauth-and-similar).
 
 ## Availability
 

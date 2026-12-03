@@ -1,5 +1,5 @@
 //! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request` and `provision_reply` fuzz corpora in PR CI
+//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer` and `provision_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -2900,6 +2900,119 @@ fn origin_request_seeds_are_current() {
         ("origin_http.bin", tagged(3, b"http://lib.example.net")),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/origin_request");
+    std::fs::create_dir_all(&dir).expect("corpus dir");
+    for (name, seed) in seeds {
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+#[path = "../../../fuzz/oracles/sign_in_answer.rs"]
+mod sign_in_answer_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/sign_in_answer.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_sign_in_answer_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("sign_in_answer") {
+        sign_in_answer_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no sign_in_answer seed");
+}
+
+/// Seeds for `sign_in_answer`: targets and URLs under the sign-in path and
+/// ones that try to leave it, guest answers that pass and ones that set a
+/// cookie, repeat a field or redirect away, and browser header lines with
+/// credentials and forwarding fields. Byte 0 is `0` for a target, `1` for
+/// a URL, `2` for an answer's JSON and `3` for header lines. Refresh with
+/// `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O or encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn sign_in_answer_seeds_are_current() {
+    use bookclerk_plugin_abi::{OriginHeader, SignInResponse};
+    use sign_in_answer_oracle::PATH;
+
+    let tagged = |tag: u8, bytes: &[u8]| {
+        let mut seed = vec![tag];
+        seed.extend_from_slice(bytes);
+        seed
+    };
+    let text = |tag: u8, value: String| tagged(tag, value.as_bytes());
+    let answer = |status: u16, headers: &[(&str, &str)], body: &[u8]| {
+        let response = SignInResponse {
+            status,
+            headers: headers
+                .iter()
+                .map(|(name, value)| OriginHeader {
+                    name: (*name).into(),
+                    value: (*value).into(),
+                })
+                .collect(),
+            body: body.to_vec(),
+        };
+        tagged(2, &serde_json::to_vec(&response).expect("json"))
+    };
+    let seeds: Vec<(&str, Vec<u8>)> = vec![
+        ("target_page.bin", text(0, PATH.into())),
+        ("target_subpage.bin", text(0, format!("{PATH}/ap/signin?openid=1"))),
+        ("target_query_dots.bin", text(0, format!("{PATH}?next=/../x"))),
+        ("target_dot_dot.bin", text(0, format!("{PATH}/../../library/acquire"))),
+        ("target_encoded_dot.bin", text(0, format!("{PATH}/%2e%2e/x"))),
+        ("target_backslash.bin", text(0, format!("{PATH}/..\\..\\status"))),
+        ("target_sibling.bin", text(0, format!("{PATH}x/y"))),
+        ("target_other.bin", text(0, "/api/status".into())),
+        ("url_landing.bin", text(1, PATH.into())),
+        ("url_https.bin", text(1, "https://www.amazon.com/ap/signin?x=1".into())),
+        ("url_http.bin", text(1, "http://www.amazon.com/".into())),
+        ("url_userinfo.bin", text(1, "https://user@evil.example/".into())),
+        ("url_javascript.bin", text(1, "javascript:alert(1)".into())),
+        ("url_scheme_relative.bin", text(1, "//evil.example/".into())),
+        (
+            "answer_ok.bin",
+            answer(200, &[("Content-Type", "text/html"), ("X-Frame", "1")], b"<p>hi</p>"),
+        ),
+        (
+            "answer_redirect.bin",
+            answer(302, &[("Location", &format!("{PATH}/ap/mfa"))], b""),
+        ),
+        (
+            "answer_set_cookie.bin",
+            answer(200, &[("set-cookie", "session=x; Path=/")], b""),
+        ),
+        (
+            "answer_redirect_away.bin",
+            answer(302, &[("location", "/api/library/acquire")], b""),
+        ),
+        (
+            "answer_repeat.bin",
+            answer(200, &[("content-type", "a/b"), ("Content-Type", "c/d")], b""),
+        ),
+        ("answer_bad_status.bin", answer(101, &[], b"")),
+        (
+            "answer_crlf.bin",
+            answer(200, &[("content-type", "text/html\r\nset-cookie: x=1")], b""),
+        ),
+        (
+            "headers_mixed.bin",
+            tagged(
+                3,
+                b"Accept:text/html\nCookie:session=abc\nAuthorization:Bearer t\nHost:evil\nX-Forwarded-For:1.2.3.4\nOrigin:null\nContent-Type:application/x-www-form-urlencoded\nbad name:x\nUser-Agent:Firefox",
+            ),
+        ),
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/sign_in_answer");
     std::fs::create_dir_all(&dir).expect("corpus dir");
     for (name, seed) in seeds {
         let path = dir.join(name);

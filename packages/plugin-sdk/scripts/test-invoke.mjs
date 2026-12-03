@@ -235,6 +235,14 @@ class Storefront extends StorefrontEntrypoint {
     ]);
     if (params.accountId === "bad") throw new Error("store refused sign-out");
   }
+  async loginRequest(params) {
+    calls.storefront.push(["loginRequest", params.sessionId, params.method, params.target]);
+    return {
+      status: 302,
+      headers: [{ name: "location", value: `${params.target}next` }],
+      body: new TextEncoder().encode(""),
+    };
+  }
   async refreshCredentials(params) {
     calls.storefront.push(["refreshCredentials", params.accountId, params.refreshWithinMs]);
     return {
@@ -1071,6 +1079,32 @@ function decodeReply(reply, resultsCodec, caps) {
   assert.equal(offers.value.offers[0].offer.aacProfile, "xhe");
   assert.equal(offers.value.offers[0].offer.bitrateKbps, 137);
   assert.equal(offers.value.offers[1].found, false);
+}
+
+{
+  const answered = decodeReply(
+    await invoke("ContentSource", "loginRequest", W.ContentSourceLoginRequestParamsCodec, {
+      params: {
+        sessionId: "s1",
+        method: "GET",
+        target: "/api/portal/sign-in/t/",
+        headers: [{ name: "accept", value: "text/html" }],
+        body: new Uint8Array(0),
+      },
+    }),
+    W.ContentSourceLoginRequestResultsCodec,
+  );
+  assert.equal(answered.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), [
+    "loginRequest",
+    "s1",
+    "GET",
+    "/api/portal/sign-in/t/",
+  ]);
+  assert.equal(answered.value.status, 302);
+  assert.deepEqual(answered.value.headers, [
+    { name: "location", value: "/api/portal/sign-in/t/next" },
+  ]);
 }
 
 {

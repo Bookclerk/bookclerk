@@ -1223,7 +1223,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | Method | Notes |
 | --- | --- |
 | `login` | Password storefronts. Params include `pluginDataDir`, marketplace, label, email and password. Result: `{ account, credentials? }`. The host seals the credentials (`provider = plugin id`) and upserts the account row |
-| `loginStart` / `loginComplete` | OAuth storefronts (Audible). Start returns `{ sessionId, url }`; complete returns the login result |
+| `loginStart` / `loginRequest` / `loginComplete` | Browser sign-in (Audible). Start gets the host's `signIn` offer and returns `{ sessionId, url }`; the host forwards each browser request under the offered path to `loginRequest`; complete returns the login result (see [Browser sign-in](#browser-sign-in)) |
 | `scan` | Returns one page of one account's library (see [Paged scans](#paged-scans)). Params carry `pluginDataDir`, `accountId`, filters, that account's host-injected `credential` (`{ accountId, credentials, refreshKeptElsewhere }`, the credentials as opaque JSON bytes; **no** library database path), `cursor` and `syncToken`. The reply is a `ScanPage` of `books[]` records (see [Book records](#book-records)); the host stores them with `source` forced to the plugin id |
 | `searchCatalog` | `{ query, region, limit, page, sort, field }` → `CatalogHit[]` (see [Book records](#book-records)). A `limit` of `0` means the storefront's default page of 20 hits; an empty query returns `[]` |
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
@@ -1232,6 +1232,43 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
+
+#### Browser sign-in
+
+A storefront that signs in through the browser declares
+`bindings.oauth = true` and implements `loginStart`, `loginRequest` and
+`loginComplete`. It never binds a listener: the host serves the sign-in on
+the library's own origin, so it works wherever the person's browser
+reaches the library (a domain name, a local address, a branch, the hosted
+demo).
+
+1. The host calls `loginStart` with `LoginParams.signIn`: `path`, a prefix
+   such as `/api/portal/sign-in/<token>` (no trailing slash, the token 128
+   random bits), and `origin`, the library's public origin when the
+   operator pinned one (empty otherwise). An empty `path` means the host
+   cannot serve a browser sign-in (the CLI); fail with `unsupported`.
+2. The guest answers `{ sessionId, url }`. `url` is a path under `path`
+   to serve its own pages there (Audible proxies Amazon's sign-in this
+   way), or the provider's own `https://` page when the provider redirects
+   back to `origin` + `path` + something. The host refuses any other URL.
+3. The host forwards every browser request under `path` to
+   `loginRequest({ sessionId, method, target, headers, body })` and serves
+   the answer `{ status, headers, body }`, in the manner of a Workers
+   `fetch` handler. The request never carries the library's cookies,
+   `authorization`, `host` or forwarding fields, and is at most
+   `maxSignInRequestBodyBytes` (1 MiB). Of the answer the host keeps only
+   `content-type` and `location` (under `path`, or `https://`), at most
+   `maxSignInResponseBodyBytes` (8 MiB), and serves it in a sandbox with an
+   opaque origin, no referrer and no caching; it sets no cookies.
+4. The host calls `loginComplete({ sessionId })` at once; the guest
+   resolves it when the browser flow has given it what it needs (an
+   authorization code, say) and returns the account and credentials to
+   seal. The path stops answering a minute after the login's time limit.
+
+Calls run concurrently: `loginRequest` arrives while `loginComplete` is
+still waiting. The default in every SDK fails `loginRequest` with
+`unsupported`. `LoginParams.callbackBind`, `callbackIpc` and
+`callbackPublicBase` are unused and always empty.
 
 #### Price lookups
 

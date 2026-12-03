@@ -24,8 +24,9 @@ pub use bookclerk_storefront::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, CatalogSortDir,
     ChapterKind, ConfigOptionValue, ExpandSeed, ImportCredentialsOptions, LoginOptions,
     OAuthProgress, PlainAudioPart, PlainFetch, PriceLookup, PricedAnswer, PricedListing,
-    PurchaseHintOpts, Result, ScanOptions, ScanSummary, SourceAccount, SourceBrand,
-    SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords,
+    PurchaseHintOpts, Result, ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse,
+    SignInRoute, SourceAccount, SourceBrand, SourceConfigOption, SourceError, SourceFetch,
+    SourcePurchaseHint, StoreRecords,
 };
 pub use fetch::{FetchOptions, RESUME_MANIFEST};
 

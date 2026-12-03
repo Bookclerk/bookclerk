@@ -2273,29 +2273,26 @@ fn query_windows_job() -> serde_json::Value {
     }
 }
 
-/// OAuth callback tunnel plus the probe's Unix socket mock in the guest IPC directory.
+/// The probe's Unix socket mock in the guest IPC directory.
 ///
-/// `payload` is the host callback socket: a short unique file in the guest IPC
-/// directory, or a Windows pipe. The guest binds `{GUEST_IPC_DIR}/.s.PGSQL.5432`,
-/// accepts one client, and accepts one tunneled browser stream. `PGOK` is this
-/// mock, not the PostgreSQL adapter.
-async fn serve_ipc(callback: &str) -> serde_json::Value {
+/// The guest binds `{GUEST_IPC_DIR}/.s.PGSQL.5432` and accepts one client.
+/// `PGOK` is this mock, not the PostgreSQL adapter.
+async fn serve_ipc() -> serde_json::Value {
     #[cfg(unix)]
     {
-        serve_ipc_unix(callback).await
+        serve_ipc_unix().await
     }
     #[cfg(not(unix))]
     {
-        let _ = callback;
         serde_json::json!({ "ok": false, "error": "guest IPC sockets are Unix-only" })
     }
 }
 
-/// Bind the `.s.PGSQL.5432` mock socket and accept the host callback tunnel.
+/// Bind the `.s.PGSQL.5432` mock socket and answer one client.
 ///
 /// The four-byte `PGOK` reply is this probe, not a PostgreSQL adapter startup.
 #[cfg(unix)]
-async fn serve_ipc_unix(callback: &str) -> serde_json::Value {
+async fn serve_ipc_unix() -> serde_json::Value {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let Some(dir) = std::env::var_os(bookclerk_plugin_sdk::GUEST_IPC_DIR_ENV) else {
         return serde_json::json!({
@@ -2314,7 +2311,7 @@ async fn serve_ipc_unix(callback: &str) -> serde_json::Value {
             })
         }
     };
-    let postgres = tokio::spawn(async move {
+    let served = async move {
         let (mut sock, _) = listener
             .accept()
             .await
@@ -2328,70 +2325,14 @@ async fn serve_ipc_unix(callback: &str) -> serde_json::Value {
             .await
             .map_err(|err| format!("probe unix socket mock write: {err}"))?;
         Ok::<Vec<u8>, String>(buf[..n].to_vec())
-    });
-    let stream = match tokio::net::UnixStream::connect(callback).await {
-        Ok(stream) => stream,
-        Err(err) => {
-            postgres.abort();
-            return serde_json::json!({
-                "ok": false,
-                "error": format!("callback IPC connect {callback}: {err}"),
-            });
-        }
     };
-    let (reader, writer) = tokio::io::split(stream);
-    let mut tunnel = bookclerk_plugin_sdk::TunnelGuest::new(reader, writer);
-    let mut browser = match tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        tunnel.accept(),
-    )
-    .await
-    {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(err)) => {
-            postgres.abort();
-            return serde_json::json!({ "ok": false, "error": format!("callback accept: {err}") });
-        }
-        Err(_) => {
-            postgres.abort();
-            return serde_json::json!({ "ok": false, "error": "callback accept timed out" });
-        }
-    };
-    let mut oauth = [0u8; 64];
-    let n = match tokio::time::timeout(std::time::Duration::from_secs(20), browser.read(&mut oauth))
-        .await
-    {
-        Ok(Ok(n)) => n,
-        Ok(Err(err)) => {
-            postgres.abort();
-            return serde_json::json!({ "ok": false, "error": format!("callback read: {err}") });
-        }
-        Err(_) => {
-            postgres.abort();
-            return serde_json::json!({ "ok": false, "error": "callback read timed out" });
-        }
-    };
-    if let Err(err) = browser.write_all(&oauth[..n]).await {
-        postgres.abort();
-        return serde_json::json!({ "ok": false, "error": format!("callback echo: {err}") });
+    match served.await {
+        Ok(pg) => serde_json::json!({
+            "ok": true,
+            "postgres": String::from_utf8_lossy(&pg),
+        }),
+        Err(err) => serde_json::json!({ "ok": false, "error": err }),
     }
-    // Stay in the mux until the host has read the echo and half-closes. Returning
-    // here drops the tunnel while those bytes may still be queued.
-    let _ = browser.shutdown().await;
-    let mut tail = [0u8; 8];
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(20), browser.read(&mut tail)).await;
-    let pg = match postgres.await {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(err)) => return serde_json::json!({ "ok": false, "error": err }),
-        Err(err) => {
-            return serde_json::json!({ "ok": false, "error": format!("postgres task: {err}") })
-        }
-    };
-    serde_json::json!({
-        "ok": true,
-        "oauth": String::from_utf8_lossy(&oauth[..n]),
-        "postgres": String::from_utf8_lossy(&pg),
-    })
 }
 
 /// Spawn parked threads until `limit` or the kernel refuses another task.
@@ -2534,7 +2475,7 @@ impl PluginCli for Probe {
             "unlisted_handle" => unlisted_handle(arg(&params, "payload")),
             "spawn_ping" => spawn_ping(),
             "job_limits" => job_limits(),
-            "serve_ipc" => serve_ipc(arg(&params, "payload")).await,
+            "serve_ipc" => serve_ipc().await,
             "read_path" => {
                 let path = arg(&params, "payload");
                 match std::fs::read(path) {

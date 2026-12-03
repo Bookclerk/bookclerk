@@ -125,6 +125,7 @@ impl ContentSource for StubSource {
         on_progress(OAuthProgress::LoginUrl {
             url: LOGIN_URL.into(),
             qr: None,
+            session_id: None,
         });
         self.login(scope, opts).await
     }
@@ -214,6 +215,7 @@ async fn harness(sources: Vec<Arc<dyn ContentSource>>) -> (Router, LibraryStore,
         integrations: Arc::new(RwLock::new(IntegrationRegistry::new())),
         sources: Arc::new(RwLock::new(registry)),
         image_src: Arc::new(|url: &str| Some(format!("/signed/{url}"))),
+        sign_ins: crate::portal::SignInRoutes::default(),
     };
     let app = portal_spa_router(state);
     (app, library, format!("{SESSION_COOKIE}={session}"))

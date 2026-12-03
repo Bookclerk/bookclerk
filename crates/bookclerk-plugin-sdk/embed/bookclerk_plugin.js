@@ -3599,7 +3599,7 @@ var SourceAccountCodec = {
 };
 var LoginParamsCodec = {
   dataWords: 2,
-  pointerCount: 10,
+  pointerCount: 11,
   write(s, v, caps) {
     s.setText(0, v.pluginDataDir ?? "");
     s.setText(1, v.marketplace ?? "");
@@ -3633,6 +3633,9 @@ var LoginParamsCodec = {
     if (v.extra != null) {
       ExtensibleConfigCodec.write(s.initStruct(9, 1, 2), v.extra, caps);
     }
+    if (v.signIn != null) {
+      SignInOfferCodec.write(s.initStruct(10, 0, 2), v.signIn, caps);
+    }
   },
   read(s, caps) {
     const out = {
@@ -3641,7 +3644,8 @@ var LoginParamsCodec = {
       force: s.getBool(0),
       external: s.getBool(1),
       showQr: s.getBool(2),
-      extra: ExtensibleConfigCodec.read(s.getStruct(9, 1, 2), caps)
+      extra: ExtensibleConfigCodec.read(s.getStruct(9, 1, 2), caps),
+      signIn: SignInOfferCodec.read(s.getStruct(10, 0, 2), caps)
     };
     const labelValue = s.getText(2);
     if (!(labelValue === "")) {
@@ -3676,6 +3680,109 @@ var LoginParamsCodec = {
       out.timeoutSecs = timeoutSecsValue;
     }
     return out;
+  }
+};
+var SignInOfferCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.path ?? "");
+    if (v.origin !== void 0) {
+      s.setText(1, v.origin ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      path: s.getText(0)
+    };
+    const originValue = s.getText(1);
+    if (!(originValue === "")) {
+      out.origin = originValue;
+    }
+    return out;
+  }
+};
+var SignInRequestCodec = {
+  dataWords: 0,
+  pointerCount: 5,
+  write(s, v, caps) {
+    s.setText(0, v.sessionId ?? "");
+    s.setText(1, v.method ?? "");
+    s.setText(2, v.target ?? "");
+    {
+      const list = v.headers ?? [];
+      const items = s.initStructList(3, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        OriginHeaderCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setData(4, v.body ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    return {
+      sessionId: s.getText(0),
+      method: s.getText(1),
+      target: s.getText(2),
+      headers: s.getStructList(3, 0, 2).map((item) => OriginHeaderCodec.read(item, caps)),
+      body: s.getData(4)
+    };
+  }
+};
+var SignInResponseCodec = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setUint16(0, v.status ?? 0);
+    {
+      const list = v.headers ?? [];
+      const items = s.initStructList(0, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        OriginHeaderCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setData(1, v.body ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    return {
+      status: s.getUint16(0),
+      headers: s.getStructList(0, 0, 2).map((item) => OriginHeaderCodec.read(item, caps)),
+      body: s.getData(1)
+    };
+  }
+};
+var SignInResponseReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          SignInResponseCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("SignInResponseReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: SignInResponseCodec.read(s.getStruct(0, 1, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("SignInResponseReply", disc);
+    }
   }
 };
 var LoginResultCodec = {
@@ -7166,6 +7273,22 @@ var SocketClosedCodec = {
     return out;
   }
 };
+var OriginHeaderCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.name ?? "");
+    s.setText(1, v.value ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      name: s.getText(0),
+      value: s.getText(1)
+    };
+  }
+};
 var IngressStartedCodec = {
   dataWords: 0,
   pointerCount: 1,
@@ -9584,12 +9707,12 @@ var ContentSourceLoginParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      LoginParamsCodec.write(s.initStruct(0, 2, 10), v.params, caps);
+      LoginParamsCodec.write(s.initStruct(0, 2, 11), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: LoginParamsCodec.read(s.getStruct(0, 2, 10), caps)
+      params: LoginParamsCodec.read(s.getStruct(0, 2, 11), caps)
     };
   }
 };
@@ -9696,12 +9819,12 @@ var ContentSourceLoginStartParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      LoginParamsCodec.write(s.initStruct(0, 2, 10), v.params, caps);
+      LoginParamsCodec.write(s.initStruct(0, 2, 11), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: LoginParamsCodec.read(s.getStruct(0, 2, 10), caps)
+      params: LoginParamsCodec.read(s.getStruct(0, 2, 11), caps)
     };
   }
 };
@@ -10052,6 +10175,34 @@ var ContentSourceRefreshCredentialsResultsCodec = {
   read(s, caps) {
     return {
       result: RefreshCredentialsReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceLoginRequestParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      SignInRequestCodec.write(s.initStruct(0, 0, 5), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: SignInRequestCodec.read(s.getStruct(0, 0, 5), caps)
+    };
+  }
+};
+var ContentSourceLoginRequestResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      SignInResponseReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: SignInResponseReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -13391,6 +13542,7 @@ var METHODS = {
     listAccounts: withoutParams("storefront", "listAccounts", ContentSourceListAccountsParamsCodec, ContentSourceListAccountsResultsCodec, (value) => okValue({ accounts: asList(value) })),
     loginStart: withParams("storefront", "loginStart", ContentSourceLoginStartParamsCodec, ContentSourceLoginStartResultsCodec, okPass),
     loginComplete: withParams("storefront", "loginComplete", ContentSourceLoginCompleteParamsCodec, ContentSourceLoginCompleteResultsCodec, okPass),
+    loginRequest: withParams("storefront", "loginRequest", ContentSourceLoginRequestParamsCodec, ContentSourceLoginRequestResultsCodec, okPass),
     searchCatalog: withParams("storefront", "searchCatalog", ContentSourceSearchCatalogParamsCodec, ContentSourceSearchCatalogResultsCodec, okHits),
     expandCandidates: withParams("storefront", "expandCandidates", ContentSourceExpandCandidatesParamsCodec, ContentSourceExpandCandidatesResultsCodec, okHits),
     purchaseHint: withParams("storefront", "purchaseHint", ContentSourcePurchaseHintParamsCodec, ContentSourcePurchaseHintResultsCodec, (value) => okValue(hintResult(value))),
@@ -15741,6 +15893,7 @@ var STOREFRONT_METHODS = Object.freeze([
   "listAccounts",
   "loginStart",
   "loginComplete",
+  "loginRequest",
   "searchCatalog",
   "expandCandidates",
   "purchaseHint",
@@ -15846,6 +15999,21 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   loginComplete(_params) {
     return Promise.reject(unsupported("loginComplete"));
+  }
+  /**
+   * Answers one browser request of a sign-in started by
+   * {@link StorefrontEntrypoint.loginStart}, like a Workers `fetch` handler.
+   * The host serves `params.signIn.path` (from `loginStart`'s
+   * {@link LoginParams}) on the library's own origin and hands every request
+   * under it here; answer with the page, a redirect under that path or to
+   * the provider's `https://` page, or the "you can close this tab" page.
+   *
+   * @param _params - Session id plus the browser request.
+   * @returns The answer the host serves (it keeps only `content-type` and
+   *   `location` and adds its own sandbox headers).
+   */
+  loginRequest(_params) {
+    return Promise.reject(unsupported("loginRequest"));
   }
   /**
    * Free-text storefront catalog search.

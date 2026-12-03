@@ -376,14 +376,19 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/portal/me", "allow"],
   ["GET", "/api/portal/sources", "allow"],
   ["GET", "/api/portal/connections", "allow"],
-  // Browser (OAuth) sign-in is refused for now: the store's login page is
-  // served from a callback port inside the VM that the Worker does not
-  // bridge yet, so the link bookclerkd returns would point at the
-  // visitor's own machine. Password sign-in works. Tracked in #415.
-  ["POST", "/api/portal/audible/start", "deny"],
+  // Browser sign-in: bookclerkd serves the store's sign-in pages on its own
+  // origin under /api/portal/sign-in/{token}, so they reach the visitor
+  // through this Worker like any other page. Starting one counts as a
+  // sign-in attempt; the pages themselves are admitted by their token.
+  ["POST", "/api/portal/audible/start", "signin"],
   ["POST", "/api/portal/libro/login", "signin"],
   ["POST", "/api/portal/sources/{id}/login", "signin"],
-  ["POST", "/api/portal/sources/{id}/oauth/start", "deny"],
+  ["POST", "/api/portal/sources/{id}/oauth/start", "signin"],
+  ["GET", "/api/portal/sign-in/{token}", "allow"],
+  ["POST", "/api/portal/sign-in/{token}", "allow"],
+  // `{rest}` as the last segment matches the rest of the path.
+  ["GET", "/api/portal/sign-in/{token}/{rest}", "allow"],
+  ["POST", "/api/portal/sign-in/{token}/{rest}", "allow"],
   ["POST", "/api/portal/sources/{source}/connections/{account_id}/revoke", "allow"],
   // A connection's download pace only changes how fast automatic acquires
   // run, and the demo refuses acquire work anyway.
@@ -524,12 +529,20 @@ function templateSegments(template: string): Array<string | null> {
     .map((s) => (s.startsWith("{") && s.endsWith("}") ? null : s));
 }
 
-/** The operation table compiled for matching: method, segments, verdict, template. */
+/**
+ * The template parameter that, as the last segment, matches the rest of the
+ * path (one segment or more): bookclerkd's catch-all routes, which OpenAPI
+ * can only spell as one parameter.
+ */
+const TAIL_PARAMETER = "{rest}";
+
+/** The operation table compiled for matching: method, segments, verdict, template, tail. */
 const COMPILED = OPERATIONS.map(([method, template, verdict]) => ({
   method,
   segments: templateSegments(template),
   verdict,
   template,
+  tail: template.endsWith(`/${TAIL_PARAMETER}`),
 }));
 
 /**
@@ -588,9 +601,22 @@ export function classify(
     if (s === null) return deny;
     segments.push(s);
   }
+  const matches = (lit: string | null, i: number) =>
+    lit === null ? segments[i] !== "" : lit === segments[i];
   for (const op of COMPILED) {
-    if (op.method !== m || op.segments.length !== segments.length) continue;
-    if (op.segments.every((lit, i) => (lit === null ? segments[i] !== "" : lit === segments[i]))) {
+    if (op.method !== m) continue;
+    if (op.tail) {
+      // A store's page may end in a slash, so only the last segment may be
+      // empty; `<page>/` alone is the page itself, which the host serves
+      // after trimming the slash.
+      const fixed = op.segments.length - 1;
+      if (segments.length < op.segments.length) continue;
+      if (!op.segments.slice(0, fixed).every(matches)) continue;
+      if (segments.slice(fixed, -1).some((s) => s === "")) continue;
+      return { verdict: op.verdict, template: op.template };
+    }
+    if (op.segments.length !== segments.length) continue;
+    if (op.segments.every(matches)) {
       return { verdict: op.verdict, template: op.template };
     }
   }

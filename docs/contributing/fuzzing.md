@@ -73,6 +73,7 @@ boundary extends it.
 | `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send | `bookclerk-storage::cloudflare_api` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
 | `origin_request` | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports | `bookclerk-plugin-abi::origin` |
+| `sign_in_answer` | The browser sign-in the host serves on the library's own origin: request targets and headers it forwards to a storefront, and the storefront's answer and the URLs it sends the browser to | `bookclerk-plugin-abi::sign_in` |
 | `socket_broker` | What the socket broker does with a remote WebSocket server's frames and closes and a plugin's socket requests: heartbeat answers, deliveries, attachments, the per-instance limit and close reporting | `bookclerk-workerd::socket_table` |
 | `socket_route` | A workerd plugin's `env.SOCKETS` calls on the granted reverse channel: the `POST /sockets/<op>` JSON body for `connect`, `send`, `close`, `attachment` and `list` | `bookclerk-workerd::granted_sockets` |
 | `webhook_route` | A workerd plugin's `env.WEBHOOKS` calls on the granted reverse channel: the `POST /webhooks/<op>` JSON body for `url`, `pull` and `ack` | `bookclerk-workerd::granted_webhooks` |
@@ -764,6 +765,23 @@ only that. The others check:
   `-accept`). A refusal is accepted exactly when its status is 200 to 599,
   its headers pass the response rules and its body is at most 64 KiB. The
   shared oracle is `fuzz/oracles/origin_request.rs`, replayed from
+  `bookclerk-plugin-abi`.
+- **`sign_in_answer`**: byte 0 modulo 4 picks a browser request target
+  (0), a URL the storefront sends the browser to (1), the storefront's
+  `SignInResponse` as JSON (2) or browser header lines (3), all against a
+  fixed sign-in path. A target is accepted exactly when an independent
+  restatement holds (the path, then nothing, `/` or `?`; no `.`, `..`,
+  `%` or backslash before the query; at most 8 KiB), and a WHATWG URL
+  parser (the `url` crate) resolves every accepted target against the
+  library's origin to the sign-in path or below it. A URL is accepted
+  exactly when it is such a target or a restated `https://` URL, and every
+  accepted absolute URL the `url` crate parses is `https` with no user
+  name or password. A response is accepted exactly when the restated
+  status, size, count and syntax rules hold, and keeps its status, body
+  and exactly its `content-type` and `location` fields. Forwarded request
+  headers are an in-order subset of the browser's within the caps, and
+  never a credential, the authority, forwarding or connection field. The
+  shared oracle is `fuzz/oracles/sign_in_answer.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`socket_broker`**: the input is a script of operations on the broker's
   socket table (connect requests, handshake outcomes, frames and closes

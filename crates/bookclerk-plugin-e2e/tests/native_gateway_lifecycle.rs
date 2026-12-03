@@ -1167,7 +1167,8 @@ async fn windows_job_extras_deny_the_next_direct_ping() {
     }
 }
 
-/// Seatbelt guest IPC: `CallbackProxy` echoes `oauth-ok` on the real callback tunnel.
+/// Seatbelt guest IPC: a jailed guest binds a Unix socket in its IPC
+/// directory and the host connects to it.
 ///
 /// `PGOK` is the probe's `serve_ipc_unix` mock of a Unix socket named
 /// `.s.PGSQL.5432`. It is not the PostgreSQL adapter and does not claim that
@@ -1175,7 +1176,7 @@ async fn windows_job_extras_deny_the_next_direct_ping() {
 /// enforcement is not demanded.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn seatbelt_oauth_callback_and_postgres_mediator_use_guest_ipc() {
+async fn seatbelt_postgres_mediator_uses_guest_ipc() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let _env = workerd_bin_lock().await;
@@ -1205,7 +1206,7 @@ async fn seatbelt_oauth_callback_and_postgres_mediator_use_guest_ipc() {
             if seatbelt && !demanded {
                 eprintln!(
                     "native_gateway: Seatbelt could not be applied ({text}); \
-                     oauth callback and postgres mediator were not asserted"
+                     postgres mediator was not asserted"
                 );
                 return;
             }
@@ -1218,15 +1219,8 @@ async fn seatbelt_oauth_callback_and_postgres_mediator_use_guest_ipc() {
         .guest_ipc_dir()
         .unwrap_or_else(|| ng_harness::fail_deadline("jailed guest has no IPC directory"))
         .to_path_buf();
-    let proxy = bookclerk_plugin_host::CallbackProxy::start(None, &ipc, session.package_sid())
-        .await
-        .unwrap_or_else(|err| {
-            ng_harness::fail_deadline(&format!("oauth callback listener failed: {err}"))
-        });
-    let endpoint = proxy.ipc_endpoint.clone();
-    let tcp_addr = proxy.bind_addr();
     let pg_path = ipc.join(".s.PGSQL.5432");
-    let guest = async { probe(&session, "serve_ipc", 0, &endpoint).await };
+    let guest = async { probe(&session, "serve_ipc", 0, "").await };
     let host = async {
         let deadline = Instant::now() + std::time::Duration::from_secs(20);
         while !pg_path.exists() {
@@ -1246,24 +1240,9 @@ async fn seatbelt_oauth_callback_and_postgres_mediator_use_guest_ipc() {
         let mut ack = [0u8; 4];
         pg.read_exact(&mut ack).await.expect("PGOK");
         assert_eq!(&ack, b"PGOK", "probe unix socket mock did not return PGOK");
-        let mut tcp = tokio::net::TcpStream::connect(tcp_addr)
-            .await
-            .unwrap_or_else(|err| ng_harness::fail_deadline(&format!("oauth TCP: {err}")));
-        tcp.write_all(b"oauth-ok").await.expect("oauth write");
-        let mut echo = [0u8; 8];
-        tokio::time::timeout(
-            std::time::Duration::from_secs(20),
-            tcp.read_exact(&mut echo),
-        )
-        .await
-        .unwrap_or_else(|_| ng_harness::fail_deadline("oauth echo timed out"))
-        .unwrap_or_else(|err| ng_harness::fail_deadline(&format!("oauth echo: {err}")));
-        assert_eq!(&echo, b"oauth-ok");
-        let _ = tcp.shutdown().await;
     };
     let (outcome, ()) = tokio::join!(guest, host);
     assert_eq!(outcome["ok"], true, "{outcome}");
-    assert_eq!(outcome["oauth"], "oauth-ok", "{outcome}");
     assert_eq!(outcome["postgres"], "startup", "{outcome}");
     assert!(
         pg_path.starts_with(&ipc),
@@ -1272,8 +1251,7 @@ async fn seatbelt_oauth_callback_and_postgres_mediator_use_guest_ipc() {
         ipc.display()
     );
     step(
-        "seatbelt CallbackProxy echoed oauth-ok; PGOK is the probe serve_ipc_unix mock, not the PostgreSQL adapter",
+        "seatbelt guest IPC socket answered; PGOK is the probe serve_ipc_unix mock, not the PostgreSQL adapter",
     );
-    drop(proxy);
     drop(session);
 }
