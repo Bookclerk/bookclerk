@@ -40,6 +40,7 @@ use crate::diagnostics::{self, DiagnosticsHandle, DiagnosticsLayer, ProcessRole}
 use crate::journal::{OsLogFacility, OsLogLayer};
 use crate::redact::RedactingWriter;
 use crate::settings::DiagnosticsConfig;
+use crate::trace_context::{self, LineShape, WithTraceIds};
 
 /// `log` targets whose records reach no sink, by prefix: `tungstenite`
 /// (and so `tungstenite::protocol` and `tungstenite::handshake`) writes
@@ -238,56 +239,34 @@ pub fn init_tracing_with(opts: TracingOptions) -> LoggingHandle {
     let stderr_writer = SharedRedactingWriter::new(nb_stderr);
     let text_ansi = std::io::stderr().is_terminal();
 
+    // The span ids come first (the trace layer, then the layer that keeps
+    // them on each span), so every sink after them can read them.
+    let traced = tracing_subscriber::registry()
+        .with(trace_context::otel_layer())
+        .with(trace_context::TraceIdLayer)
+        .with(diag_layer);
     let result = match (opts.format, os_layer) {
-        (LogFormat::Text, Some(os)) => {
+        (LogFormat::Text, os) => {
             let fmt_layer = fmt::layer()
+                .event_format(WithTraceIds::new(text_format(text_ansi), LineShape::Text))
                 .with_ansi(text_ansi)
-                .with_target(false)
-                .with_writer(stderr_writer.clone())
-                .with_filter(filter.clone());
-            let os = os.with_filter(filter);
-            tracing_subscriber::registry()
-                .with(diag_layer)
-                .with(os)
-                .with(fmt_layer)
-                .try_init()
-        }
-        (LogFormat::Text, None) => {
-            let fmt_layer = fmt::layer()
-                .with_ansi(text_ansi)
-                .with_target(false)
                 .with_writer(stderr_writer)
-                .with_filter(filter);
-            tracing_subscriber::registry()
-                .with(diag_layer)
-                .with(fmt_layer)
-                .try_init()
-        }
-        (LogFormat::Json, Some(os)) => {
-            let fmt_layer = fmt::layer()
-                .json()
-                .with_ansi(false)
-                .with_current_span(true)
-                .with_writer(stderr_writer.clone())
                 .with_filter(filter.clone());
-            let os = os.with_filter(filter);
-            tracing_subscriber::registry()
-                .with(diag_layer)
-                .with(os)
-                .with(fmt_layer)
-                .try_init()
+            let os = os.map(|os| os.with_filter(filter));
+            traced.with(os).with(fmt_layer).try_init()
         }
-        (LogFormat::Json, None) => {
+        (LogFormat::Json, os) => {
             let fmt_layer = fmt::layer()
-                .json()
+                .fmt_fields(fmt::format::JsonFields::new())
+                .event_format(WithTraceIds::new(
+                    fmt::format().json().with_current_span(true),
+                    LineShape::Json,
+                ))
                 .with_ansi(false)
-                .with_current_span(true)
                 .with_writer(stderr_writer)
-                .with_filter(filter);
-            tracing_subscriber::registry()
-                .with(diag_layer)
-                .with(fmt_layer)
-                .try_init()
+                .with_filter(filter.clone());
+            let os = os.map(|os| os.with_filter(filter));
+            traced.with(os).with(fmt_layer).try_init()
         }
     };
     let _ = result;
@@ -314,6 +293,16 @@ pub fn init_tracing_with(opts: TracingOptions) -> LoggingHandle {
         os_facility,
         _stderr_guard: stderr_guard,
     }
+}
+
+/// The text sink's line format: tracing's full format without the target,
+/// with colors when stderr is a terminal. The choice is made here, on the
+/// format, because [`WithTraceIds`] formats into a plain buffer first.
+fn text_format(ansi: bool) -> fmt::format::Format {
+    // The ANSI switch on `Format` is the one that survives formatting into
+    // a buffer; the writer's own switch is lost there.
+    #[allow(deprecated)]
+    fmt::format().with_target(false).with_ansi(ansi)
 }
 
 /// The stderr and OS facility filter directives.
@@ -634,6 +623,66 @@ mod tests {
         let written = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         assert!(written.contains("database request"), "{written}");
         assert!(!written.contains("quiet detail"), "{written}");
+    }
+
+    /// A JSON line written inside a span leads with that span's trace and
+    /// span ids; a text line ends with them; a line outside spans has none.
+    #[test]
+    fn lines_inside_spans_carry_their_trace_ids() {
+        use crate::trace_context::{otel_layer, LineShape, TraceIdLayer, WithTraceIds};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let json = Lines::default();
+        let text = Lines::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(otel_layer())
+            .with(TraceIdLayer)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
+                    .event_format(WithTraceIds::new(
+                        tracing_subscriber::fmt::format()
+                            .json()
+                            .with_current_span(true),
+                        LineShape::Json,
+                    ))
+                    .with_writer(json.clone()),
+            )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .event_format(WithTraceIds::new(
+                        super::text_format(false),
+                        LineShape::Text,
+                    ))
+                    .with_writer(text.clone()),
+            );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "bookclerk::test", "outside");
+            let span = tracing::info_span!(target: "bookclerk::test", "job", job_id = 7);
+            let _entered = span.enter();
+            tracing::info!(target: "bookclerk::test", "inside");
+        });
+        let json = String::from_utf8(json.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<serde_json::Value> = json
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("each line is JSON"))
+            .collect();
+        assert!(lines[0].get("trace_id").is_none(), "{json}");
+        let trace = lines[1]["trace_id"].as_str().expect("trace id");
+        let span = lines[1]["span_id"].as_str().expect("span id");
+        assert_eq!((trace.len(), span.len()), (32, 16), "{json}");
+        assert!(
+            json.lines().nth(1).unwrap().starts_with("{\"trace_id\""),
+            "{json}"
+        );
+        assert_eq!(lines[1]["span"]["job_id"], 7, "{json}");
+        let text = String::from_utf8(text.0.lock().unwrap().clone()).unwrap();
+        let inside = text.lines().nth(1).expect("two lines");
+        assert!(
+            inside.ends_with(&format!(" trace_id={trace} span_id={span}")),
+            "{text}"
+        );
+        assert!(!text.lines().next().unwrap().contains("trace_id"), "{text}");
     }
 
     #[test]

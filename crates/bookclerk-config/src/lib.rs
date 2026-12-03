@@ -53,6 +53,7 @@ mod relayed_log;
 mod report_history;
 mod report_lookup;
 mod settings;
+pub mod trace_context;
 mod uploads;
 
 pub use atomic_replace::replace_file;

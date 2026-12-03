@@ -163,6 +163,32 @@ The design behind this split is in
 > To investigate locally, set `BOOKCLERK_LOG=bookclerk=debug`, or pass
 > `-v` or `-vv` to the CLI.
 
+### Trace ids
+
+Every line written inside a unit of work carries the W3C trace id and
+span id of that work, so you can pull one request's lines out of a busy
+log. The ids follow OpenTelemetry's trace context, so a log tool that
+understands it can group the lines without extra setup.
+
+- **Where they appear.** JSON lines start with `"trace_id"` and
+  `"span_id"`; text lines end with `trace_id=… span_id=…`; journald gets
+  `F_trace_id` and `F_span_id`; report events carry `trace_id` and
+  `span_id` fields. A line written outside any unit of work has none.
+- **Where a trace starts.** Each web request and each CLI command starts
+  one. A CLI command's calls to the daemon send its trace along, so a
+  command and the daemon work it caused share one trace id.
+- **Following a request.** Every response from the daemon names its
+  trace in a `traceparent` header (for example
+  `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`; the second
+  field is the trace id). Search the log for that id.
+- **Continuing a caller's trace.** A request that carries credentials (a
+  bearer token, a clerk's key or a session cookie) and a valid
+  `traceparent` continues the caller's trace. Any other request,
+  webhooks included, starts a fresh one, so an anonymous caller can't
+  file requests under someone else's trace.
+- **No exporter.** Nothing is sent anywhere: the ids exist only to
+  correlate lines. Each span costs about 2 µs in a release build.
+
 ### Database statement trace
 
 The daemon logs every request a host or a plugin sends to the database

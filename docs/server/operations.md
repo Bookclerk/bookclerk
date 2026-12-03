@@ -730,6 +730,9 @@ instead.
   [database statement trace](diagnostics.md#database-statement-trace)
   unless the filter names `sql_trace` itself (any level: `sql_trace=off`
   turns it off, `sql_trace=info` hides its DEBUG events too).
+- Lines written during a web request or CLI command carry its
+  [trace id](diagnostics.md#trace-ids); each daemon response names the
+  trace in its `traceparent` header.
 - Secrets are redacted, and a diagnostics upload is abandoned if a
   registered secret remains.
 

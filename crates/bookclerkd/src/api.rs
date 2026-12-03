@@ -14,6 +14,7 @@ use axum::response::{ErrorResponse, IntoResponse, Response};
 use axum::routing::get;
 use axum::Json;
 use axum::Router;
+use bookclerk_config::trace_context::TraceParent;
 use bookclerk_config::{Config, ListenAddrs};
 use bookclerk_integrations::{portal_spa_routes, IntegrationRegistry, PortalState};
 use bookclerk_library::control_plane::{AdminControl, ScanRequester};
@@ -2088,17 +2089,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     let app = app.layer(middleware::from_fn(crate::openapi_contract::check));
     app.layer(NormalizePathLayer::trim_trailing_slash())
         .layer(middleware::from_fn(log_request_outcome))
+        .layer(middleware::from_fn(trace_response_header))
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(|request: &Request| {
-                    tracing::span!(
-                        Level::INFO,
-                        "http.request",
-                        method = %request.method(),
-                        path = %request.uri().path(),
-                        route = request_route(request),
-                    )
-                })
+                .make_span_with(request_span)
                 // `log_request_outcome` logs slow responses and server errors
                 // with the route; the trace layer adds nothing per response.
                 .on_response(())
@@ -2181,6 +2175,79 @@ impl RequestOutcome {
             noted: !slow && latency_ms >= NOTED_MS,
         }
     }
+}
+
+/// The root span of one web request: its method, path and route, and the
+/// caller's trace when [`trusted_traceparent`] allows continuing it.
+fn request_span(request: &Request) -> tracing::Span {
+    let span = tracing::span!(
+        Level::INFO,
+        "http.request",
+        method = %request.method(),
+        path = %request.uri().path(),
+        route = request_route(request),
+    );
+    if let Some(parent) = trusted_traceparent(request.headers()) {
+        bookclerk_config::trace_context::set_remote_parent(&span, &parent);
+    }
+    span
+}
+
+/// The trace a request asks to continue, when it may.
+///
+/// Only a request that carries credentials (an `Authorization` header or a
+/// session cookie) may continue a caller's trace; any other request,
+/// webhooks included, starts a fresh one, so an anonymous caller cannot
+/// file its requests under a trace it guessed. A request whose credentials
+/// then fail is refused, so its few lines are all that trace receives.
+///
+/// # Arguments
+///
+/// * `headers` - The request's headers.
+///
+/// # Returns
+///
+/// The parsed `traceparent`, or `None`.
+fn trusted_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParent> {
+    let has_session = headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .any(|cookie| {
+            let cookie = cookie.as_bytes();
+            [
+                crate::auth::SESSION_COOKIE,
+                crate::auth::PORTAL_SESSION_COOKIE,
+            ]
+            .iter()
+            .any(|name| cookie.windows(name.len()).any(|w| w == name.as_bytes()))
+        });
+    if !has_session && !headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return None;
+    }
+    let mut values = headers.get_all(TRACEPARENT).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        // W3C: more than one `traceparent` is invalid; start fresh.
+        return None;
+    }
+    TraceParent::parse(value.as_bytes())
+}
+
+/// Header name of the W3C trace context.
+const TRACEPARENT: &str = "traceparent";
+
+/// Names the request's trace on its response (`traceparent`), so the web
+/// app, a clerk or the CLI can quote it and an operator can find the
+/// request's lines in the log.
+async fn trace_response_header(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if let Some(parent) = bookclerk_config::trace_context::traceparent_of(&tracing::Span::current())
+    {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&parent.to_string()) {
+            response.headers_mut().insert(TRACEPARENT, value);
+        }
+    }
+    response
 }
 
 /// Logs slow responses and server errors with their method, route template,
@@ -9557,6 +9624,76 @@ default_port = 5432
         assert!(core.core);
         assert_eq!(core.pending, 0);
         assert!(core.consumers.is_empty());
+    }
+
+    /// A response names its request's trace; a request with credentials
+    /// continues the caller's trace, and one without starts its own.
+    #[tokio::test]
+    async fn a_response_names_the_trace_a_trusted_caller_continues() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        const CALLER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let subscriber = tracing_subscriber::registry()
+            .with(bookclerk_config::trace_context::otel_layer())
+            .with(bookclerk_config::trace_context::TraceIdLayer);
+        let _default = tracing::subscriber::set_default(subscriber);
+        let app = axum::Router::new()
+            .route(
+                "/ping",
+                axum::routing::get(|| async { StatusCode::NO_CONTENT }),
+            )
+            .layer(axum::middleware::from_fn(super::trace_response_header))
+            .layer(
+                tower_http::trace::TraceLayer::new_for_http().make_span_with(super::request_span),
+            );
+        let answer = |authorization: Option<&str>| {
+            let mut request = Request::builder()
+                .uri("/ping")
+                .header("traceparent", CALLER);
+            if let Some(value) = authorization {
+                request = request.header(axum::http::header::AUTHORIZATION, value);
+            }
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let header = response
+                    .headers()
+                    .get("traceparent")
+                    .expect("named")
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                bookclerk_config::trace_context::TraceParent::parse(header.as_bytes())
+                    .expect("valid")
+            }
+        };
+        let trusted = answer(Some("Bearer t")).await;
+        assert_eq!(trusted.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_ne!(trusted.parent_id_hex(), "00f067aa0ba902b7");
+        let anonymous = answer(None).await;
+        assert_ne!(anonymous.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            "a=b; bookclerk_portal_session=x".parse().unwrap(),
+        );
+        headers.append("traceparent", CALLER.parse().unwrap());
+        assert!(
+            super::trusted_traceparent(&headers).is_some(),
+            "a session cookie counts"
+        );
+        headers.append("traceparent", CALLER.parse().unwrap());
+        assert!(
+            super::trusted_traceparent(&headers).is_none(),
+            "two headers are refused"
+        );
     }
 
     #[tokio::test]

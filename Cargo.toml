@@ -170,6 +170,10 @@ anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-appender = "0.2"
+# W3C trace and span ids on every span; no exporter is linked (see docs/adr/observability.md).
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Sync HTTP for crash/error diagnostics upload (usable from panic hooks).
 # `rustls-no-provider`: ureq's `rustls` feature would compile ring as a second
