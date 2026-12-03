@@ -488,8 +488,7 @@ const COPY_RETRY_BATCH: u64 = 32;
 /// Returns the read or admission error.
 pub async fn queue_copy_retries(state: Arc<AppState>) -> anyhow::Result<usize> {
     let deployed: Vec<String> = state
-        .destinations
-        .read()
+        .storage_registry()
         .await
         .destinations()
         .iter()
@@ -1112,7 +1111,8 @@ pub(crate) enum TakeRefused {
     NoDestination,
     /// The acquire did not take the copy (it failed its probe, a
     /// destination refused a file, or the library failed) and nothing of
-    /// it reached a destination: the branch may upload it instead.
+    /// it reached a destination: the title fails on the branch, to be
+    /// retried by a later job.
     NotTaken,
     /// The acquire failed after it wrote the copy and marked the title
     /// acquired: the branch must not upload it, and its next attempt finds
@@ -1391,7 +1391,7 @@ pub async fn run_acquire(
     // Filters are read before each title (below), not once per run.
     let deployed = bookclerk_plugin_host::build_acquire_destinations(
         &cfg,
-        &*state.destinations.read().await,
+        &*state.storage_registry().await,
         &std::collections::BTreeMap::new(),
     )?;
     // Local listing can build an entire inventory even with a page limit
@@ -1945,7 +1945,7 @@ pub async fn run_convert(
     let library = state.library.read().await.clone();
     let deployed = bookclerk_plugin_host::build_acquire_destinations(
         &cfg,
-        &*state.destinations.read().await,
+        &*state.storage_registry().await,
         &std::collections::BTreeMap::new(),
     )?;
     let (mut destinations, unreachable) = deployed.reachable().await?;

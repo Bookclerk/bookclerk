@@ -10,6 +10,7 @@
 mod cli_plugin;
 #[cfg(test)]
 mod cli_reference;
+mod cli_trace;
 /// Subcommand implementations (`library`, `discover`, `daemon`, …).
 mod commands;
 mod format_out;
@@ -22,6 +23,7 @@ use std::process::ExitCode;
 
 use bookclerk_config::{init_tracing_with, Config, LogFormat, TracingOptions};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use tracing::Instrument as _;
 
 use crate::cli_plugin::RESERVED_PLUGIN_SUBCOMMANDS;
 use crate::commands::plugins::augment_plugins_command;
@@ -256,32 +258,77 @@ async fn cli_main() -> ExitCode {
     });
     // Keep the non-blocking stderr worker alive for the process lifetime.
     let _stderr_guard = &_logging;
-    config.warn_unsupported_options();
-    if verbose == 0 {
-        print_cli_setup_warnings(&config);
-    }
-    // Before any acquire can start, so codec work never runs unconfined.
-    bookclerk_media::init_pool_from_config(&config.media);
-    if let Some(paths) = config.paths.as_ref() {
-        bookclerk_plugin_host::retry_abandoned_acl_journals(&paths.files_dir);
-        // Reports a failing command sends join the install's report history.
-        if let Some(diag) = bookclerk_config::diagnostics_global() {
-            diag.set_files_dir(&paths.files_dir);
-        }
-    }
-
-    let format = early
+    // Every command is one trace, as every web request is: its lines carry
+    // the same trace id, and calls to the daemon continue it there.
+    let command = early
         .as_ref()
         .ok()
-        .and_then(|m| m.get_one::<OutputFormat>("format").copied())
-        .unwrap_or_default();
-
-    // Dynamic plugin CLI: `bookclerk plugins <plugin-id> …`
-    if let Some((plugin_id, rest)) = plugin_cli_args(&std::env::args().collect::<Vec<_>>()) {
-        if let Some(paths) = &config.paths {
-            let _ = paths.ensure_dirs();
+        .and_then(|m| m.subcommand_name())
+        .unwrap_or("none")
+        .to_owned();
+    let root = tracing::info_span!(target: "bookclerk::cli", "cli.command", command = %command);
+    cli_trace::remember(&root);
+    async move {
+        config.warn_unsupported_options();
+        if verbose == 0 {
+            print_cli_setup_warnings(&config);
         }
-        return match commands::plugins::run_plugin_cli(&config, plugin_id, rest, format).await {
+        // Before any acquire can start, so codec work never runs unconfined.
+        bookclerk_media::init_pool_from_config(&config.media);
+        if let Some(paths) = config.paths.as_ref() {
+            bookclerk_plugin_host::retry_abandoned_acl_journals(&paths.files_dir);
+            // Reports a failing command sends join the install's report history.
+            if let Some(diag) = bookclerk_config::diagnostics_global() {
+                diag.set_files_dir(&paths.files_dir);
+            }
+        }
+
+        let format = early
+            .as_ref()
+            .ok()
+            .and_then(|m| m.get_one::<OutputFormat>("format").copied())
+            .unwrap_or_default();
+
+        // Dynamic plugin CLI: `bookclerk plugins <plugin-id> …`
+        if let Some((plugin_id, rest)) = plugin_cli_args(&std::env::args().collect::<Vec<_>>()) {
+            if let Some(paths) = &config.paths {
+                let _ = paths.ensure_dirs();
+            }
+            return match commands::plugins::run_plugin_cli(&config, plugin_id, rest, format).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    tracing::error!("{err:#}");
+                    eprintln!("error: {err:#}");
+                    if let Some(diag) = bookclerk_config::diagnostics_global() {
+                        diag.upload_blocking("cli_error");
+                    }
+                    ExitCode::FAILURE
+                }
+            };
+        }
+
+        let mut cmd = build_cli(&config);
+        let matches = match cmd.try_get_matches_from_mut(std::env::args_os()) {
+            Ok(m) => m,
+            Err(err) => {
+                let _ = err.print();
+                return if err.use_stderr() {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                };
+            }
+        };
+
+        let cli = match Cli::from_arg_matches(&matches) {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = err.print();
+                return ExitCode::FAILURE;
+            }
+        };
+
+        match run(cli, config).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 tracing::error!("{err:#}");
@@ -291,41 +338,10 @@ async fn cli_main() -> ExitCode {
                 }
                 ExitCode::FAILURE
             }
-        };
-    }
-
-    let mut cmd = build_cli(&config);
-    let matches = match cmd.try_get_matches_from_mut(std::env::args_os()) {
-        Ok(m) => m,
-        Err(err) => {
-            let _ = err.print();
-            return if err.use_stderr() {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            };
-        }
-    };
-
-    let cli = match Cli::from_arg_matches(&matches) {
-        Ok(c) => c,
-        Err(err) => {
-            let _ = err.print();
-            return ExitCode::FAILURE;
-        }
-    };
-
-    match run(cli, config).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!("{err:#}");
-            eprintln!("error: {err:#}");
-            if let Some(diag) = bookclerk_config::diagnostics_global() {
-                diag.upload_blocking("cli_error");
-            }
-            ExitCode::FAILURE
         }
     }
+    .instrument(root)
+    .await
 }
 
 /// Builds the clap command tree, injecting dynamically discovered plugin subcommands.

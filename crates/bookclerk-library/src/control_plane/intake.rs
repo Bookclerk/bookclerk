@@ -102,8 +102,10 @@ pub async fn intake_settings(
 ///
 /// # Errors
 ///
-/// Returns [`LibraryError::Invalid`] for settings that fail
-/// [`IntakeSettings::validate`] or name a patron who is not an active user,
+/// Returns [`LibraryError::Invalid`] for settings on an instance whose
+/// plugin provides no storage (or is not enrolled yet), settings that fail
+/// [`IntakeSettings::validate`], or settings that name a patron who is not
+/// an active user,
 /// [`LibraryError::Conflict`] when the role would change while the instance
 /// is deployed on some node or when the document keeps changing underneath,
 /// or the write's error.
@@ -142,6 +144,7 @@ pub async fn set_intake_at(
     expected_revision: Option<i64>,
 ) -> Result<ConfigurationDocument<IntakeRoleV1>> {
     if let Some(settings) = &settings {
+        super::schemas::require_storage_instance(store, instance_id).await?;
         settings
             .validate()
             .map_err(|err| LibraryError::Invalid(err.to_string()))?;
@@ -320,8 +323,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_storage_instance_takes_drop_folder_settings() {
+        let store = crate::control_plane::tests::memory_store().await;
+        let reader = patron(&store).await;
+        let settings = Some(IntakeSettings::for_patron(reader));
+        let unknown = PluginInstanceId::mint();
+        let err = set_intake(&store, &operator(), &unknown, settings.clone())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LibraryError::NotFound(_)), "{err}");
+
+        let key = "platform:bookclerk/example";
+        let instance = create_plugin_instance(&store, &operator(), key, "Not storage")
+            .await
+            .unwrap();
+        let err = set_intake(&store, &operator(), &instance.id, settings.clone())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no node has enrolled"), "{err}");
+
+        let schema = bookclerk_plugin_abi::SettingsSchema::default();
+        crate::control_plane::pin_plugin_schema(
+            &store,
+            &crate::control_plane::SchemaPin {
+                plugin_key: key,
+                manifest_id: "example",
+                package_version: "0.1.0",
+                schema: &schema,
+                families: &[crate::control_plane::PluginFamily::Integration],
+                node_id: "node-test",
+            },
+        )
+        .await
+        .unwrap();
+        let err = set_intake(&store, &operator(), &instance.id, settings)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LibraryError::Invalid(_)), "{err}");
+        assert!(err.to_string().contains("provides no storage"), "{err}");
+        assert!(load_intake_role(&store, instance.id.as_str())
+            .await
+            .unwrap()
+            .is_none());
+        // Clearing needs no storage plugin: nothing is set.
+        set_intake(&store, &operator(), &instance.id, None)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn the_role_changes_only_while_undeployed() {
         let store = crate::control_plane::tests::memory_store().await;
+        crate::control_plane::tests::pin_storage_plugin(&store, "local").await;
         let reader = patron(&store).await;
         let instance = create_plugin_instance(&store, &operator(), "local", "Drop folder")
             .await
@@ -383,6 +436,7 @@ mod tests {
     async fn settings_at_the_written_out_cap_save_and_read_back() {
         use bookclerk_config::{MAX_IGNORE_PATTERNS, MAX_INTAKE_CANONICAL_BYTES};
         let store = crate::control_plane::tests::memory_store().await;
+        crate::control_plane::tests::pin_storage_plugin(&store, "local").await;
         let reader = patron(&store).await;
         let instance = create_plugin_instance(&store, &operator(), "local", "Drop folder")
             .await
@@ -435,6 +489,7 @@ mod tests {
     #[tokio::test]
     async fn members_and_bad_settings_are_refused() {
         let store = crate::control_plane::tests::memory_store().await;
+        crate::control_plane::tests::pin_storage_plugin(&store, "local").await;
         let instance = create_plugin_instance(&store, &operator(), "local", "Drop folder")
             .await
             .unwrap();
@@ -470,6 +525,7 @@ mod tests {
     #[tokio::test]
     async fn a_patron_must_be_an_active_user() {
         let store = crate::control_plane::tests::memory_store().await;
+        crate::control_plane::tests::pin_storage_plugin(&store, "local").await;
         let instance = create_plugin_instance(&store, &operator(), "local", "Drop folder")
             .await
             .unwrap();
@@ -497,6 +553,7 @@ mod tests {
     #[tokio::test]
     async fn an_edit_applies_only_at_the_revision_it_read() {
         let store = crate::control_plane::tests::memory_store().await;
+        crate::control_plane::tests::pin_storage_plugin(&store, "local").await;
         let reader = patron(&store).await;
         let instance = create_plugin_instance(&store, &operator(), "local", "Drop folder")
             .await

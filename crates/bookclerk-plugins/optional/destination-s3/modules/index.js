@@ -2380,7 +2380,7 @@ var BucketStore = class {
       await discard(body2);
       throw fail("conflict", `${key} changed since it was read`);
     }
-    return this.#write(key, body2, write, null);
+    return { ...await this.#write(key, body2, write, null), conditionCheckedFirst: true };
   }
   /**
    * Whether the service refuses failed write conditions: always for a

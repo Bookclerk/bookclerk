@@ -69,7 +69,7 @@ boundary extends it.
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `delete_if_match` | The object key and provider identity in a `Destination.deleteIfMatch` RPC request | `bookclerk-plugin-abi::read_delete_if_match` |
-| `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies and the hinted `list` page, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
+| `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies, the hinted `list` page and the streamed `put` result, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
 | `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send | `bookclerk-storage::cloudflare_api` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
 | `origin_request` | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports | `bookclerk-plugin-abi::origin` |
@@ -90,6 +90,7 @@ boundary extends it.
 | `output_copies` | A library's extra copies of every book, the `copies` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row) | `bookclerk-config::OutputCopy`, `validate_copies` |
 | `destination_id` | A destination id another node sends: an acquire plan's destination and upload records naming the owner's storage plugin instances | `bookclerk-config::DestinationId::new` |
 | `cache_settings` | `cache.*` values from the settings API and CLI: the image caches' budget and unviewed age | `bookclerk-config::parse_cache_setting` |
+| `traceparent` | A web request's W3C `traceparent` header, which continues the caller's trace when the request carries credentials | `bookclerk-config::trace_context::TraceParent::parse` |
 | `relayed_log_line` | A jailed helper's or guest's stderr line, which the host relays into its own log at the level the line names (never above WARN) | `bookclerk-config::parse_relayed_line` |
 | `diagnostics_submit_reply` | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history | `bookclerk-config::parse_submit_reply` |
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
@@ -360,6 +361,13 @@ only that. The others check:
   the key's documented range, and the parser returns that number. The
   shared oracle is `fuzz/oracles/cache_settings.rs`, replayed from
   `bookclerk-config`.
+- **`traceparent`**: the parser accepts exactly the values whose
+  dash-separated fields are a version other than `ff`, a trace id and a
+  parent id that are not all zeros, and flags, all lowercase hex of the
+  W3C lengths; version `00` ends after its flags and a later version ends
+  there or continues after a dash. An accepted value formats back to the
+  same fields. The shared oracle is `fuzz/oracles/traceparent.rs`, replayed
+  from `bookclerk-config`.
 - **`relayed_log_line`**: the parsed text is always a trimmed suffix of
   the line, and the level is never above WARN. A level other than INFO
   comes only from a line whose first word (or second word, after a
@@ -675,9 +683,10 @@ only that. The others check:
   for nonempty UTF-8 and compares their exact values after a round trip.
   The ABI crate replays the seeds through a local RPC server and counts
   delegate calls. Empty or invalid UTF-8 fields must cause zero calls.
-- **`storage_reply`**: byte 0 modulo 6 picks a Cap'n Proto `moveMany`
+- **`storage_reply`**: byte 0 modulo 7 picks a Cap'n Proto `moveMany`
   page (0), `deleteMany` result (1), `headMany` result (2), `changes` page
-  (3), hinted `list` page (4) or `translateKeys` result (5). A decoded reply survives encode then
+  (3), hinted `list` page (4), `translateKeys` result (5) or streamed `put`
+  result (6). A decoded reply survives encode then
   decode unchanged, and each validator accepts the reply, against a fixed
   request, exactly when an independent restatement of its rules does: one
   outcome per sent key in order, prefix pages under the prefix with a
@@ -685,7 +694,9 @@ only that. The others check:
   and one translated key per host key, each relative, at most 4096 bytes,
   with no control characters and no empty, `.` or `..` segment. A
   per-key error whose code is unreadable decodes as an `unknown` failure,
-  never as success. The shared oracle is `fuzz/oracles/storage_reply.rs`,
+  never as success. A `put` result's `conditionCheckedFirst` decodes
+  exactly as the raw message carries it, so a probed write never reads as
+  atomic. The shared oracle is `fuzz/oracles/storage_reply.rs`,
   replayed from `bookclerk-plugin-abi`.
 - **`cloudflare_api`**: byte 0 modulo 10 picks the reader: the bare
   envelope (0), an account list (1), a bucket create reply (2), a
@@ -1837,6 +1848,26 @@ for a copy restored from the workflow's cache as for a download.
     `..` or hold a backslash, and the kept files stay within the count and
     size limits. Symbolic and hard links are never followed or copied.
 
+### Sealed CI reports (Python)
+
+- **Collector and token answers** (`parse_token_answer`,
+  `parse_upload_answer` and `unpack` in `scripts/sealed_report.py`). The
+  fuzzing and OSV advisory workflows send their private output to the
+  diagnostics collector ([ADR](../adr/sealed-ci-reports.md)). The client
+  reads GitHub's identity token answer, the collector's answer to an upload,
+  and the archive it reads back.
+  - Test and corpus: `scripts/tests/test_sealed_report.py`,
+    `scripts/tests/sealed_report_corpus/` (`token/`, `upload/`, `origin/`),
+    replayed and mutated as bytes, plus an upload and read-back against a
+    local stand-in.
+  - Oracle: a token only when `value` splits into three non-empty
+    base64url segments within 8 KiB; an upload answer only when its `id` is
+    a lowercase version-4 UUID checked group by group, its `kind` is the
+    one sent, `expires_at` is a positive integer (not a boolean) and `url`
+    is exactly `<origin>/sealed/<id>`. Archives are extracted with Python's
+    `data` filter, so a member that climbs out of the folder or is a link
+    or device is refused, and packing keeps regular files only.
+
 ### Diagnostics collector Worker
 
 The tests and corpora live in `tools/diagnostics-collector/`.
@@ -1881,6 +1912,28 @@ The tests and corpora live in `tools/diagnostics-collector/`.
   - Test and corpus: `b2-error.fuzz.test.ts`, `corpus/b2_error/`.
   - Oracle: nothing, or exactly the body's own `code` when it is a 1–40
     character lowercase identifier.
+- **GitHub Actions identity token** (`parseJwt`, `parseJwks` and
+  `ciIdentity` in `ci-identity.ts`). Anyone can send a bearer token to the
+  [sealed report](../adr/sealed-ci-reports.md) routes `/ci/sealed/…`; the
+  verified claims decide which workflow a report is filed under and whether
+  it is accepted. The key set comes from GitHub, but it decides which
+  signatures pass, so it is read with the same care.
+  - Test and corpora: `ci-identity.fuzz.test.ts`, `corpus/ci_token/`,
+    `corpus/ci_jwks/` and `corpus/ci_claims/`; `sealed.test.ts` checks
+    real signatures, the key cache and the routes.
+  - Oracles: written with Node's base64url decoder and string splitting
+    instead of the module's patterns. A token is three base64url segments
+    within 8 KiB, with an RS256 header that has a valid `kid`, no `crit`
+    and no `typ` but `JWT`, a JSON object payload and a 256- or 512-byte
+    signature. A key set keeps each RSA signing key with a 2048- to
+    4096-bit modulus and a short exponent, and drops a key ID listed twice.
+    Claims pass only from GitHub's issuer, for this audience and
+    repository, unexpired, with `workflow_ref` naming a workflow file of
+    the same repository at a `refs/heads/` ref equal to `ref`, any
+    `job_workflow_ref` (a reusable workflow) equal to it, a commit
+    `sha`, and decimal run numbers.
+  - The report body itself is never parsed: it is encrypted and stored as
+    opaque bytes, up to 32 MiB.
 - **Usage check-in body** (`parseCheckin` in `checkin.ts`). It is the body
   anyone can send to `POST /checkin`, and decides what a check-in row
   stores and which install ID is hashed into the install key.
@@ -1981,6 +2034,13 @@ In `dashboard/github.ts`:
   `corpus/membership/`. Oracle: granted only for an active membership with
   the same user id, or a 404 for the owner itself; admin only when GitHub
   says so; an error for any other failed status.
+- **Repository role decision** (`repoRoleDecision`) decides, from GitHub's
+  repository permission answer, whether a member may list and download
+  [sealed CI reports](#fuzz-crash-triage). Corpus `corpus/repo_role/`.
+  Oracle: allowed only when the answer's `user.id` is the member's and its
+  `role_name` is `admin` or `maintain` (never from `permission`, which a
+  custom role can set to `admin`); refused for a 404; an error for any
+  other failed status.
 - **Pull request decoder** (`decodePullRequests`) decides, from GitHub's
   GraphQL answer, whether the sync drops an issue or replaces its pull
   request links. Corpus `corpus/pull_requests/`. Oracle: decoded to exactly
@@ -2958,12 +3018,14 @@ Instead:
      whose merge runs past it, or fails, keeps its corpus as it was, and
      the log says so; the other targets are still pruned and the job
      passes. Any other error fails it.
-2. **Seal the crashes.** When `batch` kept crashes, it seals them with its
-   log (`FUZZ_CRASH_BUNDLE_KEY`, `scripts/osv-remediation-bundle.sh`) as
-   the `fuzz-crashes-<sanitizer>` artifact, kept 7 days.
-3. **Reproduce and classify.** `triage` rebuilds the fuzzers from the same
-   commit and runs `fuzz-crash-triage.py reproduce` in the same image. Each
-   crash is:
+2. **Seal the crashes.** When `batch` kept crashes, it sends them with its
+   log to the diagnostics collector as a `fuzz-crashes` sealed report
+   (`scripts/sealed_report.py`), kept 7 days. See
+   [Reading sealed reports](#reading-sealed-reports).
+3. **Reproduce and classify.** `triage` reads the crashes back from the
+   collector (allowed only within the same run), rebuilds the fuzzers from
+   the same commit and runs `fuzz-crash-triage.py reproduce` in the same
+   image. Each crash is:
    - re-run, and dropped unless it reproduces;
    - minimized with `-minimize_crash`, except a timeout, out of memory or
      leak, which keeps its original input;
@@ -2975,7 +3037,8 @@ Instead:
      under test. A crash with no usable frames, such as a wall-clock
      timeout, is keyed by its input instead, so unrelated ones stay apart.
 
-   The output is sealed as `fuzz-triage-<sanitizer>`, kept 90 days.
+   The output goes to the collector as a `fuzz-triage` sealed report, kept
+   90 days.
 4. **File.** `fuzz-crash-triage.py file`, with the
    [automation App](automation.md#automation-app) token, files each
    signature not already on record. A signature is on record when a hidden
@@ -2991,7 +3054,7 @@ Instead:
 - **An issue** for a failed oracle (a panic raised from
   `fuzz/fuzz_targets/` or `fuzz/oracles/`). That is a bug rather than a
   vulnerability. The issue names the target, its boundary and the sealed
-  bundle.
+  triage report's dashboard page.
 - **Nothing new** for a crash already on record as an advisory.
 
 The draft advisory carries the stack, the reproducer (base64, up to
@@ -3022,7 +3085,26 @@ reproducer, boundary or default severity mapping. That is the same way the
 [OSV advisories](automation.md#osv-advisories) work. Closed and published
 advisories are never touched.
 
-### Boundaries file and bundles
+### Reading sealed reports
+
+Crashes and triage output never become artifacts. The jobs send them to
+the diagnostics collector, authenticated with the job's GitHub Actions
+identity token, and the collector keeps them encrypted
+([ADR](../adr/sealed-ci-reports.md)). Only people with the maintain or
+admin role on the repository can read them:
+
+1. Sign in to the diagnostics dashboard and open `/sealed` (**Sealed CI
+   reports**). An issue or draft advisory links straight to its report.
+2. Pick the report by its kind and workflow run. **Fuzz crash triage**
+   holds `findings.json`, the minimized inputs under `inputs/` and the
+   logs; **Fuzz crashes** holds the raw inputs under `artifacts/` and the
+   batch log.
+3. Download it and unpack it with `tar -xzf <file>` in a new folder.
+
+Each download is written to the dashboard's access log under your name.
+Reports are deleted when their time runs out.
+
+### Boundaries file
 
 `fuzz/boundaries.toml` maps every target to its crate, who controls its
 input, whether it runs host-side, and which shipped artifacts contain it.
@@ -3030,17 +3112,8 @@ input, whether it runs host-side, and which shipped artifacts contain it.
 `fuzz/Cargo.toml` or in the [boundary table](#rust-boundaries) lacks an
 entry. So adding a target means adding one there too.
 
-To read a bundle, download the artifact and run:
-
-```sh
-BUNDLE_KEY=<passphrase> scripts/osv-remediation-bundle.sh open sealed.bin <dir>
-```
-
-Replace `<passphrase>` with the bundle key maintainers keep, and `<dir>`
-with a new folder to open the bundle into. `sealed.bin` is the file the
-artifact download writes.
-
-- A new sanitizer needs a matrix entry in both jobs.
+- A new sanitizer needs a matrix entry in both jobs, and an output of its
+  own on `batch` (the single `crashes-id` output holds one report ID).
 - A new run-fuzzers image digest must be bumped in the action and in
   `triage` together, and re-tested. The wrapper patches one method of the
   image's Python package, and refuses to fuzz when that method is missing.

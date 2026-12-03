@@ -374,7 +374,7 @@ test("a commit repairs a failed multipart digest sidecar without copying the pay
   });
   const s = store();
   const dest = new ObjectStoreDestination(s);
-  const staged = stageKey("tok", "book");
+  const staged = await stageKey("tok", "book");
   await dest.put("book", stream(data), { commitToken: "tok", stageOnly: true });
   await assert.rejects(dest.commit("book", "tok"));
   const copied = r2.objects.get("library/book");

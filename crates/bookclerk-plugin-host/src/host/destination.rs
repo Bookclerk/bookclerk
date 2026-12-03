@@ -52,9 +52,11 @@ impl SpawnedDestination {
 
 /// What the host does with a deployed storage instance.
 ///
-/// The role comes from the instance's `core.intake` document, read when the
-/// guest starts; the library refuses to change it while the instance is
-/// deployed (`bookclerk_library::control_plane::set_intake`).
+/// The role comes from the instance's `core.intake` document. It is read
+/// when the guest starts and again by
+/// [`DestinationRegistry::refresh_roles`] before every routing decision,
+/// so the registered role follows the stored one even when the document
+/// changes after the guest was published.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorageRole {
     /// An acquire destination: acquired books are written to it.
@@ -87,6 +89,50 @@ pub async fn storage_role(
         Some(_) => StorageRole::Intake,
         None => StorageRole::Destination,
     })
+}
+
+/// The role a deployed slot is registered under, shared by the slot's
+/// copies so a refresh reaches every registry that holds it.
+#[derive(Debug)]
+struct RoleCell(std::sync::RwLock<RegisteredRole>);
+
+/// A slot's registered role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegisteredRole {
+    /// The role the stored document gave when last read.
+    Known(StorageRole),
+    /// The document could not be read at the last refresh: the slot is
+    /// neither a destination nor a drop folder until it can, so nothing is
+    /// written to a folder a drop folder setting may mean to keep acquired
+    /// books out of.
+    Unreadable,
+}
+
+impl RoleCell {
+    /// A cell holding `role`.
+    fn new(role: StorageRole) -> Arc<Self> {
+        Arc::new(Self(std::sync::RwLock::new(RegisteredRole::Known(role))))
+    }
+
+    /// The registered role, `None` while it is unreadable.
+    fn get(&self) -> Option<StorageRole> {
+        match *self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            RegisteredRole::Known(role) => Some(role),
+            RegisteredRole::Unreadable => None,
+        }
+    }
+
+    /// Records the role a refresh read.
+    fn set(&self, role: RegisteredRole) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = role;
+    }
 }
 
 /// One deployed drop folder as the intake runner sees it.
@@ -304,8 +350,8 @@ struct DeployedSlot {
     id: DestinationId,
     /// Key layout from the instance document.
     settings: DestinationSettings,
-    /// Destination or drop folder.
-    role: StorageRole,
+    /// Destination or drop folder, as last read from the stored role.
+    role: Arc<RoleCell>,
 }
 
 /// Long-lived external output plugins loaded at host startup.
@@ -331,7 +377,7 @@ impl DestinationRegistry {
         let mut out: Vec<DeployedDestination> = self
             .deployed
             .values()
-            .filter(|slot| slot.role == StorageRole::Destination)
+            .filter(|slot| slot.role.get() == Some(StorageRole::Destination))
             .map(|slot| DeployedDestination {
                 id: slot.id.clone(),
                 backend: Arc::clone(&slot.backend),
@@ -342,13 +388,43 @@ impl DestinationRegistry {
         out
     }
 
+    /// Reads every deployed slot's role from its stored `core.intake`
+    /// document again, so [`Self::destinations`] and [`Self::intakes`]
+    /// answer by the role stored now rather than the one the guest started
+    /// under. A slot whose document cannot be read drops out of both until
+    /// a later refresh reads it.
+    ///
+    /// Call it before a routing decision: an acquire choosing where to
+    /// write, the drop folder runner choosing what to list.
+    pub async fn refresh_roles(&self, store: &bookclerk_library::LibraryStore) {
+        let slots: Vec<(String, Arc<RoleCell>)> = self
+            .deployed
+            .iter()
+            .map(|(id, slot)| (id.clone(), Arc::clone(&slot.role)))
+            .collect();
+        for (id, cell) in slots {
+            let role = match storage_role(store, &id).await {
+                Ok(role) => RegisteredRole::Known(role),
+                Err(err) => {
+                    tracing::warn!(
+                        plugin_instance_id = %id,
+                        error = %err,
+                        "storage role unreadable; the instance is neither a destination nor a drop folder until it can be read"
+                    );
+                    RegisteredRole::Unreadable
+                }
+            };
+            cell.set(role);
+        }
+    }
+
     /// Every deployed drop folder, sorted by id.
     #[must_use]
     pub fn intakes(&self) -> Vec<DeployedIntake> {
         let mut out: Vec<DeployedIntake> = self
             .deployed
             .values()
-            .filter(|slot| slot.role == StorageRole::Intake)
+            .filter(|slot| slot.role.get() == Some(StorageRole::Intake))
             .map(|slot| DeployedIntake {
                 id: slot.id.clone(),
                 backend: Arc::clone(&slot.backend),
@@ -435,7 +511,7 @@ impl DestinationRegistry {
                 backend,
                 id,
                 settings,
-                role,
+                role: RoleCell::new(role),
             },
         );
         Ok(())
@@ -678,6 +754,70 @@ mod registry_tests {
             .map(|intake| intake.id.to_string())
             .collect();
         assert_eq!(intakes, ["drop"]);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_registers_the_role_stored_since_the_guest_started() {
+        use bookclerk_library::control_plane::{create_plugin_instance, set_intake, ConfigActor};
+        let key_dir = tempfile::tempdir().unwrap();
+        bookclerk_library::configure_master_key(key_dir.path()).unwrap();
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        bookclerk_library::apply_host_schema(&db).await.unwrap();
+        let store = bookclerk_library::LibraryStore::from_connection(db);
+        let actor = ConfigActor::Operator {
+            id: "operator:test".into(),
+        };
+        let reader = store
+            .create_user(bookclerk_library::UserRole::Member, Some("Reader"), None)
+            .await
+            .unwrap()
+            .id;
+        let instance = create_plugin_instance(&store, &actor, "local", "Shelf")
+            .await
+            .unwrap();
+        // Drop folder settings need a plugin pinned as storage.
+        let schema = bookclerk_plugin_abi::SettingsSchema::default();
+        bookclerk_library::control_plane::pin_plugin_schema(
+            &store,
+            &bookclerk_library::control_plane::SchemaPin {
+                plugin_key: "local",
+                manifest_id: "local",
+                package_version: "0.1.0",
+                schema: &schema,
+                families: &[bookclerk_library::control_plane::PluginFamily::Output],
+                node_id: "node-test",
+            },
+        )
+        .await
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = DestinationRegistry::default();
+        deploy(&mut registry, instance.id.as_str(), "local", &dir).unwrap();
+        // A copy taken before the change (as reload takes) sees it too.
+        let copy = registry.clone();
+        registry.refresh_roles(&store).await;
+        assert_eq!(registry.destinations().len(), 1);
+
+        set_intake(
+            &store,
+            &actor,
+            &instance.id,
+            Some(bookclerk_config::IntakeSettings::for_patron(reader)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(registry.destinations().len(), 1, "until the next refresh");
+        registry.refresh_roles(&store).await;
+        assert!(registry.destinations().is_empty(), "never written to");
+        assert!(copy.destinations().is_empty());
+        let intakes: Vec<String> = registry
+            .intakes()
+            .into_iter()
+            .map(|intake| intake.id.to_string())
+            .collect();
+        assert_eq!(intakes, [instance.id.as_str().to_string()]);
     }
 
     #[tokio::test]

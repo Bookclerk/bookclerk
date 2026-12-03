@@ -18,6 +18,7 @@ Bodies are opaque here: whatever the backend's ``get`` returns is what its
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import re
@@ -66,6 +67,9 @@ NO_FEED_CURSOR = "none"
 
 STAGE_FOLDER = ".bookclerk-stage"
 """Folder under which staged writes wait for their commit."""
+
+_STAGE_DIGEST_MARK = "~sha256-"
+"""Marks a stage key whose final key was replaced by its digest."""
 
 MAX_HOST_KEY_BYTES = 1024
 """Longest host key, in UTF-8 bytes."""
@@ -369,26 +373,46 @@ def clamp_page_limit(limit: int | None) -> int:
     return min(max(requested, 1), MAX_LIST_PAGE)
 
 
-def stage_key(token: str | None, key: str) -> str:
-    """Return the key a staged write waits under: ``.bookclerk-stage/<token>/<key>``.
+def stage_key(token: str | None, key: str, prefix_bytes: int = 0) -> str:
+    """Return the key a staged write waits under.
+
+    That is ``.bookclerk-stage/<token>/<key>``, or
+    ``.bookclerk-stage/<token>/~sha256-<hex>`` (the SHA-256 of the key) when
+    that would not fit :data:`MAX_OBJECT_KEY_BYTES` after the backend's own
+    prefix. The same token and key always give the same stage key, so
+    ``put``, ``commit`` and ``abort_stage`` agree. A prefix so long that even
+    the digest form does not fit (more than about 900 bytes) leaves no room
+    to stage, and the write fails before anything is sent. Matches the
+    TypeScript SDK's ``stageKey``.
 
     Args:
         token: The commit token.
         key: The object key.
+        prefix_bytes: UTF-8 bytes of the backend's own key prefix.
 
     Returns:
         The stage key.
 
     Raises:
         PluginError: ``invalid_params`` for an empty token, one holding a path
-            separator, ``..`` or NUL, or an empty key.
+            separator, ``..`` or NUL, an empty key, or a prefix that leaves no
+            room for the stage key.
     """
     t = token or ""
     if not t or "/" in t or "\\" in t or ".." in t or "\0" in t:
         raise _invalid("commit_token must be a non-empty identifier without path separators")
     if not key:
         raise _invalid("object key required")
-    return f"{STAGE_FOLDER}/{t}/{key}"
+    plain = f"{STAGE_FOLDER}/{t}/{key}"
+    if _utf8_len(plain) + prefix_bytes <= MAX_OBJECT_KEY_BYTES:
+        return plain
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    bounded = f"{STAGE_FOLDER}/{t}/{_STAGE_DIGEST_MARK}{digest}"
+    if _utf8_len(bounded) + prefix_bytes > MAX_OBJECT_KEY_BYTES:
+        raise _invalid(
+            f"the store's key prefix ({prefix_bytes} bytes) leaves no room for a staging key"
+        )
+    return bounded
 
 
 def write_condition(options: dict[str, Any]) -> WriteCondition | None:
@@ -593,7 +617,11 @@ class ObjectStoreDestination:
         sha = opts.get("sha256")
         try:
             condition = write_condition(opts)
-            target = stage_key(opts.get("commitToken"), key) if opts.get("stageOnly") else key
+            target = (
+                stage_key(opts.get("commitToken"), key, self.store.prefix_bytes)
+                if opts.get("stageOnly")
+                else key
+            )
             if sha is not None and len(sha) not in (0, 32):
                 raise PluginError.from_wire(
                     "internal", f"integrity: sha256 must be 32 bytes, got {len(sha)}"
@@ -619,6 +647,10 @@ class ObjectStoreDestination:
             out["etag"] = etag
         if written.get("sha256") is not None:
             out["sha256"] = written["sha256"]
+        if written.get("conditionCheckedFirst") is True:
+            # The store ignored the condition and it was checked with a probe
+            # first, so the host must not report this write as atomic.
+            out["conditionCheckedFirst"] = True
         return out
 
     async def _put_conditional(
@@ -638,7 +670,7 @@ class ObjectStoreDestination:
             await _cancel(body)
             raise PluginError.from_wire("conflict", f"{key} changed since it was read")
         result = await self.store.put(key, body, write)
-        return result
+        return {**result, "conditionCheckedFirst": True}
 
     async def copy(self, source: str, target: str) -> dict[str, int]:
         """Copy within the destination.
@@ -692,7 +724,7 @@ class ObjectStoreDestination:
                 this token exists, or ``conflict`` when the publication
                 differs from the stage or its digest cannot be recovered.
         """
-        staged = stage_key(commit_token, key)
+        staged = stage_key(commit_token, key, self.store.prefix_bytes)
         stage = await self.store.head(staged)
         current = await self.store.head(key)
         if current is not None and current.get("commitToken") == commit_token:
@@ -737,7 +769,7 @@ class ObjectStoreDestination:
             commit_token: The stage's token.
         """
         try:
-            await self.store.delete(stage_key(commit_token, key))
+            await self.store.delete(stage_key(commit_token, key, self.store.prefix_bytes))
         except PluginError as err:
             if err.code != "not_found":
                 raise
@@ -948,7 +980,13 @@ class ObjectStoreDestination:
         if self.feed is not None:
             page = await self.feed.changes(cursor, int(request.get("limit") or 0))
         if page is None:
-            return {"changes": [], "cursor": NO_FEED_CURSOR, "more": False, "complete": False}
+            return {
+                "changes": [],
+                "cursor": NO_FEED_CURSOR,
+                "more": False,
+                "complete": False,
+                "feedOff": True,
+            }
         result: dict[str, Any] = page
         return result
 

@@ -425,6 +425,12 @@ struct PutResult {
   # Change signature of the stored object (`ObjectMetadata.signature`), so
   # the host can recognise its own write in a later listing; empty when none.
   signature @6 :Text;
+  # True when a conditional write (`ifMatch` / `ifNoneMatch`) was kept by a
+  # probe before an unconditional write rather than enforced by the service,
+  # as on an S3-compatible endpoint that ignores write conditions. A writer
+  # between the probe and the write can be overwritten, so the host reports
+  # the write as not atomic. False for plain writes and enforced conditions.
+  conditionCheckedFirst @7 :Bool;
 }
 
 # Summary of a server-side copy.
@@ -578,6 +584,12 @@ struct ChangesPage {
   # it false. The host honours it only from the first-party storage plugins
   # it starts on demand.
   liveWatch @4 :Bool;
+  # True when the destination has no change feed, or its feed is off (an
+  # object store without a notification queue, a `local` instance with
+  # `watch` off). The page then carries no changes and `complete` is false;
+  # the host lists the destination on its regular schedule instead of
+  # treating the page as a gap that needs a listing at once.
+  feedOff @5 :Bool;
 }
 
 # Guest identity and negotiation surface returned by `describe()`.

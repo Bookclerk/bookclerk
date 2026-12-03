@@ -742,7 +742,9 @@ when a player scans the whole destination, so it doesn't see the book
 twice.
 
 With companion PDFs on (`output.download_pdf`), each destination gets
-one PDF. A destination that takes the main output keeps it beside the
+one PDF. The setting is per destination: the acquire fetches the PDF
+when any destination keeps it, and writes it only to the destinations
+that do. A destination that takes the main output keeps it beside the
 main output, at the usual name. A destination that takes only extra
 copies gets it beside the first of them, in that copy's folder:
 `mp3 64k-mono/Title [1a2b3c4d]/Title.pdf`. The PDF the library records
@@ -960,8 +962,13 @@ Each destination is followed in one of two ways:
   and compares the list with the last one. It runs every 6 hours, or once
   a day while the destination's feed is healthy. When the feed fails or
   says it may have missed changes, a listing runs at once and the feed
-  takes over again after it. A long listing continues where it stopped
-  on the next check, even after a restart.
+  takes over again after it. A destination with no feed turned on is
+  listed every 6 hours and not in between. A long listing continues where
+  it stopped on the next check, even after a restart.
+
+When a feed reports a file removed, Bookclerk checks the destination
+before it believes it, so a file written again under the same key after
+the removal keeps its copy.
 
 When the edition's audio was moved to another key on the same
 destination that Bookclerk already recorded, the copy follows the file.

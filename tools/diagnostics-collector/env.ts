@@ -14,6 +14,12 @@ export interface Env {
   B2_BUCKET_ID?: string;
   /** B2 S3-compatible endpoint, when set (unused by the native API). */
   B2_ENDPOINT?: string;
+  /**
+   * Key sealed CI reports are encrypted with (secret; sealed-reports.ts):
+   * base64 of 32 random bytes. The deploy workflow creates it once and no
+   * person needs to hold it. Unset, the sealed-report routes answer 503.
+   */
+  SEALED_REPORTS_KEY?: string;
   /** Key the ingest Action sends on every report and triage route (secret). */
   REPORT_API_KEY?: string;
   /** Token for higher GitHub API rate limits (secret). */

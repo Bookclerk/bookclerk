@@ -230,8 +230,9 @@ pub use intake::{
     INTAKE_NAMESPACE, INTAKE_SCHEMA_VERSION,
 };
 pub use intake_items::{
-    apply_intake_writes, finish_intake_item, intake_item_hash, load_intake_items, IntakeFinish,
-    IntakeItemRecord, IntakeWrite, MAX_INTAKE_ERROR_BYTES,
+    apply_intake_writes, finish_intake_item, intake_item_hash, load_intake_items, CleanupAction,
+    CleanupOutcome, CleanupPlan, IntakeFinish, IntakeItemRecord, IntakeWrite, CLEANUP_BACKOFF_MS,
+    MAX_CLEANUP_BACKOFF_MS, MAX_INTAKE_ERROR_BYTES,
 };
 pub use job_routing::{
     account_semaphore, claim_routed_job, class_semaphore, common_deployment_nodes,
@@ -357,8 +358,8 @@ pub use requirements_sweep::{
 pub use routing::{rank_nodes, route_ranks, RouteRank, ROUTE_DEFER_PER_RANK};
 pub use schemas::{
     list_plugin_schemas, load_plugin_schema, pin_plugin_schema, pin_version_schema,
-    require_plugin_schema, schema_fingerprint, stale_against_pin, PinnedPluginSchema, SchemaPin,
-    SchemaPinChange, SchemaPinOutcome,
+    require_plugin_schema, require_storage_instance, schema_fingerprint, stale_against_pin,
+    PinnedPluginSchema, PluginFamily, SchemaPin, SchemaPinChange, SchemaPinOutcome,
 };
 pub use secret::{align_library_root, load_library_row, LibrarySecret};
 pub use semaphore::{

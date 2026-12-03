@@ -83,9 +83,14 @@ original name. If a newer upload occupies the name, recover the held
 file under a separate name. Remove the recovery directory once you have
 verified the files. Listings and the local watcher skip these directories.
 
-If one file of an item cannot be moved or deleted, the files already
-moved stay moved, the rest stay in place, and Bookclerk records why.
-Files left behind are added again only if they change.
+Bookclerk records that an item is being moved or deleted before it
+touches the first file, and records what is left before each further
+file. If one file cannot be moved or deleted, or Bookclerk stops partway,
+the files already moved stay moved and the rest stay in place. Bookclerk
+records why and tries the rest again later: after one minute, then twice
+as long after each failed try, up to six hours. A failed item's
+`_failed/` note is written once. Files left behind are never added again
+on their own; if they change, they are a new item and settle again.
 
 If the job could not be queued (for example, the queue is full) or
 Bookclerk stopped before the batch was created, the item's files are left
@@ -116,8 +121,11 @@ folder's `attribute_to` setting says whose:
 
 ## Set up a drop folder
 
-A storage instance's role is read when its plugin starts, so change it
-while the instance is deployed nowhere.
+Only an instance of a storage plugin (one whose `plugin.toml` declares
+the `output` family) can be a drop folder; Bookclerk refuses drop folder
+settings for any other instance. A storage instance's role changes only
+while the instance is deployed nowhere, and a running plugin follows the
+stored role from the next pass on, without a restart.
 
 1. Create a storage instance for the folder, for example a second `local`
    instance:

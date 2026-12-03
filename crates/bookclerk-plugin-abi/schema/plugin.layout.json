@@ -2677,6 +2677,15 @@
             "kind": "bool"
           },
           "offset": 2
+        },
+        {
+          "name": "feedOff",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 3
         }
       ]
     },
@@ -15381,7 +15390,7 @@
     "PutResult": {
       "name": "PutResult",
       "file": "plugin.capnp",
-      "dataWords": 2,
+      "dataWords": 3,
       "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -15448,6 +15457,15 @@
             "kind": "text"
           },
           "offset": 4
+        },
+        {
+          "name": "conditionCheckedFirst",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 128
         }
       ]
     },

@@ -109,6 +109,7 @@ pub async fn enroll_one(
         .package_version()
         .map_err(|err| crate::PluginError::message(err.to_string()))?;
     let schema_body = plugin.manifest.settings_schema();
+    let families = plugin.manifest.families();
     let pinned = pin_plugin_schema(
         store,
         &SchemaPin {
@@ -116,6 +117,7 @@ pub async fn enroll_one(
             manifest_id: &plugin.manifest.id,
             package_version: &package_version,
             schema: &schema_body,
+            families: &families,
             node_id,
         },
     )

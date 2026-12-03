@@ -2200,9 +2200,10 @@ async fn spawn_storage(
     request: &DeploymentSpawn,
     prepared: crate::PreparedOpen,
 ) -> SpawnHealth {
-    // The role is fixed for this guest's life: the library refuses to
-    // change it while the instance is deployed. An unreadable role spawns
-    // nothing rather than a destination a drop folder meant to keep out.
+    // The role is read again before every routing decision
+    // (`DestinationRegistry::refresh_roles`), so a role stored after this
+    // read still takes effect. An unreadable role spawns nothing rather
+    // than a destination a drop folder meant to keep out.
     let role = match crate::host::storage_role(store, &request.plugin_instance_id).await {
         Ok(role) => role,
         Err(err) => {

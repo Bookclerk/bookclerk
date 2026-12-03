@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Seal or open the OSV remediation bundle that jobs of one run pass along.
-# The fuzz-crash triage in cflite-batch.yml seals crash bundles the same way
-# with its own key (FUZZ_CRASH_BUNDLE_KEY).
+# Output meant for maintainers (fuzz crashes, OSV advisory verdicts) does not
+# use it: it goes to the diagnostics collector as a sealed report
+# (scripts/sealed_report.py, docs/adr/sealed-ci-reports.md).
 #
 # The OSV remediation workflow tests a lockfile bump with the full CI suite
 # before anything about it is public. Artifacts of a public repository can be

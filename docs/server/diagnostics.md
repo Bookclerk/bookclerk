@@ -163,6 +163,34 @@ The design behind this split is in
 > To investigate locally, set `BOOKCLERK_LOG=bookclerk=debug`, or pass
 > `-v` or `-vv` to the CLI.
 
+### Trace ids
+
+Every line written inside a unit of work carries the W3C trace id and
+span id of that work, so you can pull one request's lines out of a busy
+log. The ids follow OpenTelemetry's trace context, so a log tool that
+understands it can group the lines without extra setup.
+
+- **Where they appear.** JSON lines start with `"trace_id"` and
+  `"span_id"`; text lines end with `trace_id=… span_id=…`; journald gets
+  `F_trace_id` and `F_span_id`; report events carry `trace_id` and
+  `span_id` fields. A line written outside any unit of work has none.
+- **Where a trace starts.** Each web request and each CLI command starts
+  one. A CLI command's calls to the daemon send its trace along, so a
+  command and the daemon work it caused share one trace id.
+- **Following a request.** Every response from the daemon names its
+  trace in a `traceparent` header (for example
+  `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`; the second
+  field is the trace id). Search the log for that id.
+- **Continuing a caller's trace.** A request to a signed-in route that
+  carries credentials (a bearer token, a clerk's key or a session cookie)
+  and a valid `traceparent` continues the caller's trace; if the
+  credentials turn out to be wrong, the request is refused. Any other
+  request starts a fresh one, including every request to a public route
+  such as a webhook or sign-in, whatever headers it sends. So an
+  anonymous caller can't file requests under someone else's trace.
+- **No exporter.** Nothing is sent anywhere: the ids exist only to
+  correlate lines. Each span costs about 2 µs in a release build.
+
 ### Database statement trace
 
 The daemon logs every request a host or a plugin sends to the database
@@ -351,7 +379,8 @@ flowchart TB
 
 | Workflow | Purpose |
 | --- | --- |
-| `diagnostics-collector-deploy` | Deploy the Worker on `diagnostics.<DOMAIN>`, or on workers.dev when `DOMAIN` is unset (and store that URL in `DIAGNOSTICS_COLLECTOR_BASE_URL`). Apply the dashboard D1 migrations, upload the dashboard's App secrets when set, then check `/health` |
+| `diagnostics-collector-deploy` | Deploy the Worker on `diagnostics.<DOMAIN>`, or on workers.dev when `DOMAIN` is unset (and store that URL in `DIAGNOSTICS_COLLECTOR_BASE_URL`). Apply the dashboard D1 migrations, create `SEALED_REPORTS_KEY` when it is missing, upload the dashboard's App secrets when set, then check `/health` |
+| `cflite-batch`, `osv-advisories` | Send their private output to `/ci/sealed/<kind>` as [sealed CI reports](#sealed-ci-reports), with `id-token: write` |
 | `diagnostics-ingest` | Daily `/report` pull, `/triage` on Workers AI, issues from the validated plan, regression issues, and one summary comment per issue kept in place |
 | `ci` | Release builds with `BOOKCLERK_DIAGNOSTICS_COLLECTOR_URL` set to the collector URL |
 
@@ -400,6 +429,10 @@ b2 bucket update --lifecycle-rule \
   '{"fileNamePrefix": "diagnostics/", "daysFromUploadingToHiding": 180, "daysFromHidingToDeleting": 1}' \
   <bucket-name>
 ```
+
+[Sealed CI reports](#sealed-ci-reports) live under `sealed/`, which this
+rule doesn't match. The collector's cron deletes them itself when their
+time runs out.
 
 "Days from hiding to deleting" also removes a replaced older version of a
 file one day later, as the "Keep only the last version" preset does. To
@@ -677,6 +710,7 @@ in with GitHub, and these pages are member-only:
 | `/issues` | Diagnostics issues, their pull requests, the version each fix shipped in, and reports that keep arriving from that version on |
 | `/issues/<number>` | One issue's reports, with the [corrections](#corrections) below, a **Copy branch command** button, and for owners the [close buttons](#closing-issues) |
 | `/demo` | The [hosted demo's runs](#hosted-demo-runs): runs open now, and runs, hours of use, run length and startup time per day over 30, 90 or 365 days |
+| `/sealed` | [Sealed CI reports](#sealed-ci-reports), for repository maintainers only: private output of the fuzzing and OSV advisory workflows, each with its run and a download link |
 
 The overview and the reports list show every report by default. A
 **Source** switch narrows them to real installs or to the hosted demo, and
@@ -727,7 +761,8 @@ that user can sign in.
 
 The page the member opened rides along as a `next` path in the same
 cookie, so sign-in returns to it. That covers dashboard pages only:
-`/dash`, `/reports`, `/issues` and `/reports/<id>`, with a filter query.
+`/dash`, `/reports`, `/issues` and `/reports/<id>`, with a filter query,
+and `/sealed` and `/sealed/<id>`.
 
 Coming back to a sign-in later doesn't strand the member:
 
@@ -1148,6 +1183,50 @@ closed one.
 The installation token the Worker mints for these reads carries
 `contents: read` in addition to the issue, pull request, member and
 metadata reads. It still can't write.
+
+### Sealed CI reports
+
+The scheduled fuzzing and OSV advisory workflows produce output that must
+stay private until a fix ships: crash inputs, stacks and reproducers, and
+the advisory verdicts. Instead of public artifacts, the jobs send it to
+the collector, and repository maintainers download it here
+([ADR](../adr/sealed-ci-reports.md)).
+
+| Kind | Sent by | Kept |
+| --- | --- | --- |
+| `fuzz-crashes` | `cflite-batch.yml` (batch job) | 7 days |
+| `fuzz-triage` | `cflite-batch.yml` (triage job) | 90 days |
+| `osv-advisories-report` | `osv-advisories.yml` | 30 days |
+
+1. A job runs `scripts/sealed_report.py upload`, which packs a folder into
+   a gzip tar and posts it to `POST /ci/sealed/<kind>` with the job's
+   GitHub Actions identity token (audience: the collector's origin).
+2. The Worker checks the token's signature against GitHub's published keys
+   and its claims: this repository, a workflow file at a `refs/heads/`
+   branch, and the one workflow the kind allows. Anything else gets 401 or
+   403.
+3. It encrypts the report with AES-256-GCM under `SEALED_REPORTS_KEY`, the
+   report ID bound in, stores it in B2 under `sealed/<kind>/<id>.bin` and
+   adds a `sealed_reports` row in D1. It answers with the ID and the
+   report's page, `/sealed/<id>`.
+4. A later job of the same run can read it back with
+   `GET /ci/sealed/<id>`; no other run or workflow can.
+
+On the dashboard, `/sealed` lists the unexpired reports and `/sealed/<id>`
+downloads one, decrypted. Both need a session, and on every request the
+Worker asks GitHub for the member's role on the repository
+(`GET /repos/<owner>/<repo>/collaborators/<login>/permission`). Only the
+`admin` and `maintain` roles pass, so a maintainer who steps down loses
+access at once. Every download is written to the access log, which links
+it on the overview.
+
+- **The key.** The deploy creates `SEALED_REPORTS_KEY`
+  (`openssl rand -base64 32`, passed on stdin) the first time and never
+  replaces it. It isn't kept anywhere else. Deleting it makes stored
+  reports unreadable until they expire; the next deploy creates a new one.
+- **Limits.** 32 MiB per report and 50 reports a day across kinds.
+- **Off.** Without `SEALED_REPORTS_KEY` or `DASHBOARD_DB` the CI routes
+  answer 503, and the workflow step that sends a report fails.
 
 ### Live updates
 

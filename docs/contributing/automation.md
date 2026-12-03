@@ -243,13 +243,13 @@ signed and attributed to the App.
    `OSV_REMEDIATION_BUNDLE_KEY`: a random passphrase (for example, from
    `openssl rand -base64 32`). It only encrypts the bump while CI tests it,
    so rotating it affects nothing but a run already in progress.
-4. For `cflite-batch.yml`, add `FUZZ_CRASH_BUNDLE_KEY`, generated the same
-   way and kept by maintainers. It seals crash bundles that are read after
-   the run. Without it, a run that finds a crash fails before uploading
-   anything.
-
-`osv-advisories.yml` seals its verdict report with `FUZZ_CRASH_BUNDLE_KEY`
-too, and its intermediate evidence with `OSV_REMEDIATION_BUNDLE_KEY`.
+`osv-advisories.yml` seals its intermediate evidence with
+`OSV_REMEDIATION_BUNDLE_KEY` too. Output that maintainers read after a run
+(fuzz crashes and their triage, the OSV verdict report) needs no secret:
+the jobs send it to the diagnostics collector with their GitHub Actions
+identity token, and maintainers download it from the dashboard (see
+[Sealed CI reports](../adr/sealed-ci-reports.md)). The collector's deploy
+creates the key it encrypts them with.
 
 ## Maintainer review
 
@@ -603,32 +603,18 @@ The verdict report records every decision:
 - the advisories on lockfiles that don't ship;
 - the evidence behind each verdict.
 
-It never leaves the job in the clear. It is sealed with
-`FUZZ_CRASH_BUNDLE_KEY` (the passphrase maintainers keep) and uploaded as
-the `osv-advisories-report` artifact of that workflow run, kept 30 days.
+It never leaves the job in the clear. The `file` job sends it to the
+diagnostics collector as an `osv-advisories-report` sealed report, kept 30
+days ([ADR](../adr/sealed-ci-reports.md)). Only people with the maintain or
+admin role on the repository can read it:
 
-To read it:
+1. Sign in to the diagnostics dashboard and open `/sealed` (**Sealed CI
+   reports**).
+2. Download the **OSV advisory verdicts** report of the run you want, and
+   unpack it with `tar -xzf <file>` in a new folder.
+3. Read `report.md`.
 
-1. Download the sealed file from the run page (**Actions → OSV advisories
-   → the run → Artifacts**), or with the GitHub CLI:
-
-   ```sh
-   gh run download <run-id> -n osv-advisories-report
-   ```
-
-   Replace `<run-id>` with the number in the run page's URL.
-
-2. Open it with the passphrase:
-
-   ```sh
-   BUNDLE_KEY=<passphrase> scripts/osv-remediation-bundle.sh open sealed.bin <dir>
-   ```
-
-   Replace `<passphrase>` with the bundle key maintainers keep, and `<dir>`
-   with a new folder to open the report into. `sealed.bin` is the file the
-   download writes.
-
-3. Read `<dir>/report.md`.
+Each download is written to the dashboard's access log.
 
 Logs print counts only. A new shipped artifact, or a new lockfile, goes
 into `shipped-artifacts.toml` in the pull request that adds it. Cutting the

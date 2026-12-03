@@ -284,6 +284,17 @@ class HelpersTest(unittest.TestCase):
         for bad in ("", "a/b", "a\\b", "a..b", "a\x00", None):
             self._invalid(lambda bad=bad: stage_key(bad, "k"))
         self._invalid(lambda: stage_key("t", ""))
+        # A key that fits as a direct write fits staged: the stage key falls
+        # back to the key's digest, the same one every time (as in the TS SDK).
+        long = "a" * 200 + "/" + "b" * 810
+        staged = stage_key("tok", long)
+        self.assertRegex(staged, r"^\.bookclerk-stage/tok/~sha256-[0-9a-f]{64}$")
+        self.assertEqual(stage_key("tok", long), staged)
+        self.assertNotEqual(stage_key("tok", long + "c"), staged)
+        # The backend's own prefix counts toward the limit.
+        self.assertEqual(stage_key("tok", "a/b", 1000), ".bookclerk-stage/tok/a/b")
+        self.assertIn("~sha256-", stage_key("tok", "a" * 120, 900))
+        self._invalid(lambda: stage_key("tok", "a" * 40, 1000))
         self.assertIsNone(write_condition({}))
         self.assertEqual(write_condition({"ifMatch": "e"}), WriteCondition("ifMatch", "e"))
         self.assertEqual(write_condition({"ifNoneMatch": True}), WriteCondition("ifNoneMatch"))
@@ -458,6 +469,12 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 any(c.startswith("put_conditional") for c in backend.calls),
                 conditional_writes is not None,
+            )
+            # A condition checked with a probe first is reported as such, so
+            # the host never calls that write atomic.
+            written = await dest.put("fresh", _Body("5"), {"ifNoneMatch": True})
+            self.assertEqual(
+                written.get("conditionCheckedFirst") is True, conditional_writes is None
             )
 
     async def test_moves(self) -> None:
@@ -665,7 +682,13 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("r/d", backend.objects)
         self.assertEqual(
             await dest.changes({}),
-            {"changes": [], "cursor": NO_FEED_CURSOR, "more": False, "complete": False},
+            {
+                "changes": [],
+                "cursor": NO_FEED_CURSOR,
+                "more": False,
+                "complete": False,
+                "feedOff": True,
+            },
         )
 
 

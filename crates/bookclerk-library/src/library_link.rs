@@ -261,6 +261,13 @@ pub struct ListingLinkParams {
     /// Events to publish.
     #[serde(default)]
     pub events: Vec<LinkEvent>,
+    /// When set, the batch marks the listing's work for a taste row
+    /// refresh at this time (RFC 3339, microseconds, UTC) once the listing
+    /// sells the planned edition and somebody holds the work: the write
+    /// announces no library event, so its caller refreshes the row next,
+    /// and the mark has the heartbeat do it when that refresh fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taste_mark: Option<String>,
 }
 
 /// A `holdings` row a link batch inserts or refreshes.

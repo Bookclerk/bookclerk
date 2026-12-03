@@ -1,0 +1,510 @@
+/**
+ * Sealed CI reports: private output of scheduled security workflows (fuzz
+ * crashes, their triage, the OSV advisory verdicts), kept where only
+ * maintainers can read it (docs/adr/sealed-ci-reports.md).
+ *
+ * POST /ci/sealed/<kind> — a workflow job uploads one report (an opaque
+ *     gzip tar), authenticated by its GitHub Actions identity token
+ *     (ci-identity.ts). The Worker encrypts it with `SEALED_REPORTS_KEY`,
+ *     stores it in B2 under `sealed/<kind>/<id>.bin` and indexes it in D1
+ *     until its kind's retention runs out.
+ * GET  /ci/sealed/<id>   — a later job of the same workflow run reads it
+ *     back (the fuzz triage job reads the batch job's crashes this way).
+ *
+ * Maintainers list and download reports from the dashboard
+ * (dashboard/sealed.ts). The cron sweep deletes expired ones.
+ */
+
+import { bearerToken, verifyCiToken, type CiIdentity } from "./ci-identity.ts";
+import { CACHE_CONTROL } from "./cache-control.ts";
+import type { Env } from "./env.ts";
+import { all, first, run } from "./dashboard/db.ts";
+
+/** One kind of sealed report: which workflow may send it and how long it is kept. */
+export type SealedKind = {
+  /** The workflow file allowed to upload it. */
+  workflow: string;
+  /** Days it is kept. */
+  days: number;
+  /** What it holds, for the dashboard. */
+  label: string;
+};
+
+/** Every kind of sealed report, by the name in its upload path. */
+export const SEALED_KINDS: Readonly<Record<string, SealedKind>> = {
+  "fuzz-crashes": {
+    workflow: ".github/workflows/cflite-batch.yml",
+    days: 7,
+    label: "Fuzz crashes (inputs and batch log)",
+  },
+  "fuzz-triage": {
+    workflow: ".github/workflows/cflite-batch.yml",
+    days: 90,
+    label: "Fuzz crash triage (stacks, minimized inputs, logs)",
+  },
+  "osv-advisories-report": {
+    workflow: ".github/workflows/osv-advisories.yml",
+    days: 30,
+    label: "OSV advisory verdicts",
+  },
+};
+
+/** Largest report accepted, in bytes. */
+export const MAX_SEALED_BYTES = 32 * 1024 * 1024;
+
+/** Reports accepted in any 24 hours, across kinds. */
+export const SEALED_DAILY_UPLOADS = 50;
+
+/** Expired reports the cron sweep removes per run. */
+const SWEEP_BATCH = 25;
+
+/** Bytes that start every stored object, naming the format. */
+const MAGIC = new TextEncoder().encode("BCS1");
+
+/** AES-GCM nonce length, in bytes. */
+const IV_BYTES = 12;
+
+/** `/ci/sealed/<kind>`. */
+const UPLOAD_PATH = /^\/ci\/sealed\/([a-z-]{1,40})$/;
+
+/** `/ci/sealed/<id>`. */
+const READ_PATH =
+  /^\/ci\/sealed\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/;
+
+/** A sealed report's ID: a lowercase version-4 UUID. */
+export const SEALED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** Where encrypted reports are kept (B2 in production, a map in tests). */
+export type SealedStore = {
+  /**
+   * Stores one object.
+   *
+   * @param key - Object key.
+   * @param bytes - Content.
+   * @returns The stored object's file ID.
+   */
+  put(key: string, bytes: Uint8Array): Promise<string>;
+  /**
+   * Reads one object.
+   *
+   * @param fileId - From `put`.
+   * @returns The content.
+   */
+  get(fileId: string): Promise<Uint8Array>;
+  /**
+   * Deletes every version of one object; an object already gone is not an error.
+   *
+   * @param key - Object key.
+   */
+  remove(key: string): Promise<void>;
+};
+
+/** A `sealed_reports` row. */
+export type SealedRow = {
+  /** Report ID. */
+  id: string;
+  /** Kind, a key of `SEALED_KINDS`. */
+  kind: string;
+  /** The workflow file that uploaded it. */
+  workflow: string;
+  /** The branch ref the workflow ran from. */
+  ref: string;
+  /** The commit. */
+  sha: string;
+  /** The workflow run. */
+  run_id: number;
+  /** The run's attempt. */
+  run_attempt: number;
+  /** B2 object key. */
+  object_key: string;
+  /** B2 file ID. */
+  file_id: string;
+  /** Plaintext size, bytes. */
+  size: number;
+  /** Upload time, Unix ms. */
+  created_at: number;
+  /** When the sweep deletes it, Unix ms. */
+  expires_at: number;
+};
+
+/**
+ * Reads the sealing key (sans-IO).
+ *
+ * @param text - `SEALED_REPORTS_KEY`: standard base64 of 32 random bytes, as
+ *   `openssl rand -base64 32` prints it, with surrounding whitespace allowed.
+ * @returns The key bytes, or null for anything else.
+ */
+export function parseSealKey(text: unknown): Uint8Array | null {
+  if (typeof text !== "string") return null;
+  const t = text.trim();
+  if (!/^[A-Za-z0-9+/]{43}=$/.test(t)) return null;
+  const bin = atob(t);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.length === 32 ? out : null;
+}
+
+/**
+ * The additional data bound into a report's encryption, so a stored object
+ * cannot be served under another report's ID.
+ *
+ * @param id - Report ID.
+ * @returns The bytes.
+ */
+function aad(id: string): Uint8Array {
+  return new TextEncoder().encode(`bookclerk-sealed-v1:${id}`);
+}
+
+/**
+ * Imports the sealing key for AES-GCM.
+ *
+ * @param raw - 32 key bytes.
+ * @returns The key.
+ */
+function aesKey(raw: Uint8Array): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+/**
+ * Encrypts one report for storage.
+ *
+ * @param raw - Sealing key bytes.
+ * @param id - Report ID, bound as additional data.
+ * @param plain - Report bytes.
+ * @returns `BCS1 || nonce || AES-256-GCM ciphertext and tag`.
+ */
+export async function sealBytes(
+  raw: Uint8Array,
+  id: string,
+  plain: Uint8Array,
+): Promise<Uint8Array> {
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+  const ct = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: aad(id) },
+      await aesKey(raw),
+      plain,
+    ),
+  );
+  const out = new Uint8Array(MAGIC.length + IV_BYTES + ct.length);
+  out.set(MAGIC, 0);
+  out.set(iv, MAGIC.length);
+  out.set(ct, MAGIC.length + IV_BYTES);
+  return out;
+}
+
+/**
+ * Decrypts one stored report.
+ *
+ * @param raw - Sealing key bytes.
+ * @param id - Report ID it was sealed under.
+ * @param stored - From `sealBytes`.
+ * @returns The report bytes, or null when the object is not in this format
+ *   or does not authenticate under this key and ID.
+ */
+export async function openBytes(
+  raw: Uint8Array,
+  id: string,
+  stored: Uint8Array,
+): Promise<Uint8Array | null> {
+  if (stored.length < MAGIC.length + IV_BYTES + 16) return null;
+  for (let i = 0; i < MAGIC.length; i++) if (stored[i] !== MAGIC[i]) return null;
+  const iv = stored.slice(MAGIC.length, MAGIC.length + IV_BYTES);
+  try {
+    return new Uint8Array(
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv, additionalData: aad(id) },
+        await aesKey(raw),
+        stored.slice(MAGIC.length + IV_BYTES),
+      ),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A JSON answer that is never cached.
+ *
+ * @param obj - Body.
+ * @param status - HTTP status.
+ * @returns The response.
+ */
+function json(obj: unknown, status: number): Response {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": CACHE_CONTROL.noStore },
+  });
+}
+
+/**
+ * Reads a request body up to a byte limit.
+ *
+ * @param request - The request.
+ * @param limit - Largest body accepted, bytes.
+ * @returns The bytes, or null when the body is longer.
+ */
+async function readBytes(request: Request, limit: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * The sealing key and index, when the Worker has both.
+ *
+ * @param env - Bindings.
+ * @returns Key bytes and database, or null.
+ */
+function sealedConfig(env: Env): { key: Uint8Array; db: D1Database } | null {
+  const key = parseSealKey(env.SEALED_REPORTS_KEY);
+  return key && env.DASHBOARD_DB ? { key, db: env.DASHBOARD_DB } : null;
+}
+
+/**
+ * Authenticates a workflow job.
+ *
+ * @param request - The request.
+ * @param env - Bindings (`GITHUB_REPOSITORY`).
+ * @param now - Unix ms.
+ * @returns The job's identity, or the refusal to answer with.
+ */
+async function caller(request: Request, env: Env, now: number): Promise<CiIdentity | Response> {
+  const token = bearerToken(request.headers.get("Authorization"));
+  const repository = env.GITHUB_REPOSITORY ?? "";
+  if (token === null) return json({ error: "unauthorized", reason: "no token" }, 401);
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository))
+    return json({ error: "not configured" }, 503);
+  const who = await verifyCiToken(token, {
+    audience: new URL(request.url).origin,
+    repository,
+    now,
+  });
+  if (typeof who === "string") return json({ error: "unauthorized", reason: who }, 401);
+  return who;
+}
+
+/**
+ * Answers the CI routes: `POST /ci/sealed/<kind>` and `GET /ci/sealed/<id>`.
+ *
+ * @param request - The request.
+ * @param env - Bindings.
+ * @param path - Normalized path.
+ * @param store - Object storage.
+ * @param now - Unix ms.
+ * @returns The answer, or null for any other path.
+ */
+export async function sealedCiFetch(
+  request: Request,
+  env: Env,
+  path: string,
+  store: SealedStore,
+  now: number = Date.now(),
+): Promise<Response | null> {
+  const read = READ_PATH.exec(path);
+  const upload = read ? null : UPLOAD_PATH.exec(path);
+  if (!read && !upload) return null;
+  if (read && request.method !== "GET") return json({ error: "method not allowed" }, 405);
+  if (upload && request.method !== "POST") return json({ error: "method not allowed" }, 405);
+  const cfg = sealedConfig(env);
+  if (!cfg) return json({ error: "not configured" }, 503);
+  const who = await caller(request, env, now);
+  if (who instanceof Response) return who;
+  return read
+    ? readBack(cfg, store, who, read[1] ?? "", now)
+    : accept(request, cfg, store, who, upload?.[1] ?? "", now);
+}
+
+/**
+ * Stores one uploaded report.
+ *
+ * @param request - The upload.
+ * @param cfg - Key and index.
+ * @param store - Object storage.
+ * @param who - The uploading job.
+ * @param kindName - Kind from the path.
+ * @param now - Unix ms.
+ * @returns 201 with the report's ID and dashboard URL; 403 when the job's
+ *   workflow may not send this kind; 404 for an unknown kind; 413 for a body
+ *   over `MAX_SEALED_BYTES`; 429 past `SEALED_DAILY_UPLOADS`.
+ */
+async function accept(
+  request: Request,
+  cfg: { key: Uint8Array; db: D1Database },
+  store: SealedStore,
+  who: CiIdentity,
+  kindName: string,
+  now: number,
+): Promise<Response> {
+  const kind = Object.hasOwn(SEALED_KINDS, kindName) ? SEALED_KINDS[kindName] : undefined;
+  if (!kind) return json({ error: "unknown kind" }, 404);
+  if (who.workflow !== kind.workflow)
+    return json({ error: "workflow may not send this kind" }, 403);
+  const recent = await first<{ n: number }>(
+    cfg.db,
+    "SELECT COUNT(*) AS n FROM sealed_reports WHERE created_at > ?",
+    now - 86_400_000,
+  );
+  if ((recent?.n ?? 0) >= SEALED_DAILY_UPLOADS) return json({ error: "daily limit reached" }, 429);
+  const plain = await readBytes(request, MAX_SEALED_BYTES);
+  if (plain === null) return json({ error: "too large" }, 413);
+  if (plain.length === 0) return json({ error: "empty" }, 400);
+  const id = crypto.randomUUID();
+  const objectKey = `sealed/${kindName}/${id}.bin`;
+  const fileId = await store.put(objectKey, await sealBytes(cfg.key, id, plain));
+  const expiresAt = now + kind.days * 86_400_000;
+  try {
+    await run(
+      cfg.db,
+      "INSERT INTO sealed_reports (id, kind, workflow, ref, sha, run_id, run_attempt, object_key, file_id, size, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      id,
+      kindName,
+      who.workflow,
+      who.ref,
+      who.sha,
+      who.runId,
+      who.runAttempt,
+      objectKey,
+      fileId,
+      plain.length,
+      now,
+      expiresAt,
+    );
+  } catch (err) {
+    // Nothing would ever find or expire an unindexed object.
+    await store.remove(objectKey).catch(() => undefined);
+    throw err;
+  }
+  const origin = new URL(request.url).origin;
+  return json({ id, kind: kindName, expires_at: expiresAt, url: `${origin}/sealed/${id}` }, 201);
+}
+
+/**
+ * Reads a report back for a later job of the run that uploaded it.
+ *
+ * @param cfg - Key and index.
+ * @param store - Object storage.
+ * @param who - The reading job.
+ * @param id - Report ID.
+ * @param now - Unix ms.
+ * @returns The report bytes, or 404 when there is no unexpired report with
+ *   this ID for this workflow run (another run's reports are answered the
+ *   same way).
+ */
+async function readBack(
+  cfg: { key: Uint8Array; db: D1Database },
+  store: SealedStore,
+  who: CiIdentity,
+  id: string,
+  now: number,
+): Promise<Response> {
+  const row = await first<SealedRow>(
+    cfg.db,
+    "SELECT * FROM sealed_reports WHERE id = ? AND run_id = ? AND workflow = ? AND expires_at > ?",
+    id,
+    who.runId,
+    who.workflow,
+    now,
+  );
+  if (!row) return json({ error: "not found" }, 404);
+  const plain = await openBytes(cfg.key, id, await store.get(row.file_id));
+  if (plain === null) return json({ error: "unreadable" }, 500);
+  return new Response(plain, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Cache-Control": CACHE_CONTROL.noStore,
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+/**
+ * Reads one report for a maintainer (dashboard/sealed.ts checks who).
+ *
+ * @param env - Bindings.
+ * @param store - Object storage.
+ * @param id - Report ID.
+ * @param now - Unix ms.
+ * @returns The row and bytes; null when there is no unexpired report with
+ *   this ID; "unconfigured" without the key or index.
+ */
+export async function openSealed(
+  env: Env,
+  store: SealedStore,
+  id: string,
+  now: number,
+): Promise<{ row: SealedRow; bytes: Uint8Array | null } | null | "unconfigured"> {
+  const cfg = sealedConfig(env);
+  if (!cfg) return "unconfigured";
+  const row = await first<SealedRow>(
+    cfg.db,
+    "SELECT * FROM sealed_reports WHERE id = ? AND expires_at > ?",
+    id,
+    now,
+  );
+  if (!row) return null;
+  return { row, bytes: await openBytes(cfg.key, id, await store.get(row.file_id)) };
+}
+
+/**
+ * Unexpired reports, newest first.
+ *
+ * @param db - Index.
+ * @param now - Unix ms.
+ * @returns Up to 200 rows.
+ */
+export function listSealed(db: D1Database, now: number): Promise<SealedRow[]> {
+  return all<SealedRow>(
+    db,
+    "SELECT * FROM sealed_reports WHERE expires_at > ? ORDER BY created_at DESC, id LIMIT 200",
+    now,
+  );
+}
+
+/**
+ * Deletes expired reports from storage and the index (the cron sweep).
+ *
+ * @param db - Index.
+ * @param store - Object storage.
+ * @param now - Unix ms.
+ * @returns How many were deleted.
+ */
+export async function sweepSealed(
+  db: D1Database,
+  store: SealedStore,
+  now: number,
+): Promise<number> {
+  const rows = await all<{ id: string; object_key: string }>(
+    db,
+    "SELECT id, object_key FROM sealed_reports WHERE expires_at <= ? ORDER BY expires_at LIMIT ?",
+    now,
+    SWEEP_BATCH,
+  );
+  let deleted = 0;
+  for (const row of rows) {
+    // The object goes first: a row left behind is retried next time, an
+    // object left behind would be found by nothing.
+    await store.remove(row.object_key);
+    await run(db, "DELETE FROM sealed_reports WHERE id = ?", row.id);
+    deleted++;
+  }
+  return deleted;
+}

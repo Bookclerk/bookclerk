@@ -1352,7 +1352,8 @@ export async function logAccess(
     | "unmute"
     | "close-issue"
     | "ai-triage"
-    | "file-issue",
+    | "file-issue"
+    | "open-sealed",
   reportId: string | null,
   now: number,
 ): Promise<void> {

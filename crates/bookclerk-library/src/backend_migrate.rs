@@ -124,6 +124,10 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
     ("library_work_facets", "derived: the page index, rebuilt"),
     ("taste_work_rows", "derived: rebuilt with the page index"),
     (
+        "taste_row_marks",
+        "derived: the rebuild refreshes every taste row",
+    ),
+    (
         "taste_work_row_parts",
         "derived: rebuilt with the page index",
     ),
