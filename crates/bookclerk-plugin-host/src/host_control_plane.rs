@@ -322,14 +322,19 @@ impl HostControlPlane {
             source.bind_plugin_instance(row.instance.id.as_str());
             SharedGuest::Source(Arc::new(source), opened)
         } else {
-            let spawned = crate::host::spawn_deployed_storage(
-                plugin,
-                &self.config,
-                Some(&self.store),
-                Some(&row.instance.id),
-                prepared,
-            )
-            .await?;
+            // The integration side runs on this session, so it gets the
+            // command's services, as an integration spawn would.
+            let services = SessionServices {
+                event_outbox: services
+                    .event_outbox
+                    .clone()
+                    .or_else(|| Some(self.store.clone())),
+                webhooks: Some(row.instance.id.clone()),
+                ..services.clone()
+            };
+            let spawned =
+                crate::host::spawn_deployed_storage_with(plugin, &self.config, prepared, services)
+                    .await?;
             SharedGuest::Storage(spawned, opened)
         };
         shared.insert(row.instance.id.to_string(), guest.clone());

@@ -1493,7 +1493,8 @@ impl DeploymentRuntime for LiveDeploymentRuntime {
             return spawn_ingress(self, &plugin, &config, services, request, prepared).await;
         }
         if plugin.manifest.has_entrypoint(crate::Entrypoint::Storage) {
-            return spawn_storage(self, &plugin, &config, &store, request, prepared).await;
+            return spawn_storage(self, &plugin, &config, &store, services, request, prepared)
+                .await;
         }
         if plugin
             .manifest
@@ -2225,6 +2226,7 @@ async fn spawn_storage(
     plugin: &crate::DiscoveredPlugin,
     config: &Config,
     store: &LibraryStore,
+    services: crate::SessionServices,
     request: &DeploymentSpawn,
     prepared: crate::PreparedOpen,
 ) -> SpawnHealth {
@@ -2253,17 +2255,37 @@ async fn spawn_storage(
         prepared: prepared.clone(),
         instance_id: instance_id.clone(),
     });
+    // A guest in the integration family too gets the deployment's services
+    // (its `AI` router, socket broker and outbox), as an integration spawn
+    // would; a storage-only guest keeps the storage set.
     let broker = deployment_socket_broker(plugin, config);
-    let spawned = match crate::host::spawn_deployed_storage_with(
-        plugin,
-        config,
-        Some(store),
-        instance_id.as_ref(),
-        prepared,
-        broker.clone(),
-    )
-    .await
+    let spawned = if plugin
+        .manifest
+        .families()
+        .contains(&crate::PluginFamily::Integration)
     {
+        crate::host::spawn_deployed_storage_with(
+            plugin,
+            config,
+            prepared,
+            crate::SessionServices {
+                sockets: broker.clone(),
+                ..services
+            },
+        )
+        .await
+    } else {
+        drop(services);
+        crate::host::spawn_deployed_storage(
+            plugin,
+            config,
+            Some(store),
+            instance_id.as_ref(),
+            prepared,
+        )
+        .await
+    };
+    let spawned = match spawned {
         Ok(spawned) => spawned,
         Err(err) => {
             return SpawnHealth::SpawnFailed {

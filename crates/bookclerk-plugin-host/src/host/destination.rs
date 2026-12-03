@@ -621,12 +621,18 @@ pub(crate) async fn spawn_deployed_storage(
     instance_id: Option<&bookclerk_library::control_plane::PluginInstanceId>,
     prepared: crate::instance_bindings::PreparedOpen,
 ) -> PluginResult<SpawnedDestination> {
-    spawn_deployed_storage_with(plugin, config, store, instance_id, prepared, None).await
+    let services = crate::SessionServices {
+        webhooks: instance_id.cloned(),
+        ..crate::SessionServices::from_outbox(store)
+    };
+    spawn_deployed_storage_with(plugin, config, prepared, services).await
 }
 
-/// [`spawn_deployed_storage`] with the deployment's socket broker, which
-/// backs the guest's `SOCKETS` binding when its manifest declares
-/// `[sockets]` (a storage plugin in the integration family too).
+/// [`spawn_deployed_storage`] with the session services the caller built:
+/// the deployment's, for a storage plugin in the integration family too,
+/// so its `AI`, `SOCKETS`, `WEBHOOKS` and `EVENTS` bindings are the ones
+/// an integration spawn would give it. The first-party local output keeps
+/// no event outbox or webhooks, as before.
 ///
 /// # Errors
 ///
@@ -634,10 +640,8 @@ pub(crate) async fn spawn_deployed_storage(
 pub(crate) async fn spawn_deployed_storage_with(
     plugin: &DiscoveredPlugin,
     config: &Config,
-    store: Option<&bookclerk_library::LibraryStore>,
-    instance_id: Option<&bookclerk_library::control_plane::PluginInstanceId>,
     prepared: crate::instance_bindings::PreparedOpen,
-    sockets: Option<crate::SocketBroker>,
+    services: crate::SessionServices,
 ) -> PluginResult<SpawnedDestination> {
     let settings = DestinationSettings {
         config_revision: prepared.config_revision,
@@ -648,9 +652,17 @@ pub(crate) async fn spawn_deployed_storage_with(
     // the manifest alias: a `local` alias twin spawns as a generic storage
     // guest.
     if settings.platform_filesystem {
-        let (storage, session) =
-            super::destination_local::spawn_local_prepared(plugin, config, prepared, sockets)
-                .await?;
+        let (storage, session) = super::destination_local::spawn_local_prepared(
+            plugin,
+            config,
+            prepared,
+            crate::SessionServices {
+                sockets: services.sockets,
+                ai: services.ai,
+                ..crate::SessionServices::default()
+            },
+        )
+        .await?;
         return Ok(SpawnedDestination {
             session,
             backend: Arc::new(storage),
@@ -664,11 +676,7 @@ pub(crate) async fn spawn_deployed_storage_with(
             prepared.spawn_config_table,
             storage_account(plugin),
             &[],
-            crate::SessionServices {
-                webhooks: instance_id.cloned(),
-                sockets,
-                ..crate::SessionServices::from_outbox(store)
-            },
+            services,
         )
         .await?,
     );
