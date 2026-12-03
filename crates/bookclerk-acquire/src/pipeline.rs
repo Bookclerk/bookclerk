@@ -2774,9 +2774,17 @@ async fn store_copies_from(
         copy_req.destination_keys = crate::keys::DestinationKeys::of(
             target.destinations.primary_destination().backend.as_ref(),
         );
-        // The first copy stores and records the title's companion PDF as an
+        // The copy fetches the companion PDF when any of its destinations
+        // keeps it, not only its primary; each destination then stores it
+        // only when its own options keep it ([`put_companion_pdf`]). The
+        // first copy stores and records the title's companion PDF as an
         // acquire of one copy does; a later copy's PDF goes only to the
         // destinations no earlier copy reached ([`store_extra_copy_pdf`]).
+        copy_req.options.download_pdf = target
+            .destinations
+            .items
+            .iter()
+            .any(|dest| dest.options.download_pdf);
         let extra_pdf = at > 0 && copy_req.options.download_pdf;
         if extra_pdf {
             copy_req.options.download_pdf = false;
@@ -4473,9 +4481,10 @@ async fn put_missing_companion_pdf(
 }
 
 /// Writes the companion PDF at `pdf_path` beside the planned audio key of
-/// every destination and marks the PDF acquired under the primary
-/// destination's key (the first written one when the primary write
-/// failed). A destination whose write fails is logged and skipped.
+/// every destination whose own options keep the PDF, and marks the PDF
+/// acquired under the primary destination's key (the first written one
+/// when the primary does not keep it or its write failed). A destination
+/// whose write fails is logged and skipped.
 ///
 /// # Returns
 ///
@@ -4490,6 +4499,9 @@ async fn put_companion_pdf(
     let mut written = Vec::new();
     for dest in &destinations.items {
         let dest_req = request_for_destination(req, dest);
+        if !dest_req.options.download_pdf {
+            continue;
+        }
         let audio_key = planned_storage_key(library, &dest_req).await;
         let pdf_key = sidecar_key(&audio_key, "pdf");
         let asin_str = object_asin_for(library, &dest_req).await;

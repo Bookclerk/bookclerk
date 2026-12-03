@@ -1171,7 +1171,7 @@ pub(super) async fn offered_source(
         if missing.is_empty() {
             break;
         }
-        let files = outbox_copy(scratch, edition_id, other.id.as_str(), primary_key, index).await?;
+        let files = destination_files(scratch, edition_id, other, primary_key, index).await?;
         for companion in missing {
             if let Some(file) = files.iter().find(|file| companion.is(&file.file)) {
                 offered.push(file.clone());
@@ -1179,6 +1179,47 @@ pub(super) async fn offered_source(
         }
     }
     Ok(offered)
+}
+
+/// The files destination `destination` (outbox `outbox`) recorded for
+/// edition `edition_id`: its main copy's, or, when it holds only copies of
+/// its own (an MP3-only destination beside an M4B primary, say), the first
+/// of those it recorded, whose folder holds its cover, PDF and catalog
+/// record.
+///
+/// # Errors
+///
+/// Returns an error when the scratch library cannot be read.
+async fn destination_files(
+    scratch: &LibraryStore,
+    edition_id: &str,
+    destination: &HostDestination,
+    primary_key: &str,
+    outbox: usize,
+) -> anyhow::Result<Vec<OutboxCopyFile>> {
+    let main = outbox_copy(
+        scratch,
+        edition_id,
+        destination.id.as_str(),
+        primary_key,
+        outbox,
+    )
+    .await?;
+    if !main.is_empty() {
+        return Ok(main);
+    }
+    for copy in destination.options.copies_to_make() {
+        if let Some(files) =
+            control_plane::stored_copy_files_in(scratch, edition_id, destination.id.as_str(), &copy)
+                .await?
+        {
+            return Ok(files
+                .into_iter()
+                .map(|file| outbox_file(file, outbox))
+                .collect());
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// A file an offer carries beside the audio, which any destination of the

@@ -2380,9 +2380,6 @@ mod results_and_uploads {
         assert!(copy[1].file.probe.is_none());
     }
 
-    /// An offer carries the primary destination's packaged copy when it
-    /// kept the store's audio, and the store's audio as delivered, with the
-    /// packaged copy's cover beside it, when packaging encoded it again.
     /// An offer carries a cover, PDF or catalog record only a secondary
     /// destination kept, from that destination's outbox, so the library's
     /// acquire can store it for every destination that keeps it; one the
@@ -2484,6 +2481,93 @@ mod results_and_uploads {
         assert_eq!(offered[0].key, delivered);
     }
 
+    /// A secondary destination that holds only a copy of its own (an MP3
+    /// beside the primary's M4B) has its companions offered from that
+    /// copy's folder, since it holds no main copy to read them from.
+    #[tokio::test]
+    async fn an_offer_carries_companions_from_a_destinations_own_copy() {
+        use super::super::host_jobs::{offered_source, HostDestination};
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let world = linked().await;
+        let book = world
+            .owner
+            .scope(PLUGIN, "test")
+            .upsert_book(&owner_book("riley-acct", "t1"))
+            .await
+            .unwrap();
+        let title = world
+            .owner
+            .acquire_title_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let owner = world
+            .owner
+            .file_owner_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mp3 = bookclerk_config::OutputCopy {
+            format: bookclerk_config::CopyFormat::Mp3,
+            quality: bookclerk_config::CopyQuality::parse("64k").unwrap(),
+        };
+        let primary = HostDestination {
+            id: bookclerk_config::DestinationId::new("local").unwrap(),
+            options: bookclerk_source::DownloadOptions::default(),
+        };
+        let mut phone = HostDestination {
+            id: bookclerk_config::DestinationId::new("phone").unwrap(),
+            options: bookclerk_source::DownloadOptions::default(),
+        };
+        phone.options.copies = vec![mp3.clone()];
+        let main = primary.options.copies_to_make()[0].clone();
+        let m4b = "Author/Title t1/Title t1.m4b";
+        let phone_cover = "phone/t1/mp3/t1.jpg";
+        for (dest, file, role, copy) in [
+            (
+                "local",
+                m4b,
+                bookclerk_library::FileRole::Audio,
+                Some(&main),
+            ),
+            (
+                "phone",
+                "phone/t1/mp3/t1.mp3",
+                bookclerk_library::FileRole::Audio,
+                Some(&mp3),
+            ),
+            (
+                "phone",
+                phone_cover,
+                bookclerk_library::FileRole::Cover,
+                None,
+            ),
+        ] {
+            assert!(world
+                .owner
+                .record_edition_copy_file(dest, file, &owner, role, copy)
+                .await
+                .unwrap());
+        }
+        let offered = offered_source(
+            &world.owner,
+            title.edition_id.as_str(),
+            &[primary, phone],
+            None,
+            m4b,
+        )
+        .await
+        .unwrap();
+        let keys: Vec<(usize, String)> = offered
+            .iter()
+            .map(|file| (file.outbox, file.key.clone()))
+            .collect();
+        assert_eq!(keys, [(0, m4b.into()), (1, phone_cover.into())]);
+    }
+
+    /// An offer carries the primary destination's packaged copy when it
+    /// kept the store's audio, and the store's audio as delivered, with the
+    /// packaged copy's cover beside it, when packaging encoded it again.
     #[tokio::test]
     async fn an_offer_carries_the_store_audio_when_packaging_encoded_it_again() {
         use super::super::host_jobs::{
