@@ -1581,7 +1581,14 @@ pub async fn record_ingest_acquired(
         ordering_key: holding_id.to_string(),
         ..PublishDomainEventSpec::default()
     })?;
+    use crate::store::acquire_state_sql::{advance_announce_round, lock_edition_row};
+    // The row lock first, as every writer of an edition's acquire state
+    // takes it, so the guarded update below reads the previous writer's
+    // commit, including the holding it acquired through (#1305).
+    let (lock_sql, lock_binds) = lock_edition_row(edition_id);
+    let (round_sql, round_binds) = advance_announce_round(edition_id, &event.id, &now);
     let statements = vec![
+        batch::exec(&lock_sql, lock_binds),
         batch::exec(
             &format!(
                 "INSERT OR IGNORE INTO edition_acquisitions \
@@ -1626,7 +1633,9 @@ pub async fn record_ingest_acquired(
                 dispatch_state, created_at, wake_pending\
              ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1 \
              WHERE EXISTS (SELECT 1 FROM edition_acquisitions \
-                 WHERE edition_id = ? AND holding_id = ? AND status = 'acquired')",
+                 WHERE edition_id = ? AND holding_id = ? AND status = 'acquired') \
+               AND EXISTS (SELECT 1 FROM holdings WHERE id = ? \
+                 AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?))",
             vec![
                 text(&event.id),
                 text(&event.event_type),
@@ -1642,8 +1651,12 @@ pub async fn record_ingest_acquired(
                 text(&now),
                 text(edition_id),
                 text(holding_id),
+                text(holding_id),
+                text(edition_id),
             ],
         ),
+        // The event starts the edition's next announce round.
+        batch::exec(&round_sql, round_binds),
     ];
     let reply = store
         .execute_host_batch(batch::request(
@@ -1651,7 +1664,7 @@ pub async fn record_ingest_acquired(
             statements,
         ))
         .await?;
-    Ok(batch::rows_affected(&reply, 2) == 1)
+    Ok(batch::rows_affected(&reply, 3) == 1)
 }
 
 /// The id of the patron holding `user_id` has of `listing_id`, if any.

@@ -1062,10 +1062,13 @@ library holds as works, expressions and editions:
   error and when the next background attempt is due, `failed` after 8
   failed attempts in a row, or `missing` when its file disappeared from
   the destination and `output.missing_files` is `mark_missing`. An acquire records each destination's outcome
-  when it returns, and a branch's upload records the destinations it
-  wrote when it commits. Acquire runs read it to visit an acquired
+  before it marks the title acquired, and a branch's upload records the
+  destinations it wrote when it commits. Acquire runs read it to visit an acquired
   edition a destination still lacks (see [Several
-  destinations](output.md#several-destinations)).
+  destinations](output.md#several-destinations)). Every write of a copy
+  sets a fresh `write_id`, so a pass that read a copy changes it only
+  while it is still that version, even when two writes fall in the same
+  second.
 - `destination_objects`: the last state Bookclerk saw of each file at
   each destination (size, change signature, modification time), with the
   destination's change sequence when it last changed. A removed file
@@ -1087,7 +1090,24 @@ library holds as works, expressions and editions:
   acquiring holding is gone, the edition has no owner and any title that
   holds it (reconcile included) may change it. The companion PDF's state
   (`pdf_status`, `pdf_storage_key`) and the holding that set it
-  (`pdf_holding_id`) follow the same rule.
+  (`pdf_holding_id`) follow the same rule. Every write of this row
+  (a title's status, its PDF, a branch's upload, an imported file) is
+  one batch that first takes the row's lock, so it decides against what
+  the previous writer committed on every engine, PostgreSQL included.
+  The one exception, marking a crashed acquire failed after its holding
+  is gone, is a single update fenced on the row as it was read, so it
+  changes nothing once another writer has taken the edition.
+  `announce_round` is the id of the edition's last
+  `edition_acquire_changed` event, set by the batch that publishes it. A
+  `book_acquired` dedup key ends with the round, so an acquire that only
+  repeats one already announced publishes nothing, while the next
+  acquire after a reset, a queue or a failure publishes again, in the
+  order the batches took the lock. When `mark_missing` releases an
+  edition whose copies are gone, the batch writes not acquired only
+  while no destination holds a stored copy other than the lost copy as
+  it was read, and the row, the event and the outcome all follow the one
+  decision the event's insert makes. So an acquire's copy recorded
+  meanwhile keeps the edition acquired.
 - `library_work_rows`: the page index, one row per top-level work that
   has ever been held (title and author sort keys, first series, cover
   edition, media kinds, furthest acquire state, edition and holding

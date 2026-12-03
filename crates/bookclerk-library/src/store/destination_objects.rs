@@ -756,13 +756,22 @@ impl LibraryStore {
             .await?;
             for copy in copies {
                 let edition = copy.edition_id.clone();
+                // The copy as it was read: the release and the write below
+                // apply only while it is still that version, so a stale
+                // pass never touches a copy an acquire stored again since.
+                let read = crate::LosingCopy {
+                    destination: copy.destination.clone(),
+                    write_id: copy.write_id.clone(),
+                };
                 let moved_to = self
                     .present_audio_file(destination, &copy.edition_id, copy.storage_key.as_deref())
                     .await?;
-                let mut release_after = None;
+                let mut release_after = false;
                 let mut row: edition_copies::ActiveModel = copy.into();
                 row.updated_at = Set(stored_time(now));
+                row.write_id = Set(crate::store::edition_copies::new_write_id());
                 row.last_error = Set(Some("the file is no longer at the destination".to_owned()));
+                let mut counted = LostCopies::default();
                 match (moved_to, action) {
                     (Some(key), _) => {
                         row.storage_key = Set(Some(key));
@@ -771,39 +780,50 @@ impl LibraryStore {
                     (None, MissingFileAction::Restore) => {
                         row.state = Set(CopyState::Pending.as_str().to_owned());
                         row.next_attempt_at = Set(Some(stored_time(now)));
-                        lost.restoring += 1;
+                        counted.restoring = 1;
                     }
                     (None, MissingFileAction::MarkMissing) => {
                         // The edition is released before its copy turns
                         // missing: if either write fails, the copy is still
                         // stored and the next pass retries both.
                         if self
-                            .release_unstored_edition(&edition, Some(destination))
+                            .release_unstored_edition(&edition, Some(read.clone()))
                             .await?
                         {
                             lost.not_acquired += 1;
                         }
                         row.state = Set(CopyState::Missing.as_str().to_owned());
                         row.next_attempt_at = Set(None);
-                        lost.missing += 1;
-                        release_after = Some(edition);
+                        counted.missing = 1;
+                        release_after = true;
                     }
                 }
-                edition_copies::Entity::update(row)
+                let applied = edition_copies::Entity::update_many()
+                    .set(row)
+                    .filter(edition_copies::Column::EditionId.eq(&edition))
+                    .filter(edition_copies::Column::Destination.eq(&read.destination))
+                    .filter(edition_copies::Column::State.eq(CopyState::Stored.as_str()))
+                    .filter(edition_copies::Column::WriteId.eq(&read.write_id))
                     .exec(self.db())
                     .await
-                    .map_err(LibraryError::Orm)?;
-                // Checked again once the copy is missing: another node
-                // syncing another destination may have lost the edition's
-                // other stored copy since the check above. Whichever of the
-                // two checks last sees no stored copy left and releases it.
-                if let Some(edition) = release_after {
-                    if self
-                        .release_unstored_edition(&edition, Some(destination))
-                        .await?
-                    {
-                        lost.not_acquired += 1;
-                    }
+                    .map_err(LibraryError::Orm)?
+                    .rows_affected
+                    > 0;
+                if !applied {
+                    // Written since it was read (stored again by an
+                    // acquire, or handled by another pass): left alone.
+                    continue;
+                }
+                lost.restoring += counted.restoring;
+                lost.missing += counted.missing;
+                // Checked again once the copy is missing, with every stored
+                // copy counting: another node syncing another destination
+                // may have lost the edition's other stored copy since the
+                // check above, and a copy stored again here since this
+                // write keeps the edition. Whichever check last sees no
+                // stored copy left releases it.
+                if release_after && self.release_unstored_edition(&edition, None).await? {
+                    lost.not_acquired += 1;
                 }
             }
         }
@@ -848,8 +868,9 @@ impl LibraryStore {
         Ok(released)
     }
 
-    /// Marks `edition_id` not acquired when no destination (other than
-    /// `losing`, when given) holds a stored copy of it: the title whose acquire recorded it (its
+    /// Marks `edition_id` not acquired when no destination holds a stored
+    /// copy of it (other than the `losing` copy as it was read, when
+    /// given): the title whose acquire recorded it (its
     /// `edition_acquisitions.holding_id`) turns not acquired.
     ///
     /// # Returns
@@ -858,14 +879,17 @@ impl LibraryStore {
     async fn release_unstored_edition(
         &self,
         edition_id: &str,
-        losing: Option<&str>,
+        losing: Option<crate::LosingCopy>,
     ) -> Result<bool> {
         let edition = edition_id.to_owned();
         let copies = self
             .copies_of_editions(std::slice::from_ref(&edition))
             .await?;
         if copies.iter().any(|copy| {
-            copy.state == CopyState::Stored && Some(copy.destination.as_str()) != losing
+            copy.state == CopyState::Stored
+                && losing
+                    .as_ref()
+                    .is_none_or(|losing| copy.destination != losing.destination)
         }) {
             return Ok(false);
         }
@@ -881,9 +905,16 @@ impl LibraryStore {
         else {
             return Ok(false);
         };
-        self.set_holding_acquire_status(&title.holding_id, AcquireStatus::NotAcquired, None, None)
-            .await?;
-        Ok(true)
+        // The holding's listing may have moved to another edition since it
+        // acquired this one; its title then names that edition, which this
+        // loss says nothing about.
+        if title.edition_id != edition_id {
+            return Ok(false);
+        }
+        // The reads above only skip work: the write decides again in its
+        // own batch, so a copy an acquire stored since they ran keeps the
+        // edition acquired (#1240).
+        self.release_unstored_title(&title, losing).await
     }
 
     /// The primary audio keys of `destination`'s stored copies that have no

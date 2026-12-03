@@ -5477,7 +5477,16 @@ async fn acquire_status_and_outbox_commit_together() {
         .await
         .unwrap();
     dispatch_pending(&store).await;
-    super::event_outbox::inject_event_publish_failures(1);
+    // The event insert fails inside the batch; the status write with it
+    // must roll back.
+    store
+        .db()
+        .execute_unprepared(
+            "CREATE TRIGGER fail_event_insert BEFORE INSERT ON domain_events \
+             BEGIN SELECT RAISE(ABORT, 'injected event publish fault'); END",
+        )
+        .await
+        .unwrap();
     let err = store
         .set_acquire_status(
             "B00EVT",
@@ -5496,6 +5505,11 @@ async fn acquire_status_and_outbox_commit_together() {
     assert_eq!(still.status, AcquireStatus::NotAcquired);
     assert!(store.next_undispatched_event().await.unwrap().is_none());
 
+    store
+        .db()
+        .execute_unprepared("DROP TRIGGER fail_event_insert")
+        .await
+        .unwrap();
     store
         .set_acquire_status(
             "B00EVT",
@@ -7309,7 +7323,7 @@ fn postgres_tests_enabled() -> bool {
 ///
 /// Requires `BOOKCLERK_TEST_POSTGRES_URL`. Setup failures are fatal so a
 /// required CI job cannot pass without exercising the serialization slot.
-async fn postgres_test_store() -> LibraryStore {
+pub(super) async fn postgres_test_store() -> LibraryStore {
     let url = std::env::var("BOOKCLERK_TEST_POSTGRES_URL").unwrap_or_else(|_| {
         panic!(
             "BOOKCLERK_TEST_POSTGRES_URL is required to run postgres job-queue tests \

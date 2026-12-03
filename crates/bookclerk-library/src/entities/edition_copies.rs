@@ -37,6 +37,10 @@ pub struct Model {
     pub last_error: Option<String>,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: String,
+    /// A token that every write of the copy replaces with a fresh one,
+    /// so a writer that read the copy can fence its write on the version
+    /// it read even when two writes fall in the same second.
+    pub write_id: String,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).

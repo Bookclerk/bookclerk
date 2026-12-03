@@ -2975,8 +2975,11 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         storage_key: Option<&str>,
         error_message: Option<&str>,
         event: bookclerk_library::PublishDomainEventSpec,
-    ) -> bookclerk_library::Result<()> {
+        guard: bookclerk_library::AcquireWriteGuard,
+    ) -> bookclerk_library::Result<bool> {
         let event = bookclerk_library::prepare_publish_domain_event(event)?;
+        let deliver_after =
+            bookclerk_library::deliver_after_for(&event, &chrono::Utc::now().to_rfc3339());
         let result = self
             .call(DbAtomicParams::SetAcquireStatus {
                 holding_id: holding.holding_id.clone(),
@@ -2994,8 +2997,13 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
                 dedup_key: event.dedup_key,
                 payload: event.payload,
                 ordering_key: event.ordering_key,
+                deliver_after,
+                guard,
             })
             .await?;
+        if result.status == atomic_status::EMPTY {
+            return Ok(false);
+        }
         if let Some(err) = atomic_app_err(
             &result.status,
             bookclerk_library::LibraryError::not_found(
@@ -3005,7 +3013,7 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         ) {
             return Err(err);
         }
-        Ok(())
+        Ok(true)
     }
 }
 

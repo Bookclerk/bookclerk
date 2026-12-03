@@ -53,8 +53,9 @@ use crate::entities::{edition_acquisitions, node_upload_sessions};
 use crate::error::{LibraryError, Result};
 use crate::models::{is_downloadable, AcquireStatus, JobRecord};
 use crate::models::{JobKind, JobState};
+use crate::store::acquire_state_sql::{announced_key_binds, lock_edition_row, ANNOUNCED_KEY};
 use crate::store::event_outbox::{
-    acquired_event_key, book_acquired_spec, prepare_publish_domain_event, AcquireEventTitle,
+    book_acquired_spec, prepare_publish_domain_event, AcquireEventTitle,
 };
 use crate::store::{AcquireTitle, EditionFile, FileOwner, FileProbe, FileRole, LibraryStore};
 
@@ -2481,7 +2482,18 @@ async fn commit_upload_checked(
                       WHERE store_listings.id IN (SELECT holdings.listing_id \
                         FROM holdings WHERE holdings.id = ?))) = ?"
     };
-    let mut statements = vec![exec(
+    // A title's commit takes the edition row's lock before anything else,
+    // as every acquire state writer does
+    // (`acquire_state_sql::lock_edition_row`), so the session commit below
+    // checks the job's fence after any wait on that lock and the title
+    // writes decide against the last writer's commit.
+    let mut statements = Vec::new();
+    if let Some(title) = &title {
+        let (lock_sql, lock_binds) = lock_edition_row(&title.edition_id);
+        statements.push(exec(&lock_sql, lock_binds));
+    }
+    let commit_index = statements.len();
+    statements.push(exec(
         &format!(
             "UPDATE node_upload_sessions SET state = 'committed', committed_at = ? \
               WHERE upload_id = ? AND state = 'open' \
@@ -2494,7 +2506,7 @@ async fn commit_upload_checked(
                 AND {keys_sql}"
         ),
         binds,
-    )];
+    ));
     if let Some(title) = &title {
         // The title's store download counts toward its account's pace, in
         // the same batch as the commit so the two never part. Hosts never
@@ -2615,6 +2627,7 @@ async fn commit_upload_checked(
                 text(destination),
                 text(key),
                 text(&now),
+                text(&crate::store::edition_copies::new_write_id()),
                 text(edition),
             ];
             binds.extend(gate());
@@ -2622,18 +2635,25 @@ async fn commit_upload_checked(
                 &format!(
                     "INSERT OR IGNORE INTO edition_copies (\
                         edition_id, destination, state, storage_key, attempts, \
-                        next_attempt_at, last_error, updated_at\
-                     ) SELECT ?, ?, 'stored', ?, 0, NULL, NULL, ? \
+                        next_attempt_at, last_error, updated_at, write_id\
+                     ) SELECT ?, ?, 'stored', ?, 0, NULL, NULL, ?, ? \
                      WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) AND {gate_sql}"
                 ),
                 binds,
             ));
-            let mut binds = vec![text(key), text(&now), text(edition), text(destination)];
+            let mut binds = vec![
+                text(key),
+                text(&now),
+                text(&crate::store::edition_copies::new_write_id()),
+                text(edition),
+                text(destination),
+            ];
             binds.extend(gate());
             statements.push(exec(
                 &format!(
                     "UPDATE edition_copies SET state = 'stored', storage_key = ?, \
-                       attempts = 0, next_attempt_at = NULL, last_error = NULL, updated_at = ? \
+                       attempts = 0, next_attempt_at = NULL, last_error = NULL, updated_at = ?, \
+                       write_id = ? \
                       WHERE edition_id = ? AND destination = ? AND {gate_sql}"
                 ),
                 binds,
@@ -2642,17 +2662,16 @@ async fn commit_upload_checked(
         // `book_acquired` names the uploading holding.
         {
             let event_title = AcquireEventTitle::of_title(title);
-            let mut spec = book_acquired_spec(
+            let spec = book_acquired_spec(
                 event_title,
                 Some(&session.primary_key),
                 Some(&title.edition_id),
             );
-            if let Some(key) =
-                acquired_event_key(store.db(), event_title, &title.edition_id).await?
-            {
-                spec.dedup_key = key;
-            }
             let event = prepare_publish_domain_event(spec)?;
+            // An upload that only repeats an acquire already announced in
+            // the edition's current round finds its key taken and publishes
+            // nothing (`acquire_state_sql::ANNOUNCED_KEY`).
+            let key = announced_key_binds(&event.dedup_key, &title.edition_id);
             let mut binds = vec![
                 text(&event.id),
                 text(&event.event_type),
@@ -2662,15 +2681,17 @@ async fn commit_upload_checked(
                 text(&event.source),
                 text(&event.correlation_id),
                 text(&event.causation_id),
-                text(&event.dedup_key),
+            ];
+            binds.extend(key.iter().cloned());
+            binds.extend([
                 text(&event.payload),
                 text(&event.ordering_key),
                 text(&now),
                 text(&event.account_id),
                 text(&event.source),
                 text(&event.event_type),
-                text(&event.dedup_key),
-            ];
+            ]);
+            binds.extend(key.iter().cloned());
             binds.extend(gate());
             statements.push(exec(
                 &format!(
@@ -2678,11 +2699,11 @@ async fn commit_upload_checked(
                         id, event_type, schema_version, occurred_at, account_id, source, \
                         correlation_id, causation_id, dedup_key, payload, ordering_key, \
                         dispatch_state, created_at, wake_pending\
-                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1 \
+                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {ANNOUNCED_KEY}, ?, ?, 'pending', ?, 1 \
                      WHERE NOT EXISTS (\
                         SELECT 1 FROM domain_events \
                         WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
-                          AND event_type = ? AND dedup_key = ?\
+                          AND event_type = ? AND dedup_key = {ANNOUNCED_KEY}\
                      ) AND {gate_sql}"
                 ),
                 binds,
@@ -2726,7 +2747,7 @@ async fn commit_upload_checked(
         request(&format!("node-upload-commit:{upload_id}:{now}"), statements),
     )
     .await?;
-    if batch::rows_affected(&reply, 0) != 1 {
+    if batch::rows_affected(&reply, commit_index) != 1 {
         // A concurrent identical commit may have landed in between.
         let again = load_upload(store, upload_id).await?;
         return match again {

@@ -18,7 +18,7 @@ use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
     ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, TransactionTrait,
+    QueryOrder, QuerySelect,
 };
 use uuid::Uuid;
 
@@ -4717,8 +4717,7 @@ impl LibraryStore {
             .held_title(title_id, account_id)
             .await?
             .ok_or_else(|| LibraryError::not_found(EntityKind::Book, title_id))?;
-        event_outbox::update_edition_pdf_on(
-            &self.db,
+        self.write_pdf_status(
             &title.edition_id,
             &title.holding_id,
             status,
@@ -4753,14 +4752,48 @@ impl LibraryStore {
             .acquire_title_of_holding(holding_id)
             .await?
             .ok_or_else(|| LibraryError::not_found(EntityKind::Book, holding_id))?;
-        event_outbox::update_edition_pdf_on(
-            &self.db,
+        self.write_pdf_status(
             &title.edition_id,
             &title.holding_id,
             status,
             pdf_storage_key,
         )
         .await
+    }
+
+    /// Records holding `holding_id`'s companion PDF state on edition
+    /// `edition_id`'s row as one batch
+    /// ([`acquire_state_sql::pdf_status_statements`]): the edition row's
+    /// lock, the row when the edition has none, then the guarded PDF
+    /// columns.
+    ///
+    /// # Errors
+    ///
+    /// Returns the batch's error.
+    pub(crate) async fn write_pdf_status(
+        &self,
+        edition_id: &str,
+        holding_id: &str,
+        status: AcquireStatus,
+        pdf_storage_key: Option<&str>,
+    ) -> Result<()> {
+        let now = now_str();
+        let statements = acquire_state_sql::pdf_status_statements(
+            edition_id,
+            holding_id,
+            status,
+            pdf_storage_key,
+            &now,
+        )
+        .into_iter()
+        .map(|(sql, binds)| crate::control_plane::batch::exec(&sql, binds))
+        .collect();
+        self.execute_host_batch(crate::control_plane::batch::request(
+            &format!("pdf-status-{}", Uuid::new_v4()),
+            statements,
+        ))
+        .await
+        .map(drop)
     }
 
     /// Returns whether (`title_id`, `account_id`) is on the ignore list.
@@ -4935,6 +4968,35 @@ impl LibraryStore {
             .await
     }
 
+    /// Releases edition `title`'s acquired state (writes not acquired
+    /// through holding `title`) only while that holding acquired it and no
+    /// destination holds a stored copy other than the `losing` copy as it
+    /// was read, decided in the
+    /// write's batch ([`crate::AcquireWriteGuard::ReleaseUnstored`]).
+    ///
+    /// # Returns
+    ///
+    /// True when the edition was released.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::NotFound`] when the holding no longer holds
+    /// the edition, or the database error.
+    pub(crate) async fn release_unstored_title(
+        &self,
+        title: &AcquireTitle,
+        losing: Option<crate::LosingCopy>,
+    ) -> Result<bool> {
+        self.write_title_acquire_status_guarded(
+            title,
+            AcquireStatus::NotAcquired,
+            None,
+            None,
+            crate::AcquireWriteGuard::ReleaseUnstored { losing },
+        )
+        .await
+    }
+
     /// Writes `title`'s acquire state through [`Self::write_acquire_status`].
     async fn write_title_acquire_status(
         &self,
@@ -4943,69 +5005,86 @@ impl LibraryStore {
         storage_key: Option<&str>,
         error_message: Option<&str>,
     ) -> Result<()> {
+        self.write_title_acquire_status_guarded(
+            title,
+            status,
+            storage_key,
+            error_message,
+            crate::AcquireWriteGuard::Plain,
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Writes `title`'s acquire state under `guard` through
+    /// [`Self::write_acquire_status`].
+    ///
+    /// # Returns
+    ///
+    /// False when `guard` kept the write from applying.
+    async fn write_title_acquire_status_guarded(
+        &self,
+        title: &AcquireTitle,
+        status: AcquireStatus,
+        storage_key: Option<&str>,
+        error_message: Option<&str>,
+        guard: crate::AcquireWriteGuard,
+    ) -> Result<bool> {
         let holding = TitleHolding {
             edition_id: title.edition_id.clone(),
             holding_id: title.holding_id.clone(),
         };
-        self.write_acquire_status(event_outbox::AcquireStatusWrite {
-            holding: &holding,
-            title: event_outbox::AcquireEventTitle::of_title(title),
-            status,
-            storage_key,
-            error_message,
-        })
+        self.write_acquire_status(
+            event_outbox::AcquireStatusWrite {
+                holding: &holding,
+                title: event_outbox::AcquireEventTitle::of_title(title),
+                status,
+                storage_key,
+                error_message,
+            },
+            guard,
+        )
         .await
     }
 
     /// Apply one acquire state write in one batch: the named atomic
-    /// operation on a host, or a local transaction for a store opened
-    /// without an atomic backend (local tools and tests).
+    /// operation, sent to the database plugin on a host and run on the
+    /// store's own connection for a store opened without an atomic
+    /// backend (local tools and tests), so both apply the same plan.
+    ///
+    /// # Returns
+    ///
+    /// False when the write's guard kept it from applying (a release of an
+    /// edition another copy still holds), else true.
     async fn write_acquire_status(
         &self,
         write: event_outbox::AcquireStatusWrite<'_>,
-    ) -> Result<()> {
-        if let Some(atomic) = &self.atomic {
-            let mut event = event_outbox::acquire_status_event(
-                write.title,
-                &write.holding.edition_id,
+        guard: crate::AcquireWriteGuard,
+    ) -> Result<bool> {
+        let event = event_outbox::acquire_status_event(
+            write.title,
+            &write.holding.edition_id,
+            write.status,
+            write.storage_key,
+        )?;
+        let local;
+        let atomic: &dyn AtomicTxnBackend = match &self.atomic {
+            Some(atomic) => atomic.as_ref(),
+            None => {
+                local = crate::in_process_atomic::InProcessSqliteAtomic::on(self.db.clone());
+                &local
+            }
+        };
+        atomic
+            .set_acquire_status(
+                write.holding,
                 write.status,
                 write.storage_key,
-            )?;
-            if write.status == AcquireStatus::Acquired {
-                if let Some(key) = event_outbox::acquired_event_key(
-                    &self.db,
-                    write.title,
-                    &write.holding.edition_id,
-                )
-                .await?
-                {
-                    event.dedup_key = key;
-                }
-            }
-            return atomic
-                .set_acquire_status(
-                    write.holding,
-                    write.status,
-                    write.storage_key,
-                    write.error_message,
-                    event,
-                )
-                .await;
-        }
-        // Hosts attach the database plugin's named atomic operation above;
-        // an external adapter refuses this `begin()`.
-        #[allow(clippy::disallowed_methods)]
-        let txn = self.db.begin().await.map_err(LibraryError::Orm)?;
-        match event_outbox::set_acquire_status_on(&txn, write).await {
-            Ok(()) => {
-                txn.commit().await.map_err(LibraryError::Orm)?;
-                Ok(())
-            }
-            Err(err) => {
-                let _ = txn.rollback().await;
-                Err(err)
-            }
-        }
+                write.error_message,
+                event,
+                guard,
+            )
+            .await
     }
 
     /// Bulk-update acquire status (classic `set-status --force`).
@@ -7376,6 +7455,7 @@ impl LibraryStore {
 }
 
 pub(crate) mod account_mail;
+pub(crate) mod acquire_state_sql;
 pub(crate) mod acquire_title;
 pub(crate) mod acquired_keys;
 pub(crate) mod catalog_listings;

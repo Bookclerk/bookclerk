@@ -332,12 +332,9 @@ pub async fn acquire_book_indexed(
         Some(edition) => stored_copies(library, edition, destinations).await?,
         None => StoredCopies::Untracked,
     };
-    let result =
-        acquire_book_recorded(library, &recorded, &copies, req, index, source, &stored).await?;
-    if let Some(edition) = edition {
-        record_copies(library, edition, &result.copies).await?;
-    }
-    Ok(result)
+    // Each outcome's copies are recorded before the title is marked
+    // acquired ([`record_acquired`]).
+    acquire_book_recorded(library, &recorded, &copies, req, index, source, &stored).await
 }
 
 /// Which destinations of an acquire's target set already hold its edition.
@@ -461,6 +458,40 @@ async fn stored_copies(
         held,
         complete,
     })
+}
+
+/// Records an acquire's copy outcomes ([`record_copies`], for a title
+/// with a library edition), then marks the title acquired at
+/// `primary_key`.
+///
+/// The copies go first: a release of the edition whose last copies were
+/// going missing at the same moment decides in its own batch that no
+/// stored copy remains, so it either sees these copies and keeps the
+/// edition acquired, or runs before them and is then overwritten by the
+/// acquired state written here (#1240).
+///
+/// # Errors
+///
+/// Returns an error when a write fails.
+async fn record_acquired(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    stored: &StoredCopies,
+    primary_key: &str,
+    copies: &[CopyOutcome],
+) -> Result<()> {
+    if let Some(edition) = stored.edition() {
+        record_copies(library, edition, copies).await?;
+    }
+    record_status(
+        library,
+        req,
+        AcquireStatus::Acquired,
+        Some(primary_key),
+        None,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Records each destination's outcome as `edition`'s copy there: stored
@@ -737,14 +768,8 @@ async fn acquire_book_recorded(
                     key = %primary_key,
                     "skipping download — matched existing acquired media"
                 );
-                record_status(
-                    library,
-                    &req,
-                    AcquireStatus::Acquired,
-                    Some(&primary_key),
-                    None,
-                )
-                .await?;
+                let copies = stored_outcomes(&present);
+                record_acquired(library, &req, stored, &primary_key, &copies).await?;
                 let fetched_pdf =
                     resume_missing_companion_pdf(library, destinations, &req, source).await?;
                 return Ok(AcquireResult {
@@ -754,7 +779,7 @@ async fn acquire_book_recorded(
                     matched_existing: true,
                     from_library: false,
                     store_fetches: u32::from(fetched_pdf),
-                    copies: stored_outcomes(&present),
+                    copies,
                 });
             }
             ExistingPlan::SyncMissing {
@@ -792,14 +817,7 @@ async fn acquire_book_recorded(
                         idx.insert_key(key.clone());
                     }
                 }
-                record_status(
-                    library,
-                    &req,
-                    AcquireStatus::Acquired,
-                    Some(&primary_key),
-                    None,
-                )
-                .await?;
+                record_acquired(library, &req, stored, &primary_key, &copies).await?;
                 let fetched_pdf =
                     resume_missing_companion_pdf(library, destinations, &req, source).await?;
                 return Ok(AcquireResult {
@@ -906,12 +924,10 @@ async fn acquire_book_recorded(
                     idx.insert_key(key.clone());
                 }
             }
-            record_status(
+            cleaned_up_on_error(
                 library,
                 &req,
-                AcquireStatus::Acquired,
-                Some(&result.storage_key),
-                None,
+                record_acquired(library, &req, stored, &result.storage_key, &result.copies).await,
             )
             .await?;
             // A stored copy without the companion PDF brings none: it is
@@ -942,21 +958,10 @@ async fn acquire_book_recorded(
                 .or_else(|| already_stored.first())
                 .map(|(_, key)| key.clone())
                 .unwrap_or_default();
-            library
-                .set_acquire_status(
-                    status_key(&req),
-                    &req.account_id,
-                    AcquireStatus::Acquired,
-                    Some(&primary_key),
-                    None,
-                )
-                .await?;
-            if matches!(
+            let rate_limited = matches!(
                 err,
                 AcquireError::Source(bookclerk_source::SourceError::RateLimited(_))
-            ) {
-                return Err(err);
-            }
+            );
             let error = err.to_string();
             let mut copies = stored_outcomes(&already_stored);
             copies.extend(
@@ -970,6 +975,36 @@ async fn acquire_book_recorded(
                         },
                     }),
             );
+            // As in `record_acquired`, the copies go first; a rate limit
+            // records none, since the attempt is answered as a failure.
+            if !rate_limited {
+                if let Some(edition) = stored.edition() {
+                    cleaned_up_on_error(
+                        library,
+                        &req,
+                        record_copies(library, edition, &copies).await,
+                    )
+                    .await?;
+                }
+            }
+            cleaned_up_on_error(
+                library,
+                &req,
+                library
+                    .set_acquire_status(
+                        status_key(&req),
+                        &req.account_id,
+                        AcquireStatus::Acquired,
+                        Some(&primary_key),
+                        None,
+                    )
+                    .await
+                    .map_err(Into::into),
+            )
+            .await?;
+            if rate_limited {
+                return Err(err);
+            }
             tracing::warn!(
                 asin = %req.asin,
                 %error,
@@ -999,6 +1034,22 @@ async fn acquire_book_recorded(
         // The title is stored: nothing is left to resume. A failed attempt
         // keeps the folder for the next one.
         remove_resume_dir(&resume_dir_for(&req)).await;
+    }
+    result
+}
+
+/// Passes `result` through, first cleaning up the attempt's scratch folder
+/// ([`cleanup_work_dir`]) when it is an error, so a failed final write
+/// returns through the same cleanup as any other failure. The resume
+/// folder is kept for the next attempt.
+async fn cleaned_up_on_error<T>(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    result: Result<T>,
+) -> Result<T> {
+    if result.is_err() {
+        let work_dir = req.cache_dir.join("acquire").join(status_key(req));
+        cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
     }
     result
 }

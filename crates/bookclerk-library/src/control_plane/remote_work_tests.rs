@@ -2970,27 +2970,20 @@ async fn a_repeated_completing_commit_gives_back_left_permits() {
 /// `uuid` holds.
 async fn set_book_keys(store: &LibraryStore, uuid: &str, audio: &str, pdf: Option<&str>) {
     // The edition's acquire state, which the upload checks read.
-    let title = store.acquire_title_of_holding(uuid).await.unwrap().unwrap();
-    crate::store::event_outbox::update_edition_acquisition_on(
-        store.db(),
-        &title.edition_id,
-        &title.holding_id,
-        crate::models::AcquireStatus::Acquired,
-        Some(audio),
-        None,
-    )
-    .await
-    .unwrap();
-    if let Some(pdf) = pdf {
-        crate::store::event_outbox::update_edition_pdf_on(
-            store.db(),
-            &title.edition_id,
-            &title.holding_id,
+    store
+        .set_holding_acquire_status(
+            uuid,
             crate::models::AcquireStatus::Acquired,
-            Some(pdf),
+            Some(audio),
+            None,
         )
         .await
         .unwrap();
+    if let Some(pdf) = pdf {
+        store
+            .set_holding_pdf_status(uuid, crate::models::AcquireStatus::Acquired, Some(pdf))
+            .await
+            .unwrap();
     }
 }
 

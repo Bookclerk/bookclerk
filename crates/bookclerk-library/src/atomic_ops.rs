@@ -32,6 +32,48 @@ pub mod atomic_status {
     pub const RETRY: &str = "retry";
 }
 
+/// Which edition state a [`DbAtomicParams::SetAcquireStatus`] write may
+/// replace, decided by the batch itself.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AcquireWriteGuard {
+    /// Write under the holding rules alone: the writing holding must still
+    /// hold the edition, and an edition another live holding acquired
+    /// keeps its state.
+    #[default]
+    Plain,
+    /// Release an acquired edition whose copies are gone: write (and
+    /// publish) only while the edition is acquired by the writing holding
+    /// and no destination other than `losing` holds a stored copy of it.
+    ///
+    /// A copy an acquire records after this write's read of the copies is
+    /// seen by the batch, so the release never leaves a stored copy behind
+    /// an edition that reads not acquired.
+    #[serde(rename_all = "camelCase")]
+    ReleaseUnstored {
+        /// The copy being lost, which does not count as stored while it is
+        /// still the version that was read; `None` when every stored copy
+        /// counts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        losing: Option<LosingCopy>,
+    },
+}
+
+/// The stored copy a release sets aside: the copy at `destination` as it
+/// was read, identified by its `write_id`.
+///
+/// Every copy write sets a fresh `write_id`, so a copy at that destination
+/// written since (an acquire stored it again, even within the same second)
+/// counts as stored.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LosingCopy {
+    /// The destination whose copy is being lost.
+    pub destination: String,
+    /// The copy's `edition_copies.write_id` when it was read.
+    pub write_id: String,
+}
+
 /// Named atomic library operation compiled by the host into a generic plan.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "camelCase")]
@@ -268,6 +310,14 @@ pub enum DbAtomicParams {
         /// FIFO key copied onto deliveries.
         #[serde(default)]
         ordering_key: String,
+        /// RFC 3339 earliest delivery time of the event (the spec's
+        /// delay); empty means now.
+        #[serde(default)]
+        deliver_after: String,
+        /// Which edition state the write may replace; a plain write by
+        /// default.
+        #[serde(default)]
+        guard: AcquireWriteGuard,
     },
     /// Create per-subscriber deliveries and mark the event dispatched.
     #[serde(rename_all = "camelCase")]

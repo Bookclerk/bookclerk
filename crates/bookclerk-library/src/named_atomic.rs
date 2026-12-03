@@ -367,8 +367,10 @@ impl<R: NamedAtomicRunner> AtomicTxnBackend for NamedAtomicBackend<R> {
         storage_key: Option<&str>,
         error_message: Option<&str>,
         event: PublishDomainEventSpec,
-    ) -> Result<()> {
+        guard: crate::AcquireWriteGuard,
+    ) -> Result<bool> {
         let event = crate::prepare_publish_domain_event(event)?;
+        let deliver_after = crate::deliver_after_for(&event, &Utc::now().to_rfc3339());
         let result = self
             .call(DbAtomicParams::SetAcquireStatus {
                 holding_id: holding.holding_id.clone(),
@@ -386,12 +388,18 @@ impl<R: NamedAtomicRunner> AtomicTxnBackend for NamedAtomicBackend<R> {
                 dedup_key: event.dedup_key,
                 payload: event.payload,
                 ordering_key: event.ordering_key,
+                deliver_after,
+                guard,
             })
             .await?;
+        if result.status == atomic_status::EMPTY {
+            return Ok(false);
+        }
         unit_from_atomic(
             result,
             LibraryError::not_found(EntityKind::Book, holding.holding_id.as_str()),
         )
+        .map(|()| true)
     }
 
     async fn dispatch_event_deliveries(
