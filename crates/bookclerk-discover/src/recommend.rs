@@ -465,7 +465,13 @@ pub async fn recommend_feed(
     let recs = recommend_all(library, registry, &books, opts).await?;
     let listening = load_listening(library, opts).await?;
     let taste = shelf_taste(&books, &TasteWeights::new(), &listening);
-    Ok(feed_from_recommendations(&recs, &taste, opts))
+    Ok(feed_from_recommendations(
+        &recs,
+        &taste,
+        opts,
+        crate::shelves::ShelfLayout::partitioned(opts.limit.clamp(12, 48)),
+        &[],
+    ))
 }
 
 /// Groups ranked recommendations into shelves for one taste.
@@ -475,18 +481,18 @@ pub async fn recommend_feed(
 /// * `recs` - Ranked recommendations (any order; shelves sort them).
 /// * `taste` - The shelf taste, from [`shelf_taste`] plus the subject's
 ///   wishes and linked stores.
-/// * `opts` - Supplies the per-shelf limit and hidden shelves.
+/// * `opts` - Supplies the hidden shelves.
+/// * `layout` - How deep shelves go and how much of each row is fresh.
+/// * `previous` - Shelf ids of the feed this one replaces, so its headings
+///   hold still.
 pub(crate) fn feed_from_recommendations(
     recs: &[Recommendation],
     taste: &crate::shelves::ShelfTaste,
     opts: &RecommendOptions,
+    layout: crate::shelves::ShelfLayout,
+    previous: &[String],
 ) -> crate::shelves::DiscoverFeed {
-    crate::shelves::build_discover_feed(
-        recs,
-        taste,
-        opts.limit.clamp(12, 48),
-        &opts.disabled_shelves,
-    )
+    crate::shelves::build_discover_feed_with(recs, taste, layout, previous, &opts.disabled_shelves)
 }
 
 /// Ranks every entry of the shared request queue against **household**

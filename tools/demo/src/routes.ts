@@ -232,6 +232,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/discover/recommendations", "allow"],
   ["POST", "/api/discover/refresh", "allow"],
   ["GET", "/api/discover/search", "allow"],
+  ["GET", "/api/discover/shelves/{shelf_id}", "allow"],
   ["GET", "/api/discover/status", "allow"],
   ["POST", "/api/discover/sync-listening", "allow"],
   // My Taste: the visitor's own taste and their corrections to it, in

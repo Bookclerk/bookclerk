@@ -3,6 +3,7 @@ import {
   ArrowDownAZ,
   ArrowLeft,
   ArrowUpAZ,
+  ChevronRight,
   Bookmark,
   Check,
   Loader2,
@@ -52,11 +53,22 @@ import {
   type CatalogTitle,
   type RuntimeBucket,
 } from "@/lib/catalogTitle";
+import {
+  appendShelfPage,
+  applyFeedRead,
+  EMPTY_SHOWN_FEED,
+  searchWithSeeAll,
+  seeAllShelfFromSearch,
+  shelfHasMore,
+  type FeedRead,
+  type ShownFeed,
+} from "@/lib/discoverShelves";
 import { LatestRead } from "@/lib/latestRead";
 import { useLiveRefresh } from "@/lib/live";
 import {
   createWishlistItem,
   fetchDiscoverFeed,
+  fetchDiscoverShelf,
   fetchPreferences,
   fetchPurchaseHints,
   fetchRequestQueue,
@@ -68,6 +80,7 @@ import {
   searchCatalog,
   signOut,
   userFacingApiError,
+  ApiError,
   availableThroughLabel,
   inLibraryLabel,
   type AuthRole,
@@ -76,6 +89,7 @@ import {
   type CatalogSortDir,
   type DiscoverFeed,
   type DiscoverShelf,
+  type ShelfSort,
   type LibraryCopy,
   type PurchaseHint,
   type Recommendation,
@@ -186,7 +200,12 @@ export function DiscoverPage({
   nav: AppNavProps;
   role?: AuthRole;
 }) {
-  const [feed, setFeed] = useState<DiscoverFeed>({ shelves: [] });
+  const [shown, setShown] = useState<ShownFeed>(EMPTY_SHOWN_FEED);
+  const feed: DiscoverFeed = shown.feed;
+  // The shelf open in See all (`?shelf=` in the URL), or null for the rows.
+  const [seeAll, setSeeAll] = useState<string | null>(() =>
+    seeAllShelfFromSearch(window.location.search),
+  );
   // False until the first feed read answers, so the page shows placeholders
   // rather than "No recommendations yet" while it loads.
   const [feedLoaded, setFeedLoaded] = useState(false);
@@ -244,7 +263,7 @@ export function DiscoverPage({
     setExcludedSources(prefs.discover_excluded_sources ?? []);
   }
 
-  async function refreshFeed() {
+  async function refreshFeed(read: FeedRead = "load") {
     // Every feed read (this refresh, a poll, a live update) takes a ticket,
     // so a read that answers late never replaces a newer one's shelves.
     // The feed and the wishlist are applied independently, so a failed
@@ -254,7 +273,8 @@ export function DiscoverPage({
     const [f, w] = await Promise.allSettled([fetchDiscoverFeed(), fetchWishlist()]);
     if (f.status === "fulfilled") {
       if (feedReads.current.accept(ticket)) {
-        setFeed(f.value);
+        const next = f.value;
+        setShown((prev) => applyFeedRead(prev, next, read));
         setFeedLoaded(true);
       }
       setFeedFailed(false);
@@ -268,8 +288,8 @@ export function DiscoverPage({
   }
 
   // A ranking job that writes someone's shelves moves the live socket's
-  // `discover` topic; re-read the stored feed then, in place (the shelves
-  // already shown and how many are open stay as they are).
+  // `discover` topic; re-read the stored feed then. Shelves on screen stay
+  // as they are (see applyFeedRead): newer ones show on Refresh or reload.
   // A live re-read that fails is retried after FEED_POLL_SLOW_MS whatever
   // the feed shows, so ready shelves never stay stale until the next change.
   const feedReads = useRef(new LatestRead());
@@ -282,7 +302,7 @@ export function DiscoverPage({
     return fetchDiscoverFeed()
       .then((next) => {
         if (feedReads.current.accept(ticket)) {
-          setFeed(next);
+          setShown((prev) => applyFeedRead(prev, next, "live"));
           setFeedLoaded(true);
         }
         if (ticket > lastFailedLiveRead.current) setLiveRetry(0);
@@ -323,7 +343,7 @@ export function DiscoverPage({
         void fetchDiscoverFeed()
           .then((next) => {
             if (feedReads.current.accept(ticket)) {
-              setFeed(next);
+              setShown((prev) => applyFeedRead(prev, next, "live"));
               setFeedLoaded(true);
             }
             // A newer read was applied first; run the effect again so
@@ -349,15 +369,16 @@ export function DiscoverPage({
     }
   }
 
-  // The Refresh button asks the daemon to rebuild the caller's shelves, then
-  // re-reads them; the feed then reports `refreshing` until the jobs land
-  // and the live socket brings the new shelves.
+  // The Refresh button shows newer stored shelves when there are some;
+  // otherwise it asks the daemon to rebuild the caller's shelves and
+  // re-reads them, and the feed reports `refreshing` until the jobs land and
+  // the live socket brings the new shelves, which then replace these.
   async function rebuild() {
     setError(null);
     setBusy(true);
     try {
-      await requestDiscoverRefresh();
-      await refreshFeed();
+      if (!shown.newerReady) await requestDiscoverRefresh();
+      await refreshFeed("refresh");
     } catch (err) {
       setError(userFacingApiError(err, "Couldn't refresh Discover shelves. Try again."));
     } finally {
@@ -713,7 +734,9 @@ export function DiscoverPage({
         language: title.language ?? undefined,
         notes: "Wishlisted from Discover",
       });
-      const [, queue] = await Promise.all([refreshFeed(), fetchRequestQueue()]);
+      // The shelves stay as they are; the card shows the wish from the list.
+      const [wishes, queue] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
+      setWishlist(wishes);
       setSelected((prev) => {
         if (!prev || !(prev.work_key === workKey || prev.title === title.title)) {
           return prev;
@@ -733,7 +756,8 @@ export function DiscoverPage({
     setError(null);
     try {
       await removeWishlistItem(title.wishlist_uuid);
-      const [, queue] = await Promise.all([refreshFeed(), fetchRequestQueue()]);
+      const [wishes, queue] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
+      setWishlist(wishes);
       setSelected((prev) => {
         if (!prev || prev.wishlist_uuid !== title.wishlist_uuid) return prev;
         return attachWishersFromQueue({ ...prev, wishlist_uuid: null }, queue);
@@ -744,6 +768,20 @@ export function DiscoverPage({
       setBusy(false);
     }
   }
+
+  // See all keeps its shelf in the URL, so Back returns to the rows and a
+  // reload reopens it.
+  function openSeeAll(shelfId: string | null) {
+    setSeeAll(shelfId);
+    const url = `${window.location.pathname}${searchWithSeeAll(window.location.search, shelfId)}${window.location.hash}`;
+    window.history.pushState(null, "", url);
+    document.querySelector("[data-discover-scroll]")?.scrollTo({ top: 0 });
+  }
+  useEffect(() => {
+    const onPop = () => setSeeAll(seeAllShelfFromSearch(window.location.search));
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   async function onSignOut() {
     await signOut(role);
@@ -1250,11 +1288,26 @@ export function DiscoverPage({
                     <WaveformThrobber size="sm" className="shrink-0" />
                     <span>Updating shelves from your latest changes…</span>
                   </p>
+                ) : shown.newerReady ? (
+                  <p className="text-sm text-teal-text" role="status" aria-live="polite">
+                    New shelves are ready. Press Refresh to see them.
+                  </p>
                 ) : null}
               </div>
 
-              {feed.shelves.length === 0 &&
-              ((!feedLoaded && !feedFailed) || feed.state === "preparing") ? (
+              {seeAll ? (
+                <ShelfSeeAll
+                  key={seeAll}
+                  shelfId={seeAll}
+                  fallbackTitle={feed.shelves.find((s) => s.id === seeAll)?.title}
+                  wishlist={wishlist}
+                  busy={busy}
+                  onBack={() => openSeeAll(null)}
+                  onOpen={(title) => setSelected(title)}
+                  onWishlist={(title) => void onWishlistTitle(title)}
+                />
+              ) : feed.shelves.length === 0 &&
+                ((!feedLoaded && !feedFailed) || feed.state === "preparing") ? (
                 <div aria-busy="true" className="space-y-3">
                   <p className="text-sm text-ink/70" role="status">
                     {feedLoaded ? "Preparing your shelves…" : "Loading your shelves…"}
@@ -1284,6 +1337,7 @@ export function DiscoverPage({
                       busy={busy}
                       onOpen={(title) => setSelected(title)}
                       onWishlist={(title) => void onWishlistTitle(title)}
+                      onSeeAll={() => openSeeAll(shelf.id)}
                     />
                   ))}
                   {shownShelves.length < feed.shelves.length ? (
@@ -1448,19 +1502,27 @@ function ResultRow({
   );
 }
 
+/**
+ * One Discover row: the first titles of a shelf, scrolled sideways, and a
+ * See all link when the shelf holds more.
+ */
 function ShelfSection({
   shelf,
   wishlist,
   busy,
   onOpen,
   onWishlist,
+  onSeeAll,
 }: {
   shelf: DiscoverShelf;
   wishlist: TitleRequest[];
   busy: boolean;
   onOpen: (title: CatalogTitle) => void;
   onWishlist: (title: CatalogTitle) => void;
+  /** Opens the shelf's See all view. */
+  onSeeAll: () => void;
 }) {
+  const more = shelfHasMore(shelf);
   const [visible, setVisible] = useState(SHELF_CHUNK);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -1543,9 +1605,22 @@ function ShelfSection({
 
   return (
     <section ref={sectionRef} className="space-y-3">
-      <div>
-        <h2 className="text-lg font-semibold text-ink">{shelf.title}</h2>
-        {shelf.subtitle ? <p className="text-sm text-ink/70">{shelf.subtitle}</p> : null}
+      <div className="flex items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-lg font-semibold text-ink">{shelf.title}</h2>
+          {shelf.subtitle ? <p className="text-sm text-ink/70">{shelf.subtitle}</p> : null}
+        </div>
+        {more ? (
+          <button
+            type="button"
+            onClick={onSeeAll}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-sm font-medium text-teal-text hover:bg-teal/10"
+            aria-label={`See all ${shelf.total ?? ""} in ${shelf.title}`}
+          >
+            See all
+            <ChevronRight className="h-4 w-4" aria-hidden />
+          </button>
+        ) : null}
       </div>
       <div ref={scrollerRef} className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-2 snap-x">
         {items.map((r, i) => (
@@ -1562,8 +1637,180 @@ function ShelfSection({
         ))}
         {visible < orderedItems.length ? (
           <div className="flex w-8 shrink-0 items-center justify-center text-xs text-ink/35">…</div>
+        ) : more ? (
+          <button
+            type="button"
+            onClick={onSeeAll}
+            className="flex w-28 shrink-0 snap-start flex-col items-center justify-center gap-1 rounded-md border border-dashed border-ink/20 text-sm font-medium text-teal-text hover:bg-teal/5"
+          >
+            <ChevronRight className="h-5 w-5" aria-hidden />
+            See all {shelf.total}
+          </button>
         ) : null}
       </div>
+    </section>
+  );
+}
+
+/** Titles a See all view loads at a time. */
+const SEE_ALL_PAGE = 48;
+
+/** The orders a See all view offers, in menu order. */
+const SHELF_SORTS: { value: ShelfSort; label: string }[] = [
+  { value: "best", label: "Best match" },
+  { value: "newest", label: "Newest" },
+  { value: "price", label: "Lowest price" },
+  { value: "shortest", label: "Shortest" },
+  { value: "longest", label: "Longest" },
+];
+
+/**
+ * A shelf's See all view: every title it holds as a grid, in pages, in the
+ * order the viewer picks.
+ */
+function ShelfSeeAll({
+  shelfId,
+  fallbackTitle,
+  wishlist,
+  busy,
+  onBack,
+  onOpen,
+  onWishlist,
+}: {
+  shelfId: string;
+  /** The row's heading, shown until the first page answers. */
+  fallbackTitle: string | undefined;
+  wishlist: TitleRequest[];
+  busy: boolean;
+  onBack: () => void;
+  onOpen: (title: CatalogTitle) => void;
+  onWishlist: (title: CatalogTitle) => void;
+}) {
+  const [sort, setSort] = useState<ShelfSort>("best");
+  const [shelf, setShelf] = useState<DiscoverShelf | null>(null);
+  const [items, setItems] = useState<Recommendation[]>([]);
+  const [nextOffset, setNextOffset] = useState<number | null>(0);
+  const [loading, setLoading] = useState(false);
+  const [failure, setFailure] = useState<"missing" | "error" | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const reads = useRef(new LatestRead());
+  const recKey = (r: Recommendation) => r.work_key ?? r.asin ?? r.isbn ?? r.title;
+
+  async function loadPage(offset: number, order: ShelfSort) {
+    const ticket = reads.current.begin();
+    setLoading(true);
+    try {
+      const page = await fetchDiscoverShelf(shelfId, { offset, limit: SEE_ALL_PAGE, sort: order });
+      if (!reads.current.accept(ticket)) return;
+      setShelf(page.shelf);
+      setItems((prev) =>
+        offset === 0 ? page.shelf.items : appendShelfPage(prev, page.shelf.items, recKey),
+      );
+      setNextOffset(page.next_offset ?? null);
+      setFailure(null);
+    } catch (err) {
+      if (!reads.current.accept(ticket)) return;
+      setFailure(err instanceof ApiError && err.status === 404 ? "missing" : "error");
+      setNextOffset(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadPage(0, sort);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new order starts again
+  }, [sort]);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || nextOffset === null || loading) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) void loadPage(nextOffset, sort);
+      },
+      { rootMargin: "240px" },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-armed per page
+  }, [nextOffset, loading, sort]);
+
+  const heading = shelf?.title ?? fallbackTitle ?? "Shelf";
+  return (
+    <section className="space-y-4" aria-busy={loading}>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1 text-sm font-medium text-ink/70 hover:text-ink"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden />
+            All shelves
+          </button>
+          <h2 className="font-display text-2xl font-semibold tracking-tight text-ink">{heading}</h2>
+          {shelf?.subtitle ? <p className="text-sm text-ink/70">{shelf.subtitle}</p> : null}
+          {shelf ? (
+            <p className="text-sm text-ink/70">
+              {shelf.total ?? items.length}{" "}
+              {(shelf.total ?? items.length) === 1 ? "title" : "titles"}
+            </p>
+          ) : null}
+        </div>
+        <label className="flex items-center gap-2 text-sm text-ink/70">
+          Sort
+          <select
+            className={selectClassName}
+            value={sort}
+            onChange={(e) => {
+              setItems([]);
+              setSort(e.target.value as ShelfSort);
+            }}
+          >
+            {SHELF_SORTS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {failure === "missing" ? (
+        <p className="text-sm text-ink/70">
+          This shelf is no longer in your Discover feed. Go back to see your current shelves.
+        </p>
+      ) : failure === "error" ? (
+        <p
+          className="rounded-md border border-brick/25 bg-brick/5 px-3 py-2 text-sm text-brick-text"
+          role="alert"
+        >
+          Couldn't load this shelf. Try again.
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-3">
+        {items.map((r, i) => (
+          <ShelfCard
+            key={`${shelfId}-${recKey(r)}-${i}`}
+            rec={r}
+            wishlistUuid={wishlistUuidForRec(wishlist, r)}
+            wishlisted={wishlist.some((req) => wishMatchesRec(req, r))}
+            busy={busy}
+            active
+            onOpen={onOpen}
+            onWishlist={onWishlist}
+          />
+        ))}
+      </div>
+      {loading ? (
+        <p className="flex items-center gap-2 text-sm text-ink/70" role="status">
+          <Loader2 className="h-4 w-4 animate-spin text-teal-text" aria-hidden />
+          Loading…
+        </p>
+      ) : null}
+      {nextOffset !== null && !loading ? (
+        <div ref={sentinelRef} className="h-6" aria-hidden />
+      ) : null}
     </section>
   );
 }

@@ -21,15 +21,16 @@ Discover shows rows of suggestions, each with its reason, for example:
 - **Picked for you on** a store: the rest of your matches, each under the
   store where it costs you least, and **Chirp deals**.
 
-Each book appears on one row only. Most rows show no more than two books
-of the same series, so one long series cannot crowd out the rest. **Finish
-these series**, **Pick up where you left off** and **Wishlist** may show
-more, taking turns between series, and so may **Top picks for you**.
-
-Each book appears on one row only. Most rows show no more than two books
-of the same series, so one long series cannot crowd out the rest. **Finish
-these series**, **Pick up where you left off** and **Wishlist** may show
-more, taking turns between series, and so may **Top picks for you**.
+Each row shows up to 20 books. When a row has more, **See all** at its
+end (and beside its heading) opens every book on it, up to 200, in pages
+you can sort by best match, newest, lowest price, shortest or longest.
+The first six books of each row appear on no other row, so the top of
+the page never repeats itself; further along a row, a book may also
+appear on another. Most rows show no more than two books of the same
+series, so one long series cannot crowd out the rest. **Finish these
+series**, **Pick up where you left off** and **Wishlist** may show more,
+taking turns between series, and so may **Top picks for you**. A row
+needs at least eight books to appear, except those three.
 
 Suggestions come from the stores' catalogs, so they include books nobody in
 your library owns yet. The more you rate and finish, the better they get.
@@ -44,9 +45,14 @@ you listen to there.
 
 Your rows are built in the background, from your own books, listening and
 wishlist, and refreshed every day. The first time you open Discover they may
-take a minute; the page shows placeholders and fills in on its own. When you
-add a wish, your rows rebuild within a minute, and the page says **Updating
-shelves** until they land. **Refresh** asks for a rebuild right away.
+take a minute; the page shows placeholders and fills in on its own. After
+that, the rows on screen stay where they are while you browse: wishing for
+a book marks its card without moving it, and rows rebuilt in the background
+wait until you press **Refresh** or reload the page (the page says **New
+shelves are ready** when there are some). Rows keep their headings from one
+rebuild to the next unless another author, genre or wish clearly takes over.
+**Refresh** shows new rows that are ready, or asks for a rebuild right away
+and shows its rows when it lands.
 
 To hide rows you do not want, open **Preferences** in the top bar.
 
