@@ -932,15 +932,14 @@ async fn claim(
 /// Answers a handed job whose guest refused an expired sign-in a branch
 /// keeps ([`REFRESH_KEPT_ELSEWHERE`]) as the library's own calls do: asks
 /// the keeping branch of each account handed with it to refresh now
-/// ([`bookclerk_library::control_plane::request_keeper_refresh`]). Failures
-/// are logged; the keeper refreshes ahead of expiry on its own anyway.
+/// ([`ask_keepers_for`]).
 async fn ask_keepers_to_refresh(
     library: &LibraryStore,
     host: &HostContext,
     job_id: &str,
     fence: i64,
 ) {
-    let handed = match bookclerk_library::control_plane::handed_secret_refs(
+    match bookclerk_library::control_plane::handed_secret_refs(
         library,
         &host.node_id,
         job_id,
@@ -948,33 +947,36 @@ async fn ask_keepers_to_refresh(
     )
     .await
     {
-        Ok(handed) => handed,
+        Ok(handed) => ask_keepers_for(library, &host.state, &host.node_id, &handed).await,
         Err(err) => {
             tracing::warn!(node_id = %host.node_id, job_id, error = %err, "could not read the accounts handed with a job");
-            return;
         }
-    };
-    for secret_ref in kept_elsewhere(library, &host.state, &host.node_id, &handed).await {
-        match bookclerk_library::control_plane::request_keeper_refresh(
+    }
+}
+
+/// Asks the keeping branch of each account among `handed` that a branch
+/// other than `node_id` keeps ([`kept_elsewhere`]) to refresh it now
+/// ([`bookclerk_library::control_plane::request_keeper_refresh`]). Failures
+/// are logged; the keeper refreshes ahead of expiry on its own anyway.
+pub(super) async fn ask_keepers_for(
+    library: &LibraryStore,
+    state: &std::sync::Arc<crate::api::AppState>,
+    node_id: &str,
+    handed: &[JobSecretRef],
+) {
+    for secret_ref in kept_elsewhere(library, state, node_id, handed).await {
+        let asked = bookclerk_library::control_plane::request_keeper_refresh(
             library,
             &secret_ref.provider,
             &secret_ref.account_id,
         )
-        .await
-        {
-            Ok(_) => tracing::info!(
-                node_id = %host.node_id,
-                job_id,
-                account_id = %secret_ref.account_id,
-                "a host refused a sign-in a branch keeps; asked that branch to refresh it"
-            ),
-            Err(err) => tracing::warn!(
-                node_id = %host.node_id,
-                job_id,
-                error = %err,
-                "could not ask the branch that keeps a sign-in to refresh it"
-            ),
-        }
+        .await;
+        tracing::info!(
+            node_id,
+            account_id = %secret_ref.account_id,
+            asked = ?asked,
+            "a host refused a sign-in a branch keeps; asked that branch to refresh it"
+        );
     }
 }
 

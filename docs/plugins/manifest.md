@@ -168,7 +168,10 @@ supports_suspend = true
   `[[queues.consumers]]`. It still runs as one guest: the host spawns it
   for its `storefront`, `storage` or `ingress` entrypoint and delivers its
   events and queue messages to that same process. Such a guest stays
-  running rather than sleeping when idle.
+  running rather than sleeping when idle. A storage plugin in the
+  integration family runs under the host's shared isolation key rather
+  than the operator's, because a guest that receives integration
+  deliveries never runs as the operator.
 - Unknown capability keys are parse errors, not silent defaults. A typo in
   a security-relevant field must not read as "whatever we would have
   picked".

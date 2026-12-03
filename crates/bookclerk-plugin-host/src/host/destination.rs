@@ -215,9 +215,15 @@ enum SlotGuest {
 }
 
 impl SlotGuest {
-    /// Owning account of the guest's session.
+    /// Account the guest serves storage lookups for: its session's owning
+    /// account, except that a guest in the integration family too runs
+    /// under the host-shared isolation key ([`storage_account`]) and still
+    /// answers the operator's lookups.
     fn account_id(&self) -> &str {
         match self {
+            Self::Resident(session) if session.account_id() == crate::HOST_SHARED_ACCOUNT => {
+                crate::OPERATOR_ACCOUNT
+            }
             Self::Resident(session) => session.account_id(),
             Self::OnDemand { identity, .. } => &identity.account_id,
         }
@@ -561,7 +567,7 @@ pub(crate) async fn spawn_deployed_storage(
             plugin,
             config,
             prepared.spawn_config_table,
-            crate::OPERATOR_ACCOUNT,
+            storage_account(plugin),
             &[],
             crate::SessionServices {
                 webhooks: instance_id.cloned(),
@@ -576,6 +582,21 @@ pub(crate) async fn spawn_deployed_storage(
         session,
         settings,
     })
+}
+
+/// Isolation key a storage guest runs under: the operator's, or the
+/// host-shared key when its plugin is also in the integration family, since
+/// a guest in an account-bearing family never runs as the operator.
+pub(crate) fn storage_account(plugin: &DiscoveredPlugin) -> &'static str {
+    if plugin
+        .manifest
+        .families()
+        .contains(&crate::PluginFamily::Integration)
+    {
+        crate::HOST_SHARED_ACCOUNT
+    } else {
+        crate::OPERATOR_ACCOUNT
+    }
 }
 
 #[cfg(test)]

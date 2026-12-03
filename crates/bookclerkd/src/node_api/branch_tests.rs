@@ -1269,6 +1269,35 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
             .await
             .is_empty()
     );
+
+    // A host's guest refused it as expired: the library asks the keeper.
+    // A `fail` for a job handed nothing here marks nothing.
+    let failed = super::super::work::answer(
+        &store,
+        &host,
+        Frame::new(
+            "f1",
+            Body::Fail {
+                job_id: "job-1".into(),
+                fence: 1,
+                error_kind: bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE.into(),
+                message: "expired".into(),
+            },
+        ),
+    )
+    .await;
+    assert!(!matches!(failed.body, Body::Accepted {}), "{failed:?}");
+    let wanted = || async {
+        bookclerk_library::control_plane::refreshes_wanted_from(&store, &node_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|wanted| wanted.account_id)
+            .collect::<Vec<_>>()
+    };
+    assert!(wanted().await.is_empty());
+    super::super::work::ask_keepers_for(&store, &state, "other-node", &handed).await;
+    assert_eq!(wanted().await, [kept]);
 }
 
 /// A keeper branch's first push from the copy it was sent is answered with

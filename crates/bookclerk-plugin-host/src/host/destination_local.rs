@@ -51,7 +51,7 @@ pub(crate) async fn spawn_local_prepared(
             plugin,
             config,
             config_json,
-            crate::OPERATOR_ACCOUNT,
+            super::destination::storage_account(plugin),
             &extra_env,
             services,
         )

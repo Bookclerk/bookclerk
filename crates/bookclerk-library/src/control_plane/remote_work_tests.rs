@@ -297,6 +297,23 @@ async fn a_remote_claim_hands_only_the_owners_secrets() {
     assert!(claim(&w.store).await.is_none(), "Sam's job is never handed");
 
     let fence = claimed.job.lease_generation;
+    // The handoff names the rows handed, for this node and fence only.
+    assert_eq!(
+        handed_secret_refs(&w.store, HOST, &riley_job, fence)
+            .await
+            .unwrap(),
+        std::slice::from_ref(&w.riley_token)
+    );
+    assert!(
+        handed_secret_refs(&w.store, "another-node", &riley_job, fence)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(handed_secret_refs(&w.store, HOST, &riley_job, fence + 1)
+        .await
+        .unwrap()
+        .is_empty());
     assert_eq!(
         renew_remote_job(&w.store, HOST, &riley_job, fence, SETTINGS, Some("half"))
             .await

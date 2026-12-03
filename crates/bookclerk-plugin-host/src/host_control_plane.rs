@@ -62,13 +62,13 @@ pub struct HostControlPlane {
     /// Guests of plugins in several families, by plugin instance id: each is
     /// spawned once and shared by every registry this process loads, so the
     /// integration side runs on the registry entrypoint's session.
-    shared: tokio::sync::Mutex<HashMap<String, SharedGuest>>,
+    pub(crate) shared: tokio::sync::Mutex<HashMap<String, SharedGuest>>,
 }
 
 /// A guest whose session serves a registry entrypoint and the integration
 /// family together.
 #[derive(Clone)]
-enum SharedGuest {
+pub(crate) enum SharedGuest {
     /// A storefront that also belongs to the integration family.
     Source(Arc<ExternalSource>, OpenedWith),
     /// A storage plugin that also belongs to the integration family.
@@ -95,7 +95,7 @@ impl SharedGuest {
 /// The `open` payloads and grant a shared guest started with, which its
 /// integration side reports as its own.
 #[derive(Clone)]
-struct OpenedWith {
+pub(crate) struct OpenedWith {
     /// `CONFIG` passed to `open`.
     config: bookclerk_plugin_sdk::ExtensibleConfig,
     /// `SECRETS` passed to `open`.

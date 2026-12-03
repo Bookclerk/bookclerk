@@ -1574,7 +1574,10 @@ fn open_installed_plugin(
 
 /// What [`register_integration_side`] replaced, so a failure later in the
 /// spawn can put it back.
-struct ReplacedIntegrations(Vec<Arc<dyn bookclerk_integrations::Integration>>);
+pub(crate) struct ReplacedIntegrations(
+    /// The integrations that were registered for the instance, now stopped.
+    pub(crate) Vec<Arc<dyn bookclerk_integrations::Integration>>,
+);
 
 /// Gives a guest spawned for a registry entrypoint (`storefront`, `storage`
 /// or `ingress`) its place in the integration registry too, on the same
@@ -1640,7 +1643,7 @@ async fn register_integration_side(
         return Ok(replaced);
     };
     if let Err(err) = side.start(runtime.integration_context()).await {
-        restore_integrations(runtime, request, replaced).await;
+        restore_integrations(runtime, &request.plugin_instance_id, replaced).await;
         return Err(err.to_string());
     }
     runtime.integrations.write().await.register(side);
@@ -1650,32 +1653,32 @@ async fn register_integration_side(
 /// Undoes [`register_integration_side`] after a later step of the spawn
 /// failed: stops and drops the new registration and restarts the ones it
 /// replaced.
-async fn undo_integration_side(
+pub(crate) async fn undo_integration_side(
     runtime: &LiveDeploymentRuntime,
-    request: &DeploymentSpawn,
+    instance_id: &str,
     replaced: ReplacedIntegrations,
 ) {
     let added = runtime
         .integrations
         .write()
         .await
-        .take_instance(&request.plugin_instance_id);
+        .take_instance(instance_id);
     for side in added {
         if let Err(err) = bookclerk_integrations::Integration::stop(side.as_ref()).await {
             tracing::warn!(
-                plugin_instance_id = %request.plugin_instance_id,
+                plugin_instance_id = %instance_id,
                 error = %err,
                 "integration stop failed"
             );
         }
     }
-    restore_integrations(runtime, request, replaced).await;
+    restore_integrations(runtime, instance_id, replaced).await;
 }
 
 /// Restarts and registers integrations a failed spawn had stopped.
-async fn restore_integrations(
+pub(crate) async fn restore_integrations(
     runtime: &LiveDeploymentRuntime,
-    request: &DeploymentSpawn,
+    instance_id: &str,
     replaced: ReplacedIntegrations,
 ) {
     let context = runtime.integration_context();
@@ -1684,7 +1687,7 @@ async fn restore_integrations(
             bookclerk_integrations::Integration::start(previous.as_ref(), context.clone()).await
         {
             tracing::warn!(
-                plugin_instance_id = %request.plugin_instance_id,
+                plugin_instance_id = %instance_id,
                 error = %err,
                 "could not restart the previous integration"
             );
@@ -2013,7 +2016,7 @@ async fn spawn_ingress(
         Err(detail) => return SpawnHealth::HealthFailed { detail },
     };
     if let Err(health) = serve_ingress(runtime, &host, guest, instance).await {
-        undo_integration_side(runtime, request, replaced).await;
+        undo_integration_side(runtime, &request.plugin_instance_id, replaced).await;
         return health;
     }
     runtime
@@ -2296,7 +2299,7 @@ async fn spawn_storage(
     let session = match published {
         Ok(session) => session,
         Err(detail) => {
-            undo_integration_side(runtime, request, replaced).await;
+            undo_integration_side(runtime, &request.plugin_instance_id, replaced).await;
             return SpawnHealth::SpawnFailed { detail };
         }
     };

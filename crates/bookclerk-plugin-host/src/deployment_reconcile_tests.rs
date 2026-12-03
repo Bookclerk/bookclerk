@@ -2826,3 +2826,224 @@ async fn a_handed_sign_in_kept_elsewhere_is_not_refreshed_and_the_refusal_reache
     );
     assert_eq!(*sink.refused.lock().unwrap(), ["kept@example.com"]);
 }
+
+/// Stages the local destination as an unstamped host-local tree whose
+/// manifest also consumes `book_acquired`, so it is in two families.
+fn stage_local_consumer_tree(files: &Path) {
+    let root = files.join("plugins").join("local");
+    std::fs::create_dir_all(&root).unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/bookclerk-plugins/platform/destination-local/plugin.toml");
+    let mut text = std::fs::read_to_string(source)
+        .unwrap()
+        .replace("logo = \"assets/logo.svg\"\n", "")
+        .replace("./bookclerk-plugin-destination-local", "./guest");
+    text.push_str("\n[[events.consumers]]\ntype = \"book_acquired\"\nschema_versions = [1]\n");
+    std::fs::write(root.join("plugin.toml"), &text).unwrap();
+    place_guest_binary(
+        &workspace_binary("bookclerk-plugin-destination-local"),
+        &root.join("guest"),
+    );
+}
+
+#[tokio::test]
+async fn storage_and_storefront_consumers_share_one_guest_in_the_daemon_and_the_cli() {
+    let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path();
+    let install = stage_audible_tree(files);
+    let toml = install.join("plugin.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[[events.consumers]]\ntype = \"book_acquired\"\nschema_versions = [1]\n");
+    std::fs::write(&toml, text).unwrap();
+    stage_local_consumer_tree(files);
+    std::fs::write(files.join("config.toml"), "").unwrap();
+    let mut config =
+        Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
+    config.plugins.isolation = Isolation::Off;
+    let plugins = discover_plugins(&config).unwrap();
+    let mut grants = PluginGrantStore::default();
+    for plugin in &plugins {
+        grants.upsert(consent_request(&plugin.manifest, plugin.plugin_key()));
+    }
+    grants.save(files).unwrap();
+    let store = file_store(&files.join("library.db")).await;
+
+    let cp = crate::host_control_plane::open_host_control_plane_with_store(
+        &config,
+        crate::DatabaseRegistry::default(),
+        store.clone(),
+    )
+    .await
+    .unwrap();
+    let instance_of = |id: &str| {
+        cp.present
+            .iter()
+            .find(|row| row.plugin.as_ref().is_some_and(|p| p.manifest.id == id))
+            .unwrap_or_else(|| panic!("{id} is present"))
+            .instance
+            .id
+            .to_string()
+    };
+    let audible = instance_of("audible");
+    let local = instance_of("local");
+
+    // The daemon: the storage guest stays resident and serves both registries.
+    let runtime = live_runtime(&store, &cp.config);
+    reconcile_live(&store, &cp.config, cp.node_id(), &runtime).await;
+    assert!(
+        runtime.on_demand(&local).is_none(),
+        "two families stay resident"
+    );
+    for row in &cp.present {
+        let obs = load_observation(&store, &row.deployment.deployment_id, cp.node_id())
+            .await
+            .unwrap()
+            .expect("observation");
+        assert_eq!(obs.status, DeploymentStatus::Healthy, "{}", obs.detail);
+    }
+    let deployed = runtime.destinations.read().await.destinations();
+    assert_eq!(deployed.len(), 1);
+    assert_eq!(deployed[0].id.as_str(), local);
+    // It runs under the host-shared isolation key, yet storage jobs still
+    // find it under the operator's account.
+    let handle = runtime
+        .destinations
+        .read()
+        .await
+        .require_plugin_session(&local, crate::OPERATOR_ACCOUNT)
+        .expect("the storage session answers operator lookups");
+    let held = handle.lend().await.unwrap();
+    assert_eq!(held.session.account_id(), crate::HOST_SHARED_ACCOUNT);
+    drop(held);
+    assert!(runtime.integrations.read().await.get(&local).is_some());
+    assert!(runtime.integrations.read().await.get(&audible).is_some());
+    runtime.retire_plugin_instance(&local).await;
+    runtime.retire_plugin_instance(&audible).await;
+    assert!(runtime.integrations.read().await.get(&local).is_none());
+    assert!(runtime.destinations.read().await.destinations().is_empty());
+
+    // The CLI: each registry load reuses the one guest per instance.
+    let services = crate::SessionServices::default();
+    let sources = cp.load_sources(&services).await.unwrap();
+    assert!(sources.get(&audible).is_some());
+    let integrations = cp.load_integrations(&services).await.unwrap();
+    assert!(integrations.get(&audible).is_some());
+    assert!(integrations.get(&local).is_some());
+    let destinations = cp.load_destinations().await.unwrap();
+    assert_eq!(destinations.destinations().len(), 1);
+    assert_eq!(cp.shared.lock().await.len(), 2, "one guest per instance");
+    // A second load hands back the same guests rather than spawning more.
+    let again = cp.load_integrations(&services).await.unwrap();
+    assert!(again.get(&local).is_some());
+    assert_eq!(cp.shared.lock().await.len(), 2);
+}
+
+/// An integration that counts its starts and stops.
+struct CountingIntegration {
+    /// Instance it is registered under.
+    instance: String,
+    /// Calls to `start`.
+    starts: AtomicUsize,
+    /// Calls to `stop`.
+    stops: AtomicUsize,
+    /// Whether `start` and `stop` fail.
+    fail: bool,
+}
+
+impl CountingIntegration {
+    fn new(instance: &str, fail: bool) -> Arc<Self> {
+        Arc::new(Self {
+            instance: instance.to_owned(),
+            starts: AtomicUsize::new(0),
+            stops: AtomicUsize::new(0),
+            fail,
+        })
+    }
+
+    fn result(&self) -> bookclerk_integrations::Result<()> {
+        if self.fail {
+            Err(bookclerk_integrations::IntegrationError::Message(
+                "refused".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait]
+impl bookclerk_integrations::Integration for CountingIntegration {
+    fn id(&self) -> &str {
+        &self.instance
+    }
+
+    fn plugin_instance_id(&self) -> Option<&str> {
+        Some(&self.instance)
+    }
+
+    async fn start(
+        &self,
+        _ctx: bookclerk_integrations::IntegrationContext,
+    ) -> bookclerk_integrations::Result<()> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        self.result()
+    }
+
+    async fn stop(&self) -> bookclerk_integrations::Result<()> {
+        self.stops.fetch_add(1, Ordering::SeqCst);
+        self.result()
+    }
+
+    async fn deliver_domain_event(
+        &self,
+        _event: bookclerk_integrations::DomainEvent,
+    ) -> bookclerk_integrations::Result<bookclerk_integrations::EventResult> {
+        Ok(bookclerk_integrations::EventResult::Ack)
+    }
+
+    async fn health(
+        &self,
+    ) -> bookclerk_integrations::Result<bookclerk_integrations::IntegrationHealth> {
+        Ok(bookclerk_integrations::IntegrationHealth {
+            id: self.instance.clone(),
+            enabled: true,
+            ok: true,
+            detail: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn undoing_an_integration_side_stops_it_and_restores_what_it_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path();
+    std::fs::write(files.join("config.toml"), "").unwrap();
+    let config = Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
+    let store = file_store(&files.join("library.db")).await;
+    let runtime = live_runtime(&store, &config);
+    // The side a spawn registered, which fails to stop, and two it replaced:
+    // one restarts, the other refuses and is registered anyway.
+    let added = CountingIntegration::new("inst", true);
+    runtime
+        .integrations
+        .write()
+        .await
+        .register(Arc::clone(&added) as Arc<dyn bookclerk_integrations::Integration>);
+    let previous = CountingIntegration::new("inst", false);
+    let stubborn = CountingIntegration::new("inst", true);
+    crate::deployment::undo_integration_side(
+        &runtime,
+        "inst",
+        crate::deployment::ReplacedIntegrations(vec![
+            Arc::clone(&previous) as Arc<dyn bookclerk_integrations::Integration>,
+            Arc::clone(&stubborn) as Arc<dyn bookclerk_integrations::Integration>,
+        ]),
+    )
+    .await;
+    assert_eq!(added.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(previous.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(stubborn.starts.load(Ordering::SeqCst), 1);
+    let registered = runtime.integrations.write().await.take_instance("inst");
+    assert_eq!(registered.len(), 2, "both previous integrations are back");
+}

@@ -1488,7 +1488,33 @@ pub struct OwnerWriteBack {
     local: Option<Arc<dyn LocalKeeper>>,
     /// A guest refused an expired sign-in the owner said a branch keeps
     /// ([`RefreshedCredentialSink::kept_elsewhere_refused`]).
-    refused_kept_elsewhere: std::sync::atomic::AtomicBool,
+    refused_kept_elsewhere: KeptElsewhereFlag,
+}
+
+/// Whether a guest of a job refused a sign-in a branch keeps, which marks
+/// the job's error [`KeptElsewhereRefused`].
+#[derive(Debug, Default)]
+pub struct KeptElsewhereFlag(
+    /// Set by the first refusal; never cleared.
+    std::sync::atomic::AtomicBool,
+);
+
+impl KeptElsewhereFlag {
+    /// Records a refusal.
+    pub fn record(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// `err`, with [`KeptElsewhereRefused`] as its context once a refusal
+    /// was recorded.
+    #[must_use]
+    pub fn mark(&self, err: anyhow::Error) -> anyhow::Error {
+        if self.0.load(Ordering::SeqCst) {
+            err.context(KeptElsewhereRefused)
+        } else {
+            err
+        }
+    }
 }
 
 /// A handed job failed because its guest refused an expired sign-in the
@@ -1557,7 +1583,7 @@ impl OwnerWriteBack {
             saved: std::sync::Mutex::default(),
             pending: std::sync::Mutex::default(),
             local,
-            refused_kept_elsewhere: std::sync::atomic::AtomicBool::new(false),
+            refused_kept_elsewhere: KeptElsewhereFlag::default(),
         })
     }
 
@@ -1565,11 +1591,7 @@ impl OwnerWriteBack {
     /// guest of this job refused a sign-in a branch keeps.
     #[must_use]
     pub fn job_error(&self, err: anyhow::Error) -> anyhow::Error {
-        if self.refused_kept_elsewhere.load(Ordering::SeqCst) {
-            err.context(KeptElsewhereRefused)
-        } else {
-            err
-        }
+        self.refused_kept_elsewhere.mark(err)
     }
 
     /// Saves, when the job ends, each refresh this install keeps whose save
@@ -1654,7 +1676,7 @@ impl RefreshedCredentialSink for OwnerWriteBack {
             account_id,
             "the guest refused an expired sign-in a branch keeps; the job fails so the library asks that branch"
         );
-        self.refused_kept_elsewhere.store(true, Ordering::SeqCst);
+        self.refused_kept_elsewhere.record();
     }
 }
 
@@ -2914,6 +2936,26 @@ async fn upload_title<G: HostGuests>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recorded_refusal_marks_the_job_error_kept_elsewhere() {
+        let flag = KeptElsewhereFlag::default();
+        let plain = flag.mark(anyhow::anyhow!("scan failed"));
+        assert!(plain.downcast_ref::<KeptElsewhereRefused>().is_none());
+        flag.record();
+        let marked = flag.mark(anyhow::anyhow!("scan failed"));
+        assert!(marked.downcast_ref::<KeptElsewhereRefused>().is_some());
+        assert!(
+            marked.to_string().contains("asks that branch to refresh"),
+            "{marked}"
+        );
+        assert_eq!(
+            super::super::job_error_kind(false, &marked),
+            bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE
+        );
+        assert_eq!(super::super::job_error_kind(true, &marked), "cancelled");
+        assert_eq!(super::super::job_error_kind(false, &plain), "handler");
+    }
 
     /// An audio file of media type `content_type` with the probe `probe`.
     fn audio(
