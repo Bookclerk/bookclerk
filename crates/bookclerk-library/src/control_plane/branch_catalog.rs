@@ -1943,9 +1943,7 @@ pub(super) async fn commit_catalog_upload(
         let again = super::uploads::load_upload(store, &session.upload_id).await?;
         return match again {
             Some(row) if row.state == super::uploads::STATE_COMMITTED => {
-                Ok(UploadCommit::Committed {
-                    job_completed: false,
-                })
+                Ok(UploadCommit::Committed)
             }
             Some(row)
                 if catalog_fence_live(store, &row.node_id, row.generation).await?
@@ -1969,9 +1967,7 @@ pub(super) async fn commit_catalog_upload(
         delivered = batch::rows_affected(&reply, 1) == 1,
         "committed a branch's shared title"
     );
-    Ok(UploadCommit::Committed {
-        job_completed: false,
-    })
+    Ok(UploadCommit::Committed)
 }
 
 /// True while holding `holding_id`'s listing still sells `edition_id`.

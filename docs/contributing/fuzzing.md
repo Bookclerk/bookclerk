@@ -881,7 +881,7 @@ only that. The others check:
   `scan.pass_end` that passes its validator names an account and carries
   at most 500 product ids, each non-blank, at most 512 bytes and free of
   control characters, or a sync token of at most 4096 bytes with no
-  control characters. A file of an `upload.grant` or `catalog.upload`
+  control characters. A file of a `catalog.upload`
   that passes its validator states a probe only with a bitrate of at most
   20,000 kbps and a plain store id. A file of a `catalog.sync` title that
   passes its validator carries a content version of at most 128 bytes with

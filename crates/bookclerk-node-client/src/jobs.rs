@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use bookclerk_node_proto::{
-    AcquireTarget, Body, PlanDestination, SecretEntry, SecretRef, SecretValue, UploadFile, WorkJob,
+    AcquireTarget, Body, PlanDestination, SecretEntry, SecretRef, SecretValue, WorkJob,
 };
 
 use crate::client::Shared;
@@ -309,8 +309,8 @@ pub struct HostJobCtx {
     /// Set when the fence is lost (the owner said so, or the lease ran out
     /// unconfirmed): the owner may have handed the job elsewhere.
     lost: Arc<AtomicBool>,
-    /// Set when an upload's commit completed the job on the owner, so no
-    /// `complete` follows.
+    /// Set once the owner completed the job at the runner's request
+    /// ([`Self::complete`]), so no `complete` follows.
     finished: Arc<AtomicBool>,
     /// Results batches sent so far.
     batches: AtomicU64,
@@ -498,31 +498,6 @@ impl HostJobCtx {
             .await
     }
 
-    /// Opens an upload of one title's `files` (an empty `holding_id` and no
-    /// files for the job's closing upload).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`OwnerCallError`]; `Lost` also cancels the job.
-    pub async fn grant_upload(
-        &self,
-        holding_id: &str,
-        primary_key: &str,
-        pdf_key: Option<&str>,
-        files: Vec<UploadFile>,
-    ) -> Result<HostUpload, OwnerCallError> {
-        self.shared
-            .upload_grant(
-                &self.job.job.id,
-                self.job.fence,
-                holding_id,
-                primary_key,
-                pdf_key,
-                files,
-            )
-            .await
-    }
-
     /// Streams declared file `index` of `upload` (`length` bytes read from
     /// `source`) to the owner, which writes it to its destinations as it
     /// arrives; an interrupted file resumes where the owner stands.
@@ -550,26 +525,21 @@ impl HostJobCtx {
             .await
     }
 
-    /// Commits `upload`. With `finish`, the owner also completes the job
-    /// (recording the text as its progress) and the client sends no
-    /// `complete` afterwards. Answers whether the job is finished.
+    /// Asks the owner to complete the job now, recording `detail` as its
+    /// progress. The owner decides: it completes an acquire only once
+    /// every title of it is acquired there. Once it has, the client sends
+    /// no `complete` of its own when the runner returns.
     ///
     /// # Errors
     ///
-    /// Returns [`OwnerCallError`]; `Lost` also cancels the job.
-    pub async fn commit_upload(
-        &self,
-        upload: &HostUpload,
-        finish: Option<&str>,
-    ) -> Result<bool, OwnerCallError> {
-        let completed = self
-            .shared
-            .commit_upload(&self.job.job.id, self.job.fence, upload, finish)
+    /// Returns [`OwnerCallError`]: `Refused` with the owner's reason (an
+    /// acquire's `titles_remaining`, say); `Lost` also cancels the job.
+    pub async fn complete(&self, detail: &str) -> Result<(), OwnerCallError> {
+        self.shared
+            .complete_job(&self.job.job.id, self.job.fence, detail)
             .await?;
-        if completed {
-            self.finished.store(true, Ordering::SeqCst);
-        }
-        Ok(completed)
+        self.finished.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     /// Offers one title's copy to the owner, which takes `files` through
