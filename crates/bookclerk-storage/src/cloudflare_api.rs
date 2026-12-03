@@ -585,8 +585,12 @@ pub fn check_d1_export_url(url: &str) -> Result<(), String> {
     if object.len() < 2 {
         return Err("the export link names no object".into());
     }
-    // A client normalizes `.` and `..` segments (`%2e` too) away, so a link
-    // carrying one fetches some other path than the one checked here.
+    // A client normalizes `.` and `..` segments (`%2e` too) away, and reads
+    // `\` as `/` in an `https` link, so a link carrying either fetches some
+    // other path than the one checked here.
+    if object.contains('\\') {
+        return Err("the export link's path has a backslash".into());
+    }
     if object.split('/').any(is_dot_segment) {
         return Err("the export link's path has a `.` or `..` segment".into());
     }
@@ -902,6 +906,8 @@ mod tests {
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/%2E%2e"}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x/.."}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x/./y"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/.\\?sig=x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x\\..?sig=x"}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x/%2e%2E?X-Amz-Signature=x"}}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"active"}}"#,
             br#"{"success":true,"errors":[],"result":{"status":"paused"}}"#,
