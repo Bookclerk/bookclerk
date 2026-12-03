@@ -93,7 +93,7 @@ pub struct ShelfTaste {
     /// at member price when a card is placed on a store shelf.
     pub linked_sources: HashSet<String>,
     /// The library works behind each heading the taste can name, keyed by
-    /// [`heading_key`]: at most [`HEADING_WORKS_CAP`] per heading, the
+    /// `heading_key`: at most `HEADING_WORKS_CAP` per heading, the
     /// heaviest first. A heading also named by something that is not a
     /// library work has no entry, and is never dropped for its works.
     #[serde(default)]
