@@ -243,7 +243,7 @@ pub fn init_tracing_with(opts: TracingOptions) -> LoggingHandle {
     // them on each span), so every sink after them can read them.
     let traced = tracing_subscriber::registry()
         .with(trace_context::otel_layer())
-        .with(trace_context::TraceIdLayer)
+        .with(trace_context::trace_id_layer())
         .with(diag_layer);
     let result = match (opts.format, os_layer) {
         (LogFormat::Text, os) => {
@@ -629,14 +629,14 @@ mod tests {
     /// span ids; a text line ends with them; a line outside spans has none.
     #[test]
     fn lines_inside_spans_carry_their_trace_ids() {
-        use crate::trace_context::{otel_layer, LineShape, TraceIdLayer, WithTraceIds};
+        use crate::trace_context::{otel_layer, trace_id_layer, LineShape, WithTraceIds};
         use tracing_subscriber::layer::SubscriberExt as _;
 
         let json = Lines::default();
         let text = Lines::default();
         let subscriber = tracing_subscriber::registry()
             .with(otel_layer())
-            .with(TraceIdLayer)
+            .with(trace_id_layer())
             .with(
                 tracing_subscriber::fmt::layer()
                     .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())

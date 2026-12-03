@@ -181,11 +181,13 @@ understands it can group the lines without extra setup.
   trace in a `traceparent` header (for example
   `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`; the second
   field is the trace id). Search the log for that id.
-- **Continuing a caller's trace.** A request that carries credentials (a
-  bearer token, a clerk's key or a session cookie) and a valid
-  `traceparent` continues the caller's trace. Any other request,
-  webhooks included, starts a fresh one, so an anonymous caller can't
-  file requests under someone else's trace.
+- **Continuing a caller's trace.** A request to a signed-in route that
+  carries credentials (a bearer token, a clerk's key or a session cookie)
+  and a valid `traceparent` continues the caller's trace; if the
+  credentials turn out to be wrong, the request is refused. Any other
+  request starts a fresh one, including every request to a public route
+  such as a webhook or sign-in, whatever headers it sends. So an
+  anonymous caller can't file requests under someone else's trace.
 - **No exporter.** Nothing is sent anywhere: the ids exist only to
   correlate lines. Each span costs about 2 µs in a release build.
 

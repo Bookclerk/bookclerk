@@ -2350,6 +2350,7 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "libc",
+ "matchit",
  "openidconnect",
  "qrcode",
  "rand 0.8.7",

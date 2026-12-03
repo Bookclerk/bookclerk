@@ -202,9 +202,26 @@ fn spans_only() -> FilterFn<impl Fn(&tracing::Metadata<'_>) -> bool + Clone> {
     })
 }
 
+/// [`TraceIdLayer`] behind the same spans-only filter as [`otel_layer`].
+///
+/// The filter matters as much as the layer: an unfiltered layer would be
+/// interested in every event, so a dependency's DEBUG and TRACE events that
+/// every sink drops would still be built and dispatched before being
+/// discarded.
+///
+/// # Returns
+///
+/// The filtered layer. Add it after [`otel_layer`].
+pub fn trace_id_layer<S>() -> impl Layer<S> + Send + Sync + 'static
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    TraceIdLayer.with_filter(spans_only())
+}
+
 /// Keeps each span's [`TraceIds`] on it the first time it is entered,
 /// after [`otel_layer`] has started it. Must sit outside (be added after)
-/// [`otel_layer`].
+/// [`otel_layer`]; use it through [`trace_id_layer`], which filters it.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TraceIdLayer;
 
@@ -474,13 +491,31 @@ mod tests {
         );
     }
 
+    /// The id layers ask for no events, so adding them leaves a
+    /// dependency's DEBUG events disabled when no sink wants them.
+    #[test]
+    fn the_id_layers_enable_no_events() {
+        let subscriber = tracing_subscriber::registry()
+            .with(otel_layer())
+            .with(trace_id_layer());
+        tracing::subscriber::with_default(subscriber, || {
+            // A target no other test logs to: a callsite's interest is
+            // cached across every subscriber in the process.
+            assert!(!tracing::event_enabled!(
+                target: "trace_id_layer_probe",
+                tracing::Level::DEBUG
+            ));
+            assert!(tracing::span_enabled!(target: "bookclerk", tracing::Level::TRACE));
+        });
+    }
+
     /// A child span shares its root's trace id, a remote parent sets the
     /// trace id, and the outgoing header names the current span.
     #[test]
     fn spans_carry_and_pass_on_their_trace() {
         let subscriber = tracing_subscriber::registry()
             .with(otel_layer())
-            .with(TraceIdLayer);
+            .with(trace_id_layer());
         tracing::subscriber::with_default(subscriber, || {
             let parent = TraceParent::parse(EXAMPLE.as_bytes()).expect("valid");
             let root = tracing::info_span!(target: "bookclerk::test", "root");
