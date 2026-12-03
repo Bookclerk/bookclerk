@@ -927,6 +927,8 @@ pub enum StorageReply {
     List(crate::ListPage),
     /// `translateKeys` keys.
     TranslateKeys(Vec<String>),
+    /// A streamed `put` result.
+    Put(crate::PutResult),
 }
 
 /// Which reply [`decode_storage_reply_bytes`] reads.
@@ -944,6 +946,8 @@ pub enum StorageReplyKind {
     List,
     /// `TranslateKeysResult`.
     TranslateKeys,
+    /// `PutResult`.
+    Put,
 }
 
 /// Decodes one guest storage reply from an unpacked Cap'n Proto message,
@@ -988,6 +992,9 @@ pub fn decode_storage_reply_bytes(kind: StorageReplyKind, bytes: &[u8]) -> Resul
         StorageReplyKind::TranslateKeys => Ok(StorageReply::TranslateKeys(
             read_translate_keys_result(reader.get_root().map_err(from_capnp)?)?,
         )),
+        StorageReplyKind::Put => Ok(StorageReply::Put(crate::rpc::read_put_result(
+            reader.get_root().map_err(from_capnp)?,
+        )?)),
     }
 }
 
@@ -1010,6 +1017,7 @@ pub fn encode_storage_reply_bytes(reply: &StorageReply) -> Result<Vec<u8>> {
         StorageReply::TranslateKeys(keys) => {
             fill_translate_keys_result(message.init_root(), keys)?;
         }
+        StorageReply::Put(put) => crate::rpc::fill_put_result(message.init_root(), put),
     }
     Ok(capnp::serialize::write_message_to_words(&message))
 }
@@ -1225,6 +1233,13 @@ mod tests {
                 modified_since_applied: false,
             }),
             StorageReply::TranslateKeys(vec!["a/b.m4b".into(), "c_.jpg".into()]),
+            StorageReply::Put(crate::PutResult {
+                key: "a/b.m4b".into(),
+                bytes_written: 9,
+                etag: Some("e".into()),
+                condition_checked_first: true,
+                ..crate::PutResult::default()
+            }),
         ];
         for reply in replies {
             let kind = match &reply {
@@ -1234,6 +1249,7 @@ mod tests {
                 StorageReply::Changes(_) => StorageReplyKind::Changes,
                 StorageReply::List(_) => StorageReplyKind::List,
                 StorageReply::TranslateKeys(_) => StorageReplyKind::TranslateKeys,
+                StorageReply::Put(_) => StorageReplyKind::Put,
             };
             let bytes = encode_storage_reply_bytes(&reply).unwrap();
             assert_eq!(decode_storage_reply_bytes(kind, &bytes).unwrap(), reply);

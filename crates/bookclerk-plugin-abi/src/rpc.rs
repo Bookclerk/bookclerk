@@ -362,7 +362,7 @@ pub(super) fn non_zero(n: u64) -> Option<u64> {
 /// # Errors
 ///
 /// Returns [`PluginError`] when a text or data field cannot be read.
-fn read_put_result(r: crate::plugin_capnp::put_result::Reader<'_>) -> Result<PutResult> {
+pub(crate) fn read_put_result(r: crate::plugin_capnp::put_result::Reader<'_>) -> Result<PutResult> {
     let sha = r.get_sha256().map_err(from_capnp)?;
     Ok(PutResult {
         key: text_of(r.get_key().map_err(from_capnp)?),
@@ -400,7 +400,11 @@ fn fill_write_options(mut o: write_options::Builder<'_>, options: &WriteOptions)
     o.set_if_none_match(options.if_none_match);
 }
 
-fn fill_put_result(mut out: crate::plugin_capnp::put_result::Builder<'_>, put: &PutResult) {
+/// Encodes a [`PutResult`], the inverse of [`read_put_result`].
+pub(crate) fn fill_put_result(
+    mut out: crate::plugin_capnp::put_result::Builder<'_>,
+    put: &PutResult,
+) {
     out.set_key(&put.key);
     out.set_bytes_written(put.bytes_written);
     if let Some(etag) = &put.etag {
