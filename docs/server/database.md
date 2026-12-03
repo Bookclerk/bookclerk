@@ -1065,7 +1065,10 @@ library holds as works, expressions and editions:
   before it marks the title acquired, and a branch's upload records the
   destinations it wrote when it commits. Acquire runs read it to visit an acquired
   edition a destination still lacks (see [Several
-  destinations](output.md#several-destinations)).
+  destinations](output.md#several-destinations)). Every write of a copy
+  sets a fresh `write_id`, so a pass that read a copy changes it only
+  while it is still that version, even when two writes fall in the same
+  second.
 - `destination_objects`: the last state Bookclerk saw of each file at
   each destination (size, change signature, modification time), with the
   destination's change sequence when it last changed. A removed file

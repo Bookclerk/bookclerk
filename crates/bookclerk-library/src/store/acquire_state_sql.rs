@@ -92,8 +92,9 @@ pub(crate) fn advance_announce_round(edition_id: &str, event_id: &str) -> SqlPar
 /// lock, so a copy an acquire stored before the release's batch started is
 /// seen, and an acquire whose status write follows its copies (as the
 /// acquire pipeline's does) wins over the release. The losing copy is set
-/// aside only at the version that was read (its `updated_at`): a copy at
-/// that destination stored again since counts as stored.
+/// aside only at the version that was read (its `write_id`, which every
+/// copy write replaces): a copy at that destination stored again since
+/// counts as stored, even within the same second.
 pub(crate) fn release_unstored_guard(
     holding_id: &str,
     edition_id: &str,
@@ -101,8 +102,8 @@ pub(crate) fn release_unstored_guard(
 ) -> SqlParts {
     let (losing_sql, losing_binds) = match losing {
         Some(losing) => (
-            " AND NOT (destination = ? AND updated_at = ?)",
-            vec![text(&losing.destination), text(&losing.updated_at)],
+            " AND NOT (destination = ? AND write_id = ?)",
+            vec![text(&losing.destination), text(&losing.write_id)],
         ),
         None => ("", Vec::new()),
     };

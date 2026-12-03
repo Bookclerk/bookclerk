@@ -2621,6 +2621,7 @@ async fn commit_upload_checked(
                 text(destination),
                 text(key),
                 text(&now),
+                text(&crate::store::edition_copies::new_write_id()),
                 text(edition),
             ];
             binds.extend(gate());
@@ -2628,18 +2629,25 @@ async fn commit_upload_checked(
                 &format!(
                     "INSERT OR IGNORE INTO edition_copies (\
                         edition_id, destination, state, storage_key, attempts, \
-                        next_attempt_at, last_error, updated_at\
-                     ) SELECT ?, ?, 'stored', ?, 0, NULL, NULL, ? \
+                        next_attempt_at, last_error, updated_at, write_id\
+                     ) SELECT ?, ?, 'stored', ?, 0, NULL, NULL, ?, ? \
                      WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) AND {gate_sql}"
                 ),
                 binds,
             ));
-            let mut binds = vec![text(key), text(&now), text(edition), text(destination)];
+            let mut binds = vec![
+                text(key),
+                text(&now),
+                text(&crate::store::edition_copies::new_write_id()),
+                text(edition),
+                text(destination),
+            ];
             binds.extend(gate());
             statements.push(exec(
                 &format!(
                     "UPDATE edition_copies SET state = 'stored', storage_key = ?, \
-                       attempts = 0, next_attempt_at = NULL, last_error = NULL, updated_at = ? \
+                       attempts = 0, next_attempt_at = NULL, last_error = NULL, updated_at = ?, \
+                       write_id = ? \
                       WHERE edition_id = ? AND destination = ? AND {gate_sql}"
                 ),
                 binds,

@@ -1854,6 +1854,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         next_attempt_at TEXT,
         last_error TEXT,
         updated_at TEXT NOT NULL,
+        write_id TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (edition_id, destination)
     )",
     ),

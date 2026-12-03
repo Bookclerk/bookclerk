@@ -60,17 +60,18 @@ pub enum AcquireWriteGuard {
 }
 
 /// The stored copy a release sets aside: the copy at `destination` as it
-/// was read, identified by its `updated_at`.
+/// was read, identified by its `write_id`.
 ///
-/// A copy at that destination written since (an acquire stored it again)
-/// has another `updated_at` and counts as stored.
+/// Every copy write sets a fresh `write_id`, so a copy at that destination
+/// written since (an acquire stored it again, even within the same second)
+/// counts as stored.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LosingCopy {
     /// The destination whose copy is being lost.
     pub destination: String,
-    /// The copy's `edition_copies.updated_at` when it was read.
-    pub updated_at: String,
+    /// The copy's `edition_copies.write_id` when it was read.
+    pub write_id: String,
 }
 
 /// Named atomic library operation compiled by the host into a generic plan.

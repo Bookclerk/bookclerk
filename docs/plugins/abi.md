@@ -1090,10 +1090,11 @@ never media bytes). The holding is also the event's correlation and
 ordering key. It sets the envelope `source` to the book's storefront
 plugin id. A write that only repeats an acquire already announced (no
 `edition_acquire_changed` for the edition since, through any of its
-holdings) is dropped as a duplicate, while a title acquired again after
-it was reset or failed publishes a new `book_acquired`. Two writes that
-both read the outbox before either commits can each publish one, so a
-consumer can receive more than one `book_acquired` for the same acquire.
+holdings) publishes nothing, while a title acquired again after it was
+reset or failed publishes a new `book_acquired`. The host decides this
+inside the write, in the order writers take the edition's lock, so two
+concurrent writes of the same acquire publish one event. Delivery is
+still at least once, so a consumer must tolerate seeing an event again.
 
 **`edition_acquire_changed`.** Any other acquire state change of a title
 (queued, downloading, failed, or reset to not acquired) writes

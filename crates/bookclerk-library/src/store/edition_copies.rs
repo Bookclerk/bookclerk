@@ -152,6 +152,11 @@ fn parse_time(stored: &str) -> Option<DateTime<Utc>> {
         .map(|at| at.with_timezone(&Utc))
 }
 
+/// A fresh `edition_copies.write_id`: every write of a copy sets one.
+pub(crate) fn new_write_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 impl LibraryStore {
     /// Records that `destination` holds the complete files of `edition_id`,
     /// with its primary audio at `storage_key` there. Clears any pending
@@ -175,6 +180,7 @@ impl LibraryStore {
             next_attempt_at: Set(None),
             last_error: Set(None),
             updated_at: Set(stored_time(Utc::now())),
+            write_id: Set(new_write_id()),
         };
         self.upsert_copy(row).await
     }
@@ -233,6 +239,7 @@ impl LibraryStore {
             next_attempt_at: Set(next_attempt_at),
             last_error: Set(Some(error.to_owned())),
             updated_at: Set(stored_time(now)),
+            write_id: Set(new_write_id()),
         };
         self.upsert_copy(row).await?;
         Ok(state)
@@ -253,6 +260,7 @@ impl LibraryStore {
                     edition_copies::Column::NextAttemptAt,
                     edition_copies::Column::LastError,
                     edition_copies::Column::UpdatedAt,
+                    edition_copies::Column::WriteId,
                 ])
                 .to_owned(),
             )
@@ -304,6 +312,7 @@ impl LibraryStore {
                 next_attempt_at: Set(None),
                 last_error: Set(None),
                 updated_at: Set(now.clone()),
+                write_id: Set(new_write_id()),
             })
             .on_conflict(
                 OnConflict::columns([
@@ -425,6 +434,10 @@ impl LibraryStore {
                 .col_expr(
                     edition_copies::Column::NextAttemptAt,
                     sea_orm::sea_query::Expr::value(stored_time(now + delay)),
+                )
+                .col_expr(
+                    edition_copies::Column::WriteId,
+                    sea_orm::sea_query::Expr::value(new_write_id()),
                 )
                 .filter(edition_copies::Column::EditionId.eq(edition_id))
                 .filter(edition_copies::Column::Destination.eq(row.destination))

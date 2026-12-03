@@ -761,7 +761,7 @@ impl LibraryStore {
                 // pass never touches a copy an acquire stored again since.
                 let read = crate::LosingCopy {
                     destination: copy.destination.clone(),
-                    updated_at: copy.updated_at.clone(),
+                    write_id: copy.write_id.clone(),
                 };
                 let moved_to = self
                     .present_audio_file(destination, &copy.edition_id, copy.storage_key.as_deref())
@@ -769,6 +769,7 @@ impl LibraryStore {
                 let mut release_after = false;
                 let mut row: edition_copies::ActiveModel = copy.into();
                 row.updated_at = Set(stored_time(now));
+                row.write_id = Set(crate::store::edition_copies::new_write_id());
                 row.last_error = Set(Some("the file is no longer at the destination".to_owned()));
                 let mut counted = LostCopies::default();
                 match (moved_to, action) {
@@ -802,7 +803,7 @@ impl LibraryStore {
                     .filter(edition_copies::Column::EditionId.eq(&edition))
                     .filter(edition_copies::Column::Destination.eq(&read.destination))
                     .filter(edition_copies::Column::State.eq(CopyState::Stored.as_str()))
-                    .filter(edition_copies::Column::UpdatedAt.eq(&read.updated_at))
+                    .filter(edition_copies::Column::WriteId.eq(&read.write_id))
                     .exec(self.db())
                     .await
                     .map_err(LibraryError::Orm)?

@@ -309,19 +309,28 @@ async fn a_release_keeps_an_edition_a_copy_was_stored_for_since() {
         );
         let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(row.status, AcquireStatus::Acquired, "{name}");
-        let copy = crate::entities::edition_copies::Entity::find_by_id((
-            edition.clone(),
-            "local".to_owned(),
-        ))
-        .one(store.db())
-        .await
-        .unwrap()
-        .unwrap();
-        // A losing copy read at another version (stored again since) still
-        // counts as stored.
+        let read_copy = || async {
+            crate::entities::edition_copies::Entity::find_by_id((
+                edition.clone(),
+                "local".to_owned(),
+            ))
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        // A losing copy read before an acquire stored it again, within the
+        // same second, still counts as stored.
+        let first = read_copy().await;
+        store
+            .set_copy_stored(&edition, "local", "A/a.m4b")
+            .await
+            .unwrap();
+        let second = read_copy().await;
+        assert_ne!(first.write_id, second.write_id, "{name}");
         let stale = crate::LosingCopy {
             destination: "local".into(),
-            updated_at: "2000-01-01T00:00:00Z".into(),
+            write_id: first.write_id,
         };
         assert!(
             !store
@@ -335,7 +344,7 @@ async fn a_release_keeps_an_edition_a_copy_was_stored_for_since() {
         // The losing destination's own copy, as it was read, does not count.
         let read = crate::LosingCopy {
             destination: "local".into(),
-            updated_at: copy.updated_at,
+            write_id: second.write_id,
         };
         assert!(
             store
