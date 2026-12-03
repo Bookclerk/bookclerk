@@ -80502,7 +80502,7 @@
       },
       "UploadCommitRequest": {
         "type": "object",
-        "description": "Body of `POST <UPLOADS_PATH><upload_id>/commit`.",
+        "description": "Body of `POST <UPLOADS_PATH><upload_id>/commit`: an empty object. A\ncommit never completes a job (a branch reports that with `complete`),\nso a body asking to finish one is refused.",
         "additionalProperties": false
       },
       "UploadJson": {
