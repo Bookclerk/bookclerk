@@ -4654,14 +4654,25 @@ mode = "deny"
         bdb.execute_raw(run("DELETE FROM notes"))
             .await
             .expect("clear binding");
+        let live = crate::host::capture_live_binding_units(&ext, &db)
+            .await
+            .expect("live binding units");
+        assert_eq!(live.get(owner, binding), Some(unit_ref.as_str()));
         let plan = bookclerk_library::restore_backup(&db, &files_dir, &full.manifest.id, &opts)
             .await
             .expect("restore library");
         assert_eq!(plan.plugin_units.len(), 1);
         let repo = bookclerk_library::BackupRepository::open(&files_dir).expect("repo");
-        crate::host::restore_plugin_backup_units(&ext, &config, &db, &repo, &plan.plugin_units)
-            .await
-            .expect("restore plugin databases");
+        crate::host::restore_plugin_backup_units(
+            &ext,
+            &config,
+            &db,
+            &repo,
+            &plan.plugin_units,
+            &live,
+        )
+        .await
+        .expect("restore plugin databases");
         assert_eq!(bodies(bdb.clone()).await, ["live"]);
 
         let bview = bookclerk_library::AdapterUnitHandles::open_read_view(bhandles.as_ref())

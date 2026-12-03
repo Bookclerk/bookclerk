@@ -334,6 +334,11 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
     ensure_restore_target_is_replaceable(&db)
         .await
         .map_err(|err| anyhow::anyhow!("{err}"))?;
+    // Where each plugin binding lives now: the library restore below puts
+    // back the captured registry, which names the units at capture time.
+    let live_bindings = bookclerk_plugin_host::capture_live_binding_units(ext.as_ref(), &db)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
     let rebind = std::sync::Arc::new(LibraryRebind::new(config));
     let opts = CanonicalRestoreOpts {
         adapter: Some(ext.library_backup_ops()),
@@ -357,9 +362,11 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
             // its registry, so reconnect to it first.
             Some((config, _)) => {
                 let (db, _, _) = open_unmigrated_with_guest(config).await?;
-                restore_plugins(config, &db, &repo, &plan.plugin_units).await?;
+                restore_plugins(config, &db, &repo, &plan.plugin_units, &live_bindings).await?;
             }
-            None => restore_plugins(config, &db, &repo, &plan.plugin_units).await?,
+            None => {
+                restore_plugins(config, &db, &repo, &plan.plugin_units, &live_bindings).await?;
+            }
         }
     }
     let rebound_json = rebound.as_ref().map(|(config, previous)| {
@@ -490,18 +497,20 @@ impl bookclerk_library::UnitRebind for LibraryRebind {
     }
 }
 
-/// Restore plugin units onto the active adapter; reports how many succeeded.
+/// Restore plugin units onto the active adapter, replacing each binding in
+/// the unit `live` named before the library restore.
 async fn restore_plugins(
     config: &Config,
     db: &DatabaseConnection,
     repo: &BackupRepository,
     units: &[bookclerk_library::BackupUnit],
+    live: &bookclerk_plugin_host::LiveBindingUnits,
 ) -> anyhow::Result<()> {
     let registry = bookclerk_plugin_host::load_external_database(config).await?;
     let ext = registry.active().ok_or_else(|| {
         anyhow::anyhow!("no active database plugin — stage and enable [database].plugin")
     })?;
-    bookclerk_plugin_host::restore_plugin_backup_units(ext.as_ref(), config, db, repo, units)
+    bookclerk_plugin_host::restore_plugin_backup_units(ext.as_ref(), config, db, repo, units, live)
         .await
         .map_err(|err| anyhow::anyhow!("{err}"))
 }

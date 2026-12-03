@@ -84,12 +84,68 @@ fn registry_missing(msg: &str) -> bool {
             || msg.contains("no such relation"))
 }
 
+/// Where each plugin database binding lives on the active adapter, read
+/// from the live `plugin_databases` registry before a library restore
+/// replaces it.
+///
+/// A library restore that carries plugin units restores the captured
+/// registry, whose unit references are the ones at capture time. A binding
+/// an earlier restore rebound into a new unit (a D1 `*-r…` database) lives
+/// elsewhere now, so plugin restore replaces and deletes the unit named
+/// here instead.
+#[derive(Debug, Clone, Default)]
+pub struct LiveBindingUnits(
+    /// Unit reference by `(plugin_id, binding)`, for the active adapter only.
+    std::collections::HashMap<(String, String), String>,
+);
+
+impl LiveBindingUnits {
+    /// The live unit of `plugin_id`/`binding`, if the registry named one.
+    pub(crate) fn get(&self, plugin_id: &str, binding: &str) -> Option<&str> {
+        self.0
+            .get(&(plugin_id.to_string(), binding.to_string()))
+            .map(String::as_str)
+    }
+}
+
+/// Reads where each binding lives on `ext`'s adapter, before a library
+/// restore replaces the registry.
+///
+/// A missing registry (uninitialized library) yields no bindings.
+///
+/// # Errors
+///
+/// Returns when the registry cannot be read.
+pub async fn capture_live_binding_units(
+    ext: &ExternalDatabase,
+    library: &DatabaseConnection,
+) -> Result<LiveBindingUnits> {
+    let rows = match LibraryStore::from_connection(library.clone())
+        .list_plugin_databases(None)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(err) if registry_missing(&err.to_string()) => return Ok(LiveBindingUnits::default()),
+        Err(err) => return Err(PluginError::message(err.to_string())),
+    };
+    Ok(LiveBindingUnits(
+        rows.into_iter()
+            .filter(|rec| rec.adapter_plugin_key == ext.adapter_plugin_key())
+            .map(|rec| ((rec.plugin_id, rec.binding), rec.unit_ref))
+            .collect(),
+    ))
+}
+
 /// Restores plugin binding units onto the **current** adapter.
 ///
 /// Each unit is replaced independently. A later failure leaves earlier units
 /// already replaced (no cross-database atomicity). Plugin migrations are not
 /// run; version rows restore as captured data. Registry rows are rebound to
 /// the target adapter's physical placement.
+///
+/// Each binding is replaced in the unit `live` names (captured with
+/// [`capture_live_binding_units`] before the library restore), else the one
+/// the restored registry names, else the adapter's default unit.
 ///
 /// Each `open_binding_seaorm` session must itself advertise `atomicUnitRestore`.
 /// Restore binds, payload, and request limits come from that session.
@@ -104,6 +160,7 @@ pub async fn restore_plugin_backup_units(
     library: &DatabaseConnection,
     repo: &BackupRepository,
     units: &[BackupUnit],
+    live: &LiveBindingUnits,
 ) -> Result<()> {
     if units.is_empty() {
         return Ok(());
@@ -118,13 +175,17 @@ pub async fn restore_plugin_backup_units(
         let binding = prepared.binding.as_deref().ok_or_else(|| {
             PluginError::message("plugin backup unit is missing binding".to_string())
         })?;
-        // A binding an earlier restore rebound lives in the unit its
-        // registry row names; otherwise in the adapter's default unit.
-        let unit_ref = match store.get_plugin_database(plugin_id, binding).await {
-            Ok(Some(record)) if record.adapter_plugin_key == ext.adapter_plugin_key() => {
-                record.unit_ref
-            }
-            _ => plugin_binding_unit_ref(config, kind, plugin_id, binding),
+        // A binding an earlier restore rebound lives in the unit the live
+        // registry named before the library restore; otherwise in the unit
+        // the restored registry names, or the adapter's default unit.
+        let unit_ref = match live.get(plugin_id, binding) {
+            Some(unit_ref) => unit_ref.to_string(),
+            None => match store.get_plugin_database(plugin_id, binding).await {
+                Ok(Some(record)) if record.adapter_plugin_key == ext.adapter_plugin_key() => {
+                    record.unit_ref
+                }
+                _ => plugin_binding_unit_ref(config, kind, plugin_id, binding),
+            },
         };
         let (db, caps) = ext
             .open_binding_seaorm(config, plugin_id, binding, &unit_ref, true)
