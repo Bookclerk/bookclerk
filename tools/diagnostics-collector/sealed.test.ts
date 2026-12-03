@@ -66,7 +66,7 @@ function claimsFor(
     iss: "https://token.actions.githubusercontent.com",
     aud: ORIGIN,
     repository: "Bookclerk/bookclerk",
-    job_workflow_ref: `Bookclerk/bookclerk/.github/workflows/${workflow}@refs/heads/main`,
+    workflow_ref: `Bookclerk/bookclerk/.github/workflows/${workflow}@refs/heads/main`,
     ref: "refs/heads/main",
     sha: SHA,
     run_id: "4242",

@@ -65,8 +65,10 @@ RS256 signature against GitHub's published keys, and then its claims:
 
 - the issuer is GitHub Actions, and it isn't expired;
 - the repository is the one the collector serves;
-- `job_workflow_ref` names a workflow file of that repository at a branch
+- `workflow_ref` names a workflow file of that repository at a branch
   (`refs/heads/…`), never a pull request or tag ref;
+- the job doesn't run a reusable workflow under another name (any
+  `job_workflow_ref` equals `workflow_ref`);
 - the workflow is the one the kind allows.
 
 There is no shared secret to leak, rotate or hand out. A pull request from

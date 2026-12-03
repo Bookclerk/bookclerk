@@ -49,7 +49,7 @@ const B64URL = /^[A-Za-z0-9_-]+$/;
 /** A key ID: what GitHub uses, with room to spare. */
 const KID = /^[A-Za-z0-9._-]{1,128}$/;
 
-/** The workflow file and ref a job ran, from `job_workflow_ref`. */
+/** The workflow file and ref a job ran, from `workflow_ref`. */
 const WORKFLOW_REF =
   /^([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})\/(\.github\/workflows\/[A-Za-z0-9_.-]{1,100}\.ya?ml)@(refs\/heads\/[A-Za-z0-9._/-]{1,200})$/;
 
@@ -214,8 +214,11 @@ export function parseJwks(text: unknown): Map<string, JsonWebKey> | null {
  *   is GitHub Actions'; the audience is exactly `policy.audience`; `exp` is a
  *   whole number of seconds after now; `iat` and any `nbf` are whole numbers
  *   no more than `CLOCK_SKEW_SECONDS` in the future; `repository` equals
- *   `policy.repository` ignoring case; `job_workflow_ref` names a workflow
- *   file of that same repository at a branch ref, and `ref` is that ref;
+ *   `policy.repository` ignoring case; `workflow_ref` (present for every
+ *   job) names a workflow file of that same repository at a branch ref,
+ *   `ref` is that ref, and any `job_workflow_ref` (set when the job runs a
+ *   reusable workflow) equals `workflow_ref`, so a job inside a reusable
+ *   workflow can't upload under its caller's name;
  *   `sha` is a commit; `run_id` and `run_attempt` are positive decimals.
  */
 export function ciIdentity(claims: JsonObject, policy: IdentityPolicy): CiIdentity | string {
@@ -236,8 +239,10 @@ export function ciIdentity(claims: JsonObject, policy: IdentityPolicy): CiIdenti
   )
     return "repository";
   const wf =
-    typeof claims.job_workflow_ref === "string" ? WORKFLOW_REF.exec(claims.job_workflow_ref) : null;
+    typeof claims.workflow_ref === "string" ? WORKFLOW_REF.exec(claims.workflow_ref) : null;
   if (wf === null) return "workflow";
+  if (claims.job_workflow_ref !== undefined && claims.job_workflow_ref !== claims.workflow_ref)
+    return "workflow";
   const [, wfRepo = "", workflow = "", ref = ""] = wf;
   if (wfRepo.toLowerCase() !== repository.toLowerCase() || ref.includes("..")) return "workflow";
   if (claims.ref !== ref) return "ref";

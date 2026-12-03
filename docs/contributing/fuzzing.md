@@ -1917,8 +1917,9 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     signature. A key set keeps each RSA signing key with a 2048- to
     4096-bit modulus and a short exponent, and drops a key ID listed twice.
     Claims pass only from GitHub's issuer, for this audience and
-    repository, unexpired, with `job_workflow_ref` naming a workflow file
-    of the same repository at a `refs/heads/` ref equal to `ref`, a commit
+    repository, unexpired, with `workflow_ref` naming a workflow file of
+    the same repository at a `refs/heads/` ref equal to `ref`, any
+    `job_workflow_ref` (a reusable workflow) equal to it, a commit
     `sha`, and decimal run numbers.
   - The report body itself is never parsed: it is encrypted and stored as
     opaque bytes, up to 32 MiB.

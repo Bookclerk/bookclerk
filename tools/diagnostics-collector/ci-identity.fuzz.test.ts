@@ -223,7 +223,7 @@ function expectedIdentity(claims: Record<string, unknown>, now: number): CiIdent
   const repo = claims.repository;
   if (typeof repo !== "string" || repo.toLowerCase() !== REPOSITORY.toLowerCase())
     return "repository";
-  const jwr = claims.job_workflow_ref;
+  const jwr = claims.workflow_ref;
   if (typeof jwr !== "string") return "workflow";
   const at = jwr.split("@");
   if (at.length !== 2) return "workflow";
@@ -239,6 +239,7 @@ function expectedIdentity(claims: Record<string, unknown>, now: number): CiIdent
     return "workflow";
   if (`${owner}/${name}`.toLowerCase() !== repo.toLowerCase() || ref.includes(".."))
     return "workflow";
+  if (claims.job_workflow_ref !== undefined && claims.job_workflow_ref !== jwr) return "workflow";
   if (claims.ref !== ref) return "ref";
   const sha = claims.sha;
   if (
@@ -420,12 +421,14 @@ describe("ciIdentity", () => {
     assert.equal(reasons["ref_mismatch.json"], "ref");
     assert.equal(reasons["expired.json"], "expired");
     assert.equal(reasons["number_run.json"], "run");
+    assert.equal(reasons["reusable_same.json"], "ok");
+    assert.equal(reasons["reusable_other.json"], "workflow");
   });
 
   it("holds the oracle under seeded mutation", () => {
     const all = seeds("ci_claims").map(([, raw]) => JSON.parse(raw) as ClaimsSeed);
     const rand = rng(20261205);
-    const keys = Object.keys(all[0]?.claims ?? {}).concat(["nbf"]);
+    const keys = Object.keys(all[0]?.claims ?? {}).concat(["nbf", "job_workflow_ref"]);
     for (let n = 0; n < 4000; n++) {
       const base = choose(rand, all);
       const claims: Record<string, unknown> = { ...base.claims };
