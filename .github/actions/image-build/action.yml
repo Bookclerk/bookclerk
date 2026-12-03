@@ -33,6 +33,31 @@ runs:
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
         df -h /
 
+    # The production and demo builds link every release binary with fat LTO
+    # and one codegen unit, several at once. The arm64 runners carry no swap,
+    # and those links outgrew their memory: the kernel then stops the runner
+    # mid-link ("The runner has received a shutdown signal", exit 143), the
+    # nightly publish is cancelled and the demo stays on an old commit. Swap
+    # lets a link that overflows memory finish slower instead of killing the
+    # job. The amd64 runners' 4 GiB swap is raised to the same total.
+    - name: Add swap
+      if: inputs.image != 'bookclerk-dev' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        want_gib=16
+        have_kib=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
+        if [ "$have_kib" -ge $((want_gib * 1024 * 1024)) ]; then
+          echo "Swap already $((have_kib / 1024)) MiB"
+        else
+          need_gib=$(( want_gib - have_kib / 1024 / 1024 ))
+          sudo fallocate -l "${need_gib}G" /bookclerk-build.swap
+          sudo chmod 600 /bookclerk-build.swap
+          sudo mkswap /bookclerk-build.swap >/dev/null
+          sudo swapon /bookclerk-build.swap
+        fi
+        free -h
+
     - name: Build
       shell: bash
       env:
