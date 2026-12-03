@@ -14,6 +14,7 @@ use axum::response::{ErrorResponse, IntoResponse, Response};
 use axum::routing::get;
 use axum::Json;
 use axum::Router;
+use bookclerk_config::trace_context::TraceParent;
 use bookclerk_config::{Config, ListenAddrs};
 use bookclerk_integrations::{portal_spa_routes, IntegrationRegistry, PortalState};
 use bookclerk_library::control_plane::{AdminControl, ScanRequester};
@@ -1968,12 +1969,18 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // The document is built from the same route groups the router serves.
     let openapi_doc = crate::openapi::shared_document();
     let mut app: Router = Router::new();
+    let mut signed_in = SignedInRoutes::default();
     for group in route_groups() {
-        let (routes, _) = guarded(group.routes, group.access, &state)
+        let access = group.access;
+        let (routes, doc) = guarded(group.routes, access, &state)
             .with_state(state.clone())
             .split_for_parts();
+        if requires_credentials(access) {
+            signed_in.extend(doc.paths.paths.keys());
+        }
         app = app.merge(routes);
     }
+    let signed_in = Arc::new(signed_in);
     // Branch-node enrollment and socket: never behind the cookie/auth
     // layers; the transport policy runs first.
     app = app.merge(crate::node_api::node_router(state.clone()));
@@ -2088,17 +2095,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     let app = app.layer(middleware::from_fn(crate::openapi_contract::check));
     app.layer(NormalizePathLayer::trim_trailing_slash())
         .layer(middleware::from_fn(log_request_outcome))
+        .layer(middleware::from_fn(trace_response_header))
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(|request: &Request| {
-                    tracing::span!(
-                        Level::INFO,
-                        "http.request",
-                        method = %request.method(),
-                        path = %request.uri().path(),
-                        route = request_route(request),
-                    )
-                })
+                .make_span_with(move |request: &Request| request_span(request, &signed_in))
                 // `log_request_outcome` logs slow responses and server errors
                 // with the route; the trace layer adds nothing per response.
                 .on_response(())
@@ -2181,6 +2181,147 @@ impl RequestOutcome {
             noted: !slow && latency_ms >= NOTED_MS,
         }
     }
+}
+
+/// The root span of one web request: its method, path and route, and the
+/// caller's trace when [`trusted_traceparent`] allows continuing it.
+fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span {
+    let span = tracing::span!(
+        Level::INFO,
+        "http.request",
+        method = %request.method(),
+        path = %request.uri().path(),
+        route = request_route(request),
+    );
+    if signed_in.contains(request.uri().path()) {
+        if let Some(parent) = trusted_traceparent(request.headers()) {
+            bookclerk_config::trace_context::set_remote_parent(&span, &parent);
+        }
+    }
+    span
+}
+
+/// Whether a route group's layer refuses a request without valid
+/// credentials, so a caller it admits has signed in.
+///
+/// # Arguments
+///
+/// * `access` - The group's access rule.
+///
+/// # Returns
+///
+/// False only for [`Access::Public`], whose handlers check what they need
+/// themselves (webhooks, sign-in, health).
+fn requires_credentials(access: Access) -> bool {
+    match access {
+        Access::Public => false,
+        Access::Operator
+        | Access::OperatorOrAdministrator
+        | Access::OperatorOrOwner
+        | Access::OperatorOrNodeOwner
+        | Access::OperatorOrUser
+        | Access::OperatorOrPortal
+        | Access::Player => true,
+    }
+}
+
+/// The paths of every route behind an auth layer, matched before routing.
+///
+/// The trace layer runs before the router, so it cannot see which route a
+/// request reaches. Only a request to one of these may continue a caller's
+/// trace: its auth layer refuses forged credentials, while a public route
+/// (a webhook, sign-in, health) ignores an `Authorization` header it does
+/// not use.
+#[derive(Default)]
+struct SignedInRoutes(matchit::Router<()>);
+
+impl SignedInRoutes {
+    /// Adds route templates (`/api/jobs/{id}`), as the OpenAPI document
+    /// names them. A template already present is skipped.
+    ///
+    /// # Arguments
+    ///
+    /// * `paths` - Route templates.
+    fn extend<'a>(&mut self, paths: impl IntoIterator<Item = &'a String>) {
+        for path in paths {
+            // A second method on the same path is already covered.
+            let _ = self.0.insert(path.as_str(), ());
+        }
+    }
+
+    /// Whether a request path reaches a signed-in route, ignoring a
+    /// trailing slash as the router does.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The request's path.
+    ///
+    /// # Returns
+    ///
+    /// True when the path matches a template [`Self::extend`] added.
+    fn contains(&self, path: &str) -> bool {
+        let trimmed = path.trim_end_matches('/');
+        let path = if trimmed.is_empty() { "/" } else { trimmed };
+        self.0.at(path).is_ok()
+    }
+}
+
+/// The trace a request asks to continue, when it may.
+///
+/// Only a request that carries credentials (an `Authorization` header or a
+/// session cookie) to a route behind an auth layer may continue a caller's
+/// trace (see [`request_span`]); any other request, webhooks included,
+/// starts a fresh one, so an anonymous caller cannot file its requests
+/// under a trace it guessed. A request whose credentials then fail is
+/// refused, so its few lines are all that trace receives.
+///
+/// # Arguments
+///
+/// * `headers` - The request's headers.
+///
+/// # Returns
+///
+/// The parsed `traceparent`, or `None`.
+fn trusted_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParent> {
+    let has_session = headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .any(|cookie| {
+            let cookie = cookie.as_bytes();
+            [
+                crate::auth::SESSION_COOKIE,
+                crate::auth::PORTAL_SESSION_COOKIE,
+            ]
+            .iter()
+            .any(|name| cookie.windows(name.len()).any(|w| w == name.as_bytes()))
+        });
+    if !has_session && !headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return None;
+    }
+    let mut values = headers.get_all(TRACEPARENT).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        // W3C: more than one `traceparent` is invalid; start fresh.
+        return None;
+    }
+    TraceParent::parse(value.as_bytes())
+}
+
+/// Header name of the W3C trace context.
+const TRACEPARENT: &str = "traceparent";
+
+/// Names the request's trace on its response (`traceparent`), so the web
+/// app, a clerk or the CLI can quote it and an operator can find the
+/// request's lines in the log.
+async fn trace_response_header(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if let Some(parent) = bookclerk_config::trace_context::traceparent_of(&tracing::Span::current())
+    {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&parent.to_string()) {
+            response.headers_mut().insert(TRACEPARENT, value);
+        }
+    }
+    response
 }
 
 /// Logs slow responses and server errors with their method, route template,
@@ -9698,6 +9839,89 @@ default_port = 5432
         assert!(core.core);
         assert_eq!(core.pending, 0);
         assert!(core.consumers.is_empty());
+    }
+
+    /// A response names its request's trace; a request with credentials
+    /// continues the caller's trace, and one without starts its own.
+    #[tokio::test]
+    async fn a_response_names_the_trace_a_trusted_caller_continues() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        const CALLER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let subscriber = tracing_subscriber::registry()
+            .with(bookclerk_config::trace_context::otel_layer())
+            .with(bookclerk_config::trace_context::trace_id_layer());
+        let _default = tracing::subscriber::set_default(subscriber);
+        let mut signed_in = super::SignedInRoutes::default();
+        signed_in.extend(&["/ping".to_owned(), "/ping".to_owned()]);
+        let signed_in = std::sync::Arc::new(signed_in);
+        let no_content = || async { StatusCode::NO_CONTENT };
+        let app = axum::Router::new()
+            .route("/ping", axum::routing::get(no_content))
+            .route("/hooks/{token}", axum::routing::post(no_content))
+            .layer(axum::middleware::from_fn(super::trace_response_header))
+            .layer(
+                tower_http::trace::TraceLayer::new_for_http().make_span_with(
+                    move |request: &axum::extract::Request| {
+                        super::request_span(request, &signed_in)
+                    },
+                ),
+            );
+        let answer = |uri: &'static str, authorization: Option<&str>| {
+            let mut request = Request::builder()
+                .method(if uri == "/ping" { "GET" } else { "POST" })
+                .uri(uri)
+                .header("traceparent", CALLER);
+            if let Some(value) = authorization {
+                request = request.header(axum::http::header::AUTHORIZATION, value);
+            }
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let header = response
+                    .headers()
+                    .get("traceparent")
+                    .expect("named")
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                bookclerk_config::trace_context::TraceParent::parse(header.as_bytes())
+                    .expect("valid")
+            }
+        };
+        let trusted = answer("/ping", Some("Bearer t")).await;
+        assert_eq!(trusted.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_ne!(trusted.parent_id_hex(), "00f067aa0ba902b7");
+        let slash = answer("/ping/", Some("Bearer t")).await;
+        assert_eq!(slash.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        let anonymous = answer("/ping", None).await;
+        assert_ne!(anonymous.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        // A public route, such as a webhook, ignores an Authorization header
+        // it does not check, so it starts fresh whatever the caller sends.
+        let webhook = answer("/hooks/abc", Some("Bearer forged")).await;
+        assert_ne!(webhook.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            "a=b; bookclerk_portal_session=x".parse().unwrap(),
+        );
+        headers.append("traceparent", CALLER.parse().unwrap());
+        assert!(
+            super::trusted_traceparent(&headers).is_some(),
+            "a session cookie counts"
+        );
+        headers.append("traceparent", CALLER.parse().unwrap());
+        assert!(
+            super::trusted_traceparent(&headers).is_none(),
+            "two headers are refused"
+        );
     }
 
     #[tokio::test]

@@ -838,3 +838,9 @@ path = "fuzz_targets/cloudflare_api.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "traceparent"
+path = "fuzz_targets/traceparent.rs"
+test = false
+doc = false

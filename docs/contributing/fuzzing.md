@@ -90,6 +90,7 @@ boundary extends it.
 | `output_copies` | A library's extra copies of every book, the `copies` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row) | `bookclerk-config::OutputCopy`, `validate_copies` |
 | `destination_id` | A destination id another node sends: an acquire plan's destination and upload records naming the owner's storage plugin instances | `bookclerk-config::DestinationId::new` |
 | `cache_settings` | `cache.*` values from the settings API and CLI: the image caches' budget and unviewed age | `bookclerk-config::parse_cache_setting` |
+| `traceparent` | A web request's W3C `traceparent` header, which continues the caller's trace when the request carries credentials | `bookclerk-config::trace_context::TraceParent::parse` |
 | `relayed_log_line` | A jailed helper's or guest's stderr line, which the host relays into its own log at the level the line names (never above WARN) | `bookclerk-config::parse_relayed_line` |
 | `diagnostics_submit_reply` | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history | `bookclerk-config::parse_submit_reply` |
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
@@ -360,6 +361,13 @@ only that. The others check:
   the key's documented range, and the parser returns that number. The
   shared oracle is `fuzz/oracles/cache_settings.rs`, replayed from
   `bookclerk-config`.
+- **`traceparent`**: the parser accepts exactly the values whose
+  dash-separated fields are a version other than `ff`, a trace id and a
+  parent id that are not all zeros, and flags, all lowercase hex of the
+  W3C lengths; version `00` ends after its flags and a later version ends
+  there or continues after a dash. An accepted value formats back to the
+  same fields. The shared oracle is `fuzz/oracles/traceparent.rs`, replayed
+  from `bookclerk-config`.
 - **`relayed_log_line`**: the parsed text is always a trimmed suffix of
   the line, and the level is never above WARN. A level other than INFO
   comes only from a line whose first word (or second word, after a

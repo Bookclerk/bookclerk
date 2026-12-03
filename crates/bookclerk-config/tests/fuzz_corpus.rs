@@ -1,4 +1,5 @@
 //! Replays the checked-in `bookclerk-config` fuzz corpora (`cache_settings`,
+//! `traceparent`,
 //! `destination_id`, `diagnostics_submit_reply`, `diagnostics_lookup_reply`,
 //! `intake_settings`, `relayed_log_line` and others) through their shared
 //! oracles, so ordinary CI checks every seed
@@ -9,6 +10,10 @@ use std::path::PathBuf;
 /// The `cache_settings` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/cache_settings.rs"]
 mod cache_settings_oracle;
+
+/// The `traceparent` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/traceparent.rs"]
+mod traceparent_oracle;
 
 /// The `destination_filter` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/destination_filter.rs"]
@@ -65,6 +70,19 @@ fn fuzz_corpus_cache_settings_holds_invariants() {
         checked += 1;
     }
     assert!(checked > 0, "no cache_settings seed");
+}
+
+/// Mirrors `fuzz/fuzz_targets/traceparent.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_traceparent_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("traceparent") {
+        traceparent_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no traceparent seed");
 }
 
 /// Mirrors `fuzz/fuzz_targets/destination_id.rs` with the shared oracle.

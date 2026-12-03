@@ -891,6 +891,16 @@ where
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         let mut span_fields = Vec::new();
+        // The trace ids first, outside the span-field cap: they are what
+        // matches a report's events to the local log and to each other.
+        if let Some(ids) = ctx
+            .event_scope(event)
+            .and_then(crate::trace_context::ids_in_scope)
+        {
+            span_fields.push(("trace_id".to_owned(), ids.trace_id));
+            span_fields.push(("span_id".to_owned(), ids.span_id));
+        }
+        let traced = span_fields.len();
         if let Some(scope) = ctx.event_scope(event) {
             'spans: for span in scope {
                 let extensions = span.extensions();
@@ -901,7 +911,7 @@ where
                     if SPAN_FIELDS_KEPT_LOCAL.contains(&key.as_str()) {
                         continue;
                     }
-                    if span_fields.len() >= MAX_SPAN_FIELDS {
+                    if span_fields.len() - traced >= MAX_SPAN_FIELDS {
                         break 'spans;
                     }
                     span_fields.push((format!("{}.{key}", span.name()), value.clone()));

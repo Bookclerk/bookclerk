@@ -11,8 +11,10 @@ use std::io::Write;
 
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
+use tracing_subscriber::registry::LookupSpan;
 
 use crate::redact::RedactingVisitor;
+use crate::trace_context::ids_in_scope;
 
 #[cfg(target_os = "linux")]
 /// systemd journal datagram socket path (`/run/systemd/journal/socket`).
@@ -165,12 +167,16 @@ impl Drop for OsLogLayer {
 
 impl<S> Layer<S> for OsLogLayer
 where
-    S: Subscriber,
+    S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         let meta = event.metadata();
         let mut visitor = RedactingVisitor::default();
         event.record(&mut visitor);
+        if let Some(ids) = ctx.event_scope(event).and_then(ids_in_scope) {
+            visitor.fields.push(("trace_id".to_owned(), ids.trace_id));
+            visitor.fields.push(("span_id".to_owned(), ids.span_id));
+        }
         let message = visitor.message.unwrap_or_default();
         let mut composed = message.clone();
         for (name, value) in &visitor.fields {
