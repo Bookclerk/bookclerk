@@ -376,7 +376,8 @@ page's rows stay small however deep the stored shelves are.
 `GET /api/discover/shelves/{shelf_id}` is a shelf's **See all** view: the same
 stored feed, filtered the same way, but only that shelf, ordered by `sort`
 (`best`, the stored order; `newest`; `price`, lowest member or list price on
-the card; `shortest`; `longest`) and cut to `offset` and `limit` (48 by
+the card, read as `best` for a patron who may not see prices; `shortest`;
+`longest`) and cut to `offset` and `limit` (48 by
 default, at most 96). It answers `next_offset` until the last page, and 404
 when the caller's stored feed holds no such shelf (hidden, or replaced by a
 newer ranking). Neither route ranks anything on the request. Its `state`

@@ -6903,7 +6903,8 @@ struct DiscoverShelfQuery {
     offset: Option<usize>,
     /// Most titles to return (default 48, at most 96).
     limit: Option<usize>,
-    /// How the titles are ordered (default `best`).
+    /// How the titles are ordered (default `best`; `price` reads as `best` for
+    /// a caller who may not see prices).
     #[param(inline)]
     sort: Option<bookclerk_discover::ShelfSort>,
 }
@@ -6960,9 +6961,15 @@ async fn discover_shelf(
         .limit
         .unwrap_or(SHELF_PAGE_DEFAULT)
         .clamp(1, SHELF_PAGE_MAX);
+    // Ordering by price would show a patron who may not see prices which
+    // titles cost less, so their price order is the stored one.
+    let mut sort = query.sort.unwrap_or_default();
+    if sort == bookclerk_discover::ShelfSort::Price && !caller_sees_prices(&state, &headers).await {
+        sort = bookclerk_discover::ShelfSort::Best;
+    }
     let window = bookclerk_discover::FeedWindow::Shelf {
         id: shelf_id,
-        sort: query.sort.unwrap_or_default(),
+        sort,
         offset,
         limit,
     };

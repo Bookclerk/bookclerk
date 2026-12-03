@@ -36163,7 +36163,7 @@
           {
             "name": "sort",
             "in": "query",
-            "description": "How the titles are ordered (default `best`).",
+            "description": "How the titles are ordered (default `best`; `price` reads as `best` for\na caller who may not see prices).",
             "required": false,
             "schema": {
               "type": "string",
