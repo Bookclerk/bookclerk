@@ -479,15 +479,28 @@ pub fn build_discover_feed(
     sources.sort();
     sources.dedup();
     sources.sort_by_key(|s| !taste.owned_sources.contains(s));
+    // Each store's shelf is ordered as its subtitle says, by how well a
+    // title fits the taste by meaning, the fit its radar shows: a title
+    // the radar finds little overlap with does not lead it on points from
+    // a genre label or a popular list. Titles of equal fit (none, for a
+    // taste with no profile yet) keep the order they were ranked in,
+    // highest whole score first.
     for source in sources {
         let display = store_display_name(&source);
         let id = format!("from_{source}");
-        builder.push(
+        if shelf_is_disabled(&id, disabled_shelves) {
+            continue;
+        }
+        let items = builder.take_by(
+            |r| placed.get(&recommendation_map_key(r)) == Some(&source),
+            SeriesRule::Cap,
+            |r| r.taste_points,
+        );
+        builder.push_items(
             &id,
             &format!("Picked for you on {display}"),
             Some("Ranked by your taste, shown where it costs least"),
-            |r| placed.get(&recommendation_map_key(r)) == Some(&source),
-            SeriesRule::Cap,
+            items,
         );
     }
 
@@ -1282,6 +1295,29 @@ mod tests {
     }
 
     #[test]
+    fn a_store_shelf_is_ranked_by_taste_fit_not_whole_score() {
+        let fitting = |title: &str, score: f64, taste_points: f64| Recommendation {
+            taste_points,
+            series: None,
+            ..rec(title, score, &["from_store"])
+        };
+        let recs = vec![
+            // Points from a genre label or a popular list, little fit.
+            fitting("Far Off", 9.0, 0.05),
+            fitting("Close", 3.0, 2.5),
+            fitting("Closer", 2.0, 3.0),
+            // No fit either: kept in the order of their whole score.
+            fitting("Unplaced A", 1.5, 0.0),
+            fitting("Unplaced B", 1.0, 0.0),
+        ];
+        let feed = build_discover_feed(&recs, &ShelfTaste::default(), 8, &[]);
+        assert_eq!(
+            titles(&feed, "from_audible"),
+            vec!["Closer", "Close", "Far Off", "Unplaced A", "Unplaced B"]
+        );
+    }
+
+    #[test]
     fn a_wish_names_its_own_shelf_without_the_wished_title() {
         let taste = ShelfTaste {
             wish_titles: vec!["Dune".into()],
@@ -1299,8 +1335,9 @@ mod tests {
         let feed = build_discover_feed(&recs, &taste, 8, &[]);
         assert_eq!(ids(&feed), vec!["wish:dune", "from_audible"]);
         assert_eq!(titles(&feed, "wish:dune"), vec!["Dune Messiah"]);
-        // The wished title itself and the unrelated card go to the store.
-        assert_eq!(titles(&feed, "from_audible"), vec!["Unrelated", "Dune"]);
+        // The wished title itself and the unrelated card go to the store,
+        // in the order they were ranked in: neither fits the taste.
+        assert_eq!(titles(&feed, "from_audible"), vec!["Dune", "Unrelated"]);
     }
 
     #[test]

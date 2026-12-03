@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import type { TitleRequest } from "@/lib/api";
+import {
+  attachWishlistCommerce,
+  catalogTitleFromRequest,
+  type CatalogTitle,
+} from "@/lib/catalogTitle";
+import { titleDetailFromCatalog } from "@/lib/titleDetail";
+
+/** An open wish for "The Eye of the World" by its ASIN. */
+const wish: TitleRequest = {
+  id: 1,
+  uuid: "wish-1",
+  identity_id: null,
+  title: "The Eye of the World",
+  authors: "Robert Jordan",
+  asin: "B0036NHZ10",
+  isbn: null,
+  notes: "Wishlisted from Discover",
+  status: "open",
+  work_key: "asin:B0036NHZ10",
+  work_id: "work-eye",
+  resolved_edition_id: null,
+  created_at: "2026-12-03T06:30:00Z",
+  updated_at: "2026-12-03T06:30:00Z",
+};
+
+describe("a wished title's work", () => {
+  it("reaches the title dialog from the wishlist and from a store card", () => {
+    expect(titleDetailFromCatalog(catalogTitleFromRequest(wish)).wish_work_id).toBe("work-eye");
+    const card: CatalogTitle = {
+      work_key: "asin:B0036NHZ10",
+      title: "The Eye of the World",
+      authors: "Robert Jordan",
+      narrators: null,
+      series: null,
+      asin: "B0036NHZ10",
+      isbn: null,
+      cover_url: null,
+      cover_path: null,
+      store_editions: [],
+      sources: [],
+    };
+    expect(attachWishlistCommerce(card, [wish]).wish_work_id).toBe("work-eye");
+    // A wish no longer open names no work to measure the title as.
+    expect(catalogTitleFromRequest({ ...wish, status: "fulfilled" }).wish_work_id).toBeNull();
+    expect(attachWishlistCommerce(card, []).wish_work_id).toBeUndefined();
+  });
+});

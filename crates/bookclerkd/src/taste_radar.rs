@@ -513,6 +513,17 @@ pub(crate) fn is_own_wish(member: &ProfileMember) -> bool {
     member.evidence.contains(&Evidence::Wished)
 }
 
+/// Whether `profile` holds `work_id` as a wish of the caller's own, on an
+/// axis or unplaced.
+fn wishes_for(profile: &SemanticProfile, work_id: &str) -> bool {
+    profile
+        .axes
+        .iter()
+        .flat_map(|axis| axis.members.iter())
+        .chain(profile.unplaced.iter())
+        .any(|member| member.work_id == work_id && is_own_wish(member))
+}
+
 /// Whose works make `axis`.
 pub(crate) fn provenance(axis: &ProfileAxis) -> AxisProvenance {
     let own = axis.members.iter().filter(|member| is_own(member)).count();
@@ -785,15 +796,18 @@ pub(crate) async fn taste_radar(
     let scope = caller_scope(&state, &library, &headers, ROUTE)
         .await
         .map_err(IntoResponse::into_response)?;
+    // A work the caller may not see is refused below, once their taste is
+    // read: a wish of their own for it is theirs to see.
+    let mut refused = None;
     if let Some(id) = work_id {
         let filters = WorkPageQuery {
             scope: scope.clone(),
             limit: 1,
             ..WorkPageQuery::default()
         };
-        require_visible_work(&library, &filters, id, ROUTE)
+        refused = require_visible_work(&library, &filters, id, ROUTE)
             .await
-            .map_err(IntoResponse::into_response)?;
+            .err();
     }
     let (subject_key, _) = crate::auth::prefs_subject_for_caller(&state, &headers)
         .await
@@ -811,8 +825,20 @@ pub(crate) async fn taste_radar(
                 .into_response()
         })?
     else {
-        return Ok(TasteRadar::empty(RadarState::NoTaste));
+        return match refused {
+            Some(err) => Err(err.into_response()),
+            None => Ok(TasteRadar::empty(RadarState::NoTaste)),
+        };
     };
+    if let (Some(id), Some(err)) = (work_id, refused) {
+        if !stored
+            .profile
+            .as_ref()
+            .is_some_and(|profile| wishes_for(profile, id))
+        {
+            return Err(err.into_response());
+        }
+    }
     let standing = Standing::read(&state, &library, ROUTE)
         .await
         .map_err(IntoResponse::into_response)?;
@@ -857,7 +883,19 @@ pub(crate) async fn taste_radar(
                 kept.profile
                     .fit_known_stamped(&standing.reading, vector, id, stamp),
             ),
-            // Scanned since the library was embedded; its turn comes.
+            // Not embedded yet (scanned since the library was, or a wish
+            // the next pass reaches): a wished store title is read from
+            // its text meanwhile, and a library work waits for its turn.
+            None if request.fallback_title().is_some() => {
+                match title_vector(&state, &library, &standing, &standing.reading, &request).await?
+                {
+                    Ok(vector) => {
+                        let fit = kept.profile.fit(&standing.reading, &vector);
+                        (vector, fit)
+                    }
+                    Err(state) => return Ok(TasteRadar::empty(state)),
+                }
+            }
             None => return Ok(TasteRadar::empty(RadarState::Embedding)),
         },
         None => match title_vector(&state, &library, &standing, &standing.reading, &request).await?
@@ -1546,6 +1584,87 @@ pub(crate) mod tests {
         assert_eq!(
             examples(fantasy),
             ["A Dragon Tale", "Dragon Rider", "The Dragon Returns"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wished_store_title_is_not_its_own_nearest_book() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        let wish = library
+            .create_title_request(&bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: None,
+                title: "Dragon Rider".into(),
+                authors: None,
+                asin: Some("B0WISH0001".into()),
+                isbn: None,
+                notes: None,
+                status: bookclerk_library::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        library
+            .upsert_title_request_sources(
+                wish.id,
+                &[bookclerk_library::NewTitleRequestSource {
+                    source: "audible".into(),
+                    product_id: "B0WISH0001".into(),
+                    categories: Some("Fantasy".into()),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .unwrap();
+        embed(&state, &library).await;
+        let text = || RadarRequest {
+            title: Some("Dragon Rider".into()),
+            genres: Some("Fantasy".into()),
+            ..RadarRequest::default()
+        };
+        // Its store text alone is measured with the wish still in its axis.
+        // The fake model gives every dragon book one vector, so which three
+        // of the four are named is a tie broken by random work ids.
+        let by_text = radar(&state, text()).await.unwrap();
+        let with_wish = axis(&by_text, "Fantasy");
+        assert_eq!(with_wish.books, 4, "three books and the wish");
+        assert_eq!(examples(with_wish).len(), 3);
+        assert!(examples(with_wish).iter().all(|title| {
+            [
+                "A Dragon Tale",
+                "Dragon Rider",
+                "Dragon Song",
+                "The Dragon Returns",
+            ]
+            .contains(title)
+        }));
+        // Sent as its wish's work, it is placed without itself.
+        let as_wish = RadarRequest {
+            work_id: Some(wish.work_id.clone()),
+            ..text()
+        };
+        let answer = radar(&state, as_wish.clone()).await.unwrap();
+        assert_eq!(answer.state, RadarState::Ready);
+        let fantasy = axis(&answer, "Fantasy");
+        assert_eq!(
+            examples(fantasy),
+            ["A Dragon Tale", "Dragon Song", "The Dragon Returns"]
+        );
+        assert!(
+            fantasy.score <= axis(&by_text, "Fantasy").score,
+            "no closer than with itself in the axis"
+        );
+        // A work the caller neither may see nor wished for is still refused.
+        let stranger = RadarRequest {
+            work_id: Some("0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b".into()),
+            ..text()
+        };
+        assert_eq!(
+            radar(&state, stranger).await.unwrap_err(),
+            StatusCode::NOT_FOUND
         );
     }
 

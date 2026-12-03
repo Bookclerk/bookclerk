@@ -253,3 +253,16 @@ html.dark ::selection {
     animation: none;
   }
 }
+
+/* iOS Safari zooms the page into a text field, list or text area whose
+   text is under 16px when it takes focus, and the page then stays wider
+   than the screen until the visitor pinches it back. On touch screens
+   every such control gets at least 16px text. Unlayered, so it wins over
+   the controls' own text-size utilities. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  select,
+  textarea {
+    font-size: max(16px, 1em);
+  }
+}

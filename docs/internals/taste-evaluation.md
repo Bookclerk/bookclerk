@@ -110,10 +110,10 @@ All 71 tastes, reduced vectors (what the test prints):
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | One centroid | 0.917 | 0.933 | 0.89 | 0.58 | 0.76 | 0.000 | n/a | n/a |
 | Previous axes | 0.942 | 0.954 | 0.81 | 0.54 | 0.80 | 0.192 | 0.70 | 0.04 |
-| Profile | 0.959 | 0.967 | 0.90 | 0.88 | 0.75 | 0.000 | 0.41 | 0.01 |
-| Profile, fits added | 0.959 | 0.968 | 0.89 | 0.83 | 0.75 | 0.000 | 0.42 | 0.01 |
-| Profile, best + 0.15 of second | 0.959 | 0.968 | 0.90 | 0.88 | 0.75 | 0.000 | 0.42 | 0.01 |
-| Profile, row varied by interest | 0.955 | 0.965 | 0.95 | 0.92 | 0.77 | 0.000 | 0.41 | 0.01 |
+| Profile | 0.956 | 0.965 | 0.89 | 0.88 | 0.76 | 0.000 | 0.53 | 0.03 |
+| Profile, fits added | 0.958 | 0.967 | 0.88 | 0.83 | 0.76 | 0.000 | 0.53 | 0.03 |
+| Profile, best + 0.15 of second | 0.958 | 0.967 | 0.88 | 0.83 | 0.76 | 0.000 | 0.53 | 0.03 |
+| Profile, row varied by interest | 0.955 | 0.965 | 0.95 | 0.92 | 0.77 | 0.000 | 0.53 | 0.03 |
 | Profile, plain cosine to the nearest axis | 0.945 | 0.957 | 0.82 | 0.75 | 0.84 | 0.000 | n/a | n/a |
 | Background of the invented corpus | 0.959 | 0.967 | 0.85 | 0.75 | 0.77 | 0.000 | 0.76 | 0.07 |
 | Background of real books, every kind | 0.955 | 0.964 | 0.80 | 0.58 | 0.80 | 0.000 | 0.44 | 0.10 |
@@ -237,6 +237,9 @@ Each was measured on the full vectors over the same 71 tastes.
 | What a ranking multiplies a fit by | The strength by summed weight, alone or mixed in | 0.966 to 0.973 | Rejected: less stable (0.68 to 0.73) |
 | A varied row: what a book must reach to pass a better one | Any fit above 0.25 | 0.962 | Rejected: a taste of one interest lost places to weaker books |
 | A varied row: what a book must reach to pass a better one | 85% of the better book's score | 0.968 | Kept |
+| A fit of 0 from the seed works | At most 0.20 below the works' own place | 0.967 (128 dimensions) | Superseded: only 0.41 of books of the taste's kinds read as similar, so most books of a liked kind showed no fit on the radar |
+| A fit of 0 from the seed works | At most 0.20 below halfway between the works' own place and where a further book is expected | 0.965 (128 dimensions) | Kept (calibration 3): 0.53 of the taste's kinds read as similar, 0.03 of other kinds |
+| A fit of 1 | Halfway between the works' own place and where a further book is expected | 0.954 (128 dimensions) | Rejected: ordered worse than moving the lower end |
 | When works are no leaning | Bars from the 75% to the 90% point, or none | 0.971 each | The scale's own 0 is used: one fewer setting, and the group of unrelated nonfiction books is left out |
 
 ## Names and kinds of book
