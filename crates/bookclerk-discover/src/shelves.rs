@@ -426,8 +426,8 @@ pub fn build_discover_feed(
 ///
 /// Headings hold still: the authors, narrator, genres and wishes the last
 /// feed showed (`previous`, its shelf ids) keep their shelves while they
-/// stay among the taste's first [`HEADING_POOL`] names (a wish while it is
-/// open), unless a new name is [`HEADING_MARGIN`] times heavier.
+/// stay among the taste's first ten names (a wish while it is
+/// open), unless a new name is 1.25 times heavier.
 ///
 /// # Arguments
 ///
