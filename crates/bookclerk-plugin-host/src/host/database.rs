@@ -243,16 +243,18 @@ impl ExternalDatabase {
         // to open). First-party connect params stay in `connect_bindings`.
         let first_party_kind = crate::first_party_database_kind(plugin);
         let mut runtime_config = std::borrow::Cow::Borrowed(config);
-        let postgres_url = (first_party_kind == Some(DatabasePluginKind::Postgres)).then(|| {
+        let postgres_url = if first_party_kind == Some(DatabasePluginKind::Postgres) {
+            // The guest's network grant is built from this target at spawn and
+            // never rebuilt, so a guest staged without one could not reach the
+            // server its first open later resolves. Refuse it instead.
+            let url = postgres_target(config)?;
+            runtime_config.to_mut().connected_postgres_url = Some(url.clone());
             let pin = std::sync::OnceLock::new();
-            // A describe-only session can be staged without a credential. Its
-            // first real open must resolve and pin one before touching a target.
-            if let Ok(url) = postgres_target(config) {
-                runtime_config.to_mut().connected_postgres_url = Some(url.clone());
-                pin.get_or_init(|| url);
-            }
-            Arc::new(pin)
-        });
+            pin.get_or_init(|| url);
+            Some(Arc::new(pin))
+        } else {
+            None
+        };
         let config = runtime_config.as_ref();
         let table = crate::settings_table(config, plugin);
         let transitional = toml_to_json(&toml::Value::Table(table));
@@ -388,6 +390,38 @@ impl ExternalDatabase {
         self.connect_library_session(ctx).await
     }
 
+    /// Opens the migration-preview source, keeping the guest's error code.
+    ///
+    /// SQLite gets no library path it could create; other adapters connect
+    /// without migrating.
+    ///
+    /// # Errors
+    ///
+    /// Returns the guest's [`crate::PluginError`] (so `not_found` survives)
+    /// when the open is refused, or a message error when negotiation fails.
+    async fn open_preview_source(&self, config: &Config) -> crate::Result<DatabaseConnection> {
+        let ctx = if self.first_party_kind == Some(DatabasePluginKind::Sqlite) {
+            // Even an older guest that only knows the writable protocol gets
+            // no library path it could open with CREATE.
+            bookclerk_plugin_sdk::BindingValues::default()
+        } else {
+            connect_bindings(
+                self.connection_config(config)?.as_ref(),
+                self.first_party_kind,
+                &self.plugin_data_dir,
+                &self.session,
+                &self.settings_json,
+            )
+            .map_err(|err| crate::PluginError::message(err.to_string()))?
+        };
+        self.session.db_open(ctx).await?;
+        let (db, _) = self
+            .negotiate_library_session()
+            .await
+            .map_err(|err| crate::PluginError::message(err.to_string()))?;
+        Ok(db)
+    }
+
     /// Opens and negotiates a library connection with the supplied host bindings.
     ///
     /// # Errors
@@ -400,7 +434,19 @@ impl ExternalDatabase {
         ctx: bookclerk_plugin_sdk::BindingValues,
     ) -> Result<(DatabaseConnection, DbCapabilities), DbErr> {
         self.session.db_open(ctx).await.map_err(map_rpc_err)?;
+        self.negotiate_library_session().await
+    }
 
+    /// Negotiates capabilities and bootstrap on the session `db_open` opened,
+    /// then wraps it in the SeaORM proxy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when capabilities are below the host minimums or lack
+    /// schema migrations, or bootstrap fails with anything but `unsupported`.
+    async fn negotiate_library_session(
+        &self,
+    ) -> Result<(DatabaseConnection, DbCapabilities), DbErr> {
         let caps = self.session.db_capabilities().await.map_err(map_rpc_err)?;
         if !caps.meets_host_minimums() {
             return Err(DbErr::Custom(caps.capability_failure_reason()));
@@ -425,6 +471,7 @@ impl ExternalDatabase {
             txn_depth: Arc::new(Mutex::new(HashMap::new())),
             caps: caps.clone(),
             binding: None,
+            handle: None,
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy).await?;
         Ok((db, caps))
@@ -443,6 +490,33 @@ impl ExternalDatabase {
         key: impl Into<String>,
     ) -> bookclerk_plugin_abi::SharedAdapterBackupOps {
         crate::rpc_session::RpcBackupOps::binding(self.session.clone(), key).shared()
+    }
+
+    /// Adapter-held read views and staged units for the library unit.
+    #[must_use]
+    pub fn library_unit_handles(
+        &self,
+        caps: DbCapabilities,
+    ) -> bookclerk_library::SharedAdapterUnitHandles {
+        Arc::new(RpcUnitHandles {
+            session: self.session.clone(),
+            binding: None,
+            caps,
+        })
+    }
+
+    /// Adapter-held read views and staged units for one named binding.
+    #[must_use]
+    pub fn binding_unit_handles(
+        &self,
+        key: impl Into<String>,
+        caps: DbCapabilities,
+    ) -> bookclerk_library::SharedAdapterUnitHandles {
+        Arc::new(RpcUnitHandles {
+            session: self.session.clone(),
+            binding: Some(key.into()),
+            caps,
+        })
     }
 
     /// Reads the guest schema version and applies remaining host-authored DDL.
@@ -467,6 +541,7 @@ impl ExternalDatabase {
                 max_atomic_result_bytes: caps.max_atomic_result_bytes,
                 plugin_units: Vec::new(),
                 adapter: Some(self.library_backup_ops()),
+                handles: Some(self.library_unit_handles(caps.clone())),
             }),
         };
         bookclerk_library::apply_host_schema_with_batch_opts(db, opts, move |stmts| {
@@ -631,6 +706,13 @@ pub async fn migrate_library_schema(
         .connect_without_migrate(config)
         .await
         .map_err(|err| PluginError::message(err.to_string()))?;
+    // Library capture runs on this guest's own session: a caller's ops and
+    // handles may belong to another guest that never opened the library.
+    let mut opts = opts;
+    if let Some(backup) = opts.backup.as_mut() {
+        backup.adapter = Some(ext.library_backup_ops());
+        backup.handles = Some(ext.library_unit_handles(caps.clone()));
+    }
     ext.migrate_to(&db, &caps, target, opts)
         .await
         .map_err(|err| PluginError::message(err.to_string()))
@@ -972,6 +1054,77 @@ async fn exec_binding_request(
     }
 }
 
+/// Where a binding catalog read runs: the binding session (or its open
+/// transaction), or an adapter read view / staged unit of the binding.
+#[derive(Clone, Copy)]
+enum BindingExec<'a> {
+    /// The binding session; `on_txn` routes to its open transaction.
+    Session {
+        /// True while the binding has an open interactive transaction.
+        on_txn: bool,
+    },
+    /// An adapter read view or staged unit of the binding.
+    Handle(&'a str),
+}
+
+impl BindingExec<'_> {
+    /// Isolation the stamped catalog read asks for.
+    fn isolation(self) -> IsolationReq {
+        match self {
+            Self::Session { on_txn } => binding_isolation(on_txn),
+            Self::Handle(_) => IsolationReq::AtomicBatch,
+        }
+    }
+
+    /// Runs one stamped catalog read on this route.
+    async fn exec(
+        self,
+        session: &PluginSession,
+        key: &str,
+        stamped: AdapterExecuteRequest,
+        cancel: &Arc<AtomicBool>,
+    ) -> std::result::Result<ExecuteReply, crate::PluginError> {
+        match self {
+            Self::Session { on_txn } => {
+                exec_binding_request(session, key, stamped, cancel, on_txn).await
+            }
+            Self::Handle(handle) => {
+                session
+                    .db_execute_on_handle(Some(key), handle, stamped)
+                    .await
+            }
+        }
+    }
+}
+
+/// [`load_binding_sql_type_env`] read through an adapter read view or staged
+/// unit when `handle` is set, so statements on the handle type against the
+/// tables it holds rather than the live unit's.
+#[allow(clippy::too_many_arguments)]
+async fn load_binding_sql_type_env_on(
+    session: &PluginSession,
+    key: &str,
+    handle: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+    deadline_unix_ms: u64,
+    max_result_rows: u32,
+    on_txn: bool,
+) -> std::result::Result<SqlTypeEnv, AbiPluginError> {
+    let route = match handle {
+        Some(handle) => BindingExec::Handle(handle),
+        None => BindingExec::Session { on_txn },
+    };
+    load_binding_sql_type_env_via(
+        session,
+        key,
+        cancel,
+        deadline_unix_ms,
+        max_result_rows,
+        route,
+    )
+    .await
+}
+
 /// Reads the durable binding catalog through the host (guest-denied) path.
 async fn load_binding_sql_type_env(
     session: &PluginSession,
@@ -980,6 +1133,26 @@ async fn load_binding_sql_type_env(
     deadline_unix_ms: u64,
     max_result_rows: u32,
     on_txn: bool,
+) -> std::result::Result<SqlTypeEnv, AbiPluginError> {
+    load_binding_sql_type_env_via(
+        session,
+        key,
+        cancel,
+        deadline_unix_ms,
+        max_result_rows,
+        BindingExec::Session { on_txn },
+    )
+    .await
+}
+
+/// Reads the durable binding catalog on `route`.
+async fn load_binding_sql_type_env_via(
+    session: &PluginSession,
+    key: &str,
+    cancel: &Arc<AtomicBool>,
+    deadline_unix_ms: u64,
+    max_result_rows: u32,
+    route: BindingExec<'_>,
 ) -> std::result::Result<SqlTypeEnv, AbiPluginError> {
     let page = sql_catalog_page_rows(max_result_rows);
     let mut env = SqlTypeEnv::new();
@@ -1010,9 +1183,9 @@ async fn load_binding_sql_type_env(
                 result_selection: DbResultSelection::Rows,
             }],
         };
-        let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), binding_isolation(on_txn))
+        let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), route.isolation())
             .map_err(host_err_to_abi)?;
-        let reply = match exec_binding_request(session, key, stamped, cancel, on_txn).await {
+        let reply = match route.exec(session, key, stamped, cancel).await {
             Ok(reply) => reply,
             Err(err) => {
                 if reserved_catalog_relation_missing(&err.to_string(), SQL_CATALOG_TABLE) {
@@ -1057,7 +1230,7 @@ async fn load_binding_sql_type_env(
         cancel,
         deadline_unix_ms,
         page,
-        on_txn,
+        route,
         &mut env,
     )
     .await?;
@@ -1071,7 +1244,7 @@ async fn load_binding_sql_schema_env(
     cancel: &Arc<AtomicBool>,
     deadline_unix_ms: u64,
     page: u32,
-    on_txn: bool,
+    route: BindingExec<'_>,
     env: &mut SqlTypeEnv,
 ) -> std::result::Result<(), AbiPluginError> {
     let mut cursor = String::new();
@@ -1096,9 +1269,9 @@ async fn load_binding_sql_schema_env(
                 result_selection: DbResultSelection::Rows,
             }],
         };
-        let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), binding_isolation(on_txn))
+        let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), route.isolation())
             .map_err(host_err_to_abi)?;
-        let reply = match exec_binding_request(session, key, stamped, cancel, on_txn).await {
+        let reply = match route.exec(session, key, stamped, cancel).await {
             Ok(reply) => reply,
             Err(err) => {
                 if reserved_catalog_relation_missing(&err.to_string(), SQL_SCHEMA_TABLE) {
@@ -1484,6 +1657,7 @@ impl ExternalDatabase {
             txn_depth: Arc::new(Mutex::new(HashMap::new())),
             caps: binding_caps.clone(),
             binding: Some(key),
+            handle: None,
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy)
             .await
@@ -1752,6 +1926,97 @@ pub async fn open_library_store_for_plugin(
     open_library_store(&cfg, &registry).await
 }
 
+/// Why a backend-migration preview did not count the source.
+///
+/// Each variant is a category an operator can act on. [`Display`] is the
+/// full operator-facing text (it can carry adapter or engine detail, so the
+/// CLI prints it); [`Self::code`] and [`Self::public_message`] are the safe
+/// form for an HTTP response.
+///
+/// [`Display`]: std::fmt::Display
+#[derive(Debug, thiserror::Error)]
+pub enum MigrationPreviewError {
+    /// A copy was requested; no adapter can fence every writer through cutover.
+    #[error("{}", bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY)]
+    RequiresExclusivity,
+    /// The source or destination selection does not name a usable,
+    /// distinct database adapter.
+    #[error("{0}")]
+    InvalidAdapter(String),
+    /// The source database the adapter was pointed at does not exist.
+    #[error("the `{adapter}` source database does not exist: {detail}")]
+    SourceMissing {
+        /// Source adapter selection as the operator gave it.
+        adapter: String,
+        /// Adapter or engine detail; never part of an HTTP response.
+        detail: String,
+    },
+    /// The source exists but could not be opened read-only or counted.
+    #[error("the `{adapter}` source database could not be read: {detail}")]
+    SourceUnreadable {
+        /// Source adapter selection as the operator gave it.
+        adapter: String,
+        /// Adapter or engine detail; never part of an HTTP response.
+        detail: String,
+    },
+}
+
+impl MigrationPreviewError {
+    /// Stable machine slug for an HTTP error body.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::RequiresExclusivity => "migration_requires_exclusivity",
+            Self::InvalidAdapter(_) => "invalid_adapter",
+            Self::SourceMissing { .. } => "source_missing",
+            Self::SourceUnreadable { .. } => "source_unreadable",
+        }
+    }
+
+    /// Operator guidance without adapter, engine, or credential detail.
+    ///
+    /// The adapter selections echoed here are the operator's own input.
+    #[must_use]
+    pub fn public_message(&self) -> String {
+        match self {
+            Self::RequiresExclusivity => bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY.into(),
+            Self::InvalidAdapter(reason) => reason.clone(),
+            Self::SourceMissing { adapter, .. } => format!(
+                "The `{adapter}` source database does not exist. Check the source path or \
+                 connection settings; the preview never creates a source."
+            ),
+            Self::SourceUnreadable { adapter, .. } => format!(
+                "The `{adapter}` source database exists but could not be opened read-only. \
+                 The preview never changes the source, so a SQLite file in WAL mode whose \
+                 -wal and -shm files are missing, or a directory the adapter cannot read, \
+                 cannot be counted. Stop every writer, let SQLite close the database cleanly \
+                 (or switch it to journal_mode=TRUNCATE), then retry."
+            ),
+        }
+    }
+
+    /// Classifies a failure while starting, opening, or counting the source.
+    fn from_source(adapter: &str, err: &crate::PluginError) -> Self {
+        let detail = err.to_string();
+        let missing = match err {
+            crate::PluginError::NotFound(_) => true,
+            crate::PluginError::Abi { code, .. } => code == "not_found",
+            _ => false,
+        };
+        if missing {
+            Self::SourceMissing {
+                adapter: adapter.to_owned(),
+                detail,
+            }
+        } else {
+            Self::SourceUnreadable {
+                adapter: adapter.to_owned(),
+                detail,
+            }
+        }
+    }
+}
+
 /// Preview the source row counts without initializing a destination.
 ///
 /// A write requires a writer fence on both backends that survives through
@@ -1759,26 +2024,30 @@ pub async fn open_library_store_for_plugin(
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
+/// [`MigrationPreviewError::RequiresExclusivity`] for a copy,
+/// [`MigrationPreviewError::InvalidAdapter`] when either selection is not a
+/// distinct installed database adapter, and
+/// [`MigrationPreviewError::SourceMissing`] /
+/// [`MigrationPreviewError::SourceUnreadable`] when the source cannot be
+/// opened or counted.
 pub async fn migrate_database_plugin(
     config: &Config,
     from_plugin: &str,
     to_plugin: &str,
     opts: &bookclerk_library::BackendMigrateOptions,
-) -> bookclerk_library::Result<bookclerk_library::BackendMigrateSummary> {
+) -> std::result::Result<bookclerk_library::BackendMigrateSummary, MigrationPreviewError> {
     if from_plugin.eq_ignore_ascii_case(to_plugin) {
-        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
+        return Err(MigrationPreviewError::InvalidAdapter(format!(
             "source and destination database plugins are both `{from_plugin}`"
         )));
     }
     if !opts.dry_run {
-        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
-            bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY
-        )));
+        return Err(MigrationPreviewError::RequiresExclusivity);
     }
     crate::install_bundled_platform_plugins(&config.paths().files_dir).await;
-    let discovered = crate::discover_plugins(config)
-        .map_err(|err| bookclerk_library::LibraryError::Other(anyhow::anyhow!(err.to_string())))?;
+    let discovered = crate::discover_plugins(config).map_err(|err| {
+        MigrationPreviewError::InvalidAdapter(format!("could not list installed plugins: {err}"))
+    })?;
     let adapters = discovered
         .into_iter()
         .filter(|plugin| {
@@ -1789,33 +2058,35 @@ pub async fn migrate_database_plugin(
         .collect::<Vec<_>>();
     let resolve = |spec: &str| {
         crate::resolve_plugin_ref(&adapters, spec)
-            .map_err(|err| bookclerk_library::LibraryError::Other(anyhow::anyhow!(err.to_string())))
+            .map_err(|err| MigrationPreviewError::InvalidAdapter(err.to_string()))
     };
     let plugin = resolve(from_plugin)?;
     if plugin.plugin_key() == resolve(to_plugin)?.plugin_key() {
-        return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
-            "source and destination resolve to the same database adapter"
-        )));
+        return Err(MigrationPreviewError::InvalidAdapter(
+            "source and destination resolve to the same database adapter".into(),
+        ));
     }
     let mut cfg = config.clone();
     cfg.database.plugin = from_plugin.trim().to_owned();
     let source = ExternalDatabase::spawn_adapter(plugin, &cfg, SessionServices::default(), true)
         .await
         .map_err(|err| {
-            bookclerk_library::LibraryError::Other(anyhow::anyhow!(
-                "failed to start database plugin `{from_plugin}`: {err}"
-            ))
+            let mut classified = MigrationPreviewError::from_source(from_plugin, &err);
+            if let MigrationPreviewError::SourceUnreadable { detail, .. } = &mut classified {
+                *detail = format!("failed to start database plugin `{from_plugin}`: {detail}");
+            }
+            classified
         })?;
-    let (db, _) = if source.first_party_kind() == Some(DatabasePluginKind::Sqlite) {
-        // Even an older guest that only knows the writable protocol gets no
-        // library path it could open with CREATE.
-        source
-            .connect_library_session(bookclerk_plugin_sdk::BindingValues::default())
-            .await?
-    } else {
-        source.connect_without_migrate(&cfg).await?
-    };
-    bookclerk_library::preview_backend_migration(&db).await
+    let db = source
+        .open_preview_source(&cfg)
+        .await
+        .map_err(|err| MigrationPreviewError::from_source(from_plugin, &err))?;
+    bookclerk_library::preview_backend_migration(&db)
+        .await
+        .map_err(|err| MigrationPreviewError::SourceUnreadable {
+            adapter: from_plugin.to_owned(),
+            detail: err.to_string(),
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1835,6 +2106,149 @@ fn task_key() -> TaskKey {
     }
 }
 
+/// Opens adapter-held read views and staged units over the guest session.
+struct RpcUnitHandles {
+    /// Cap'n Proto session shared with [`ExternalDatabase`].
+    session: Arc<PluginSession>,
+    /// Binding key for a plugin database unit; `None` for the library unit.
+    binding: Option<String>,
+    /// Negotiated guest capabilities for the handle connections.
+    caps: DbCapabilities,
+}
+
+impl RpcUnitHandles {
+    /// Wraps an opened handle id in a connection, backup ops and control.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the proxy connection cannot be built; the handle is
+    /// closed first so the adapter releases it.
+    async fn wrap(
+        &self,
+        handle: bookclerk_plugin_abi::DbUnitHandle,
+    ) -> bookclerk_library::Result<bookclerk_library::UnitHandle> {
+        let proxy: Arc<Box<dyn ProxyDatabaseTrait>> = Arc::new(Box::new(RpcDatabaseProxy {
+            session: self.session.clone(),
+            txn_depth: Arc::new(Mutex::new(HashMap::new())),
+            caps: self.caps.clone(),
+            binding: self.binding.clone(),
+            handle: Some(handle.id.clone()),
+        }));
+        let bound = Arc::new(RpcHandleOps {
+            session: self.session.clone(),
+            binding: self.binding.clone(),
+            handle: handle.id.clone(),
+        });
+        let conn = match Database::connect_proxy(canonical_seaorm_backend(), proxy).await {
+            Ok(conn) => conn,
+            Err(err) => {
+                let _ = bookclerk_library::UnitHandleControl::close(bound.as_ref()).await;
+                return Err(bookclerk_library::LibraryError::Schema(err.to_string()));
+            }
+        };
+        Ok(bookclerk_library::UnitHandle {
+            conn,
+            ops: bound.clone(),
+            control: bound,
+            replaces_in_place: handle.replaces_in_place,
+        })
+    }
+}
+
+#[async_trait]
+impl bookclerk_library::AdapterUnitHandles for RpcUnitHandles {
+    async fn open_read_view(&self) -> bookclerk_library::Result<bookclerk_library::UnitHandle> {
+        let handle = self
+            .session
+            .db_open_read_view(self.binding.as_deref())
+            .await
+            .map_err(|err| bookclerk_library::LibraryError::Schema(err.to_string()))?;
+        self.wrap(handle).await
+    }
+
+    async fn open_staged_unit(&self) -> bookclerk_library::Result<bookclerk_library::UnitHandle> {
+        let handle = self
+            .session
+            .db_open_staged_unit(self.binding.as_deref())
+            .await
+            .map_err(|err| bookclerk_library::LibraryError::Schema(err.to_string()))?;
+        self.wrap(handle).await
+    }
+}
+
+/// Backup primitives and commit/release bound to one open handle.
+struct RpcHandleOps {
+    /// Cap'n Proto session shared with [`ExternalDatabase`].
+    session: Arc<PluginSession>,
+    /// Binding key for a plugin database unit; `None` for the library unit.
+    binding: Option<String>,
+    /// Adapter handle id.
+    handle: String,
+}
+
+#[async_trait]
+impl bookclerk_plugin_abi::AdapterBackupOps for RpcHandleOps {
+    async fn export_identity(
+        &self,
+    ) -> bookclerk_plugin_abi::Result<Vec<bookclerk_plugin_abi::DbIdentityHighWater>> {
+        self.session
+            .db_export_handle_identity(self.binding.as_deref(), &self.handle)
+            .await
+            .map_err(crate::rpc_session::host_err_to_abi)
+    }
+
+    async fn import_identity(
+        &self,
+        rows: &[bookclerk_plugin_abi::DbIdentityHighWater],
+    ) -> bookclerk_plugin_abi::Result<()> {
+        self.session
+            .db_import_handle_identity(self.binding.as_deref(), &self.handle, rows.to_vec())
+            .await
+            .map_err(crate::rpc_session::host_err_to_abi)
+    }
+
+    async fn list_user_relations(&self) -> bookclerk_plugin_abi::Result<Vec<String>> {
+        Err(bookclerk_plugin_abi::PluginError::unsupported(
+            "a unit handle starts empty; there are no relations to list",
+        ))
+    }
+
+    async fn prepare_unit_restore(&self) -> bookclerk_plugin_abi::Result<()> {
+        // A staged unit is fresh and its adapter already deferred checks.
+        Ok(())
+    }
+
+    async fn drop_user_relations(&self, _names: &[String]) -> bookclerk_plugin_abi::Result<()> {
+        Err(bookclerk_plugin_abi::PluginError::unsupported(
+            "a staged unit starts empty; there are no relations to drop",
+        ))
+    }
+
+    async fn assert_restore_constraints(&self) -> bookclerk_plugin_abi::Result<()> {
+        self.session
+            .db_assert_handle_constraints(self.binding.as_deref(), &self.handle)
+            .await
+            .map_err(crate::rpc_session::host_err_to_abi)
+    }
+}
+
+#[async_trait]
+impl bookclerk_library::UnitHandleControl for RpcHandleOps {
+    async fn commit(&self) -> bookclerk_library::Result<bookclerk_plugin_abi::StagedUnitCommit> {
+        self.session
+            .db_commit_staged_unit(self.binding.as_deref(), &self.handle)
+            .await
+            .map_err(|err| bookclerk_library::LibraryError::Schema(err.to_string()))
+    }
+
+    async fn close(&self) -> bookclerk_library::Result<()> {
+        self.session
+            .db_close_handle(self.binding.as_deref(), &self.handle)
+            .await
+            .map_err(|err| bookclerk_library::LibraryError::Schema(err.to_string()))
+    }
+}
+
 #[derive(Clone)]
 /// SeaORM [`ProxyDatabaseTrait`] that forwards query/exec/txn RPCs to the guest.
 struct RpcDatabaseProxy {
@@ -1846,6 +2260,8 @@ struct RpcDatabaseProxy {
     caps: DbCapabilities,
     /// Binding key when this proxy is a plugin database unit (`plugin_id/binding`).
     binding: Option<String>,
+    /// Adapter read view or staged unit every statement runs on, if any.
+    handle: Option<String>,
 }
 
 impl std::fmt::Debug for RpcDatabaseProxy {
@@ -1945,9 +2361,10 @@ impl RpcDatabaseProxy {
             return Ok(ProxyCatalog::Host);
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        load_binding_sql_type_env(
+        load_binding_sql_type_env_on(
             &self.session,
             binding,
+            self.handle.as_deref(),
             &cancel,
             0,
             self.caps.max_result_rows,
@@ -1979,6 +2396,17 @@ impl RpcDatabaseProxy {
         bookclerk_library::authorize_typed_request(&mut req, &self.caps)
             .map_err(map_reply_validation_err)?;
         let validate_req = req.clone();
+        if let Some(handle) = self.handle.as_deref() {
+            let stamped =
+                stamp_prepared_adapter_request(req, &catalog.stamp(), IsolationReq::AtomicBatch)?;
+            let reply = self
+                .session
+                .db_execute_on_handle(self.binding.as_deref(), handle, stamped)
+                .await?;
+            bookclerk_library::validate_execute_reply(&validate_req, &reply, &self.caps)
+                .map_err(map_reply_validation_err)?;
+            return Ok(reply);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let on_txn = self.depth() > 0;
         let isolation = binding_isolation(on_txn);
@@ -2153,6 +2581,12 @@ impl ProxyDatabaseTrait for RpcDatabaseProxy {
     async fn begin(&self) {
         if bookclerk_library::consume_begin_injection() {
             bookclerk_library::note_begin_failed("injected begin failure");
+            return;
+        }
+        if self.handle.is_some() {
+            bookclerk_library::note_begin_failed(
+                "a read view or staged unit runs each batch on its own; it has no transactions",
+            );
             return;
         }
         let prev = self.push_depth();
@@ -3246,11 +3680,12 @@ mod tests {
 
     /// A file rotation cannot redirect a binding, a reopened pool, or a
     /// newly spawned guest from the running daemon's target.
-    /// A PostgreSQL guest can be described before its credential is installed.
-    /// Its first binding resolves the target. A hot reload then compares new
+    /// A PostgreSQL guest is not spawned before its credential can be read,
+    /// since its network grant is built from that target at spawn. Once the
+    /// credential is readable, spawn pins it. A hot reload then compares new
     /// file bytes with that target even for a candidate cloned from live state.
     #[tokio::test]
-    async fn a_described_postgres_guest_pins_its_first_available_binding_target() {
+    async fn a_postgres_guest_pins_the_target_its_grant_was_built_for() {
         use super::super::rpc_proxy_like::{
             approve_guest, guest_config, missing_guest, stage_first_party_guest,
         };
@@ -3264,8 +3699,19 @@ mod tests {
         let file = cfg.paths().files_dir.join("database.url");
         cfg.database.postgres.url_file = Some(file.clone());
         approve_guest(&cfg, &staged.plugin);
+        let err = ExternalDatabase::spawn(&staged.plugin, &cfg)
+            .await
+            .err()
+            .expect("no credential, no guest");
+        assert_eq!(
+            err.to_string(),
+            "the configured PostgreSQL connection could not be read"
+        );
+
+        let original = "postgres://one:first-secret@127.0.0.1:1/library";
+        let replacement = "postgres://two:second-secret@127.0.0.1:2/library";
+        std::fs::write(&file, format!(" {original}\n")).unwrap();
         let active = ExternalDatabase::spawn(&staged.plugin, &cfg).await.unwrap();
-        assert!(!active.accepts_runtime_config(&mut cfg.clone()));
         let binding = || {
             active.binding_open_values(
                 &cfg,
@@ -3276,14 +3722,6 @@ mod tests {
                 false,
             )
         };
-        assert_eq!(
-            binding().unwrap_err().to_string(),
-            "the configured PostgreSQL connection could not be read"
-        );
-
-        let original = "postgres://one:first-secret@127.0.0.1:1/library";
-        let replacement = "postgres://two:second-secret@127.0.0.1:2/library";
-        std::fs::write(&file, format!(" {original}\n")).unwrap();
         let binding_url = || {
             let values = binding().unwrap();
             let DbConnectParams::Postgres { url, .. } =
@@ -3322,9 +3760,12 @@ mod tests {
         let original = create_disposable_postgres_url().await;
         let mut cfg = guest_config(&staged, "postgres", None);
         let file = cfg.paths().files_dir.join("postgres-url");
-        std::fs::write(&file, &original).unwrap();
         cfg.database.postgres.url_file = Some(file.clone());
         approve_guest(&cfg, &staged.plugin);
+        // A credential that becomes readable after a refused spawn reaches
+        // its server through the grant the next spawn builds for it.
+        assert!(ExternalDatabase::spawn(&staged.plugin, &cfg).await.is_err());
+        std::fs::write(&file, &original).unwrap();
         let active = ExternalDatabase::spawn(&staged.plugin, &cfg).await.unwrap();
         active
             .connect_without_migrate(&cfg)
@@ -3430,12 +3871,14 @@ mode = "deny"
         .await
         .unwrap_err();
         assert!(err.to_string().contains("same database adapter"), "{err}");
+        assert_eq!(err.code(), "invalid_adapter");
         for target in ["preview_not_an_adapter", "preview_absent"] {
             let err = migrate_database_plugin(&config, "preview_source", target, &preview)
                 .await
                 .unwrap_err();
             assert!(err.to_string().contains(target), "{err}");
             assert!(!err.to_string().contains("failed to start"), "{err}");
+            assert_eq!(err.code(), "invalid_adapter", "{err}");
         }
         let err = migrate_database_plugin(&config, "preview_source", "preview_target", &preview)
             .await
@@ -3445,6 +3888,8 @@ mode = "deny"
                 .contains("failed to start database plugin `preview_source`"),
             "{err}"
         );
+        assert_eq!(err.code(), "source_unreadable");
+        assert!(!err.public_message().contains("failed to start"));
         assert!(!config.paths().library_db.exists());
     }
 
@@ -3483,6 +3928,7 @@ mode = "deny"
             err.to_string().contains("needs an existing source file"),
             "{err}"
         );
+        assert_eq!(err.code(), "source_missing", "{err}");
         assert!(!missing_parent.exists());
         assert!(!config.paths().library_db.exists());
         config.database.sqlite.path = None;
@@ -3897,6 +4343,327 @@ mode = "deny"
             .map(|(_, v)| v.clone())
             .expect("n column");
         assert_eq!(n, DbValue::Int64(1), "{n:?}");
+    }
+
+    /// Backup capture and restore run on the real sqlite guest through its
+    /// read view and staged unit: a row written after capture is gone after
+    /// restore, the captured row is back, and misused handles are refused.
+    #[tokio::test]
+    async fn library_backup_and_restore_run_through_sqlite_unit_handles() {
+        use crate::host::rpc_proxy_like::{
+            approve_guest, guest_config, missing_guest, stage_first_party_guest,
+        };
+        use bookclerk_plugin_abi::PluginErrorCode;
+        use sea_orm::ConnectionTrait;
+
+        let _live = crate::authority::test_live_lock();
+        let Some(staged) = stage_first_party_guest("sqlite") else {
+            missing_guest("bookclerk-plugin-database-sqlite");
+            return;
+        };
+        let config = guest_config(&staged, "sqlite", None);
+        approve_guest(&config, &staged.plugin);
+        let ext = ExternalDatabase::spawn(&staged.plugin, &config)
+            .await
+            .expect("spawn sqlite");
+        let (db, caps) = ext.connect(&config).await.expect("connect");
+        assert!(caps.supports_consistent_backup_read() && caps.supports_atomic_unit_restore());
+
+        let put = |key: &'static str| {
+            bookclerk_db_exec::canonical_statement(
+                "INSERT INTO plugin_kv (plugin_key, namespace, key, value, metadata, expires_at, \
+                 updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    sea_orm::Value::from("pk-test"),
+                    sea_orm::Value::from("ns"),
+                    sea_orm::Value::from(key),
+                    sea_orm::Value::from("dg=="),
+                    sea_orm::Value::from(""),
+                    sea_orm::Value::from(""),
+                    sea_orm::Value::from("2026-12-02T00:00:00Z"),
+                ],
+            )
+        };
+        let keys = |db: DatabaseConnection| async move {
+            let rows = db
+                .query_all_raw(bookclerk_db_exec::canonical_statement(
+                    "SELECT key FROM plugin_kv WHERE plugin_key = ? ORDER BY key",
+                    vec![sea_orm::Value::from("pk-test")],
+                ))
+                .await
+                .expect("read kv");
+            rows.iter()
+                .map(|row| row.try_get::<String>("", "key").expect("key"))
+                .collect::<Vec<_>>()
+        };
+        db.execute_raw(put("kept")).await.expect("seed kept");
+
+        let files_dir = config.paths().files_dir.clone();
+        let handles = ext.library_unit_handles(caps.clone());
+        let state = bookclerk_library::current_schema_state(&db)
+            .await
+            .expect("schema state");
+        let req = bookclerk_library::BackupRequest {
+            files_dir: files_dir.clone(),
+            schema_state: state,
+            reason: bookclerk_library::BackupReason::Manual,
+            to_version: 0,
+            include_plugin_databases: false,
+            consistent_backup_read: true,
+            backend_at_capture: backup_adapter_id("sqlite"),
+            max_result_rows: caps.max_result_rows,
+            max_result_bytes: caps.max_result_bytes,
+            max_atomic_result_bytes: caps.max_atomic_result_bytes,
+            plugin_units: Vec::new(),
+            adapter: Some(ext.library_backup_ops()),
+            handles: Some(handles.clone()),
+            in_process: false,
+        };
+        let outcome = bookclerk_library::backup_library(&db, &req)
+            .await
+            .expect("capture through a read view")
+            .expect("initialized library");
+
+        db.execute_raw(put("later"))
+            .await
+            .expect("write after capture");
+        assert_eq!(keys(db.clone()).await, ["kept", "later"]);
+
+        let opts = bookclerk_library::CanonicalRestoreOpts {
+            adapter: Some(ext.library_backup_ops()),
+            handles: Some(handles.clone()),
+            ..bookclerk_library::CanonicalRestoreOpts::from_caps(&caps).expect("restore opts")
+        };
+        bookclerk_library::restore_backup(&db, &files_dir, &outcome.manifest.id, &opts)
+            .await
+            .expect("restore through a staged unit");
+        assert_eq!(
+            keys(db.clone()).await,
+            ["kept"],
+            "the staged unit replaced the live one"
+        );
+
+        // Misuse of the handle protocol is refused by the guest.
+        let view = ext
+            .session
+            .db_open_read_view(None)
+            .await
+            .expect("open read view");
+        assert!(!view.replaces_in_place);
+        let write = AdapterExecuteRequest::new(
+            ExecuteRequest {
+                operation_id: "on-view".into(),
+                request_hash: String::new(),
+                statements: vec![TypedDbStatement {
+                    sql: "DELETE FROM plugin_kv".into(),
+                    parameters: vec![],
+                    kind: DbPlanStatementKind::Execute,
+                    max_rows: 0,
+                    result_selection: DbResultSelection::Rows,
+                }],
+                deadline_unix_ms: 0,
+            },
+            bookclerk_plugin_abi::GuestReceiptPersist::default(),
+        );
+        let refused = |err: PluginError| crate::rpc_session::host_err_to_abi(err).code;
+        ext.session
+            .db_execute_on_handle(None, &view.id, write)
+            .await
+            .expect_err("a read view takes SELECT only");
+        for err in [
+            ext.session
+                .db_import_handle_identity(None, &view.id, Vec::new())
+                .await
+                .expect_err("no identity import into a read view"),
+            ext.session
+                .db_assert_handle_constraints(None, &view.id)
+                .await
+                .expect_err("no constraint check on a read view"),
+        ] {
+            assert_eq!(refused(err), PluginErrorCode::InvalidParams);
+        }
+        assert_eq!(
+            refused(
+                ext.session
+                    .db_commit_staged_unit(None, &view.id)
+                    .await
+                    .expect_err("a read view cannot be committed")
+            ),
+            PluginErrorCode::InvalidParams
+        );
+        ext.session
+            .db_export_handle_identity(None, &view.id)
+            .await
+            .expect("identity through the view");
+        ext.session
+            .db_close_handle(None, &view.id)
+            .await
+            .expect("close view");
+        ext.session
+            .db_close_handle(None, &view.id)
+            .await
+            .expect("closing twice is success");
+        assert_eq!(
+            refused(
+                ext.session
+                    .db_export_handle_identity(None, &view.id)
+                    .await
+                    .expect_err("closed handle")
+            ),
+            PluginErrorCode::NotFound
+        );
+
+        // A discarded staged unit leaves the live unit as it was.
+        let staged_unit = bookclerk_library::AdapterUnitHandles::open_staged_unit(handles.as_ref())
+            .await
+            .expect("open staged unit");
+        assert!(staged_unit.replaces_in_place);
+        staged_unit
+            .conn
+            .execute_raw(bookclerk_db_exec::canonical_statement(
+                "CREATE TABLE scratch (id INTEGER PRIMARY KEY)",
+                Vec::<sea_orm::Value>::new(),
+            ))
+            .await
+            .expect("ddl on the staged unit");
+        staged_unit
+            .ops
+            .assert_restore_constraints()
+            .await
+            .expect("constraints hold");
+        staged_unit.control.close().await.expect("discard");
+        assert_eq!(keys(db.clone()).await, ["kept"]);
+
+        // A named binding opens its own read views and staged units.
+        let (owner, binding) = ("handle_owner", "DB");
+        let unit_ref =
+            plugin_binding_unit_ref(&config, Some(DatabasePluginKind::Sqlite), owner, binding);
+        let (bdb, bcaps) = ext
+            .open_binding_seaorm(&config, owner, binding, &unit_ref, true)
+            .await
+            .expect("open binding");
+        let run = |sql: &'static str| {
+            bookclerk_db_exec::canonical_statement(sql, Vec::<sea_orm::Value>::new())
+        };
+        let bodies = |db: DatabaseConnection| async move {
+            db.query_all_raw(bookclerk_db_exec::canonical_statement(
+                "SELECT body FROM notes ORDER BY id",
+                Vec::<sea_orm::Value>::new(),
+            ))
+            .await
+            .expect("read notes")
+            .iter()
+            .map(|row| row.try_get::<String>("", "body").expect("body"))
+            .collect::<Vec<_>>()
+        };
+        bdb.execute_raw(run(
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+        ))
+        .await
+        .expect("binding ddl");
+        bdb.execute_raw(run("INSERT INTO notes (id, body) VALUES (1, 'live')"))
+            .await
+            .expect("binding seed");
+        let bhandles = ext.binding_unit_handles(format!("{owner}/{binding}"), bcaps);
+        // A full round trip with plugin databases: the binding (with an
+        // index, whose catalog row the guest records on CREATE) is captured
+        // and restored through the registry, read view and staged unit.
+        bdb.execute_raw(run("CREATE INDEX notes_body ON notes (body)"))
+            .await
+            .expect("binding index");
+        let store = bookclerk_library::LibraryStore::from_connection(db.clone());
+        store
+            .record_plugin_database(
+                owner,
+                binding,
+                ext.adapter_plugin_key(),
+                "sqlite",
+                &unit_ref,
+            )
+            .await
+            .expect("register binding");
+        let units = crate::host::export_registered_plugin_units(&ext, &config, &db)
+            .await
+            .expect("prepare plugin units");
+        assert_eq!(units.len(), 1);
+        let req = bookclerk_library::BackupRequest {
+            include_plugin_databases: true,
+            plugin_units: units,
+            schema_state: bookclerk_library::current_schema_state(&db)
+                .await
+                .expect("schema state"),
+            adapter: Some(ext.library_backup_ops()),
+            handles: Some(handles.clone()),
+            ..req
+        };
+        let full = bookclerk_library::backup_library(&db, &req)
+            .await
+            .expect("capture with plugin databases")
+            .expect("initialized library");
+        bdb.execute_raw(run("DELETE FROM notes"))
+            .await
+            .expect("clear binding");
+        let plan = bookclerk_library::restore_backup(&db, &files_dir, &full.manifest.id, &opts)
+            .await
+            .expect("restore library");
+        assert_eq!(plan.plugin_units.len(), 1);
+        let repo = bookclerk_library::BackupRepository::open(&files_dir).expect("repo");
+        crate::host::restore_plugin_backup_units(&ext, &config, &db, &repo, &plan.plugin_units)
+            .await
+            .expect("restore plugin databases");
+        assert_eq!(bodies(bdb.clone()).await, ["live"]);
+
+        let bview = bookclerk_library::AdapterUnitHandles::open_read_view(bhandles.as_ref())
+            .await
+            .expect("binding read view");
+        assert_eq!(bodies(bview.conn.clone()).await, ["live"]);
+        bview.ops.export_identity().await.expect("view identity");
+        bview.control.close().await.expect("close binding view");
+
+        let bstaged = bookclerk_library::AdapterUnitHandles::open_staged_unit(bhandles.as_ref())
+            .await
+            .expect("binding staged unit");
+        bstaged
+            .ops
+            .list_user_relations()
+            .await
+            .expect_err("a staged unit has nothing to list");
+        bstaged
+            .ops
+            .drop_user_relations(&[])
+            .await
+            .expect_err("a staged unit has nothing to drop");
+        bstaged
+            .ops
+            .prepare_unit_restore()
+            .await
+            .expect("a staged unit needs no preparation");
+        bstaged
+            .conn
+            .execute_raw(run(
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+            ))
+            .await
+            .expect("staged ddl");
+        bstaged
+            .conn
+            .execute_raw(run("INSERT INTO notes (id, body) VALUES (1, 'restored')"))
+            .await
+            .expect("staged row");
+        bstaged
+            .ops
+            .import_identity(&[])
+            .await
+            .expect("identity import");
+        bstaged
+            .ops
+            .assert_restore_constraints()
+            .await
+            .expect("constraints hold");
+        bstaged.control.commit().await.expect("swap the binding");
+        assert_eq!(bodies(bdb.clone()).await, ["restored"]);
+
+        assert_eq!(bodies(bdb.clone()).await, ["restored"]);
     }
 
     /// A named plugin database binding on the real sqlite guest answers

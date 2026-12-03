@@ -13942,7 +13942,7 @@
             }
           },
           "500": {
-            "description": "The settings could not be written.",
+            "description": "The settings could not be written, or the daemon could not apply them. A refused reload returns `settings_reload_failed` and puts the previous `config.toml` back unless it changed meanwhile.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14804,15 +14804,15 @@
             }
           },
           "400": {
-            "description": "The adapter selection is invalid or the source could not be counted. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The preview did not count the source. `error` is `invalid_adapter` (fix `from` or `to`), `source_missing` (the source database does not exist), or `source_unreadable` (it exists but cannot be opened read-only); `message` says what to change. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorJson"
                 },
                 "example": {
-                  "error": "bad_request",
-                  "message": "The request could not be understood.",
+                  "error": "source_missing",
+                  "message": "The `sqlite` source database does not exist. Check the source path or connection settings; the preview never creates a source.",
                   "status": 400
                 }
               },

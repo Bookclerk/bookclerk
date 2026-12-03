@@ -101,6 +101,11 @@ cancels, then answer `403` to that Administrator.
 - `GET /api/settings` returns `settings` (configured) and `effective` (the
   live auth flag and the loaded plugin ids). `GET /api/status` includes
   `auth_enabled`.
+- A `PATCH /api/settings` change to `config.toml` that the daemon can't
+  apply (a listen address already in use, for example) answers `500` with
+  `settings_reload_failed`. The previous `config.toml` goes back in place,
+  so a restart doesn't pick up the refused settings. If the file was edited
+  by something else in the meantime, that edit is kept instead.
 
 The table lists the common routes. The daemon describes every route in an
 OpenAPI document, with no sign-in needed:

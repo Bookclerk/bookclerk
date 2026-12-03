@@ -2542,6 +2542,13 @@ which every first-party adapter passes.
 | `AdapterDatabaseSession.execute` | The one typed atomic operation (`AdapterExecuteRequest` → `ExecuteReply`). The request is already-desugared canonical Bookclerk SQL (`?` placeholders) plus 1:1 hash-bound proofs. Adapters lower at execute. Guests don't interpret Bookclerk operation names. `job(job)` does **not** receive the host library on `env`: plugins that need durable SQL declare `[[databases]]` bindings, and receive physically separate units on `env.<BINDING>` |
 | `AdapterDatabaseSession.executeStreamed` | The same atomic batch as `execute`, answered as `ExecuteStreamFrame`s (`ExecuteStreamReply`: `inline` bytes, a `ByteSource`, or `err`) so the result may grow to `maxStreamedResultBytes` / `maxStreamedResultRows`. The batch commits before the first frame. Adapters that do not stream advertise `0` for both caps and answer `unsupported` |
 | `AdapterDatabaseSession.close` | Releases the session and its engine connection |
+| `AdapterDatabaseSession.openReadView` | Opens a consistent, read-only image of the unit and answers an opaque `DbUnitHandle`. Backup capture reads every table through it. Required with `consistentBackupRead`; others answer `unsupported` |
+| `AdapterDatabaseSession.openStagedUnit` | Opens a fresh, empty unit beside the live one for a restore. `replacesInPlace` is true when committing keeps the live unit's identity. Required with `atomicUnitRestore`; others answer `unsupported` |
+| `AdapterDatabaseSession.executeOnHandle` | Runs one typed atomic batch on a read view (`SELECT` only) or a staged unit |
+| `AdapterDatabaseSession.exportHandleIdentity` / `importHandleIdentity` | Identity high-water marks as a handle sees them, or applied to a staged unit |
+| `AdapterDatabaseSession.assertHandleConstraints` | Fails with `conflict` unless every constraint of a staged unit holds |
+| `AdapterDatabaseSession.commitStagedUnit` | Atomically makes a staged unit the live unit and closes the handle. On failure the live unit is unchanged. Answers the committed `unitRef` |
+| `AdapterDatabaseSession.closeHandle` | Releases a read view or discards an uncommitted staged unit. Unknown ids are success |
 
 Some methods are host-private: never visible to plugin authors, and only
 in first-party guests built with the abi `host` feature.

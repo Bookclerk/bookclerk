@@ -190,6 +190,155 @@ fn binding_database_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// Prefix of the schemas a staged restore lives in until it is swapped in.
+pub const STAGED_SCHEMA_PREFIX: &str = "bookclerk_restore_";
+
+/// Prefix the replaced live schema briefly carries inside the swap
+/// transaction before it is dropped.
+const REPLACED_SCHEMA_PREFIX: &str = "bookclerk_replaced_";
+
+/// Schema the `conn` session resolves unqualified names in (`current_schema()`).
+///
+/// # Errors
+///
+/// Returns when the query fails or the session has no current schema.
+pub async fn current_schema(conn: &DatabaseConnection) -> std::result::Result<String, DbErr> {
+    let row = conn
+        .query_one_raw(Statement::from_string(
+            conn.get_database_backend(),
+            "SELECT current_schema()::text AS name",
+        ))
+        .await?
+        .ok_or_else(|| DbErr::Custom("current_schema() returned no row".into()))?;
+    let name: Option<String> = row.try_get("", "name")?;
+    name.filter(|n| !n.is_empty())
+        .ok_or_else(|| DbErr::Custom("the PostgreSQL session has no current schema".into()))
+}
+
+/// Double-quotes a schema name for DDL, refusing names that are not plain
+/// identifiers.
+///
+/// # Errors
+///
+/// Returns when `name` holds anything but ASCII letters, digits and `_`.
+fn quoted_schema(name: &str) -> std::result::Result<String, DbErr> {
+    let plain = !name.is_empty()
+        && name.len() <= 63
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !plain {
+        return Err(DbErr::Custom(format!(
+            "refusing schema name `{name}` (letters, digits and `_` only)"
+        )));
+    }
+    Ok(format!("\"{name}\""))
+}
+
+/// Creates an empty staging schema beside the live one and connects to it.
+///
+/// `live` is a connection to the unit's database; `url` reaches the same
+/// database. The returned connection resolves every unqualified name in the
+/// staging schema only, so a restore written through it never touches the
+/// live tables.
+///
+/// # Errors
+///
+/// Returns when the role may not create schemas in the database (it needs
+/// `CREATE` on it) or the staging connection fails.
+pub async fn open_staged_schema(
+    live: &DatabaseConnection,
+    url: &str,
+) -> std::result::Result<(String, DatabaseConnection), DbErr> {
+    let schema = format!("{STAGED_SCHEMA_PREFIX}{}", uuid::Uuid::new_v4().simple());
+    live.execute_raw(Statement::from_string(
+        live.get_database_backend(),
+        format!("CREATE SCHEMA {}", quoted_schema(&schema)?),
+    ))
+    .await
+    .map_err(|err| {
+        DbErr::Custom(format!(
+            "could not create the staging schema for a restore (the role needs CREATE \
+             on the database): {err}"
+        ))
+    })?;
+    let mediated = crate::socket_mediate::mediated_connect_url(url).await?;
+    let mut options = sea_orm::ConnectOptions::new(mediated);
+    options.set_schema_search_path(schema.clone());
+    match Database::connect(options).await {
+        Ok(db) => Ok((schema, db)),
+        Err(err) => {
+            let _ = drop_staged_schema(live, &schema).await;
+            Err(err)
+        }
+    }
+}
+
+/// Swaps the staging schema in for the live one in one transaction.
+///
+/// Inside one transaction the live schema is renamed aside, the staging
+/// schema takes its name, and the old schema is dropped. PostgreSQL DDL is
+/// transactional, so either every step commits or the live schema is left
+/// exactly as it was. Sessions that resolve names through the live schema's
+/// name see the restored tables from their next statement.
+///
+/// # Errors
+///
+/// Returns when the role does not own the live schema or any step fails; the
+/// live schema is then unchanged and the staging schema still exists.
+pub async fn swap_in_staged_schema(
+    live: &DatabaseConnection,
+    staged: &str,
+) -> std::result::Result<(), DbErr> {
+    use sea_orm::TransactionTrait;
+    let live_schema = current_schema(live).await?;
+    let replaced = format!("{REPLACED_SCHEMA_PREFIX}{}", uuid::Uuid::new_v4().simple());
+    let backend = live.get_database_backend();
+    let txn = live.begin().await?;
+    for sql in [
+        format!(
+            "ALTER SCHEMA {} RENAME TO {}",
+            quoted_schema(&live_schema)?,
+            quoted_schema(&replaced)?
+        ),
+        format!(
+            "ALTER SCHEMA {} RENAME TO {}",
+            quoted_schema(staged)?,
+            quoted_schema(&live_schema)?
+        ),
+        format!("DROP SCHEMA {} CASCADE", quoted_schema(&replaced)?),
+    ] {
+        if let Err(err) = txn.execute_raw(Statement::from_string(backend, sql)).await {
+            let _ = txn.rollback().await;
+            return Err(DbErr::Custom(format!(
+                "could not swap the restored schema in (the role must own schema \
+                 `{live_schema}`); the live database is unchanged: {err}"
+            )));
+        }
+    }
+    txn.commit().await
+}
+
+/// Drops a staging schema and everything in it. A missing schema is success.
+///
+/// # Errors
+///
+/// Returns when the name is not a staging schema or the drop fails.
+pub async fn drop_staged_schema(
+    live: &DatabaseConnection,
+    staged: &str,
+) -> std::result::Result<(), DbErr> {
+    if !staged.starts_with(STAGED_SCHEMA_PREFIX) {
+        return Err(DbErr::Custom(format!(
+            "refusing to drop `{staged}`: not a staging schema"
+        )));
+    }
+    live.execute_raw(Statement::from_string(
+        live.get_database_backend(),
+        format!("DROP SCHEMA IF EXISTS {} CASCADE", quoted_schema(staged)?),
+    ))
+    .await
+    .map(|_| ())
+}
+
 /// Open a dedicated per-binding **database** (not a schema on the library DB).
 ///
 /// Creates the database when missing, then connects to it. Plugin SQL cannot
@@ -599,6 +748,65 @@ mod tests {
         assert!(is_utf8_encoding(&client), "client_encoding={client}");
         drop(db);
         drop_binding(&url, &name).await.expect("cleanup utf8");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+    async fn postgres_staged_schema_replaces_the_live_schema_atomically() {
+        use sea_orm::ConnectionTrait;
+
+        let url = postgres_test_url();
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let name: String = format!("pb_stage_{suffix}").chars().take(63).collect();
+        let live = open_binding(&url, &name).await.expect("binding");
+        let unit_url = postgres_url_with_database(&url, &name);
+        live.execute_unprepared("CREATE TABLE old_only (id INT); INSERT INTO old_only VALUES (1)")
+            .await
+            .expect("seed live");
+
+        // A discarded staging schema leaves the live one untouched.
+        let (discarded, conn) = open_staged_schema(&live, &unit_url).await.expect("stage");
+        conn.execute_unprepared("CREATE TABLE ignored (id INT)")
+            .await
+            .expect("staged ddl");
+        drop(conn);
+        drop_staged_schema(&live, &discarded)
+            .await
+            .expect("discard");
+        assert_eq!(
+            scalar_text(&live, "SELECT count(*)::text FROM old_only")
+                .await
+                .expect("live"),
+            "1"
+        );
+
+        let (staged, conn) = open_staged_schema(&live, &unit_url).await.expect("stage");
+        conn.execute_unprepared(
+            "CREATE TABLE fresh (id BIGSERIAL PRIMARY KEY, v TEXT); \
+             INSERT INTO fresh (v) VALUES ('a'), ('b')",
+        )
+        .await
+        .expect("staged rows");
+        drop(conn);
+        let live_schema = current_schema(&live).await.expect("schema");
+        swap_in_staged_schema(&live, &staged).await.expect("swap");
+        assert_eq!(current_schema(&live).await.expect("schema"), live_schema);
+        assert_eq!(
+            scalar_text(&live, "SELECT count(*)::text FROM fresh")
+                .await
+                .expect("restored"),
+            "2"
+        );
+        assert!(live
+            .execute_unprepared("SELECT 1 FROM old_only")
+            .await
+            .is_err());
+        assert!(drop_staged_schema(&live, "public").await.is_err());
+        drop(live);
+        drop_binding(&url, &name).await.expect("cleanup");
     }
 
     #[test]

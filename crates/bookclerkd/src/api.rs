@@ -4727,7 +4727,7 @@ async fn get_settings(
         (status = 200, description = "The settings after the change.", body = SettingsResponse),
         (status = 400, description = "A key is unknown or a value is invalid.", body = crate::http_error::ErrorJson),
         (status = 409, description = "A stale or concurrent output update returns `revision_conflict` with the `current_revision` to retry. An update that would change the live database returns `migration_requires_exclusivity`. An eligible plugin enable that needs approval returns `consent_required`. An ambiguous plugin selection also returns a conflict."),
-        (status = 500, description = "The settings could not be written.", body = crate::http_error::ErrorJson),
+        (status = 500, description = "The settings could not be written, or the daemon could not apply them. A refused reload returns `settings_reload_failed` and puts the previous `config.toml` back unless it changed meanwhile.", body = crate::http_error::ErrorJson),
     ),
 )]
 async fn patch_settings(
@@ -4925,20 +4925,135 @@ async fn patch_settings(
         }
     }
 
+    // Keep the working file so a candidate the daemon refuses never stays on
+    // disk for the next restart to pick up.
+    let previous = PreviousConfigFile::read(&config_path).map_err(|err| {
+        tracing::error!(error = %err, "failed to read config before settings update");
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    })?;
     cfg.write_toml_file(&config_path).map_err(|err| {
         tracing::error!(error = %err, "settings update write failed");
         StatusCode::INTERNAL_SERVER_ERROR.into_response()
     })?;
 
-    reload_daemon_config_held(&state).await.map_err(|err| {
+    if let Err(err) = reload_daemon_config_held(&state).await {
         tracing::error!(error = %err, "settings reload failed");
-        StatusCode::INTERNAL_SERVER_ERROR.into_response()
-    })?;
+        let restored = previous.restore_after_failed_reload(&config_path, &cfg);
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": "settings_reload_failed",
+                "message": if restored {
+                    "the daemon could not apply these settings; the previous configuration was kept"
+                } else {
+                    "the daemon could not apply these settings, and config.toml changed while they were tried; it was left as found"
+                },
+            })),
+        )
+            .into_response());
+    }
     drop(_reload_guard);
 
     get_settings(State(state))
         .await
         .map_err(IntoResponse::into_response)
+}
+
+/// The bytes of `config.toml` as they were before a settings update wrote it.
+///
+/// `None` means the file did not exist yet.
+struct PreviousConfigFile(Option<Vec<u8>>);
+
+impl PreviousConfigFile {
+    /// Reads `path`, treating a missing file as "no previous file".
+    ///
+    /// # Errors
+    ///
+    /// Returns any read error other than the file being absent.
+    fn read(path: &std::path::Path) -> std::io::Result<Self> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Self(Some(bytes))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self(None)),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Puts the previous file back after the daemon refused `written`.
+    ///
+    /// The file is restored only while it still holds exactly what this
+    /// update wrote, so a change made by someone else in the meantime is
+    /// never overwritten.
+    ///
+    /// # Returns
+    ///
+    /// `true` when the previous file (or its absence) is in place again.
+    fn restore_after_failed_reload(&self, path: &std::path::Path, written: &Config) -> bool {
+        let ours = match written.to_toml_string() {
+            Ok(text) => text.into_bytes(),
+            Err(err) => {
+                tracing::error!(error = %err, "cannot compare config.toml after failed reload");
+                return false;
+            }
+        };
+        match std::fs::read(path) {
+            Ok(current) if current == ours => {}
+            Ok(_) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    "config.toml changed during a failed settings reload; leaving it as found"
+                );
+                return false;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "cannot read config.toml after failed reload");
+                return false;
+            }
+        }
+        let outcome = match &self.0 {
+            Some(bytes) => write_config_bytes(path, bytes),
+            None => std::fs::remove_file(path),
+        };
+        match outcome {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::error!(error = %err, "cannot restore config.toml after failed reload");
+                false
+            }
+        }
+    }
+}
+
+/// Atomically replaces `path` with `bytes` through a sibling staging file.
+///
+/// # Errors
+///
+/// Returns when staging, syncing, or the final rename fails.
+fn write_config_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config.toml".to_string());
+    let tmp = dir.join(format!(".{name}.restore-{}", uuid::Uuid::new_v4().simple()));
+    let staged = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(err) = staged {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = bookclerk_config::replace_file(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Reloads `config.toml` and republishes daemon runtime without a process restart.
@@ -4974,7 +5089,7 @@ async fn reload_config(
     request_body(content = DatabaseMigrateRequest, example = json!({"to": "postgres", "dry_run": true})),
     responses(
         (status = 200, description = "The preview counted source rows and resolved the destination adapter id. It did not open or validate the destination database.", body = ActionResponse, example = json!({"ok": true, "message": "Counted 1284 source rows in `sqlite`. The preview did not open or validate the destination database for `postgres`.", "job_id": ""})),
-        (status = 400, description = "The adapter selection is invalid or the source could not be counted.", body = crate::http_error::ErrorJson),
+        (status = 400, description = "The preview did not count the source. `error` is `invalid_adapter` (fix `from` or `to`), `source_missing` (the source database does not exist), or `source_unreadable` (it exists but cannot be opened read-only); `message` says what to change.", body = crate::http_error::ErrorJson, example = json!({"error": "source_missing", "message": "The `sqlite` source database does not exist. Check the source path or connection settings; the preview never creates a source.", "status": 400})),
         (status = 409, description = "The adapters cannot exclude every writer through cutover.", body = crate::http_error::ErrorDetail, example = json!({"error": "migration_requires_exclusivity", "detail": bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY})),
     ),
 )]
@@ -5001,8 +5116,12 @@ async fn migrate_database(
         .unwrap_or(&cfg.database.plugin)
         .trim();
     let to = body.to.trim();
-    if to.is_empty() || from.eq_ignore_ascii_case(to) {
-        return Err(StatusCode::BAD_REQUEST.into_response());
+    if to.is_empty() {
+        return Err(migration_preview_error(
+            &bookclerk_plugin_host::MigrationPreviewError::InvalidAdapter(
+                "name a destination database adapter in `to`".into(),
+            ),
+        ));
     }
     let summary = bookclerk_plugin_host::migrate_database_plugin(
         &cfg,
@@ -5016,7 +5135,7 @@ async fn migrate_database(
     .await
     .map_err(|err| {
         tracing::warn!(error = %err, "database migration preview failed");
-        StatusCode::BAD_REQUEST.into_response()
+        migration_preview_error(&err)
     })?;
     Ok(Json(ActionResponse {
         ok: true,
@@ -5027,6 +5146,28 @@ async fn migrate_database(
         job_id: String::new(),
         error: None,
     }))
+}
+
+/// HTTP 400 body for a failed migration preview: a stable `error` slug and
+/// guidance with no adapter, engine, or credential detail.
+fn migration_preview_error(err: &bookclerk_plugin_host::MigrationPreviewError) -> Response {
+    let status = match err {
+        bookclerk_plugin_host::MigrationPreviewError::RequiresExclusivity => StatusCode::CONFLICT,
+        bookclerk_plugin_host::MigrationPreviewError::InvalidAdapter(_)
+        | bookclerk_plugin_host::MigrationPreviewError::SourceMissing { .. }
+        | bookclerk_plugin_host::MigrationPreviewError::SourceUnreadable { .. } => {
+            StatusCode::BAD_REQUEST
+        }
+    };
+    (
+        status,
+        Json(serde_json::json!({
+            "error": err.code(),
+            "message": err.public_message(),
+            "status": status.as_u16(),
+        })),
+    )
+        .into_response()
 }
 
 /// Reports an attempted cutover before a destination or bootstrap file is changed.
@@ -10219,6 +10360,132 @@ default_port = 5432
         assert_eq!(live.events_revision, Some(session.events.revision));
         assert!(!live.daemon.listen.join_comma().contains("0.0.0.0"));
         assert!(live.daemon.auth.enabled);
+    }
+
+    /// A file-backed update the daemon refuses during reload answers
+    /// `settings_reload_failed` and leaves the previous `config.toml`, the
+    /// live settings, and what a restart would load unchanged; an accepted
+    /// update still reaches the file.
+    #[tokio::test]
+    async fn refused_settings_reload_keeps_the_previous_config() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::Json;
+        use bookclerk_library::control_plane::{bootstrap_control_plane, overlay_events};
+        use bookclerk_library::LibraryStore;
+        use http_body_util::BodyExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            "[daemon]\nlisten = \"127.0.0.1:8787\"\n\n[daemon.auth]\nenabled = true\n",
+        )
+        .unwrap();
+        let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
+        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+            .await
+            .unwrap();
+        bookclerk_library::apply_host_schema(&db).await.unwrap();
+        let store = LibraryStore::from_connection(db);
+        let scratch = dir.path().join("cache");
+        let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
+            .await
+            .unwrap();
+        overlay_events(&mut cfg, &session.events, &session.library_id);
+        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
+            store.clone(),
+            cfg,
+        ));
+        let toml_before = std::fs::read(&config_path).unwrap();
+        let listen_before = state.config.read().await.daemon.listen.clone();
+
+        // A valid address that is already taken fails the reload's bind preflight.
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken_addr = taken.local_addr().unwrap().to_string();
+        let err = super::patch_settings(
+            State(state.clone()),
+            Json(super::PatchSettingsRequest {
+                settings: vec![super::SettingsUpdate {
+                    key: "daemon.listen".into(),
+                    value: taken_addr.clone(),
+                }],
+                expected_output_revision: None,
+            }),
+        )
+        .await
+        .expect_err("held listen address");
+        assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = err.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "settings_reload_failed");
+        assert!(
+            body["message"].as_str().unwrap().contains("previous"),
+            "{body}"
+        );
+        assert_eq!(std::fs::read(&config_path).unwrap(), toml_before);
+        assert_eq!(state.config.read().await.daemon.listen, listen_before);
+        let on_restart =
+            bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
+        assert_eq!(on_restart.daemon.listen, listen_before);
+        assert!(!on_restart.daemon.listen.join_comma().contains(&taken_addr));
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("restore"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        drop(taken);
+
+        let ok = super::patch_settings(
+            State(state.clone()),
+            Json(super::PatchSettingsRequest {
+                settings: vec![super::SettingsUpdate {
+                    key: "library.scan_interval_minutes".into(),
+                    value: "45".into(),
+                }],
+                expected_output_revision: None,
+            }),
+        )
+        .await
+        .expect("accepted file-backed update");
+        assert_eq!(
+            ok.0.settings
+                .get("library.scan_interval_minutes")
+                .map(String::as_str),
+            Some("45")
+        );
+        let saved = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
+        assert_eq!(saved.library.scan_interval_minutes, 45);
+        assert_eq!(saved.daemon.listen, listen_before);
+    }
+
+    /// When `config.toml` changes while a refused update is reloading, the
+    /// change is kept rather than overwritten with the older file.
+    #[test]
+    fn failed_reload_restore_leaves_a_concurrent_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "# working\n").unwrap();
+        let previous = super::PreviousConfigFile::read(&path).unwrap();
+        let written = bookclerk_config::Config::default();
+        written.write_toml_file(&path).unwrap();
+
+        std::fs::write(&path, "# edited meanwhile\n").unwrap();
+        assert!(!previous.restore_after_failed_reload(&path, &written));
+        assert_eq!(std::fs::read(&path).unwrap(), b"# edited meanwhile\n");
+
+        written.write_toml_file(&path).unwrap();
+        assert!(previous.restore_after_failed_reload(&path, &written));
+        assert_eq!(std::fs::read(&path).unwrap(), b"# working\n");
+
+        let fresh = dir.path().join("absent.toml");
+        let none = super::PreviousConfigFile::read(&fresh).unwrap();
+        written.write_toml_file(&fresh).unwrap();
+        assert!(none.restore_after_failed_reload(&fresh, &written));
+        assert!(!fresh.exists());
     }
 
     #[tokio::test]

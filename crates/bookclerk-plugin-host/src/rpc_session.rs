@@ -426,12 +426,62 @@ enum BackupKind {
     PrepareUnitRestore,
     DropUserRelations(Vec<String>),
     AssertRestoreConstraints,
+    /// `AdapterDatabaseSession.openReadView`.
+    OpenReadView,
+    /// `AdapterDatabaseSession.openStagedUnit`.
+    OpenStagedUnit,
+    /// `AdapterDatabaseSession.executeOnHandle`.
+    ExecuteOnHandle {
+        /// Handle id from this session.
+        handle: String,
+        /// Stamped batch.
+        request: bookclerk_plugin_abi::AdapterExecuteRequest,
+    },
+    /// `AdapterDatabaseSession.exportHandleIdentity`.
+    ExportHandleIdentity(String),
+    /// `AdapterDatabaseSession.importHandleIdentity`.
+    ImportHandleIdentity(String, Vec<bookclerk_plugin_abi::DbIdentityHighWater>),
+    /// `AdapterDatabaseSession.assertHandleConstraints`.
+    AssertHandleConstraints(String),
+    /// `AdapterDatabaseSession.commitStagedUnit`.
+    CommitStagedUnit(String),
+    /// `AdapterDatabaseSession.closeHandle`.
+    CloseHandle(String),
+}
+
+impl BackupKind {
+    /// True for unit-handle calls, which always run on the adapter session
+    /// (never on a vat-held interactive transaction).
+    fn is_handle_call(&self) -> bool {
+        match self {
+            Self::OpenReadView
+            | Self::OpenStagedUnit
+            | Self::ExecuteOnHandle { .. }
+            | Self::ExportHandleIdentity(_)
+            | Self::ImportHandleIdentity(..)
+            | Self::AssertHandleConstraints(_)
+            | Self::CommitStagedUnit(_)
+            | Self::CloseHandle(_) => true,
+            Self::ExportIdentity
+            | Self::ImportIdentity(_)
+            | Self::ListUserRelations
+            | Self::PrepareUnitRestore
+            | Self::DropUserRelations(_)
+            | Self::AssertRestoreConstraints => false,
+        }
+    }
 }
 
 enum BackupOutcome {
     Identity(Vec<bookclerk_plugin_abi::DbIdentityHighWater>),
     Names(Vec<String>),
     Unit,
+    /// An opened read view or staged unit.
+    Handle(bookclerk_plugin_abi::DbUnitHandle),
+    /// The reply of a batch on a handle.
+    Reply(bookclerk_plugin_sdk::ExecuteReply),
+    /// Where a committed staged unit now lives.
+    Commit(bookclerk_plugin_abi::StagedUnitCommit),
 }
 
 /// Isolation key: different accounts never share a plugin isolate.
@@ -2338,6 +2388,164 @@ impl PluginSession {
             _ => Err(PluginError::message("unexpected backup reply")),
         }
     }
+
+    /// Opens an adapter-held consistent read view (`openReadView`).
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter refuses (for
+    /// example `unsupported` without `consistentBackupRead`).
+    pub async fn db_open_read_view(
+        &self,
+        binding: Option<&str>,
+    ) -> Result<bookclerk_plugin_abi::DbUnitHandle> {
+        match self.db_backup(binding, BackupKind::OpenReadView).await? {
+            BackupOutcome::Handle(handle) => Ok(handle),
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
+    }
+
+    /// Opens an adapter-held staged restore unit (`openStagedUnit`).
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter refuses (for
+    /// example `unsupported` without `atomicUnitRestore`).
+    pub async fn db_open_staged_unit(
+        &self,
+        binding: Option<&str>,
+    ) -> Result<bookclerk_plugin_abi::DbUnitHandle> {
+        match self.db_backup(binding, BackupKind::OpenStagedUnit).await? {
+            BackupOutcome::Handle(handle) => Ok(handle),
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
+    }
+
+    /// Runs one stamped batch on a read view or staged unit.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter rejects the batch.
+    pub async fn db_execute_on_handle(
+        &self,
+        binding: Option<&str>,
+        handle: &str,
+        request: bookclerk_plugin_abi::AdapterExecuteRequest,
+    ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
+        let trace = StatementTrace::start(&request.request, false);
+        let kind = BackupKind::ExecuteOnHandle {
+            handle: handle.to_string(),
+            request,
+        };
+        let reply = match self.db_backup(binding, kind).await {
+            Ok(BackupOutcome::Reply(reply)) => Ok(reply),
+            Ok(_) => Err(PluginError::message("unexpected backup reply")),
+            Err(err) => Err(err),
+        };
+        StatementTrace::end(trace, reply)
+    }
+
+    /// Identity high-water marks as a handle sees them.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter rejects the call.
+    pub async fn db_export_handle_identity(
+        &self,
+        binding: Option<&str>,
+        handle: &str,
+    ) -> Result<Vec<bookclerk_plugin_abi::DbIdentityHighWater>> {
+        match self
+            .db_backup(
+                binding,
+                BackupKind::ExportHandleIdentity(handle.to_string()),
+            )
+            .await?
+        {
+            BackupOutcome::Identity(rows) => Ok(rows),
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
+    }
+
+    /// Applies identity high-water marks to a staged unit.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter rejects the call.
+    pub async fn db_import_handle_identity(
+        &self,
+        binding: Option<&str>,
+        handle: &str,
+        rows: Vec<bookclerk_plugin_abi::DbIdentityHighWater>,
+    ) -> Result<()> {
+        match self
+            .db_backup(
+                binding,
+                BackupKind::ImportHandleIdentity(handle.to_string(), rows),
+            )
+            .await?
+        {
+            BackupOutcome::Unit => Ok(()),
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
+    }
+
+    /// Fails unless every constraint of a staged unit holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or a constraint is violated.
+    pub async fn db_assert_handle_constraints(
+        &self,
+        binding: Option<&str>,
+        handle: &str,
+    ) -> Result<()> {
+        match self
+            .db_backup(
+                binding,
+                BackupKind::AssertHandleConstraints(handle.to_string()),
+            )
+            .await?
+        {
+            BackupOutcome::Unit => Ok(()),
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
+    }
+
+    /// Atomically swaps a staged unit in and closes its handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the swap fails (the live unit is
+    /// then unchanged).
+    pub async fn db_commit_staged_unit(
+        &self,
+        binding: Option<&str>,
+        handle: &str,
+    ) -> Result<bookclerk_plugin_abi::StagedUnitCommit> {
+        match self
+            .db_backup(binding, BackupKind::CommitStagedUnit(handle.to_string()))
+            .await?
+        {
+            BackupOutcome::Commit(commit) => Ok(commit),
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
+    }
+
+    /// Releases a read view or discards a staged unit.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter cannot release it.
+    pub async fn db_close_handle(&self, binding: Option<&str>, handle: &str) -> Result<()> {
+        match self
+            .db_backup(binding, BackupKind::CloseHandle(handle.to_string()))
+            .await?
+        {
+            BackupOutcome::Unit => Ok(()),
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
+    }
 }
 
 impl Drop for PluginSession {
@@ -2444,6 +2652,45 @@ async fn backup_on_session(
                 .map_err(map_abi)?;
             Ok(BackupOutcome::Unit)
         }
+        BackupKind::OpenReadView => Ok(BackupOutcome::Handle(
+            session.open_read_view().await.map_err(map_abi)?,
+        )),
+        BackupKind::OpenStagedUnit => Ok(BackupOutcome::Handle(
+            session.open_staged_unit().await.map_err(map_abi)?,
+        )),
+        BackupKind::ExecuteOnHandle { handle, request } => Ok(BackupOutcome::Reply(
+            session
+                .execute_on_handle(&handle, request)
+                .await
+                .map_err(map_abi)?,
+        )),
+        BackupKind::ExportHandleIdentity(handle) => Ok(BackupOutcome::Identity(
+            session
+                .export_handle_identity(&handle)
+                .await
+                .map_err(map_abi)?,
+        )),
+        BackupKind::ImportHandleIdentity(handle, rows) => {
+            session
+                .import_handle_identity(&handle, &rows)
+                .await
+                .map_err(map_abi)?;
+            Ok(BackupOutcome::Unit)
+        }
+        BackupKind::AssertHandleConstraints(handle) => {
+            session
+                .assert_handle_constraints(&handle)
+                .await
+                .map_err(map_abi)?;
+            Ok(BackupOutcome::Unit)
+        }
+        BackupKind::CommitStagedUnit(handle) => Ok(BackupOutcome::Commit(
+            session.commit_staged_unit(&handle).await.map_err(map_abi)?,
+        )),
+        BackupKind::CloseHandle(handle) => {
+            session.close_handle(&handle).await.map_err(map_abi)?;
+            Ok(BackupOutcome::Unit)
+        }
     }
 }
 
@@ -2474,6 +2721,16 @@ async fn backup_on_txn(
             txn.assert_restore_constraints().await.map_err(map_abi)?;
             Ok(BackupOutcome::Unit)
         }
+        BackupKind::OpenReadView
+        | BackupKind::OpenStagedUnit
+        | BackupKind::ExecuteOnHandle { .. }
+        | BackupKind::ExportHandleIdentity(_)
+        | BackupKind::ImportHandleIdentity(..)
+        | BackupKind::AssertHandleConstraints(_)
+        | BackupKind::CommitStagedUnit(_)
+        | BackupKind::CloseHandle(_) => Err(PluginError::message(
+            "database unit handles run on the adapter session, not a transaction",
+        )),
     }
 }
 
@@ -4518,9 +4775,10 @@ fn vat_thread(
                             reply,
                         } => {
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
+                                let handle_call = kind.is_handle_call();
                                 match binding.as_deref() {
                                     None => {
-                                        if let Some(txn) = db_txn.as_mut() {
+                                        if let (Some(txn), false) = (db_txn.as_mut(), handle_call) {
                                             backup_on_txn(txn.as_mut(), kind).await
                                         } else if let Some(session) = db_session.as_mut() {
                                             backup_on_session(session.as_mut(), kind).await
@@ -4529,7 +4787,9 @@ fn vat_thread(
                                         }
                                     }
                                     Some(name) => {
-                                        if let Some(txn) = db_binding_txns.get_mut(name) {
+                                        if let (Some(txn), false) =
+                                            (db_binding_txns.get_mut(name), handle_call)
+                                        {
                                             backup_on_txn(txn.as_mut(), kind).await
                                         } else if let Some(open) = db_bindings.get_mut(name) {
                                             backup_on_session(open.session.as_mut(), kind).await
