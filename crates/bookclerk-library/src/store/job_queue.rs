@@ -628,19 +628,20 @@ impl LibraryStore {
         self.complete_job_where(fence, progress, false).await
     }
 
-    /// [`Self::complete_job`], but only while the job's cancel has not been
-    /// requested, checked in the same statement, so a cancel that lands
-    /// while the caller decided never ends as a success.
+    /// [`Self::complete_job`], but only while the fence's lease has not run
+    /// out and the job's cancel has not been requested, both checked in the
+    /// same statement, so a lease that lapsed or a cancel that landed while
+    /// the caller decided never ends as a success.
     ///
     /// # Returns
     ///
     /// Whether the job was marked succeeded; `false` when the fence no
-    /// longer owns it or its cancel was requested.
+    /// longer owns it, its lease ran out, or its cancel was requested.
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the update fails.
-    pub async fn complete_job_unless_cancelled(
+    pub async fn complete_live_job_unless_cancelled(
         &self,
         fence: &JobFence,
         progress: Option<&str>,
@@ -648,8 +649,9 @@ impl LibraryStore {
         self.complete_job_where(fence, progress, true).await
     }
 
-    /// Marks a running job succeeded under `fence`, and with
-    /// `unless_cancelled` only while its cancel is not requested.
+    /// Marks a running job succeeded under `fence`, and with `live_only`
+    /// only while its lease has not run out and its cancel is not
+    /// requested.
     ///
     /// # Errors
     ///
@@ -658,7 +660,7 @@ impl LibraryStore {
         &self,
         fence: &JobFence,
         progress: Option<&str>,
-        unless_cancelled: bool,
+        live_only: bool,
     ) -> Result<bool> {
         let now = now_str();
         let mut update = jobs::Entity::update_many()
@@ -686,8 +688,11 @@ impl LibraryStore {
             .filter(jobs::Column::State.eq(JobState::Running.as_str()))
             .filter(jobs::Column::LeaseOwner.eq(&fence.owner))
             .filter(jobs::Column::LeaseGeneration.eq(fence.generation));
-        if unless_cancelled {
-            update = update.filter(jobs::Column::CancelRequested.eq(0i64));
+        if live_only {
+            // Compared as the reclaim and the job-secret handoff compare it.
+            update = update
+                .filter(jobs::Column::LeaseExpiresAt.gt(Utc::now().to_rfc3339()))
+                .filter(jobs::Column::CancelRequested.eq(0i64));
         }
         if let Some(progress) = progress {
             update = update.col_expr(

@@ -3319,11 +3319,39 @@ async fn a_completion_racing_a_cancel_never_succeeds() {
     let lease = remote_job_fence(HOST, &job_id, fence);
     assert!(!w
         .store
-        .complete_job_unless_cancelled(&lease, Some("done"))
+        .complete_live_job_unless_cancelled(&lease, Some("done"))
         .await
         .unwrap());
     assert_eq!(
         w.store.get_job(&job_id).await.unwrap().unwrap().state,
+        crate::models::JobState::Running
+    );
+}
+
+/// A lease that ran out before the completion lands leaves the job
+/// running for the reclaim, so `finish_remote_job` answers `Lost`.
+#[tokio::test]
+async fn a_completion_after_the_lease_ran_out_never_succeeds() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let expired = enqueue(&w.store, JobKind::Scan, "riley-acct").await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    // The lease runs out, but nothing has reclaimed the job yet.
+    let past = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+    jobs::Entity::update_many()
+        .col_expr(jobs::Column::LeaseExpiresAt, Expr::value(Some(past)))
+        .filter(jobs::Column::Id.eq(&expired))
+        .exec(w.store.db())
+        .await
+        .unwrap();
+    let lease = remote_job_fence(HOST, &expired, fence);
+    assert!(!w
+        .store
+        .complete_live_job_unless_cancelled(&lease, Some("done"))
+        .await
+        .unwrap());
+    assert_eq!(
+        w.store.get_job(&expired).await.unwrap().unwrap().state,
         crate::models::JobState::Running
     );
 }
