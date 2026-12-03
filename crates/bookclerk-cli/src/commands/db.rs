@@ -693,6 +693,73 @@ mod tests {
         assert_eq!(SchemaState::Uninitialized.display(), "uninitialized");
     }
 
+    /// A D1 library configuration in a temp files directory.
+    fn d1_library(dir: &std::path::Path) -> Config {
+        std::fs::write(
+            dir.join("config.toml"),
+            "[database]\nplugin = \"d1\"\n\n[database.d1]\n\
+             account_id = \"0123456789abcdef0123456789abcdef\"\n\
+             database_id = \"old-db\"\n",
+        )
+        .unwrap();
+        Config::load(Some(dir.to_path_buf()), None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_d1_rebind_records_the_new_database_in_config_toml() {
+        use bookclerk_library::UnitRebind as _;
+        let dir = tempfile::tempdir().unwrap();
+        let config = d1_library(dir.path());
+        let rebind = LibraryRebind::new(&config, true);
+        assert!(rebind.rebound().is_none());
+        if std::env::var_os(D1_DATABASE_ID_ENV).is_some() {
+            // The pin refuses by design; covered by the refusal test.
+            return;
+        }
+        rebind.rebind("new-db").await.unwrap();
+        let written = Config::from_toml_file(&dir.path().join("config.toml")).unwrap();
+        assert_eq!(written.database.d1.database_id, "new-db");
+        let (after, previous) = rebind.rebound().unwrap();
+        assert_eq!(previous, "old-db");
+        assert_eq!(after.database.d1.database_id, "new-db");
+    }
+
+    #[tokio::test]
+    async fn a_rebind_refuses_a_non_d1_adapter() {
+        use bookclerk_library::UnitRebind as _;
+        let dir = tempfile::tempdir().unwrap();
+        let config = d1_library(dir.path());
+        let err = LibraryRebind::new(&config, false)
+            .rebind("new-db")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("only for D1"), "{err}");
+        let kept = Config::from_toml_file(&dir.path().join("config.toml")).unwrap();
+        assert_eq!(kept.database.d1.database_id, "old-db");
+    }
+
+    #[tokio::test]
+    async fn a_rebind_refuses_when_config_toml_changed_its_adapter() {
+        use bookclerk_library::UnitRebind as _;
+        if std::env::var_os(D1_DATABASE_ID_ENV).is_some()
+            || std::env::var(DATABASE_PLUGIN_ENV).is_ok_and(|v| !v.trim().is_empty())
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = d1_library(dir.path());
+        let rebind = LibraryRebind::new(&config, true);
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[database]\nplugin = \"sqlite\"\n",
+        )
+        .unwrap();
+        let err = rebind.rebind("new-db").await.unwrap_err();
+        assert!(err.to_string().contains("changed from `d1`"), "{err}");
+        assert!(err.to_string().contains("new-db"), "{err}");
+        assert!(rebind.rebound().is_none());
+    }
+
     #[test]
     fn a_pinned_d1_database_id_refuses_restore() {
         let err = refuse_pinned_d1_database(true, true).unwrap_err();

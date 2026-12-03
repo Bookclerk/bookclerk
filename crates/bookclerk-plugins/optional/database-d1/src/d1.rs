@@ -5391,6 +5391,100 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("too large"), "{err}");
+
+        // A success-shaped body on an error status is never an answer.
+        let unavailable = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+                "success": true,
+                "result": { "status": "complete", "result": {
+                    "signed_url": "https://acct1.r2.cloudflarestorage.com/d1/x.sql"
+                } }
+            })))
+            .mount(&unavailable)
+            .await;
+        let err = export_database(&unavailable.uri(), "acct", "token", "dbid")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("503"), "{err}");
+
+        // An oversized reply is refused before it is parsed.
+        let huge = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                " ".repeat(bookclerk_storage::cloudflare_api::MAX_API_REPLY_BYTES + 1),
+            ))
+            .mount(&huge)
+            .await;
+        assert!(export_database(&huge.uri(), "acct", "token", "dbid")
+            .await
+            .is_err());
+    }
+
+    /// The jurisdiction lookup reads the database's info and refuses an
+    /// error status even when its body looks like an answer.
+    #[tokio::test]
+    async fn a_jurisdiction_lookup_requires_a_success_status() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/accounts/acct/d1/database/eu-db$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true, "errors": [], "result": { "jurisdiction": "eu" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/accounts/acct/d1/database/down-db$"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+                "success": true, "errors": [], "result": {}
+            })))
+            .mount(&server)
+            .await;
+        let eu = database_jurisdiction(&server.uri(), "acct", "token", "eu-db")
+            .await
+            .unwrap();
+        assert_eq!(eu.as_deref(), Some("eu"));
+        let err = database_jurisdiction(&server.uri(), "acct", "token", "down-db")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("503"), "{err}");
+    }
+
+    /// A staged database is deleted by id: gone already is success, a
+    /// refusal is an error.
+    #[tokio::test]
+    async fn a_database_is_deleted_by_id() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path_regex(r"^/accounts/acct/d1/database/live$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true, "errors": [], "result": null
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path_regex(r"^/accounts/acct/d1/database/gone$"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path_regex(r"^/accounts/acct/d1/database/denied$"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "success": false, "errors": [{ "code": 10000, "message": "no" }]
+            })))
+            .mount(&server)
+            .await;
+        delete_database_by_id(&server.uri(), "acct", "token", "live", "staged")
+            .await
+            .unwrap();
+        delete_database_by_id(&server.uri(), "acct", "token", "gone", "staged")
+            .await
+            .unwrap();
+        let err = delete_database_by_id(&server.uri(), "acct", "token", "denied", "staged")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("staged"), "{err}");
     }
 
     /// The dump downloads without the API token, and an error status or a
