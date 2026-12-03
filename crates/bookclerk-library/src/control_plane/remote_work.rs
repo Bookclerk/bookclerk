@@ -34,7 +34,9 @@ use std::time::Duration;
 
 use bookclerk_plugin_abi::{DbType, DbValue};
 use chrono::Utc;
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+};
 use zeroize::Zeroizing;
 
 use super::batch::{self, int, text};
@@ -1082,6 +1084,49 @@ async fn store_guarded_write_back(
         forget_cached_secret(record);
     }
     Ok(written)
+}
+
+/// The secret rows handed to `node_id` with `job_id` under lease
+/// `generation`, read before the job's finish forgets them.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub async fn handed_secret_refs(
+    store: &LibraryStore,
+    node_id: &str,
+    job_id: &str,
+    generation: i64,
+) -> Result<Vec<JobSecretRef>> {
+    let page = super::keeper::read_page(store);
+    let mut refs = Vec::new();
+    let mut offset = 0_u64;
+    loop {
+        let rows = job_secret_handoffs::Entity::find()
+            .filter(job_secret_handoffs::Column::JobId.eq(job_id))
+            .filter(job_secret_handoffs::Column::LeaseGeneration.eq(generation))
+            .filter(job_secret_handoffs::Column::NodeId.eq(node_id))
+            .order_by_asc(job_secret_handoffs::Column::Kind)
+            .order_by_asc(job_secret_handoffs::Column::Provider)
+            .order_by_asc(job_secret_handoffs::Column::AccountId)
+            .order_by_asc(job_secret_handoffs::Column::Name)
+            .offset(offset)
+            .limit(page)
+            .all(store.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        let full = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= page;
+        refs.extend(rows.into_iter().map(|row| JobSecretRef {
+            kind: row.kind,
+            provider: row.provider,
+            account_id: row.account_id,
+            name: row.name,
+        }));
+        if !full {
+            return Ok(refs);
+        }
+        offset = offset.saturating_add(page);
+    }
 }
 
 /// True when `secret_ref` was handed under `fence`, read on `db`.
