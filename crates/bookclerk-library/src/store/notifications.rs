@@ -526,12 +526,13 @@ impl LibraryStore {
     /// turned off, none; otherwise the chosen addresses on an offered
     /// notifier (`offered`).
     ///
-    /// Each page of addresses carries the patron's preference and whether
-    /// each address is chosen, read in the same statement, so the choice
-    /// and the addresses it picks from are one snapshot. Pages are read by
-    /// id under the row cap; when the preference differs between pages (a
-    /// change landed between them), the read starts over, up to three
-    /// times, and then routes by the last page's preference.
+    /// Each page of addresses carries the patron's preference (its
+    /// `enabled` and the `updated_at` every save rewrites) and whether each
+    /// address is chosen, read in the same statement, so the choice and the
+    /// addresses it picks from are one snapshot. Pages are read by id under
+    /// the row cap; when the saved choice differs between pages (a save
+    /// landed between them, even one that kept `enabled`), the read starts
+    /// over, up to three times, and then routes by the last page's choice.
     ///
     /// # Errors
     ///
@@ -552,6 +553,10 @@ impl LibraryStore {
             plugin_instance_id: String,
             /// The saved preference's `enabled`, `None` with no choice.
             pref_enabled: Option<i64>,
+            /// The saved preference's `updated_at`, `None` with no choice.
+            /// Every save rewrites the row with a fresh nanosecond
+            /// timestamp, so it identifies one saved choice.
+            pref_saved_at: Option<String>,
             /// 1 when the patron chose this address for the type.
             chosen: i64,
         }
@@ -561,7 +566,7 @@ impl LibraryStore {
         'read: loop {
             attempt += 1;
             let mut picked = Vec::new();
-            let mut pref: Option<Option<i64>> = None;
+            let mut pref: Option<(Option<i64>, Option<String>)> = None;
             let mut after: Option<String> = None;
             loop {
                 let mut query = notify_destinations::Entity::find()
@@ -578,6 +583,17 @@ impl LibraryStore {
                             ],
                         ),
                         "pref_enabled",
+                    )
+                    .column_as(
+                        Expr::cust_with_values(
+                            "(SELECT updated_at FROM notify_patron_prefs \
+                              WHERE user_id = ? AND notification_type = ?)",
+                            [
+                                sea_orm::Value::from(patron),
+                                sea_orm::Value::from(notification_type),
+                            ],
+                        ),
+                        "pref_saved_at",
                     )
                     .column_as(
                         Expr::cust_with_values(
@@ -608,9 +624,10 @@ impl LibraryStore {
                 let full = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= page;
                 after = rows.last().map(|row| row.id.clone());
                 for row in rows {
-                    match pref {
-                        None => pref = Some(row.pref_enabled),
-                        Some(seen) if seen != row.pref_enabled && attempt < 3 => continue 'read,
+                    let saved = (row.pref_enabled, row.pref_saved_at.clone());
+                    match &pref {
+                        None => pref = Some(saved),
+                        Some(seen) if *seen != saved && attempt < 3 => continue 'read,
                         Some(_) => {}
                     }
                     if !offered.contains(&row.plugin_instance_id) {
