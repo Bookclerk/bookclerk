@@ -41,7 +41,7 @@ import { CACHE_CONTROL } from "./cache-control.ts";
 import { readCapped } from "./triage.ts";
 
 /** Most events a JSON lookup returns, as many as a report can hold. */
-const MAX_EVENTS = 500;
+const MAX_EVENTS = 1000;
 
 /** Most fields per event a JSON lookup returns. */
 const MAX_FIELDS = 32;

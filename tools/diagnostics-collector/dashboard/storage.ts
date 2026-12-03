@@ -6,6 +6,7 @@
  */
 
 import { asObject, isObject, type JsonObject } from "../json.ts";
+import { MAX_SUBMIT_BYTES } from "../submit.ts";
 
 /** A B2 authorization: where to call and with which token. */
 export type B2Auth = {
@@ -33,8 +34,22 @@ export type B2Access = {
   bucketId: string;
 };
 
-/** Largest stored report the dashboard will parse, in bytes of text. */
-export const MAX_STORED_REPORT_CHARS = 1024 * 1024;
+/**
+ * Room the submit handler's envelope adds around an accepted payload, in
+ * characters: the schema version, report id, receive time, worker name,
+ * a user agent of at most 200 characters and an install key, with margin.
+ */
+export const STORED_ENVELOPE_CHARS = 16 * 1024;
+
+/**
+ * Largest stored report the dashboard will parse, in characters of text.
+ * It covers every report `/submit` accepts: a payload of at most
+ * `MAX_SUBMIT_BYTES` re-serializes to no more characters than it had
+ * bytes, plus the envelope (`STORED_ENVELOPE_CHARS`). The handler refuses
+ * anything that would still come out larger, so nothing is stored that
+ * the dashboard, the lookup or a reindex would skip.
+ */
+export const MAX_STORED_REPORT_CHARS = MAX_SUBMIT_BYTES + STORED_ENVELOPE_CHARS;
 
 /**
  * One page of object names under a prefix.

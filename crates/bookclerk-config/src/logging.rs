@@ -6,7 +6,8 @@
 //! - **OS facility** (when available): journald / macOS os_log / Windows Event Log —
 //!   same configured filter; Bookclerk does not manage log files or rotation
 //! - **diagnostics ring buffer** (always): retains Bookclerk's own events through
-//!   TRACE (other crates' from INFO up, see [`ring_filter`]) so crash / burst
+//!   TRACE and the database statement trace (other crates' from INFO up, see
+//!   [`ring_filter`]) so crash / burst
 //!   uploads include deep context even when stderr is quieter
 //!
 //! Records from the `log` crate reach the same sinks through a bridge that
@@ -51,18 +52,48 @@ pub const UNBRIDGED_LOG_TARGETS: [&str; 1] = ["tungstenite"];
 /// do not crowd Bookclerk's own events out of the ring.
 pub const RING_TRACE_TARGETS: [&str; 1] = ["bookclerk"];
 
+/// The tracing target of the database statement trace: one DEBUG event
+/// per request a host or plugin sends to the database plugin, carrying
+/// statement shapes and counts, never a value.
+///
+/// The diagnostics ring keeps it at DEBUG ([`ring_filter`]), so a report
+/// shows the database requests that led up to it. On the stderr and OS
+/// facility sinks it follows [`StatementTraceMode`].
+pub const STATEMENT_TRACE_TARGET: &str = "sql_trace";
+
+/// The directive [`StatementTraceMode::AlwaysOn`] adds to the stderr and
+/// OS facility filter.
+const STATEMENT_TRACE_DIRECTIVE: &str = "sql_trace=debug";
+
+/// Whether the stderr and OS facility sinks log the database statement
+/// trace ([`STATEMENT_TRACE_TARGET`]) whatever the filter says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatementTraceMode {
+    /// Logged unless the filter names [`STATEMENT_TRACE_TARGET`] itself
+    /// (`sql_trace=off` turns it off). The daemon's mode.
+    #[default]
+    AlwaysOn,
+    /// Logged only when the filter asks for it, like any other target.
+    /// The CLI's mode, so command output stays readable.
+    FollowFilter,
+}
+
 /// Level the diagnostics ring keeps for targets outside [`RING_TRACE_TARGETS`].
 pub const RING_DEPENDENCY_LEVEL: LevelFilter = LevelFilter::INFO;
 
 /// The diagnostics ring's per-layer filter: TRACE for
 /// [`RING_TRACE_TARGETS`] (matched as prefixes, so `bookclerkd` and
-/// `bookclerk_library` count), [`RING_DEPENDENCY_LEVEL`] for the rest.
+/// `bookclerk_library` count), DEBUG for [`STATEMENT_TRACE_TARGET`],
+/// [`RING_DEPENDENCY_LEVEL`] for the rest.
 #[must_use]
 pub fn ring_filter() -> Targets {
-    RING_TRACE_TARGETS.iter().fold(
-        Targets::new().with_default(RING_DEPENDENCY_LEVEL),
-        |targets, prefix| targets.with_target(*prefix, LevelFilter::TRACE),
-    )
+    RING_TRACE_TARGETS
+        .iter()
+        .fold(
+            Targets::new().with_default(RING_DEPENDENCY_LEVEL),
+            |targets, prefix| targets.with_target(*prefix, LevelFilter::TRACE),
+        )
+        .with_target(STATEMENT_TRACE_TARGET, LevelFilter::DEBUG)
 }
 
 /// True when records of `target` are dropped by the bridge.
@@ -129,6 +160,9 @@ pub struct TracingOptions {
     pub enable_journald: bool,
     /// What kind of process this is, reported in diagnostics uploads.
     pub role: ProcessRole,
+    /// Whether stderr and the OS facility log the database statement trace
+    /// whatever the filter says.
+    pub statement_trace: StatementTraceMode,
 }
 
 impl Default for TracingOptions {
@@ -141,6 +175,7 @@ impl Default for TracingOptions {
             version: String::from(env!("CARGO_PKG_VERSION")),
             enable_journald: true,
             role: ProcessRole::Daemon,
+            statement_trace: StatementTraceMode::AlwaysOn,
         }
     }
 }
@@ -170,9 +205,14 @@ pub struct LoggingHandle {
 ///
 /// Secrets are redacted on every sink via the public `register_secret` / `redact_str` helpers.
 pub fn init_tracing_with(opts: TracingOptions) -> LoggingHandle {
-    let filter = EnvFilter::try_from_env("BOOKCLERK_LOG")
-        .or_else(|_| EnvFilter::try_from_default_env())
-        .unwrap_or_else(|_| EnvFilter::new(&opts.default_level));
+    let filter = EnvFilter::new(sink_directives(
+        &[
+            std::env::var("BOOKCLERK_LOG").ok(),
+            std::env::var(EnvFilter::DEFAULT_ENV).ok(),
+        ],
+        &opts.default_level,
+        opts.statement_trace,
+    ));
     // Before the subscriber: `try_init` below would otherwise install a
     // bridge that carries every record.
     install_log_bridge();
@@ -274,6 +314,59 @@ pub fn init_tracing_with(opts: TracingOptions) -> LoggingHandle {
         os_facility,
         _stderr_guard: stderr_guard,
     }
+}
+
+/// The stderr and OS facility filter directives.
+///
+/// The first candidate that is set and parses wins, else `default_level`.
+/// In [`StatementTraceMode::AlwaysOn`] the statement trace's directive is
+/// added unless the chosen directives name [`STATEMENT_TRACE_TARGET`]
+/// themselves, so setting `BOOKCLERK_LOG=bookclerk=debug` keeps the trace
+/// and `BOOKCLERK_LOG=bookclerk=info,sql_trace=off` drops it.
+///
+/// # Arguments
+///
+/// * `candidates` - `BOOKCLERK_LOG`, then `RUST_LOG`, each when set.
+/// * `default_level` - The process's default directives.
+/// * `mode` - Whether the statement trace is always logged.
+///
+/// # Returns
+///
+/// Directives [`EnvFilter::new`] accepts.
+fn sink_directives(
+    candidates: &[Option<String>],
+    default_level: &str,
+    mode: StatementTraceMode,
+) -> String {
+    let chosen = candidates
+        .iter()
+        .flatten()
+        .find(|directives| EnvFilter::try_new(directives.as_str()).is_ok())
+        .map_or(default_level, String::as_str);
+    match mode {
+        StatementTraceMode::FollowFilter => chosen.to_owned(),
+        StatementTraceMode::AlwaysOn if names_target(chosen, STATEMENT_TRACE_TARGET) => {
+            chosen.to_owned()
+        }
+        StatementTraceMode::AlwaysOn if chosen.trim().is_empty() => {
+            STATEMENT_TRACE_DIRECTIVE.to_owned()
+        }
+        StatementTraceMode::AlwaysOn => format!("{chosen},{STATEMENT_TRACE_DIRECTIVE}"),
+    }
+}
+
+/// True when one of `directives` (comma-separated `EnvFilter` directives)
+/// is about `target` itself: `target`, `target=level` or `target[span]…`.
+fn names_target(directives: &str, target: &str) -> bool {
+    directives.split(',').any(|directive| {
+        let name = directive
+            .trim()
+            .split(['=', '['])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        name == target
+    })
 }
 
 /// Convenience wrapper matching the historical CLI/daemon call site.
@@ -474,6 +567,73 @@ mod tests {
         assert!(written.contains("a carried record"), "{written}");
         assert!(!written.contains("746f6b656e"), "{written}");
         assert!(!written.contains("Received message"), "{written}");
+    }
+
+    /// The daemon logs the statement trace whatever filter is set, unless
+    /// the filter names the trace's target itself; the CLI follows its
+    /// filter.
+    #[test]
+    fn the_statement_trace_is_always_on_unless_named() {
+        use super::{names_target, sink_directives, StatementTraceMode};
+
+        let on = StatementTraceMode::AlwaysOn;
+        let unset = [None, None];
+        assert_eq!(
+            sink_directives(&unset, "bookclerk=info,warn", on),
+            "bookclerk=info,warn,sql_trace=debug"
+        );
+        assert_eq!(sink_directives(&unset, "", on), "sql_trace=debug");
+        let set = |value: &str| [Some(value.to_owned()), Some("trace".to_owned())];
+        assert_eq!(
+            sink_directives(&set("bookclerk=debug"), "warn", on),
+            "bookclerk=debug,sql_trace=debug"
+        );
+        assert_eq!(
+            sink_directives(&set("bookclerk=info,sql_trace=off"), "warn", on),
+            "bookclerk=info,sql_trace=off"
+        );
+        // A value that does not parse falls through to the next candidate.
+        assert_eq!(
+            sink_directives(&set("bookclerk=[bad"), "warn", on),
+            "trace,sql_trace=debug"
+        );
+        assert_eq!(
+            sink_directives(&unset, "off", StatementTraceMode::FollowFilter),
+            "off"
+        );
+
+        assert!(names_target("sql_trace", "sql_trace"));
+        assert!(names_target("info,sql_trace[x]=trace", "sql_trace"));
+        assert!(!names_target("sql_trace_more=debug,info", "sql_trace"));
+        assert!(!names_target("bookclerk=debug", "sql_trace"));
+    }
+
+    /// With the daemon's directives, the trace's DEBUG events pass the
+    /// filter while other targets' DEBUG events still do not.
+    #[test]
+    fn the_daemon_filter_passes_the_statement_trace() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let lines = Lines::default();
+        let directives = super::sink_directives(
+            &[None, None],
+            "bookclerk=info,warn",
+            super::StatementTraceMode::AlwaysOn,
+        );
+        let subscriber =
+            tracing_subscriber::registry().with(tracing_subscriber::Layer::with_filter(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(lines.clone()),
+                tracing_subscriber::EnvFilter::new(directives),
+            ));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "sql_trace", "database request");
+            tracing::debug!(target: "bookclerk_library", "quiet detail");
+        });
+        let written = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert!(written.contains("database request"), "{written}");
+        assert!(!written.contains("quiet detail"), "{written}");
     }
 
     #[test]

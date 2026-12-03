@@ -53,7 +53,7 @@ command failure. These keys tune it:
 | `upload_on_warn_burst` | `true` | Send when WARN events cross `warn_burst_threshold`, and when slow responses do (`slow_burst`) |
 | `warn_burst_threshold` | `20` | WARN events (or slow responses) inside the window that trigger a report |
 | `warn_burst_window_secs` | `60` | Sliding window for the warn burst, in seconds |
-| `ring_buffer_capacity` | `200` | Most recent redacted events kept for a report (see [the ring buffer](#local-verbosity-vs-ring-buffer)) |
+| `ring_buffer_capacity` | `1000` | Most recent redacted events kept for a report (a report carries at most 1000 events and about 900 KiB of them, dropping the oldest events below WARN first) (see [the ring buffer](#local-verbosity-vs-ring-buffer)) |
 
 Slow responses are kept apart from faults. The daemon logs a request that
 takes longer than a second (three seconds for static files and unmatched
@@ -131,10 +131,14 @@ The design behind this split is in
 
 - **stderr and the OS facility** (journald, macOS `os_log` under the
   subsystem `app.bookclerk`, Windows Event Log) honor `BOOKCLERK_LOG`,
-  then `RUST_LOG`, then the daemon default `bookclerk=info,warn`. The CLI is quiet by default (`off`). Use `-v`,
-  `-vv` or `-vvv`, or `BOOKCLERK_LOG`.
+  then `RUST_LOG`, then the daemon default `bookclerk=info,warn`. The
+  daemon also always logs the
+  [database statement trace](#database-statement-trace), whichever filter
+  is set. The CLI is quiet by default (`off`). Use `-v`, `-vv` or `-vvv`,
+  or `BOOKCLERK_LOG`.
 - The **diagnostics ring buffer keeps Bookclerk's own events at TRACE and
-  above, and every dependency's at INFO and above**, so crash and burst
+  above, the database statement trace at DEBUG, and every dependency's
+  at INFO and above**, so crash and burst
   reports include deep context even when the console is quiet, without a
   library's protocol frames (HTTP/2, TLS) pushing it all out.
 - **Warnings and errors outlive the ring.** The last 64 of them are kept
@@ -161,15 +165,22 @@ The design behind this split is in
 
 ### Database statement trace
 
-To see what a slow page or job asks of the database, turn on the
-statement trace. It is off by default and costs nothing while it is off.
+The daemon logs every request a host or a plugin sends to the database
+plugin, so the logs show what a slow page or job asked of the database.
+It is on by default and stays on when you set `BOOKCLERK_LOG` or
+`RUST_LOG`, unless that filter names the trace's target itself:
 
 ```sh
-BOOKCLERK_LOG=bookclerk=info,sql_trace=debug bookclerkd
+# Turn the trace off
+BOOKCLERK_LOG=bookclerk=info,warn,sql_trace=off bookclerkd
 ```
 
-Each request a host or a plugin sends to the database plugin then logs
-one `database request` event when it ends on the target `sql_trace`, with:
+The CLI logs it only with `-vv` or `-vvv`, or when `BOOKCLERK_LOG` asks
+for `sql_trace=debug`.
+
+Each request logs one `database request` event at DEBUG when it ends,
+on the target `sql_trace`. In JSON logs the event carries the fields of
+the span it ran in, such as the web request's route. It has:
 
 | Field | Meaning |
 | --- | --- |
@@ -179,20 +190,33 @@ one `database request` event when it ends on the target `sql_trace`, with:
 | `in_transaction` | Whether the request ran inside an open transaction |
 | `outcome` | `ok` when a reply came back, `failed` when the request failed, `abandoned` when the caller stopped waiting first (a deadline, a cancelled job) |
 | `sql` | The shapes of the request's statements, up to 400 characters |
+| `error` | A failed request's error message, up to 400 characters; empty otherwise |
 
-The trace is safe to leave on while you look into a problem:
+The trace is built to stay on:
 
 - **It runs no statement.** It only observes a request that was being
   sent anyway, so it adds no reads and no writes.
-- **It logs no value.** Bound values and returned cells are counted,
-  never written. In a statement's shape every string, number, quoted
-  or bracketed name and placeholder is replaced by `?` (a list of them by `?*3`) and
-  comments are dropped, so only unquoted table names, column names and
-  keywords remain. The request's operation id and an error's message are
-  left out too, since either can quote a value.
-- **It stays on your machine.** `sql_trace` is not one of Bookclerk's own
-  targets and logs at DEBUG, so the diagnostics ring buffer never keeps
-  it and no report carries it.
+- **It logs no bound value.** Bound values and returned cells are
+  counted, never written. In a statement's shape every string, number,
+  quoted or bracketed name and placeholder is replaced by `?` (a list of
+  them by `?*3`) and comments are dropped, so only unquoted table names,
+  column names and keywords remain. The request's operation id is left
+  out, since its words are free text.
+- **Errors are kept.** A failed request's message is logged in `error`.
+  It is redacted whole before it is cut to 400 characters, and again,
+  like every event, by [redaction](#redaction--privacy), so a registered
+  secret never appears, not even in part; the message can still quote a
+  value the statement was about, which is what makes it useful.
+- **It is cheap.** Building and writing one event takes about 4 µs in a
+  release build, against a database round trip that usually takes
+  hundreds of microseconds.
+- **Reports carry it.** The diagnostics ring buffer keeps `sql_trace`
+  at DEBUG beside Bookclerk's own events, so a report shows the database
+  requests that led up to it. A report is sent only when you turn
+  sharing on, and uploads add their own redaction (emails masked, home
+  paths removed). The triage model skips requests that succeeded and
+  keeps failed and abandoned ones, so routine queries don't crowd out
+  the events that matter.
 
 Spawn stages and forwarded guest stderr are `bookclerk::spawn` tracing
 events, so they follow that filter and stay inside the JSON daemon sink.

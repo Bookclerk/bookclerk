@@ -76,6 +76,12 @@ In place:
   secret remains.
 - Domain events carry correlation and causation ids from the invocation that
   raised them.
+- The daemon always logs the database statement trace (`sql_trace`, one
+  DEBUG event per database request with statement shapes, counts and a
+  failed request's error, no bound values) on stderr and the OS
+  facility, whatever filter is set, unless the filter names `sql_trace`
+  itself. The ring keeps it at DEBUG in every process, so reports carry
+  it; the ring holds 1000 events by default.
 
 Not yet done:
 
@@ -90,7 +96,7 @@ Not yet done:
 ## Consequences
 
 - Operators' outputs stay at the level they chose, however much the code
-  records. The ring is bounded (`ring_buffer_capacity`, default 200 events),
+  records. The ring is bounded (`ring_buffer_capacity`, default 1000 events),
   so its memory is bounded too.
 - TRACE is not free: the ring enables every callsite, so each event is
   built and redacted whatever level the outputs show. Keep TRACE fields

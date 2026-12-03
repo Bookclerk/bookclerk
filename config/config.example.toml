@@ -260,4 +260,4 @@ recommend_limit = 20
 # error_burst_window_secs = 60
 # warn_burst_threshold = 20
 # warn_burst_window_secs = 60
-# ring_buffer_capacity = 200
+# ring_buffer_capacity = 1000
