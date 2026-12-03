@@ -299,10 +299,22 @@ class RouteAndRenderTest(unittest.TestCase):
 
     def test_oracle_issue_names_the_target(self) -> None:
         finding = _finding(oracle=True, summary="assertion failed: secret")
-        title, body = triage.render_issue(finding, _boundaries()["granted_http"], "https://run", "b")
+        report = "https://diagnostics.example.test/sealed/7c1e4a90-2b6f-4d0e-9a51-3f8e2d61b0c4"
+        title, body = triage.render_issue(finding, _boundaries()["granted_http"], "https://run", report)
         self.assertIn("granted_http", title)
         self.assertIn("Granted reverse channel", body)
         self.assertNotIn("assertion failed", body)
+        self.assertIn(f"report {report} from https://run", body)
+        self.assertNotIn("BUNDLE_KEY", body)
+        _, lost = triage.render_issue(finding, _boundaries()["granted_http"], "https://run", "")
+        self.assertIn("upload of https://run failed", lost)
+
+    def test_advisory_report_link_is_volatile(self) -> None:
+        a = triage.render_advisory(_finding(), _boundaries()["granted_http"], None, "c", "https://run/1", "https://d/sealed/1", b"x")
+        b = triage.render_advisory(_finding(), _boundaries()["granted_http"], None, "c", "https://run/2", "", b"x")
+        self.assertIn("sealed triage report: https://d/sealed/1 from https://run/1.", a["description"])
+        self.assertIn("not kept (upload failed)", b["description"])
+        self.assertEqual(triage.draft_changes({**a, "ghsa_id": "GHSA-x"}, b), {})
 
     def test_advisory_body(self) -> None:
         bounds = _boundaries()

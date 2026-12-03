@@ -278,6 +278,7 @@ jobs:
           "$PY" scripts/tests/test_ci_carry.py
           "$PY" scripts/tests/test_merge_queue_requeue.py
           "$PY" scripts/tests/test_cflite_artifacts.py
+          "$PY" scripts/tests/test_sealed_report.py
           "$PY" scripts/tests/test_model_packs.py
           "$PY" scripts/tests/test_dev_env.py
           "$PY" scripts/tests/test_tool_versions.py

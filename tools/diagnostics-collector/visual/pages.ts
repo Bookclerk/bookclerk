@@ -27,6 +27,7 @@ export const VISUAL_PAGES: readonly CollectorPage[] = [
   { name: "issues", path: "/issues" },
   { name: "issue", path: "/issue" },
   { name: "demo", path: "/demo" },
+  { name: "sealed", path: "/sealed" },
 ];
 
 /**

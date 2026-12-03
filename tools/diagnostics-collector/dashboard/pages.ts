@@ -190,6 +190,38 @@ export type IssueData = MemberPage & {
   openIssues: IssueOption[];
 };
 
+/** One sealed CI report as the maintainers' list shows it (`sealedReportsPage`). */
+export type SealedListRow = {
+  /** Report ID. */
+  id: string;
+  /** What the report holds. */
+  label: string;
+  /** The workflow file that uploaded it. */
+  workflow: string;
+  /** The branch ref the workflow ran from. */
+  ref: string;
+  /** The workflow run. */
+  run_id: number;
+  /** The run's attempt. */
+  run_attempt: number;
+  /** Plaintext size, bytes. */
+  size: number;
+  /** Upload time, Unix ms. */
+  created_at: number;
+  /** When it is deleted, Unix ms. */
+  expires_at: number;
+};
+
+/** Query results for the sealed CI reports list. */
+export type SealedReportsData = {
+  /** The signed-in maintainer. */
+  member: Member;
+  /** `owner/name`, for links to workflow runs. */
+  repository: string;
+  /** Unexpired reports, newest first. */
+  reports: SealedListRow[];
+};
+
 /** Stack order and color class for known triggers; others draw as "other". */
 export const TRIGGER_SERIES = [
   { key: "error_burst", cls: "fill-brick" },
@@ -235,6 +267,38 @@ export function layout(p: {
 <link rel="stylesheet" href="${ASSET_URLS["dashboard.css"]}"><link rel="icon" href="/static/mark.svg" type="image/svg+xml">
 ${p.script === false ? "" : html`<script src="${ASSET_URLS["dashboard.js"]}" defer></script>`}</head>
 <body${p.bodyClass ? html` class="${p.bodyClass}"` : ""}>${header}<main>${p.body}</main></body></html>`;
+}
+
+/**
+ * The maintainers' list of sealed CI reports: private output of the
+ * scheduled fuzzing and OSV advisory workflows, each with its run and a
+ * download link (see dashboard/sealed.ts).
+ *
+ * @param d - Rows and the signed-in maintainer.
+ * @returns The document.
+ */
+export function sealedReportsPage(d: SealedReportsData): SafeHtml {
+  return layout({
+    title: "Sealed reports",
+    member: d.member,
+    body: html`<div class="wrap">
+      <div class="toolbar"><h1>Sealed CI reports</h1></div>
+      <section class="panel"><h2>Private workflow output <span class="note">maintainers only; each download is logged</span></h2>
+        <div class="tbl stack" tabindex="0"><table><thead><tr><th>Report</th><th>Workflow run</th><th>Branch</th><th class="r">Size</th><th>Uploaded</th><th>Deleted</th></tr></thead><tbody>${
+          d.reports.length
+            ? d.reports.map(
+                (r) => html`<tr>
+                <td data-label="Report"><a href="/sealed/${r.id}" download><b>${r.label}</b></a> <span class="mono fine">${r.id.slice(0, 8)}</span></td>
+                <td data-label="Workflow run">${externalLink(`https://github.com/${d.repository}/actions/runs/${r.run_id}/attempts/${r.run_attempt}`, `${r.workflow.replace(/^\.github\/workflows\//, "")} #${r.run_id}`, "quiet")}</td>
+                <td class="mono" data-label="Branch">${r.ref.replace(/^refs\/heads\//, "")}</td>
+                <td class="r num" data-label="Size">${fmtInt(r.size)} B</td>
+                <td class="num" data-label="Uploaded">${fmtTime(r.created_at)} UTC</td>
+                <td class="num" data-label="Deleted">${fmtDay(r.expires_at)}</td></tr>`,
+              )
+            : html`<tr><td colspan="6" class="empty">No sealed reports are kept right now.</td></tr>`
+        }</tbody></table></div>
+      </section></div>`,
+  });
 }
 
 /**
@@ -686,7 +750,7 @@ export function overviewPage(d: OverviewData): SafeHtml {
         </div>
         <div class="tbl" tabindex="0"><table><thead><tr><th>Time (UTC)</th><th>Member</th><th>Action</th><th>Report</th></tr></thead><tbody>${d.access.map(
           (a) =>
-            html`<tr><td class="num">${fmtTime(a.at)}</td><td>${a.login}</td><td>${a.action}</td><td>${a.report_id ? html`<a class="mono" href="/reports/${a.report_id}">${String(a.report_id).slice(0, 8)}</a>` : ""}</td></tr>`,
+            html`<tr><td class="num">${fmtTime(a.at)}</td><td>${a.login}</td><td>${a.action}</td><td>${a.report_id ? html`<a class="mono" href="/${a.action === "open-sealed" ? "sealed" : "reports"}/${a.report_id}">${String(a.report_id).slice(0, 8)}</a>` : ""}</td></tr>`,
         )}</tbody></table></div></section>`
       : "";
   return layout({

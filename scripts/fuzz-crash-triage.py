@@ -27,10 +27,11 @@ replaces those public paths with three private steps:
   the first release too), or an issue for a failed test oracle. Crashes
   already on record (by signature marker) are skipped.
 
-The workflow seals the crash files, the logs and the triage output with the
-FUZZ_CRASH_BUNDLE_KEY secret (`scripts/osv-remediation-bundle.sh`) before
-anything leaves the job, so the only copies of a reproducer outside the
-runner are the sealed bundle and the body of a private draft advisory.
+The workflow sends the crash files, the logs and the triage output only to
+the diagnostics collector as sealed reports (`scripts/sealed_report.py`,
+docs/adr/sealed-ci-reports.md), which only repository maintainers can
+download, so the only copies of a reproducer outside the runner are those
+reports and the body of a private draft advisory.
 
 Exit codes:
   0 - ran to completion (whether or not anything crashed or was filed)
@@ -88,7 +89,7 @@ SIGNATURE_FRAMES = 3
 # Frames kept in the private triage record and advisory body.
 STACK_FRAMES_KEPT = 40
 # Reproducers up to this size go into the private advisory body (base64);
-# larger ones are only in the sealed bundle.
+# larger ones are only in the sealed triage report.
 INLINE_REPRODUCER_MAX = 4096
 
 # Body marker that identifies the issue or advisory for one crash signature.
@@ -813,29 +814,50 @@ def kind_title(kind: str) -> str:
     return names.get(kind, "crash")
 
 
-def render_issue(finding: Finding, boundary: Boundary | None, run_url: str, bundle: str) -> tuple[str, str]:
+def report_lines(run_url: str, report_url: str) -> list[str]:
+    """Says where a finding's stack, reproducer and logs are.
+
+    Args:
+        run_url: URL of the workflow run.
+        report_url: The sealed triage report's download page on the
+            diagnostics dashboard, or "" when its upload failed.
+
+    Returns:
+        Lines for an issue or advisory body. The report's address is safe in
+        a public issue: only repository maintainers can download it.
+    """
+    if not report_url:
+        return [
+            "The stack, the minimized reproducer and the logs were not kept: the",
+            f"sealed report upload of {run_url} failed. Run the workflow again to",
+            "reproduce it.",
+        ]
+    return [
+        "The stack, the minimized reproducer and the logs are in the sealed triage",
+        f"report {report_url} from {run_url}, which repository maintainers can",
+        "download from the diagnostics dashboard (docs/contributing/fuzzing.md#fuzz-crash-triage).",
+    ]
+
+
+def render_issue(finding: Finding, boundary: Boundary | None, run_url: str, report_url: str) -> tuple[str, str]:
     """Renders the public issue for a failed test oracle.
 
     A failed oracle is not a vulnerability (every other crash goes to a
     private draft advisory), so its issue names the target and its boundary.
     It never carries the stack, the panic message or the input; those are in
-    the sealed bundle.
+    the sealed triage report.
 
     Args:
         finding: The crash (a failed oracle).
         boundary: Its boundary, or None when the map lacks the target.
         run_url: URL of the workflow run.
-        bundle: Name of the sealed triage artifact of that run.
+        report_url: The sealed triage report's dashboard page, or "".
 
     Returns:
         ``(title, body)``.
     """
     short = finding.signature[:16]
-    where_details = [
-        "The stack, the minimized reproducer and the logs are in the sealed",
-        f"`{bundle}` artifact of {run_url} (open it with",
-        "`BUNDLE_KEY=<FUZZ_CRASH_BUNDLE_KEY> scripts/osv-remediation-bundle.sh open sealed.bin <dir>`).",
-    ]
+    where_details = report_lines(run_url, report_url)
     where = boundary.description if boundary else "not in fuzz/boundaries.toml"
     crate = boundary.crate if boundary else "unknown"
     title = f"Fuzz oracle failure in `{finding.target}`"
@@ -863,7 +885,7 @@ def render_advisory(
     release_tag: str | None,
     commit: str,
     run_url: str,
-    bundle: str,
+    report_url: str,
     reproducer: bytes,
 ) -> dict[str, Any]:
     """Renders the draft advisory request body for a finding.
@@ -880,7 +902,7 @@ def render_advisory(
             proposed).
         commit: Commit the crash reproduced on.
         run_url: URL of the workflow run.
-        bundle: Name of the sealed triage artifact of that run.
+        report_url: The sealed triage report's dashboard page, or "".
         reproducer: The (minimized) crashing input.
 
     Returns:
@@ -936,7 +958,7 @@ def render_advisory(
             "```",
         ]
     else:
-        lines.append(f"{len(reproducer)} bytes: too large to inline; see the sealed bundle below.")
+        lines.append(f"{len(reproducer)} bytes: too large to inline; see the sealed triage report below.")
     lines += [
         "",
         "Land the minimized input as",
@@ -950,9 +972,15 @@ def render_advisory(
             "Prepare the fix in a temporary private fork (Start a temporary",
             "private fork on this advisory), not in a public pull request.",
         ]
+    # The run and report change with every run, so they stay on the
+    # volatile line, which a refresh does not compare.
     lines += [
         "",
-        f"{VOLATILE_PREFIX}`{commit}`; sealed bundle (stack, logs, reproducer): `{bundle}` artifact of {run_url}.",
+        "The stack, the logs and the reproducer are in the sealed triage report",
+        "named below, which repository maintainers download from the diagnostics",
+        "dashboard (docs/contributing/fuzzing.md#fuzz-crash-triage).",
+        "",
+        f"{VOLATILE_PREFIX}`{commit}`; sealed triage report: {report_url or 'not kept (upload failed)'} from {run_url}.",
     ]
     vulnerable_functions = [finding.top_function] if finding.top_function else []
     description = [marker(finding.signature), "", *auto_section(lines), ""]
@@ -1580,7 +1608,7 @@ def file_findings(
     inputs: Path,
     commit: str,
     run_url: str,
-    bundle: str,
+    report_url: str,
 ) -> dict[str, int]:
     """Files each finding that is not already on record.
 
@@ -1595,7 +1623,7 @@ def file_findings(
         inputs: Directory holding the reproducers named in the findings.
         commit: Commit the crashes reproduced on.
         run_url: URL of the workflow run.
-        bundle: Name of the sealed triage artifact.
+        report_url: The sealed triage report's dashboard page, or "".
 
     Returns:
         Counts by outcome: ``advisory``, ``updated``, ``failed`` (a refresh
@@ -1613,7 +1641,7 @@ def file_findings(
             # An opaque issue filed by an older version of this workflow does
             # not stand in for the advisory.
             reproducer = (inputs / finding.reproducer).read_bytes()
-            body = render_advisory(finding, boundary, release_tag, commit, run_url, bundle, reproducer)
+            body = render_advisory(finding, boundary, release_tag, commit, run_url, report_url, reproducer)
             if finding.signature in advisory_sigs:
                 draft = next(
                     (d for d in drafts if finding.signature in extract_signatures(d.get("description") or "")), None
@@ -1638,7 +1666,7 @@ def file_findings(
             if finding.signature in issue_sigs or finding.signature in advisory_sigs:
                 counts["known"] += 1
                 continue
-            title, body = render_issue(finding, boundary, run_url, bundle)
+            title, body = render_issue(finding, boundary, run_url, report_url)
             if not label_ready:
                 gh.ensure_label()
                 label_ready = True
@@ -1656,7 +1684,7 @@ def cmd_file(args: argparse.Namespace) -> int:
 
     Args:
         args: ``--triage`` (the ``reproduce`` output directory),
-            ``--boundaries`` and ``--bundle``.
+            ``--boundaries`` and ``--report-url``.
 
     Returns:
         0 on completion.
@@ -1669,7 +1697,7 @@ def cmd_file(args: argparse.Namespace) -> int:
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     gh = GitHub(repo, os.environ["GH_TOKEN"], os.environ.get("GITHUB_API_URL", API))
     commit = os.environ.get("GITHUB_SHA", "unknown")
-    counts = file_findings(gh, findings, boundaries, triage / "inputs", commit, run_url, args.bundle)
+    counts = file_findings(gh, findings, boundaries, triage / "inputs", commit, run_url, args.report_url)
     unmapped = sum(1 for f in findings if f.target not in boundaries)
     print(
         f"{len(findings)} finding(s): {counts['advisory']} draft advisories, {counts['updated']} drafts refreshed ({counts['failed']} refused), {counts['issue']} issues, "
@@ -1697,7 +1725,11 @@ def main(argv: list[str] | None = None) -> int:
     fil = sub.add_parser("file", help="file findings as draft advisories or issues")
     fil.add_argument("--triage", required=True, help="output directory of `reproduce`")
     fil.add_argument("--boundaries", default=str(ROOT / "fuzz" / "boundaries.toml"))
-    fil.add_argument("--bundle", required=True, help="name of the sealed triage artifact")
+    fil.add_argument(
+        "--report-url",
+        default="",
+        help="dashboard page of the sealed triage report (empty when its upload failed)",
+    )
     args = parser.parse_args(argv)
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {
         "run": cmd_run,

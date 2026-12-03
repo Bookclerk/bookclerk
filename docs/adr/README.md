@@ -93,6 +93,9 @@ a later change supersedes one, its **Status** says so.
 - [Copy sources](copy-sources.md): every copy into storage goes through
   the receiver's acquire, and an offer carries the whole edition in
   playing order.
+- [Sealed CI reports](sealed-ci-reports.md): private output of the fuzzing
+  and OSV advisory workflows goes to the diagnostics collector, encrypted
+  at rest, and only repository maintainers can download it.
 
 ## Adding a record
 

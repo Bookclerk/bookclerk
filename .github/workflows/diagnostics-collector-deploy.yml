@@ -21,6 +21,9 @@
 #   AUTOMATION_APP_CLIENT_ID      → Worker GITHUB_APP_CLIENT_ID
 #   AUTOMATION_APP_CLIENT_SECRET  → Worker GITHUB_APP_CLIENT_SECRET
 #   AUTOMATION_APP_PRIVATE_KEY    → Worker GITHUB_APP_PRIVATE_KEY
+# Sealed CI reports (docs/adr/sealed-ci-reports.md): the deploy creates the
+# Worker secret SEALED_REPORTS_KEY when it is missing; no GitHub secret
+# holds it.
 # The DASHBOARD_DB D1 database is created on the first deploy (account D1
 # edit on the token) and every deploy applies tools/diagnostics-collector/
 # migrations, so the token keeps D1 edit.
@@ -168,6 +171,25 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler d1 migrations apply DASHBOARD_DB --remote
+
+      # The AES-256 key sealed CI reports are encrypted with
+      # (docs/adr/sealed-ci-reports.md): created here once and kept only as
+      # a Worker secret, so no person holds it. A failed listing fails the
+      # step rather than replacing a key that exists, which would leave every
+      # stored report unreadable. The value goes to wrangler on stdin.
+      - name: Create the sealed report key
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          listed="$(npx wrangler secret list --format json)"
+          if jq -e 'any(.[]; .name == "SEALED_REPORTS_KEY")' <<< "$listed" > /dev/null; then
+            echo "SEALED_REPORTS_KEY is set"
+          else
+            openssl rand -base64 32 | npx wrangler secret put SEALED_REPORTS_KEY
+            echo "created SEALED_REPORTS_KEY"
+          fi
 
       # Optional, so a fork without the App still deploys. Values go to
       # wrangler on stdin, never on the command line.

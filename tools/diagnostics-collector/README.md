@@ -22,11 +22,14 @@ fallback).
 | `GET` | `/report?since=<ms>&after=<name>[&unfiled=1]` | GitHub Action | `Authorization: Bearer <REPORT_API_KEY>` |
 | `POST` | `/triage` | GitHub Action | `Authorization: Bearer <REPORT_API_KEY>` |
 | `POST` | `/issues/attach` | GitHub Action | `Authorization: Bearer <REPORT_API_KEY>` |
+| `POST` | `/ci/sealed/<kind>` | the fuzzing and OSV advisory workflows | GitHub Actions identity token (`id-token: write`, audience the collector origin); see [Sealed CI reports](../../docs/server/diagnostics.md#sealed-ci-reports) |
+| `GET` | `/ci/sealed/<id>` | a later job of the run that sent the report | the same identity token, same run and workflow |
 | `GET` | `/health` | probes | none |
 | `GET` | `/robots.txt` | crawlers | none (disallows everything, all content signals `no`) |
 | `GET` | `/`, `/dash`, `/reports`, `/reports/<id>`, `/issues` | organization members | GitHub sign-in (`/auth/github`), session cookie |
 | `POST` | `/issues/link`, `/reports/triage`, `/signatures/mute` | organization members | session cookie and a same-origin `Origin` |
 | `POST` | `/admin/*` (including `/admin/close-issue`) | organization owners | session cookie and a same-origin `Origin` |
+| `GET` | `/sealed`, `/sealed/<id>` | repository maintainers (role `admin` or `maintain`, asked of GitHub on every request) | session cookie; each download logged |
 
 The member dashboard is on only when the automation App's secrets are set;
 see [Member dashboard](../../docs/server/diagnostics.md#member-dashboard). Its code
@@ -74,6 +77,10 @@ key within that timestamp) so a truncated batch cannot skip same-ms siblings.
 | `DIAGNOSTICS_REPORT_API_KEY` | Worker `REPORT_API_KEY` + ingest |
 | `DIAGNOSTICS_B2_*` | B2 → Worker secrets |
 | `AUTOMATION_APP_CLIENT_ID` / `AUTOMATION_APP_CLIENT_SECRET` / `AUTOMATION_APP_PRIVATE_KEY` | Optional: member dashboard sign-in and issue sync (Worker `GITHUB_APP_*`) |
+
+The Worker secret `SEALED_REPORTS_KEY`, which encrypts sealed CI reports,
+has no GitHub secret: the deploy creates it once with `openssl rand` and
+never replaces it ([ADR](../../docs/adr/sealed-ci-reports.md)).
 
 ### Workflow token permissions
 
