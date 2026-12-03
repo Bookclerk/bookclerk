@@ -11,6 +11,7 @@ pub(crate) mod integration;
 mod plugin_backups;
 mod plugin_migration_apply;
 mod scan_pass;
+mod scratch_remove;
 mod source;
 pub(crate) mod statement_trace;
 

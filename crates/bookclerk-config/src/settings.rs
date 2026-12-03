@@ -624,7 +624,8 @@ pub struct DiagnosticsConfig {
     /// Sliding window length for warn-burst detection, in seconds.
     pub warn_burst_window_secs: u64,
     /// Max redacted events retained for upload: Bookclerk's own events
-    /// through TRACE, other crates' from INFO up.
+    /// through TRACE, the database statement trace, other crates' from INFO
+    /// up.
     pub ring_buffer_capacity: u32,
     /// When true, send a weekly anonymous check-in (a random install ID,
     /// version, platform and kind) so the project can count active installs.
@@ -648,7 +649,7 @@ impl Default for DiagnosticsConfig {
             error_burst_window_secs: 60,
             warn_burst_threshold: 20,
             warn_burst_window_secs: 60,
-            ring_buffer_capacity: 200,
+            ring_buffer_capacity: 1000,
             share_usage: false,
             demo: false,
         }

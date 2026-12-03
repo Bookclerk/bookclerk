@@ -726,7 +726,10 @@ instead.
 - The **CLI** (`bookclerk`) prints command output only. Tracing is off
   until `-v`, `-vv` or `-vvv` (or `BOOKCLERK_LOG` or `RUST_LOG`).
 - The level comes from `BOOKCLERK_LOG`, then `RUST_LOG`, then the daemon
-  default `bookclerk=info,warn`.
+  default `bookclerk=info,warn`. The daemon also always logs the
+  [database statement trace](diagnostics.md#database-statement-trace)
+  unless the filter names `sql_trace` itself (any level: `sql_trace=off`
+  turns it off, `sql_trace=info` hides its DEBUG events too).
 - Secrets are redacted, and a diagnostics upload is abandoned if a
   registered secret remains.
 

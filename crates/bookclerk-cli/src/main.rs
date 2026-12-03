@@ -241,8 +241,8 @@ async fn cli_main() -> ExitCode {
     let default_level = match verbose {
         0 => "off",
         1 => "warn",
-        2 => "bookclerk=debug,info",
-        _ => "bookclerk=trace,debug",
+        2 => "bookclerk=debug,sql_trace=debug,info",
+        _ => "bookclerk=trace,sql_trace=debug,debug",
     };
     let _logging = init_tracing_with(TracingOptions {
         format: LogFormat::Text,
@@ -252,6 +252,7 @@ async fn cli_main() -> ExitCode {
         version: env!("CARGO_PKG_VERSION").into(),
         enable_journald: true,
         role: bookclerk_config::ProcessRole::Cli,
+        statement_trace: bookclerk_config::StatementTraceMode::FollowFilter,
     });
     // Keep the non-blocking stderr worker alive for the process lifetime.
     let _stderr_guard = &_logging;

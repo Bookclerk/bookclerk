@@ -101,7 +101,8 @@ pub use journal::{journald_available, os_log_available, OsLogFacility, OsLogLaye
 pub use listen::ListenAddrs;
 pub use logging::{
     init_tracing, init_tracing_with, ring_filter, strip_ansi_escapes, LogFormat, LoggingHandle,
-    TracingOptions, RING_DEPENDENCY_LEVEL, RING_TRACE_TARGETS,
+    StatementTraceMode, TracingOptions, RING_DEPENDENCY_LEVEL, RING_TRACE_TARGETS,
+    STATEMENT_TRACE_TARGET,
 };
 pub use media::MediaConfig;
 pub use naming_profile::{NamingProfile, NamingProfileTemplates, ResolvedNamingTemplates};

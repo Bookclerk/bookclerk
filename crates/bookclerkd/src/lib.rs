@@ -106,7 +106,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bookclerk_config::{
-    init_tracing_with, Config, ListenAddrs, LogFormat, LoggingHandle, ProcessRole, TracingOptions,
+    init_tracing_with, Config, ListenAddrs, LogFormat, LoggingHandle, ProcessRole,
+    StatementTraceMode, TracingOptions,
 };
 use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
 
@@ -222,6 +223,7 @@ fn init_logging(config: &Config, syslog_identifier: &str, role: ProcessRole) {
         version: env!("CARGO_PKG_VERSION").into(),
         enable_journald: true,
         role,
+        statement_trace: StatementTraceMode::AlwaysOn,
     });
     // After subscriber install so startup guidance is not dropped.
     config.warn_unsupported_options();

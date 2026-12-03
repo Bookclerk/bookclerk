@@ -881,3 +881,146 @@ async fn owner_alerts_are_claimed_once_and_retried_until_sent_under_every_profil
             .unwrap());
     }
 }
+
+#[tokio::test]
+async fn a_completed_recovery_owes_its_notice_until_a_sender_finishes_it_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = verified_user(&store, UserRole::Member, "lee@example.com").await;
+        every_factor(&store, user).await;
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+        let link = reset_link(&store, user, "lee@example.com").await;
+        assert!(store
+            .start_recovery(&link, user, UserRole::Member, &hash, Some(now), now)
+            .await
+            .unwrap());
+        assert!(
+            store
+                .owed_recovery_notices(now, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name}: a pending recovery owes no completed notice"
+        );
+        let done = store
+            .complete_recovery(user, &RecoveryCompletion::Delay, now)
+            .await
+            .unwrap()
+            .expect("completed");
+        assert_eq!(done.notice.user_id, user, "{name}");
+        assert_eq!(done.notice.email, "lee@example.com", "{name}");
+        // The batch that completed the recovery recorded the notice.
+        let owed = store.owed_recovery_notices(now, 10).await.unwrap();
+        assert_eq!(owed.len(), 1, "{name}");
+        assert_eq!(owed[0].user_id, user, "{name}");
+        assert_eq!(owed[0].completed_at.timestamp(), now.timestamp(), "{name}");
+        let notice = done.notice;
+
+        // One sender at a time: a fresh claim keeps others off it.
+        let first = now + Duration::seconds(1);
+        assert!(store.claim_recovery_notice(&notice, first).await.unwrap());
+        let soon = first + Duration::minutes(1);
+        assert!(!store.claim_recovery_notice(&notice, soon).await.unwrap());
+        assert!(store
+            .owed_recovery_notices(soon, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        // A queue that failed releases it for the next sweep.
+        assert!(store
+            .finish_recovery_notice(&notice, first, false)
+            .await
+            .unwrap());
+        assert_eq!(
+            store.owed_recovery_notices(soon, 10).await.unwrap().len(),
+            1
+        );
+
+        // A sender that never finished is taken over once its claim is old,
+        // and its late finish changes nothing.
+        let stuck = soon + Duration::seconds(1);
+        assert!(store.claim_recovery_notice(&notice, stuck).await.unwrap());
+        let takeover = stuck + Duration::minutes(11);
+        assert_eq!(
+            store
+                .owed_recovery_notices(takeover, 10)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "{name}: an old claim keeps the notice from the sweep"
+        );
+        assert!(store
+            .claim_recovery_notice(&notice, takeover)
+            .await
+            .unwrap());
+        assert!(!store
+            .finish_recovery_notice(&notice, stuck, true)
+            .await
+            .unwrap());
+        assert_eq!(
+            store
+                .owed_recovery_notices(takeover + Duration::minutes(11), 10)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "{name}: a taken-over sender deleted the notice"
+        );
+        // Once the mail queue took it, it is owed no more.
+        assert!(store
+            .finish_recovery_notice(&notice, takeover, true)
+            .await
+            .unwrap());
+        let much_later = takeover + Duration::days(1);
+        assert!(
+            store
+                .owed_recovery_notices(much_later, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
+        assert!(!store
+            .claim_recovery_notice(&notice, much_later)
+            .await
+            .unwrap());
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_user_drops_their_owed_recovery_notice_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = verified_user(&store, UserRole::Member, "lee@example.com").await;
+        every_factor(&store, user).await;
+        let now = Utc::now();
+        let hash = crate::hash_password(&fresh_password()).expect("hash");
+        let link = reset_link(&store, user, "lee@example.com").await;
+        assert!(store
+            .start_recovery(&link, user, UserRole::Member, &hash, Some(now), now)
+            .await
+            .unwrap());
+        assert!(store
+            .complete_recovery(user, &RecoveryCompletion::Delay, now)
+            .await
+            .unwrap()
+            .is_some());
+        store.delete_user(user).await.unwrap();
+        assert!(
+            store
+                .owed_recovery_notices(now, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name}: a deleted user's notice stayed owed"
+        );
+    }
+}

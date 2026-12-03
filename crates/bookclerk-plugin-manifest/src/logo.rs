@@ -116,7 +116,60 @@ pub fn validate_logo(raw: &str) -> Result<LogoKind> {
     if let Ok(parsed) = Url::parse(trimmed) {
         return validate_parsed_url(parsed, trimmed);
     }
+    // An http(s) URL that fails to parse is a broken URL, never a path:
+    // `https://?logo.png` has an empty host, which the embedded-path rules
+    // would otherwise accept.
+    if let Some(after) = http_authority(trimmed) {
+        return Err(Error::message(if authority_host_is_empty(&after) {
+            "plugin.toml: `logo` URL is missing a host"
+        } else {
+            "plugin.toml: `logo` URL is not a valid URL"
+        }));
+    }
     validate_embedded_path(trimmed)
+}
+
+/// The text after `http:` or `https:`, scheme matched case-insensitively on
+/// the text a WHATWG parser reads (see [`url_view`]).
+///
+/// # Arguments
+///
+/// * `original` - Trimmed `logo` text.
+///
+/// # Returns
+///
+/// The rest of the text after the scheme's colon, or `None` when the text
+/// does not start with an `http` or `https` scheme.
+fn http_authority(original: &str) -> Option<String> {
+    let text = url_view(original);
+    let (scheme, rest) = text.split_once(':')?;
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        .then(|| rest.to_string())
+}
+
+/// Whether the authority after an http(s) scheme names no host: nothing
+/// between `//` and the first `/`, `\`, `?` or `#`, once userinfo and a port
+/// are set aside.
+///
+/// # Arguments
+///
+/// * `after_scheme` - Text after the scheme's colon.
+///
+/// # Returns
+///
+/// `true` when no host was typed.
+fn authority_host_is_empty(after_scheme: &str) -> bool {
+    let Some(rest) = after_scheme.strip_prefix("//") else {
+        return true;
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if host.starts_with('[') {
+        host
+    } else {
+        host.split(':').next().unwrap_or_default()
+    };
+    host.trim().is_empty()
 }
 
 /// Accepts `http`/`https` logo URLs without userinfo; other schemes fail closed.
@@ -134,6 +187,9 @@ fn validate_parsed_url(parsed: Url, original: &str) -> Result<LogoKind> {
             )));
         }
     }
+    if !has_typed_authority(original) {
+        return Err(Error::message("plugin.toml: `logo` URL is missing a host"));
+    }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(Error::message(
             "plugin.toml: `logo` URL must not include userinfo (user:pass@host)",
@@ -149,6 +205,54 @@ fn validate_parsed_url(parsed: Url, original: &str) -> Result<LogoKind> {
         url::Host::Domain(_) | url::Host::Ipv4(_) | url::Host::Ipv6(_) => {}
     }
     Ok(LogoKind::RemoteUrl(original.to_string()))
+}
+
+/// Whether the URL text names an authority as typed: exactly `//` after the
+/// scheme's colon, followed by something other than a slash or backslash.
+///
+/// WHATWG parsing (the `url` crate and the TypeScript SDK's `URL`) skips extra
+/// or missing slashes and takes the first path segment as the host, so
+/// `https:///a.png` and `https:a.png` both parse with host `a.png`. Python's
+/// `urllib` reads them as hostless. Every checker refuses them instead, since a
+/// logo URL with no host as typed is an authoring mistake. ASCII tab, LF and
+/// CR are dropped first, as WHATWG parsing drops them, so `https://\t/a.png`
+/// counts as `https:///a.png`; leading C0 controls and spaces are stripped
+/// too (see [`url_view`]).
+///
+/// # Arguments
+///
+/// * `original` - Trimmed `logo` text that parsed as an absolute URL.
+///
+/// # Returns
+///
+/// `true` when the text after `scheme:` starts with `//` and a host character.
+fn has_typed_authority(original: &str) -> bool {
+    let text = url_view(original);
+    let Some((_, rest)) = text.split_once(':') else {
+        return false;
+    };
+    let Some(after) = rest.strip_prefix("//") else {
+        return false;
+    };
+    !matches!(after.chars().next(), None | Some('/' | '\\'))
+}
+
+/// The logo text as a WHATWG URL parser reads it: ASCII tab, LF and CR
+/// removed, then leading and trailing C0 controls and spaces stripped.
+///
+/// # Arguments
+///
+/// * `original` - Trimmed `logo` text.
+///
+/// # Returns
+///
+/// The normalized text the authority checks look at.
+fn url_view(original: &str) -> String {
+    let text: String = original
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    text.trim_matches(|c: char| c <= ' ').to_string()
 }
 
 /// Accepts a relative image path under the plugin root; absolute/`..` paths fail.

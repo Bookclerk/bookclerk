@@ -19,6 +19,8 @@ import {
   pruneAccess,
   storeAccess,
 } from "./report-access.ts";
+import { MAX_STORED_REPORT_CHARS } from "./dashboard/storage.ts";
+import { MAX_SUBMIT_BYTES } from "./submit.ts";
 import { makeB2 } from "./test-support/b2.ts";
 import { createD1 } from "./test-support/d1.ts";
 import worker from "./worker.ts";
@@ -224,6 +226,64 @@ describe("POST /submit", () => {
     };
     const { reply } = await submit(env);
     assert.equal(reply.access_code, undefined);
+  });
+
+  it("stores a report at the submit limit within what the dashboard reads", async () => {
+    const env: Env = {
+      B2_KEY_ID: "id",
+      B2_APPLICATION_KEY: "secret-application-key",
+      B2_BUCKET_ID: "bucket",
+    };
+    const event = (message: string) => ({ level: "DEBUG", target: "sql_trace", message });
+    const events: ReturnType<typeof event>[] = [];
+    const base = { ...PAYLOAD, events };
+    while (JSON.stringify(base).length + 8100 < MAX_SUBMIT_BYTES)
+      events.push(event("x".repeat(8000)));
+    const room =
+      MAX_SUBMIT_BYTES - JSON.stringify({ ...base, events: [...events, event("")] }).length;
+    events.push(event("x".repeat(room)));
+    const body = JSON.stringify(base);
+    assert.equal(body.length, MAX_SUBMIT_BYTES);
+    const upload = stubUpload();
+    const res = await worker.fetch(
+      new Request("https://collector.test/submit", {
+        method: "POST",
+        headers: { "content-type": "application/json", "user-agent": "u".repeat(400) },
+        body,
+      }),
+      env,
+      { waitUntil: () => {} },
+    );
+    assert.equal(res.status, 201);
+    assert.ok(upload.body.length > MAX_SUBMIT_BYTES, "the envelope adds to the payload");
+    assert.ok(upload.body.length <= MAX_STORED_REPORT_CHARS, `${upload.body.length} stored`);
+  });
+
+  it("refuses a report that would serialize past what the dashboard reads", async () => {
+    const env: Env = {
+      B2_KEY_ID: "id",
+      B2_APPLICATION_KEY: "secret-application-key",
+      B2_BUCKET_ID: "bucket",
+    };
+    // `1e21` re-serializes as `1e+21`, so a body under the submit limit can
+    // still come out larger than the stored-report allowance.
+    const head = JSON.stringify({ ...PAYLOAD, events: [{ level: "INFO", n: [] }] });
+    const room = MAX_SUBMIT_BYTES - head.length - 1;
+    const numbers = Array.from({ length: Math.floor(room / 5) }, () => "1e21").join(",");
+    const body = head.replace('"n":[]', `"n":[${numbers}]`);
+    assert.ok(body.length <= MAX_SUBMIT_BYTES);
+    const upload = stubUpload();
+    const res = await worker.fetch(
+      new Request("https://collector.test/submit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      }),
+      env,
+      { waitUntil: () => {} },
+    );
+    assert.equal(res.status, 413);
+    assert.equal(upload.body, "", "nothing reaches B2");
   });
 });
 

@@ -20,7 +20,6 @@ import stringprep
 import subprocess
 import sys
 import time
-import tomllib
 import unicodedata
 from encodings import idna as encodings_idna
 from pathlib import Path
@@ -33,6 +32,7 @@ from ._abi import (
     MAX_WEBHOOK_NAME_BYTES,
 )
 from ._manifest_format import format_manifest
+from ._toml_exact import read_manifest_text
 from .path_guard import (
     cli_user_path,
     copy_file_under,
@@ -538,12 +538,37 @@ def validate_logo(raw: str) -> tuple[str, str]:
     return _validate_embedded_path(trimmed)
 
 
+_TYPED_AUTHORITY = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/\\]")
+"""An absolute URL whose authority is typed: ``scheme://`` then a host character."""
+
+
+def _url_view(original: str) -> str:
+    """The logo text as a WHATWG URL parser reads it.
+
+    Args:
+        original: Trimmed ``logo`` text.
+
+    Returns:
+        The text with ASCII tab, LF and CR removed, then leading and trailing
+        C0 controls and spaces stripped.
+    """
+    return re.sub(r"[\t\n\r]", "", original).strip("".join(map(chr, range(0x21))))
+
+
 def _validate_parsed_url(parsed: Any, original: str) -> tuple[str, str]:
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"}:
         raise ValueError(
             f"plugin.toml: `logo` URL must use http:// or https:// (got scheme `{scheme}`)"
         )
+    # Every checker requires an authority as typed: exactly `//` after the
+    # scheme's colon, then a host character. WHATWG parsers skip extra or
+    # missing slashes (`https:///a.png`, `https:a.png` both get host `a.png`),
+    # so the Rust and TypeScript checkers refuse those too.
+    # Tab, LF and CR are dropped and C0 controls stripped first, as WHATWG
+    # parsing (and urllib) does.
+    if not _TYPED_AUTHORITY.match(_url_view(original)):
+        raise ValueError("plugin.toml: `logo` URL is missing a host")
     # Match Rust `url::Url` and the WHATWG URL parser: reject a non-empty
     # username or password. Empty userinfo (`https://@host`, `https://:@host`)
     # is allowed, as both parsers drop it.
@@ -2536,7 +2561,8 @@ def _setting_value_error(entry: dict[str, Any], value: Any) -> str | None:
     if kind == "bool":
         return None if isinstance(value, bool) else f"setting `{key}` must be a boolean"
     if kind == "integer":
-        ok = isinstance(value, int) and not isinstance(value, bool)
+        # The host stores an integer setting as a signed 64-bit value.
+        ok = isinstance(value, int) and not isinstance(value, bool) and -(2**63) <= value < 2**63
         return None if ok else f"setting `{key}` must be an integer"
     if kind == "enum":
         ids = [str(v.get("id") or "") for v in entry.get("values") or [] if isinstance(v, dict)]
@@ -2882,7 +2908,7 @@ def check_plugin(plugin_dir: Path) -> str:
     root = cli_user_path(plugin_dir)
     toml_path = resolve_under(root, "plugin.toml")
     text = toml_path.read_text(encoding="utf-8")
-    m = tomllib.loads(text)
+    m, _ = read_manifest_text(text)
     validate_manifest(m)
     if m.get("logo") is not None:
         kind, value = validate_logo(str(m["logo"]))
@@ -2950,7 +2976,7 @@ def sync_embed(plugin_dir: Path) -> str:
     toml_path = resolve_under(root, "plugin.toml")
     refuse_symlink_path(root, toml_path)
     text = toml_path.read_text(encoding="utf-8")
-    m = tomllib.loads(text)
+    m, _ = read_manifest_text(text)
     validate_manifest(m)
     if (m.get("runtime") or "native") != "workerd":
         raise ValueError('sync-embed requires runtime = "workerd"')
@@ -2997,9 +3023,11 @@ def fmt_plugin_toml(path: Path, *, check_only: bool) -> str:
     # Operator-selected plugin.toml path (trusted operation root for this write).
     safe = cli_user_path(path)
     text = safe.read_text(encoding="utf-8")
-    m = tomllib.loads(text)
+    # The exact read keeps a date-time's nanoseconds, which the host writes
+    # back as it read them.
+    m, exact = read_manifest_text(text)
     validate_manifest(m)
-    formatted = format_manifest(m)
+    formatted = format_manifest(exact)
 
     def norm(s: str) -> str:
         s = s.replace("\r\n", "\n")
@@ -3055,7 +3083,7 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
     out = cli_user_path(out_dir)
     toml_path = resolve_under(root, "plugin.toml")
     refuse_symlink_path(root, toml_path)
-    m = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    m, _ = read_manifest_text(toml_path.read_text(encoding="utf-8"))
     validate_manifest(m)
     version = m.get("version") or "0.0.0"
     plugin_id = m["id"]
@@ -3377,7 +3405,7 @@ def generate_types(plugin_dir: Path, out_file: Path | None = None) -> str:
     """
     root = cli_user_path(plugin_dir)
     toml_path = resolve_under(root, "plugin.toml")
-    m = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    m, _ = read_manifest_text(toml_path.read_text(encoding="utf-8"))
     validate_manifest(m)
     if out_file is None:
         dest = resolve_under(root, TYPES_OUTPUT_FILE)

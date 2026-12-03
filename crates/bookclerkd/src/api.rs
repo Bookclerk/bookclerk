@@ -6738,10 +6738,10 @@ async fn discover_purchase_hints(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(mut body): Json<bookclerk_discover::PurchaseHintsQuery>,
-) -> Result<Json<bookclerk_discover::PurchaseHintsResponse>, (StatusCode, String)> {
+) -> Result<Json<bookclerk_discover::PurchaseHintsResponse>, auth::TextRefusal> {
     validate_purchase_hints_query(&body)?;
     // Always derive linked stores server-side (ignore client-supplied overrides).
-    body.preferred_sources = preferred_sources_for_caller(&state, &headers).await;
+    body.preferred_sources = preferred_sources_for_caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let sources = state.sources.read().await;
     let mut response = bookclerk_discover::resolve_purchase_hints(&sources, Some(&library), &body)
@@ -6870,16 +6870,17 @@ async fn discover_purchase_hints_batch(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<PurchaseHintsBatchBody>,
-) -> Result<Json<PurchaseHintsBatchResponse>, (StatusCode, String)> {
+) -> Result<Json<PurchaseHintsBatchResponse>, auth::TextRefusal> {
     const MAX_PURCHASE_HINT_QUERIES: usize = 24;
     let n = body.queries.len();
     if n > MAX_PURCHASE_HINT_QUERIES {
         return Err((
             StatusCode::BAD_REQUEST,
-            "at most 24 purchase-hint queries per batch".into(),
-        ));
+            String::from("at most 24 purchase-hint queries per batch"),
+        )
+            .into());
     }
-    let preferred = preferred_sources_for_caller(&state, &headers).await;
+    let preferred = preferred_sources_for_caller(&state, &headers).await?;
     // Cap is enforced above; `.min` keeps the allocation size visibly bounded for analyzers.
     let mut queries = Vec::with_capacity(n.min(MAX_PURCHASE_HINT_QUERIES));
     for mut q in body.queries {
@@ -7077,10 +7078,18 @@ pub(crate) fn validate_title_meta_query(
 }
 
 /// Storefronts the caller is associated with (portal links, or all operator accounts).
-async fn preferred_sources_for_caller(state: &AppState, headers: &HeaderMap) -> Vec<String> {
+///
+/// # Errors
+///
+/// [`auth::CallerRefusal`] when the caller's session ended or could not be
+/// checked: an unknown caller never gets the operator's storefronts.
+async fn preferred_sources_for_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Vec<String>, auth::CallerRefusal> {
     let library = state.library_snapshot().await;
-    if let Some(identity) = auth::caller_portal_identity(state, headers).await {
-        return library
+    if let Some(identity) = auth::caller_portal_identity(state, headers).await? {
+        return Ok(library
             .list_account_links(identity.id)
             .await
             .map(|links| {
@@ -7092,9 +7101,9 @@ async fn preferred_sources_for_caller(state: &AppState, headers: &HeaderMap) -> 
                 sources.dedup();
                 sources
             })
-            .unwrap_or_default();
+            .unwrap_or_default());
     }
-    library
+    Ok(library
         .list_accounts()
         .await
         .map(|accounts| {
@@ -7106,7 +7115,7 @@ async fn preferred_sources_for_caller(state: &AppState, headers: &HeaderMap) -> 
             sources.dedup();
             sources
         })
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// Runs a multi-store catalog search with a 15s wall budget and empty-query short circuit.
@@ -7313,9 +7322,9 @@ fn split_csv_query(raw: Option<&str>) -> Vec<String> {
 async fn list_wishlist(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Vec<TitleRequestRecord>>, (StatusCode, String)> {
+) -> Result<Json<Vec<TitleRequestRecord>>, auth::TextRefusal> {
     let identity_id = auth::caller_portal_identity(&state, &headers)
-        .await
+        .await?
         .map(|identity| identity.id);
     let library = state.library_snapshot().await;
     let mut rows = library
@@ -7350,7 +7359,7 @@ async fn create_wishlist(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<CreateRequestBody>,
-) -> Result<Json<TitleRequestRecord>, (StatusCode, String)> {
+) -> Result<Json<TitleRequestRecord>, auth::TextRefusal> {
     let Json(mut row) = create_request_inner(&state, &headers, body).await?;
     state
         .covers
@@ -7379,7 +7388,7 @@ async fn delete_wishlist(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(uuid): AxumPath<String>,
-) -> Result<Json<TitleRequestRecord>, (StatusCode, String)> {
+) -> Result<Json<TitleRequestRecord>, auth::TextRefusal> {
     let library = state.library_snapshot().await;
     let row = library
         .get_title_request_by_uuid(&uuid)
@@ -7393,20 +7402,31 @@ async fn delete_wishlist(
     if row.status != RequestStatus::Open {
         return Err((
             StatusCode::BAD_REQUEST,
-            "only open wishlist items can be removed".into(),
-        ));
+            String::from("only open wishlist items can be removed"),
+        )
+            .into());
     }
-    let portal = auth::caller_portal_identity(&state, &headers).await;
+    // Resolved before any ownership check: a caller who cannot be
+    // identified is refused, never taken for the operator.
+    let portal = auth::caller_portal_identity(&state, &headers).await?;
     match portal {
         Some(identity) => {
             if row.identity_id != Some(identity.id) {
-                return Err((StatusCode::FORBIDDEN, "not your wishlist item".into()));
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    String::from("not your wishlist item"),
+                )
+                    .into());
             }
         }
         None => {
             // Operator token: only un-wishlist operator-owned rows.
             if row.identity_id.is_some() {
-                return Err((StatusCode::FORBIDDEN, "not your wishlist item".into()));
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    String::from("not your wishlist item"),
+                )
+                    .into());
             }
         }
     }
@@ -7521,12 +7541,14 @@ async fn create_request_inner(
     state: &AppState,
     headers: &HeaderMap,
     body: CreateRequestBody,
-) -> Result<Json<TitleRequestRecord>, (StatusCode, String)> {
+) -> Result<Json<TitleRequestRecord>, auth::TextRefusal> {
     if body.title.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "title is required".into()));
+        return Err((StatusCode::BAD_REQUEST, String::from("title is required")).into());
     }
+    // A wish whose caller cannot be identified is refused rather than
+    // stored as the operator's.
     let identity_id = auth::caller_portal_identity(state, headers)
-        .await
+        .await?
         .map(|identity| identity.id);
     let library = state.library_snapshot().await;
 

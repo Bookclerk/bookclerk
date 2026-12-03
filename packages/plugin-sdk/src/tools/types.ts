@@ -10,7 +10,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { parse as parseToml } from "smol-toml";
+import { readManifestText } from "./toml-exact.js";
 import {
   validateManifest,
   type Manifest,
@@ -369,7 +369,7 @@ export function renderEnvTypes(m: Manifest): string {
  */
 export function generateTypes(pluginDir: string, outFile?: string): string {
   const tomlPath = path.join(pluginDir, "plugin.toml");
-  const m = parseToml(fs.readFileSync(tomlPath, "utf8")) as Manifest;
+  const m = readManifestText(fs.readFileSync(tomlPath, "utf8")).view;
   validateManifest(m);
   const dest = outFile ?? path.join(pluginDir, TYPES_OUTPUT_FILE);
   fs.writeFileSync(dest, renderEnvTypes(m));

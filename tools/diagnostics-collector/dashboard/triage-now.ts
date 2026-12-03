@@ -107,9 +107,32 @@ export type Proposal =
     };
 
 /**
+ * Whether the model sees an event: every event except a database
+ * statement trace event whose request succeeded. Failed and abandoned
+ * requests (an abandoned one ran out of time) stay, since they can explain
+ * the fault.
+ *
+ * @param e - One stored event (untrusted).
+ * @returns True when the event goes into the batch.
+ */
+export function forTriage(e: unknown): boolean {
+  const ev = asObject(e);
+  if (ev.target !== "sql_trace") return true;
+  return (
+    Array.isArray(ev.fields) &&
+    ev.fields.some(
+      (f) => Array.isArray(f) && f[0] === "outcome" && (f[1] === "failed" || f[1] === "abandoned"),
+    )
+  );
+}
+
+/**
  * The one-report batch the model reads, shaped as the ingest run shapes
  * each report (`scripts/triage-and-file.sh`): the fields triage uses, the
  * first 40 events with messages cut to 500 characters and 20 fields.
+ * Database statement trace events (target `sql_trace`) are left out
+ * unless their request failed, so a report's routine queries do not fill
+ * the model's 40.
  *
  * @param reportId - Lowercase report UUID.
  * @param fileName - The stored object's name.
@@ -133,15 +156,18 @@ export function triageItem(reportId: string, fileName: string, stored: unknown):
     rustc_channel: text(p.rustc_channel, null),
     received_at_unix_ms: typeof s.received_at_unix_ms === "number" ? s.received_at_unix_ms : null,
     event_count: events.length,
-    events: events.slice(0, EVENT_CAPS.events).map((e) => {
-      const ev = asObject(e);
-      return {
-        level: ev.level ?? null,
-        target: ev.target ?? null,
-        message: typeof ev.message === "string" ? ev.message.slice(0, EVENT_CAPS.message) : "",
-        fields: Array.isArray(ev.fields) ? ev.fields.slice(0, EVENT_CAPS.fields) : [],
-      };
-    }),
+    events: events
+      .filter(forTriage)
+      .slice(0, EVENT_CAPS.events)
+      .map((e) => {
+        const ev = asObject(e);
+        return {
+          level: ev.level ?? null,
+          target: ev.target ?? null,
+          message: typeof ev.message === "string" ? ev.message.slice(0, EVENT_CAPS.message) : "",
+          fields: Array.isArray(ev.fields) ? ev.fields.slice(0, EVENT_CAPS.fields) : [],
+        };
+      }),
   };
   return item;
 }

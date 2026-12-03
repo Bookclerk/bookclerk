@@ -380,7 +380,7 @@ only that. The others check:
   `bookclerk-config`.
 - **`diagnostics_lookup_reply`**: each input goes through both the lookup
   and the delete reader for one fixed report ID. An answer longer than
-  1 MiB is refused. Otherwise, read independently as a JSON value, it is
+  2 MiB is refused. Otherwise, read independently as a JSON value, it is
   accepted exactly when it is an object for that report with every field
   of its type (only `deleted_at_unix_ms`, `report`, `fix` and the fix's
   fields may be absent or null), issue and pull request links start
@@ -1416,6 +1416,36 @@ The tests live in `scripts/tests/`, and each corpus beside them.
     the body's own `tag_name` when it is 1–64 characters of
     `[A-Za-z0-9._-]`.
 
+### Plugin SDK manifest readers (TypeScript and Python)
+
+Both SDKs' author tools (`check`, `fmt`, `package`, `types`, `smoke`) read
+`plugin.toml` through an exact reader that lexes the text itself before the
+TOML parser sees it, to keep 64-bit integers and nanosecond date-times as
+the host does. It refuses what the host's parse refuses: a float in a field
+the host reads as an integer (a fixed list; free-form values and keys the
+host ignores keep their floats), an integer outside that field's Rust type
+(`u16`, `u32` or `i64`), an integer outside the range a free-form
+value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
+`filter` or a setting `default`), and an impossible calendar date, which
+`smol-toml` would roll forward.
+
+- Readers: `packages/plugin-sdk/src/tools/toml-exact.ts` and
+  `packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_toml_exact.py`.
+- Tests and corpus: the fuzz block of
+  `packages/plugin-sdk/scripts/test-tools.mjs`,
+  `packages/plugin-sdk-python/tests/test_toml_exact_fuzz.py`, and the shared
+  `crates/bookclerk-plugin-abi/fixtures/tools/toml-exact-corpus/`. Each
+  replays the corpus, then reads seeded mutations of it and of generated
+  documents.
+- Oracle: the language's plain TOML parser (`smol-toml`, `tomllib`) on the
+  same text. A document it refuses is refused. A document it accepts reads
+  to the same shape and values, and each date-time's canonical text parses
+  back to the oracle's value. The only other outcomes allowed are the float
+  refusal when the oracle's parse holds a float, a typed field's range
+  refusal, the free-form range refusal when the oracle's parse holds an
+  integer outside the signed 64-bit range, and (TypeScript) the
+  date refusal when JavaScript `Date` rolls the refused date forward.
+
 ### Docs publishing (Python)
 
 - **Previous dates reader** (`previous_dates` in
@@ -1864,13 +1894,13 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     version-4 UUID checked by position, and version, platform and kind
     tokens checked character by character.
 - **Diagnostics report body** (`parseSubmit` in `submit.ts`). It is the
-  body anyone can send to `POST /submit`, read under the 256 KiB cap while
+  body anyone can send to `POST /submit`, read under the 1 MiB cap while
   it streams (`readCapped`), and decides what report is stored in B2.
   - Test and corpus: `submit.fuzz.test.ts`, `corpus/submit/`.
   - Oracle: a report exactly when the body is JSON naming an object whose
     trigger (1–64 characters), version (at most 64, not all whitespace)
     and OS (at most 64) are strings, whose `archived_at_unix_ms` is absent
-    or a number, and whose `events` is an array of at most 500 objects
+    or a number, and whose `events` is an array of at most 1000 objects
     with no string `message`, `level` or `target` over 8,000, 32 or 256
     characters. An admitted report equals the parsed body.
 - **Report lookup body** (`parseLookupInput` in `report-access.ts`). It
@@ -1926,7 +1956,7 @@ In `dashboard/report-ids.ts`, `dashboard/signature.ts`,
   signature.
 - **Event log** (`eventLog`) renders a report page's stored events. Corpus
   `corpus/signature/` (shared with the signature reader). Oracle: one row
-  per event up to 500, level counts that add up to the rows, no event text
+  per event up to 1000, level counts that add up to the rows, no event text
   left as markup, and no throw.
 - **Session check** (`sessionToken` and `memberFromRow`) decides whether a
   request is signed in, and as whom. Corpus `corpus/session/`. Oracle: a

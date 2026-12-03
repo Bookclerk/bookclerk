@@ -1,0 +1,1 @@
+{"Records": [{"eventName": "ObjectCreated:Put", "eventTime": "2026-11-30T08:00:00Z", "s3": {"bucket": {"name": "books"}, "object": ["library/a", 3]}}]}

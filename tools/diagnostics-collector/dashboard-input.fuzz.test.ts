@@ -371,7 +371,7 @@ function asPayloadEvents(storedReport: unknown): unknown {
 }
 
 /**
- * Oracle for eventLog: never throws, one row per event up to 500, level
+ * Oracle for eventLog: never throws, one row per event up to 1000, level
  * counts add up to the rows, and no event text survives as markup.
  *
  * @param events - `payload.events` (any JSON value).
@@ -380,7 +380,7 @@ function asPayloadEvents(storedReport: unknown): unknown {
 function checkEventLog(events: unknown, label: string) {
   const log = eventLog(events);
   const out = String(log.rows);
-  const expected = Array.isArray(events) ? Math.min(events.length, 500) : 0;
+  const expected = Array.isArray(events) ? Math.min(events.length, 1000) : 0;
   assert.equal((out.match(/<div class="row /g) ?? []).length, expected, label);
   assert.equal(
     Object.values(log.counts).reduce((a, b) => a + b, 0),
@@ -547,6 +547,19 @@ describe("summarizeReport", () => {
       { crate: "h2", n: 5 },
       { crate: "bookclerk", n: 2 },
     ]);
+  });
+
+  it("renders one row per event up to the 1000-event cap", () => {
+    const levels = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"];
+    for (const n of [499, 500, 501, 999, 1000, 1001, 1500]) {
+      const events = Array.from({ length: n }, (_, i) => ({
+        level: levels[i % levels.length],
+        target: `bookclerk::boundary${i % 3}`,
+        message: `event ${i}`,
+        timestamp_unix_ms: 1_700_000_000_000 + i,
+      }));
+      checkEventLog(events, `${n} events`);
+    }
   });
 
   it("holds the oracle under seeded mutation", async () => {

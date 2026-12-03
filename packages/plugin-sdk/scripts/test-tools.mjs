@@ -1108,4 +1108,428 @@ console.log("ok materialize rejects disk-only python even with both flags");
   }
   console.log("ok smoke probes every health entrypoint and fails when not ready");
 }
+
+// Exact reads (#1388): floats in integer fields, 64-bit integers, nanoseconds.
+{
+  const { readManifestText, swapDatetimes, canonicalDatetime } =
+    await import("../dist/tools/toml-exact.js");
+  const { validateManifest } = await import("../dist/tools/validate.js");
+  const base =
+    'api_version = 3\nid = "exact"\nruntime = "native"\ncommand = "./x"\nentrypoints = ["cli"]\n';
+  const expectThrow = (label, text, needle) => {
+    try {
+      readManifestText(text);
+    } catch (err) {
+      if (String(err && err.message).includes(needle)) return;
+      console.error(`FAIL ${label}: wrong error`, err);
+      process.exit(1);
+    }
+    console.error(`FAIL ${label}: accepted`);
+    process.exit(1);
+  };
+  expectThrow(
+    "float schema version",
+    `${base}[[events.consumers]]\ntype = "book_acquired"\nschema_versions = [1.0]\n`,
+    "`events.consumers[0].schema_versions[0]` must be an integer, not a float",
+  );
+  expectThrow(
+    "float api_version",
+    base.replace("api_version = 3", "api_version = 3.0"),
+    "`api_version`",
+  );
+  expectThrow(
+    "float tcp port",
+    `${base}[[capabilities.network.tcp]]\nhost = "a.example"\nports = [993.0]\n`,
+    "must be an integer, not a float",
+  );
+  // Free-form values keep their floats.
+  for (const tables of [
+    `[vars]\nratio = 1.5\n`,
+    `[[events.consumers]]\ntype = "book_acquired"\n[events.consumers.filter]\nmin = 2.5\n`,
+    `[[settings]]\nkey = "x"\nlabel = "X"\nkind = "string"\ndefault = 1.5\n`,
+  ]) {
+    readManifestText(base + tables);
+  }
+  // A key the host ignores may hold a float too.
+  readManifestText(`${base}[cli]\nextra = 1.5\n`);
+  // Integers past what the host's free-form value can hold.
+  expectThrow(
+    "vars past i64",
+    `${base}[vars]\nn = 9223372036854775808\n`,
+    "`vars.n` is outside the signed 64-bit integer range",
+  );
+  expectThrow(
+    "vars below i64",
+    `${base}[vars]\nn = -9223372036854775809\n`,
+    "outside the signed 64-bit integer range",
+  );
+  readManifestText(
+    `${base}[[events.consumers]]\ntype = "book_acquired"\nfilter = { n = 18446744073709551615 }\n`,
+  );
+  expectThrow(
+    "filter past u64",
+    `${base}[[events.consumers]]\ntype = "book_acquired"\nfilter = { n = 18446744073709551616 }\n`,
+    "`events.consumers[0].filter.n` is outside the 64-bit integer range",
+  );
+  // Typed integer fields hold only their Rust type's range.
+  expectThrow(
+    "u32 field past range",
+    `${base}[[events.consumers]]\ntype = "book_acquired"\nmax_retries = 9007199254740993\n`,
+    "`events.consumers[0].max_retries` must be between 0 and 4294967295",
+  );
+  expectThrow(
+    "u16 port past range",
+    `${base}[[capabilities.network.tcp]]\nhost = "a.example"\nports = [70000]\n`,
+    "`capabilities.network.tcp[0].ports[0]` must be between 0 and 65535",
+  );
+  // Impossible calendar dates and times, which smol-toml rolls forward.
+  for (const [token, field] of [
+    ["2023-02-29", "day"],
+    ["2024-04-31", "day"],
+    ["2000-02-30T07:32:00Z", "day"],
+    // smol-toml refuses these itself.
+    ["2023-13-01", ""],
+    ["2023-01-00", ""],
+    ["24:00:00", ""],
+    ["1979-05-27T07:32:00+24:00", ""],
+  ]) {
+    const needle = field === "" ? "" : `\`${token}\`: ${field}`;
+    expectThrow(`date ${token}`, `${base}[vars]\nd = ${token}\n`, needle);
+  }
+  readManifestText(`${base}[vars]\nd = 2024-02-29\nc = 2000-02-29T00:00:00Z\n`);
+  // A float default never passes as an integer setting's default.
+  const floatDefault = readManifestText(
+    `${base}[vars]\n[[settings]]\nkey = "n"\nlabel = "N"\ntype = "integer"\ndefault = 1.0\n`,
+  );
+  const floatDefaultErrors = (() => {
+    try {
+      validateManifest(floatDefault.view);
+      return "";
+    } catch (err) {
+      return String(err?.message);
+    }
+  })();
+  if (!floatDefaultErrors.includes("must be an integer")) {
+    console.error("FAIL integer setting accepted a float default", floatDefaultErrors);
+    process.exit(1);
+  }
+  // A malformed date smol-toml reads cannot claim another value's token.
+  expectThrow(
+    "malformed date stand-in claim",
+    `${base}[vars]\nx = 1000- 1-15\ny = 1979-05-27\n`,
+    "is not one the host reads",
+  );
+  // Thousands of date-times each come back as written.
+  {
+    const lines = ["[vars]"];
+    for (let i = 0; i < 9500; i += 1) {
+      lines.push(
+        `d${i} = ${i % 2 ? `1979-05-27T07:32:${String(i % 60).padStart(2, "0")}Z` : "07:32:00.5"}`,
+      );
+    }
+    const many = readManifestText(`${base}${lines.join("\n")}\n`);
+    if (
+      many.exact.vars.d9499.text !== "1979-05-27T07:32:19Z" ||
+      many.exact.vars.d9498.text !== "07:32:00.5"
+    ) {
+      console.error("FAIL many date-times", many.exact.vars.d9499, many.exact.vars.d9498);
+      process.exit(1);
+    }
+  }
+  // An integer setting's default must fit the host's signed 64 bits.
+  for (const [value, ok] of [
+    ["9223372036854775807", true],
+    ["9223372036854775808", false],
+    ["18446744073709551615", false],
+  ]) {
+    const reads = readManifestText(
+      `${base}[vars]\n[[settings]]\nkey = "n"\nlabel = "N"\ntype = "integer"\ndefault = ${value}\n`,
+    );
+    let accepted = true;
+    try {
+      validateManifest(reads.view);
+    } catch (err) {
+      accepted = false;
+      if (!String(err?.message).includes("must be an integer")) {
+        console.error("FAIL integer default error", value, err);
+        process.exit(1);
+      }
+    }
+    if (accepted !== ok) {
+      console.error("FAIL integer setting default range", value, accepted);
+      process.exit(1);
+    }
+  }
+  // Tables keep smol-toml's null prototype, so one never reads as a string.
+  const tableCommand = readManifestText(base.replace('command = "./x"', "command = {}"));
+  if (Object.getPrototypeOf(tableCommand.view.command) !== null) {
+    console.error("FAIL table lost its null prototype");
+    process.exit(1);
+  }
+  let tableCommandAccepted = true;
+  try {
+    validateManifest(tableCommand.view);
+  } catch {
+    tableCommandAccepted = false;
+  }
+  if (tableCommandAccepted) {
+    console.error("FAIL a table command passed validation");
+    process.exit(1);
+  }
+  const big = readManifestText(`${base}[vars]\nbig = 9007199254740993\n`);
+  validateManifest(big.view);
+  if (big.exact.vars.big !== 9007199254740993n) {
+    console.error("FAIL 64-bit integer lost", big.exact.vars.big);
+    process.exit(1);
+  }
+  const swapped = swapDatetimes(
+    "a = \"12:00:00.5\" # 12:00:00.5\n2024-01-01 = 1979-05-27\n[t]\nx = [07:00:00, { y = 1979-05-27 07:32:00Z }]\ns = '''it''s 01:02:03'''\n",
+  );
+  if (
+    swapped.tokens.join("|") !== "1979-05-27|07:00:00|1979-05-27 07:32:00Z" ||
+    !swapped.text.startsWith('a = "12:00:00.5" # 12:00:00.5\n2024-01-01 = 1000-01-01\n') ||
+    !swapped.text.includes("it''s 01:02:03")
+  ) {
+    console.error("FAIL swapDatetimes", swapped);
+    process.exit(1);
+  }
+  for (const [token, want] of [
+    ["12:00:00.123456789123", "12:00:00.123456789"],
+    ["12:00:00.000", "12:00:00.0"],
+    ["12:00", "12:00"],
+    ["1979-05-27 07:32:00.50z", "1979-05-27T07:32:00.5Z"],
+    ["1979-05-27T07:32:00-00:00", "1979-05-27T07:32:00+00:00"],
+    ["1979-05-27t07:32:00-07:00", "1979-05-27T07:32:00-07:00"],
+  ]) {
+    if (canonicalDatetime(token) !== want) {
+      console.error("FAIL canonicalDatetime", token, canonicalDatetime(token), want);
+      process.exit(1);
+    }
+  }
+  console.log("ok exact manifest reads keep integers, floats and nanoseconds as the host does");
+}
+// Seeded mutation fuzzing of the exact reader against smol-toml reading the
+// same text (the shared corpus is replayed by the Python SDK too). Every
+// accepted document reads to the same shape and values, with each canonical
+// date-time parsing back to the oracle's value; a refused one is refused only
+// for a float the oracle also sees; a document the oracle refuses is refused.
+{
+  const { readManifestText, TomlDatetime } = await import("../dist/tools/toml-exact.js");
+  const { parse, TomlDate } = await import("smol-toml");
+  const corpusDir = path.join(root, "crates/bookclerk-plugin-abi/fixtures/tools/toml-exact-corpus");
+  const seeds = fs
+    .readdirSync(corpusDir)
+    .filter((name) => name.endsWith(".toml"))
+    .sort()
+    .map((name) => fs.readFileSync(path.join(corpusDir, name), "utf8"));
+  if (seeds.length === 0) {
+    console.error("FAIL toml-exact corpus is empty");
+    process.exit(1);
+  }
+  let state = 0x7011;
+  const rand = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+  const alphabet = [
+    ...`"'#=[]{},.:-+ \n\tTZz0123456789e_`,
+    "1979-05-27",
+    "07:32:00",
+    "T07:32:00.5Z",
+    " 12:00:00",
+    "'''",
+    '"""',
+    "\\",
+    "x = ",
+    "[vars]\n",
+  ];
+  const values = [
+    "1",
+    "-7",
+    "2.5",
+    "true",
+    '"s # = [ 1979-05-27"',
+    "'07:00:00'",
+    '"""\n12:00:00 ""\n"""',
+    "'''it''s 01:02:03'''",
+    "1979-05-27",
+    "07:32:00",
+    "00:00:00.123456789",
+    "1979-05-27T07:32:00Z",
+    "1979-05-27 07:32:00.5-07:00",
+    "1979-05-27t07:32:00z",
+    "1979-05-27T07:32:00",
+  ];
+  const value = (depth) => {
+    const r = rand();
+    if (depth > 0 && r < 0.15) {
+      const items = Array.from({ length: int(0, 3) }, () => value(depth - 1));
+      return `[${items.join(pick([", ", ",\n  ", " , # 1979-05-27\n  "]))}]`;
+    }
+    if (depth > 0 && r < 0.25) {
+      const pairs = Array.from({ length: int(0, 3) }, (_, n) => `k${n} = ${value(depth - 1)}`);
+      return `{ ${pairs.join(", ")} }`;
+    }
+    return pick(values);
+  };
+  const documentText = () => {
+    const lines = ["[vars]"];
+    const count = int(1, 8);
+    for (let n = 0; n < count; n++) {
+      const key = pick([
+        `k${n}`,
+        `"q${n} 12:00:00"`,
+        `'1979-05-${String(n).padStart(2, "0")}'`,
+        `t${n}.d`,
+      ]);
+      lines.push(`${key} = ${value(2)}${pick(["", " # 07:32:00 = [", ""])}`);
+      if (rand() < 0.15) lines.push(`[vars.sub${n}]`);
+      if (rand() < 0.1) lines.push(`[[vars.rows${n}]]`);
+    }
+    return `${lines.join("\n")}\n`;
+  };
+  const mutate = (text) => {
+    const edits = int(1, 4);
+    for (let e = 0; e < edits; e++) {
+      const at = int(0, text.length);
+      const op = rand();
+      if (op < 0.4) text = text.slice(0, at) + pick(alphabet) + text.slice(at);
+      else if (op < 0.7) text = text.slice(0, at) + text.slice(at + int(1, 4));
+      else text = text.slice(0, at) + pick(alphabet) + text.slice(at + 1);
+    }
+    return text;
+  };
+  const hasFloat = (v) =>
+    typeof v === "number" ||
+    (Array.isArray(v)
+      ? v.some(hasFloat)
+      : Boolean(v) &&
+        typeof v === "object" &&
+        !(v instanceof TomlDate) &&
+        Object.values(v).some(hasFloat));
+  const hasDate = (v) =>
+    v instanceof TomlDate ||
+    (Array.isArray(v)
+      ? v.some(hasDate)
+      : Boolean(v) && typeof v === "object" && Object.values(v).some(hasDate));
+  const outOfRange = (v) =>
+    typeof v === "bigint"
+      ? v < -(2n ** 63n) || v >= 2n ** 63n
+      : Array.isArray(v)
+        ? v.some(outOfRange)
+        : Boolean(v) &&
+          typeof v === "object" &&
+          !(v instanceof TomlDate) &&
+          Object.values(v).some(outOfRange);
+  const kind = (d) => [d.isDate(), d.isTime(), d.isLocal()].join();
+  const fail = (text, where, detail) => {
+    console.error(`FAIL toml-exact fuzz at ${where}: ${detail}\n---\n${text}\n---`);
+    process.exit(1);
+  };
+  const same = (text, oracle, exact, view, where) => {
+    if (oracle instanceof TomlDate) {
+      if (!(exact instanceof TomlDatetime)) fail(text, where, "date-time not kept");
+      const back = parse(`v = ${exact.text}`).v;
+      if (
+        !(back instanceof TomlDate) ||
+        kind(back) !== kind(oracle) ||
+        // An offset date-time names an instant (`-00:00` is written `+00:00`).
+        (oracle.isLocal()
+          ? back.toISOString() !== oracle.toISOString()
+          : back.getTime() !== oracle.getTime())
+      ) {
+        fail(text, where, `${exact.text} reads back as ${back}, not ${oracle.toISOString()}`);
+      }
+      if (!(view instanceof TomlDate) || kind(view) !== kind(oracle)) {
+        fail(text, where, "view stand-in kind");
+      }
+    } else if (Array.isArray(oracle)) {
+      if (
+        !Array.isArray(exact) ||
+        exact.length !== oracle.length ||
+        view.length !== oracle.length
+      ) {
+        fail(text, where, "array length");
+      }
+      oracle.forEach((item, n) => same(text, item, exact[n], view[n], `${where}[${n}]`));
+    } else if (oracle && typeof oracle === "object") {
+      const keys = Object.keys(oracle).join("\u0000");
+      if (Object.keys(exact).join("\u0000") !== keys || Object.keys(view).join("\u0000") !== keys) {
+        fail(text, where, "keys");
+      }
+      for (const key of Object.keys(oracle)) {
+        same(text, oracle[key], exact[key], view[key], `${where}.${key}`);
+      }
+    } else if (typeof oracle === "number" && Number.isNaN(oracle)) {
+      if (!Number.isNaN(exact)) fail(text, where, "NaN");
+    } else if (
+      exact !== oracle ||
+      view !== (typeof oracle === "bigint" ? Number(oracle) : oracle)
+    ) {
+      fail(text, where, `${String(exact)} vs ${String(oracle)}`);
+    }
+  };
+  const check = (text) => {
+    let oracle;
+    try {
+      oracle = parse(text, { integersAsBigInt: true });
+    } catch {
+      try {
+        readManifestText(text);
+      } catch {
+        return "refused";
+      }
+      fail(text, "", "accepted a document smol-toml refuses");
+    }
+    let reads;
+    try {
+      reads = readManifestText(text);
+    } catch (err) {
+      const message = String(err?.message);
+      // A typed field's range (the oracle knows no manifest types).
+      if (/` must be between -?\d+ and \d+$/.test(message)) return "float";
+      if (message.includes("64-bit integer range")) {
+        if (!outOfRange(oracle)) fail(text, "", `refused: ${message}`);
+        return "float";
+      }
+      // smol-toml reads some malformed dates (`1000- 1-15`) the scanner
+      // leaves alone; their stand-in claim is refused.
+      if (message.includes("is not one the host reads")) {
+        if (!hasDate(oracle)) fail(text, "", `refused: ${message}`);
+        return "refused";
+      }
+      const date = /invalid date-time `(\d{4})-(\d{2})-(\d{2})/.exec(message);
+      if (date) {
+        // smol-toml rolls an impossible date forward; JavaScript Date shows it.
+        const [y, m, d] = date.slice(1).map(Number);
+        const rolled = new Date(Date.UTC(y, m - 1, d));
+        if (rolled.getUTCMonth() === m - 1 && rolled.getUTCDate() === d) {
+          fail(text, "", `refused a real date: ${message}`);
+        }
+        return "refused";
+      }
+      if (!message.includes("must be an integer, not a float") || !hasFloat(oracle)) {
+        fail(text, "", `refused: ${message}`);
+      }
+      return "float";
+    }
+    same(text, oracle, reads.exact, reads.view, "");
+    return "read";
+  };
+  for (const seed of seeds) check(seed);
+  const counts = { read: 0, refused: 0, float: 0 };
+  for (let n = 0; n < 3000; n++) {
+    const base = rand() < 0.5 ? documentText() : pick(seeds);
+    counts[check(rand() < 0.7 ? mutate(base) : base)] += 1;
+  }
+  if (counts.read < 500) {
+    console.error("FAIL toml-exact fuzz read too few documents", counts);
+    process.exit(1);
+  }
+  console.log(`ok toml-exact fuzz against smol-toml (${JSON.stringify(counts)})`);
+}
 console.log("tools conformance passed");

@@ -229,22 +229,31 @@ impl FetchStop {
     /// first, so a new folder is empty by the time it goes and a folder
     /// that was already there keeps its earlier files. Nothing is removed
     /// when `dir` cannot be listed whole.
+    ///
+    /// The guest keeps running while this happens, so each removal goes
+    /// through [`super::scratch_remove::remove_under`], which follows no
+    /// link in any component: a folder the guest swaps for a link to a
+    /// host folder stops that removal instead of redirecting it.
     async fn remove_added(&self, earlier: &std::collections::BTreeSet<PathBuf>) {
         let Ok(now) = dir_paths(&self.dir).await else {
             return;
         };
-        let mut added: Vec<&PathBuf> = now.difference(earlier).collect();
+        let mut added: Vec<PathBuf> = now.difference(earlier).cloned().collect();
         added.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-        for relative in added {
-            let path = self.dir.join(relative);
-            let removed = match tokio::fs::symlink_metadata(&path).await {
-                Ok(meta) if meta.is_dir() => tokio::fs::remove_dir(&path).await,
-                Ok(_) => tokio::fs::remove_file(&path).await,
-                Err(err) => Err(err),
-            };
-            if let Err(err) = removed {
-                tracing::debug!(path = %path.display(), error = %err, "could not remove a stopped fetch's file");
+        let dir = self.dir.clone();
+        let removal = tokio::task::spawn_blocking(move || {
+            for relative in added {
+                if let Err(err) = super::scratch_remove::remove_under(&dir, &relative) {
+                    tracing::debug!(
+                        path = %relative.display(),
+                        error = %err,
+                        "could not remove a stopped fetch's file"
+                    );
+                }
             }
+        });
+        if let Err(err) = removal.await {
+            tracing::warn!(error = %err, "the stopped fetch's cleanup did not finish");
         }
     }
 }

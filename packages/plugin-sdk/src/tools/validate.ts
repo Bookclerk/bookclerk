@@ -621,7 +621,12 @@ function settingValueError(entry: SettingEntry, value: unknown): string | null {
     case "bool":
       return typeof value === "boolean" ? null : `setting \`${key}\` must be a boolean`;
     case "integer":
-      return (typeof value === "number" && Number.isInteger(value)) || typeof value === "bigint"
+      // The host stores an integer setting as a signed 64-bit value.
+      return (typeof value === "number" &&
+        Number.isInteger(value) &&
+        value >= -(2 ** 63) &&
+        value < 2 ** 63) ||
+        (typeof value === "bigint" && value >= -(2n ** 63n) && value < 2n ** 63n)
         ? null
         : `setting \`${key}\` must be an integer`;
     case "enum": {
@@ -1545,9 +1550,49 @@ export function validateLogo(
   try {
     parsed = new URL(trimmed);
   } catch {
+    // An http(s) URL that fails to parse is a broken URL, never a path:
+    // `https://?logo.png` has an empty host, which the embedded-path rules
+    // would otherwise accept.
+    const http = /^https?:(.*)$/is.exec(urlView(trimmed));
+    if (http) {
+      throw new Error(
+        authorityHostIsEmpty(http[1]!)
+          ? "plugin.toml: `logo` URL is missing a host"
+          : "plugin.toml: `logo` URL is not a valid URL",
+      );
+    }
     return validateEmbeddedPath(trimmed);
   }
   return validateParsedUrl(parsed, trimmed);
+}
+
+/**
+ * The logo text as a WHATWG URL parser reads it: ASCII tab, LF and CR
+ * removed, then leading and trailing C0 controls and spaces stripped.
+ *
+ * @param original - Trimmed `logo` text.
+ * @returns The normalized text the authority checks look at.
+ */
+function urlView(original: string): string {
+  // eslint-disable-next-line no-control-regex
+  return original.replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
+}
+
+/**
+ * Whether the authority after an http(s) scheme names no host: nothing
+ * between `//` and the first `/`, `\`, `?` or `#`, once userinfo and a port
+ * are set aside.
+ *
+ * @param afterScheme - Text after the scheme's colon.
+ * @returns `true` when no host was typed.
+ */
+function authorityHostIsEmpty(afterScheme: string): boolean {
+  if (!afterScheme.startsWith("//")) return true;
+  const authority = afterScheme.slice(2).split(/[/\\?#]/)[0] ?? "";
+  const at = authority.lastIndexOf("@");
+  let host = at === -1 ? authority : authority.slice(at + 1);
+  if (!host.startsWith("[")) host = host.split(":")[0] ?? "";
+  return host.trim() === "";
 }
 
 function validateParsedUrl(parsed: URL, original: string): { kind: "remote"; value: string } {
@@ -1557,13 +1602,14 @@ function validateParsedUrl(parsed: URL, original: string): { kind: "remote"; val
       `plugin.toml: \`logo\` URL must use http:// or https:// (got scheme \`${scheme}\`)`,
     );
   }
-  // Align with Rust `url::Url`: require an explicit `://` authority. WHATWG
-  // normalizes forms like `http:example.com` into a host URL; the Rust parser
-  // does not treat those as remote logos with a host.
-  if (!/^https?:\/\//i.test(original.trim())) {
-    throw new Error(
-      `plugin.toml: \`logo\` URL must use http:// or https:// (got scheme \`${scheme}\`)`,
-    );
+  // Every checker requires an authority as typed: exactly `//` after the
+  // scheme's colon, then a host character. WHATWG skips extra or missing
+  // slashes (`https:///a.png`, `https:a.png` both get host `a.png`), and
+  // Python's urllib reads those as hostless, so all three refuse them.
+  // Tab, LF and CR are dropped and C0 controls stripped first, as WHATWG
+  // parsing does.
+  if (!/^[a-z][a-z0-9+.-]*:\/\/[^/\\]/i.test(urlView(original))) {
+    throw new Error("plugin.toml: `logo` URL is missing a host");
   }
   if (parsed.username || parsed.password) {
     throw new Error("plugin.toml: `logo` URL must not include userinfo (user:pass@host)");

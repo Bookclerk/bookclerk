@@ -301,7 +301,12 @@ native `command` is checked only when a `.require-binary` file sits in the
 plugin folder, so passing `check` does not prove a native binary is there. `fmt` writes `plugin.toml`
 exactly as the Rust `bookclerk-plugin fmt` does: every table the manifest
 declares, in the host's field order, with the defaults the host fills in.
-Comments are not kept.
+Every string is a double-quoted basic string, escaped the same way in
+every SDK, and a date-time keeps all nine digits of its fraction, as the
+host writes it. Comments are not kept. Like the host, `check` and `fmt`
+refuse a float in a field that takes an integer (`schema_versions =
+[1.0]`); only `[vars]`, an event filter and a setting's `default` hold
+floats.
 
 `smoke` does not need a built `bookclerk-workerd`. It downloads the
 pinned Cloudflare `workerd` into `~/.cache/bookclerk/workerd` (override

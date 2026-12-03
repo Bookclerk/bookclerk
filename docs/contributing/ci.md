@@ -1161,7 +1161,14 @@ These run outside `CI Gate`:
 - **CodeQL** (see [CodeQL](#codeql) below) feeds the repository's code
   scanning merge rule.
 - **OSV scanning** is a separate workflow and gate. A new push cancels a
-  pull request's scan still in progress. A green OSV job that
+  pull request's scan still in progress. The `PR scan / osv-scan` check
+  scans the base and the head and fails on vulnerabilities the head adds
+  ([`osv-scanner-pr.yml`](../../.github/workflows/osv-scanner-pr.yml), a
+  copy of upstream's reusable PR scan). A pull request is compared with
+  its target branch, and a merge group with the commit it is built on
+  (`merge_group.base_sha`), so what a group adds, a sibling pull request
+  included, counts as new; upstream's workflow reads `GITHUB_BASE_REF`,
+  which merge groups lack, and compared the group with itself. A green OSV job that
   applies [`osv-scanner.toml`](../../osv-scanner.toml) `IgnoredVulns`
   means **zero unignored, actionable** findings, not that ignored
   advisories have left the dependency graph. Each ignore must record
