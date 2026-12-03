@@ -2449,8 +2449,8 @@ async fn an_upload_commit_acquires_the_title_and_completes_the_job() {
     );
     assert_eq!(
         complete(&w.store, &job_id, fence, "1 title").await,
-        RemoteFinish::Lost,
-        "a finished job's fence is gone"
+        RemoteFinish::Done,
+        "a repeat answers the completion again"
     );
     assert!(
         authorize_upload(&w.store, &upload_id, &token, false)
@@ -2790,6 +2790,78 @@ async fn scan_rows_are_accepted_only_as_the_jobs_source_plugin() {
         .await
         .unwrap(),
         ScanAccept::Accepted { upserted: 1 }
+    );
+}
+
+/// A repeat of the `complete` that completed the job gives back any permit
+/// the node still holds for it (as if the completion had stopped before its
+/// own release) and answers `Done` again.
+#[tokio::test]
+async fn a_repeated_completion_gives_back_left_permits() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
+    let (book_uuid, files) = riley_title(&w.store).await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    upload_title(&w.store, &job_id, fence, &book_uuid, &files).await;
+    assert_eq!(
+        complete(&w.store, &job_id, fence, "done").await,
+        RemoteFinish::Done
+    );
+    let network = class_semaphore(JobResourceClass::Network);
+    assert!(live_permits(&w.store, &network, 8)
+        .await
+        .unwrap()
+        .is_empty());
+    let job = w.store.get_job(&job_id).await.unwrap().unwrap();
+    let semaphores = job_semaphores(&w.store, &job, SETTINGS.limits)
+        .await
+        .unwrap();
+    let holder = format!(
+        "{}left",
+        job_permit_holder_prefix(&remote_lease_owner(HOST), &job_id, fence)
+    );
+    assert!(matches!(
+        acquire_permits(
+            &w.store,
+            &semaphores,
+            &holder,
+            std::time::Duration::from_secs(60)
+        )
+        .await
+        .unwrap(),
+        PermitAcquire::Granted(_)
+    ));
+    assert!(!live_permits(&w.store, &network, 8)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        complete(&w.store, &job_id, fence, "done").await,
+        RemoteFinish::Done,
+        "the repeat answers the completion again"
+    );
+    assert!(
+        live_permits(&w.store, &network, 8)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the repeat gives the left permit back"
+    );
+    assert_eq!(
+        complete(&w.store, &job_id, fence, "done").await,
+        RemoteFinish::Done,
+        "giving back is idempotent"
+    );
+    assert_eq!(
+        w.store
+            .get_job(&job_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .progress
+            .as_deref(),
+        Some("done")
     );
 }
 

@@ -771,6 +771,9 @@ pub async fn finish_remote_job(
 ) -> Result<RemoteFinish> {
     let fence = remote_job_fence(node_id, job_id, generation);
     let Some(job) = fenced_job(store, &fence).await? else {
+        if matches!(outcome, RemoteOutcome::Complete { .. }) {
+            return repeated_completion(store, node_id, job_id, generation, limits).await;
+        }
         return Ok(RemoteFinish::Lost);
     };
     let finished = match outcome {
@@ -815,6 +818,40 @@ pub async fn finish_remote_job(
         RemoteOutcome::Fail { kind, message } => store.fail_job(&fence, kind, message).await?,
     };
     if !finished {
+        return Ok(RemoteFinish::Lost);
+    }
+    let (permits, _) = held_job_permits(store, node_id, &job, limits).await?;
+    release_permits(store, &permits).await?;
+    forget_handoffs(store, job_id, generation).await?;
+    Ok(RemoteFinish::Done)
+}
+
+/// The answer to a `complete` whose fence no longer owns the job: a repeat
+/// of the completion that already succeeded the job under this very claim
+/// (its answer lost, or a read or release after it failed) gives back any
+/// permit `node_id` still holds for that claim and answers
+/// [`RemoteFinish::Done`] again, so no slot stays held until its lease runs
+/// out. Releasing is idempotent: a permit already given back matches no
+/// row. Anything else is [`RemoteFinish::Lost`].
+///
+/// # Errors
+///
+/// Returns an error when a read or a release fails.
+async fn repeated_completion(
+    store: &LibraryStore,
+    node_id: &str,
+    job_id: &str,
+    generation: i64,
+    limits: JobClaimLimits,
+) -> Result<RemoteFinish> {
+    let Some(job) = store
+        .get_job(job_id)
+        .await?
+        .filter(|job| job.state == JobState::Succeeded && job.lease_generation == generation)
+    else {
+        return Ok(RemoteFinish::Lost);
+    };
+    if !node_may_claim_job(store, node_id, Claimant::Remote, &job).await? {
         return Ok(RemoteFinish::Lost);
     }
     let (permits, _) = held_job_permits(store, node_id, &job, limits).await?;
