@@ -9573,6 +9573,54 @@ mod tests {
             .is_some());
     }
 
+    /// Audio written without a local file to probe (streamed or copied
+    /// from another key) is marked complete with no probe, so the
+    /// background probe walk picks it up.
+    #[tokio::test]
+    async fn streamed_and_copied_audio_goes_to_the_probe_walk() {
+        const LATER: &str = "9999-01-01T00:00:00Z";
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00STREAM", "user-1", "Streamed", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let destinations = counting_destinations(&tmp.path().join("dest"), puts);
+        let recorded = crate::record::recording_destinations_probed_by(
+            &store,
+            &destinations,
+            Some(&owner),
+            "audible",
+            &crate::library_copies::StoredFrom::default(),
+            Arc::new(bookclerk_media::MediaPool::in_process()),
+            &crate::record::AcquireRun::new(),
+        );
+        let backend = &recorded.primary_destination().backend;
+        let body: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>> =
+            Box::pin(std::io::Cursor::new(bookclerk_tags::fixtures::tagged_m4b()));
+        backend
+            .put_stream("Streamed/Streamed.m4b", body, ObjectMeta::default())
+            .await
+            .unwrap();
+        backend
+            .copy("Streamed/Streamed.m4b", "Streamed/Streamed - 02.m4b")
+            .await
+            .unwrap();
+        let destination_ids = ["local".to_string()];
+        let mut keys: Vec<String> = store
+            .unprobed_audio_files(&destination_ids, LATER, None, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.storage_key)
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["Streamed/Streamed - 02.m4b", "Streamed/Streamed.m4b"],
+            "both writes are complete and wait for the walk"
+        );
+    }
+
     /// What the destination filters see of an Audible book held by user
     /// 3's `user-1` account.
     fn audible_placement() -> bookclerk_config::PlacementFacts {

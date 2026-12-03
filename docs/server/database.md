@@ -1058,7 +1058,8 @@ library holds as works, expressions and editions:
   before writing it, and when the write fails it removes a record it
   had just made, so a later upload of the same title may claim the key.
   An audio key recorded that way has `write_complete` 0 until the
-  acquire probes the bytes it wrote (or clears the probe when it cannot);
+  acquire probes the bytes it wrote (or clears the probe when it cannot,
+  or wrote them by stream or copy with no local file to probe);
   the `file_probe` walk reads and writes only rows with `write_complete`
   1, so it never stores a probe of bytes the acquire is replacing.
 - `edition_copies`: each edition's copy on each destination: `stored`

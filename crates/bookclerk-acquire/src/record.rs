@@ -233,6 +233,25 @@ impl RecordingBackend {
         Ok(())
     }
 
+    /// Marks the row of an audio `key` written without a local file to
+    /// probe (a streamed, copied, renamed or in-memory write) complete, with
+    /// no probe, so the background probe walk describes it later. Other
+    /// roles were recorded complete and are left alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::Other`] when the row cannot be updated.
+    async fn complete_unprobed(&self, key: &str, role: FileRole) -> bookclerk_storage::Result<()> {
+        match role {
+            FileRole::Audio | FileRole::Part | FileRole::Chapter => self.clear_probe(key).await,
+            FileRole::Pdf
+            | FileRole::Cover
+            | FileRole::Sidecar
+            | FileRole::Transcript
+            | FileRole::Epub => Ok(()),
+        }
+    }
+
     /// Clears the probe on the row of `key` when no probe of the file just
     /// written could be stored, so no probe of the bytes it replaced stands.
     ///
@@ -529,9 +548,10 @@ impl StorageBackend for RecordingBackend {
     }
 
     async fn put(&self, key: &str, data: Bytes, meta: ObjectMeta) -> bookclerk_storage::Result<()> {
-        self.recorded_write(key, self.inner.put(key, data, meta))
-            .await
-            .map(|_| ())
+        let role = self
+            .recorded_write(key, self.inner.put(key, data, meta))
+            .await?;
+        self.complete_unprobed(key, role).await
     }
 
     async fn put_file(
@@ -568,15 +588,13 @@ impl StorageBackend for RecordingBackend {
     }
 
     async fn copy(&self, from: &str, to: &str) -> bookclerk_storage::Result<()> {
-        self.recorded_write(to, self.inner.copy(from, to))
-            .await
-            .map(|_| ())
+        let role = self.recorded_write(to, self.inner.copy(from, to)).await?;
+        self.complete_unprobed(to, role).await
     }
 
     async fn rename(&self, from: &str, to: &str) -> bookclerk_storage::Result<()> {
-        self.recorded_write(to, self.inner.rename(from, to))
-            .await
-            .map(|_| ())
+        let role = self.recorded_write(to, self.inner.rename(from, to)).await?;
+        self.complete_unprobed(to, role).await
     }
 
     async fn delete(&self, key: &str) -> bookclerk_storage::Result<()> {
@@ -610,9 +628,12 @@ impl StorageBackend for RecordingBackend {
         body: Pin<Box<dyn AsyncRead + Send>>,
         meta: ObjectMeta,
     ) -> bookclerk_storage::Result<PutStreamResult> {
-        let (_, recorded) = self.record(key).await?;
+        let (role, recorded) = self.record(key).await?;
         match self.inner.put_stream(key, body, meta).await {
-            Ok(put) => Ok(put),
+            Ok(put) => {
+                self.complete_unprobed(key, role).await?;
+                Ok(put)
+            }
             Err(err) => {
                 self.release(key, recorded).await;
                 Err(err)
